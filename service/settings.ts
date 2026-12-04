@@ -697,7 +697,7 @@ export const SETTINGS = {
   },
   'retention.ephemeralFileDays': {
     group: RETENTION, title: '临时项目文件保留天数', type: 'integer', visibility: 'internal',
-    help: '对话中临时上传且未持久化的项目附件文件保留天数，超期自动清理。',
+    help: '聊天草稿与对话附件、Worker 验收截图及普通过程文档的保留天数，从上传、更新或最近绑定消息起算。固定为项目文件后长期保留。',
     default: 7, min: 1, max: 365,
   },
   'review.maxTotalKb': {

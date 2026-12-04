@@ -72,12 +72,15 @@ import {
   normalizeProjectFileMime,
   normalizeProjectFileName,
   parseAttachmentIds,
+  projectFilePath,
   readProjectFileBytes,
   removeProjectFileBytes,
   stageRemoveProjectFileBytes,
   toProjectFileSummary,
+  workerDeliverableMatcher,
   writeProjectFileBytes,
   type ProjectFileKind,
+  type ProjectFileRow,
   type ProjectFileSummary,
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow } from './ledger.ts';
@@ -333,10 +336,35 @@ interface Stream {
   close(): void;
 }
 
+function fileBytesMissing(dataDir: string, row: ProjectFileRow): boolean {
+  return statSync(projectFilePath(dataDir, row.project_id, row.id), { throwIfNoEntry: false }) === undefined;
+}
+
+function fileSummaryWithAvailability(row: ProjectFileRow, dataDir?: string): ProjectFileSummary {
+  const summary = toProjectFileSummary(row);
+  if (dataDir && fileBytesMissing(dataDir, row)) summary.unavailable = true;
+  return summary;
+}
+
+function messageAttachments(ids: readonly string[], byId?: ReadonlyMap<string, ProjectFileSummary>) {
+  const attachments: ProjectFileSummary[] = [];
+  const expired: string[] = [];
+  for (const id of ids) {
+    const file = byId?.get(id);
+    if (file) attachments.push(file);
+    else expired.push(id);
+  }
+  return {
+    ...(attachments.length ? { attachments } : {}),
+    ...(expired.length ? { expired_attachment_ids: expired } : {}),
+  };
+}
+
 // Best effort by design: a client that missed something reads the snapshot again.
 export function hydrateMessageEvent(
   ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds'>,
   payload: unknown,
+  dataDir?: string,
 ): unknown {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
@@ -368,16 +396,9 @@ export function hydrateMessageEvent(
     return hasReferences || turnPatch ? apply(hasReferences ? { references } : {}) : payload;
   }
   const byId = new Map(
-    ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, toProjectFileSummary(row)]),
+    ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]),
   );
-  const attachments = ids
-    .map((id) => byId.get(id))
-    .filter((file): file is ProjectFileSummary => file !== undefined);
-  if (attachments.length === 0 && !hasReferences && !turnPatch) return payload;
-  return apply({
-    ...(attachments.length > 0 ? { attachments } : {}),
-    ...(hasReferences ? { references } : {}),
-  });
+  return apply({ ...messageAttachments(ids, byId), ...(hasReferences ? { references } : {}) });
 }
 
 const CHANGED_COALESCE_MS = 200;
@@ -1462,19 +1483,16 @@ export function createHttp(options: HttpOptions) {
     const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
     for (const [projectId, idSet] of byProject) {
       const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
-      filesByProject.set(projectId, new Map(rows.map((row) => [row.id, toProjectFileSummary(row)])));
+      filesByProject.set(projectId, new Map(rows.map((row) => [row.id, fileSummaryWithAvailability(row, requireDataDir())])));
     }
     return parsed.map(({ msg, ids, references }) => {
-      const attachments = ids.length === 0 || msg.project_id === null
-        ? []
-        : ids.map((id) => filesByProject.get(msg.project_id!)?.get(id)).filter((file): file is ProjectFileSummary => file !== undefined);
       const hasReferences = countComposerReferences(references) > 0;
       const isInbound = msg.direction === 'in';
-      if (!isInbound && attachments.length === 0 && !hasReferences) return msg;
+      if (!isInbound && ids.length === 0 && !hasReferences) return msg;
       return {
         ...msg,
         ...(isInbound ? { turn_message_id: turns.get(msg.id) ?? null } : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(msg.project_id ? messageAttachments(ids, filesByProject.get(msg.project_id)) : {}),
         ...(hasReferences ? { references } : {}),
       };
     });
@@ -1489,13 +1507,15 @@ export function createHttp(options: HttpOptions) {
 
   function listProjectFiles(response: ServerResponse, projectId: string): void {
     ledger.getProject(projectId);
-    const files = ledger.listProjectFiles(projectId).map(toProjectFileSummary);
+    const files = ledger.listProjectFiles(projectId).map(row => fileSummaryWithAvailability(row, requireDataDir()));
     sendJson(response, 200, { files });
   }
 
   async function uploadProjectFile(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('上传项目文件');
     ledger.getProject(projectId);
+    const draft = request.headers['x-file-draft'];
+    if (draft !== undefined && draft !== '1') throw new HttpError(400, 'X-File-Draft 只接受 1');
     const rawContentType = typeof request.headers['content-type'] === 'string' ? request.headers['content-type'] : '';
     const baseContentType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
 
@@ -1582,6 +1602,7 @@ export function createHttp(options: HttpOptions) {
         sha256,
         kind,
         origin: 'owner',
+        retention: draft === '1' ? 'temporary' : 'project',
         summary,
       });
     } catch (err) {
@@ -1604,6 +1625,7 @@ export function createHttp(options: HttpOptions) {
     const ifNoneMatch = request.headers['if-none-match'];
     const matchesEtag = typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((tag) => tag.trim() === etag || tag.trim() === `W/${etag}`);
     if (matchesEtag) {
+      if (fileBytesMissing(dataDir, file)) throw new HttpError(404, '项目文件内容缺失');
       response.writeHead(304, {
         'Content-Security-Policy': RAW_FILE_POLICY,
         'Cache-Control': 'private, no-cache',
@@ -1646,6 +1668,13 @@ export function createHttp(options: HttpOptions) {
       'Content-Security-Policy': ARTIFACT_PREVIEW_POLICY,
     });
     response.end(html);
+  }
+
+  function pinProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
+    requireSteady('固定为项目文件');
+    const file = ledger.pinProjectFile(projectId, fileId);
+    if (!file) throw new HttpError(404, '项目文件不存在');
+    sendJson(response, 200, { file: fileSummaryWithAvailability(file, requireDataDir()) });
   }
 
   function deleteProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
@@ -2008,16 +2037,9 @@ export function createHttp(options: HttpOptions) {
 
   function taskDeliverables(task: TaskRow, runs: readonly RunRow[]): ProjectFileSummary[] {
     if (!task.project_id) return [];
-    const taskTag = `[task:${task.id}]`;
-    const runTags = runs.map((run) => `[run:${run.id}]`);
     return ledger
       .listProjectFiles(task.project_id)
-      .filter(
-        (row) =>
-          row.origin === 'worker' &&
-          row.summary !== null &&
-          (row.summary.includes(taskTag) || runTags.some((tag) => row.summary!.includes(tag))),
-      )
+      .filter(workerDeliverableMatcher([task.id], runs.map(run => run.id)))
       .map(toProjectFileSummary);
   }
 
@@ -6684,6 +6706,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/files', outside: true, handle: ({ request, response, params }) => uploadProjectFile(request, response, params[0]!) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/raw', outside: true, handle: ({ request, response, params, url }) => getProjectFileRaw(request, response, params[0]!, params[1]!, url) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/preview', outside: true, handle: ({ response, params, url }) => getProjectFilePreview(response, params[0]!, params[1]!, url) },
+    { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
     { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params }) => deleteProjectFile(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },

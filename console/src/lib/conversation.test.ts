@@ -370,6 +370,17 @@ test('pagination missing anchor attaches reply and changes to last visible membe
   ]);
 });
 
+test('a partial replay preserves expired attachments on the anchored reply', () => {
+  const answer = reply('03', '01', '回复');
+  const list = items([
+    inbound('01', '主问', { turn_message_id: '01' }),
+    inbound('02', '追问', { turn_message_id: '01' }),
+    { ...answer, expired_attachment_ids: ['img'] },
+    answer,
+  ]);
+  expect(list[2]).toMatchObject({ kind: 'reply', id: '03', expiredAttachmentIds: ['img'] });
+});
+
 test('duplicate SSE events dedupe by message id and never downgrade a final reply to a draft', () => {
   const list = items([
     inbound('01', '主问', { turn_message_id: '01' }),

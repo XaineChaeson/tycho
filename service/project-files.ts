@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 
 export const MAX_PROJECT_FILE_BYTES = 15 * 1024 * 1024;
@@ -22,6 +23,7 @@ export interface ProjectFileRow {
   kind: ProjectFileKind;
   origin: ProjectFileOrigin;
   summary: string | null;
+  retention: 'temporary' | 'project' | null;
   message_id: string | null;
   created_at: string;
   updated_at: string;
@@ -41,6 +43,8 @@ export interface ProjectFileSummary {
   updated_at: string;
   previewable: boolean;
   is_image: boolean;
+  is_ephemeral: boolean;
+  unavailable?: true;
 }
 
 export function isProjectFileKind(value: unknown): value is ProjectFileKind {
@@ -216,6 +220,26 @@ export function isTextFileMime(mime: string): boolean {
   );
 }
 
+export function isEphemeralProjectFile(row: ProjectFileRow): boolean {
+  if (row.retention !== null) return row.retention === 'temporary';
+  if (row.kind === 'upload') return row.message_id !== null || (row.origin === 'worker' && isRasterImageMime(row.mime));
+  return row.origin === 'worker' && row.kind === 'doc' && !isRasterImageMime(row.mime) && !isPreviewableArtifactMime(row.mime);
+}
+
+export function bindProjectFiles(db: Db, projectId: string, ids: readonly string[], messageId: string, at: string): void {
+  if (ids.length === 0) return;
+  const marks = ids.map(() => '?').join(', ');
+  db.run(`UPDATE project_file SET message_id = COALESCE(message_id, ?), updated_at = ?
+    WHERE project_id = ? AND id IN (${marks})`, messageId, at, projectId, ...ids);
+}
+
+// Ingested deliverables carry their task and/or run in the summary, including older run-only rows.
+export function workerDeliverableMatcher(taskIds: readonly string[], runIds: readonly string[]) {
+  const tags = new Set([...taskIds.map(id => `[task:${id}]`), ...runIds.map(id => `[run:${id}]`)]);
+  return (file: Pick<ProjectFileRow, 'origin' | 'summary'>): boolean =>
+    file.origin === 'worker' && file.summary !== null && [...file.summary.matchAll(/\[(?:task|run):[A-Za-z0-9_-]+\]/g)].some(([tag]) => tags.has(tag));
+}
+
 export function toProjectFileSummary(row: ProjectFileRow): ProjectFileSummary {
   return {
     id: row.id,
@@ -231,6 +255,7 @@ export function toProjectFileSummary(row: ProjectFileRow): ProjectFileSummary {
     updated_at: row.updated_at,
     previewable: isPreviewableArtifactMime(row.mime),
     is_image: isRasterImageMime(row.mime),
+    is_ephemeral: isEphemeralProjectFile(row),
   };
 }
 

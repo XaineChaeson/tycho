@@ -229,9 +229,10 @@ export interface ImageLightboxProps {
   alt?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onImageError?: () => void;
 }
 
-export function ImageLightbox({ src, alt, open, onOpenChange }: ImageLightboxProps) {
+export function ImageLightbox({ src, alt, open, onOpenChange, onImageError }: ImageLightboxProps) {
   const { t } = useI18n();
   const label = alt?.trim() || t('proj.preview.imageFallbackTitle');
 
@@ -254,9 +255,52 @@ export function ImageLightbox({ src, alt, open, onOpenChange }: ImageLightboxPro
         src={src}
         alt={alt ?? ''}
         draggable={false}
+          onError={onImageError}
         className="max-h-[78vh] max-w-[86vw] object-contain"
       />
     </PanZoomLightbox>
+  );
+}
+
+export function FilePlaceholder({ name, expired = true }: { name?: string; expired?: boolean }) {
+  const { t } = useI18n();
+  return (
+    <span className="inline-flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
+      {name && <span>{name}</span>}
+      <span>{expired ? t('proj.fileExpired') : t('proj.files.imageUnavailable')}</span>
+    </span>
+  );
+}
+
+export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, projectFile }: {
+  src: string; alt?: string; fileName?: string; ariaLabel: string; imageClass: string; projectFile: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [failure, setFailure] = useState<'unavailable' | 'expired' | null>(null);
+  const onError = async () => {
+    setFailure('unavailable');
+    // An image error alone also covers decoder and network failures. Only the raw
+    // endpoint's status confirms missing bytes. Never probe third-party or data URLs.
+    if (!projectFile) return;
+    const controller = new AbortController();
+    try {
+      const response = await fetch(src, { credentials: 'same-origin', signal: controller.signal });
+      if (response.status === 404) setFailure('expired');
+    } catch {
+      // The unavailable label also covers an offline browser.
+    } finally {
+      controller.abort();
+    }
+  };
+  if (failure) return <FilePlaceholder name={fileName || alt} expired={failure === 'expired'} />;
+  return (
+    <>
+      <button type="button" aria-label={ariaLabel} onClick={() => setOpen(true)}
+        className="inline-block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+        <img src={src} alt={alt ?? ''} onError={onError} className={imageClass} />
+      </button>
+      <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} onImageError={onError} />
+    </>
   );
 }
 

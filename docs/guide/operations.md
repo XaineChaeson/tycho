@@ -113,6 +113,12 @@ v61 把结构化知识库并成单一 Git Wiki：删掉 `knowledge` 系表、`cr
 
 四个预算改名到 `wiki.*`（`briefLimitKb`、`snapshotLimitKb`、`entryLimitKb`、`catalogTriggerMaxChars`），退役的 `knowledge.*` 键清掉，审计 `migration.tunables_retired` 记下清掉的是哪些。**回退 v60 必须恢复升级前留存的旧账本**：v60 程序打不开 v61 账本，升级过的账本不是回退路径。先 `tycho stop`，把 `<dataDir>/ledger.before-v61.db`（或升级前另留的 v60 备份）放回 `<dataDir>/ledger.db` 并删掉旁边的 `ledger.db-wal` / `ledger.db-shm`，再用 `tycho update --from <旧版发布包>` 装回旧版。历史 Run 快照保留原文。
 
+### v61 升到 v62
+
+v62 在 `project_file.retention` 保存聊天草稿或固定状态，并在 `project_file_cleanup` 按项目和文件编号记录尚待删除的内容。首次打开 v61 账本会留存 `ledger.before-v62.db`。要回退，请停服并恢复升级前的 v61 账本；已清理的附件字节须从对应的文件备份恢复。
+
+旧版未绑定消息的主人上传没有入口记录，升级后按持久文件保留。已有 Worker 栅格验收截图和普通 Worker 过程文档进入「临时附件」。默认保留期为 7 天，由 `retention.ephemeralFileDays` 控制。上传、更新或再次绑定消息会刷新保留期，在途任务引用的附件会继续保留。清理后历史消息显示「附件已过期清理」，磁盘删除失败的文件在后续清扫中重试。
+
 ### 控制台自动检测与安全一键升级（推荐）
 
 主机默认每 6 小时自动向 GitHub Releases 检查最新的统一发行版（仅提示与校验，绝不会未经确认擅自升级；可在 **「设置 › 上线 › 主机自动检查更新的间隔」** 调整或填 `0` 关闭）。

@@ -206,7 +206,7 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   const f = oldLedger(t);
   new Db(f.path, false).close();
 
-  assert.equal(SCHEMA_VERSION, 61);
+  assert.ok(SCHEMA_VERSION >= 61);
   const tables = tableNames(f.path);
   for (const gone of ['knowledge', 'knowledge_revision', 'knowledge_proposal', 'knowledge_evidence', 'knowledge_client', 'cross_project_ref']) {
     assert.equal(tables.includes(gone), false, `${gone} 应当已删除`);
@@ -359,7 +359,7 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
     assert.throws(() => new Db(f.path, false, { [stage](from: number) { if (from === 60) throw Error('injected crash'); } }), /injected crash/);
     assert.equal(verifySnapshot(f.path).get('schema_version'), String(stage === 'beforeMigrationCommit' ? 60 : 61));
     new Db(f.path, false).close();
-    assert.equal(verifySnapshot(f.path).get('schema_version'), '61');
+    assert.equal(verifySnapshot(f.path).get('schema_version'), String(SCHEMA_VERSION));
   });
 }
 
@@ -374,10 +374,10 @@ test('the copy kept before the upgrade restores a working v60 ledger', (t) => {
   // of the old version can read it. A restore takes its own working copy forward again, which is
   // why the ledger the service then opens is at 61 — the bytes that were saved are what matters.
   restoreBackup(f.dir, copy);
-  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), '61');
+  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(tableNames(join(f.dir, 'ledger.db')).includes('knowledge'), false);
   new Db(join(f.dir, 'ledger.db'), false).close();
-  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), '61');
+  assert.equal(verifySnapshot(join(f.dir, 'ledger.db')).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 test('a project reads and writes its own room in a shared vault, and no other', async (t) => {

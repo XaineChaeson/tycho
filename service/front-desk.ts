@@ -5,6 +5,7 @@
 // and lets the Router take it, in one transaction.
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
+import { bindProjectFiles } from './project-files.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { projectStoppedIn, type MessageRow } from './messages.ts';
@@ -319,11 +320,7 @@ export function createFrontDesk(db: Db, write: <T>(fn: () => T) => T, deps: Deps
             input.replyToExternalId ?? null,
           );
           if (fields.projectId && uniqueAttachments) {
-            const marks = uniqueAttachments.map(() => '?').join(', ');
-            db.run(
-              `UPDATE project_file SET message_id = ? WHERE project_id = ? AND id IN (${marks}) AND message_id IS NULL`,
-              id, fields.projectId, ...uniqueAttachments,
-            );
+            bindProjectFiles(db, fields.projectId, uniqueAttachments, id, at);
           }
           writeChange(db, 'message.receive', { actor: input.actor }, {}, {
             message_id: id, channel, state,

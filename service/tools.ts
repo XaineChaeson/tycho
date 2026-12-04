@@ -12,6 +12,7 @@ import {
   readProjectFileBytes,
   removeProjectFileBytes,
   toProjectFileSummary,
+  workerDeliverableMatcher,
   writeProjectFileBytes,
   type ProjectFileKind,
 } from './project-files.ts';
@@ -1062,17 +1063,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const task = ownTask(here, task_id);
         const runs = ledger.listRuns(task_id);
         const { prefer_json: _preference, ...shownTask } = task;
-        const taskTag = `[task:${task.id}]`;
-        const runTags = runs.map((run) => `[run:${run.id}]`);
         const deliverables = task.project_id
           ? ledger
               .listProjectFiles(task.project_id)
-              .filter(
-                (row) =>
-                  row.origin === 'worker' &&
-                  row.summary !== null &&
-                  (row.summary.includes(taskTag) || runTags.some((tag) => row.summary!.includes(tag))),
-              )
+              .filter(workerDeliverableMatcher([task.id], runs.map(run => run.id)))
               .map((row) => {
                 const f = toProjectFileSummary(row);
                 return {

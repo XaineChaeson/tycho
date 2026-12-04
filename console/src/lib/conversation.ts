@@ -11,9 +11,9 @@ import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnCh
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
-  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
+  | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
-  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; incomplete: boolean; at?: string }
+  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   | { key: string; kind: 'unverified'; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
@@ -31,8 +31,10 @@ const sameScope = (a: Message, b: Message): boolean =>
   && (a.segment_id == null || b.segment_id == null || a.segment_id === b.segment_id)
   && (a.lead_id === undefined || b.lead_id === undefined || (a.lead_id ?? null) === (b.lead_id ?? null));
 const at = (value: string | undefined): { at?: string } => (value ? { at: value } : {});
-const attachmentsOf = (list: readonly ProjectFileSummary[] | undefined): { attachments?: readonly ProjectFileSummary[] } =>
-  list && list.length > 0 ? { attachments: list } : {};
+const attachmentsOf = (list?: readonly ProjectFileSummary[], expired?: readonly string[]) => ({
+  ...(list?.length ? { attachments: list } : {}),
+  ...(expired?.length ? { expiredAttachmentIds: expired } : {}),
+});
 const referencesOf = (list: readonly ComposerReference[] | undefined): { references?: readonly ComposerReference[] } =>
   list && list.length > 0 ? { references: list } : {};
 
@@ -86,7 +88,7 @@ export const processing = (messages: Iterable<Message>): Message | undefined => 
 function replyItem(row: Message, turnActive = false): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
-  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
+  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
 }
 
 function dedupeMessages(messages: Iterable<Message>): Message[] {
@@ -101,7 +103,10 @@ function dedupeMessages(messages: Iterable<Message>): Message[] {
     if (prev.direction === 'out' && prev.final === 1 && row.final === 0) continue;
     byId.set(row.id, {
       ...row,
-      ...(row.attachments === undefined && prev.attachments !== undefined ? { attachments: prev.attachments } : {}),
+      ...(row.attachments === undefined && row.expired_attachment_ids === undefined ? {
+        attachments: prev.attachments,
+        expired_attachment_ids: prev.expired_attachment_ids,
+      } : {}),
       ...(row.references === undefined && prev.references !== undefined ? { references: prev.references } : {}),
     });
   }
@@ -203,7 +208,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
     const drawn: Item[] = [!fromOwner(row.channel ?? '')
       ? { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) }
-      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
+      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
     for (const turnId of turnsAnchoredAt.get(row.id) ?? []) {
       const head = inboundById.get(turnId);
       const turnActive = head?.state === 'processing' || row.state === 'processing';

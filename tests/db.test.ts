@@ -23,7 +23,7 @@ import { fixture, USER } from './helpers.ts';
 // exact list guards.
 const TABLES = [
   'account', 'approval', 'change', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
-  'project', 'project_file', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'task_contract', 'trigger_cursor', 'trigger_fire',
+  'project', 'project_file', 'project_file_cleanup', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'task_contract', 'trigger_cursor', 'trigger_fire',
   'trigger_rule', 'usage', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'wiki_vault', 'work_cleanup',
 ];
 

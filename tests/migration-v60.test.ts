@@ -114,7 +114,7 @@ test('v58 migration preserves running and ended history and existing owner appro
     assert.throws(() => db.run("UPDATE task SET independent_review=2 WHERE id='ready'"), /CHECK/);
     assert.throws(() => db.run("UPDATE task SET tier='decide' WHERE id='ready'"), /CHECK/);
   } finally { db.close(); }
-  assert.equal(SCHEMA_VERSION, 61);
+  assert.ok(SCHEMA_VERSION >= 61);
   assert.ok(existsSync(join(dir, 'ledger.before-v59.db')));
   assert.equal(verifySnapshot(join(dir, 'ledger.before-v59.db')).get('schema_version'), '58');
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));

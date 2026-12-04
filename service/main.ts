@@ -729,7 +729,6 @@ export async function startService(options: ServiceOptions) {
       ledger,
       runner,
       dataDir,
-      ephemeralFileDays: () => settings.get('retention.ephemeralFileDays'),
     });
     const autoReviewInFlight = new Set<string>();
     async function autoRequestReview(taskId: string): Promise<void> {
@@ -859,7 +858,7 @@ export async function startService(options: ServiceOptions) {
       },
       publish(event, data) {
         if (event === 'message') {
-          rawStream.publish('message', hydrateMessageEvent(ledger, data));
+          rawStream.publish('message', hydrateMessageEvent(ledger, data, dataDir));
         } else {
           rawStream.publish(event, data);
         }

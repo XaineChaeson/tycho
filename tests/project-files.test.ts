@@ -1,12 +1,13 @@
+// Protects file lifetime, attachment identity, raw bytes and project isolation across HTTP and ledger writes.
 import { historicalLedger } from './synthetic-migration.ts';
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createAcceptor } from '../service/accept.ts';
-import { SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
+import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { hydrateMessageEvent } from '../service/http.ts';
 import {
@@ -555,5 +556,99 @@ test('DELETE /api/projects/:id/files/:fileId unlinks disk before deleting DB row
     const res = await send('DELETE', `/api/projects/${pid}/files/${file.id}`);
     assert.equal(res.status, 200);
     assert.equal(f.ledger.getProjectFile(pid, file.id), null);
+  }
+});
+
+test('v61 file retention upgrade survives interruption and preserves ambiguous standalone owner uploads', (t) => {
+  const path = join(tempDir(t, 'tycho-retention-upgrade-'), 'ledger.db');
+  {
+    using conn = new DatabaseSync(path);
+    conn.exec(readFileSync(new URL('./fixtures/ledger/schema-v61.sql', import.meta.url), 'utf8'));
+    conn.exec(`INSERT INTO setting(id,created_at,key,value_json) VALUES ('s','then','schema_version','61');
+      INSERT INTO project(id,created_at,name) VALUES ('p','then','project');
+      INSERT INTO project_file(id,project_id,name,mime,size,sha256,kind,origin,created_at,updated_at)
+      VALUES ('old','p','old.png','image/png',0,'hash','upload','owner','then','then')`);
+  }
+  assert.throws(() => new Db(path, false, { beforeMigrationCommit(from) { if (from === 61) throw Error('crash'); } }), /crash/);
+  assert.equal(verifySnapshot(path).get('schema_version'), '61');
+  for (let open = 0; open < 2; open++) {
+    const ledger = openLedger(path, { log: () => {} });
+    try {
+      assert.equal(ledger.getProjectFile('p', 'old')?.retention, 'project');
+    } finally { ledger.close(); }
+  }
+  assert.equal(verifySnapshot(path).get('schema_version'), '62');
+});
+
+test('file API distinguishes draft and drawer, pins in place and exposes missing attachments', async (t) => {
+  const { f, url, browser, get, post } = await consoleApp(t);
+  const pid = f.projectId;
+  const files = `/api/projects/${pid}/files`;
+  const upload = async (draft: boolean) => {
+    const response = await fetch(url + files, {
+      method: 'POST', headers: { ...browser, 'X-File-Name': 'shot.png', ...(draft ? { 'X-File-Draft': '1' } : {}) }, body: TINY_PNG,
+    });
+    assert.equal(response.status, 201);
+    return (await json(response)).file;
+  };
+  const draft = await upload(true);
+  const drawer = await upload(false);
+  const abandoned = await upload(true);
+  assert.equal(draft.is_ephemeral, true);
+  assert.equal(drawer.is_ephemeral, false);
+  const msg = await json(await post('/api/messages', { project_id: pid, text: 'look', attachment_ids: [draft.id, drawer.id] }));
+  const listed = (await json(await get(files))).files;
+  assert.equal(listed.find((file: {id: string}) => file.id === drawer.id).is_ephemeral, false);
+  assert.equal(listed.find((file: {id: string}) => file.id === draft.id).is_ephemeral, true);
+  const other = f.ledger.createProject({ name: 'other' }, USER);
+  assert.equal((await post(`/api/projects/${other}/files/${draft.id}/pin`, {})).status, 404);
+  for (let i = 0; i < 2; i++) {
+    const pinned = (await json(await post(`${files}/${draft.id}/pin`, {}))).file;
+    assert.equal(pinned.id, draft.id);
+    assert.equal(pinned.message_id, msg.id);
+    assert.equal(pinned.is_ephemeral, false);
+  }
+  f.force("UPDATE project_file SET created_at = '2000-01-01', updated_at = '2000-01-01' WHERE project_id = ?", pid);
+  createAcceptor({ ledger: f.ledger, dataDir: f.dir }).sweep();
+  assert.equal(f.ledger.getProjectFile(pid, abandoned.id), null);
+  assert.equal(readProjectFileBytes(f.dir, pid, abandoned.id), null);
+  assert.deepEqual(readProjectFileBytes(f.dir, pid, drawer.id), TINY_PNG);
+  assert.deepEqual(readProjectFileBytes(f.dir, pid, draft.id), TINY_PNG);
+  removeProjectFileBytes(f.dir, pid, drawer.id);
+  const conditional = await fetch(`${url}${files}/${drawer.id}/raw`, { headers: {
+    ...browser, 'If-None-Match': `"${f.ledger.getProjectFile(pid, drawer.id)!.sha256}"`,
+  } });
+  assert.equal(conditional.status, 404);
+  f.ledger.deleteProjectFile(pid, draft.id);
+  const conv = await json(await get(`/api/projects/${pid}/conversation`));
+  const message = conv.messages.find((m: {id: string}) => m.id === msg.id);
+  assert.deepEqual(message.expired_attachment_ids, [draft.id]);
+  assert.equal(message.attachments[0].unavailable, true);
+  assert.equal(message.attachments[0].name, drawer.name);
+  const event = hydrateMessageEvent(f.ledger, f.ledger.getMessage(msg.id), f.dir);
+  assert.deepEqual((event as typeof message).expired_attachment_ids, [draft.id]);
+  assert.equal((event as typeof message).attachments[0].unavailable, true);
+});
+
+test('worker raster uploads and routine docs share the API lifetime used for expiry', async (t) => {
+  const { f, get, post } = await consoleApp(t);
+  const projectId = f.projectId;
+  const files = `/api/projects/${projectId}/files`;
+  for (const [origin, kind, mime, ephemeral] of [
+    ['worker','upload','image/png',true], ['worker','upload','application/pdf',false],
+    ['worker','doc','text/plain',true], ['worker','doc','image/png',false],
+    ['worker','doc','image/svg+xml',false], ['worker','doc','text/html',false],
+    ['worker','artifact','image/svg+xml',false], ['router','artifact','text/html',false], ['router','doc','text/plain',false],
+  ] as const) {
+    const row = f.ledger.createProjectFile({ projectId, name: 'sample', size: 1, sha256: 'h', origin, kind, mime });
+    writeProjectFileBytes(f.dir, projectId, row.id, Buffer.from('x'));
+    const summary = (await json(await get(files))).files.find((file: {id: string}) => file.id === row.id);
+    assert.equal(summary.is_ephemeral, ephemeral, `${origin}/${kind}/${mime}`);
+    if (ephemeral) {
+      const pinned = (await json(await post(`${files}/${row.id}/pin`, {}))).file;
+      assert.equal(pinned.is_ephemeral, false);
+      assert.equal(pinned.origin, origin);
+      assert.equal(pinned.kind, kind);
+    }
   }
 });
