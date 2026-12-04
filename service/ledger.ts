@@ -287,8 +287,9 @@ export interface TaskRow {
   pool_id?: string | null;
   target_labels_json?: string | null;
   prefer_machine_id?: string | null;
-  // The logins the Router asked to try first, in its order, with why (roles-and-tiers.md):
-  // a TaskPrefer as JSON; null when it asked for none. A preference, never a pin.
+  // What the Task asks of placement beyond its tier (roles-and-tiers.md, shared/tasks.ts):
+  // the executor to try first, and the retired Router list, as JSON; null when it asks for
+  // neither. A preference, never a pin.
   prefer_json: string | null;
   priority: number;
   state: TaskState;
@@ -664,7 +665,7 @@ export interface MachineLoginRecord extends Login {
 }
 
 // How much of one quota window of a login is used, as an executor last said.
-interface UsageWindow {
+export interface UsageWindow {
   window: string;
   // 0 to 1.
   used: number;
@@ -1684,18 +1685,35 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return { tier: override.tier, reason };
   }
 
-  // A preference as it is stored (roles-and-tiers.md): one or more existing logins, with
-  // optional reason.
-  function preferOf(prefer: { loginIds: readonly string[]; reason?: string | null } | null | undefined): TaskPrefer | null {
+  // A preference as it is stored (roles-and-tiers.md, shared/tasks.ts): the executor to try
+  // first, and the retired Router list with its reason. `held` is the preference the Task
+  // carries now, so that naming only one of the two keeps the other. Both fields left empty:
+  // nothing to prefer, which is what clears it.
+  function preferOf(
+    prefer: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null | undefined,
+    held: TaskPrefer | null = null,
+  ): TaskPrefer | null {
     if (prefer === undefined || prefer === null) return null;
-    if (!Array.isArray(prefer.loginIds) || prefer.loginIds.length === 0) throw new InputError('优先名单至少要有一个登录');
-    const reason = typeof prefer.reason === 'string' ? prefer.reason.trim() : '';
-    const ids = [...new Set(prefer.loginIds)];
+    const given = prefer.loginIds;
+    if (given !== undefined && !Array.isArray(given)) throw new InputError('优先名单里的登录编号不对');
+    const ids = given === undefined ? [...(held?.login_ids ?? [])] : [...new Set(given)];
     for (const id of ids) {
       if (typeof id !== 'string' || id === '') throw new InputError('优先名单里的登录编号不对');
       if (!loginExists(id)) throw new InputError(`${loginName(id)} 不存在`);
     }
-    return { login_ids: ids, reason };
+    const reason = prefer.reason === undefined
+      ? (given === undefined ? held?.reason ?? '' : '')
+      : (typeof prefer.reason === 'string' ? prefer.reason.trim() : '');
+    const executor = prefer.executor === undefined
+      ? held?.executor
+      : (typeof prefer.executor === 'string' && prefer.executor.trim() !== '' ? prefer.executor.trim() : undefined);
+    if (ids.length === 0 && executor === undefined) {
+      // Naming neither leaves nothing to prefer. A caller that sent an empty list asked for
+      // something; a bare clear of a preference that was never set is nothing to do.
+      if (given !== undefined || prefer.executor === undefined) throw new InputError('优先名单至少要有一个登录，或指定一个偏好执行器');
+      return null;
+    }
+    return { login_ids: ids, reason, ...(executor === undefined ? {} : { executor }) };
   }
 
   // The one way back from 待验收 to the queue: a note for the next round, as an input, and
@@ -4921,8 +4939,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         independentReview?: boolean;
         reviewFocus?: string | null;
         ownerAcceptRequired?: boolean;
-        // The logins its next rounds try first, in the Router's order, with why.
-        prefer?: { loginIds: readonly string[]; reason?: string | null } | null;
+        // The executor its next rounds try first, and the retired Router login list with why.
+        prefer?: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null;
         priority?: number;
         // For a review: the Task under review, the round and revision the service took its
         // files over for, the registration that taking made, and the commit the round
@@ -5088,9 +5106,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         reviewFocus?: string | null;
         ownerAcceptRequired?: boolean;
         expectedRevision?: number;
-        // The logins its next rounds try first, in the Router's order; null takes it off.
+        // The executor its next rounds try first, and the retired Router login list; null
+        // takes the whole preference off, a bare `executor: null` only the executor.
         // Like the pin, it is not part of what the Task asks: no new revision.
-        prefer?: { loginIds: readonly string[]; reason?: string | null } | null;
+        prefer?: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null;
         priority?: number;
         // The skills its rounds follow, in full; an empty list names none. Part of what the
         // Task asks, like its goal: changing it is a new revision.
@@ -5137,7 +5156,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (ctx.actor !== 'console' && ((task.independent_review && !nextReview) || (task.owner_accept_required && !nextOwner))) {
           throw new InputError('只有主人能放宽已要求的复核或人工验收');
         }
-        const prefer = patch.prefer === undefined ? undefined : preferOf(patch.prefer);
+        const prefer = patch.prefer === undefined ? undefined : preferOf(patch.prefer, parseTaskPrefer(task.prefer_json));
         const normalizedPoolId = normalizePoolIdOpt(patch.poolId);
         const nextPoolId = normalizedPoolId === undefined ? (task.pool_id ?? null) : normalizedPoolId;
         const nextTargetLabelsJson = patch.targetLabels === undefined

@@ -17,7 +17,8 @@ import {
 import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
-import { loginRefused, namedSkillsOf, neverStarted, restingUntil, usageNow, workerNeverRan } from './ledger.ts';
+import { loginRefused, namedSkillsOf, neverStarted, workerNeverRan } from './ledger.ts';
+import { quotaPeersOf } from './quota-group.ts';
 import type { Candidate, Wait } from './pick.ts';
 import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
@@ -28,6 +29,7 @@ import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier, type TierId } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
+import { parseTaskPrefer } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
@@ -723,11 +725,17 @@ export function createDispatcher(options: DispatcherOptions) {
   // machine: a stop, a pause, degraded mode or an inventory may have begun meanwhile.
   const sending = (): boolean => !stopping.signal.aborted && ledger.dispatchConditions().canDispatch;
 
-  const picking = () => ({
+  const picking = (preferExecutor?: string) => ({
     now: now(),
     lead: options.frontLead(),
     warnAt: options.usageWarnAt(),
+    ...(preferExecutor === undefined ? {} : { preferExecutor }),
   });
+
+  // The executor a Task asks to try first, as it stored it (docs/design/roles-and-tiers.md):
+  // a soft preference the pick drops in silence when nothing in the winning slot matches.
+  const preferredExecutorOf = (task: Pick<TaskRow, 'prefer_json'>): string | undefined =>
+    parseTaskPrefer(task.prefer_json)?.executor;
 
   // Logical-account priority slots for this task's tier: project-level slot override first,
   // legacy linear project dispatch_order falls back to linear mode, otherwise global slots.
@@ -813,76 +821,23 @@ export function createDispatcher(options: DispatcherOptions) {
     const at = now();
     const active = ledger.listActiveRunsMeta().filter((run) => run.id !== except);
     const states = ledger.loginStates();
-    // Propagate verified subscription-level rest/usage across logins sharing the same
-    // `(executor, quotaOwner|organizationId)` so exhausting a centralized or machine login
-    // immediately triggers quota failover on pool logins sharing that subscription (and vice versa).
-    const allKnownLogins = logins.list();
-    const peerRestByOwner = new Map<string, number>();
-    const peerWindowsByOwner = new Map<string, ReturnType<typeof usageNow>>();
-    const ownerKeysOf = (executor: string, state: ReturnType<typeof states.get>): string[] => {
-      const id = state?.identity;
-      if (!id) return [];
-      const keys: string[] = [];
-      if (id.quotaOwner?.trim()) keys.push(`${executor}:owner:${id.quotaOwner.trim()}`);
-      if (id.organizationId?.trim()) keys.push(`${executor}:org:${id.organizationId.trim()}`);
-      return keys;
-    };
-    const mergeUsageWindow = (
-      prev: ReturnType<typeof usageNow>[number] | undefined,
-      next: ReturnType<typeof usageNow>[number],
-    ): ReturnType<typeof usageNow>[number] => {
-      if (!prev) return next;
-      const prevReset = prev.resets_at ? Date.parse(prev.resets_at) : NaN;
-      const nextReset = next.resets_at ? Date.parse(next.resets_at) : NaN;
-      const sameCycle = (Number.isNaN(prevReset) && Number.isNaN(nextReset))
-        || (!Number.isNaN(prevReset) && !Number.isNaN(nextReset) && Math.abs(prevReset - nextReset) <= 10 * 60_000);
-      if (sameCycle) {
-        // Within the same subscription window cycle, usage is monotonic: keep the peak used
-        // so a stale peer report cannot mask another peer's exhaustion.
-        return next.used > prev.used ? next : prev;
-      }
-      if (!Number.isNaN(nextReset) && !Number.isNaN(prevReset)) {
-        return nextReset > prevReset ? next : prev;
-      }
-      return Date.parse(next.at) >= Date.parse(prev.at) ? next : prev;
-    };
-    for (const each of allKnownLogins) {
-      const st = states.get(each.id);
-      if (!st) continue;
-      const keys = ownerKeysOf(each.executor, st);
-      if (keys.length === 0) continue;
-      const r = restingUntil(st, at);
-      const wins = usageNow(st, at);
-      for (const key of keys) {
-        if (r !== undefined) {
-          const prev = peerRestByOwner.get(key);
-          if (prev === undefined || r > prev) peerRestByOwner.set(key, r);
-        }
-        if (wins.length > 0) {
-          const merged = new Map((peerWindowsByOwner.get(key) ?? []).map((w) => [w.window, w]));
-          for (const w of wins) {
-            merged.set(w.window, mergeUsageWindow(merged.get(w.window), w));
-          }
-          peerWindowsByOwner.set(key, [...merged.values()]);
-        }
-      }
-    }
+    // Verified subscription-level rest/usage is shared across logins of the same
+    // `(executor, quotaOwner|organizationId)`, so exhausting a centralized or machine login
+    // immediately triggers quota failover on pool logins sharing that subscription (and vice
+    // versa). The merge itself lives in `service/quota-group.ts`, where the tools read it too.
+    const peers = quotaPeersOf(
+      logins.list().map((each) => ({ executor: each.executor, state: states.get(each.id) })),
+      at,
+    );
     return candidates.map((login) => {
       const state = states.get(login.id);
-      const keys = ownerKeysOf(login.executor, state);
-      let rest = restingUntil(state, at);
-      const mergedWindows = new Map(usageNow(state, at).map((w) => [w.window, w]));
-      for (const key of keys) {
-        const peerRest = peerRestByOwner.get(key);
-        if (peerRest !== undefined && (rest === undefined || peerRest > rest)) rest = peerRest;
-        for (const w of peerWindowsByOwner.get(key) ?? []) {
-          mergedWindows.set(w.window, mergeUsageWindow(mergedWindows.get(w.window), w));
-        }
-      }
-      const q = quotaPressureOf([...mergedWindows.values()], at);
+      const { windows, restUntil } = peers.of(login.executor, state);
+      const rest = restUntil;
+      const q = quotaPressureOf(windows, at);
       const slot = slotOf(login, tierSlots, states, tier);
       return {
         id: login.id,
+        executor: login.executor,
         active: active.filter((run) => run.login_id === login.id).length,
         ...(login.maxRuns === undefined ? {} : { maxRuns: login.maxRuns }),
         ...(rest === undefined ? {} : { restUntil: rest }),
@@ -983,9 +938,10 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const groups: PlacementGroup[] = grouped ? groupsOf(task, candidates) : [{ logins: [...candidates], placedBy: 'order' }];
+    const preferExecutor = preferredExecutorOf(task);
     for (const { logins: group, placedBy } of groups) {
       for (;;) {
-        const choice = pickLogin(standing(group, without, except, slots, tier), picking());
+        const choice = pickLogin(standing(group, without, except, slots, tier), picking(preferExecutor));
         if ('wait' in choice) break;
         const login = group.find(({ id }) => id === choice.pick)!;
         const machine = await machineFor(login, task, forContinuation);

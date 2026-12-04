@@ -1,0 +1,97 @@
+// One reading of a subscription's quota, for everyone who asks about it
+// (docs/design/usage.md §3, docs/design/roles-and-tiers.md): which logins share an owner, and
+// how their reports of one window combine. The dispatcher's pick, the Router's tools and the
+// usage page all read the figures from here, so a stale report on one machine's login cannot
+// hide a fresh one on another login of the same subscription.
+import type { ExecutorIdentity } from '../shared/logins.ts';
+import { restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
+
+export type QuotaOwnerKind = 'owner' | 'org';
+
+// The key of one owner of quota. Two logins of one executor with the same key are the same
+// subscription, whichever machine or pool holds them. JSON rather than a separator, so a
+// login id can never be mistaken for one of these.
+export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: string): string {
+  return JSON.stringify([executor, kind, value]);
+}
+
+// The owner keys of one login: the account's own (an opaque handle from the probe) and the
+// organization it belongs to. Nothing when the login has reported neither.
+export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undefined | null): string[] {
+  if (!identity) return [];
+  const keys: string[] = [];
+  const owner = identity.quotaOwner?.trim();
+  if (owner) keys.push(quotaOwnerKey(executor, 'owner', owner));
+  const organization = identity.organizationId?.trim();
+  if (organization) keys.push(quotaOwnerKey(executor, 'org', organization));
+  return keys;
+}
+
+// One window as two peers of a subscription report it, kept as the report that says more:
+// inside one cycle usage only grows, so the peak is kept and a stale peer cannot mask another
+// peer's exhaustion; across cycles the later cycle is the one that still says anything.
+export function mergeUsageWindow(prev: UsageWindow | undefined, next: UsageWindow): UsageWindow {
+  if (!prev) return next;
+  const prevReset = prev.resets_at ? Date.parse(prev.resets_at) : NaN;
+  const nextReset = next.resets_at ? Date.parse(next.resets_at) : NaN;
+  const sameCycle = (Number.isNaN(prevReset) && Number.isNaN(nextReset))
+    || (!Number.isNaN(prevReset) && !Number.isNaN(nextReset) && Math.abs(prevReset - nextReset) <= 10 * 60_000);
+  if (sameCycle) return next.used > prev.used ? next : prev;
+  if (!Number.isNaN(nextReset) && !Number.isNaN(prevReset)) return nextReset > prevReset ? next : prev;
+  return Date.parse(next.at) >= Date.parse(prev.at) ? next : prev;
+}
+
+// One login as the merge reads it: what its executor reported, and the identity that says
+// which subscription it belongs to.
+export interface QuotaPeer {
+  executor: string;
+  state: LoginState | undefined;
+}
+
+export interface MergedQuota {
+  // The subscription as it stands for this login: its own report, merged with every peer's.
+  windows: UsageWindow[];
+  // The latest rest among the peers of its subscriptions, in milliseconds.
+  restUntil?: number;
+}
+
+export interface QuotaPeers {
+  // One login's figures, merged with the peers of every subscription it shares.
+  of(executor: string, state: LoginState | undefined): MergedQuota;
+}
+
+// Every peer's report of one subscription, merged once: `of()` is then asked per login in the
+// same read, so a tick that asks about many logins merges each subscription once.
+export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeers {
+  const byKey = new Map<string, MergedQuota>();
+  for (const peer of peers) {
+    const keys = ownerKeysOf(peer.executor, peer.state?.identity);
+    if (keys.length === 0) continue;
+    const rest = restingUntil(peer.state, at);
+    const windows = usageNow(peer.state, at);
+    if (rest === undefined && windows.length === 0) continue;
+    for (const key of keys) {
+      const held = byKey.get(key) ?? { windows: [] };
+      if (rest !== undefined && (held.restUntil === undefined || rest > held.restUntil)) held.restUntil = rest;
+      if (windows.length > 0) {
+        const merged = new Map(held.windows.map((window) => [window.window, window]));
+        for (const window of windows) merged.set(window.window, mergeUsageWindow(merged.get(window.window), window));
+        held.windows = [...merged.values()];
+      }
+      byKey.set(key, held);
+    }
+  }
+  return {
+    of(executor: string, state: LoginState | undefined): MergedQuota {
+      const windows = new Map(usageNow(state, at).map((window) => [window.window, window]));
+      let rest = restingUntil(state, at);
+      for (const key of ownerKeysOf(executor, state?.identity)) {
+        const peer = byKey.get(key);
+        if (!peer) continue;
+        if (peer.restUntil !== undefined && (rest === undefined || peer.restUntil > rest)) rest = peer.restUntil;
+        for (const window of peer.windows) windows.set(window.window, mergeUsageWindow(windows.get(window.window), window));
+      }
+      return { windows: [...windows.values()], ...(rest === undefined ? {} : { restUntil: rest }) };
+    },
+  };
+}

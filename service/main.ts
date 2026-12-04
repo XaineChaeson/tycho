@@ -65,6 +65,7 @@ import { upgradeRunning, upgradeStarter } from '../cli/upgrade.ts';
 import { realSystem } from '../cli/system.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow } from './ledger.ts';
 import { openLedger, loginMissing, loginRefused, restingUntil, usageNow } from './ledger.ts';
+import { ownerKeysOf } from './quota-group.ts';
 import { ulid } from './ids.ts';
 import {
   isPreviewableArtifactMime,
@@ -90,7 +91,7 @@ import { startGitSyncTimer } from './git-sync-timer.ts';
 import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
-import { backupConfig, SETTINGS } from './settings.ts';
+import { backupConfig, DISPATCH_PRESETS_KEY, SETTINGS } from './settings.ts';
 import { createAccounts } from './accounts.ts';
 import { createClaudeLogin, type ClaudeLoginOptions } from './claude-login.ts';
 import { createCodexAuthBroker } from './codex-auth.ts';
@@ -845,6 +846,8 @@ export async function startService(options: ServiceOptions) {
       openRequestsPage: () => settings.get('router.openRequestsPage'),
       maxProjectFiles: () => settings.get('dispatch.maxProjectFiles'),
       maxProjectFilesMb: () => settings.get('dispatch.maxProjectFilesMb'),
+      // Read at each call, so a preset the owner registers now is usable in the next create_task.
+      dispatchPresets: () => settings.get(DISPATCH_PRESETS_KEY),
       onWakeScope: () => kickRouterAfterProposal?.(),
       inviteLimits: () => ({
         maxMachines: settings.get('node.inviteMaxMachines'), ttlMs: settings.get('node.inviteTtlMs'), maxTtlMs: SETTINGS['node.inviteTtlMs'].max,
@@ -1317,14 +1320,6 @@ export async function startService(options: ServiceOptions) {
       const now = Date.now();
       const allStates = ledger.loginStates();
       const allLogins = logins.list();
-      const ownerKeysOf = (exec: string, st: ReturnType<typeof allStates.get>): string[] => {
-        const id = st?.identity;
-        if (!id) return [];
-        const keys: string[] = [];
-        if (id.quotaOwner?.trim()) keys.push(`${exec}:owner:${id.quotaOwner.trim()}`);
-        if (id.organizationId?.trim()) keys.push(`${exec}:org:${id.organizationId.trim()}`);
-        return keys;
-      };
       const exhaustedOwnerKeys = new Set<string>();
       const executorTotals = new Map<string, { total: number; exhausted: number }>();
       for (const each of allLogins) {
@@ -1338,7 +1333,7 @@ export async function startService(options: ServiceOptions) {
         if (bad) counter.exhausted += 1;
         executorTotals.set(each.executor, counter);
         if (resting || usedUp) {
-          for (const key of ownerKeysOf(each.executor, st)) exhaustedOwnerKeys.add(key);
+          for (const key of ownerKeysOf(each.executor, st?.identity)) exhaustedOwnerKeys.add(key);
         }
       }
       const isLoginExhausted = (loginId: string, exec: string): boolean => {
@@ -1346,7 +1341,7 @@ export async function startService(options: ServiceOptions) {
         if (loginRefused(st, ledger.accountCredentialRef(loginId))) return true;
         if (restingUntil(st, now) !== undefined) return true;
         if (quotaUsedUp(usageNow(st, now))) return true;
-        return ownerKeysOf(exec, st).some((key) => exhaustedOwnerKeys.has(key));
+        return ownerKeysOf(exec, st?.identity).some((key) => exhaustedOwnerKeys.has(key));
       };
 
       let inheritedExecutor: RemoteRouterExecutor | null = null;

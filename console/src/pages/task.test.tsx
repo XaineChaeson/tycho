@@ -1681,6 +1681,19 @@ test('the page shows the Router’s preference, its reason, and which group plac
   expect(screen.getByText('分配方式：审阅分散')).toBeInTheDocument();
 });
 
+// A Task that names a soft executor only, with no login list behind it: it must say the
+// executor it tries first rather than an empty "preferred logins" row (roles-and-tiers.md).
+test('a Task that only prefers an executor says so, instead of an empty preference list', async () => {
+  open('#/task/task', site({
+    task: aTask({ state: 'queued', prefer: { executor: 'codex', login_ids: [], reason: '' } }),
+  }));
+  await loaded();
+  expect(screen.getByText('偏好执行器')).toBeInTheDocument();
+  expect(screen.getByText('codex')).toBeInTheDocument();
+  expect(screen.queryByText('优先名单')).toBeNull();
+  expect(screen.queryByText(/^理由：/)).toBeNull();
+});
+
 // docs/design/console.md, 数据怎么保持新: a round that is over and was read whole never changes
 // again. Opened again, its record is drawn in the page's first draw and not read again; a round
 // judged gone with its output unread may still have some to show, and is read again.

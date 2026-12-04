@@ -469,7 +469,7 @@
   "tsk.details.reasonLine": "Reason: {reason}",
   "tsk.details.preferList": "Preferred logins",
   "tsk.details.preferListSep": ", ",
-  "tsk.details.preferListEmpty": "(empty, uses default dispatch order)",
+  "tsk.details.preferExecutor": "Preferred executor",
   "tsk.details.currentGoalAndAcceptance": "Current goal & acceptance criteria",
   "tsk.details.techTitle": "Technical details",
   "tsk.details.taskId": "Task ID",

@@ -469,7 +469,7 @@
   "tsk.details.reasonLine": "理由：{reason}",
   "tsk.details.preferList": "优先名单",
   "tsk.details.preferListSep": "、",
-  "tsk.details.preferListEmpty": "（空的，按派发顺序）",
+  "tsk.details.preferExecutor": "偏好执行器",
   "tsk.details.currentGoalAndAcceptance": "现在的目标与验收标准",
   "tsk.details.techTitle": "技术细节",
   "tsk.details.taskId": "任务编号",
