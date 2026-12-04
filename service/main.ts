@@ -424,7 +424,8 @@ export async function startService(options: ServiceOptions) {
     teardown.unshift(['关闭账本', () => ledger.close()]);
     // Abort Git immediately, including requests made while the Host is starting.
     // The teardown step drains their cleanup before closing the database.
-    const stopGit = () => Promise.all([ledger.skillSources.stop(), ledger.wiki.stopBackground()]);
+    const gitStops = [() => ledger.skillSources.stop(), () => ledger.wiki.stopBackground()];
+    const stopGit = () => Promise.all(gitStops.map(stop => stop()));
     let gitStopped: ReturnType<typeof stopGit> | undefined;
     stopRequest.signal.addEventListener('abort', () => { gitStopped = stopGit(); }, { once: true });
     teardown.unshift(['等待 Git 同步收尾', async () => { await gitStopped; }]);
@@ -2323,9 +2324,7 @@ export async function startService(options: ServiceOptions) {
         if (r.error) log(`技能源「${r.source.name}」自动同步失败：${r.error}`);
       }
     }, log);
-    teardown.unshift(['停下 Git 定期同步', async () => {
-      await Promise.all([stopSkillPoll(), stopWikiPatrol()]);
-    }]);
+    gitStops.push(stopSkillPoll, stopWikiPatrol);
     notify.started(settings.get('wecom.botId'));
     void backups?.start();
     models.start();
