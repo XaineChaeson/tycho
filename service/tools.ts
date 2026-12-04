@@ -127,7 +127,7 @@ interface ToolOptions {
   // what its project grants.
   release?: (runId: string, chosen: ReleaseFile, ctx: Ctx) => { started: boolean; version: string };
   // Whether a machine is connected now (and optional command delivery for retire_pool_node).
-  nodes?: Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'send' | 'reportedCapabilities' | 'reportedAutoUpdate'>>;
+  nodes?: Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'send' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'refusesProtocol'>>;
   // What a machine last said about the version it runs, and this host's own version, for
   // list_machines (docs/design/nodes.md §1.4). Absent in a test that does not ask about it.
   nodeRelease?: { host: string; reported: (machineId: string) => NodeReleaseHeld | null };
@@ -861,9 +861,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
         const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
         const lastActivityMap = typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined;
+        const retainedMap = typeof ledger.retainedMachinesByUid === 'function' ? ledger.retainedMachinesByUid() : undefined;
         return json(allowed.map((machine) => {
           const rounds = roundsMap ? (roundsMap.get(machine.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(machine.id);
-          const ends = machine.ephemeral === true ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread) : undefined;
+          const ends = machine.ephemeral === true
+            ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread, retainedMap?.get(machine.uid) ?? null)
+            : undefined;
           const nodeLocalSkills = localSkills?.(machine.id);
           const unfinished = unfinishedMap ? (unfinishedMap.get(machine.id) ?? []) : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
           const lastActivity = lastActivityMap ? (lastActivityMap.get(machine.id) ?? null) : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
@@ -915,7 +918,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               host: m.host,
               tycho: nodeReleaseText(nodeRelease?.reported(m.id), nodeRelease?.host),
               pool_version: poolMemberVersion({ connected, left_at: m.leftAt, drain_at: m.drainAt,
-                release: nodeRelease?.reported(m.id), auto_update: nodes?.reportedAutoUpdate?.(m.id) }, nodeRelease?.host),
+                release: nodeRelease?.reported(m.id), auto_update: nodes?.reportedAutoUpdate?.(m.id),
+                protocol_mismatch: nodes?.refusesProtocol?.(m.id) ?? false }, nodeRelease?.host),
               capabilities: nodes?.reportedCapabilities?.(m.id) ?? null,
               auto_update: nodes?.reportedAutoUpdate?.(m.id) ?? null,
               connected,

@@ -97,12 +97,12 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
 
 1. **客观事实暴露（`list_pools` 工具 + 增强 `list_machines` + 控制台）**：
    - 池汇总：`online_nodes`、`idle_nodes`、`busy_nodes`、`max_nodes`、`trust_local_executors`、当前排队等待该池的任务数；
-   - 仍在池内的成员按与主机版本不一致、未上报两种情况分别计数（`outdated_nodes`、`unreported_nodes`）。成员的 `tycho`、`auto_update` 和 `capabilities` 说明版本、实际跟版模式和托管 HTTPS 取源等能力。
-   - 节点明细：`id`、`pool_id`、`labels`、`external_id`、`transport`、`connected`、`active_runs`、`idle_since`（最近一次空闲开始时间）、`unfinished_tasks`（最后运行在该节点上且仍处于 `waiting_person`/`paused`/`stopped`/`held` 的未收口任务列表）。
+   - 仍在池内的成员按版本状态分级计数：`outdated_nodes` 仅计真需人工介入的换版失败（`failed`）或 `NODE_PROTOCOL` 协议不兼容（`protocol_mismatch`），协议兼容且 `auto_update === false`（如 `--ephemeral` 短命容器）的补丁/小版本落后记为低噪中性 `behind_compat`（「随下次启动更新」），不计入 `outdated_nodes`；未上报版本的在线成员计入 `unreported_nodes`。成员的 `tycho`、`auto_update` 和 `capabilities` 说明版本、实际跟版模式和托管 HTTPS 取源等能力。
+   - 节点明细：`id`、`pool_id`、`labels`、`external_id`、`transport`、`connected`、`active_runs`、`idle_since`（最近一次空闲开始时间）、`unfinished_tasks`（最后运行在该节点上且未 `done`/`abandoned` 的任务列表；控制台橙色「未收口任务」徽章排除 `running` 并提供点击跳转 `#/task/:id` 的明细弹窗，退池安全闸门仍拦截全部未结束任务含 `running`）。
 2. **受保护的显式退池（`retire_pool_node(machine_id, reason?, force?)` + 控制台退役按钮）**：
-   - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`，默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；
+   - **安全闸门**：若节点存在 `active_runs > 0` 或 `unfinished_tasks.length > 0`（含 `running`），默认拒绝退池并返回具体任务清单，防止误删未验收/待拍板的开发进度；仅在 `force: true`（或主人二次确认）时强制排空退池；
    - 放行后标记 `drain_at` 并向客户端下发 `retire` 指令，客户端答复后执行 `POST /api/node/leave`、清空临时令牌并退出 0；
-   - 返回 `{ machine_id, pool_id, external_id, retired: true }`，便于主人或负责人按自身规范知识继续清理外部资源，并在完成后调用 `confirm_machine_destroyed(machine_id)` 关闭“销毁未确认”提示。
+   - 返回 `{ machine_id, pool_id, external_id, retired: true }`，便于主人或负责人按自身规范知识继续清理外部资源：销毁后可调用 `confirm_machine_destroyed(machine_id)` / `POST /api/machines/:id/destroyed` 确认已销毁；刻意保留的共享容器可通过 `POST /api/machines/:id/retained`（控制台「保留外部实例（不再提醒）」，以 `machine.external_retained` 记入既有 `change` 审计表，不篡改 `destroyed_at`）关闭待确认销毁提示。
 3. **池化任务直接派到目标。** 总控或分管按任务目标、档位、机器和标签选择派发范围，独立复核按绑定产物选择执行器。
 
 ---

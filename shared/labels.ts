@@ -89,6 +89,7 @@ export const ACTION_TEXT: Readonly<Record<string, string>> = localeMap({
   'machine.leave_destroyed': 'sh.labels.action.machine.leave_destroyed',
   'machine.revoke': 'sh.labels.action.machine.revoke',
   'machine.destroyed': 'sh.labels.action.machine.destroyed',
+  'machine.external_retained': 'sh.labels.action.machine.external_retained',
   'task.create': 'sh.labels.action.task.create',
   'task.update': 'sh.labels.action.task.update',
   // The owner picked the machine of a folder source the migration could not name (§8.8): the
@@ -899,6 +900,8 @@ export interface MachineEnds {
   left_reason: 'leave' | 'revoked' | 'destroyed' | null;
   destroyed_at: string | null;
   destroyed_by: string | null;
+  retained_at?: string | null;
+  retained_by?: string | null;
   // Its rounds that ended judged gone: their output never comes back, so its evidence is
   // never confirmed, and that is not something still to wait for.
   lost_rounds: number;
@@ -964,10 +967,12 @@ export function machineEndLines(ends: MachineEnds, now: Date = new Date()): Mach
     {
       key: 'destroyed',
       label: t('sh.labels.machineEnd.destroyed.label'),
-      done: ends.destroyed_at !== null,
-      text: ends.destroyed_at === null
-        ? t('sh.labels.machineEnd.destroyed.pending')
-        : t('sh.labels.machineEnd.destroyed.confirmed', { at: at(ends.destroyed_at), by: ends.destroyed_by ?? '—' }),
+      done: ends.destroyed_at !== null || (ends.retained_at ?? null) !== null,
+      text: ends.destroyed_at !== null
+        ? t('sh.labels.machineEnd.destroyed.confirmed', { at: at(ends.destroyed_at), by: ends.destroyed_by ?? '—' })
+        : ends.retained_at
+          ? t('sh.labels.machineEnd.destroyed.retained', { at: at(ends.retained_at), by: ends.retained_by ?? '—' })
+          : t('sh.labels.machineEnd.destroyed.pending'),
     },
   ];
 }

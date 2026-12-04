@@ -73,9 +73,22 @@ const SERVICE_MANAGER_LABELS: Readonly<Record<ServiceObservation['manager'], str
   unsupported: 'sh.serviceManager.manager.unsupported',
 });
 
-export function serviceObservationText(service: ServiceObservation): string {
+export interface ServiceObservationOptions {
+  connected?: boolean;
+}
+
+// A connected machine whose system-service unit is installed but inactive is running outside
+// the service manager (for example, launched manually), not down.
+export function isUnmanagedOnlineService(service: ServiceObservation, connected: boolean | undefined): boolean {
+  return connected === true && !service.problem && service.installed === true && service.running === false;
+}
+
+export function serviceObservationText(service: ServiceObservation, options?: ServiceObservationOptions): string {
   const role = service.role === 'node' ? t('sh.serviceManager.role.node') : t('sh.serviceManager.role.host');
   const manager = SERVICE_MANAGER_LABELS[service.manager];
+  if (isUnmanagedOnlineService(service, options?.connected)) {
+    return t('sh.serviceManager.unmanagedOnline', { role, manager });
+  }
   const installed = service.installed === null
     ? t('sh.serviceManager.installed.unknown')
     : service.installed ? t('sh.serviceManager.installed.yes') : t('sh.serviceManager.installed.no');

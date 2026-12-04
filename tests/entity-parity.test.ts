@@ -161,7 +161,7 @@ test('pool and sidebar count the same two intervention rows across a mixed fleet
   const release = (state: 'failed' | 'waiting' | null) => ({ version: '0.2.61', at,
     upgrade: state ? { state, target, detail: state === 'failed' ? '校验失败' : '轮次进行中' } : null });
   const records = [
-    ['gpu-image', 'launcher'], ['gpu-failed', 'failed'], ['gpu-busy', 'waiting'], ['gpu-offline', 'inactive'],
+    ['gpu-proto', 'protocol_mismatch'], ['gpu-image', 'behind_compat'], ['gpu-failed', 'failed'], ['gpu-busy', 'waiting'], ['gpu-offline', 'inactive'],
     ['gpu-retiring', 'inactive'], ['gpu-quiet', 'unreported'], ['gpu-current', 'synced'], ['gpu-gone', null],
   ] as const;
   f.ledger.nodePools.createPool({ id: 'compute', name: '计算节点' }, USER);
@@ -173,9 +173,10 @@ test('pool and sidebar count the same two intervention rows across a mixed fleet
   }
   const nodes = {
     ...createNodes({ ...NODES_TUNED, ledger: f.ledger }),
-    connected: (id: string) => id !== 'gpu-offline',
+    connected: (id: string) => id !== 'gpu-offline' && id !== 'gpu-proto',
+    refusesProtocol: (id: string) => id === 'gpu-proto',
     reportedAutoUpdate: (id: string) => id !== 'gpu-image',
-    reportedRelease: (id: string) => id === 'gpu-quiet' ? null : id === 'gpu-current' ? { version: target, at, upgrade: null }
+    reportedRelease: (id: string) => id === 'gpu-quiet' || id === 'gpu-proto' ? null : id === 'gpu-current' ? { version: target, at, upgrade: null }
       : release(id === 'gpu-busy' ? 'waiting' : id === 'gpu-failed' ? 'failed' : null),
   };
   const app = await consoleApp(t, { f, nodes, releases: { version: target, dataDir: f.dir, last: () => null,

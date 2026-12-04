@@ -921,6 +921,7 @@ export interface UnfinishedTaskRef {
   task_id: string;
   title: string;
   state: string;
+  project_id?: string | null;
 }
 
 export interface NodePool {

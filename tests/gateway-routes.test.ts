@@ -378,6 +378,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'DELETE /api/pools/:id/token',
     'POST /api/machines/:id/retire',
     'POST /api/machines/:id/destroyed',
+    'POST /api/machines/:id/retained',
     // Git Domain LLM Wiki management, indexing, push, patrol, grants, and proposals.
     'GET /api/wiki',
     'GET /api/wiki/search',
