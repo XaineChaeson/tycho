@@ -152,10 +152,12 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 | --- | --- | --- |
 | `list_wiki` | 列出本项目可读的 Wiki 库（固定提交、页数、目录前缀与写策略）与各库常驻页索引；授权开了 `read_all_rooms` 且 `path_prefix` 点名别的项目房间时，只读返回该房间的页面清单（含按需页） | `read` |
 | `search_wiki` | 在授权范围内按文字检索（FTS5 词法检索与直接命中融合），只给摘要与引用；显式传 `include_other_rooms` 或点名别的项目房间时，只有 `read_all_rooms` 开了才放行 | `read` |
-| `read_wiki` | 按 `wiki:<vault_id>/<页面编号或路径>[@commit]` 读正文、人类锁定区块、链接与生效写策略；引用指向别的项目房间时，只有 `read_all_rooms` 开了才放行只读 | `read` |
-| `write_wiki` | 按 `upsert` / `deprecate` 提交页面，返回 `mode: committed` 或 `mode: proposed`。共享页缺少维护者或适用范围时附带 `warnings`；跨项目房间的写入一律拒绝，与 `read_all_rooms` 无关 | `write` |
+| `read_wiki` | 按 `wiki:<vault_id>/<页面编号或路径>[@commit]` 读正文、元数据、人类锁定区块、链接与生效写策略。`raw_frontmatter` 给出该版本分隔线之间的完整 YAML，含自定义字段。读别的项目房间须有 `read_all_rooms` 授权 | `read` |
+| `write_wiki` | 按 `upsert` / `deprecate` 提交页面，返回 `mode: committed` 或 `mode: proposed`。更新继承省略的 frontmatter 字段。共享页缺少维护者或适用范围时附带 `warnings`，跨项目房间的写入一律拒绝 | `write` |
 
 项目来自调用方，不由工具参数放宽；复核轮只给 `read`。
+
+更新页面时，用 `read_wiki` 返回的 `base_content_sha256` 提交新正文，并保留全部人类锁定区原文。只在 frontmatter 中填写要改的字段，例如 `search_phrases: []` 清空检索短语，`review_after: null` 清除复核日期。已有的页面编号、维护者和适用范围有各自的保护规则，见[写入与审批](../design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
 
 负责人的编排 MCP 还提供任务与机器操作。常驻执行线程用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，用 `continue_task` 续跑。退池时可传 `keep_external: true`，已注销节点可用 `confirm_machine_retained` 登记保留外部实例。详见[执行线程与验收](architecture.md#一项任务怎样通过验收)和[算力池节点](accounts-and-nodes.md)。
 

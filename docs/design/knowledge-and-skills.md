@@ -96,7 +96,9 @@
 
 写入口只有两个，说的是同一套判定：Worker 和总控的 `write_wiki`（`service/library.ts`），以及控制台的 `POST /api/wiki/proposals`。参数是 `vault_id`（不填就用默认或唯一可写的那份，`writableVaultFor`）、`path`、`content`、`rationale`、`base_content_sha256`、`base_mutation_version`；废弃时用 `action: deprecate` 加 `superseded_by`。
 
-提交和审批经 `checkUpdate` 归一化 `owner`、`scope`。项目房间的空 `owner` 优先沿用旧值，其次取可信提交者，空 `scope` 取房间编号。共享页省略字段时继承已有值，显式空值不能覆盖已有值。缺少 `scope` 时可从非空 `projects` 推导。仍有缺项时返回结构化 `warnings`，其中 `missing_fields` 标出缺项。同步外部 Git 只更新索引和报告。
+`read_wiki` 从获准的 Git 版本返回标准元数据与 `raw_frontmatter`。原始 YAML 保留解析字段之外的扩展键和写法。更新和审批在 `checkUpdate` 继承省略的顶层字段原文，然后用合并后的元数据检查页面编号、写策略和访问范围。显式提交的字段覆盖旧值，可选字段按各自语义接受 `[]` 或 `null`。
+
+项目房间的空 `owner` 优先沿用旧值，其次取可信提交者，空 `scope` 取房间编号。共享页的有效 `owner` 和 `scope` 受清空保护。缺少 `scope` 时可从非空 `projects` 推导。仍有缺项时返回结构化 `warnings`，其中 `missing_fields` 标出缺项。同步外部 Git 只更新索引和报告。
 
 写入依序过四道门禁（`service/wiki.ts` 的 `checkUpdate`）：
 

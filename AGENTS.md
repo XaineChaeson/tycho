@@ -43,7 +43,9 @@
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
-Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。待审提议凭 `base_commit` 里目标路径的 Git blob 与发布提交比较。其他路径提交后仍可审批，同一路径内容变化时标为过期。项目房间自动补齐，共享页省略时继承，显式清空已有有效值会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步更新索引、待审提议的冲突状态和巡检报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
+`read_wiki` 从获准的 Git 版本读取 `raw_frontmatter` 和标准元数据。Wiki 提交和审批在 `checkUpdate` 继承省略的元数据原文，再归一化 `owner`、`scope`。待审提议凭 `base_commit` 里目标路径的 Git blob 与发布提交比较。其他路径提交后仍可审批，同一路径内容变化时标为过期。项目房间自动补齐，共享页显式清空已有有效 `owner` 或 `scope` 会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步更新索引、待审提议的冲突状态和巡检报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
+
+`list_leads` 复用账本分管视图的可编辑配置，Wiki 前缀空值为 `[]`，未设置的默认目标和休眠天数为 `null`。编排和知识 MCP 共用 `service/tool-schema.ts` 校验和导出参数。nullable enum 的导出用 `anyOf` 表示合法非空枚举与 `null`，Gemini 对无枚举的可空字段沿用 `nullable: true`。
 
 聊天框引用的项目可见性、分页和固定提交读取约定见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
 

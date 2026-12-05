@@ -72,36 +72,38 @@ export function problem(schema: Schema, value: unknown, at: string): string | un
   return undefined;
 }
 
-export function toJsonSchema(schema: Schema): Record<string, unknown> {
+export function toJsonSchema(schema: Schema, dialect?: string): Record<string, unknown> {
   const { nullable, description, properties, items, ...rest } = schema;
   const base: Record<string, unknown> = { ...rest };
   if (base.enum === undefined) delete base.enum;
   if (properties !== undefined) {
     base.properties = Object.fromEntries(
-      Object.entries(properties).map(([key, prop]) => [key, toJsonSchema(prop)]),
+      Object.entries(properties).map(([key, prop]) => [key, toJsonSchema(prop, dialect)]),
     );
   }
   if (items !== undefined) {
-    base.items = toJsonSchema(items);
+    base.items = toJsonSchema(items, dialect);
   }
-  if (nullable) {
+  // Gemini's enum only takes strings. A separate branch admits null without weakening the enum.
+  if (nullable && (dialect !== 'openapi' || schema.enum !== undefined)) {
     return {
       anyOf: [base, { type: 'null' }],
       ...(description !== undefined ? { description } : {}),
     };
   }
+  if (nullable) base.nullable = true;
   if (description !== undefined) base.description = description;
   return base;
 }
 
-export function toJsonSchemaToolsList(result: unknown): unknown {
+export function toJsonSchemaToolsList(result: unknown, dialect?: string): unknown {
   if (!result || typeof result !== 'object' || !Array.isArray((result as { tools?: unknown }).tools)) return result;
   const payload = result as { tools: unknown[] };
   return {
     ...payload,
     tools: payload.tools.map((tool) => (
       tool && typeof tool === 'object' && 'inputSchema' in tool && tool.inputSchema && typeof tool.inputSchema === 'object'
-        ? { ...(tool as Record<string, unknown>), inputSchema: toJsonSchema(tool.inputSchema as Schema) }
+        ? { ...(tool as Record<string, unknown>), inputSchema: toJsonSchema(tool.inputSchema as Schema, dialect) }
         : tool
     )),
   };

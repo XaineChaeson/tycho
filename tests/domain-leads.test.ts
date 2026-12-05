@@ -1,3 +1,4 @@
+// Guards the two-level lead boundary and keeps the editable lead settings visible in MCP.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -305,6 +306,39 @@ test('routerMaterial aggregates leads for Project Router and scopes tasks + wiki
   assert.match(opsMat.text, /告警排查任务/);
   assert.equal(opsMat.text.includes('门户需求任务'), false);
   assert.equal(opsMat.text.includes('总控直派任务'), false);
+});
+
+test('list_leads returns the configuration accepted by ensure_lead and update_lead', async (t) => {
+  const f = fixture(t);
+  const tools = makeTools(f);
+  const here = { projectId: f.projectId };
+  f.ledger.nodePools.createPool({ id: 'pool-a', name: 'Pool A' }, USER);
+  f.ledger.setProjectSources(f.projectId, [{ kind: 'repo', url: 'https://example.test/ops.git' }], USER);
+  const [source] = f.ledger.projectSources(f.projectId);
+  const settings = {
+    wiki_prefixes: ['global/ops/'], default_pool_id: 'pool-a', default_source_id: source!.id,
+    offline_policy: 'fallback_host',
+  };
+  async function call(name: string, args: Record<string, unknown> = {}) {
+    const result = await tools.call(name, args, USER, here);
+    assert.equal(result.isError, undefined, result.content[0]!.text);
+    return JSON.parse(result.content[0]!.text);
+  }
+  async function check(expected: Record<string, unknown>) {
+    const { leads: [row] } = await call('list_leads');
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(row[key], value, key);
+  }
+
+  const { lead } = await call('ensure_lead', { name: '运维', charter: '负责运维', ...settings });
+  await check({ ...settings, default_machine_id: null, dormant_after_days: null, pinned: false });
+
+  const changed = { wiki_prefixes: ['global/alerts/'], default_pool_id: null, default_machine_id: 'h1', dormant_after_days: 21, pinned: true };
+  const { lead: updated } = await call('update_lead', { lead_id: lead.id, ...changed, default_pool_id: '' });
+  for (const key of Object.keys(changed)) assert.deepEqual(updated[key], changed[key as keyof typeof changed], key);
+  await check(changed);
+
+  await call('update_lead', { lead_id: lead.id, wiki_prefixes: [], default_machine_id: '', default_source_id: '' });
+  await check({ wiki_prefixes: [], default_pool_id: null, default_machine_id: null, default_source_id: null });
 });
 
 test('update_lead applies metadata in place, forbids grant/local_access mutation, and HTTP exposes lead_name + active_leads', async (t) => {

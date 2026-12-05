@@ -111,7 +111,7 @@ async function answer(endpoint: () => Endpoint, { method, params }: Request, sch
       return {};
     case 'tools/list': {
       const result = await forward(endpoint, { method: 'tools/list' });
-      return schemaDialect === 'openapi' ? result : toJsonSchemaToolsList(result);
+      return toJsonSchemaToolsList(result, schemaDialect);
     }
     case 'tools/call':
       // No retry: a proposal may have been taken. Its request_id is what makes a retry safe.
