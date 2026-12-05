@@ -335,6 +335,21 @@ test('a closed question says so and offers nothing to press', async () => {
   expect(within(card).queryByRole('button')).toBeNull();
 });
 
+test('a retired cross-project confirmation replays as a closed decision', async () => {
+  const approval = {
+    ...QUESTION, id: '08', state: 'closed', task_id: null,
+    task_title: '跨项目消息待确认：来自「行情研究」',
+    questions: [{ question: '同步周排期', options: ['批准投递并执行', '仅只读答复', '拒绝'] }],
+  };
+  open('#/projects/p1', withMessages([inbound('01', '早先的话')], (call) => (
+    call.path === '/api/approvals' ? { approvals: [approval] } : undefined
+  )));
+  const card = await screen.findByRole('region', { name: /跨项目消息待确认/ });
+  expect(card).toHaveTextContent('同步周排期');
+  expect(card).toHaveTextContent('问题已关闭');
+  expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+});
+
 test('sending shows the message at once, holds the box until the service has it, and Enter sends', async () => {
   const answer = deferred();
   const { user, calls } = open('#/projects/p1', (call) => (call.path === '/api/messages' && call.method === 'POST' ? answer.promise : undefined));

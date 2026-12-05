@@ -96,7 +96,6 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['work-long', `#/work/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
   ['task-long', `#/task/${at.long}`, (view) => view.getByRole('heading', { name: LONG_TITLE })],
   ['settings', '#/settings', (view) => view.getByRole('heading', { name: '设置', level: 1 })],
-  ['settings-messaging', '#/settings/project-messaging', (view) => view.getByRole('region', { name: '跨项目协作配置' })],
   ['accounts', '#/accounts', (view) => view.getByRole('heading', { level: 1, name: '账号' })],
   ['machines', '#/machines', (view) => view.getByRole('heading', { level: 1, name: '机器' })],
 ];
@@ -1127,24 +1126,20 @@ test('a hosted lead waiting for its machine can retry without restarting the pro
   expect((await response).ok()).toBe(true);
 });
 
-// docs/design/project-sessions.md §4: what the owner sets about cross-project messaging is one
-// document, read and written where they read it; the exchange itself is drawn at both ends of the
-// conversation — where it came from and how it ended.
-test('the cross-project policy is read and written in the console, and an exchange is drawn at both ends', async () => {
-  const policyOf = async (): Promise<Record<string, string>> =>
-    ((await (await page.request.get('/api/settings/project-messaging')).json()).policy.projects) as Record<string, string>;
+test('cross-project messages and receipts render without settings', async () => {
+  expect((await page.request.get('/api/settings/project-messaging')).status()).toBe(404);
   for (const size of [DESK, PHONE]) {
     await page.setViewportSize(size);
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme });
-      await page.goto('/#/settings/project-messaging');
-      const block = page.getByRole('region', { name: '跨项目协作配置' });
-      await expect(block.getByRole('switch', { name: '允许跨项目协作' })).toBeChecked();
-      await expect(block.getByText('最大跳数')).toHaveCount(0);
-      for (const name of ['试跑', '甲项目']) {
-        await expect(block.getByRole('combobox', { name: `${name} 的跨项目入站策略` })).toHaveValue('open');
-      }
-      expect(await block.evaluate((node) => node.scrollWidth - node.clientWidth), `${size.width} 宽时跨项目协作这一块横向溢出`).toBeLessThanOrEqual(1);
+      await page.goto('/#/settings');
+      await expect(page.getByRole('link', { name: 'GitHub', exact: true })).toBeVisible();
+      await expect(page.getByText('跨项目协作')).toHaveCount(0);
+      await page.goto(`/#/projects/${stage.project}/settings`);
+      const card = settingsOf('试跑');
+      await card.getByRole('tab', { name: '群聊与通知' }).click();
+      await expect(card.getByRole('tabpanel', { name: '群聊与通知' })).toBeVisible();
+      await expect(card.getByText('本项目的跨项目入站策略')).toHaveCount(0);
     }
     // The message this project was sent: the whole card, at a desk's width and a phone's.
     await page.goto(`/#/projects/${stage.project}`);
@@ -1166,20 +1161,6 @@ test('the cross-project policy is read and written in the console, and an exchan
   await page.emulateMedia({ colorScheme: 'light' });
   await page.setViewportSize(DESK);
 
-  // The project's own page writes the same one policy: changed here, kept by the service, read
-  // back after a reload, and put back the way the owner left it.
-  await page.goto(`/#/projects/${stage.project}/settings`);
-  const card = settingsOf('试跑');
-  await card.getByRole('tab', { name: /群聊与通知/ }).click();
-  const inbound = card.getByRole('combobox', { name: '本项目的跨项目入站策略' });
-  await expect(inbound).toHaveValue('open');
-  await inbound.selectOption('read_only');
-  await expect.poll(async () => (await policyOf())[stage.project]).toBe('read_only');
-  await page.reload();
-  await card.getByRole('tab', { name: /群聊与通知/ }).click();
-  await expect(inbound).toHaveValue('read_only');
-  await inbound.selectOption('open');
-  await expect.poll(async () => (await policyOf())[stage.project]).toBe(undefined);
 });
 
 test('logging out ends the session', async () => {

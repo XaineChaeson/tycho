@@ -72,10 +72,9 @@ export type { ToolResult } from './tool-schema.ts';
 // The project (and optional domain lead) a call was bound to (project-sessions §4, domain-leads §6):
 // derived strictly by the service from the process/turn token, never from anything the model sends.
 // A turn working another project's cross-project message carries what the Host itself stamped on
-// that message (project-sessions §4): where it came from and whether the target may act.
+// that message (project-sessions §4): its original trigger source.
 export interface CrossProjectTurn {
   origin: ProjectMessageOrigin;
-  readOnly: boolean;
 }
 
 export interface Scope {
@@ -2201,7 +2200,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'message_project',
-      description: `向另一个项目发消息，用于协作、信息同步、澄清和任务转交。能否投递由「设置 › 跨项目协作」的全局开关和对方的入站策略决定。Host 从账本判定触发源。外部入站或对方仅接收只读答复时，对方的写工具会被拒绝。对方回合结束后，答复会自动回到本项目收件箱并唤醒你，无需轮询或等待。${PROJECT_MESSAGE_CLOSURE}`,
+      description: `向另一个项目发消息，用于协作、信息同步、澄清和任务转交。同一主机的项目默认互通。Host 从账本判定触发源，外部不可信入站只允许查询和答复，其他来件按收件项目授权处理。对方回合结束后，答复会自动回到本项目收件箱并唤醒你，无需轮询或等待。${PROJECT_MESSAGE_CLOSURE}`,
       inputSchema: object({
         project: described('目标项目：项目 ID，或与项目列表里一字不差的名称（不能填本项目）'),
         message: described(`消息正文：要对方做什么、期望回答哪些要点（最多 ${PROJECT_MESSAGE_MAX_BYTES} 字节，UTF-8）`),
@@ -2213,16 +2212,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           ...(typeof summary === 'string' ? { summary } : {}),
           ...(typeof decision_id === 'string' ? { decision_id } : {}),
         }, ctx);
-        // The receiving project's owner decides first when its inbound policy is `confirm`: nothing
-        // is woken, and the owner's answer is what delivers or refuses.
-        if (res.message_id !== null) onWakeScope?.(res.target_project_id, null);
+        onWakeScope?.(res.target_project_id, null);
         return json({
-          delivered: res.message_id !== null,
-          pending_confirmation: res.pending_approval_id !== null,
+          delivered: true,
           delivery_id: res.delivery_id,
           target_project_id: res.target_project_id,
           target_project_name: res.target_project_name,
-          target_inbound: res.target_inbound,
           origin: res.origin,
           thread_id: res.thread_id,
           message_id: res.message_id,
@@ -2302,10 +2297,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
   const crossProjectRefusal = (name: string, here: Scope): string | undefined => {
-    const turn = here.crossProject;
-    if (!turn?.readOnly || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
-    const reason = turn.origin === 'external' ? '外部入站' : '收件项目仅允许只读答复';
-    return `本回合在只读模式下处理跨项目消息（${reason}），${name} 会写、派单或外发，被机械拒绝。`
+    if (here.crossProject?.origin !== 'external' || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
+    return `本回合在只读模式下处理外部入站的跨项目消息，${name} 会写、派单或外发，被机械拒绝。`
       + '只做只读查询并如实答复。确实需要写操作时用 ask_user 请主人拍板。';
   };
   const allowedInScope = (name: string, here: Scope): boolean => {

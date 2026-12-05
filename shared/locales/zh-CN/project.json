@@ -34,8 +34,6 @@
   "proj.msgReply.reason": "原因：{reason}",
   "proj.msgReply.truncated": "内容已截断，完整原文见来源项目的回复",
   "proj.msgReply.reveal": "回执正文",
-  "projMsg.inboundLabel": "本项目的跨项目入站策略",
-  "projMsg.inboundHint": "别的项目给本项目发消息时怎么处理：正常协作直接交给负责人；需我确认先问你；仅只读只回答不动手；拒收则一律不收。",
   "proj.dir.openService": "打开此服务",
   "proj.dir.lastReadAt": "上次读取于 {at}",
   "proj.dir.noCachedCatalog": "没有已读取的项目目录",

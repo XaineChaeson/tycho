@@ -7,7 +7,6 @@ import { Link } from 'react-router';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import { projectMessageTurnIsReadOnly } from '@shared/triggers.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
@@ -399,7 +398,7 @@ function CrossProjectBody({ label, text }: { label: string; text: string }) {
 function ProjectMessageCard({ item }: { item: Extract<Item, { kind: 'project_message' }> }) {
   const { t } = useI18n();
   const { meta } = item;
-  const readOnly = projectMessageTurnIsReadOnly('open', meta);
+  const external = meta.origin === 'external';
   const source = meta.from_project_name && meta.from_project_name !== meta.from_project_id ? meta.from_project_name : t('proj.msg.unknownProject');
   const statusKey = MESSAGE_STATUS_KEYS[item.state ?? ''];
   return (
@@ -407,8 +406,8 @@ function ProjectMessageCard({ item }: { item: Extract<Item, { kind: 'project_mes
       <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-medium">{t('proj.msg.badge', { name: source })}</span>
-          {meta.origin === 'external' ? <Badge tone="waiting">{t('proj.msg.origin.external')}</Badge> : null}
-          {readOnly ? <Badge tone="waiting">{t('proj.msg.readOnly')}</Badge> : null}
+          {external ? <Badge tone="waiting">{t('proj.msg.origin.external')}</Badge> : null}
+          {external || meta.read_only ? <Badge tone="waiting">{t('proj.msg.readOnly')}</Badge> : null}
           {statusKey ? (
             <Badge tone={item.state === 'processed' ? 'success' : item.state === 'processing' ? 'running' : 'waiting'}>
               {t(statusKey)}
@@ -429,7 +428,7 @@ function ProjectMessageCard({ item }: { item: Extract<Item, { kind: 'project_mes
 }
 
 // How a cross-project message ended, as the receipt says it (shared/triggers.ts
-// ProjectMessageReplyStatus): the service's three outcomes, in the owner's words.
+// ProjectMessageReplyStatus), including historical refusals.
 const REPLY_STATUS_KEYS: Readonly<Record<string, string>> = {
   processed: 'proj.msgReply.statusProcessed',
   rejected: 'proj.msgReply.statusRejected',

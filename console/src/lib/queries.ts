@@ -8,7 +8,7 @@ import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ContextPreview } from '@shared/collaboration.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectMessagingConfig, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -278,16 +278,5 @@ export const hostUpdateQuery = {
 export const configProposalsQuery = {
   queryKey: [PAGE, 'config-proposals'],
   queryFn: () => api<ConfigProposalsPage>('/api/config-proposals'),
-  retry: false,
-};
-
-// How projects may message each other (project-sessions §4). The settings block and each
-// project's own inbound selector read it, and both write it whole with
-// `PUT /api/settings/project-messaging`, so the answer is the same shape.
-export const PROJECT_MESSAGING = [PAGE, 'project-messaging'];
-
-export const projectMessagingQuery = {
-  queryKey: PROJECT_MESSAGING,
-  queryFn: () => api<ProjectMessagingConfig>('/api/settings/project-messaging'),
   retry: false,
 };
