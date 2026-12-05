@@ -631,7 +631,6 @@ function VaultAccessPanel({
   const [grantPrefixes, setGrantPrefixes] = useState('');
   const [pinnedCommit, setPinnedCommit] = useState('');
   const [canPropose, setCanPropose] = useState(false);
-  const [readAllRooms, setReadAllRooms] = useState(false);
   const [grantScope, setGrantScope] = useState<'directory' | 'all_shared'>('directory');
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
@@ -682,14 +681,12 @@ function VaultAccessPanel({
         project_id: projectId,
         pinned_commit: pinnedCommit.trim() ? pinnedCommit.trim() : null,
         can_propose: canPropose,
-        read_all_rooms: readAllRooms,
         path_prefixes: grantScope === 'all_shared' ? [] : prefixes,
       });
       setProjectId('');
       setGrantPrefixes('');
       setPinnedCommit('');
       setCanPropose(false);
-      setReadAllRooms(false);
       setGrantScope('directory');
       onChanged();
     } catch (err) {
@@ -815,7 +812,6 @@ function VaultAccessPanel({
       <section aria-label={t('know.wiki.grantsTitle')} className="grid gap-3.5">
         <div>
           <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.grantsTitle')}</h3>
-          <Note className="mt-0.5 text-xs">{t('know.wiki.grantPrefixesHint')}</Note>
         </div>
 
         {vault.grants.length > 0 ? (
@@ -829,7 +825,11 @@ function VaultAccessPanel({
                   </Badge>
                   {grant.path_prefixes && grant.path_prefixes.length > 0 ? (
                     grant.path_prefixes.map((prefix) => (
-                      <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
+                      // The project id is not the owner's to read: the room is tagged, the raw path
+                      // stays on hover, exactly as the project's Context tab does it.
+                      prefix.replace(/\/+$/, '') === `projects/${grant.project_id}`
+                        ? <Badge key={prefix} tone="plain" title={prefix}>{t('proj.collab.projectRoomTag')}</Badge>
+                        : <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
                     ))
                   ) : (
                     <>
@@ -837,7 +837,6 @@ function VaultAccessPanel({
                       <span className="text-muted-foreground">{t('know.wiki.grantWideHint')}</span>
                     </>
                   )}
-                  {grant.read_all_rooms ? <Badge tone="waiting">{t('know.wiki.grantReadAllRoomsBadge')}</Badge> : null}
                   {grant.pinned_commit ? (
                     <Mono className="text-[11px]">{`@${grant.pinned_commit.slice(0, 8)}`}</Mono>
                   ) : null}
@@ -877,13 +876,11 @@ function VaultAccessPanel({
                       setGrantPrefixes(existingPrefixes.join(', '));
                       setPinnedCommit(existing.pinned_commit ?? '');
                       setCanPropose(existing.can_propose);
-                      setReadAllRooms(Boolean(existing.read_all_rooms));
                       setGrantScope(existingPrefixes.length === 0 ? 'all_shared' : 'directory');
                     } else {
                       setGrantPrefixes('');
                       setPinnedCommit('');
                       setCanPropose(false);
-                      setReadAllRooms(false);
                       setGrantScope('directory');
                     }
                   }}
@@ -915,7 +912,7 @@ function VaultAccessPanel({
               />
               {grantScope === 'directory' ? (
                 <>
-                  <Field label={t('know.wiki.grantPrefixesLabel')} htmlFor={grantPrefixId} hint={t('know.wiki.grantScopeByDirHint')}>
+                  <Field label={t('know.wiki.grantPrefixesLabel')} htmlFor={grantPrefixId} hint={t('know.wiki.grantPrefixesHint')}>
                     <Input
                       id={grantPrefixId}
                       placeholder={t('know.wiki.grantPrefixesPlaceholder')}
@@ -957,14 +954,14 @@ function VaultAccessPanel({
                 <Checkbox checked={canPropose} disabled={grantBusy} onChange={(e) => setCanPropose(e.target.checked)} />
                 {t('know.wiki.grantCanPropose')}
               </Choice>
-              <Choice className="items-start">
-                <Checkbox checked={readAllRooms} disabled={grantBusy} onChange={(e) => setReadAllRooms(e.target.checked)} />
-                <span className="grid gap-0.5">
-                  <span>{t('know.wiki.grantReadAllRooms')}</span>
-                  <span className="text-xs text-muted-foreground">{t('know.wiki.grantReadAllRoomsHint')}</span>
-                </span>
-              </Choice>
             </div>
+            <Callout tone="plain" title={t('know.wiki.grantReadScopeTitle')} className="text-xs">
+              <ul className="grid gap-1 text-muted-foreground">
+                <li>{t('know.wiki.grantReadScopeDefault')}</li>
+                <li>{t('know.wiki.grantReadScopeOnDemand')}</li>
+                <li>{t('know.wiki.grantReadScopeWrite')}</li>
+              </ul>
+            </Callout>
             <div className="flex items-center justify-end">
               <Button type="submit" size="sm" variant="primary" disabled={grantBusy}>
                 {t('know.wiki.grantSubmit')}

@@ -52,7 +52,7 @@ export interface ProjectKnowledgeAccess {
     effective_commit: string | null;
     all_shared_paths: boolean;
     effective_path_prefixes: string[];
-    grant: { can_propose: boolean; read_all_rooms: boolean };
+    grant: { can_propose: boolean };
     own_room_writable: boolean;
     write_policy: WikiWritePolicy;
     write_rules: WikiWriteGovernance['writeRules'];

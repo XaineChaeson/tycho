@@ -408,6 +408,9 @@ function VaultBlock({ vault, projectId, leads, onOpen }: {
               {vault.access_source === 'default_all' && <Badge tone="plain">{t('know.wiki.accessDefaultAllBadge')}</Badge>}
             </ReadPrefixes>
           </Fact>
+          {/* What the default scope above does *not* mean: a turn that names a page itself reaches
+              the whole vault, and an external inbound turn is the one held back to the scope. */}
+          <Fact label={t('proj.collab.readReach')}>{t('proj.collab.readReachValue')}</Fact>
           <Fact label={t('proj.collab.writeAccess')}>
             {vault.grant.can_propose ? t('proj.collab.grantedPaths') : vault.own_room_writable
               ? t('proj.collab.ownRoom') : t('know.wiki.grantReadOnly')}

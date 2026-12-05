@@ -36,6 +36,7 @@ import {
   PROJECT_MESSAGE_CHANNEL,
   projectMessageOriginOf,
   TRIGGER_CHANNEL,
+  type ProjectMessageOrigin,
 } from '../shared/triggers.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
@@ -315,7 +316,7 @@ export interface SessionHostOptions {
 }
 
 type ToolAdmission =
-  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; crossProject?: CrossProjectTurn; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
+  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; origin: ProjectMessageOrigin; crossProject?: CrossProjectTurn; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
   | { refused: string };
 
 interface Control {
@@ -2966,6 +2967,14 @@ export function createSessionHost(options: SessionHostOptions) {
     return { origin: projectMessageOriginOf([message]) };
   }
 
+  // Who really set this turn going, from the ledger's own inbound rows of the whole batch, never
+  // from what a model says (`shared/triggers.ts`): anything from the internet outranks the owner's
+  // words, which outrank the service's own. Reads that reach beyond a project's own scope ask this
+  // and nothing else.
+  function turnOriginOf(turn: { message: MessageRow; attached: MessageRow[] }): ProjectMessageOrigin {
+    return projectMessageOriginOf([turn.message, ...turn.attached]);
+  }
+
   function admitTool(token: string | undefined): ToolAdmission {
     const blocked = barrierRefusal();
     if (blocked !== undefined) return { refused: blocked };
@@ -2986,6 +2995,7 @@ export function createSessionHost(options: SessionHostOptions) {
       messageIds: [current.message.id, ...current.attached.map(({ id }) => id)],
       projectId: d.projectId,
       leadId: d.leadId,
+      origin: turnOriginOf(current),
       contextId: owner.context.id,
       // The authority the read-only gate and the hop ceiling rest on, read from the turn itself:
       // even a process holding an old `tools/list` is refused here, whatever it believes.
@@ -3106,10 +3116,11 @@ export function createSessionHost(options: SessionHostOptions) {
     // The tokens the tool routes take: one per process that runs.
     toolTokens: (): string[] => procs().map(({ token }) => token),
     // The project (and optional domain lead) of the process showing this token, while it runs;
-    // and what a turn working another project's message may do here (`crossProject`).
+    // and what a turn working another project's message may do here (`crossProject`), and where
+    // the turn really came from (`origin`, which the Wiki reads are scoped by).
     projectOfToken: (token: string | undefined): string | undefined =>
       token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
-    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null; crossProject?: CrossProjectTurn } | undefined => {
+    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null; origin: ProjectMessageOrigin; crossProject?: CrossProjectTurn } | undefined => {
       if (token === undefined) return undefined;
       const proc = procs().find((each) => each.token === token);
       if (!proc) return undefined;
@@ -3118,6 +3129,7 @@ export function createSessionHost(options: SessionHostOptions) {
       return {
         projectId: proc.driver.projectId,
         leadId: proc.driver.leadId,
+        origin: turn === undefined ? 'internal' : turnOriginOf(turn),
         ...(crossProject === undefined ? {} : { crossProject }),
       };
     },

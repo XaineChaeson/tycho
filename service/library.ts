@@ -3,10 +3,17 @@
 // writing are separate grants, a review round is given `read` alone, and nothing here reads a
 // file or fetches a link a caller names. The project every call is authorized against comes from
 // the caller, never from an argument, so no argument can widen it.
+//
+// Reading has two reaches, and they are deliberately different questions (§4.2):
+//   - the default one — the resident injection, the default catalog and the default search — is the
+//     project's own scope, so the context keeps its signal-to-noise ratio and its KV cache;
+//   - an explicit ask — a citation, a `path_prefix`, `include_other_rooms` — reaches the whole
+//     mounted vault for a trusted turn, and is refused outright for an external inbound turn
+//     (`WikiReadScope`, decided by the entrance from the ledger's own inbound batch).
 import {
   normalizeWikiPathPrefixes, notFoundInScope, parseWikiCitation, wikiCitation, wikiPageReadableByProject,
   wikiPathRoom, wikiProjectReachesPath,
-  WIKI_LOADINGS, type WikiLoading, type WikiTokenGrant, type WikiToolName,
+  WIKI_LOADINGS, type WikiLoading, type WikiReadScope, type WikiTokenGrant, type WikiToolName,
 } from '../shared/wiki.ts';
 import type { Ctx } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
@@ -22,19 +29,27 @@ interface WikiTool {
   run(args: Args, caller: Caller): string | Promise<string>;
 }
 
-// Who is asking, as the entrance knows it: the project it is bound to, and what to write in the
-// page's audit trailer.
+// Who is asking, as the entrance knows it: the project it is bound to, what to write in the page's
+// audit trailer, and how far inside a mounted vault this turn may reach.
 export interface Caller {
   ctx: Ctx;
   projectId: string;
   source: string;
   proposedBy: string;
+  // Supplied by the entrance from the ledger's own inbound batch, never by tool arguments: an
+  // external inbound turn is narrowed, every other turn reads the mounted vault on demand.
+  readScope: WikiReadScope;
   // Supplied by callLibrary after token authorization, never by tool arguments.
   grants?: readonly WikiTokenGrant[];
 }
 
 type LibraryLedger = Pick<Ledger, 'getProject' | 'wiki'>;
 type VaultView = ReturnType<LibraryLedger['wiki']['listProjectVaults']>[number];
+
+// What an external inbound turn is told when it names something outside the directories this
+// project's grant covers. Said as the scope it is, so a reader knows the page is not merely absent.
+const EXTERNAL_READ_NARROWED =
+  '本回合处理的是外部入站消息，Wiki 读取已收窄到本项目授权目录与本项目房间；这个位置在范围之外。';
 
 // The two filters every read tool shares. `vault_id` names one vault; nothing here can widen the
 // project the caller is bound to.
@@ -53,11 +68,10 @@ function vaultSummary(vault: VaultView) {
     page_count: vault.page_count,
     write_policy: vault.defaultWritePolicy,
     ...((vault.writeRules ?? []).length === 0 ? {} : { write_rules: vault.writeRules }),
-    ...(vault.effective_path_prefixes.length === 0 ? {} : { path_prefixes: vault.effective_path_prefixes }),
+    // What the project's own context is built from and what an external inbound turn may read:
+    // the default list, the default search and the resident injection stop at these directories.
+    ...(vault.effective_path_prefixes.length === 0 ? { all_shared_paths: true } : { path_prefixes: vault.effective_path_prefixes }),
     ...(vault.remote_url === null ? {} : { remote_url: vault.remote_url }),
-    // Said here so a reader knows the switch exists without reading another project's room: it
-    // never changes what the default list returns, only what an explicit request may ask for.
-    ...(vault.grant.read_all_rooms ? { read_all_rooms: true } : {}),
   };
 }
 
@@ -97,6 +111,23 @@ function askedPrefix(raw: unknown): string[] | null {
   return prefixes.length === 0 ? null : prefixes;
 }
 
+// A normalized prefix that reaches into `projects/`: the rooms directory itself, or a room that is
+// not this project's own. It tells an explicit cross-room ask apart from a directory inside the
+// caller's own scope — the ask an external inbound turn is refused for and a trusted turn is
+// answered with the pages the prefix matches.
+function namesAnotherRoom(prefixes: readonly string[], projectId: string): boolean {
+  return prefixes.some((prefix) => prefix.replace(/\\/g, '/').replace(/^\/+/, '').startsWith('projects/')
+    && wikiPathRoom(prefix) !== projectId);
+}
+
+// Whether an explicit ask leaves the project's own scope in any mounted vault: another project's
+// room, or a shared directory this project's grant never named. Only a trusted turn may widen, and
+// only because it named the place itself.
+function askLeavesOwnScope(asked: readonly string[], projectId: string, vaults: readonly VaultView[]): boolean {
+  return asked.some((prefix) => vaults.some((vault: VaultView) =>
+    !wikiProjectReachesPath(prefix, projectId, vault.effective_path_prefixes)));
+}
+
 export function createLibrary(ledger: LibraryLedger): WikiTool[] {
   const vaultsFor = (projectId: string): VaultView[] => {
     ledger.getProject(projectId);
@@ -107,31 +138,30 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
     {
       name: 'list_wiki',
       grant: 'read',
-      description: '列出本项目可读的 Wiki 知识库（含固定提交、页数、目录前缀与写策略），以及各库中常驻页面（loading=resident）的索引。常驻页面的正文随每一轮送达；其余页面按需用 search_wiki 找、read_wiki 读。带 path_prefix 且该库授权的 read_all_rooms 打开时，可以显式点名别的项目房间（projects/<项目>/）只读列出，这时会返回匹配的页面清单（含按需页）。',
+      description: '列出本项目可读的 Wiki 知识库（含固定提交、页数、默认目录范围与写策略），以及各库中常驻页面（loading=resident）的索引。常驻页面的正文随每一轮送达；其余页面按需用 search_wiki 找、read_wiki 读。不传 path_prefix 时只列本项目默认范围内的常驻页；显式传 path_prefix（含别的项目房间 projects/<项目>/ 或本库其他目录）时，常规回合直接放行并返回匹配的页面清单（含按需页），外部入站回合则只在本项目授权目录与本项目房间内放行。',
       inputSchema: object({
         ...PATH_FILTER,
-        path_prefix: described('可选：只看这个目录前缀下的常驻页面（页数同样按它收窄）；超出本项目授权、或指向别的项目房间的前缀会被拒绝，除非这份授权的 read_all_rooms 打开且你显式点名那个房间'),
+        path_prefix: described('可选：只看这个目录前缀，例如 env/、domains/cluster/ 或 projects/<项目>/；不传则只看本项目默认范围内的常驻页'),
       }, []),
       run({ vault_id, path_prefix }, caller) {
         const vaults = vaultsFor(caller.projectId).filter((vault: VaultView) => vault_id === undefined || vault.id === vault_id);
         if (vaults.length === 0) return `${notFoundInScope()}：本项目没有你指定范围内的 Wiki 知识库`;
         // The pages of one vault this project may see. The room clause and the page's own
         // `projects` scope are asked exactly as every other read asks them; the prefixes only
-        // narrow what the grant already covers. `allowOtherRooms` is only true where the caller
-        // named another project's room and this vault's grant carries `read_all_rooms`.
-        const pagesOf = (vault: VaultView, prefixes: readonly string[], residentOnly: boolean, allowOtherRooms = false): WikiPageRef[] =>
+        // narrow what the grant already covers. `scope` is `vault` only for an explicit on-demand
+        // read a trusted turn asked for by hand.
+        const pagesOf = (vault: VaultView, prefixes: readonly string[], residentOnly: boolean, scope: WikiReadScope = 'project'): WikiPageRef[] =>
           ledger.wiki.listPageRefs(vault.id, {
             pathPrefixes: prefixes,
             projectId: caller.projectId,
-            ...(allowOtherRooms ? { includeOtherRooms: true } : {}),
+            readScope: scope,
             ...(residentOnly ? { loading: 'resident' as const } : { includeDeprecated: true }),
-          }).filter((page: WikiPageRef) => wikiPageReadableByProject(page, caller.projectId, prefixes,
-            allowOtherRooms ? { allowOtherRooms: true } : {}));
+          }).filter((page: WikiPageRef) => wikiPageReadableByProject(page, caller.projectId, prefixes, { readScope: scope }));
 
         // A `path_prefix` is asked for the way a grant's directories are, and answered only where
-        // this project's own scope covers it: one that lands in another project's room, or outside
-        // every vault this project may read, is refused outright. Answered with the whole list it
-        // would be a silent widening. `*` asks for everything, which is what omitting it does.
+        // this project covers it: one that lands in another project's room, or outside every vault
+        // this project may read, is refused outright. Answered with the whole list it would be a
+        // silent widening. `*` asks for everything, which is what omitting it does.
         const asked = askedPrefix(path_prefix);
         if (asked === null) {
           return json({
@@ -141,20 +171,19 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
               .map((page: WikiPageRef) => pageLine(page, vault.id))),
           });
         }
-        // Another project's room is reachable only through that vault's `read_all_rooms`, and only
-        // because this call named it. A vault without the switch does not get the prefix.
-        const namesOtherRoom = asked.some((prefix) => {
-          const room = wikiPathRoom(prefix);
-          return room !== null && room !== caller.projectId;
-        });
-        const reaches = (vault: VaultView, prefix: string): boolean =>
-          wikiProjectReachesPath(prefix, caller.projectId, vault.effective_path_prefixes,
-            { allowOtherRooms: vault.grant.read_all_rooms === true });
-        const scoped = vaults.filter((vault: VaultView) => asked.some((prefix) => reaches(vault, prefix)));
+        // The one hard boundary about who is asking: an external inbound turn never reads past its
+        // own directories, and is told so rather than answered narrow.
+        if (caller.readScope === 'project' && namesAnotherRoom(asked, caller.projectId)) {
+          throw new InputError(EXTERNAL_READ_NARROWED);
+        }
+        // Naming a place the project's own scope does not cover is an on-demand read of the vault,
+        // which a trusted turn gets and an external turn never reaches.
+        const widened = caller.readScope === 'vault' && askLeavesOwnScope(asked, caller.projectId, vaults);
+        const scope: WikiReadScope = widened ? 'vault' : 'project';
+        const scoped = vaults.filter((vault: VaultView) => asked.some((prefix) =>
+          wikiProjectReachesPath(prefix, caller.projectId, vault.effective_path_prefixes, { readScope: scope })));
         if (scoped.length === 0) throw new InputError(`项目授权未覆盖该 Wiki 目录：${String(path_prefix)}`);
-        const pages = new Map(scoped.map((vault: VaultView) => [vault.id, pagesOf(vault, asked, false,
-          namesOtherRoom && vault.grant.read_all_rooms === true)]));
-        const widened = namesOtherRoom && scoped.some((vault: VaultView) => vault.grant.read_all_rooms === true);
+        const pages = new Map(scoped.map((vault: VaultView) => [vault.id, pagesOf(vault, asked, false, scope)]));
         return json({
           project_id: caller.projectId,
           vaults: scoped.map((vault: VaultView) => vaultSummary({ ...vault, page_count: pages.get(vault.id)!.length })),
@@ -162,7 +191,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
             .filter((page: WikiPageRef) => page.loading === 'resident')
             .map((page: WikiPageRef) => pageLine(page, vault.id))),
           // An explicitly widened read answers with every matching page, on-demand ones included:
-          // the caller asked for another room by name, not for its resident index.
+          // the caller asked for a place by name, not for its resident index.
           ...(widened ? { pages: scoped.flatMap((vault: VaultView) => pages.get(vault.id)!
             .map((page: WikiPageRef) => pageLine(page, vault.id))) } : {}),
         });
@@ -171,13 +200,13 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
     {
       name: 'search_wiki',
       grant: 'read',
-      description: '在本项目已授权的 Wiki 范围内按文字检索页面（FTS5 词法检索与直接命中融合排序）。只返回摘要、引用、状态与过期提示，不返回正文；正文用 read_wiki 读。默认只查本项目自己的范围；显式传 include_other_rooms 或 path_prefix 指向别的项目房间时，只有该库授权的 read_all_rooms 打开了才放行，否则明确拒绝。',
+      description: '在本项目已授权的 Wiki 范围里按文字检索页面（FTS5 词法检索与直接命中融合排序）。只返回摘要、引用、状态与过期提示，不返回正文；正文用 read_wiki 读。不传 include_other_rooms 与 path_prefix 时，只查本项目默认范围（共享目录 + 本项目房间），不把别的项目房间塞进上下文；常规回合显式传 include_other_rooms 或本库其他目录的 path_prefix 即按需放行，外部入站回合则明确拒绝。',
       inputSchema: object({
         query: described('要找的文字'),
         ...PATH_FILTER,
         loading: { type: 'string', enum: [...WIKI_LOADINGS], description: '可选：只看常驻（resident）或按需（on_demand）页面' },
         include_deprecated: { type: 'boolean', description: '连已废弃（deprecated）的页面一起查' },
-        include_other_rooms: { type: 'boolean', description: '可选：只在本项目授权的 Wiki 里，也检索别的项目房间（仅当这份授权的 read_all_rooms 打开；默认不动）' },
+        include_other_rooms: { type: 'boolean', description: '可选：连别的项目房间一起检索（常规回合按需放行；外部入站回合拒绝）' },
         limit: { type: 'integer', description: '最多几条，默认 12，最多 50' },
       }, ['query']),
       run({ query, vault_id, path_prefix, loading, include_deprecated, include_other_rooms, limit }, caller) {
@@ -186,34 +215,30 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
         const vaults = vaultsFor(caller.projectId).filter((vault: VaultView) => vault_id === undefined || vault.id === vault_id);
         if (vaults.length === 0) return `${notFoundInScope()}：本项目没有你指定范围内的 Wiki 知识库`;
         const named = vaults.length === 1 ? vaults[0] : undefined;
-        const prefix = typeof path_prefix === 'string' && path_prefix.trim() !== '' ? path_prefix.trim() : null;
-        const otherRoomAsked = prefix !== null && prefix.replace(/\\/g, '/').replace(/^\/+/, '').startsWith('projects/');
-        const widened = include_other_rooms === true || otherRoomAsked;
+        const asked = askedPrefix(path_prefix);
+        // The default search is one call over the whole authorized scope and asks nothing wider.
+        // Only an explicit ask widens, and an external inbound turn is refused rather than silently
+        // answered narrow.
+        const crossRoom = asked === null ? false : namesAnotherRoom(asked, caller.projectId);
+        const widened = include_other_rooms === true || crossRoom
+          || (asked !== null && caller.readScope === 'vault' && askLeavesOwnScope(asked, caller.projectId, vaults));
+        if (widened && caller.readScope === 'project') throw new InputError(EXTERNAL_READ_NARROWED);
         const common = {
           query: text,
           projectId: caller.projectId,
-          ...(prefix === null ? {} : { pathPrefixes: [prefix] }),
+          readScope: (widened ? 'vault' : 'project') as WikiReadScope,
+          ...(asked === null ? {} : { pathPrefixes: asked }),
           ...(loading === undefined ? {} : { loading: loading as WikiLoading }),
           ...(include_deprecated === true ? { includeDeprecated: true } : {}),
           ...(limit === undefined ? {} : { limit: Number(limit) }),
         };
-        // The default search is one call over the whole authorized scope and asks nothing wider.
-        // An explicit request may only widen the vaults that carry the switch, one call each, so a
-        // vault without it can never be searched past its own room by a request that names another.
-        const widenedVaults = vaults.filter((vault: VaultView) => vault.grant.read_all_rooms === true);
-        if (!widened) {
-          const hits = ledger.wiki.searchPages({
-            ...common,
-            ...(named === undefined ? {} : { vaultId: named.id }),
-          });
-          if (hits.length === 0) return `${notFoundInScope()}：本项目授权的 Wiki 里没有和“${text}”相关的页面`;
-          return json({ total: hits.length, items: hits.map((hit) => hitLine(hit)) });
-        }
-        if (widenedVaults.length === 0) throw new InputError('这份 Wiki 授权没有放开跨项目房间的只读检索（read_all_rooms）');
-        const hits = widenedVaults.flatMap((vault: VaultView) => ledger.wiki.searchPages({
-          ...common, vaultId: vault.id, includeOtherRooms: true,
-        })).sort((a, b) => b.score - a.score || a.vault_id.localeCompare(b.vault_id) || a.page_id.localeCompare(b.page_id))
-          .slice(0, Math.min(Math.max(limit === undefined ? 12 : Number(limit), 1), 50));
+        // One call, so the ranking is the FTS index's own fused one across every vault this project
+        // may read. A named `vault_id` narrows it to that vault; the scope decides how far inside
+        // each of them the search reaches.
+        const hits = ledger.wiki.searchPages({
+          ...common,
+          ...(named === undefined ? {} : { vaultId: named.id }),
+        });
         if (hits.length === 0) return `${notFoundInScope()}：本项目授权的 Wiki 里没有和“${text}”相关的页面`;
         return json({ total: hits.length, items: hits.map((hit) => hitLine(hit)) });
       },
@@ -221,7 +246,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
     {
       name: 'read_wiki',
       grant: 'read',
-      description: '按引用 wiki:<vault_id>/<页面编号或路径>[@commit] 读一篇页面：核对项目目录授权和固定提交后，返回正文、元数据、原始 YAML（raw_frontmatter）、提交、内容摘要、变更版本、人类锁定区块、链接与反向链接，以及写入策略（effective_write_policy）。显式点名别的项目房间时，须有该库的 read_all_rooms 授权。',
+      description: '按引用 wiki:<vault_id>/<页面编号或路径>[@commit] 读一篇页面：核对项目授权与固定提交后，返回正文、元数据、原始 YAML（raw_frontmatter）、提交、内容摘要、变更版本、人类锁定区块、链接与反向链接，以及写入策略（effective_write_policy）。常规回合可以按需读本库任意页面（含别的项目房间）；外部入站回合只能读本项目授权目录与本项目房间内的页面。',
       inputSchema: object({
         cite: described('页面引用，形如 wiki:<vault_id>/<页面编号或路径>[@commit]'),
       }, ['cite']),
@@ -231,8 +256,13 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
         const vaults = vaultsFor(caller.projectId);
         const granted = vaults.find((vault: VaultView) => vault.id === parsed.vaultId);
         if (!granted) return `${notFoundInScope()}：本项目没有读到 ${parsed.vaultId} 的授权`;
+        // A citation that spells out another project's room is the same explicit cross-room ask a
+        // `path_prefix` is, and an external inbound turn is refused for it before any Git read.
+        if (caller.readScope === 'project' && namesAnotherRoom([parsed.pageId], caller.projectId)) {
+          throw new InputError(EXTERNAL_READ_NARROWED);
+        }
         const page = await ledger.wiki.readPageForSession(parsed.vaultId, parsed.pageId, {
-          projectId: caller.projectId, ...(parsed.commit ? { commit: parsed.commit } : {}),
+          projectId: caller.projectId, readScope: caller.readScope, ...(parsed.commit ? { commit: parsed.commit } : {}),
         });
         return json({
           cite: wikiCitation(page.vault_id, page.page_id, page.commit_sha),
@@ -270,7 +300,7 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
     {
       name: 'write_wiki',
       grant: 'write',
-      description: '向本项目可写的 Wiki 提交页面（action=upsert，默认）或把页面标记为废弃（action=deprecate，可用 superseded_by 指向替代页）。不填 vault_id 时用默认或唯一可写的那份。更新保留省略的 frontmatter 键，显式值覆盖，允许用 [] 或 null 清空相应的可选字段。共享页已有的 owner 和 scope 须保留有效值；缺字段会在 warnings 里提示。写入依序过四道门禁：目录写权限、凭据扫描、## My Notes 与人类锁定区块保护、页级 CAS（base_content_sha256 / base_mutation_version）。命中 auto_commit 且不是全局常驻页就即时提交并返回 mode=committed（可用控制台一键 revert），否则入审批队列返回 mode=proposed。read_all_rooms 与写无关：任何跨项目房间的写入一律拒绝。',
+      description: '向本项目可写的 Wiki 提交页面（action=upsert，默认）或把页面标记为废弃（action=deprecate，可用 superseded_by 指向替代页）。不填 vault_id 时用默认或唯一可写的那份。更新保留省略的 frontmatter 键，显式值覆盖，允许用 [] 或 null 清空相应的可选字段。共享页已有的 owner 和 scope 须保留有效值；缺字段会在 warnings 里提示。写入依序过四道门禁：目录写权限、凭据扫描、## My Notes 与人类锁定区块保护、页级 CAS（base_content_sha256 / base_mutation_version）。命中 auto_commit 且不是全局常驻页就即时提交并返回 mode=committed（可用控制台一键 revert），否则入审批队列返回 mode=proposed。读的收窄与写无关：任何跨项目房间的写入一律拒绝。',
       inputSchema: object({
         vault_id: described('可选：Wiki 知识库编号；不填用默认或唯一可写的那份'),
         path: described('仓库内相对 Markdown 路径，例如 topics/dmob-10.md'),

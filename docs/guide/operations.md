@@ -131,11 +131,15 @@ v63 退役项目内任务交付契约：删掉 `task_contract` 表与它的三�
 
 ### v63 升到 v64
 
-v64 给 Wiki 授权加一列 `wiki_grant.read_all_rooms`（`INTEGER NOT NULL DEFAULT 0`，取值只允许 0 或 1）。它是「跨项目房间按需只读」的显式开关：打开后，这份授权只在主人明确点名别的项目房间时放行只读（`list_wiki` 的 `path_prefix` 指向 `projects/`、`search_wiki` 传 `include_other_rooms` 或点名该房间、`read_wiki` 直接按引用读那一页），**不**进入常驻注入、默认目录与默认 `search_wiki`，也**不**影响写入——跨项目房间的写入一律照旧拒绝，既不 `auto_commit` 也不建提议。
+<!-- historical -->
+v64 给 Wiki 授权加一列 `wiki_grant.read_all_rooms`（`INTEGER NOT NULL DEFAULT 0`，取值只允许 0 或 1）。它是当时「跨项目房间按需只读」的显式开关：打开后，这份授权只在主人明确点名别的项目房间时放行只读（`list_wiki` 的 `path_prefix` 指向 `projects/`、`search_wiki` 传 `include_other_rooms` 或点名该房间、`read_wiki` 直接按引用读那一页），**不**进入常驻注入、默认目录与默认 `search_wiki`，也**不**影响写入——跨项目房间的写入一律照旧拒绝，既不 `auto_commit` 也不建提议。
+<!-- /historical -->
 
-首次打开 v63 账本会留存 `<dataDir>/ledger.before-v64.db`，随后在一个事务里 `ALTER TABLE wiki_grant ADD COLUMN`。存量授权一律保持原样（`0`），迁移不替主人收窄也不替主人放开任何一份授权；已经存在的「空前缀表」授权本来就等于整库共享目录，它不会被静默改写，控制台会在授权列表把它标成「当前放开全库共享目录」，由主人自己决定是否收窄到具体目录。项目页签「上下文」新增的只读预览接口是 `GET /api/projects/:id/context-preview`（按角色返回一轮真实注入的字节对照与文本，不写账本）。
+这一列随后**退役**：按需读整库成了常规回合的默认行为，判定改为按入站来源决定的 `WikiReadScope`（见 [knowledge-and-skills.md §3](knowledge-and-skills.md)），程序不再读取、写入或对外暴露它，数据库里的历史字节原样保留（不做 `DROP COLUMN` 迁移），存量行 `0` 或 `1` 都照常打开。
 
-要回退，请停服并把 `<dataDir>/ledger.before-v64.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v64 账本，升级过的账本不是回退路径。回退会一并丢掉 `read_all_rooms` 这一列，所以回退前先记下哪些授权开着它。
+首次打开 v63 账本会留存 `<dataDir>/ledger.before-v64.db`，随后在一个事务里 `ALTER TABLE wiki_grant ADD COLUMN`。存量授权一律保持原样（`0`），迁移不替主人收窄也不替主人放开任何一份授权；已经存在的「空前缀表」授权本来就等于整库共享目录，它不会被静默改写，控制台会在授权列表把它标成「默认放开全库共享目录」，由主人自己决定是否收窄到具体目录。项目页签「上下文」新增的只读预览接口是 `GET /api/projects/:id/context-preview`（按角色返回一轮真实注入的字节对照与文本，不写账本）。
+
+要回退，请停服并把 `<dataDir>/ledger.before-v64.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v64 账本，升级过的账本不是回退路径。
 
 ### v64 升到 v65
 

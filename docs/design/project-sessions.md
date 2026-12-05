@@ -114,6 +114,7 @@
 - **一处判定：** 查询、动态参数候选、编号引用，共用同一个"这个对象属于哪个项目"的判定。**先判定，再做任何外部动作**：例如建审阅任务，在取回被审产物之前就先确认它属于本项目。
 - **Wiki 读取：** `list_wiki` / `search_wiki` / `read_wiki` 只返回本项目有授权的库与页面，页面再按项目可见性判定（`shared/wiki.ts` 的 `wikiProjectMatches`）；别的项目独占的页面读不到，知道它的引用也读不到。
 - **Wiki 写入：** `write_wiki` 用 `upsert` / `deprecate` 改页面，过目录写策略、凭据扫描、`## My Notes` 与人类锁定区块保护、页级 CAS 四道门；库或目录的策略是 `auto_commit` 就即时提交（控制台可一键 `Revert`），否则进「知识库」页的审批队列等主人点头，全局常驻页一律走审批。总控和分管都持读写两档授权（`service/tools.ts` 的 `ROUTER_WIKI_GRANTS`），写入照样只作用于本项目。
+- **Wiki 读取：** 常驻注入与默认检索停在本项目的默认目录范围（[knowledge-and-skills.md §4.1](knowledge-and-skills.md)），而**这一轮的来源决定它能不能按需读整库**：Host 从账本的真实入站批次盖章（`projectMessageOriginOf`，混合批次 `external > owner > internal`，跨项目消息经 `message_project` 继承来源），`service/session-host.ts` 随工具受理一起交给 `Scope.origin`，`service/tools.ts` 据此给出 `WikiReadScope`。`owner` / `internal` 回合自己点名时读所在库任意页面，`external` 回合被机械收窄回本项目授权目录与本项目房间（反链一起过滤）。
 
 | 处理 | 工具 |
 |---|---|

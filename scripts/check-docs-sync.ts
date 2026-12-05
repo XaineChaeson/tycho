@@ -121,6 +121,16 @@ export function checkLibraryGuide(guide: string, tools: string[]): string[] {
   return sameSet('docs/guide/knowledge-and-skills.md MCP names/grants', rows.map(m => `${m[1]}:${m[2]}`), tools);
 }
 
+// Reading another project's room on demand is the ordinary reach now, and where a turn came from is
+// what narrows it; the ledger keeps the retired v64 column and the changelog keeps saying what v64
+// did. What must not come back is the reader-facing promise, so the scan is on the guide alone: a
+// guide that still tells a project it has to switch something on for another room describes a gate
+// this program no longer has.
+export function checkGuideRetiredSwitch(guide: string): string[] {
+  const hit = /\bread_all_rooms\b|跨项目房间按需只读|跨房间只读/.exec(guide);
+  return hit === null ? [] : [`docs/guide/knowledge-and-skills.md: retired Wiki cross-room switch: ${hit[0]}`];
+}
+
 export function checkReadmeDefaults(file: string, doc: string, tier: string, review: boolean): string[] {
   const errors: string[] = [];
   const budget = doc.split('\n').find(line => /^\| (?:Set a budget|选择预算) \|/.test(line)) ?? '';
@@ -161,7 +171,7 @@ export function checkContracts(): string[] {
     const task = db.createTask({ projectId: id, title: 'sample', goal: 'sample' }, owner);
     const tools = createLibrary(db).map(tool => `${tool.name}:${tool.grant}`);
     const guide = visibleDoc('docs/guide/knowledge-and-skills.md', read('docs/guide/knowledge-and-skills.md'), []);
-    errors.push(...checkLibraryGuide(guide, tools));
+    errors.push(...checkLibraryGuide(guide, tools), ...checkGuideRetiredSwitch(guide));
     for (const file of ['README.md', 'README.zh-CN.md']) {
       const doc = visibleDoc(file, read(file), []);
       errors.push(...checkReadmeDefaults(file, doc, task.tier, Boolean(task.independent_review)));

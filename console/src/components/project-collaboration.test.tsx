@@ -15,7 +15,7 @@ const access = {
   wiki_vaults: [{
     id: 'v1', name: '工程手册', is_default: true, access_source: 'grant', effective_commit: commit,
     effective_path_prefixes: ['global/', 'projects/p1/'], all_shared_paths: false,
-    grant: { can_propose: false, read_all_rooms: false }, own_room_writable: true,
+    grant: { can_propose: false }, own_room_writable: true,
     write_policy: 'propose', write_rules: [{ prefix: 'projects/p1/', policy: 'auto_commit' }],
     page_count: 3,
     resident: [{ page_id: 'guide', path: 'global/guide.md', title: '维护约定', summary: '值班交接', cite: 'wiki:v1/guide@01234567', loading: 'resident', status: 'active', review_after: null, bytes: 1900, machines: null }],

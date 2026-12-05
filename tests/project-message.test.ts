@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { MessageRow } from '../service/messages.ts';
 import type { Ctx } from '../service/ledger.ts';
-import { createTools, CROSS_PROJECT_READ_ONLY_TOOLS, CROSS_PROJECT_WRITE_TOOLS, type CrossProjectTurn } from '../service/tools.ts';
+import { createTools, CROSS_PROJECT_READ_ONLY_TOOLS, CROSS_PROJECT_WRITE_TOOLS, type CrossProjectTurn, type Scope } from '../service/tools.ts';
 import { createMachines } from '../service/machines.ts';
 import { openLedger, type Ledger } from '../service/ledger.ts';
 import { InputError } from '../service/errors.ts';
@@ -26,6 +26,7 @@ import {
 import { accepting, fixture, memoryLogins, noAccept, USER } from './helpers.ts';
 import { consoleApp } from './console-helpers.ts';
 import { options as hostOptions, setup as hostSetup } from './session-host-fixture.ts';
+import { seedPage } from './wiki-seed.ts';
 
 const HOST = hostOptions;
 const ROUTER: Ctx = { actor: 'router' };
@@ -544,9 +545,9 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, ownerId);
   const owned = f.ledger.messageProject(caller, f.projectId, '长回合 请把排期同步进本项目', {}, { ...ROUTER, messageId: ownerId });
   host.kick();
-  const ownerTurn = await admittedCrossProject(host, f.projectId, owned.message_id!);
-  assert.deepEqual(ownerTurn, { origin: 'owner' });
-  const ownerWrite = await tools.call('create_task', { title: '主人触发的任务', goal: '同步排期' }, ROUTER, { projectId: f.projectId, crossProject: ownerTurn });
+  const ownerTurn = await admittedTurnOf(host, f.projectId, owned.message_id!);
+  assert.equal(ownerTurn.origin, 'owner');
+  const ownerWrite = await tools.call('create_task', { title: '主人触发的任务', goal: '同步排期' }, ROUTER, scopeOfTurn(f.projectId, ownerTurn));
   assert.equal(ownerWrite.isError, undefined, ownerWrite.content[0]!.text);
   host.interrupt();
   await settled(owned.message_id!);
@@ -556,10 +557,10 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, internalId);
   const internal = f.ledger.messageProject(caller, f.projectId, '长回合 结算一下', {}, { ...ROUTER, messageId: internalId });
   host.kick();
-  const internalTurn = await admittedCrossProject(host, f.projectId, internal.message_id!);
-  assert.deepEqual(internalTurn, { origin: 'internal' });
+  const internalTurn = await admittedTurnOf(host, f.projectId, internal.message_id!);
+  assert.equal(internalTurn.origin, 'internal');
   assert.doesNotMatch(f.ledger.getMessage(internal.message_id!).text, /只读边界/);
-  const internalScope = { projectId: f.projectId, crossProject: internalTurn };
+  const internalScope = scopeOfTurn(f.projectId, internalTurn);
   assert.deepEqual(tools.namesFor(internalScope), tools.namesFor({ projectId: f.projectId }));
   const written = await tools.call('create_task', { title: '内部触发的任务', goal: '同步排期' }, ROUTER, internalScope);
   assert.equal(written.isError, undefined, written.content[0]!.text);
@@ -572,9 +573,9 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
     ...ROUTER, messageId: ownerId, messageIds: [ownerId, inboundId],
   });
   host.kick();
-  const externalTurn = await admittedCrossProject(host, f.projectId, external.message_id!);
-  assert.deepEqual(externalTurn, { origin: 'external' });
-  const externalScope = { projectId: f.projectId, crossProject: externalTurn };
+  const externalTurn = await admittedTurnOf(host, f.projectId, external.message_id!);
+  assert.equal(externalTurn.origin, 'external');
+  const externalScope = scopeOfTurn(f.projectId, externalTurn);
   for (const name of CROSS_PROJECT_WRITE_TOOLS) {
     const refused = await tools.call(name, {}, ROUTER, externalScope);
     assert.equal(refused.isError, true, name);
@@ -582,6 +583,57 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   }
   host.interrupt();
   await settled(external.message_id!);
+});
+
+// The Wiki reads a live process may make are decided by the origin the Host stamped on its batch,
+// not by what the model says: a delivery carrying an external inbound row inherits `external`, and
+// that turn is held to this project's own directories — while the owner's own words in a delivery
+// leave the whole mounted vault open on demand. Read through the real admission a running process
+// gets, so the plumbed value is the one the tools are authorized by.
+test('the origin the Host stamped decides how far a live turn\u2019s Wiki reads reach', HOST, async (t) => {
+  const { f, host, settled } = hostSetup(t);
+  const tools = minimalTools(f.ledger);
+  const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
+  const other = f.ledger.createProject({ name: '丙项目', loginMode: 'all' }, USER);
+  const vault = await f.ledger.wiki.ensureDefaultVault();
+  const room = `projects/${other}/secret.md`;
+  await seedPage(f, { path: room, id: `projects/${other}/secret`, title: '别人的秘密', body: 'SECRET_ROOM_MARKER', project_ids: [other] });
+  const cite = `wiki:${vault.id}/projects/${other}/secret`;
+  await host.start(1);
+
+  const ownerId = f.ledger.receiveMessage({ channel: 'console', externalId: 'owner-open', actor: 'user', text: '同步排期', projectId: caller }).id;
+  f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, ownerId);
+  const inboundId = f.ledger.receiveMessage({ channel: 'trigger', externalId: 'event-external', actor: 'inbound:calendar', text: '外部排期', projectId: caller }).id;
+  f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, inboundId);
+  // One delivery whose batch mixes the owner's own words with an external inbound row.
+  const external = f.ledger.messageProject(caller, f.projectId, '长回合 核对外部排期', {}, {
+    ...ROUTER, messageId: ownerId, messageIds: [ownerId, inboundId],
+  });
+  host.kick();
+  const externalTurn = await admittedTurnOf(host, f.projectId, external.message_id!);
+  assert.equal(externalTurn.origin, 'external', '混合批次 external > owner');
+  const externalScope = scopeOfTurn(f.projectId, externalTurn);
+  const refused = await tools.call('read_wiki', { cite }, ROUTER, externalScope);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /外部入站/);
+  const refusedList = await tools.call('list_wiki', { vault_id: vault.id, path_prefix: `projects/${other}/` }, ROUTER, externalScope);
+  assert.equal(refusedList.isError, true);
+  assert.match(refusedList.content[0]!.text, /外部入站/);
+  // This project's own scope is still readable.
+  const own = await tools.call('list_wiki', { vault_id: vault.id }, ROUTER, externalScope);
+  assert.equal(own.isError, undefined, own.content[0]!.text);
+  host.interrupt();
+  await settled(external.message_id!);
+
+  const owned = f.ledger.messageProject(caller, f.projectId, '长回合 把排期同步进本项目', {}, { ...ROUTER, messageId: ownerId });
+  host.kick();
+  const ownerTurn = await admittedTurnOf(host, f.projectId, owned.message_id!);
+  assert.equal(ownerTurn.origin, 'owner');
+  const onDemand = await tools.call('read_wiki', { cite }, ROUTER, scopeOfTurn(f.projectId, ownerTurn));
+  assert.equal(onDemand.isError, undefined, onDemand.content[0]!.text);
+  assert.match(onDemand.content[0]!.text, /SECRET_ROOM_MARKER/);
+  host.interrupt();
+  await settled(owned.message_id!);
 });
 
 test('the delivery turn is read from this project, even while another project is held mid-turn', HOST, async (t) => {
@@ -605,8 +657,8 @@ test('the delivery turn is read from this project, even while another project is
   }, '甲项目的负责人这一轮先占住');
   const sent = f.ledger.messageProject(caller, f.projectId, '长回合 把排期同步进本项目', {}, { ...ROUTER, messageId: held });
   host.kick();
-  const turn = await admittedCrossProject(host, f.projectId, sent.message_id!);
-  assert.deepEqual(turn, { origin: 'owner' });
+  const turn = await admittedTurnOf(host, f.projectId, sent.message_id!);
+  assert.equal(turn.origin, 'owner');
   host.interrupt();
   await settled(sent.message_id!);
 });
@@ -635,28 +687,35 @@ async function until<T>(read: () => T | undefined | false, what: string, ms = 20
 }
 
 // The admission one live turn of this host hands its process: what tells a read-only turn from an
-// ordinary one, read from the ledger by the Host itself — and bound to the message it is working.
-// The token is looked up by the project that owns this message, never by position: a host runs one
-// turn per project at a time, and a settled cross-project delivery leaves a reply in the sending
-// project's inbox (`settleProjectMessageReply`), which wakes that project's own Router as a turn
-// of its own. So with more than one project in the ledger, `toolTokens()` — every live process,
-// in no promised order — can hold another project's turn while this one's process is still
-// starting, and `[0]` would read that other turn's binding instead of this message's.
-async function admittedCrossProject(
+// ordinary one — and where the turn really came from — both read from the ledger by the Host itself,
+// and bound to the message it is working. The token is looked up by the project that owns this
+// message, never by position: a host runs one turn per project at a time, and a settled cross-project
+// delivery leaves a reply in the sending project's inbox (`settleProjectMessageReply`), which wakes
+// that project's own Router as a turn of its own. So with more than one project in the ledger,
+// `toolTokens()` — every live process, in no promised order — can hold another project's turn while
+// this one's process is still starting, and `[0]` would read that other turn's binding instead of
+// this message's.
+async function admittedTurnOf(
   host: { admitTool(token: string | undefined): unknown; toolTokens(): string[]; projectOfToken(token: string | undefined): string | undefined },
   projectId: string,
   messageId: string,
-): Promise<CrossProjectTurn | undefined> {
+): Promise<{ crossProject?: CrossProjectTurn; origin: ProjectMessageOrigin }> {
   const taken = await until(() => {
     const token = host.toolTokens().find((each) => host.projectOfToken(each) === projectId);
     if (token === undefined) return undefined;
-    const admission = host.admitTool(token) as { refused: string } | { messageId: string; crossProject?: CrossProjectTurn; done(): void };
+    const admission = host.admitTool(token) as { refused: string } | { messageId: string; crossProject?: CrossProjectTurn; origin: ProjectMessageOrigin; done(): void };
     if ('refused' in admission) return undefined;
     admission.done();
     return admission;
   }, `项目 ${projectId} 上处理这条消息的负责人进程开始受理工具`);
   assert.equal(taken.messageId, messageId, '受理的工具绑定在正在处理的这条消息上');
-  return taken.crossProject;
+  return { origin: taken.origin, ...(taken.crossProject === undefined ? {} : { crossProject: taken.crossProject }) };
+}
+
+// The tool scope one admitted turn hands the tools: the project, where the turn really came from, and
+// what a cross-project turn may do here.
+function scopeOfTurn(projectId: string, turn: { origin: ProjectMessageOrigin; crossProject?: CrossProjectTurn }): Scope {
+  return { projectId, origin: turn.origin, ...(turn.crossProject === undefined ? {} : { crossProject: turn.crossProject }) };
 }
 // One service left halting on a delivery is the restart case: it is kept here rather than in the
 // turn tests because it reads a ledger the service opened itself.

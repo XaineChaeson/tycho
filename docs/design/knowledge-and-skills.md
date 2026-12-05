@@ -50,7 +50,7 @@
 
 - **会出问题的是每一轮带了多少，不是库里有多少。** 同时生效的指令越多越容易被漏掉，和目标主题相近的干扰内容最伤（附录）。所以要管住的是"常驻"那部分；"一组项目"让只适用于两三个项目的页面不必升成全局；"按需"让参考类的内容不占常驻。
 - **页面就是路径，深度不表达语义。** `global/`、`projects/<项目>/`、`env/`、`playbooks/` 只是前缀，可见与可写由库的 `default_path_prefixes` 加上项目授权的 `path_prefixes` 决定。真要跨页面归纳，可以另加一个能随时重建的摘要索引，不改正本的组织。
-- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写按这个前缀自己的规则（`effectiveProjectAccess`、`createVault` 的 P0-1）。房间归属是路径本身的不变量，不是授权发的：`shared/wiki.ts` 的 `wikiProjectReachesPath` 在每一条按项目的读、列、检索、写与提议路径上先问「这条路径在谁的房间里」，`projects/<别的项目>/` 一律硬拒绝——**包括 `path_prefixes = []` 的整库授权**（空前缀表的意思是共用区的每一条路径，不是别人的房间）；`global/`、`env/`、`playbooks/`、`domains/`、`index.md`、`SCHEMA.md` 与项目自己的房间不受影响。读还要同时满足页面自己 `projects` 的可见范围。
+- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写按这个前缀自己的规则（`effectiveProjectAccess`、`createVault` 的 P0-1）。**读与上下文分家。** 授权的目录前缀决定这个项目的默认上下文（常驻注入、默认目录、默认 `search_wiki`）与可写范围；调用方**自己点名**一个位置时——`list_wiki` 的 `path_prefix`、`search_wiki` 的 `include_other_rooms`、`read_wiki` 的引用——常规回合按需读所在库整库。判定只有 `shared/wiki.ts` 的 `wikiProjectReachesPath`（`readScope`）与 `wikiPageReadableByProject` 一处：`readScope === 'vault'` 是常规回合的按需读整库，`'project'` 是默认范围与外部入站回合的收窄（授权前缀 + 本项目房间，再按页面自己的 `projects` 判可见）。`wikiPageVisibleToProject` 保持严格语义，默认注入与默认检索一个字都不变。真正的硬边界是**物理分仓**：没被本项目挂载的另一台 Wiki 仓库（`granted_only` 且没有授权）读不到、列不出、检索不到、也提议不进去；`write_wiki` 从不参与 `readScope`，`projects/<别的项目>/` 一律硬拒。
 - **库级的默认访问是"frontmatter 没写时"的答案。** 页面没写 `projects` 时，它算不算全局由库的 `default_access` 和 `default_path_prefixes` 决定（`isGlobalWikiPage`）；写了就按页面自己的来。
 
 ### 1.2 外部维护的知识和技能
@@ -102,7 +102,7 @@
 
 写入依序过四道门禁（`service/wiki.ts` 的 `checkUpdate`）：
 
-1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath`，§4.1）。
+1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath` 的默认 `readScope: 'project'`，§4.1）。
 2. **凭据扫描与大小。** `assertNoWikiSecrets` 查提交的原文、归一化结果和说明。正文不能为空，最大 256 KiB。
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
 4. **页级 CAS。** 提交时核对请求给出的 `base_content_sha256` / `base_mutation_version`，以及基准提交（`base_commit`，默认当前 `published_commit`）中目标路径的 Git blob。同步与审批以该基准 blob 比较最新提交的同一路径。不同路径的提交可连续批准。同路径内容变化、删除或抢先创建时，提议过期，需要重读后提交。
@@ -149,7 +149,7 @@
 
 ### 4.2 总控
 
-- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`，也供每回合的目录前缀用）再附一段 `[tycho 技能] 技能目录`——本项目可用的目录技能各一行，带 `编号@修订号`、常驻还是按需、绑定的机器，让总控知道 `create_task` 能点名哪些技能。总控只读目录，不读技能正文：正文随它派出的那一轮发给 Worker。这份材料按「谁读得到这一页」挑页面：库的授权加房间归属（`wikiProjectReachesPath`），再加页面自己 `projects` 的可见范围（`wikiProjectMatches`）——与本项目那一轮的 brief 同一套判定，另一个项目的房间和点名了别的项目的共用页都不进这份材料。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。
+- **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`，也供每回合的目录前缀用）再附一段 `[tycho 技能] 技能目录`——本项目可用的目录技能各一行，带 `编号@修订号`、常驻还是按需、绑定的机器，让总控知道 `create_task` 能点名哪些技能。总控只读目录，不读技能正文：正文随它派出的那一轮发给 Worker。这份材料按「谁读得到这一页」挑页面：库的授权加房间归属（`wikiProjectReachesPath` 的默认范围），再加页面自己 `projects` 的可见范围（`wikiProjectMatches`）——与本项目那一轮的 brief 同一套判定，另一个项目的房间和点名了别的项目的共用页都不进这份材料。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。**材料只给目录不等同于读不到**：总控与 Worker 拿到的是同一份严格的默认范围，而它们自己点名时可以用四个工具按需读整库（`WikiReadScope`，§4.1）。
 - **集合变了就换。** 每次发消息前核对常驻引用集合（`routerWikiCitations`，只读账本的页面索引，不读页面正文、不等 Git）；集合变了就换上下文或重发材料。目录行的摘要按 `wiki.catalogTriggerMaxChars` 截断，切口写 `…（tycho 截断）`。
 - **按需读取。** 用 `read_wiki` / `search_wiki` 读正文与检索；总控手里就是 `service/library.ts` 那一份实现（`service/tools.ts` 的 `wikiTools`），读和写两种授权都有。写要走同一个 `write_wiki`，按写策略即时提交或入审批队列。
 

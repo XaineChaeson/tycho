@@ -1576,7 +1576,7 @@ const VIEWS = {
     decisions: { title: '决策看板', desc: '按项目查看待处理事项，在详情中核对请求与材料。', href: 'docs/quickstart.html' },
     performance: { title: '只读耗时诊断', desc: '按项目和时间范围查看等待、执行、复核用时，以及样本覆盖情况。', href: 'docs/operations.html' },
     project: { title: '项目对话', desc: '在输入框选择技能、设置档位或发送指令，观察浏览器内的模拟任务。', href: 'docs/quickstart.html' },
-    wiki: { title: '知识库', desc: '按项目名浏览 Git Wiki 页面，核对维护者和适用范围，审批修订或回退提交。', href: 'docs/knowledge-and-skills.html' },
+    wiki: { title: '知识库', desc: '按项目名浏览 Git Wiki 页面，核对维护者和适用范围，审批修订或回退提交；授权前缀决定项目的默认上下文与可写范围，常规回合按需可读整库，外部入站回合自动收窄。', href: 'docs/knowledge-and-skills.html' },
     machines: { title: '机器', desc: '选择一台机器，查看连接状态、可用执行器和版本。', href: 'docs/accounts-and-nodes.html' },
     triggers: { title: '触发器', desc: '查看项目的定时触发器和任务事件触发器。', href: 'docs/channels-and-triggers.html' },
   },

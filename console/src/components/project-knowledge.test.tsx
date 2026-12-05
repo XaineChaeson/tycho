@@ -50,7 +50,7 @@ const healthy: ProjectKnowledgeAccess = {
   wiki_vaults: [{
     id: 'v1', name: '工程手册', is_default: true, access_source: 'grant', effective_commit: commit,
     all_shared_paths: false, effective_path_prefixes: ['global/', 'projects/p1/'],
-    grant: { can_propose: false, read_all_rooms: false }, own_room_writable: true,
+    grant: { can_propose: false }, own_room_writable: true,
     write_policy: 'propose', write_rules: [{ prefix: 'projects/p1/', policy: 'auto_commit' }],
     page_count: 3,
     resident: [
@@ -162,11 +162,12 @@ test('read, write and commit facts are folded away in a healthy vault and open t
   mount();
   const folded = screen.getByText('授权与写策略').closest('details')!;
   expect(folded).not.toHaveAttribute('open');
-  expect(within(folded).queryByText('可读目录')).toBeNull();
+  expect(within(folded).queryByText('默认目录范围')).toBeNull();
   expect(screen.queryByText(commit)).toBeNull();
 
   await user.click(screen.getByText('授权与写策略'));
-  expect(within(folded).getByText('可读目录')).toBeVisible();
+  expect(within(folded).getByText('默认目录范围')).toBeVisible();
+  expect(within(folded).getByText('按需读取范围')).toBeVisible();
   expect(within(folded).getByText('同步提交号')).toBeVisible();
   expect(within(folded).getByText(commit)).toBeVisible();
 });
@@ -176,7 +177,7 @@ test('a vault that failed to sync says so and opens its own authorization block'
   expect(screen.getAllByText('同步失败').length).toBeGreaterThan(0);
   const opened = screen.getByText('授权与写策略').closest('details')!;
   expect(opened).toHaveAttribute('open');
-  expect(within(opened).getByText('可读目录')).toBeVisible();
+  expect(within(opened).getByText('默认目录范围')).toBeVisible();
 });
 
 test('a card opens the drawer with the page text, and a wikilink in it switches the drawer to its target', async () => {
