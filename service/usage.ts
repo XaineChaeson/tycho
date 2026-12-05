@@ -168,11 +168,12 @@ export function keepDroppedRuns(db: Db, runIds: readonly string[]): void {
 
 const TOP_TASKS = 10;
 
-// What a round is filed under, read from its snapshot: one definition for counting the rounds
-// and for summing their use.
-const RUN_ROLE = `json_extract(run.snapshot_json, '$.role.id')`;
-const RUN_TIER = `json_extract(run.snapshot_json, '$.tier')`;
-const RUN_EXECUTOR = `COALESCE(json_extract(run.snapshot_json, '$.executor'), json_extract(run.snapshot_json, '$.login.executor'))`;
+// What a round is filed under, read from the narrow metadata the write entry parsed once from its
+// snapshot (schema v65, service/run-meta.ts): one definition for counting the rounds and for
+// summing their use, and neither query reads `run.snapshot_json` any more.
+const RUN_ROLE = `run.role_id`;
+const RUN_TIER = `run.tier`;
+const RUN_EXECUTOR = `run.executor`;
 
 // Every round, Router turn and quota read in the range, once each, with what it is filed under:
 // a round with no row of use is still there, and counts as one that reported nothing. A round
@@ -182,7 +183,7 @@ const RUN_EXECUTOR = `COALESCE(json_extract(run.snapshot_json, '$.executor'), js
 // figures, its count, its duration and whether it ever reported a figure all stay.
 const unitsSql = (check: string) => `
   SELECT 'run' AS source, run.id AS unit, run.ended_at AS at, task.project_id AS project_id, task.id AS task_id,
-         ${RUN_ROLE} AS role_id, json_extract(run.snapshot_json, '$.role.name') AS role_name, ${RUN_TIER} AS tier,
+         ${RUN_ROLE} AS role_id, run.role_name AS role_name, ${RUN_TIER} AS tier,
          run.login_id AS login_id, run.login_name AS login_name, ${RUN_EXECUTOR} AS executor,
          ${durationMs('run.')} AS duration_ms,
          CASE WHEN EXISTS (SELECT 1 FROM usage WHERE usage.run_id = run.id AND usage.input_tokens IS NOT NULL) THEN 0 ELSE 1 END AS without_usage,
@@ -281,8 +282,8 @@ function namesOf(db: Pick<Db, 'all'>, { from, to }: UsageQuery, check: string): 
   const projects = Object.fromEntries(db.all<{ id: string; name: string }>(`SELECT id, name FROM project WHERE ${check}`).map(({ id, name }) => [id, name]));
   const roles: Record<string, string> = Object.create(null);
   for (const { role_id: id, role_name: name } of db.all<{ role_id: string; role_name: string }>(
-    `SELECT DISTINCT json_extract(snapshot_json, '$.role.id') AS role_id, json_extract(snapshot_json, '$.role.name') AS role_name
-       FROM run WHERE ended_at >= ?1 AND ended_at < ?2 AND json_extract(snapshot_json, '$.role.id') IS NOT NULL AND ${check}`,
+    `SELECT DISTINCT role_id, role_name
+       FROM run WHERE ended_at >= ?1 AND ended_at < ?2 AND role_id IS NOT NULL AND ${check}`,
     from, to,
   )) roles[id] ??= name;
   const logins: Record<string, string> = {};

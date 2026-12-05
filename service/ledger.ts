@@ -28,6 +28,7 @@ import {
   type BoundFile, type ReviewGateInfo, type ReviewOf, type SameExecutor, type Verdict, type VerdictRecord,
 } from '../shared/review.ts';
 import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
+import { runMetaOfSnapshot } from './run-meta.ts';
 import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
@@ -416,9 +417,20 @@ export interface RunRow {
   releases_dropped_at: string | null;
   // When this round's Task's code copy was cleared on the machine it ran on, by the same rule.
   code_dropped_at: string | null;
+  // The round's narrow metadata, parsed from `snapshot_json` when it was written (schema v65,
+  // service/run-meta.ts). Read by the hot paths that file or list rounds; `snapshot_json` remains
+  // the recorded input, and nothing derives these from it at read time any more.
+  role_id: string | number | null;
+  role_name: string | number | null;
+  tier: string | number | null;
+  executor: string | number | null;
 }
 
-export type RunMetaRow = Omit<RunRow, 'snapshot_json'>;
+// The projection the task lists and the dispatcher read a round through (RUN_META_COLUMNS): every
+// column of a round except the recorded input, and except the narrow metadata parsed from it
+// (schema v65). A narrow path that wants those selects them itself, so no response body gains a
+// field just because the ledger learned to file a round without reading its snapshot.
+export type RunMetaRow = Omit<RunRow, 'snapshot_json' | 'role_id' | 'role_name' | 'tier' | 'executor'>;
 
 export interface RunResumeFields {
   machine_uid: string | undefined;
@@ -7134,9 +7146,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         executor: unknown; machine_id: string | null; receipt_json: string | null;
       }>(
         `SELECT task.id, task.title, task.state, task.closed_at, task.thread_pinned, run.machine_id, run.receipt_json,
-                CASE WHEN json_valid(run.snapshot_json) AND json_type(run.snapshot_json) = 'object'
-                  THEN COALESCE(json_extract(run.snapshot_json, '$.executor'), json_extract(run.snapshot_json, '$.login.executor'))
-                END AS executor
+                run.executor AS executor
          FROM task JOIN run ON run.rowid = (
            SELECT rowid FROM run WHERE task_id = task.id AND state = 'ended' ORDER BY rowid DESC LIMIT 1
          )
@@ -7359,24 +7369,28 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             throw new InputError('该登录已退出当前档位的派发范围');
           }
         }
+        // The snapshot and its narrow metadata are parsed and written together, so that a round is
+        // never stored with a snapshot and metadata that disagree.
+        const snapshot: Record<string, unknown> = {
+          ...fields.snapshot, review_of: review?.task_id ?? null, output_capture: (() => {
+            const publisher=hostInstanceId(dirname(path));
+            if (!('id' in publisher)) throw new InputError(publisher.problem);
+            return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
+          })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
+          independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
+          owner_accept_required: task.owner_accept_required === 1,
+          placement_pool_id: machine.poolId ?? null,
+          login_identity_keys: failoverIdentityKeys(loginId),
+          early_failover_of: failover?.runId,
+          ...(typeof fields.snapshot.tier === 'string' && task.tier !== null ? { tier: task.tier } : {}),
+          ...(task.tier_reason ? { tier_reason: task.tier_reason } : {}),
+          ...(fields.sameExecutor ? { same_executor: fields.sameExecutor } : {}),
+        };
+        const meta = runMetaOfSnapshot(snapshot);
         db.run(
-          "INSERT INTO run (id, created_at, task_id, task_revision, login_id, login_name, host, machine_id, node_id, state, marker, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?)",
+          "INSERT INTO run (id, created_at, task_id, task_revision, login_id, login_name, host, machine_id, node_id, state, marker, snapshot_json, role_id, role_name, tier, executor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?, ?, ?, ?, ?)",
           id, nowIso(), taskId, task.revision, loginId, currentLogin(loginId)!.name, machine.host, machine.id, machine.nodeId, 'tycho-run:' + id,
-          JSON.stringify({
-            ...fields.snapshot, review_of: review?.task_id ?? null, output_capture: (() => {
-              const publisher=hostInstanceId(dirname(path));
-              if (!('id' in publisher)) throw new InputError(publisher.problem);
-              return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
-            })(), quota_generation: quotaGeneration(loginId), ...(credentialRef === null ? {} : { credential_ref: credentialRef }), inputs, login: held, machine: machineConfig(machine), machine_uid: machine.uid,
-            independent_review: Boolean(task.independent_review), review_focus: task.review_focus,
-            owner_accept_required: task.owner_accept_required === 1,
-            placement_pool_id: machine.poolId ?? null,
-            login_identity_keys: failoverIdentityKeys(loginId),
-            early_failover_of: failover?.runId,
-            ...(typeof fields.snapshot.tier === 'string' && task.tier !== null ? { tier: task.tier } : {}),
-            ...(task.tier_reason ? { tier_reason: task.tier_reason } : {}),
-            ...(fields.sameExecutor ? { same_executor: fields.sameExecutor } : {}),
-          }),
+          JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor,
         );
         db.run("UPDATE input SET state = 'attached', run_id = ? WHERE task_id = ? AND state = 'queued'", id, taskId);
         moveTask(taskId, 'running');
@@ -7422,7 +7436,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         snapshot.machine_uid = current.uid;
         snapshot.placement_pool_id = current.poolId ?? null;
         if (machineInputs !== undefined) snapshot.machine_inputs = machineInputs;
-        db.run('UPDATE run SET host = ?, machine_id = ?, node_id = ?, snapshot_json = ? WHERE id = ?', current.host, current.id, current.nodeId, JSON.stringify(snapshot), runId);
+        // The narrow metadata is rewritten with the snapshot, from the same object: this step
+        // changes none of the four fields today, and the columns cannot drift if a later one does.
+        const meta = runMetaOfSnapshot(snapshot);
+        db.run('UPDATE run SET host = ?, machine_id = ?, node_id = ?, snapshot_json = ?, role_id = ?, role_name = ?, tier = ?, executor = ? WHERE id = ?',
+          current.host, current.id, current.nodeId, JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor, runId);
         writeChange(db, 'run.rehost', RUNNER, { taskId: run.task_id, runId }, { from: run.host, to: current.host, machine_id: current.id,
           ...(_session === undefined ? {} : { cold_start_reason: 'machine_changed' }) });
         return loadRun(runId);
@@ -10295,7 +10313,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       for (const row of legacyPlacements()) {
         const snapshot = JSON.parse(row.snapshot_json) as Record<string, unknown>;
         snapshot.machine_uid = row.uid;
-        db.run('UPDATE run SET snapshot_json = ? WHERE id = ?', JSON.stringify(snapshot), row.id);
+        // The one other place a snapshot is written: the narrow metadata is written with it, so
+        // no snapshot in the ledger is ever newer than the columns that speak for it.
+        const meta = runMetaOfSnapshot(snapshot);
+        db.run('UPDATE run SET snapshot_json = ?, role_id = ?, role_name = ?, tier = ?, executor = ? WHERE id = ?',
+          JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor, row.id);
       }
     });
   }

@@ -52,8 +52,13 @@ test('historical usage reads the recorded name and tier after the role table is 
   const f = fixture(t);
   const { run } = f.runningRun();
   f.ledger.settleRun(run.id, 0, DONE);
-  f.force(`UPDATE run SET snapshot_json = json_set(snapshot_json,'$.role',json(?),'$.tier','decide') WHERE id = ?`,
-    JSON.stringify({id:'retired',name:'Historical label'}),run.id);
+  // A shape only a round from before the role table was retired has. The snapshot and the narrow
+  // metadata parsed from it are one fact the ledger holds in two places (schema v65): a test that
+  // writes the snapshot by hand writes both, or it would leave the ledger answering two things.
+  const snapshot = JSON.parse(run.snapshot_json) as Record<string, unknown>;
+  snapshot.role = { id: 'retired', name: 'Historical label' };
+  snapshot.tier = 'decide';
+  f.setRunSnapshot(run.id, snapshot);
   const report = f.ledger.usageReport(DAY);
   assert.equal(report.units[0]!.role_id,'retired');
   assert.equal(report.units[0]!.tier,'decide');

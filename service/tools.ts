@@ -353,8 +353,11 @@ function reviewFields(ledger: Pick<Ledger, 'reviewsOf' | 'reviewGate'>, task: Ta
   return reviews.length === 0 && gate === null ? {} : { reviews, ...(gate === null ? {} : { accept_blocked: gate }) };
 }
 
-// The snapshot is the whole brief and the skills: too much for a status answer.
-function runView({ snapshot_json, receipt_json, error_json, ...run }: RunRow, currentName: (id: string) => string | undefined) {
+// The snapshot is the whole brief and the skills: too much for a status answer. The narrow
+// metadata parsed from that snapshot is storage for the hot read paths, not a second report of
+// it, so it stays out of the answer as well: what a status answer says must not change because
+// the ledger learned to read a round without its snapshot (schema v65).
+function runView({ snapshot_json, receipt_json, error_json, role_id, role_name, tier, executor, ...run }: RunRow, currentName: (id: string) => string | undefined) {
   return { ...run, receipt: parsed(receipt_json), error: runErrorView({ ...run, error_json }, currentName) };
 }
 

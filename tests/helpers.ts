@@ -21,6 +21,7 @@ import { Db, TASK_SELECT } from '../service/db.ts';
 import { ulid } from '../service/ids.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow, TaskRow } from '../service/ledger.ts';
 import { openLedger } from '../service/ledger.ts';
+import { runMetaOfSnapshot } from '../service/run-meta.ts';
 import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { putSecret, wecomSecretFile } from '../service/secrets.ts';
 import { serviceSettings } from '../service/service-settings.ts';
@@ -256,6 +257,8 @@ export interface Fixture {
   peek<T>(sql: string, ...params: string[]): T[];
   // Forces a state the public operations cannot reach.
   force(sql: string, ...params: string[]): void;
+  // Replaces a Run's snapshot together with the narrow metadata parsed from it.
+  setRunSnapshot(runId: string, snapshot: unknown): void;
   task(id: string): TaskRow;
   run(id: string): RunRow;
   count(table: string): number;
@@ -298,6 +301,16 @@ export function fixture(t: TestContext, options: LedgerOptions = {}, held = true
   const force = (sql: string, ...params: string[]): void => {
     withConnection((conn) => conn.prepare(sql).run(...params));
   };
+  // A Run's snapshot and the narrow metadata parsed from it are one fact the ledger holds in two
+  // places (schema v65, service/run-meta.ts). A test that writes a snapshot by hand — to stand in
+  // for a shape only a historical round had — writes both, exactly as the write entry does, so it
+  // cannot leave the ledger answering two different things.
+  const setRunSnapshot = (runId: string, snapshot: unknown): void => {
+    const meta = runMetaOfSnapshot(snapshot);
+    withConnection((conn) => conn.prepare(
+      'UPDATE run SET snapshot_json = ?, role_id = ?, role_name = ?, tier = ?, executor = ? WHERE id = ?',
+    ).run(JSON.stringify(snapshot), meta.role_id, meta.role_name, meta.tier, meta.executor, runId));
+  };
 
   // Every login, as a project the owner makes runs on; a test that sets the project's list
   // chooses "only these" with it.
@@ -328,6 +341,7 @@ export function fixture(t: TestContext, options: LedgerOptions = {}, held = true
     projectId,
     peek,
     force,
+    setRunSnapshot,
     // As every reader gets a Task: with the tier derived from its role or override.
     task: (id) => peek<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, id)[0]!,
     run: (id) => peek<RunRow>('SELECT * FROM run WHERE id = ?', id)[0]!,
