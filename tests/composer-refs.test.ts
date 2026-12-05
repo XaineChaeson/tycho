@@ -207,7 +207,7 @@ test('技能按来源各自成条：两台机器的同 slug 不合并，机器�
   }
   assert.equal(ids.filter((id) => id.startsWith('machine:') && id.endsWith(':deploy')).length, 2, '两台机器的同 slug 技能被合并了');
 
-  // What a Task's `skill_ids` takes for the host's own directory skill is `dir-<slug>`.
+  // A host skill reference carries its source and revision for the Router.
   const host = cat.skills.find(({ id }) => id === 'host:deploy')!;
   assert.equal(host.ref_id, undefined);
   assert.equal(host.machine_id, null);
@@ -450,7 +450,7 @@ test('[主人引用] 段落给出可以直接填进工具参数的准确标识',
     '- 机器 gpu-01（machine_id=gpu-01）',
     '- 算力池 kr（pool_id=kr）',
   ]);
-  // A machine-local skill has no id `skill_ids` takes, and the line says so instead of offering one.
+  // A machine-local skill reference records the machine and the skill name.
   assert.deepEqual(
     renderComposerReferenceSection([
       { kind: 'skill', id: 'machine:refs-a:local-a', ref_id: null, slug: 'local-a', title: '本机技能', detail: 'x', origin: 'machine', revision: null, machine_id: 'refs-a' },

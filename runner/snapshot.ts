@@ -9,7 +9,7 @@ import { InputError } from '../service/errors.ts';
 import type { TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
 import type { HistoricalRole, HistoricalAccess, TierSource } from '../shared/historical-run.ts';
-import { isTierId, resolveTaskTier, resolveTier, tierOverrides, type ResolvedLoginTiers, type TierId, type TierValue } from '../shared/tiers.ts';
+import { resolveTaskTier, resolveTier, tierOverrides, type ResolvedLoginTiers, type TierId, type TierValue } from '../shared/tiers.ts';
 import type { ReviewOf, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
 import { loginName } from '../shared/logins.ts';
@@ -206,8 +206,6 @@ interface BoundInput {
   text: string;
 }
 
-export const MAX_TASK_PROJECT_FILES = 20;
-export const MAX_TASK_PROJECT_FILES_BYTES = 10 * 1024 * 1024;
 const TASK_PROJECT_FILE_REF = /tycho-file:\/\/([A-Za-z0-9_-]{1,64})/g;
 
 export interface SnapshotProjectFileInput {
@@ -355,7 +353,6 @@ export interface RoundSkills {
   sections: string;
   files: { path: string; text: string }[];
   machine_ids?: string[] | null;
-  missing?: string[];
 }
 
 // The Wiki the round is granted, said once: which vaults and at which frozen commit. What a page
@@ -624,9 +621,6 @@ ${receiptSpec({ verdict: true })}
 `;
 }
 
-// What a skill is checked for when a proposal touches one.
-export const SKILL_CHECK = '检查步骤是否可执行、命令与顺序是否正确、不可逆操作是否有确认提示；有问题可修改后通过或驳回';
-
 export function renderBrief(task: TaskRow, checkSite: CheckSite | undefined, history: unknown[], source: SnapshotSource | undefined, knowledge: string, spawn: boolean, projectFiles: readonly SnapshotProjectFile[] = [], vaultsSection = ''): string {
   const notStarted = history.some((round) => (round as { not_started?: boolean } | null)?.not_started);
   const acceptanceSection = task.acceptance?.trim() ? `## 验收标准\n\n${task.acceptance}\n\n` : '';
@@ -823,9 +817,7 @@ export function prepareSnapshot(
     // sections and the page files. The snapshot records the result, not the budget it was fitted to.
     wiki?: RoundWiki;
     // The skills the dispatcher fitted for this machine (service/skill-catalog.ts): the brief
-    // sections, the skill texts this snapshot carries, and the Task-named skills the round does
-    // not carry at all — the dispatcher holds the Task's names and the applicable set together,
-    // so what is missing is decided there and only said here.
+    // sections and skill texts this snapshot carries.
     skills?: RoundSkills;
     spawn?: boolean;
     executorReport?: ReportedStatus | null;

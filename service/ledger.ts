@@ -356,17 +356,6 @@ export function threadLifecycleOf(
   return closedMs >= nowMs - warmTtlMs ? 'warm' : 'archived';
 }
 
-interface TierOverride {
-  tier: TierId;
-  reason: string | null;
-}
-
-// As a caller hands one in: the reason may be left out, and the tier is checked here.
-interface TierOverrideInput {
-  tier: string;
-  reason?: string | null;
-}
-
 export interface ResumableTaskSummary {
   id: string;
   title: string;
@@ -1344,10 +1333,6 @@ function inferPlainProseSummary(finalReply: string): string {
   return firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine;
 }
 
-function parseProjectDispatchOrder(raw: string | null | undefined): Partial<Record<TierId, string[]>> | null {
-  return parseProjectDispatchConfig(raw).order;
-}
-
 function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): Settlement {
   if (opts.workerNotStarted !== undefined && !stopIntent && opts.kind === undefined) {
     return { exitKind: 'failed', state: 'held', reason: opts.workerNotStarted };
@@ -1416,33 +1401,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const outbox = createOutbox(db, degraded, { beforeMarkSent: () => options.testHooks?.beforeOutboxMarkSent?.(db) });
   let channels = new Set(['console', NOTICE_CHANNEL]);
 
-  let writeDepth = 0;
-  let pendingAfterCommit: (() => void)[] = [];
-  const write = <T>(fn: () => T): T => {
-    writeDepth += 1;
-    let committed = false;
-    try {
-      const result = degraded.write(fn);
-      committed = true;
-      return result;
-    } finally {
-      writeDepth -= 1;
-      if (writeDepth === 0) {
-        const callbacks = pendingAfterCommit;
-        pendingAfterCommit = [];
-        if (committed) {
-          for (const cb of callbacks) cb();
-        }
-      }
-    }
-  };
-  const onCommit = (cb: () => void): void => {
-    if (writeDepth > 0) {
-      pendingAfterCommit.push(cb);
-    } else {
-      cb();
-    }
-  };
+  const { write } = degraded;
   // The one place a new account's name is decided (docs/design/native-login.md §2): what the
   // owner wrote, or else the executor's own name. An executor's login says nothing a person
   // would call it by — a Claude login token may read no profile, and an organization id is a
@@ -1676,14 +1635,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     if (executor === undefined || snapshot.tier_value?.kind !== 'content') return undefined;
     const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
     return model === undefined || model === '' ? undefined : model;
-  }
-  // An override as it is stored: one of the tiers, and the reason if one was given. The
-  // Router's tools insist on the reason; the owner may leave it out (§3.3).
-  function overrideOf(override: TierOverrideInput | null | undefined): TierOverride | null {
-    if (override === undefined || override === null) return null;
-    if (!isTierId(override.tier)) throw new InputError(tierOnlyText(String(override.tier)));
-    const reason = typeof override.reason === 'string' && override.reason.trim() !== '' ? override.reason.trim() : null;
-    return { tier: override.tier, reason };
   }
 
   // A preference as it is stored (roles-and-tiers.md, shared/tasks.ts): the executor to try
@@ -5359,7 +5310,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           requireNoActiveRun(task, '重新排队');
           moveTask(taskId, 'queued');
         } else if (revised && (task.state === 'waiting_person' || task.state === 'ready')) {
-          moveTask(taskId, 'held', { reason: '目标、范围、验收、点名的技能或代码来源已变更，请确认后继续', byHand: true });
+          moveTask(taskId, 'held', { reason: '目标、范围、验收或代码来源已变更，请确认后继续', byHand: true });
         }
         let timeoutBefore: number | null | undefined;
         if (timeoutOverride !== undefined) {

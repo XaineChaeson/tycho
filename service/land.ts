@@ -48,19 +48,6 @@ export function parseLanding(json: string | null): Landing | null {
   }
 }
 
-// The pull request to land: uses an explicitly requested PR URL when given, otherwise the
-// last PR in the receipt's artifacts (multiple PRs are allowed cleanly). URL hygiene is checked
-// here at merge time.
-export function pullRequestOf(receipt: unknown, requestedPr?: string): string | null {
-  if (typeof requestedPr === 'string' && requestedPr.trim() !== '') {
-    return checkPrUrl(requestedPr);
-  }
-  const pr = deliveryOf(receipt).pr;
-  if (pr === undefined) return null;
-  return checkPrUrl(pr);
-}
-
-
 // The merge round already made for this Task and commit, while it is still running or waiting to
 // be accepted: asking again answers with it rather than a second round merging the same pull
 // request; once it ended, merged or refused, a new one may be asked for. Recognised by what the

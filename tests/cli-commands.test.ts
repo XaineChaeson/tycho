@@ -29,7 +29,7 @@ import { readRecord } from '../cli/record.ts';
 import { realSystem } from '../cli/system.ts';
 import { defaultPrefix } from '../cli/paths.ts';
 import { dataDirOf } from '../service/config.ts';
-import { ownerId } from '../cli/autostart.ts';
+import { AUTOSTART_ENV, ownerId } from '../cli/autostart.ts';
 import { serviceSpec } from '../cli/install.ts';
 import { identityOf, writeToken } from '../node/client.ts';
 import { writeOrigin } from '../node/cli.ts';
@@ -604,7 +604,10 @@ function releaseWithStub(t: TestContext): string {
 }
 
 function foreground(t: TestContext, app: string, env: NodeJS.ProcessEnv) {
-  const child = spawn(process.execPath, [join(app, 'cli', 'main.ts'), 'run'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // A harness started by autostart can pass its marker down to the test runner.
+  const foregroundEnv = { ...env };
+  delete foregroundEnv[AUTOSTART_ENV];
+  const child = spawn(process.execPath, [join(app, 'cli', 'main.ts'), 'run'], { env: foregroundEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => void child.kill());
   const seen = { out: '' };
   child.stdout.on('data', (chunk: Buffer) => (seen.out += chunk.toString('utf8')));

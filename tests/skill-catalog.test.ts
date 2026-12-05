@@ -530,7 +530,7 @@ describe('one round\u2019s skills', () => {
     assert.doesNotMatch(fitted.sections, /正文：本文件同目录/, '不留指不到文件的目录行');
   });
 
-  test('renders the Router\u2019s catalog of what a project may name', () => {
+  test('renders the project skill catalog with delivery metadata', () => {
     const global = directorySkill({ slug: 'core-rules', name: '全局规范', description: '每轮遵守' });
     const mine = directorySkill({
       slug: 'db-migrate', name: '数据库迁移', description: '改 schema 时',

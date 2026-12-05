@@ -85,7 +85,7 @@ const workerPreview = {
     entries: [{ id: 'dir-deploy', kind: 'skill', title: '部署', loading: 'on_demand', effective_mode: 'clipped', raw_bytes: 2048, fitted_bytes: 512, reason: '单条上限' }],
   }],
   native_sync: [{ machine_id: 'lab-1', host: '研发机', state: 'skipped', reason: '本机已有同名目录' }],
-  missing_skills: [], text: '技能说明正文',
+  text: '技能说明正文',
 };
 
 const skillsCatalog = {
@@ -239,7 +239,7 @@ test('the injection preview shows the budget, per-entry fates, missing skills an
   expect((preview.getByLabelText('分管负责人') as HTMLSelectElement).value).toBe('ops');
 });
 
-test('a worker preview names the machine and the on-demand skills, and reports native sync and an overrun', async () => {
+test('a worker preview uses the selected machine and executor and reports native sync and an overrun', async () => {
   const { user, reads } = open(route, handler);
   const preview = within(await screen.findByRole('region', { name: '实际注入预览' }));
 

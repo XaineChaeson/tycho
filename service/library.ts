@@ -158,10 +158,6 @@ export function createLibrary(ledger: LibraryLedger): WikiTool[] {
             ...(residentOnly ? { loading: 'resident' as const } : { includeDeprecated: true }),
           }).filter((page: WikiPageRef) => wikiPageReadableByProject(page, caller.projectId, prefixes, { readScope: scope }));
 
-        // A `path_prefix` is asked for the way a grant's directories are, and answered only where
-        // this project covers it: one that lands in another project's room, or outside every vault
-        // this project may read, is refused outright. Answered with the whole list it would be a
-        // silent widening. `*` asks for everything, which is what omitting it does.
         const asked = askedPrefix(path_prefix);
         if (asked === null) {
           return json({

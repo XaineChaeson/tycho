@@ -20,7 +20,7 @@ import type { Runner } from '../runner/runner.ts';
 import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
-import { isTierId, resolveTier, TIERS, TIER_IDS, tierLabel, type TierId } from '../shared/tiers.ts';
+import { resolveTier, TIERS, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
 import { parseReviewOf, taskCreationIntent } from './review.ts';
 import { JOIN_MATERIALS_ENV, HOST_URL_ENV } from '../shared/node-protocol.ts';
@@ -546,11 +546,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const poolOf = (scope: Scope): string[] => ledger.loginPool({ project_id: scope.projectId }).ids;
   const projectPage = (scope: Scope): string => `控制台“项目”页里的项目 ${ledger.getProject(scope.projectId).name}（#/projects/${scope.projectId}/settings）`;
 
-
-  function overrideOf(override: { tier: string; reason?: string } | null | undefined) {
-    if (override === undefined || override === null) return override;
-    return { tier: override.tier, ...(typeof override.reason === 'string' && override.reason.trim() !== '' ? { reason: override.reason.trim() } : {}) };
-  }
 
   function requireAllowed(scope: Scope, loginId: string): void {
     const refused = ledger.loginRefusal({ project_id: scope.projectId }, loginId) ?? (logins.get(loginId) ? undefined : `${loginName(loginId)} 不存在`);
