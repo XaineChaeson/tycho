@@ -300,7 +300,7 @@ function skillPlan(root: string, entries: Entry[], previous: Record<string, unkn
     assertNoWikiSecrets(after, slug);
     if (after !== before) changes.push({ file, before, after });
     slugs[entry.id] = slug;
-    registry[slug] = { enabled: true, loading: entry.loading, project_ids: entry.projects, roles: entry.roles, machine_ids: entry.machines };
+    registry[slug] = { enabled: true, loading: entry.loading, project_ids: entry.projects, machine_ids: entry.machines };
   }
   return { slugs, registry, changes };
 }

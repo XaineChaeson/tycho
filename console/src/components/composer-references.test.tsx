@@ -98,7 +98,7 @@ const OTHER_CATALOGUE = {
   project_id: 'p2',
   generated_at: '2026-11-05T00:00:00Z',
   skills: [{ ...SKILL, id: 'other-skill', title: '别的项目技能' }],
-  knowledge: [], wiki_pages: [], tasks: [], machines: [], pools: [],
+  wiki_pages: [], tasks: [], machines: [], pools: [],
   has_more: emptyComposerReferenceTally(),
 };
 
@@ -195,14 +195,12 @@ function catalogueService(groups: CatalogueGroups, caps: { browse: number; searc
         skills: skills.rows,
         // The catalogue still carries the group so an older message keeps its shape; the Wiki is
         // the only knowledge store, so it is always empty.
-        knowledge: [],
         wiki_pages: wiki.rows,
         tasks: tasks.rows,
         machines: machines.rows,
         pools: pools.rows,
         has_more: {
           skills: skills.more,
-          knowledge: false,
           wiki_pages: wiki.more,
           tasks: tasks.more,
           machines: machines.more,
@@ -871,8 +869,8 @@ test('each trigger asks the catalogue for the one scope it browses, and @file as
   // Skills alone: no Wiki, task, machine or pool group came back at all.
   const forSlash = answers.at(-1)!;
   expect(forSlash.skills.length).toBeGreaterThan(0);
-  expect([forSlash.knowledge, forSlash.wiki_pages, forSlash.tasks, forSlash.machines, forSlash.pools])
-    .toEqual([[], [], [], [], []]);
+  expect([forSlash.wiki_pages, forSlash.tasks, forSlash.machines, forSlash.pools])
+    .toEqual([[], [], [], []]);
 
   await user.clear(box);
   await user.type(box, '@');

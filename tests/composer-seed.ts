@@ -36,7 +36,7 @@ export async function seedComposerFixture(ledger: Ledger, { dataDir, projectId }
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `---\nname: ${name}\ndescription: ${description}\n---\n\n## 步骤\n\n照做。\n`);
     // The owner's own change, written through the one registry the dispatcher and the menu read.
-    ledger.putSkillBinding(slug, { enabled: true, loading: 'on_demand', project_ids: projectIds, roles: [], machine_ids: null }, OWNER);
+    ledger.putSkillBinding(slug, { enabled: true, loading: 'on_demand', project_ids: projectIds, machine_ids: null }, OWNER);
   };
 
   writeSkill(

@@ -343,6 +343,22 @@ export interface QuotaWindowInput {
   resetsAt?: string | null;
 }
 
+// Wallet reports can include several providers on one machine. Their existing window
+// names are the evidence of ownership; a subscription window has no such route tag.
+export function quotaWindowsForRoute<T extends { window: string }>(windows: readonly T[], route: string | null | undefined): T[] {
+  const provider = normalizeRouteKey(route);
+  const official = provider === 'deepseek-official' || provider === 'official';
+  const wallet = /^(?:balance|bonus_balance|api_balance):/;
+  const gateway = /^gateway_(?:budget|unlimited):(?:([^:$]+):)?/;
+  const mixed = provider === null && windows.some(w => wallet.test(w.window)) && windows.some(w => gateway.test(w.window));
+  return windows.filter(({ window }) => {
+    if (wallet.test(window)) return !mixed && (provider === null || official);
+    const match = gateway.exec(window);
+    if (!match) return true;
+    return !mixed && !official && (!match[1] || provider === null || normalizeRouteKey(match[1]) === provider);
+  });
+}
+
 export interface QuotaPressureSummary {
   /** Largest active subscription window usage in [0, 1], or undefined if no subscription window exists. */
   peakUsage?: number;

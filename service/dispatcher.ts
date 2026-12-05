@@ -18,7 +18,7 @@ import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, namedSkillsOf, neverStarted, workerNeverRan } from './ledger.ts';
-import { quotaPeersOf } from './quota-group.ts';
+import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
 import type { Candidate, Wait } from './pick.ts';
 import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
@@ -817,12 +817,15 @@ export function createDispatcher(options: DispatcherOptions) {
     // immediately triggers quota failover on pool logins sharing that subscription (and vice
     // versa). The merge itself lives in `service/quota-group.ts`, where the tools read it too.
     const peers = quotaPeersOf(
-      logins.list().map((each) => ({ executor: each.executor, state: states.get(each.id) })),
+      logins.list().map((each) => {
+        const state = states.get(each.id);
+        return { executor: each.executor, state, route: quotaRouteOf(each, state, tier) };
+      }),
       at,
     );
     return candidates.map((login) => {
       const state = states.get(login.id);
-      const { windows, restUntil } = peers.of(login.executor, state);
+      const { windows, restUntil } = peers.of(login.executor, state, quotaRouteOf(login, state, tier));
       const rest = restUntil;
       const q = quotaPressureOf(windows, at);
       const slot = slotOf(login, tierSlots, states, tier);

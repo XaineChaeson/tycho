@@ -908,9 +908,6 @@ test('a project is deleted from the bottom of its settings only after its name i
       allowed: true, reason: null,
       counts: [{ label: '工作', count: 2, unit: '项' }, { label: '轮次', count: 3, unit: '轮' }, { label: '消息', count: 1, unit: '条' }],
       scope_removed: [{ label: '知识', count: 2, unit: '条' }],
-      canceled: [{ label: '知识把关/整理任务', count: 1, unit: '个' }],
-      reduced: [{ label: '知识把关/整理任务', count: 2, unit: '个' }],
-      finished: [{ label: '知识把关/整理任务', count: 3, unit: '个' }],
     },
   })], (call) => {
     if (call.method === 'DELETE') { calls.push(call); return { deleted: true }; }
@@ -923,9 +920,6 @@ test('a project is deleted from the bottom of its settings only after its name i
   expect(confirm).toHaveTextContent('删掉的东西不能恢复');
   expect(confirm).toHaveTextContent('会删掉：2 项工作、3 轮、1 条消息');
   expect(confirm).toHaveTextContent('会保留、但去掉这个项目：2 条知识');
-  expect(confirm).toHaveTextContent('会中止：1 个知识把关/整理任务');
-  expect(confirm).toHaveTextContent('会接着排队、材料里去掉这个项目：2 个知识把关/整理任务');
-  expect(confirm).toHaveTextContent('已经结束、只是记录里不再提被删的内容：3 个知识把关/整理任务');
   expect(confirm).toHaveTextContent('会保留：适用于所有项目的知识、用量总数、主机上的代码目录和 GitHub 仓库');
   const done = within(confirm).getByRole('button', { name: '确认删除 试跑' });
   expect(done).toBeEnabled();
@@ -936,7 +930,7 @@ test('a project is deleted from the bottom of its settings only after its name i
 });
 
 test('a project with history and no archive says only to archive it first', async () => {
-  const { user } = open(SETTINGS, listed([project({ deletable: { allowed: false, reason: '先归档才能删除', counts: [{ label: '工作', count: 1, unit: '项' }], scope_removed: [], canceled: [], reduced: [], finished: [] } })]));
+  const { user } = open(SETTINGS, listed([project({ deletable: { allowed: false, reason: '先归档才能删除', counts: [{ label: '工作', count: 1, unit: '项' }], scope_removed: [] } })]));
   const one = await card();
   await user.click(tab(one, '状态与删除'));
   const region = within(one).getByRole('region', { name: '删除 试跑' });

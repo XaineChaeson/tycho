@@ -153,7 +153,7 @@ test('dsh machine quota probe reads ~/.dsh profile gateway (unlimited & budgeted
     assert.deepEqual(reading.windows, [
       { window: 'balance:CNY:39.84', used: 0, resets_at: null },
       { window: 'bonus_balance:CNY:5.50', used: 0, resets_at: null },
-      { window: 'gateway_unlimited:custom_gw:$412.08', used: 0, resets_at: null },
+      { window: 'gateway_unlimited:customgw:$412.08', used: 0, resets_at: null },
     ]);
 
     const idA = readDshLocalIdentity({ DSH_HOME: dir });

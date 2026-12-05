@@ -92,7 +92,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { quotaOwnerKey } from './quota-group.ts';
+import { quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
@@ -2671,8 +2671,6 @@ export function createHttp(options: HttpOptions) {
       can_route: account.canRoute === true,
       ...tierView(account),
       config_version: ledger.loginConfigVersion(account.id),
-      // Tiers held in a shape no round can be given, said as the ledger read them (shared/logins.ts).
-      ...(account.retiredTiers ? { retired_tiers: account.retiredTiers } : {}),
       permission_mode: account.permissionMode ?? null,
       timeout_ms: account.timeoutMs ?? null,
       max_runs: account.maxRuns ?? null,
@@ -2799,6 +2797,7 @@ export function createHttp(options: HttpOptions) {
   const quotaCycleFingerprint = (
     row: { login_id: string; executor: string },
     now: number,
+    route: string,
   ): { key: string; plan: string | null } | undefined => {
     const state = ledger.loginState(row.login_id);
     const usage = state.usage ?? [];
@@ -2808,7 +2807,6 @@ export function createHttp(options: HttpOptions) {
     const reset5 = normalizeResetSecond(fiveHour?.resets_at, now);
     const anchor = reset7 ? `7d:${reset7}` : reset5 ? `5h:${reset5}` : null;
     if (!anchor) return undefined;
-    const route = state.identity.routeLabel?.trim().toLowerCase() ?? '';
     const plan = state.identity.planLabel?.trim().toLowerCase() || null;
     return { key: JSON.stringify([row.executor.toLowerCase(), route, anchor]), plan };
   };
@@ -2831,12 +2829,12 @@ export function createHttp(options: HttpOptions) {
     const explicitKey = (row: T): string | undefined => {
       if (row.identityMixed) return undefined;
       const identity = ledger.loginState(row.login_id).identity;
-      const organization = organizationIdOf(identity.organizationId);
-      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization);
-      if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
-        return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner);
-      }
       const route = routeOfRow(row);
+      const organization = organizationIdOf(identity.organizationId);
+      if (organization !== undefined) return quotaOwnerKey(row.executor, 'org', organization, route);
+      if (typeof identity.quotaOwner === 'string' && identity.quotaOwner !== '') {
+        return quotaOwnerKey(row.executor, 'owner', identity.quotaOwner, route);
+      }
       const label = identity.accountLabel?.trim().toLowerCase();
       if (label) {
         return JSON.stringify([row.executor, 'label', label, route]);
@@ -2859,7 +2857,7 @@ export function createHttp(options: HttpOptions) {
       bucket.rows.push(row);
       const route = routeOfRow(row);
       if (route) bucket.routes.add(`${row.executor.toLowerCase()}::${route}`);
-      const fp = quotaCycleFingerprint(row, now);
+      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
       if (fp) {
         bucket.fps.add(fp.key);
         if (fp.plan) bucket.plans.add(fp.plan);
@@ -2919,7 +2917,7 @@ export function createHttp(options: HttpOptions) {
 
     const unlabeledByFp = new Map<string, string>();
     for (const row of unlabeledMachines) {
-      const fp = quotaCycleFingerprint(row, now);
+      const fp = quotaCycleFingerprint(row, now, routeOfRow(row));
       if (!fp) {
         registerRow(row.login_id, row, false);
         continue;
@@ -2965,16 +2963,14 @@ export function createHttp(options: HttpOptions) {
       const refusal = options.quota ? options.quota.refusal(account) : NO_QUOTA_READ;
       const telemetry = telemetryMap[account.id] ?? null;
       const identity = ledger.loginState(account.id).identity;
-      const providerLine = typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
-        ? (account.provider as { line: string }).line
-        : null;
+      const route = quotaRouteOf(account, ledger.loginState(account.id));
       rows.push({
         login_id: account.id, name: account.name, machine: null, executor: account.executor,
         display_name: aliases[account.id] ?? null,
         account_label: identity.accountLabel ?? null,
         plan_label: identity.planLabel ?? null,
-        route_label: providerLine ?? identity.routeLabel ?? null,
-        route: providerLine ?? identity.routeLabel ?? null,
+        route_label: route,
+        route: route,
         status: loginStatus(ledger, account, now),
         read: { available: refusal === undefined, ...(refusal === undefined ? {} : { why: refusal }), ...(options.quota?.state(account.id) ?? { reading: false, tried_at: null, failure: null, limited: null, retry_at: null }) },
         ...(telemetry ? { telemetry } : {}),
@@ -2985,7 +2981,7 @@ export function createHttp(options: HttpOptions) {
       const refusal = machineQuotaRefusal(login.executor, login.machine, status.rejected === true);
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
-      const route = effectiveRouteOfLogin({ routeLabel: identity.routeLabel, tiers: login.tiers });
+      const route = quotaRouteOf(login, ledger.loginState(login.id));
       rows.push({
         login_id: login.id, name: login.name, machine: login.machine, executor: login.executor,
         display_name: aliases[login.id] ?? null,
@@ -3015,7 +3011,7 @@ export function createHttp(options: HttpOptions) {
         : '算力池当前没有在线节点';
       const telemetry = telemetryMap[login.id] ?? null;
       const identity = ledger.loginState(login.id).identity;
-      const route = effectiveRouteOfLogin({ routeLabel: identity.routeLabel, tiers: login.tiers });
+      const route = quotaRouteOf(login, ledger.loginState(login.id));
       rows.push({
         login_id: login.id,
         name: login.name,
@@ -3200,15 +3196,13 @@ export function createHttp(options: HttpOptions) {
         login_id: account.id,
         executor: account.executor,
         machine: null,
-        route: typeof (account.provider as { line?: unknown } | undefined)?.line === 'string'
-          ? (account.provider as { line: string }).line
-          : ledger.loginState(account.id).identity.routeLabel ?? null,
+        route: quotaRouteOf(account, ledger.loginState(account.id)),
       })),
       ...allMachineLogins.map((login) => ({
         login_id: login.id,
         executor: login.executor,
         machine: login.machine,
-        route: effectiveRouteOfLogin({ routeLabel: ledger.loginState(login.id).identity.routeLabel, tiers: login.tiers }),
+        route: quotaRouteOf(login, ledger.loginState(login.id)),
       })),
       ...activePoolLogins.map((login) => {
         const view = poolViews.find((v) => v.id === login.id);
@@ -3218,7 +3212,7 @@ export function createHttp(options: HttpOptions) {
           machine: null,
           isPool: true,
           identityMixed: view?.identity_mixed === true,
-          route: effectiveRouteOfLogin({ routeLabel: ledger.loginState(login.id).identity.routeLabel, tiers: login.tiers }),
+          route: quotaRouteOf(login, ledger.loginState(login.id)),
         };
       }),
     ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id));
@@ -4665,7 +4659,6 @@ export function createHttp(options: HttpOptions) {
       can_route: (options.accounts.canRoute?.(executor) ?? false) && machine.id === ledger.hostMachine(),
       router_reason: machine.id !== ledger.hostMachine() ? '不在主机上' : null,
       ...(held ? { ...tierView(held), config_version: ledger.loginConfigVersion(held.id) } : { tiers: {} }),
-      ...(held?.retiredTiers ? { retired_tiers: held.retiredTiers } : {}),
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,
       max_runs: held?.maxRuns ?? null,
@@ -6868,24 +6861,6 @@ export function createHttp(options: HttpOptions) {
         return wikiStreamMcp(request, response, auth, '（机器 ' + node.id + '）');
       },
     },
-    // One version of the old node paths, for a machine that has not taken the rename yet. The
-    // old header name is still read there; nothing is registered at a host-level old path.
-    {
-      method: 'POST', path: '/api/node/knowledge/mcp', node: true, outside: true,
-      handle: ({ request, response, node }) => {
-        const auth = resolveWikiCaller(wikiTokenHeader(request));
-        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
-        return wikiCall(request, response, auth, '（机器 ' + node.id + '）');
-      },
-    },
-    {
-      method: 'POST', path: '/api/node/knowledge/mcp/stream', node: true, outside: true,
-      handle: ({ request, response, node }) => {
-        const auth = resolveWikiCaller(wikiTokenHeader(request));
-        if (!auth) throw new HttpError(401, '知识令牌无效：它被吊销了，或者填错了。派发这一轮的机器会自己拿新的');
-        return wikiStreamMcp(request, response, auth, '（机器 ' + node.id + '）');
-      },
-    },
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
     { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => usage(response, url) },
@@ -7443,10 +7418,8 @@ export function createHttp(options: HttpOptions) {
 
   // ---- Wiki MCP (docs/design/knowledge-and-skills.md §4.3) ----
 
-  // The token a Wiki MCP call shows: the header it goes by now, or the one a machine that has not
-  // taken the rename yet still sends. Nothing else authenticates these routes.
   function wikiTokenHeader(request: IncomingMessage): string {
-    const header = request.headers['x-tycho-wiki-token'] ?? request.headers['x-tycho-knowledge-token'];
+    const header = request.headers['x-tycho-wiki-token'];
     return typeof header === 'string' ? header : '';
   }
 

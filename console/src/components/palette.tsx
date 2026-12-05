@@ -158,7 +158,7 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
     if (!skills) return [];
     const kwSkill = t('core.palette.kwSkill');
     return skills.skills
-      .filter((skill) => skill.binding.enabled && skill.managed_ledger_id === null)
+      .filter((skill) => skill.binding.enabled)
       .map((skill) => ({
         id: skill.id,
         slug: skill.slug,

@@ -3,7 +3,6 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { ServerResponse } from 'node:http';
 import { test } from 'node:test';
-import { DECIDE_ABANDON_OPTION, DECIDE_ACCEPT_OPTION } from '../shared/review.ts';
 import { consoleApp } from './console-helpers.ts';
 import { USER } from './helpers.ts';
 
@@ -15,7 +14,7 @@ async function exactJson(response: Response, status: number): Promise<string> {
   return text;
 }
 
-for (const kind of ['project', 'worker', 'accept', 'abandon'] as const) {
+for (const kind of ['project', 'worker'] as const) {
   test(`the ${kind} decision commits once and ends the response before waking the session`, async (t) => {
     const kicked = Promise.withResolvers<void>();
     let kicks = 0;
@@ -31,13 +30,10 @@ for (const kind of ['project', 'worker', 'accept', 'abandon'] as const) {
       } },
     });
     const task = kind === 'project' ? null : f.queuedTask();
-    const questions = [{ question: '怎么处理？', options: [DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION] }];
+    const questions = [{ question: '怎么处理？', options: ['继续'] }];
     const id = task === null
       ? f.ledger.openProjectDecision(f.projectId, { questions, mode: 'blocking' }, USER).id
       : f.ledger.openApproval(task.id, questions, USER);
-    if (kind === 'accept' || kind === 'abandon') {
-      f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review', id);
-    }
     const end = ServerResponse.prototype.end;
     t.mock.method(ServerResponse.prototype, 'end', function (this: ServerResponse, ...args: unknown[]) {
       const result: ServerResponse = Reflect.apply(end, this, args);
@@ -47,8 +43,7 @@ for (const kind of ['project', 'worker', 'accept', 'abandon'] as const) {
       }
       return result;
     });
-    const answer = kind === 'accept' ? DECIDE_ACCEPT_OPTION : kind === 'abandon' ? DECIDE_ABANDON_OPTION : '继续';
-    const replies = await Promise.all([1, 2].map(() => post(`/api/approvals/${id}/answer`, { answers: [answer] })));
+    const replies = await Promise.all([1, 2].map(() => post(`/api/approvals/${id}/answer`, { answers: ['继续'] })));
     const ok = await exactJson(replies.find((reply) => reply.status === 200)!, 200);
     const conflict = await exactJson(replies.find((reply) => reply.status === 409)!, 409);
     assert.deepEqual(JSON.parse(conflict), { error: '问题已关闭' });
@@ -61,13 +56,11 @@ for (const kind of ['project', 'worker', 'accept', 'abandon'] as const) {
       assert.equal(ok, '{"status":"accepted"}');
       const messages = f.peek<{ state: string }>('SELECT state FROM message WHERE external_id = ?', `approval_answer:${id}`);
       assert.deepEqual(messages.map(({ state }) => state), ['received']);
-    } else if (kind === 'worker') {
+    } else {
       assert.equal(Buffer.byteLength(ok), 61);
       assert.equal(f.peek<{ state: string }>('SELECT state FROM task WHERE id = ?', task!.id)[0]?.state, 'queued');
       assert.equal(f.ledger.listActiveRuns().length, 0);
-    } else {
-      assert.equal(JSON.parse(ok).action, kind === 'accept' ? 'accept_without_review' : 'abandon');
-      assert.equal(f.task(task!.id).state, kind === 'accept' ? 'done' : 'abandoned');
+
     }
   });
 }

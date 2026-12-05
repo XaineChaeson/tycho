@@ -131,7 +131,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return;
     }
     if (mode === 'auth_prompt' || mode === 'network_prompt') {
-      write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: mode === 'auth_prompt' ? 'Authentication required secret=DO_NOT_LEAK' : 'There was a network issue connecting to the server' } });
+      write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: mode === 'auth_prompt' ? '503 UNAVAILABLE: invalid_api_key secret=DO_NOT_LEAK' : '503 UNAVAILABLE' } });
       return;
     }
     if (mode === 'quota_fail') {

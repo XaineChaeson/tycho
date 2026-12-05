@@ -57,7 +57,6 @@ function directorySkill(overrides: Partial<DirectorySkill> & Pick<DirectorySkill
     sha256: 'abcdef123456',
     rel_path: `skills/${slug}/SKILL.md`,
     binding: { ...DEFAULT_SKILL_BINDING },
-    managed_ledger_id: null,
     ...overrides,
   };
 }
@@ -231,7 +230,7 @@ describe('scanSkillDirectory', () => {
     writeFileSync(join(skillsDir, 'legacy-copy', 'SKILL.md'), '---\nname: Legacy Copy\ndescription: Managed before\n---\n<!-- tycho-ledger: k_1@3 -->\n\nBody L\n', 'utf8');
 
     const registry: SkillRegistryMap = {
-      'mounted-skill': { enabled: true, loading: 'resident', project_ids: ['p1'], roles: ['implement'], machine_ids: null },
+      'mounted-skill': { enabled: true, loading: 'resident', project_ids: ['p1'], machine_ids: null },
     };
 
     const scan = scanSkillDirectory(skillsDir, registry);
@@ -248,7 +247,6 @@ describe('scanSkillDirectory', () => {
     assert.equal(alpha.sha256.length, 12);
     assert.equal(alpha.rel_path, 'skills/alpha-tool/SKILL.md');
     assert.deepEqual(alpha.binding, DEFAULT_SKILL_BINDING);
-    assert.equal(alpha.managed_ledger_id, null);
 
     // Deterministic sha256 across scans
     const scan2 = scanSkillDirectory(skillsDir, registry);
@@ -262,7 +260,6 @@ describe('scanSkillDirectory', () => {
     assert.deepEqual(mounted.binding, registry['mounted-skill']);
 
     const legacy = scan.skills.find((s) => s.slug === 'legacy-copy')!;
-    assert.equal(legacy.managed_ledger_id, null, 'the marker is ordinary body text now');
     assert.match(legacy.body, /tycho-ledger: k_1@3/);
 
     // Check ignored reasons
@@ -288,7 +285,7 @@ describe('registry validation & applicableDirectorySkills', () => {
       '../escape': { enabled: true, loading: 'on_demand', project_ids: null, roles: [] },
       badVal: 'string',
     });
-    assert.deepEqual(parsed.good, { enabled: false, loading: 'resident', project_ids: ['p1', 'p2'], roles: ['implement', 'review'], machine_ids: null });
+    assert.deepEqual(parsed.good, { enabled: false, loading: 'resident', project_ids: ['p1', 'p2'], machine_ids: null });
     assert.deepEqual(parsed.partial, DEFAULT_SKILL_BINDING);
     assert.equal(Object.hasOwn(parsed, '../escape'), false);
     assert.equal(Object.hasOwn(parsed, 'badVal'), false);
@@ -303,23 +300,22 @@ describe('registry validation & applicableDirectorySkills', () => {
       projects,
       machines,
     );
-    assert.deepEqual(valid, { enabled: true, loading: 'resident', project_ids: ['p1', 'p2'], roles: [], machine_ids: ['work-pc'] });
+    assert.deepEqual(valid, { enabled: true, loading: 'resident', project_ids: ['p1', 'p2'], machine_ids: ['work-pc'] });
 
     const validGlobal = validateSkillBinding(
       { enabled: false, loading: 'on_demand', project_ids: null, roles: [] },
       projects,
       machines,
     );
-    assert.deepEqual(validGlobal, { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null });
+    assert.deepEqual(validGlobal, { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null });
 
     assert.throws(() => validateSkillBinding(null, projects, machines), InputError);
     assert.throws(() => validateSkillBinding({ enabled: 'yes', loading: 'on_demand', project_ids: null, roles: [] }, projects, machines), InputError);
     assert.throws(() => validateSkillBinding({ enabled: true, loading: 'eager', project_ids: null, roles: [] }, projects, machines), InputError);
     assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: [], roles: [] }, projects, machines), InputError);
     assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: ['p999'], roles: [] }, projects, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: ['unknown-role'] }, projects, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [] }, projects, machines), InputError);
-    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['missing-box'] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, machine_ids: [] }, projects, machines), InputError);
+    assert.throws(() => validateSkillBinding({ enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['missing-box'] }, projects, machines), InputError);
   });
 
   test('applicableDirectorySkills filters by scope and enabled, sorts deterministically, and tracks content edits via revision', (t) => {
@@ -339,16 +335,15 @@ describe('registry validation & applicableDirectorySkills', () => {
     writeSkill('legacy-copy', '---\nname: Legacy Copy\ndescription: Managed before\n---\n<!-- tycho-ledger: k_1@3 -->\n\nBody L\n');
 
     const registry: SkillRegistryMap = {
-      'global-review': { enabled: true, loading: 'resident', project_ids: null, roles: ['review'], machine_ids: null },
-      'proj-any': { enabled: true, loading: 'on_demand', project_ids: ['p1'], roles: [], machine_ids: null },
-      'proj-impl': { enabled: true, loading: 'resident', project_ids: ['p1'], roles: ['implement'], machine_ids: ['work-pc'] },
-      'disabled-one': { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
+      'global-review': { enabled: true, loading: 'resident', project_ids: null, machine_ids: null },
+      'proj-any': { enabled: true, loading: 'on_demand', project_ids: ['p1'], machine_ids: null },
+      'proj-impl': { enabled: true, loading: 'resident', project_ids: ['p1'], machine_ids: ['work-pc'] },
+      'disabled-one': { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null },
     };
 
     const idsOf = (skills: readonly DirectorySkill[]) => skills.map((each) => each.id);
     const loadingOf = (skills: readonly DirectorySkill[], id: string) => skills.find((each) => each.id === id)!.binding.loading;
 
-    // Legacy role metadata does not narrow effective project or machine scope.
     const work = applicableDirectorySkills(skillsDir, registry, 'p1', 'work-pc');
     assert.deepEqual(
       idsOf(work),

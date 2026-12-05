@@ -469,6 +469,7 @@
   "tsk.details.reasonLine": "Reason: {reason}",
   "tsk.details.preferList": "Preferred logins",
   "tsk.details.preferListSep": ", ",
+  "tsk.details.preferExecutorHelp": "Within the winning dispatch slot, Tycho tries this executor first, which can take priority over balancing by remaining quota.",
   "tsk.details.preferExecutor": "Preferred executor",
   "tsk.details.currentGoalAndAcceptance": "Current goal & acceptance criteria",
   "tsk.details.techTitle": "Technical details",

@@ -676,13 +676,18 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return paths;
   }
 
-  async function pageBlob(repo: string, commit: string, path: string): Promise<string | null> {
+  async function pageEntry(repo: string, commit: string, path: string): Promise<string | null | undefined> {
     const entry = await runGit(repo, ['ls-tree', '-z', commit, '--', path], undefined, undefined, true);
-    if (!entry) return null;
-    const match = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry);
-    if (!match) throw new InputError('Wiki 页面必须是仓库中的普通文件：' + path);
-    return match[1]!;
+    return entry ? /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry)?.[1] : null;
   }
+
+  async function pageBlob(repo: string, commit: string, path: string): Promise<string | null> {
+    const blob = await pageEntry(repo, commit, path);
+    if (blob === undefined) throw new InputError('Wiki 页面必须是仓库中的普通文件：' + path);
+    return blob;
+  }
+
+  const pageConflict = (path: string): string => 'stale_snapshot：目标页面已改变，请重读后再提交：' + path;
 
   async function readBlobAtCommit(repoPath: string, commit: string, path: string): Promise<string> {
     return await runGit(repoPath, ['cat-file', 'blob', `${commit}:${path}`], undefined, undefined, true);
@@ -916,6 +921,19 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       pages.push({ path, parsed, digest, prev, unchangedLegacyBlob });
     }
     syncOpts.signal?.throwIfAborted();
+    // A proposal's immutable base commit supplies its original blob, even when the index has
+    // moved through other versions or the competing edit introduced a different page ID.
+    const touchedPaths = changedPaths && new Set(changedPaths);
+    const pending = db.all<Pick<ProposalRow, 'id' | 'path' | 'base_commit'>>(
+      "SELECT id, path, base_commit FROM wiki_proposal WHERE vault_id = ? AND status = 'pending'", vault.id,
+    );
+    const conflicts: typeof pending = [];
+    for (const prop of pending) {
+      if (touchedPaths && !touchedPaths.has(prop.path)) continue;
+      const base = await pageBlob(vault.repo_path, prop.base_commit, prop.path);
+      if (base !== await pageEntry(vault.repo_path, commit, prop.path)) conflicts.push(prop);
+    }
+    syncOpts.signal?.throwIfAborted();
     const previousMark = ftsIndex ? indexMark() : '';
     write(() => {
       syncOpts.onPublished?.();
@@ -968,21 +986,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         }
       }
 
-      // Mark pending proposals stale if their base page changed underneath them.
-      if (added.length || updated.length || removed.length) {
-        const changedSet = new Set([...added, ...updated, ...removed]);
-        const pending = db.all<ProposalRow>(`SELECT * FROM wiki_proposal WHERE vault_id = ? AND status = 'pending'`, vault.id);
-        for (const prop of pending) {
-          if (!changedSet.has(prop.page_id)) continue;
-          const nowPage = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vault.id, prop.page_id);
-          if (!nowPage || nowPage.mutation_version !== prop.base_mutation_version) {
-            db.run(
-              `UPDATE wiki_proposal SET status = 'stale', status_reason = ? WHERE id = ?`,
-              `基准页面已更新至提交 ${commit.slice(0, 8)}（版本 ${nowPage?.mutation_version ?? 0}），请基于最新版重新提交`,
-              prop.id,
-            );
-          }
-        }
+      for (const prop of conflicts) {
+        db.run("UPDATE wiki_proposal SET status = 'stale', status_reason = ? WHERE id = ? AND status = 'pending'",
+          pageConflict(prop.path), prop.id);
       }
 
       db.run(
@@ -1443,7 +1449,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         (fields.base_mutation_version !== undefined && fields.base_mutation_version !== version) ||
         (fields.base_content_sha256 !== undefined && fields.base_content_sha256 !== currentHash &&
           !(page && fields.base_content_sha256 === page.content_sha256 && await pageBlob(repo, page.commit_sha, path) === blob))) {
-      throw new InputError('stale_snapshot：目标页面已改变，请重读后再提交：' + path);
+      throw new InputError(pageConflict(path));
     }
     if (clears.length) throw new InputError(t('know.wiki.cannotClearFrontmatter', { fields: clears.join(t('know.listSep')) }));
     if (old && old.page_id !== parsed.page_id) throw new InputError('Wiki 修订须保留页面编号：' + old.page_id);
@@ -1586,7 +1592,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       throw new InputError('该提议没有可核实的项目写权限，请由主人重新提交');
     }
     let checked: Awaited<ReturnType<typeof checkUpdate>>;
-    try { checked = await checkUpdate(vault, row, row.path, row.new_content, row.rationale); }
+    try { checked = await checkUpdate(vault, { ...row, base_mutation_version: undefined }, row.path, row.new_content, row.rationale); }
     catch (error) {
       if (error instanceof InputError && error.message.startsWith('stale_snapshot')) write(() => {
         db.run("UPDATE wiki_proposal SET status = 'stale', status_reason = ?, decided_at = ?, decided_by = ? WHERE id = ?", error.message, nowIso(), ctx.actor, id);

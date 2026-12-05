@@ -13,7 +13,7 @@
 //      NEVER phantom billing accounts; they are surfaced separately via `unsignedPoolsForExecutor()`.
 //   3. Two genuinely distinct identities (different email/org/route, mixed-identity pool, or two
 //      unverified route-less machines) NEVER silently collapse into one row.
-import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey } from '@shared/dispatch-slots.ts';
+import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, type LoginStatus } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -183,6 +183,10 @@ function normalizeLabel(label: string | null | undefined): string {
   return label?.trim().toLowerCase() ?? '';
 }
 
+function centralRoute(account: Account): string | null {
+  return effectiveRouteOfLogin(account) ?? account.provider?.line ?? null;
+}
+
 function routesCompatible(a: string | null, b: string | null): boolean {
   const na = normalizeRouteKey(a) ?? '';
   const nb = normalizeRouteKey(b) ?? '';
@@ -213,7 +217,7 @@ export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<st
       const matched = (page.accounts ?? []).find((a) =>
         a.executor === executor
         && normalizeLabel(a.account_label) === label
-        && routesCompatible(a.provider?.line ?? null, route),
+        && routesCompatible(centralRoute(a), route),
       );
       if (matched) return matched.id;
     }
@@ -222,7 +226,7 @@ export function coveredLoginsByCentralAccount(page: AccountsAndMachines): Map<st
       const matched = (page.accounts ?? []).find((a) =>
         a.executor === executor
         && !normalizeLabel(a.account_label)
-        && normalizeRouteKey(a.provider?.line ?? null) === routeNorm,
+        && normalizeRouteKey(centralRoute(a)) === routeNorm,
       );
       if (matched) return matched.id;
     }
@@ -297,7 +301,7 @@ export function resolveLogicalAccounts(
       centralAccount: account,
       machines: [],
       pools: [],
-      route: account.provider?.line ?? null,
+      route: centralRoute(account),
       accountLabel: account.account_label ?? null,
       planLabel: account.plan_label ?? null,
       identityMixed: false,
@@ -568,7 +572,8 @@ export function resolveLogicalAccounts(
       const override = options?.usageByAccount?.get(p.id);
       usageSources.push({ usage: override ? [...override] : [...(p.status?.usage ?? [])] });
     }
-    const usage = usageSources.length > 0 ? latestQuota(usageSources, (s) => s.usage).usage : [];
+    const scopedUsage = usageSources.map(({ usage }) => quotaWindowsForRoute(usage, c.route));
+    const usage = scopedUsage.length > 0 ? latestQuota(scopedUsage, (figures) => figures) : [];
 
     // Summed telemetry across every absorbed surface (central + machines + pools).
     const telemetry = mergeLoginTelemetry(memberLoginIds.map((id) => telemetryMap[id]));

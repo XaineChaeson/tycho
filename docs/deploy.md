@@ -12,7 +12,7 @@
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
 - **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Knowledge MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)
+- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`）
 - 绑定远端并开启自动推送的 Wiki 在主机启动后，会在后台补推升级导出或上次停机前积压的提交。远端分叉或连接失败时，可在控制台 Wiki 页查看推送错误。
 - **v60 知识离线迁移与 v61 升级的两条硬约束**：运行离线迁移脚本前先 `tycho stop`，或改用 SQLite 一致性快照当输入；系统 `/usr/bin/node` 低于 24 时，显式使用 Tycho 托管的 `~/.tycho/app/node/bin/node`（Node >= 24.3.0）。
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)

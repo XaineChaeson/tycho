@@ -10,12 +10,12 @@
 // for a ledger, a tidy at start deleting a backup in progress, a second failure on one day
 // going unsaid, and a disk that is not there keeping the service down or going unreported.
 // And a copy that carries a ledger's version without its tables being published as a
-// backup, and the cleanup taking the copy an upgrade kept beside the ledger.
+// backup, a ledger copy readable by other users, and the cleanup taking the copy an upgrade kept beside the ledger.
 // The last tests go through a whole service.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -133,6 +133,7 @@ test('what a backup makes goes straight into the restore command, commits in the
   const result = ok(await backups.trigger());
 
   const formal = join(dir, TODAY);
+  if (process.platform !== 'win32') assert.equal(statSync(join(formal, 'ledger.db')).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(formal).sort(), [MARK, 'backup.json', 'ledger.db'], '备份目录不能带 -wal、-shm');
   assert.deepEqual(readdirSync(dir), [TODAY]);
   assert.deepEqual(report(dir, TODAY), { at: new Date(NOON).toISOString(), ledger_bytes: result.ledger_bytes, runs_files: 0, runs_incomplete: [], tool: 'backup' });

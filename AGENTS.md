@@ -43,7 +43,7 @@
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
-Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。项目房间自动补齐，共享页省略时继承，显式清空已有有效值会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步只更新索引和报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
+Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。待审提议凭 `base_commit` 里目标路径的 Git blob 与发布提交比较。其他路径提交后仍可审批，同一路径内容变化时标为过期。项目房间自动补齐，共享页省略时继承，显式清空已有有效值会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步更新索引、待审提议的冲突状态和巡检报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
 
 聊天框引用的项目可见性、分页和固定提交读取约定见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
 
@@ -65,7 +65,7 @@ Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。项目房间
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
-- 额度页只合并已确认属于同一个人订阅的登录。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。详见 [usage.md](docs/design/usage.md)。
+- 额度页只合并已确认属于同一订阅和线路的登录。机器汇报的官网钱包与网关读数按当前线路取用，无法归属的读数不参与派发。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。详见 [usage.md](docs/design/usage.md)。
 
 - 上游瞬态断连的判定只有一处：`shared/transient-error.ts` 的 `isTransientNetworkError`（`Gemini agy acp` 那条独立 `⚠` 横幅另有严格锚定的 `isGeminiInlineErrorBanner`）。所有调用点先判 `auth`/`quota`，再判网络瞬态；负责人回合的自动重试还必须同时满足「这一回合零副作用」（没有工具被接纳，且该消息下没有 `message.reply` 之外的已提交变更），间隔与次数由 `transientRetryDelaysMs` 一处决定（默认 3 秒/10 秒/25 秒，最多 3 次），重试前必须 `clearUnfinalizedReply` 并关闭脏上下文。Worker 侧的启动期切流只在 `settleRun` 的 `startupNetworkFailure` 六道门禁全中时发生，短冷却复用 `login_state.rest_until`/`rest_streak` 并靠 `TRANSIENT_REST_REASON` 与额度歇息区分（`quota-group.ts` 不把它并给同订阅的其他登录）。
 - 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。

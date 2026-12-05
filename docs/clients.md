@@ -76,6 +76,8 @@ xattr -dr com.apple.quarantine /Applications/Tycho.app
 
 ## 维护者：统一主线发布（按需编译桌面外壳）
 
+主机从统一发布读取桌面安装包，并继续通过同源 `/api/desktop/latest` 提供更新清单。
+
 从 `v0.2.29` 起，服务端与桌面客户端统一经 `.github/workflows/server-release.yml` 在主线 `v0.2.x` 标签下发布，不再需要单独维护 `app-v*` 标签：
 
 1. 若本次改动涉及 `desktop/` 原生代码，请按需递增 `desktop/src-tauri/tauri.conf.json` 与 `desktop/src-tauri/Cargo.toml` 中的外壳版本号；若未改动 `desktop/`，保持不变即可。

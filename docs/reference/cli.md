@@ -21,9 +21,9 @@
 | `TYCHO_NO_MODIFY_PATH` | 安装器 | 设为非空值时不修改用户 shell PATH |
 | `TYCHO_RELEASE_URL` | 安装器 / 更新 | 自定义 `tycho.tar.gz` 下载地址 |
 | `TYCHO_NODE_DIST_URL` | 安装器 | 自定义 Node 24 二进制镜像（校验值仍从 nodejs.org 核验） |
-| `TYCHO_KNOWLEDGE_TOKEN` | Knowledge MCP | `tycho knowledge-mcp` 使用的知识访问令牌 |
+| `TYCHO_KNOWLEDGE_TOKEN` | Knowledge MCP | `tycho wiki-mcp` 使用的知识访问令牌 |
 | `TYCHO_KNOWLEDGE_TOKEN_FILE` | Knowledge MCP | 从只读权限文件（`0o600`）读取知识访问令牌；执行器每轮自动注入内置 MCP 时使用，避免令牌出现在命令行参数中 |
-| `TYCHO_KNOWLEDGE_URL` | Knowledge MCP | 可选，覆盖 `tycho knowledge-mcp` 连接的主机或节点服务地址 |
+| `TYCHO_KNOWLEDGE_URL` | Knowledge MCP | 可选，覆盖 `tycho wiki-mcp` 连接的主机或节点服务地址 |
 
 ## 主命令（`tycho help`）
 
@@ -54,7 +54,7 @@ tycho：个人工作流编排服务
   tycho wiki-mcp [--node] [--url <地址>]
                               Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
-                             （tycho knowledge-mcp 是它改名前的同一条命令）
+
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）

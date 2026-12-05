@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Ellipsis, KeyRound, Layers, LogIn, Pencil, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal, UserCheck, X } from 'lucide-react';
 import { t as translate } from '@shared/i18n.ts';
 import { NEEDS_LOGIN_TEXT, credentialText, loginFull, loginStatusLine, machineLoginRefusedText, modelText, remainingPercent, tierDisplayLabel, tierText, usageReadLine } from '@shared/labels.ts';
-import { loginName, RETIRED_TIER_STANDING, takesTypedLogin } from '@shared/logins.ts';
+import { loginName, takesTypedLogin } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { isTierId, tierDecl, TIERS, type TierId } from '@shared/tiers.ts';
 import { effectiveRouteOfLogin, executionPermissionSummary, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
@@ -68,7 +68,6 @@ function CredentialForm({ account, draft, busy, onEdit, onSave, onCancel }: {
 
 function standingOf(account: Account): { text: string; tone: BadgeTone } {
   const { status } = account;
-  if (account.retired_tiers?.length) return { text: RETIRED_TIER_STANDING, tone: 'failed' };
   if (account.credential === 'missing') return { text: translate('acct.status.credMissing'), tone: 'failed' };
   if (account.credential === 'rejected' || status?.rejected === true) return { text: translate('acct.status.authExpired'), tone: 'failed' };
   if (status?.rest) return { text: translate('acct.status.resting'), tone: 'waiting' };
@@ -1213,7 +1212,6 @@ function LoginDetail({ row, page, slotsByTier, unsignedPools, draft, busy, failu
         </div>
       </header>
 
-      {(login.retired_tiers ?? []).map(({ tier, text }) => <Problem key={tier}>{text}</Problem>)}
 
       {statusLine || status?.rest?.reason || (rejected && signIn && !signIn.available) ? (
         <div

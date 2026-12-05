@@ -196,7 +196,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   assert.equal(intent.sha256, tarballSha);
 });
 
-test('pickLatestDesktopRelease extracts shell_version from unified v* releases without inflating carried-forward versions, and falls back to legacy app-v*', () => {
+test('pickLatestDesktopRelease extracts shell_version from unified v* releases without inflating carried-forward versions, and ignores legacy app-v*', () => {
   const unified = pickLatestDesktopRelease([
     {
       tag_name: 'v0.2.30',
@@ -234,7 +234,6 @@ test('pickLatestDesktopRelease extracts shell_version from unified v* releases w
   assert.equal(unified.assets.windows_portable?.url, 'https://example.invalid/v0.2.30/win.exe');
   assert.equal(unified.assets.macos_dmg?.name, 'Tycho-0.2.3-macos-universal.dmg');
 
-  // Legacy fallback when no unified v* release carries desktop binaries yet.
   const legacyOnly = pickLatestDesktopRelease([
     {
       tag_name: 'v0.2.28',
@@ -252,10 +251,7 @@ test('pickLatestDesktopRelease extracts shell_version from unified v* releases w
       ],
     },
   ]);
-  assert.ok(legacyOnly);
-  assert.equal(legacyOnly.shell_version, '0.2.2');
-  assert.equal(legacyOnly.release_tag, 'app-v0.2.2');
-  assert.equal(legacyOnly.assets.windows_setup?.name, 'Tycho-0.2.2-windows-x64-setup.exe');
+  assert.equal(legacyOnly, null);
 });
 
 test('desktopLatestManifest and resolveDesktopDownload bridge unified v* desktop binaries with SHA-256 verification and caching', async (t) => {

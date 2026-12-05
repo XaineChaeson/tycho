@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test';
 import { createNodes } from '../service/nodes.ts';
 import { createComposerRefs, parseComposerScope, renderComposerReferenceSection } from '../service/composer-refs.ts';
 import { wikiPathMatchesPrefixes } from '../shared/wiki.ts';
-import { parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue, type ComposerSkillRef } from '../shared/composer-references.ts';
+import { parseMessageReferences, type LiveComposerReference, type ComposerReferenceCatalogue, type ComposerSkillRef } from '../shared/composer-references.ts';
 import type { Ledger } from '../service/ledger.ts';
 import { consoleApp } from './console-helpers.ts';
 import { fixture, holdMachine, NODES_TUNED, testMachine, USER, type Fixture } from './helpers.ts';
@@ -105,7 +105,7 @@ async function searchSetup(t: TestContext) {
 
   writeSkill(f.dir, 'q-alpha', 'Alpha 季度技能', 'A 项目专用');
   writeSkill(f.dir, 'q-beta', 'Beta 季度技能', 'B 项目专用');
-  const binding = { enabled: true, loading: 'on_demand' as const, project_ids: null as string[] | null, roles: [] as string[], machine_ids: null as string[] | null };
+  const binding = { enabled: true, loading: 'on_demand' as const, project_ids: null as string[] | null, machine_ids: null as string[] | null };
   f.ledger.putSkillBinding('q-alpha', { ...binding, project_ids: [a] }, USER);
   f.ledger.putSkillBinding('q-beta', { ...binding, project_ids: [b] }, USER);
 
@@ -143,7 +143,7 @@ test('q 在每个分组内过滤，不命中的组为空，也不泄露别的项
   assert.deepEqual(hit.tasks.map(({ title }) => title), ['季度任务 A']);
   assert.deepEqual(hit.machines, [], '机器名里没有查询词');
   assert.deepEqual(hit.pools.map(({ name }) => name), ['季度池 A']);
-  assert.deepEqual(hit.knowledge, [], '知识分组随 SQLite 知识库一起退役');
+  assert.equal(Object.hasOwn(hit, 'knowledge'), false);
 
   // A machine and a pool by their own name, a skill by its slug.
   assert.deepEqual((await catalogueOf(app, a, 'mach-a')).machines.map(({ id }) => id), ['mach-a']);
@@ -165,7 +165,7 @@ test('q 在每个分组内过滤，不命中的组为空，也不泄露别的项
 
   // A query that matches nothing is every group empty, not an error.
   const none = await catalogueOf(app, a, '绝对没有这个词');
-  assert.deepEqual([none.skills, none.knowledge, none.wiki_pages, none.tasks, none.machines, none.pools], [[], [], [], [], [], []]);
+  assert.deepEqual([none.skills, none.wiki_pages, none.tasks, none.machines, none.pools], [[], [], [], [], []]);
 
   // Blank is browse: the whole menu, as if the query were never sent.
   const browse = await catalogueOf(app, a);
@@ -325,7 +325,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
 
 // A wiki reference as the console posts one: the identity the owner picked, with labels the
 // service must not trust.
-const wikiRef = (vaultId: string, pageId: string, path: string): ComposerReference =>
+const wikiRef = (vaultId: string, pageId: string, path: string): LiveComposerReference =>
   ({ kind: 'wiki', vault_id: vaultId, vault: '客户端伪造的库名', page_id: pageId, path, title: '客户端伪造的页名', detail: '客户端伪造', loading: null, commit: null, indexed_commit: null });
 
 test('项目钉住的固定提交说了算：之后新增的页既不是候选，也不被 resolve 接受', async (t) => {
@@ -382,7 +382,7 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '定向校验', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'probe-skill', '探针技能', '定向校验用');
-  f.ledger.putSkillBinding('probe-skill', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('probe-skill', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/probe.md', title: '探针页', body: 'PROBE' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '探针库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
@@ -444,7 +444,7 @@ test('技能目录扫描有 2 秒记忆：补全答案可以滞后，派发路�
   const f = fixture(t);
   const project = f.ledger.createProject({ name: '扫描记忆', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'cache-one', '先写的技能', '写在前面的');
-  f.ledger.putSkillBinding('cache-one', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('cache-one', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   const app = await consoleApp(t, { f });
 
   const before = await catalogueOf(app, project, '先写的');
@@ -452,7 +452,7 @@ test('技能目录扫描有 2 秒记忆：补全答案可以滞后，派发路�
 
   // Written and bound now; the next call is inside the two-second memory.
   writeSkill(f.dir, 'cache-two', '后写的技能', '写在后面的');
-  f.ledger.putSkillBinding('cache-two', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('cache-two', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   // The completion menu reuses its two-second answer, which is what makes it cheap.
   assert.deepEqual((await catalogueOf(app, project, '后写的')).skills, []);
   // The ledger's own scan is untouched: dispatch sees the new file at once.
@@ -608,7 +608,7 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
   holdMachine(f.ledger, testMachine('scope-m'));
   f.ledger.setProjectMachines(project, [f.ledger.getMachine('scope-m')!.uid], USER);
   writeSkill(f.dir, 'scope-skill', '范围技能', 'scope 用');
-  f.ledger.putSkillBinding('scope-skill', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('scope-skill', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   f.ledger.createTask({ projectId: project, title: '范围任务', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.nodePools.createPool({ id: 'scope-pool', name: '范围池', description: '', max_nodes: null, project_ids: [project] }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/scope.md', title: '范围页', body: 'SCOPE' }]);
@@ -641,11 +641,11 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
   // need it — and never Wiki pages, Tasks or pools.
   assert.deepEqual(skillsOnly.skills.map(({ id }) => id).sort(), ['host:scope-skill', 'machine:scope-m:local']);
   assert.deepEqual(
-    [skillsOnly.knowledge, skillsOnly.wiki_pages, skillsOnly.tasks, skillsOnly.machines, skillsOnly.pools],
-    [[], [], [], [], []],
+    [skillsOnly.wiki_pages, skillsOnly.tasks, skillsOnly.machines, skillsOnly.pools],
+    [[], [], [], []],
     '不在 scope 里的分组是空数组',
   );
-  assert.deepEqual(skillsOnly.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.deepEqual(skillsOnly.has_more, { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false });
   assert.equal(counts.skills, 1, '技能组要看本机目录，扫描必须真的发生（否则这个测试证明不了什么）');
   assert.deepEqual(
     [counts.skills, counts.vaults, counts.pages, counts.meta, counts.tasks, counts.machines, counts.projectMachines, counts.pools],
@@ -671,7 +671,7 @@ test('scope 走真实路由：context 不含技能，非法取值 400，空值�
   const f = fixture(t);
   const project = f.ledger.createProject({ name: 'scope 路由', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'scope-route', '路由技能', 'scope 用');
-  f.ledger.putSkillBinding('scope-route', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('scope-route', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/route.md', title: '路由页', body: 'ROUTE' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '路由库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
   await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
@@ -679,12 +679,12 @@ test('scope 走真实路由：context 不含技能，非法取值 400，空值�
 
   const skills = await catalogueOf(app, project, undefined, undefined, 'skills');
   assert.deepEqual(skills.skills.map(({ id }) => id), ['host:scope-route']);
-  assert.deepEqual([skills.knowledge, skills.wiki_pages, skills.tasks, skills.machines, skills.pools], [[], [], [], [], []]);
+  assert.deepEqual([skills.wiki_pages, skills.tasks, skills.machines, skills.pools], [[], [], [], []]);
 
   const context = await catalogueOf(app, project, undefined, undefined, 'context');
   assert.deepEqual(context.skills, []);
   assert.deepEqual(context.wiki_pages.map(({ title }) => title), ['路由页']);
-  assert.deepEqual(context.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.deepEqual(context.has_more, { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false });
 
   for (const bad of ['nope', 'skills,nope', 'skill']) {
     const response = await app.get(`/api/projects/${project}/composer-references?scope=${bad}`);
@@ -711,14 +711,14 @@ test('服务端用同一套模糊规则：?q=dpg 命中 deployment guide 的 Wik
 
   const hit = await catalogueOf(app, project, 'dpg');
   assert.deepEqual(hit.wiki_pages.map(({ title }) => title), ['deployment guide']);
-  assert.deepEqual([hit.skills, hit.knowledge, hit.tasks, hit.machines, hit.pools], [[], [], [], [], []], '名字不含 dpg 的对象不该回来');
+  assert.deepEqual([hit.skills, hit.tasks, hit.machines, hit.pools], [[], [], [], []], '名字不含 dpg 的对象不该回来');
 
   // A word nothing is named by: every group empty. A fresh project is what makes this exact.
   const bare = f.ledger.createProject({ name: '模糊空', loginMode: 'all' }, USER);
   const none = await catalogueOf(app, bare, 'zzz');
   assert.deepEqual(
-    [none.skills, none.knowledge, none.wiki_pages, none.tasks, none.machines, none.pools],
-    [[], [], [], [], [], []],
+    [none.skills, none.wiki_pages, none.tasks, none.machines, none.pools],
+    [[], [], [], [], []],
   );
 });
 

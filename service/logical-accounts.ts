@@ -22,6 +22,7 @@ export interface BackendAccountInput {
   account_label: string | null;
   plan_label: string | null;
   provider?: { line?: string | null } | null;
+  tiers?: BackendMachineLoginInput['tiers'];
   status?: LoginStatus;
   can_route?: boolean;
   signed_in?: boolean;
@@ -184,7 +185,7 @@ export function resolveBackendLogicalAccounts(input: {
 
   // Pass 1: Centralized accounts anchor their own cluster.
   for (const acc of input.accounts) {
-    const route = normalizeRouteKey(acc.provider?.line ?? null);
+    const route = normalizeRouteKey(effectiveRouteOfLogin(acc) ?? acc.provider?.line);
     clusters.push({
       key: acc.id,
       executor: acc.executor,

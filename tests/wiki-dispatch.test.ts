@@ -256,11 +256,11 @@ test('a skill scoped to one project reaches no other project\u2019s rounds', asy
   const other = f.ledger.createProject({ name: '别的项目', loginMode: 'all' }, USER);
   const health = writeSkill(f, 'health-assistant', { name: '养生助手', body: 'HEALTH_STEPS' });
   f.ledger.putSkillBinding('health-assistant', {
-    enabled: true, loading: 'resident', project_ids: [f.projectId], roles: [], machine_ids: null,
+    enabled: true, loading: 'resident', project_ids: [f.projectId], machine_ids: null,
   }, USER);
   const triage = writeSkill(f, 'webhook-triage', { name: '工单分诊', body: 'TRIAGE_STEPS' });
   f.ledger.putSkillBinding('webhook-triage', {
-    enabled: true, loading: 'on_demand', project_ids: [f.projectId], roles: [], machine_ids: null,
+    enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: null,
   }, USER);
 
   queued();
@@ -290,7 +290,7 @@ test('the Wiki and the skills are held to one brief budget, and each says when i
   await grantVault(f, repo.dir, { prefixes: ['global/'] });
   // A resident skill far larger than what the Wiki's page left of the budget.
   writeSkill(f, 'long-skill', { name: '长技能', description: '每次都要看', body: `# 长技能\n\n${'LONG_STEPS'.repeat(200)}\n` });
-  f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: null, roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: null, machine_ids: null }, USER);
   queued();
   await dispatcher.tick();
   assert.equal(launched.length, 1, '说明放不下也不许不派发');

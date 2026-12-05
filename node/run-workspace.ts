@@ -9,14 +9,7 @@ export function reviewRound(box: RunBox): boolean {
     text = readFileSync(join(box.runDir, 'snapshot', 'task-kind.json'), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    // A previously staged v59 run already has its immutable fetch instructions.
-    try {
-      const old = JSON.parse(readFileSync(join(box.runDir, 'snapshot', 'access.json'), 'utf8'));
-      return old.permission === 'read' || old.mode === 'read-only' || old.read_only === true;
-    } catch (legacyError) {
-      if ((legacyError as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw legacyError;
-    }
+    return false;
   }
   const kind: unknown = JSON.parse(text);
   if (!kind || typeof kind !== 'object' || !('review' in kind) || typeof kind.review !== 'boolean') {

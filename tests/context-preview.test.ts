@@ -53,7 +53,7 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   await ledger.wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: ['global/'] }, USER);
   // A directory skill bound to this project, on demand.
   put(app.f.dir, 'skills/deploy/SKILL.md', `---\nname: 部署\ndescription: 发布前\ndeploy\n---\n${SKILL_BODY}\n`);
-  ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [projectId], machine_ids: null, roles: [] }, USER);
+  ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [projectId], machine_ids: null }, USER);
   const lead = ledger.createLead(projectId, { name: '运维分管', charter: '值班', wiki_prefixes: ['global/'] }, USER);
   const other = ledger.createProject({ name: '另一个项目' }, USER);
   const foreignLead = ledger.createLead(other, { name: '别人的分管', charter: '别的事', wiki_prefixes: ['global/'] }, USER);

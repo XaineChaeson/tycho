@@ -101,14 +101,14 @@ test('a project that never left a record behind goes at any time, once its name 
   const f = fixture(t);
   const id = f.ledger.createProject({ name: '空项目' }, USER);
   f.force('INSERT INTO front_desk (id, created_at, updated_at, bot, chat, sender, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)', 'fd1', 'now', 'now', 'b', 'c', 's', id);
-  assert.deepEqual(f.ledger.projectDeletable(id), { allowed: true, reason: null, counts: [], scope_removed: [], canceled: [], reduced: [], finished: [] });
+  assert.deepEqual(f.ledger.projectDeletable(id), { allowed: true, reason: null, counts: [], scope_removed: [] });
   assert.throws(() => f.ledger.deleteProject(id, '别的名字', USER), /确认删除要把项目名写全/);
   assert.equal(f.peek('SELECT 1 FROM project WHERE id = ?', id).length, 1, '名字不对什么都不删');
   f.ledger.deleteProject(id, '空项目', USER);
   assert.equal(f.peek('SELECT 1 FROM project WHERE id = ?', id).length, 0);
   assert.equal(f.peek('SELECT 1 FROM front_desk WHERE project_id = ?', id).length, 0, '只是指向它的选择，跟着走');
-  const audit = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'project.delete'`).map((row) => JSON.parse(row.detail_json) as { project_id: string; name: string; counts: object; scope_removed: object; canceled: object; reduced: object; finished: object });
-  assert.deepEqual(audit, [{ project_id: id, name: '空项目', counts: {}, scope_removed: {}, canceled: {}, reduced: {}, finished: {} }]);
+  const audit = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'project.delete'`).map((row) => JSON.parse(row.detail_json) as { project_id: string; name: string; counts: object; scope_removed: object });
+  assert.deepEqual(audit, [{ project_id: id, name: '空项目', counts: {}, scope_removed: {} }]);
   assert.throws(() => f.ledger.deleteProject(id, '空项目', USER), /项目不存在/);
 });
 
@@ -218,7 +218,6 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   // What is only really changed, not deleted, is said separately: the inbound source that let
   // this project through keeps its row and loses the project from its list.
   assert.deepEqual(info.scope_removed, [{ label: '入站来源', count: 1, unit: '个' }]);
-  assert.deepEqual(info.canceled, []);
   f.ledger.deleteProject(f.projectId, '试跑', USER);
 
   const n = (sql: string, ...params: string[]): number => {
@@ -308,7 +307,7 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
     message_id: row.message_id !== null && goneMessages.has(row.message_id) ? null : row.message_id,
   })), '删除前的 change 行原样留着，只把指向被删行的外键置空');
   assert.deepEqual(changesAfter.slice(changesBefore.length).map(({ action }) => action), ['project.delete']);
-  const audit = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'project.delete'`).map((row) => JSON.parse(row.detail_json) as { project_id: string; name: string; counts: Record<string, number>; scope_removed: Record<string, number>; canceled: Record<string, number>; reduced: Record<string, number>; finished: Record<string, number> });
+  const audit = f.peek<{ detail_json: string }>(`SELECT detail_json FROM change WHERE action = 'project.delete'`).map((row) => JSON.parse(row.detail_json) as { project_id: string; name: string; counts: Record<string, number>; scope_removed: Record<string, number> });
   assert.equal(audit.length, 1);
   assert.equal(audit[0]!.project_id, f.projectId);
   assert.equal(audit[0]!.name, '试跑');
@@ -316,9 +315,6 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   assert.equal(audit[0]!.counts['轮次'], 1);
   assert.deepEqual(audit[0]!.scope_removed, { 入站来源: 1 });
   // Nothing is given up, shrunk or finished any more: those lists stay in the answer a page reads.
-  assert.deepEqual(audit[0]!.canceled, {});
-  assert.deepEqual(audit[0]!.reduced, {});
-  assert.deepEqual(audit[0]!.finished, {});
 
   // What was on disk: the host's registered directory is removed by the sweep, and the
   // machine's copy is asked for by the retention pass; the cleanup row outlived the Run.

@@ -332,7 +332,6 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/node/lead-tools/call',
     'POST /api/node/leave',
     'POST /api/node/wiki/mcp',
-    'POST /api/node/knowledge/mcp',
     // The two frozen routes a client uses to follow the host's version (nodes.md §1.4.1):
     // they must be reachable before the client's protocol matches, so they are node-token
     // routes on the outside listener like the rest of /api/node.
@@ -367,7 +366,6 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     // The Wiki MCP's Streamable HTTP form, and the name it was installed under before the Wiki
     // unification (kept so a machine that has not followed the rename still reaches it).
     'POST /api/node/wiki/mcp/stream',
-    'POST /api/node/knowledge/mcp/stream',
     // Built-in generic Git-backed Host Skill Sources management, and the host's own skills
     // directory as the skills page reads it.
     'GET /api/skills',

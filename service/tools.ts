@@ -61,7 +61,7 @@ import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
-import { quotaPeersOf } from './quota-group.ts';
+import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
 import type { DispatchPresets } from './settings.ts';
 import { EXECUTOR_IDS } from '../adapters/all.ts';
 import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
@@ -399,7 +399,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   // a login's usage reads it here, and the dispatcher reads the same implementation.
   const quotaPeersNow = (at: number) => {
     const states = ledger.loginStates();
-    return quotaPeersOf(logins.list().map((each) => ({ executor: each.executor, state: states.get(each.id) })), at);
+    return quotaPeersOf(logins.list().map((each) => {
+      const state = states.get(each.id);
+      return { executor: each.executor, state, route: quotaRouteOf(each, state) };
+    }), at);
   };
   // The two placement fields a Task is created with (roles-and-tiers.md): what the call named
   // itself, and what the preset it named expands to underneath. A preset is a name the owner
@@ -759,7 +762,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             const status = own && login.machine !== undefined ? reported?.(login.machine, login.executor) ?? null : null;
             // The figures are the subscription's, not this login's last report alone: two logins
             // of one quota owner must not tell the Router different stories.
-            const learned = loginStatus(ledger, login, at, undefined, peers.of(login.executor, ledger.loginState(login.id)));
+            const state = ledger.loginState(login.id);
+            const learned = loginStatus(ledger, login, at, undefined, peers.of(login.executor, state, quotaRouteOf(login, state)));
             // A light round may use standard content while keeping its own queue position.
             const takes = TIER_IDS.flatMap((tier) => {
               const held = resolveTier(tier, login);
@@ -1934,7 +1938,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const loginSummary = logins.list().map((login) => {
           // The subscription's figures, not this login's last report alone: the same merge
           // the dispatcher picks by (service/quota-group.ts).
-          const q = quotaPressureOf(peers.of(login.executor, ledger.loginState(login.id)).windows, at);
+          const state = ledger.loginState(login.id);
+          const q = quotaPressureOf(peers.of(login.executor, state, quotaRouteOf(login, state)).windows, at);
           return {
             id: login.id,
             name: login.name,

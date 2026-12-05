@@ -397,8 +397,6 @@ export async function startService(options: ServiceOptions) {
       ...(ownership ? { projectHome: ownership } : {}),
       recovery: { recovering: () => recovering },
 
-      wikiLimits: () => wikiLimits(settings),
-
       pushPolicy: () => ({
         remindMs: settings.get('push.remindMs'),
         remindMax: settings.get('push.remindMax'),

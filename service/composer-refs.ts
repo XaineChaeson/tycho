@@ -15,7 +15,7 @@ import {
   composerReferenceKey,
   composerReferenceMatchesQuery,
   emptyComposerReferenceTally,
-  emptyComposerReferences,
+  type LiveComposerReference,
   type ComposerMachineRef,
   type ComposerPoolRef,
   type ComposerReference,
@@ -59,7 +59,7 @@ export interface ComposerRefs {
   ): Promise<ComposerReferenceCatalogue>;
   // 把浏览器请求的引用映射成服务端自己派生的引用（标签以账本为准，绝不采用客户端文案）；
   // 不在本项目范围内的抛 InputError。
-  resolve(projectId: string, requested: readonly ComposerReference[]): Promise<ComposerReference[]>;
+  resolve(projectId: string, requested: readonly LiveComposerReference[]): Promise<ComposerReference[]>;
 }
 
 // `?scope=` words and the groups each asks for. `context` is the `@` trigger's own word for
@@ -211,7 +211,7 @@ function poolRef(pool: NodePoolRecord): ComposerPoolRef {
 
 function directorySkillAllowed(skill: DirectorySkill, machines: ReadonlyMap<string, MachineRecord>, projectId: string): boolean {
   const binding = skill.binding;
-  return skill.managed_ledger_id === null && binding.enabled
+  return binding.enabled
     && (binding.project_ids === null || binding.project_ids.includes(projectId))
     && projectSkillMachines(binding, machines)?.length !== 0;
 }
@@ -378,10 +378,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     has_more.machines = machinePage.more;
     has_more.pools = poolPage.more;
 
-    // The groups this service has nothing to offer under come from the shared shape, empty: the
-    // knowledge group is one of them now that the Wiki is the only knowledge store.
     return {
-      ...emptyComposerReferences(),
       project_id: projectId,
       generated_at: new Date().toISOString(),
       skills: skillPage.items,
@@ -409,7 +406,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     throw new InputError(`引用的对象不属于本项目或已不可用：${referenceText(wanted)}`);
   };
 
-  async function resolve(projectId: string, requested: readonly ComposerReference[]): Promise<ComposerReference[]> {
+  async function resolve(projectId: string, requested: readonly LiveComposerReference[]): Promise<ComposerReference[]> {
     // The project has to be there: without it there is nothing a reference could belong to.
     ledger.getProject(projectId);
 
@@ -423,14 +420,10 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // By identity, uncapped and unrestricted by any menu: what the owner picked through a search
     // past the browse cap is still this project's object, and refusing it on send would make the
     // menu offer a dead end. Each kind is proved by the smallest query that can settle it.
-    const one = (wanted: ComposerReference): ComposerReference => {
+    const one = (wanted: LiveComposerReference): LiveComposerReference => {
       switch (wanted.kind) {
         case 'skill':
           return resolveSkill(projectId, wanted, access);
-        case 'knowledge':
-          // A reference persisted while the ledger held knowledge: there is no store to read it
-          // from any more, so it is refused rather than answered from a different one.
-          return refuse(wanted);
         case 'wiki': {
           const vault = grants.find((v) => v.id === wanted.vault_id);
           if (!vault || !trees) return refuse(wanted);

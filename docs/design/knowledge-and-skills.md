@@ -103,7 +103,7 @@
 1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath`，§4.1）。
 2. **凭据扫描与大小。** `assertNoWikiSecrets` 查提交的原文、归一化结果和说明。正文不能为空，最大 256 KiB。
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
-4. **页级 CAS。** `base_content_sha256` / `base_mutation_version` 要和现在这一页对得上，基准提交（`base_commit`，默认当前 `published_commit`）里的这一页也要和现在这份 blob 相同；对不上就报 `stale_snapshot`，要求用 `read_wiki` 重读后再提交。
+4. **页级 CAS。** 提交时核对请求给出的 `base_content_sha256` / `base_mutation_version`，以及基准提交（`base_commit`，默认当前 `published_commit`）中目标路径的 Git blob。同步与审批以该基准 blob 比较最新提交的同一路径。不同路径的提交可连续批准。同路径内容变化、删除或抢先创建时，提议过期，需要重读后提交。
 
 **写策略**由库的 `default_write_policy` 加 `write_rules_json` 决定：规则是 `{prefix, policy}` 列表，最长匹配前缀胜，`{project_slug}` 按项目展开（`pathPolicy`）。`propose` 等主人审批，`auto_commit` 即时提交。两种一律 `propose`：全局常驻页（`loading: resident` 且 `isGlobalWikiPage`），和没有带任何基准的盲写。
 
@@ -223,7 +223,7 @@
 
 技能与知识正交：知识在 Git Wiki 的页面里，技能是主机技能目录加账本绑定。
 
-- **正本与绑定。** `<dataDir>/skills/<slug>/SKILL.md` 是正本（`service/skill-catalog.ts` 的 `scanSkillDirectory`）：目录名就是 slug，`SKILL.md` 的 frontmatter 给 `name` 和 `description`，其余是正文，最大 256 KiB。绑定在设置项 `skill_registry`（`SkillRegistryBinding`）：`enabled`、`loading`（常驻/按需）、`project_ids`（`null` 是全局）、`roles`、`machine_ids`（`null` 是不限机器，`[]` 是失败关闭）。写口只有 `PUT /api/skills/registry/:slug`（`service/http.ts`、`service/ledger.ts` 的 `putSkillBinding`），读口是 `GET /api/skills`，控制台在 `#/skills`。
+- **正本与绑定。** `<dataDir>/skills/<slug>/SKILL.md` 是正本（`service/skill-catalog.ts` 的 `scanSkillDirectory`）：目录名就是 slug，`SKILL.md` 的 frontmatter 给 `name` 和 `description`，其余是正文，最大 256 KiB。绑定在设置项 `skill_registry`（`SkillRegistryBinding`）：`enabled`、`loading`（常驻/按需）、`project_ids`（`null` 是全局）、`machine_ids`（`null` 是不限机器，`[]` 是失败关闭）。写口只有 `PUT /api/skills/registry/:slug`（`service/http.ts`、`service/ledger.ts` 的 `putSkillBinding`），读口是 `GET /api/skills`，控制台在 `#/skills`。
 - **目录技能与 Git 技能源。** `skill_source` 是另一个对象：远端仓库、分支、子路径、包含的 slug 和自动同步间隔（`shared/skill-sources.ts`）。`syncSource` clone 或拉取到 `<dataDir>/skill-sources/<编号>`，把发现的 `<slug>/SKILL.md` 用软链（Windows 上是目录联接）投进 `<dataDir>/skills/<slug>`；本地已有同名真实目录、或这个 slug 已被别的技能源托管，就列为跳过并写明原因，不覆盖（`service/skill-sources.ts` 的 `projectSkills`）。手动同步、定时轮询和 GitHub push webhook 走同一段（`syncMatchingGithubPush`）。
 - **执行器自己装的技能**是机器的本机技能，按机器各算一条，不属账本；控制台的 `@` 菜单按来源分开（`service/composer-refs.ts` 的 `host:` 与 `machine:`）。
 - **谁可用。** `applicableDirectorySkills` 按绑定选出项目×机器可用的技能，全局在前、项目在后；`machine_ids` 为空是失败关闭，绑的机器没了就停用，不扩成所有机器（`service/ledger.ts` 的 `putSkillBinding`）。

@@ -370,7 +370,6 @@ function ExecutorBlock({ machine, row, login, editor, draft, busy, failure, canS
               </div>
               {login.configured ? <LoginTierRows login={login} editor={editor} busy={busy} onReset={onResetTier} /> : null}
               {login.models?.reason ? <Note className="text-xs">{login.models.reason}</Note> : null}
-              {(login.retired_tiers ?? []).map(({ tier, text }) => <Problem key={tier} className="text-xs">{text}</Problem>)}
               {login.configured && status && (status.rest || loginFull(status)) ? <Note className="text-xs">{loginStatusLine(status)}</Note> : null}
               {login.configured && login.refused ? <Problem className="text-xs">{machineLoginRefusedText(login.name)}</Problem> : null}
             </>

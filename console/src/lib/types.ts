@@ -20,7 +20,6 @@ import type { TierFormSpec } from '@shared/tier-form.ts';
 import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId, TierSource } from '@shared/tiers.ts';
 import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
-import type { RetiredTier } from '@shared/logins.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
 import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
 import type { ProjectKnowledgeAccess } from '@shared/collaboration.ts';
@@ -920,8 +919,6 @@ export interface MachineLogin extends LoginTierView {
   signed_in: boolean | null;
   configured: boolean;
   config_version?: string;
-  // Tiers it holds in a shape no round can be given; absent when there are none.
-  retired_tiers?: RetiredTier[];
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;
@@ -1029,9 +1026,7 @@ export interface PendingJoin {
 export type LoginMode = 'all' | 'selected';
 
 // What deleting a project would take, as the ledger reads it (project-sessions, "项目的生命周期"):
-// the rows that go, the shared rows that stay with this project taken out of their scope, and
-// the no-project knowledge tasks it leaves pointless — given up, shrunk and still queued, or
-// already over with only a reference to lose.
+// the rows that go and the shared rows with this project removed from their scope.
 export interface DeletionCount {
   label: string;
   count: number;
@@ -1044,12 +1039,8 @@ export interface ProjectDeletion {
   can_force?: boolean;
   active_runs?: number;
   live_routers?: number;
-  running_knowledge_tasks?: number;
   counts: DeletionCount[];
   scope_removed: DeletionCount[];
-  canceled: DeletionCount[];
-  reduced: DeletionCount[];
-  finished: DeletionCount[];
 }
 
 export interface ProjectHome {
@@ -1127,8 +1118,6 @@ export interface Account extends LoginTierView {
   plan_label?: string | null;
   // Whether this account's executor can be the Router, which binds it by id.
   can_route: boolean;
-  // Tiers it holds in a shape no round can be given; absent when there are none.
-  retired_tiers?: RetiredTier[];
   permission_mode: string | null;
   timeout_ms: number | null;
   max_runs: number | null;

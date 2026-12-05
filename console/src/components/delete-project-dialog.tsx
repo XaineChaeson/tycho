@@ -29,15 +29,6 @@ export function projectDeleteDescription(deletion: ProjectDeletion | undefined, 
     deletion?.scope_removed.length
       ? translate('proj.delete.scopeRemoved', { items: counted(deletion.scope_removed) })
       : '',
-    deletion?.canceled.length
-      ? translate('proj.delete.canceled', { items: counted(deletion.canceled) })
-      : '',
-    deletion?.reduced.length
-      ? translate('proj.delete.reduced', { items: counted(deletion.reduced) })
-      : '',
-    deletion?.finished.length
-      ? translate('proj.delete.finished', { items: counted(deletion.finished) })
-      : '',
     translate('proj.delete.retained'),
   ].join('');
 }
