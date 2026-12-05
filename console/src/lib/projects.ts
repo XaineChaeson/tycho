@@ -7,6 +7,10 @@ import { t } from '@shared/i18n.ts';
 import type { Source } from '@shared/sources.ts';
 import type { LoginMode, Project } from './types.ts';
 
+// Where a project is, and one of its sides under it: every link to a project is this one
+// address, so a second copy of the shape cannot drift.
+export const projectPath = (id: string, tab = ''): string => `/projects/${encodeURIComponent(id)}${tab && `/${tab}`}`;
+
 // Moving one item of the ordered source list is an edit of that list.
 export const moveItem = <T>(list: readonly T[], from: number, to: number): T[] => {
   if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return [...list];

@@ -961,3 +961,72 @@ test('paginated missing-anchor page still shows reply without segment_id and hea
   }
 });
 
+// project-sessions §4: another project's read-only ask is the service's words, not the owner's,
+// so it is a card with the asking project, the summary, the verified decision and a way back, and
+// its question stays folded away. It is a turn this project's Router works, so the trajectory is
+// reachable from it as from any other message the Router took up.
+const ASK_QUESTION = '新版接口的 data 字段是什么意思？';
+const ASK_META = {
+  ask_id: 'ask-1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
+  origin_owner_message_id: null, verified_decision_id: 'd-9', summary: '想确认字段口径',
+};
+const askText = (meta: Record<string, unknown> = ASK_META, question = ASK_QUESTION): string =>
+  `[跨项目只读问询] 来自项目「行情研究」。\n\n${question}\n${JSON.stringify(meta)}`;
+
+test('an ask from another project is a card of its own: who asked, the summary, the verified decision, the way back, and the question folded away', async () => {
+  const { user, container } = open('#/projects/p1', withMessages([
+    inbound('01', askText(), { channel: 'project_ask', project_id: 'p1', segment_id: 's1' }),
+  ]));
+  const badge = await screen.findByText('跨项目问询 · 来自 行情研究');
+  const card = badge.closest('[data-kind="project-ask"]') as HTMLElement;
+  expect(card).not.toBeNull();
+  expect(within(card).getByText('想确认字段口径')).toBeInTheDocument();
+  expect(within(card).getByText('已核验决策 d-9')).toBeInTheDocument();
+  expect(within(card).getByRole('link', { name: '查看发起项目' })).toHaveAttribute('href', '#/projects/p2');
+  // The question is the service's, not the owner's, and it is folded away until asked for.
+  expect(container.querySelector('[data-quote-source-key="owner"]')).toBeNull();
+  const body = card.querySelector('pre')!;
+  const disclosure = body.closest('details')!;
+  expect(disclosure).not.toHaveAttribute('open');
+  expect(body).not.toBeVisible();
+  await user.click(within(card).getByText('展开问询正文'));
+  expect(disclosure).toHaveAttribute('open');
+  expect(body).toBeVisible();
+  expect(body).toHaveTextContent(ASK_QUESTION);
+  // A message this project's Router is working keeps its way into the trajectory.
+  expect(within(card).getByRole('button', { name: '查看经过' })).toBeInTheDocument();
+});
+
+test('the answer to an ask is a compact card: how it ended, the reason when unconfirmed, the truncation note, the way to the target, and the body folded away', async () => {
+  const replyText = (meta: Record<string, unknown>): string => `接口字段是 code / msg / data，data 里是结果。\n${JSON.stringify(meta)}`;
+  const replyMessage = (id: string, meta: Record<string, unknown>, to: string): Message => inbound(id, replyText(meta), {
+    channel: 'internal', external_id: `project_ask_reply:${to}`, project_id: 'p1', segment_id: 's1',
+  });
+  const base = {
+    ask_id: 'ask-1', target_project_id: 'p2', target_project_name: '行情研究',
+    reply_message_id: 'm-7', truncated: true, reason: null,
+  };
+  const { user, container } = open('#/projects/p1', withMessages([
+    replyMessage('01', { ...base, status: 'processed' }, 'ask-1'),
+    replyMessage('02', { ...base, ask_id: 'ask-2', target_project_id: 'p3', target_project_name: '文档站', status: 'unverified', truncated: false, reason: '负责人被打断' }, 'ask-2'),
+  ]));
+  const answered = (await screen.findByText('跨项目回执 · 来自 行情研究')).closest('[data-kind="project-ask-reply"]') as HTMLElement;
+  expect(within(answered).getByText('已回复')).toBeInTheDocument();
+  expect(within(answered).getByText('内容已截断，完整原文见目标项目的回复')).toBeInTheDocument();
+  expect(within(answered).getByRole('link', { name: '查看目标项目' })).toHaveAttribute('href', '#/projects/p2');
+  const answeredBody = answered.querySelector('pre')!;
+  expect(answeredBody).not.toBeVisible();
+  await user.click(within(answered).getByText('展开回执正文'));
+  expect(answeredBody).toBeVisible();
+  expect(answeredBody).toHaveTextContent('接口字段是 code / msg / data，data 里是结果。');
+
+  const unconfirmed = (await screen.findByText('跨项目回执 · 来自 文档站')).closest('[data-kind="project-ask-reply"]') as HTMLElement;
+  expect(within(unconfirmed).getByText('未确认完成')).toBeInTheDocument();
+  expect(within(unconfirmed).getByText('原因：负责人被打断')).toBeInTheDocument();
+  expect(within(unconfirmed).getByRole('link', { name: '查看目标项目' })).toHaveAttribute('href', '#/projects/p3');
+  // Never the owner's bubble, and never an internal event's one gray line either.
+  expect(container.querySelector('[data-quote-source-key="owner"]')).toBeNull();
+  expect(container.querySelectorAll('[data-kind="project-ask-reply"]')).toHaveLength(2);
+});
+
+

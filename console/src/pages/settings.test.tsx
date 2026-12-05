@@ -948,3 +948,69 @@ test('standalone boolean switch saves immediately without a separate 保存 butt
   p.type('单次执行时限', '5');
   expect(execNav).toHaveAttribute('data-dirty', 'true');
 });
+
+// project-sessions §4: 跨项目问询 is the one place the owner says which projects may ask each
+// other. It is one document — the switch, the scope and the pairs are read and written whole —
+// so a save must carry all three, and a pair that asks the same project must never leave the page.
+const ASK_URL = '/api/settings/project-ask';
+const ASK_PROJECTS = [
+  { id: 'p1', name: '试跑' },
+  { id: 'p2', name: '行情研究' },
+  { id: 'p3', name: '文档站' },
+];
+// The cross-project ask block on a service that remembers what was saved.
+function askPage(initial: { enabled: boolean; mode: string; pairs: { from: string; to: string }[] } = { enabled: false, mode: 'allowlist', pairs: [] }) {
+  let config = { ...initial, projects: ASK_PROJECTS };
+  return open('#/settings/project-ask', (call) => {
+    if (call.path === ASK_URL) {
+      if (call.method === 'PUT') config = { ...(call.body as typeof config), projects: ASK_PROJECTS };
+      return config;
+    }
+    if (call.path === '/api/settings') return SETTINGS_PAGE;
+    if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [] };
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    return undefined;
+  });
+}
+const askPanel = () => screen.getByRole('region', { name: '跨项目问询配置' });
+
+test('the cross-project ask block saves the switch, the scope and the pairs as one document, and a pair can be removed again', async () => {
+  const { user, calls } = askPage();
+  const toggle = await screen.findByRole('switch', { name: '允许跨项目问询' });
+  expect(toggle).not.toBeChecked();
+  expect(screen.getByRole('radio', { name: '只允许白名单' })).toBeChecked();
+  await user.click(toggle);
+  await user.click(screen.getByRole('radio', { name: '所有项目' }));
+  expect(screen.getByRole('radio', { name: '所有项目' })).toBeChecked();
+  await user.click(screen.getByRole('button', { name: '加一组' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: '第 1 行的发起项目' }), 'p2');
+  await user.selectOptions(screen.getByRole('combobox', { name: '第 1 行的目标项目' }), 'p3');
+  // Nothing is sent until the one save.
+  expect(calls).toEqual([]);
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(calls).toEqual([{
+    path: ASK_URL, method: 'PUT',
+    body: { enabled: true, mode: 'all_projects', pairs: [{ from: 'p2', to: 'p3' }] },
+  }]));
+  expect(within(askPanel()).getByRole('status')).toHaveTextContent('已保存');
+  // A pair goes away again, and the next save says so.
+  await user.click(screen.getByRole('button', { name: '删除第 1 组配对' }));
+  expect(screen.queryByRole('combobox', { name: '第 1 行的发起项目' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(calls.at(-1)).toEqual({
+    path: ASK_URL, method: 'PUT',
+    body: { enabled: true, mode: 'all_projects', pairs: [] },
+  }));
+});
+
+test('a pair that asks the same project is refused on the page, with nothing sent', async () => {
+  const { user, calls } = askPage();
+  await screen.findByRole('switch', { name: '允许跨项目问询' });
+  await user.click(screen.getByRole('button', { name: '加一组' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: '第 1 行的发起项目' }), 'p2');
+  await user.selectOptions(screen.getByRole('combobox', { name: '第 1 行的目标项目' }), 'p2');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  expect(await within(askPanel()).findByRole('alert')).toHaveTextContent('配对不能是自己问自己（p2）');
+  expect(calls).toEqual([]);
+});
+

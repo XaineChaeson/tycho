@@ -37,6 +37,7 @@ import type { Ctx, Ledger, RunRow, TaskRow, TaskState } from './ledger.ts';
 import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
+import { PROJECT_ASK_MAX_HOPS, PROJECT_ASK_QUESTION_MAX_BYTES, PROJECT_ASK_SUMMARY_MAX_CHARS } from '../shared/triggers.ts';
 import { machineEnds } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
@@ -68,6 +69,10 @@ export type { ToolResult } from './tool-schema.ts';
 export interface Scope {
   projectId: string;
   leadId?: string | null;
+  // The turn is handling an external project's read-only ask: the one scope where the tools of
+  // that project are not offered, and where ask_project is refused outright even if the process
+  // still holds an older `tools/list` (project-sessions §4, one hop).
+  isCrossProjectAsk?: boolean;
 }
 
 const PROJECT_ROUTER_ONLY_TOOLS = new Set([
@@ -75,11 +80,17 @@ const PROJECT_ROUTER_ONLY_TOOLS = new Set([
   'ensure_lead',
   'update_lead',
   'route_to_lead',
+  'ask_project',
   'propose_lead_retire',
 ]);
 const LEAD_ONLY_TOOLS = new Set([
   'report_to_project_router',
 ]);
+
+// What an ask says about itself, as its own MCP text block next to the structured result: the
+// answer arrives in this project's inbox by itself, so nothing in this turn waits for it.
+const ASK_PROJECT_ASYNC_HINT =
+  '[异步契约] 跨项目问询是异步的：对方项目处理完后，答复会自动回到本项目收件箱并唤醒你。本轮不要轮询、不要等待，可以继续推进其他无关事项。';
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
 interface RouterTool {
@@ -2099,6 +2110,32 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
     },
     {
+      name: 'ask_project',
+      description: '向另一个项目发一条只读问询（单跳、异步）：对方项目的负责人处理完后，答复会自动回到本项目收件箱并唤醒你，不要轮询或等待。只能问别的项目、只能问主人在控制台放行的项目；不得借这次问询要求对方执行写操作、越权派单或改动它的仓库与机器。',
+      inputSchema: object({
+        project: described('目标项目：项目 ID，或与项目列表里一字不差的名称（不能填本项目）'),
+        question: described(`要问什么、期望对方回答哪些要点（最多 ${PROJECT_ASK_QUESTION_MAX_BYTES} 字节，UTF-8）`),
+        summary: described(`可选：一句话主题摘要（最多 ${PROJECT_ASK_SUMMARY_MAX_CHARS} 个字，两端引用卡上显示）`),
+        decision_id: described('可选：本项目已拍板的项目级决策 ID；账本核验通过后随问询附只读原件摘要'),
+      }, ['project', 'question']),
+      run({ project, question, summary, decision_id }, ctx, here) {
+        const res = ledger.askProject(here.projectId, String(project), String(question), {
+          ...(typeof summary === 'string' ? { summary } : {}),
+          ...(typeof decision_id === 'string' ? { decision_id } : {}),
+        }, ctx);
+        onWakeScope?.(res.target_project_id, null);
+        return json({
+          asked: true,
+          ask_id: res.ask_id,
+          target_project_id: res.target_project_id,
+          target_project_name: res.target_project_name,
+          message_id: res.message_id,
+          verified_decision_id: res.verified_decision_id,
+          async: true,
+        });
+      },
+    },
+    {
       name: 'propose_lead_retire',
       description: '提议退役不再需要的分管负责人：自动在决策看板生成 blocking 拍板卡，经主人确认后安全退役并按方案迁移未结案任务。',
       inputSchema: object({
@@ -2169,6 +2206,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
   const allowedInScope = (name: string, here: Scope): boolean => {
+    // One hop only: the tools a project's Router is offered are its own, less the way to ask on
+    // while it is answering somebody else's ask.
+    if (here.isCrossProjectAsk === true && name === 'ask_project') return false;
     const isLead = Boolean(here.leadId);
     if (isLead && PROJECT_ROUTER_ONLY_TOOLS.has(name)) return false;
     if (!isLead && LEAD_ONLY_TOOLS.has(name)) return false;
@@ -2186,6 +2226,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // A refusal is an answer: the Router reads the ledger's own words and adapts. `here` is the
     // project (and optional lead) the call was bound to before it was read (§4); nothing the model sends changes it.
     async call(name: string, args: unknown, ctx: Ctx, here: Scope): Promise<ToolResult> {
+      // The one-hop guardrail at the call itself, not only in the listing: a turn answering an
+      // external project's ask may not ask a third project, whatever tools it lists.
+      if (name === 'ask_project' && here.isCrossProjectAsk === true) {
+        return refused(`本回合在处理别的项目的只读问询：跨项目问询最多 ${PROJECT_ASK_MAX_HOPS} 跳，不能再向第三个项目发起 ask_project。请直接回答这次问询。`);
+      }
       const tool = byName.get(name);
       if (!tool) return refused(`没有这个工具：${name}`);
       if (!allowedInScope(name, here)) {
@@ -2209,6 +2254,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (invalid) return refused(invalid);
         const primary = await tool.run((args ?? {}) as Args, ctx, here);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
+        if (name === 'ask_project') blocks.push({ type: 'text', text: ASK_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
         if (name === 'create_task' || name === 'continue_task') {
           const hints: string[] = [asyncHint];

@@ -48,6 +48,25 @@ Host 读取登录时按档解析覆盖、执行器全局默认和适配器默认
 
 设计依据见[派发档位与跨模型独立复核](../design/roles-and-tiers.md)。设计为何改变，见[退役 Role 的架构反思](../notes/2026-12-03-role-retirement.md)。
 
+## 跨项目只读问询（`ask_project`）
+
+一个项目的总负责人可以只读地问另一个项目的总负责人，答复是异步回来的通知，不是授权。
+
+- **只有项目总负责人有 `ask_project`。** 参数是目标项目（项目 ID，或与项目列表一字不差的名称，不能填本项目）、问题正文（必填，UTF-8 最多 4000 字节）、可选摘要（最多 120 字）和可选的 `decision_id`。分管负责人与 Worker 都拿不到这个工具。
+- **单跳。** 目标项目的负责人处理这次问询的回合里，工具清单不再提供 `ask_project`；就算进程缓存了旧清单，`tools/call` 也会被无条件拒绝。一条问询不会变成第三个项目的问题。
+- **异步。** 调用立刻返回 `{asked, ask_id, target_project_id, target_project_name, message_id, verified_decision_id, async}`，并附一段独立异步契约：答复会自动回到本项目收件箱并唤醒负责人，本轮不轮询、不等待。
+- **只读。** 问询只带问题和已核验决策的原件摘要，不携带发起方任何写权限或 grants；服务端包装明示只读边界：不得据此外派写操作、越权派单或改动文件、仓库、机器。答复不是授权，也不自动把外部问询变成新任务。
+
+四道硬护栏都实现在账本和工具作用域里，不在提示词里：目标必须是本项目以外、未暂停、未归档的既有项目（同名歧义要求填项目 ID）；主人在控制台放行的策略（默认关闭）；同一对「目标项目 ← 发起项目」未答复的问询最多 3 条；单跳（`PROJECT_ASK_MAX_HOPS = 1`）。
+
+**策略存哪里。** 策略是账本 `setting` 表里的 `project_ask_policy`，形状 `{enabled, mode: 'allowlist' | 'all_projects', pairs: [{from, to}]}`，默认 `{enabled: false, mode: 'allowlist', pairs: []}`（默认关闭）。它**不是** `service/settings.ts` 登记的可调项，不新增 schema、协议或账本版本（`SCHEMA_VERSION` 仍是 63）。读取时会丢弃已不存在的项目 ID，`from === to` 直接拒绝。控制台在 **「设置 › 跨项目问询」** 读写它（`GET`/`PUT /api/settings/project-ask`，只认控制台主人身份）。
+
+**它到目标项目是什么样。** 目标项目收件箱里的这条消息 `channel = 'project_ask'`，独占一个回合：不与 `internal` 内部事件合批，也不会被 steer 插进别人的回合。正文是服务端写死的包装加问题，最后一行是结构化元数据 `{ask_id, caller_project_id, caller_project_name, caller_lead_id: null, origin_owner_message_id, verified_decision_id, summary}`，读的人解析它而不用猜。发起方由服务端从进程与回合作用域派生，模型参数改不了；`origin_owner_message_id` 只在发起回合本身就来自主人渠道时填，内部事件或触发器发起的是 `null`；`decision_id` 由账本核验（必须是发起项目 `task_id` 为空的已拍板项目级决策），跨项目伪造一律拒绝，附上的原件摘要注明「仅供参考，非目标项目授权」。
+
+**答复怎么回来。** 收口只有 `settleProjectAskReply` 一处，在三个终态的事务里调用：目标项目回合正常结束（`processed`）、本地未确认（`unverified`）、服务重启把遗留的 `processing` 标为未确认。答复写进发起项目收件箱（`channel = 'internal'`、`external_id = 'project_ask_reply:<问询消息 ID>'`），正文先脱敏再按 UTF-8 边界安全截断到 4096 字节，截断时指到目标项目那条回复读全文；`UNIQUE(channel, external_id)` 加 `INSERT OR IGNORE` 保证绝不双发。发起项目已被删除或归档时静默跳过，不阻断目标项目的回合结算。`project_ask` 的消息不推外部 IM（企业微信、微信都静默）。
+
+**控制台怎么看。** 目标项目（B）的聊天流把它画成「跨项目问询」引用卡：徽章 `跨项目问询 · 来自 <发起项目名>`、摘要、已核验决策标签、跳转发起项目，问询正文可展开。发起项目（A）的聊天流画成紧凑的可展开回执卡：`跨项目回执 · 来自 <目标项目名>`，状态 `已回复` 或 `未确认完成`，有截断提示，可跳转目标项目。
+
 ## 为什么采用「账本优先」？
 
 Tycho 的所有状态变更遵循几条硬工程纪律：

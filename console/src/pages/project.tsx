@@ -45,6 +45,7 @@ import { EXAMPLE_ASKS, useAsk } from '@/lib/examples';
 import { useI18n } from '@/lib/i18n';
 import { MAX_COMPOSER_QUOTES } from '@/lib/quotes';
 import { useLive, useLiveState } from '@/lib/live-context';
+import { projectPath } from '@/lib/projects';
 import { approvalsQuery, PAGE, projectFilesQuery, projectLeadsQuery, projectTeamQuery, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import type { Approval, Conversation, Message, Project, ProjectFileSummary, ProjectLead, Segment, Task, TurnChanges } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -98,8 +99,6 @@ function useWide(): boolean {
   }, []);
   return wide;
 }
-
-const projectPath = (id: string, tab = ''): string => `/projects/${encodeURIComponent(id)}${tab && `/${tab}`}`;
 
 // Said on every side of a paused project, under its bar, with the one press that ends it: the
 // shell's banner across the top is for the service's own trouble, not the owner's choice.

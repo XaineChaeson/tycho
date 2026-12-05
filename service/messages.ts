@@ -5,7 +5,7 @@ import { InputError } from './errors.ts';
 import { serializeMessagePayload } from '../shared/composer-references.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
 import type { TierId } from '../shared/tiers.ts';
-import { fromOwner } from '../shared/triggers.ts';
+import { fromOwner, PROJECT_ASK_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
 import { scopeKey, type RouterScope } from './leads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
@@ -373,6 +373,8 @@ export function createMessages(
       };
       const message = take(next);
       const attached: MessageRow[] = [];
+      // Only internal events ride along, consecutively: the owner's words, a trigger and a
+      // cross-project ask (`project_ask`) each keep a turn of their own.
       if (next.channel === 'internal') {
         const extraLimit = Math.max(0, (options.internalEventsPerTurnMax?.() ?? DEFAULT_INTERNAL_PER_TURN_MAX) - 1);
         const followers = extraLimit === 0 ? [] : db.all<QueuedMessage>(
@@ -645,6 +647,9 @@ export function createMessages(
       const out: MessageRow[] = [];
       for (const row of rows) {
         if (exclude.has(row.id)) continue;
+        // A cross-project ask is a question of its own: it is never inserted into another turn's
+        // batch, so what the asked project's Router answers is the answer to that one question.
+        if (row.channel === PROJECT_ASK_CHANNEL) break;
         // Leave messages with file/image attachments for their own full multimodal turn.
         if (row.attachments_json && row.attachments_json !== '[]') break;
         out.push(row);

@@ -7,7 +7,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectAskConfig, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -251,4 +251,13 @@ export const configProposalsQuery = {
   queryKey: [PAGE, 'config-proposals'],
   queryFn: () => api<ConfigProposalsPage>('/api/config-proposals'),
   retry: false,
+};
+
+// Which pairs of projects may ask each other (project-sessions §4). The settings page reads it
+// and writes it whole with `PUT /api/settings/project-ask`, so the answer is the same shape.
+export const PROJECT_ASK = [PAGE, 'project-ask'];
+
+export const projectAskQuery = {
+  queryKey: PROJECT_ASK,
+  queryFn: () => api<ProjectAskConfig>('/api/settings/project-ask'),
 };

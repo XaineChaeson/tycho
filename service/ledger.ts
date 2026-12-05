@@ -81,6 +81,27 @@ import { inForce, dispatchOrderKey, hostDefaultTiersOf, SETTINGS, type SettingKe
 import { parseInstant } from './schedule.ts';
 import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './triggers.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
+import {
+  DEFAULT_PROJECT_ASK_POLICY,
+  PROJECT_ASK_CHANNEL,
+  PROJECT_ASK_MAX_IN_FLIGHT,
+  PROJECT_ASK_QUESTION_MAX_BYTES,
+  PROJECT_ASK_REPLY_MAX_BYTES,
+  PROJECT_ASK_REPLY_PREFIX,
+  PROJECT_ASK_SUMMARY_MAX_CHARS,
+  fromOwner,
+  projectAskAllowed,
+  projectAskMetaOf,
+  projectAskPolicyOf,
+  projectAskReplyText,
+  projectAskText,
+  type ProjectAskMeta,
+  type ProjectAskPolicy,
+  type ProjectAskReplyMeta,
+  type ProjectAskStatus,
+} from '../shared/triggers.ts';
+export type { ProjectAskPolicy, ProjectAskPair, ProjectAskMode } from '../shared/triggers.ts';
+import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
@@ -3008,6 +3029,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return row ? (JSON.parse(row.value_json) as T) : fallback;
   }
 
+  // Which project pairs may ask each other (docs/design/project-sessions.md §4), as the
+  // transaction that applies it sees it: a pair naming a project that is gone is dropped here
+  // rather than kept as a permission nothing can use.
+  function projectAskPolicyNow(): ProjectAskPolicy {
+    const { policy } = projectAskPolicyOf(readSetting<unknown>('project_ask_policy', DEFAULT_PROJECT_ASK_POLICY));
+    const live = new Set(db.all<{ id: string }>('SELECT id FROM project').map(({ id }) => id));
+    return { ...policy, pairs: policy.pairs.filter((pair) => live.has(pair.from) && live.has(pair.to)) };
+  }
+
+  // Text cut to a byte budget, never in the middle of a code point; what is left out is named
+  // by the answer's own note, which is inside the budget.
+  function cutUtf8Bytes(text: string, maxBytes: number, note: string): { text: string; truncated: boolean } {
+    if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { text, truncated: false };
+    const room = Math.max(0, maxBytes - Buffer.byteLength(note, 'utf8'));
+    return { text: Buffer.from(text, 'utf8').subarray(0, room).toString('utf8').replace(/\uFFFD+$/, ''), truncated: true };
+  }
+
   // The owner's settings that steer what the ledger itself decides (how many lost rounds in a
   // row hold a Task, how long a login rests on a used-up quota, when to curate): this ledger
   // holds them, so it reads them here, in the transaction that applies them, by the settings'
@@ -4299,6 +4337,216 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(verifiedDecisionIds.length > 0 ? { verified_decision_ids: verifiedDecisionIds } : {}),
         });
         return { message_id: msgId, lead: activeLead, verified_decision_ids: verifiedDecisionIds };
+      });
+    },
+
+    // One cross-project read-only ask (docs/design/project-sessions.md §4): the caller is the
+    // project whose Router stands in `ctx`, never anything the model sent, and the question goes
+    // to the asked project's own Router as a message of its own channel. The four refusals below
+    // are the whole guardrail: no asking itself, no stopped target, an owner-granted pair, and a
+    // bounded number of unanswered asks from one project to one target. Nothing of the caller's
+    // authority travels with the message but the question and the read-only evidence.
+    askProject(
+      callerProjectId: string,
+      target: string,
+      question: string,
+      detail: { summary?: string; decision_id?: string } = {},
+      ctx: Ctx,
+    ): {
+      ask_id: string;
+      message_id: string;
+      target_project_id: string;
+      target_project_name: string;
+      origin_owner_message_id: string | null;
+      verified_decision_id: string | null;
+    } {
+      return write(() => {
+        const caller = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', callerProjectId);
+        if (!caller) throw new InputError(`项目不存在：${callerProjectId}`);
+        const named = target.trim();
+        if (named === '') throw new InputError('要填目标项目：项目 ID 或与项目列表里一字不差的名称');
+        const projects = db.all<{ id: string; name: string; paused_at: string | null; archived_at: string | null }>(
+          'SELECT id, name, paused_at, archived_at FROM project ORDER BY sort_order ASC, created_at DESC, rowid DESC',
+        );
+        const byId = projects.find((project) => project.id === named);
+        let goal = byId;
+        if (!goal) {
+          const byName = projects.filter((project) => project.name.trim() === named);
+          if (byName.length === 0) throw new InputError(`没有这个项目：${named}（可以填项目 ID，或与项目列表里一字不差的名称）`);
+          if (byName.length > 1) {
+            throw new InputError(`有 ${byName.length} 个项目叫「${named}」，请填项目 ID：${byName.map(({ id }) => id).join('、')}`);
+          }
+          goal = byName[0];
+        }
+        if (goal!.id === callerProjectId) throw new InputError('不能问自己所在的项目：跨项目问询只问别的项目');
+        if (goal!.archived_at !== null) throw new InputError(`项目「${goal!.name}」已归档，不会接收跨项目问询`);
+        if (goal!.paused_at !== null) throw new InputError(`项目「${goal!.name}」已暂停，不会接收跨项目问询`);
+
+        const policy = projectAskPolicyNow();
+        if (!policy.enabled) {
+          throw new InputError('跨项目问询还没有开启：请在控制台「设置 › 跨项目问询」里打开总开关，并把这一对项目加进白名单');
+        }
+        if (!projectAskAllowed(policy, callerProjectId, goal!.id)) {
+          throw new InputError(
+            `白名单里没有「${caller.name} → ${goal!.name}」这一对：请在控制台「设置 › 跨项目问询」里放行，或把模式改成「全部项目」`,
+          );
+        }
+
+        const asked = question.trim();
+        if (asked === '') throw new InputError('问询内容不能为空：请写明要问什么、期望回答哪些要点');
+        if (Buffer.byteLength(asked, 'utf8') > PROJECT_ASK_QUESTION_MAX_BYTES) {
+          throw new InputError(`问询内容最多 ${PROJECT_ASK_QUESTION_MAX_BYTES} 字节（UTF-8），当前 ${Buffer.byteLength(asked, 'utf8')} 字节；请压缩或拆成几条`);
+        }
+        const summary = typeof detail.summary === 'string' ? detail.summary.trim() : '';
+        if ([...summary].length > PROJECT_ASK_SUMMARY_MAX_CHARS) {
+          throw new InputError(`摘要最多 ${PROJECT_ASK_SUMMARY_MAX_CHARS} 个字，当前 ${[...summary].length} 个`);
+        }
+
+        const inFlight = db.get<{ n: number }>(
+          `SELECT count(*) AS n FROM message
+            WHERE project_id = ? AND channel = ? AND actor = ? AND state IN ('received', 'processing')`,
+          goal!.id, PROJECT_ASK_CHANNEL, callerProjectId,
+        )?.n ?? 0;
+        if (inFlight >= PROJECT_ASK_MAX_IN_FLIGHT) {
+          throw new InputError(
+            `「${caller.name}」已经有 ${inFlight} 条问询在「${goal!.name}」那里等着回答（上限 ${PROJECT_ASK_MAX_IN_FLIGHT} 条）：`
+            + '等它回执或结案后再问，不要重复投递同一条问题',
+          );
+        }
+
+        // Only a message whose channel is the owner's own words becomes the origin: an internal
+        // event or a trigger is the service's, and saying otherwise would fake provenance.
+        const inbound = ctx.messageId === undefined
+          ? undefined
+          : db.get<{ id: string; channel: string }>('SELECT id, channel FROM message WHERE id = ?', ctx.messageId);
+        const originOwnerMessageId = inbound !== undefined && fromOwner(inbound.channel) ? inbound.id : null;
+
+        let verifiedDecisionId: string | null = null;
+        let decisionText: string | null = null;
+        const decisionId = typeof detail.decision_id === 'string' ? detail.decision_id.trim() : '';
+        if (decisionId !== '') {
+          const card = messages.getApprovalCard(decisionId);
+          if (!card || card.project_id !== callerProjectId || card.task_id !== null) {
+            throw new InputError(
+              `找不到本项目已拍板的项目级决策：${decisionId}（只能引用本项目 task_id 为空的项目级决策，跨项目的决策 ID 一律不认）`,
+            );
+          }
+          verifiedDecisionId = card.id;
+          const qs = (() => { try { return JSON.parse(card.questions_json) as { question?: string }[]; } catch { return []; } })();
+          const answers = (() => { try { return card.answers_json ? JSON.parse(card.answers_json) as string[] : []; } catch { return []; } })();
+          const lines = qs.map((entry, index) => {
+            const answer = answers[index] !== undefined ? String(answers[index]) : '(未答复)';
+            return `  Q${index + 1}: ${(entry?.question ?? '').trim()}\n  A${index + 1}: ${answer}`;
+          });
+          decisionText = [
+            `- 决策 ${card.id}「${card.task_title || '项目决策'}」 | 状态：${card.state} | 拍板来源：${card.answered_by ?? '未拍板'}`
+            + `${card.decided_at ? ` | 时间：${card.decided_at}` : ''}`,
+            ...lines,
+          ].join('\n');
+        }
+
+        const askId = ulid();
+        const messageId = ulid();
+        const at = nowIso();
+        const meta: ProjectAskMeta = {
+          ask_id: askId,
+          caller_project_id: callerProjectId,
+          caller_project_name: caller.name,
+          caller_lead_id: null,
+          origin_owner_message_id: originOwnerMessageId,
+          verified_decision_id: verifiedDecisionId,
+          summary,
+        };
+        db.run(
+          `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
+           VALUES (?, ?, ?, ?, 'in', ?, ?, 'received', ?, ?, 'object', NULL, NULL)`,
+          messageId, at, PROJECT_ASK_CHANNEL, `project_ask:${askId}`, callerProjectId,
+          projectAskText(meta, asked, decisionText), at, goal!.id,
+        );
+        writeChange(db, 'project_ask.ask', ctx, {}, {
+          ask_id: askId,
+          message_id: messageId,
+          caller_project_id: callerProjectId,
+          target_project_id: goal!.id,
+          origin_owner_message_id: originOwnerMessageId,
+          verified_decision_id: verifiedDecisionId,
+        });
+        return {
+          ask_id: askId,
+          message_id: messageId,
+          target_project_id: goal!.id,
+          target_project_name: goal!.name,
+          origin_owner_message_id: originOwnerMessageId,
+          verified_decision_id: verifiedDecisionId,
+        };
+      });
+    },
+
+    // The one place an ask ends (docs/design/project-sessions.md §4): called inside the
+    // transaction that already ends the asking project's turn, so the answer to the caller and
+    // the end of the ask stand or fall together. Written as a message of the caller's own inbox
+    // under an external id the ask names, which the unique index makes once and only once.
+    settleProjectAskReply(
+      askMsg: MessageRow,
+      outcome: { status: 'processed'; replyText?: string; replyMessageId?: string } | { status: 'unverified'; reason: string },
+    ): MessageRow | null {
+      return write(() => {
+        if (askMsg.channel !== PROJECT_ASK_CHANNEL || askMsg.project_id === null) return null;
+        const meta = projectAskMetaOf(askMsg.text);
+        if (meta === null) return null;
+        // The caller is gone or put away: nothing to hand the answer to, and no reason to
+        // disturb the transaction that is ending the asked project's turn.
+        const caller = db.get<{ name: string; archived_at: string | null }>(
+          'SELECT name, archived_at FROM project WHERE id = ?', meta.caller_project_id,
+        );
+        if (!caller || caller.archived_at !== null) return null;
+        const goal = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', askMsg.project_id);
+
+        const status: ProjectAskStatus = outcome.status;
+        const replyMessageId = outcome.status === 'processed' ? outcome.replyMessageId ?? null : null;
+        const raw = outcome.status === 'processed'
+          ? (outcome.replyText ?? '').trim()
+          : `目标项目这一轮没有正常结束，无法确认已完成答复（${outcome.reason}）`;
+        const answer = redactWorkerDiagnosticText(raw, (text) => text).trim();
+        const note = `\n……内容已截断。完整原文见目标项目「${goal?.name ?? askMsg.project_id}」${
+          replyMessageId === null ? '的这一轮回复' : `的这一轮回复（消息 ${replyMessageId}）`}`;
+        const { text: kept, truncated } = cutUtf8Bytes(answer, PROJECT_ASK_REPLY_MAX_BYTES, note);
+        const body = truncated ? `${kept}${note}` : kept;
+
+        const replyMeta: ProjectAskReplyMeta = {
+          ask_id: meta.ask_id,
+          status,
+          target_project_id: askMsg.project_id,
+          target_project_name: goal?.name ?? '（已删除的项目）',
+          reply_message_id: replyMessageId,
+          truncated,
+          reason: outcome.status === 'unverified' ? outcome.reason : null,
+        };
+        const externalId = PROJECT_ASK_REPLY_PREFIX + askMsg.id;
+        const id = ulid();
+        const at = nowIso();
+        // Written as the answered project's own message to the asking project: `actor` is the
+        // project that answered, which is what a reader of the row needs to tell the two apart.
+        db.run(
+          `INSERT OR IGNORE INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
+           VALUES (?, ?, 'internal', ?, 'in', ?, ?, 'received', ?, ?, 'object', NULL, NULL)`,
+          id, at, externalId, askMsg.project_id,
+          projectAskReplyText(replyMeta, body === '' ? '（目标项目没有写出答复正文）' : body),
+          at, meta.caller_project_id,
+        );
+        // A row with some other id is one written before: the answer was already handed over,
+        // and this settlement only ends the ask.
+        if (!db.get<{ id: string }>('SELECT id FROM message WHERE id = ?', id)) return null;
+        writeChange(db, 'project_ask.reply', { actor: 'service' }, {}, {
+          ask_id: meta.ask_id,
+          reply_id: id,
+          ask_message_id: askMsg.id,
+          caller_project_id: meta.caller_project_id,
+          target_project_id: askMsg.project_id,
+          status,
+          truncated,
+        });
+        return db.get<MessageRow>('SELECT * FROM message WHERE id = ?', id)!;
       });
     },
 
@@ -9752,6 +10000,28 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!wellFormed) throw new InputError('白名单格式应为 { 通道: [身份, ...] }');
         writeSetting('whitelist', value);
         writeChange(db, 'whitelist.set', ctx, {}, { whitelist: value });
+      });
+    },
+
+    // Which project pairs may ask each other (docs/design/project-sessions.md §4). Read as the
+    // transaction that applies it sees it, and read again as a policy: a pair naming a project
+    // that is gone is dropped here rather than kept as a permission nothing can use.
+    getProjectAskPolicy: (): ProjectAskPolicy => projectAskPolicyNow(),
+
+    setProjectAskPolicy(value: unknown, ctx: Ctx): ProjectAskPolicy {
+      return write(() => {
+        const { policy, problem } = projectAskPolicyOf(value);
+        if (problem !== null) throw new InputError(`跨项目问询的设置有误：${problem}`);
+        const asked = new Set(policy.pairs.flatMap((pair) => [pair.from, pair.to]));
+        if (asked.size > 0) {
+          const known = new Set(db.all<{ id: string }>('SELECT id FROM project').map(({ id }) => id));
+          const missing = [...asked].filter((id) => !known.has(id));
+          if (missing.length > 0) throw new InputError(`白名单里有不存在的项目：${missing.join('、')}`);
+        }
+        const before = readSetting<unknown>('project_ask_policy', DEFAULT_PROJECT_ASK_POLICY);
+        writeSetting('project_ask_policy', policy);
+        writeChange(db, 'project_ask.policy', ctx, {}, { from: before, to: policy });
+        return policy;
       });
     },
 

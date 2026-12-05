@@ -4,15 +4,21 @@
 // question cards where they were asked. Days are told apart by a line between them.
 import { t } from '@shared/i18n.ts';
 import { eventHeadline } from '@shared/labels.ts';
-import { fromOwner } from '@shared/triggers.ts';
+import { PROJECT_ASK_CHANNEL, PROJECT_ASK_REPLY_PREFIX, fromOwner, projectAskMetaOf, projectAskReplyMetaOf, splitMessageMeta } from '@shared/triggers.ts';
 import { flattenComposerReferences } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
+import type { ProjectAskMeta, ProjectAskReplyMeta } from '@shared/triggers.ts';
 import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnChanges } from './types.ts';
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
   | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
+  // An ask another project's Router sent here (project-sessions §4): a card, not the owner's
+  // words; `body` is the wrapper and question with the metadata line taken off.
+  | { key: string; kind: 'project_ask'; meta: ProjectAskMeta; body: string; messageId?: string; at?: string }
+  // The answer to an ask this project sent, back in this project's own inbox: a compact card.
+  | { key: string; kind: 'project_ask_reply'; meta: ProjectAskReplyMeta; body: string; at?: string }
   | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   | { key: string; kind: 'unverified'; changes: Change[] | null; at?: string }
@@ -89,6 +95,34 @@ function replyItem(row: Message, turnActive = false): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
   return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
+}
+
+// One accepted message of the project: the owner's own words, or — when the service wrote the
+// message — the row its own kind draws. An ask and its answer are read back from the metadata
+// line the service put at the end; a message of either shape without it is not one of them and
+// stays an ordinary event line. A plain-language reply card carries no turn of its own, so it
+// takes no trajectory; the ask is a turn this project's Router works and keeps it.
+function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
+  if (fromOwner(row.channel ?? '')) {
+    return {
+      key: `in:${row.id}`,
+      kind: 'mine',
+      text: row.text,
+      ...attachmentsOf(row.attachments, row.expired_attachment_ids),
+      ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined),
+      ...trajectory,
+      ...at(row.created_at),
+    };
+  }
+  if ((row.channel ?? '') === PROJECT_ASK_CHANNEL) {
+    const meta = projectAskMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_ask', meta, body: splitMessageMeta(row.text).body, ...trajectory, ...at(row.created_at) };
+  }
+  if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(PROJECT_ASK_REPLY_PREFIX)) {
+    const meta = projectAskReplyMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_ask_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
+  }
+  return { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) };
 }
 
 function dedupeMessages(messages: Iterable<Message>): Message[] {
@@ -206,9 +240,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     }
     if (!isVisibleInbound(row)) return [];
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
-    const drawn: Item[] = [!fromOwner(row.channel ?? '')
-      ? { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) }
-      : { key: `in:${row.id}`, kind: 'mine', text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), ...referencesOf(row.references ? flattenComposerReferences(row.references) : undefined), ...trajectory, ...at(row.created_at) }];
+    const drawn: Item[] = [inboundItem(row, trajectory)];
     for (const turnId of turnsAnchoredAt.get(row.id) ?? []) {
       const head = inboundById.get(turnId);
       const turnActive = head?.state === 'processing' || row.state === 'processing';
