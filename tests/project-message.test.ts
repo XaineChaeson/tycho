@@ -670,13 +670,14 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   await host.start(1);
 
   // The owner's own words set this thread going, so the turn here may act. The row is put out of
-  // the queue all the same: the only turn this host runs is the one working the delivery, which
-  // is exactly what the admission below is read from.
+  // the queue all the same: this project's only turn is the one working the delivery. The sending
+  // project has a turn of its own whenever a settled delivery left it a reply, so the admission
+  // below is read from this project's process by name, not from the first live one.
   const ownerId = f.ledger.receiveMessage({ channel: 'console', externalId: 'owner-open', actor: 'user', text: '同步排期', projectId: caller }).id;
   f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, ownerId);
   const owned = f.ledger.messageProject(caller, f.projectId, '长回合 请把排期同步进本项目', {}, { ...ROUTER, messageId: ownerId });
   host.kick();
-  const ownerTurn = await admittedCrossProject(host, owned.message_id!);
+  const ownerTurn = await admittedCrossProject(host, f.projectId, owned.message_id!);
   assert.deepEqual(
     [ownerTurn?.origin, ownerTurn?.readOnly, ownerTurn?.fromProjectId, ownerTurn?.fromProjectName, ownerTurn?.hop, ownerTurn?.maxHops],
     ['owner', false, caller, '甲项目', 1, 3],
@@ -689,10 +690,37 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, internalId);
   const internal = f.ledger.messageProject(caller, f.projectId, '长回合 结算一下', {}, { ...ROUTER, messageId: internalId });
   host.kick();
-  const internalTurn = await admittedCrossProject(host, internal.message_id!);
+  const internalTurn = await admittedCrossProject(host, f.projectId, internal.message_id!);
   assert.deepEqual([internalTurn?.origin, internalTurn?.readOnly], ['internal', true]);
   host.interrupt();
   await settled(internal.message_id!);
+});
+
+test('the delivery turn is read from this project, even while another project is held mid-turn', HOST, async (t) => {
+  // What made the case above flaky, made here without timing: a host runs one turn per project, and
+  // `toolTokens()` lists every live process in no promised order. The sending project's Router is
+  // held mid-turn on purpose (长回合 waits for the interrupt), so an admission read from the first
+  // live process would be read from the other project — and the delivery's own turn, whose binding
+  // the assertion is about, would never be looked at.
+  const { f, host, settled } = hostSetup(t);
+  const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
+  await host.start(1);
+  const held = f.ledger.receiveMessage({ channel: 'console', externalId: 'held-open', actor: 'user', text: '长回合 先占住本项目的负责人', projectId: caller }).id;
+  host.kick();
+  await until(() => {
+    const token = host.toolTokens().find((each) => host.projectOfToken(each) === caller);
+    if (token === undefined) return false;
+    const admission = host.admitTool(token) as { refused: string } | { done(): void };
+    if ('refused' in admission) return false;
+    admission.done();
+    return true;
+  }, '甲项目的负责人这一轮先占住');
+  const sent = f.ledger.messageProject(caller, f.projectId, '长回合 把排期同步进本项目', {}, { ...ROUTER, messageId: held });
+  host.kick();
+  const turn = await admittedCrossProject(host, f.projectId, sent.message_id!);
+  assert.deepEqual([turn?.origin, turn?.readOnly, turn?.fromProjectId], ['owner', false, caller]);
+  host.interrupt();
+  await settled(sent.message_id!);
 });
 
 // ---- The owner's page ----
@@ -759,16 +787,25 @@ async function until<T>(read: () => T | undefined | false, what: string, ms = 20
 
 // The admission one live turn of this host hands its process: what tells a read-only turn from an
 // ordinary one, read from the ledger by the Host itself — and bound to the message it is working.
+// The token is looked up by the project that owns this message, never by position: a host runs one
+// turn per project at a time, and a settled cross-project delivery leaves a reply in the sending
+// project's inbox (`settleProjectMessageReply`), which wakes that project's own Router as a turn
+// of its own. So with more than one project in the ledger, `toolTokens()` — every live process,
+// in no promised order — can hold another project's turn while this one's process is still
+// starting, and `[0]` would read that other turn's binding instead of this message's.
 async function admittedCrossProject(
-  host: { admitTool(token: string | undefined): unknown; toolTokens(): string[] },
+  host: { admitTool(token: string | undefined): unknown; toolTokens(): string[]; projectOfToken(token: string | undefined): string | undefined },
+  projectId: string,
   messageId: string,
 ): Promise<CrossProjectTurn | undefined> {
   const taken = await until(() => {
-    const admission = host.admitTool(host.toolTokens()[0]) as { refused: string } | { messageId: string; crossProject?: CrossProjectTurn; done(): void };
+    const token = host.toolTokens().find((each) => host.projectOfToken(each) === projectId);
+    if (token === undefined) return undefined;
+    const admission = host.admitTool(token) as { refused: string } | { messageId: string; crossProject?: CrossProjectTurn; done(): void };
     if ('refused' in admission) return undefined;
     admission.done();
     return admission;
-  }, '这一轮的负责人进程开始受理工具');
+  }, `项目 ${projectId} 上处理这条消息的负责人进程开始受理工具`);
   assert.equal(taken.messageId, messageId, '受理的工具绑定在正在处理的这条消息上');
   return taken.crossProject;
 }
