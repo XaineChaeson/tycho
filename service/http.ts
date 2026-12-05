@@ -67,7 +67,7 @@ import { NO_MACHINE_SIGN_IN_TEXT } from '../shared/sign-in.ts';
 import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts';
 import type { Login, Snapshot } from '../runner/snapshot.ts';
 import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskRow } from './ledger.ts';
-import { performanceQuery, readPerformance } from './performance.ts';
+import { createReportReader, performanceQuery } from './performance.ts';
 import type { LoginMode, MessageRow, ProjectRow } from './messages.ts';
 import {
   buildSandboxedPreviewHtml,
@@ -523,6 +523,7 @@ type ProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
 export interface HttpOptions {
+  // The Host supplies the data directory containing its live ledger.db.
   dataDir?: string;
   skillsManifestOps?: SkillsManifestCacheOps;
   weixin?: Weixin;
@@ -675,9 +676,14 @@ export interface HttpOptions {
   log?: (line: string) => void;
 }
 
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  response.end(JSON.stringify(body));
+function sendJson(response: ServerResponse, status: number, body: unknown, indent?: number): void {
+  const bytes = Buffer.from(JSON.stringify(body, null, indent) ?? '', 'utf8');
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': String(bytes.byteLength),
+  });
+  response.end(bytes);
 }
 
 function sendPage(response: ServerResponse, status: number, html: string): void {
@@ -776,6 +782,8 @@ export function createHttp(options: HttpOptions) {
   const { ledger, tools, auth, session, stream, loginToken, shutdownToken, onShutdown } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const loginLimit = createLoginLimit(options.loginLimit, options.now);
+  const reports = createReportReader();
+  let closing = false;
   const taskStates = new Map<string, string>();
   const runSubscriptions = new Map<string, { count: number; stop: () => void }>();
   const skillsManifestCache = createSkillsManifestCache({
@@ -1462,6 +1470,33 @@ export function createHttp(options: HttpOptions) {
     return dir;
   }
 
+  async function replyWithReport(response: ServerResponse, read: (signal: AbortSignal) => Promise<unknown>): Promise<void> {
+    if (closing || response.destroyed) return;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    response.once('close', cancel);
+    try {
+      const report = await read(abort.signal);
+      if (!closing && !abort.signal.aborted) sendJson(response, 200, report);
+    } catch (error) {
+      if (!closing && !abort.signal.aborted) throw error;
+    } finally {
+      response.off('close', cancel);
+    }
+  }
+
+  async function usage(response: ServerResponse, url: URL): Promise<void> {
+    const query = usageQuery(url);
+    // Embedded callers may use an in-memory ledger. A retired connection still reports
+    // its own failure through the existing HTTP error handler.
+    if (!options.dataDir || ledger.dispatchConditions().paused === null) {
+      sendJson(response, 200, ledger.usageReport(query));
+      return;
+    }
+    const path = join(options.dataDir, 'ledger.db');
+    await replyWithReport(response, (signal) => reports.readUsage(path, query, signal));
+  }
+
   async function usagePerformance(response: ServerResponse, url: URL): Promise<void> {
     response.setHeader('Cache-Control', 'no-store');
     let query;
@@ -1471,22 +1506,17 @@ export function createHttp(options: HttpOptions) {
       throw new HttpError(400, '耗时诊断需要有效的 UTC 时间窗，最长为 90 天');
     }
 
-    const abort = new AbortController();
-    const cancel = () => abort.abort();
-    response.once('close', cancel);
-    try {
-      // All Console sessions are owner sessions. Use the same project read check
-      // as the other browser routes, including access to archived projects.
-      if (query.project !== null) ledger.getProject(query.project);
-      const report = await readPerformance(join(requireDataDir(), 'ledger.db'), query, abort.signal);
-      if (!abort.signal.aborted) sendJson(response, 200, report);
-    } catch (error) {
-      if (abort.signal.aborted) return;
-      if (error instanceof InputError) throw new HttpError(error instanceof NotFoundError ? 404 : 400, '没有这个项目');
-      throw new HttpError(503, '暂时无法读取耗时诊断');
-    } finally {
-      response.off('close', cancel);
-    }
+    await replyWithReport(response, async (signal) => {
+      try {
+        // All Console sessions are owner sessions. Use the same project read check
+        // as the other browser routes, including access to archived projects.
+        if (query.project !== null) ledger.getProject(query.project);
+        return await reports.readPerformance(join(requireDataDir(), 'ledger.db'), query, signal);
+      } catch (error) {
+        if (error instanceof InputError) throw new HttpError(error instanceof NotFoundError ? 404 : 400, '没有这个项目');
+        throw new HttpError(503, '暂时无法读取耗时诊断');
+      }
+    });
   }
 
   function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
@@ -1976,21 +2006,32 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
+  function kickAfterDecision(): void {
+    setImmediate(async () => {
+      if (closing) return;
+      try {
+        await session.kick();
+      } catch (error) {
+        log(`唤醒负责人失败：${String(error)}`);
+      }
+    });
+  }
+
   async function answer(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
     const { answers } = await readJson(request);
     if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
     const result = ledger.answerApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
     if (result.status === 'closed') throw new HttpError(409, '问题已关闭');
-    session.kick();
     sendJson(response, 200, result);
+    kickAfterDecision();
   }
 
   async function overrideApproval(request: IncomingMessage, response: ServerResponse, approvalId: string): Promise<void> {
     const { answers } = await readJson(request);
     if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
     const updated = ledger.overrideApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
-    session.kick();
     sendJson(response, 200, { status: 'overridden', approval: formatApprovalCard(updated) });
+    kickAfterDecision();
   }
 
   function reviewApproval(response: ServerResponse, approvalId: string): void {
@@ -5738,8 +5779,8 @@ export function createHttp(options: HttpOptions) {
   function logout({ response, outside, visitor }: Asked & { visitor: Visitor }): void {
     const cleared = auth.logout(visitor.id, outside);
     stream.detach(visitor.id);
-    response.writeHead(200, { 'Set-Cookie': cleared, 'Content-Type': 'application/json; charset=utf-8' });
-    response.end('{}');
+    response.setHeader('Set-Cookie', cleared);
+    sendJson(response, 200, {});
   }
 
   async function pause({ request, response }: Asked): Promise<void> {
@@ -5805,12 +5846,8 @@ export function createHttp(options: HttpOptions) {
     });
     if (url.searchParams.get('download') === '1') {
       const safeId = run.id.replace(/[^A-Za-z0-9._-]/g, '_');
-      response.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': `attachment; filename="tycho-run-${safeId}-diagnostics.json"`,
-        'Cache-Control': 'no-store',
-      });
-      response.end(JSON.stringify(bundle, null, 2));
+      response.setHeader('Content-Disposition', `attachment; filename="tycho-run-${safeId}-diagnostics.json"`);
+      sendJson(response, 200, bundle, 2);
       return;
     }
     sendJson(response, 200, bundle);
@@ -6851,7 +6888,7 @@ export function createHttp(options: HttpOptions) {
     },
     { method: 'PUT', path: '/api/tasks/:id/dispatch', outside: true, handle: ({ request, response, params }) => putTaskDispatch(request, response, params[0]!) },
     { method: 'GET', path: '/api/accounts', outside: true, handle: ({ request, response, url }) => sendJson(response, 200, accountsPage()) },
-    { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => sendJson(response, 200, ledger.usageReport(usageQuery(url))) },
+    { method: 'GET', path: '/api/usage', outside: true, handle: ({ response, url }) => usage(response, url) },
     { method: 'GET', path: '/api/usage/performance', outside: true, handle: ({ response, url }) => usagePerformance(response, url) },
     { method: 'GET', path: '/api/usage/competence', outside: true, handle: ({ response, url }) => {
       const { from, to } = usageQuery(url);
@@ -7593,6 +7630,8 @@ export function createHttp(options: HttpOptions) {
     reverseProxy,
 
     async close(): Promise<void> {
+      closing = true;
+      const closeReports = reports.close();
       clearInterval(poll);
       stopChanged();
       skillsManifestCache.close();
@@ -7601,7 +7640,7 @@ export function createHttp(options: HttpOptions) {
       stream.close();
       await Promise.all([outside.close(), reverseProxy.close()]);
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await Promise.all([closeReports, new Promise<void>((resolve) => server.close(() => resolve()))]);
     },
   };
 }

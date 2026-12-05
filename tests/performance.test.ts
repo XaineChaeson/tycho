@@ -3,7 +3,9 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture, USER } from './helpers.ts';
-import { performanceQuery, readPerformance } from '../service/performance.ts';
+import { createReportReader, performanceQuery } from '../service/performance.ts';
+
+const { readPerformance } = createReportReader();
 
 const iso = (time: string) => `2026-01-02T00:${time}Z`;
 const from = iso('00:00.000');

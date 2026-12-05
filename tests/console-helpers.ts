@@ -47,6 +47,7 @@ export async function consoleApp(
   t: TestContext,
   options: {
     now?: () => number;
+    dataDir?: string;
     f?: Fixture;
     host?: string;
     toolToken?: string | undefined;
@@ -184,6 +185,7 @@ export async function consoleApp(
   });
   const inbounds = createInbounds({ ledger: f.ledger, dataDir: f.dir, skewMs: () => SETTINGS['triggers.inboundSkewMs'].default, log: () => {} });
   const http = createHttp({ ...HTTP_TUNED,
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.claudeLogin ? { claudeLogin: options.claudeLogin } : {}),
     ...(options.codexLogin ? { codexLogin: options.codexLogin } : {}),
     ...(options.weixin ? { weixin: options.weixin } : {}),
