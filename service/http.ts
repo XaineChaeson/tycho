@@ -2062,7 +2062,10 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { status: 'closed' });
   }
 
-  function runView({ snapshot_json, ...run }: ReturnType<Ledger['getRun']>) {
+  // The four narrow columns are the storage behind the usage report and a task card's executor,
+  // not a second report of the round: they are left out of this answer so that the ledger learning
+  // to file a run without reading its snapshot (schema v65) changes no response body.
+  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>) {
     return {
       ...run,
       executor: executorOf(snapshot_json) ?? null,

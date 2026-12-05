@@ -71,7 +71,7 @@ test('v63 becomes v64: one column is added, every existing grant keeps exactly w
   const f = v63Ledger(t);
   new Db(f.path, false).close();
 
-  assert.equal(SCHEMA_VERSION, 64);
+  assert.ok(SCHEMA_VERSION >= 64);
   assert.equal(hasSwitchColumn(f.path), true);
   // The switch is off for every row that predates it, including whole-vault grants: an empty
   // prefix list was never a licence to read another project's room.

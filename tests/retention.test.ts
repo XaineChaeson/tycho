@@ -636,7 +636,12 @@ test('33 版账本升上来：两列有了，旧数据一行都没变', (t) => {
     const columns = (after.prepare(`SELECT name FROM pragma_table_info('run')`).all() as { name: string }[]).map(({ name }) => name);
     assert.ok(columns.includes('releases_dropped_at'));
     assert.ok(columns.includes('code_dropped_at'));
-    assert.deepEqual(after.prepare('SELECT * FROM run ORDER BY rowid').all().map((row) => ({ ...row })), before.map((row) => ({ ...row, releases_dropped_at: null, code_dropped_at: null, settlement_digest: null,capture_result_json:null })));
+    // The columns later versions add: v65's four are parsed from the snapshot the Run already
+    // carried, and this snapshot records none of them.
+    assert.deepEqual(
+      after.prepare('SELECT * FROM run ORDER BY rowid').all().map((row) => ({ ...row })),
+      before.map((row) => ({ ...row, releases_dropped_at: null, code_dropped_at: null, settlement_digest: null, capture_result_json: null, role_id: null, role_name: null, tier: null, executor: null })),
+    );
   } finally {
     after.close();
   }

@@ -38,6 +38,10 @@ function makeRun(overrides: Partial<RunRow> = {}): RunRow {
     artifacts_json: null,
     releases_dropped_at: null,
     code_dropped_at: null,
+    role_id: null,
+    role_name: null,
+    tier: 'execute',
+    executor: 'claude',
     ...overrides,
   };
 }
