@@ -188,6 +188,33 @@ test('positively matched account and machine login are one row, named by the acc
   assert.deepEqual(p.asked, ['h1'], '一组只问一次');
 });
 
+test('DSH keeps the active gateway quota separate from the official wallet in a mixed probe', async t => {
+  const p = await page(t, {});
+  for (const [machine, route] of [['h1', 'demo-gateway'], ['h2', 'deepseek-official']] as const) {
+    if (machine === 'h2') p.f.ledger.joinMachine({
+      id: machine, host: machine, nodeId: '0123456789abcdef0123456789abcdef', platform: 'linux x64',
+      tokenHash: 'fixture-h2', source: null, ephemeral: false,
+    }, USER);
+    p.f.ledger.putMachineLogin({ machine, executor: 'dsh', tiers: {
+      standard: { kind: 'content', text: 'provider = "' + route + '"' },
+    } }, USER);
+    const login = p.f.ledger.getMachineLogin(machine, 'dsh')!;
+    p.f.ledger.noteIdentity(login.id, { routeLabel: route, quotaOwner: 'same-test-owner' });
+    p.f.ledger.noteQuota(login.id, [
+      { window: 'balance:CNY:39.84', used: 0, resetsAt: null },
+      { window: 'gateway_unlimited:demo-gateway:$1.00', used: 0, resetsAt: null },
+      { window: 'gateway_budget:other-gw:$2/$3', used: 0.9, resetsAt: null },
+    ], AT);
+  }
+  const rows = (await p.quota()).filter(row => row.executor === 'dsh');
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.find(row => row.route_label === 'demo-gateway')?.status.usage.map(w => w.window), ['gateway_unlimited:demo-gateway:$1.00']);
+  assert.deepEqual(rows.find(row => row.route_label === 'deepseek-official')?.status.usage.map(w => w.window), ['balance:CNY:39.84']);
+  const machines = await (await p.app.get('/api/machines')).json() as { machines: { id: string; logins: { executor: string; status: QuotaLogin['status'] }[] }[] };
+  assert.deepEqual(machines.machines.find(m => m.id === 'h1')?.logins.find(row => row.executor === 'dsh')?.status.usage.map(w => w.window),
+    ['gateway_unlimited:demo-gateway:$1.00']);
+});
+
 test('an unknown identity never joins another row', async (t) => {
   const p = await page(t, { report: said({ at: AT, windows: [] }) });
   p.f.ledger.noteIdentity('t1', { organizationId: ORG });

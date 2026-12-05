@@ -105,11 +105,6 @@ export function createPushes(db: Db, deps: { enqueue(kind: string, payload: obje
         const task = db.get<{ state: string; reason: string | null }>('SELECT state, reason FROM task WHERE id = ?', payload.task_id);
         return task?.state === 'held' && task.reason === payload.reason;
       }
-      case 'knowledge_proposal':
-        // A v60 knowledge proposal has no store left to be waiting in: the v61 migration settles
-        // it, and outbox delivery already skips the kind (service/notify.ts). A row that survives
-        // the upgrade is therefore not a reason to remind the owner.
-        return false;
       case 'account_credential_rejected':
         return payload.ref !== undefined
           && db.get<{ credential_rejected_ref: string | null }>('SELECT credential_rejected_ref FROM login_state WHERE id = ?', payload.account_id)?.credential_rejected_ref === payload.ref;

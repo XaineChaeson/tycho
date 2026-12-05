@@ -11,8 +11,6 @@ export interface SkillRegistryBinding {
   loading: WikiLoading;
   // null = global (applies to every project); string[] = explicit project IDs.
   project_ids: string[] | null;
-  // Read-only metadata from older registries.
-  roles: string[];
   // null = all machines; string[] = explicit machine IDs allowed to receive/use this skill.
   // Empty array [] = fail-closed (no machine matched, e.g. after its sole bound machine was deleted).
   machine_ids: string[] | null;
@@ -24,7 +22,6 @@ export const DEFAULT_SKILL_BINDING: Readonly<SkillRegistryBinding> = {
   enabled: true,
   loading: 'on_demand',
   project_ids: null,
-  roles: [],
   machine_ids: null,
 };
 
@@ -44,8 +41,6 @@ export interface DirectorySkill {
   sha256: string;
   rel_path: string;
   binding: SkillRegistryBinding;
-  // Set when this SKILL.md was materialized by Tycho from a ledger entry; null otherwise.
-  managed_ledger_id: string | null;
 }
 
 export interface IgnoredSkillEntry {

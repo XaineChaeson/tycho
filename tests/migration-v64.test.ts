@@ -5,12 +5,12 @@
 //   - a value outside the switch's own domain being accepted, so a rule that reads it cannot tell
 //     a real "on" from junk;
 //   - no copy taken before the upgrade, so the ledger cannot be taken back to the program that
-//     wrote it;
+//     wrote it, or a copy readable by other users;
 //   - a second open replaying the step, or a crash on either side of its commit leaving a ledger
 //     that is neither version.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,6 +108,7 @@ test('the copy kept before the upgrade is a whole v63 ledger without the column'
   const f = v63Ledger(t);
   new Db(f.path, false).close();
 
+  if (process.platform !== 'win32') assert.equal(statSync(f.copy).mode & 0o777, 0o600);
   assert.equal(verifySnapshot(f.copy).get('schema_version'), '63');
   assert.equal(hasSwitchColumn(f.copy), false);
   using conn = new DatabaseSync(f.copy, { readOnly: true });

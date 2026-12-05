@@ -38,7 +38,6 @@ import {
 
 export const DEFAULT_HOST_RELEASE_REPO = 'XaineChaeson/tycho';
 const SERVER_TAG_RE = /^v(\d+\.\d+\.\d+)$/;
-const LEGACY_DESKTOP_TAG_RE = /^app-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 const DESKTOP_ASSET_VER_RE = /^Tycho-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(windows-x64-portable\.exe|windows-x64-setup\.exe|macos-universal\.dmg|linux-x86_64\.AppImage|linux-amd64\.deb)$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -234,23 +233,20 @@ export function pickLatestStableServerRelease(releases: readonly GitHubReleaseAp
 }
 
 // Extract the latest published Desktop Thin-Shell installers from GitHub Releases.
-// Supports both unified mainline `v*` releases (where desktop installers are rebuilt on change or
-// carried forward automatically from the previous release) and legacy `app-v*` releases.
+// Unified releases carry forward desktop installers when they have not changed.
 // Shell version is parsed from the desktop asset filename (`Tycho-<shell_ver>-...`), so carrying
 // forward unchanged desktop binaries into a newer `v0.2.x` release never inflates shell_version.
 export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem[]): DesktopReleaseSummary | null {
   interface Candidate {
     summary: DesktopReleaseSummary;
-    unified: boolean;
-    serverVersion: string | null;
+    serverVersion: string;
   }
   const candidates: Candidate[] = [];
   for (const item of releases) {
     if (!item || item.draft === true || item.prerelease === true) continue;
     if (typeof item.tag_name !== 'string') continue;
     const serverVersion = parseStableServerTag(item.tag_name);
-    const legacyMatch = LEGACY_DESKTOP_TAG_RE.exec(item.tag_name.trim());
-    if (serverVersion === null && !legacyMatch) continue;
+    if (serverVersion === null) continue;
 
     const rawAssets = Array.isArray(item.assets) ? (item.assets as GitHubReleaseAssetItem[]) : [];
     const assets: DesktopReleaseSummary['assets'] = {};
@@ -274,9 +270,7 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
       else if (suffix === 'linux-amd64.deb') { assets.linux_deb = entry; matched = true; }
       if (matched && !shellVersion && ver) shellVersion = ver;
     }
-    if (Object.keys(assets).length === 0) continue;
-    const resolvedShell = shellVersion ?? legacyMatch?.[1] ?? null;
-    if (!resolvedShell) continue;
+    if (!shellVersion) continue;
 
     const checksums = rawAssets.find((asset) => (
       (asset?.name === 'SHA256SUMS.txt' || asset?.name === 'SHA256SUMS')
@@ -285,7 +279,7 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
 
     candidates.push({
       summary: {
-        shell_version: resolvedShell,
+        shell_version: shellVersion,
         release_tag: item.tag_name,
         release_url: typeof item.html_url === 'string' ? item.html_url : null,
         published_at: typeof item.published_at === 'string' ? item.published_at : null,
@@ -293,7 +287,6 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
         checksums_url: typeof checksums?.browser_download_url === 'string' ? checksums.browser_download_url : null,
         assets,
       },
-      unified: serverVersion !== null,
       serverVersion,
     });
   }
@@ -303,9 +296,7 @@ export function pickLatestDesktopRelease(releases: readonly GitHubReleaseApiItem
     const coreB = b.summary.shell_version.split('-')[0]!;
     const shellDiff = compareSemver(coreB, coreA);
     if (shellDiff !== 0) return shellDiff;
-    if (a.unified !== b.unified) return a.unified ? -1 : 1;
-    if (a.serverVersion && b.serverVersion) return compareSemver(b.serverVersion, a.serverVersion);
-    return 0;
+    return compareSemver(b.serverVersion, a.serverVersion);
   });
   return candidates[0]!.summary;
 }

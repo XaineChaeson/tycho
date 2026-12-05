@@ -24,7 +24,7 @@ type Json = Record<string, any>;
 // The wordings the provider uses when it wants credentials, not a retry. Shared so the emitted
 // `error_kind`, the result sentence and the bridge's own error can never disagree about which
 // failures mean "log in again".
-const AUTH_ERROR_MESSAGE = /UNAUTHENTICATED|API_KEY_INVALID|not logged in|invalid api key|unauthorized|forbidden|auth_required|authentication required/i;
+const AUTH_ERROR_MESSAGE = /UNAUTHENTICATED|API_KEY_INVALID|invalid_api_key|not logged in|invalid api key|unauthorized|forbidden|auth_required|authentication required/i;
 
 // A JSON-RPC `-32000` says only "server error"; its message decides whether it is a quota, a
 // network outage or a credential problem. Quota and auth outrank the network reading so a
@@ -36,8 +36,8 @@ function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'ot
   if (code === 429 || code === 402 || /\b429\b|\b402\b|RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|usage limit|insufficient/i.test(message)) {
     return 'quota';
   }
-  if (isTransientNetworkError(message)) return 'transient_network';
   if (code === 401 || code === 403 || AUTH_ERROR_MESSAGE.test(message)) return 'auth';
+  if (isTransientNetworkError(message)) return 'transient_network';
   return 'other';
 }
 

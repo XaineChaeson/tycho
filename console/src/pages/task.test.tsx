@@ -459,6 +459,21 @@ const projectSite = (over: Partial<Site> = {}, on?: Handler): Site => ({
   },
 });
 
+test.each([undefined, 'codex'])('explains the winning-slot override only when a preferred executor is set (%s)', async (executor) => {
+  open('#/task/task', site(projectSite({ task: aTask({ prefer: { login_ids: [], ...(executor ? { executor } : {}) } }) })));
+  await loaded();
+  const details = within(screen.getByText('任务详情').closest('details')!);
+  const explanation = details.queryByText(/胜出的派发槽位.*剩余额度/);
+  if (executor) {
+    expect(details.getByText('偏好执行器')).toBeInTheDocument();
+    expect(details.getByText(executor)).toBeInTheDocument();
+    expect(explanation).toBeInTheDocument();
+  } else {
+    expect(details.queryByText('偏好执行器')).toBeNull();
+    expect(explanation).toBeNull();
+  }
+});
+
 test('the task page names the source in use, and offers no local landing at all', async () => {
   open('#/task/task', site(projectSite()));
   await loaded();

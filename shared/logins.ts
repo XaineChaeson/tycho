@@ -41,29 +41,6 @@ export function loginName(login: LoginDisplay): string {
     : t('sh.logins.name.machine', { machine: ref.machine, executor: ref.executor });
 }
 
-// A tier a login holds in a shape no round can be given any more: the name of a file or a
-// profile on the machine, which programs before content-only tiers wrote (2026-11-10). It is
-// not a tier, and nothing dispatches on it; it is kept as a fact of the login, read out of the
-// ledger in one place, so that the pages and the self-check say what it was, why it does not
-// work, and where to fill it in again, rather than the tier just not being there.
-export interface RetiredTier {
-  tier: string;
-  // What it named, as it was stored.
-  was: string;
-  text: string;
-}
-
-// Where such a login stands, on its card: never "usable" while it holds one.
-export let RETIRED_TIER_STANDING: string = t('sh.logins.retiredTierStanding');
-
-export function retiredTier(loginId: string, tier: string, was: string, label: string): RetiredTier {
-  const { name } = loginPage(loginId);
-  return {
-    tier, was,
-    text: t('sh.logins.retiredTier', { login: loginName(loginId), label, was, page: name }),
-  };
-}
-
 // Why the Router stopped after the step to version 18: the account it was bound to kept no
 // token and was folded into a machine's own login, which the Router cannot run as.
 export const foldedRouterText = (accountId: string): string =>
@@ -120,7 +97,6 @@ export const accountNameProblem = (name: string): string | null => {
 export let HOST_MACHINE_UNKNOWN_TEXT: string = t('sh.logins.hostMachineUnknown');
 
 onLocaleChange(() => {
-  RETIRED_TIER_STANDING = t('sh.logins.retiredTierStanding');
   NO_CREDENTIAL_TEXT = t('sh.logins.noCredential');
   HOST_MACHINE_UNKNOWN_TEXT = t('sh.logins.hostMachineUnknown');
 });

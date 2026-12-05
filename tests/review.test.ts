@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Account } from '../runner/snapshot.ts';
 import {
-  DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION, NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText,
+  NEEDS_PASS_TEXT, REVIEW_IN_PROGRESS_TEXT, reviewHeldGateText,
   RELEASE_NEEDS_PASS_TEXT, type ReviewOf, type VerdictRecord,
 } from '../shared/review.ts';
 import type { NodeSourceHead } from '../shared/node-protocol.ts';
@@ -395,7 +395,7 @@ test('owner can accept a task with a legacy open review approval directly withou
   setUp(f);
   const task = f.newTask({ tier: 'standard', tierReason: '难' });
   f.ledger.queueTask(task.id, USER);
-  const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION] }], USER);
+  const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: ['不经审阅直接验收', '放弃这个任务'] }], USER);
   f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
   assert.equal(f.task(task.id).state, 'waiting_person');
   assert.throws(() => f.ledger.acceptTask(task.id, '看着行', CONSOLE), /不能验收|不在待验收/);
@@ -677,49 +677,14 @@ test('work_ready fires only after review passes when acceptance remains with the
   assert.equal(f.peek(`SELECT 1 FROM push WHERE kind = 'work_ready'`).length, 1);
 });
 
-test('legacy review rejection approval deterministically handles accept-without-review and abandon', (t) => {
-  const makeLegacyRejectedApproval = (f: Fixture) => {
-    setUp(f);
-    const task = f.newTask({ tier: 'standard', tierReason: '难' });
-    f.ledger.queueTask(task.id, USER);
-    const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: [DECIDE_ACCEPT_OPTION, DECIDE_ABANDON_OPTION] }], USER);
-    f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
-    return { taskId: task.id, approvalId };
-  };
-
-  // 1. Accept without review via approval answer (with reason)
-  {
-    const f = fixture(t);
-    const { taskId, approvalId } = makeLegacyRejectedApproval(f);
-    const inputsBefore = f.ledger.listInputs(taskId).length;
-    const sub = f.ledger.createTrigger(f.projectId, { name: '验收监听', instruction: '处理 {{task_id}}', source: 'event', event: { kind: 'accepted' } }, USER);
-
-    const res = f.ledger.answerApproval(approvalId, ['不经审阅直接验收：边角问题可后续跟踪'], 'user', 'console');
-    assert.equal(res.status, 'accepted');
-    assert.equal(res.action, 'accept_without_review');
-    assert.equal(f.task(taskId).state, 'done');
-    assert.equal(f.ledger.listInputs(taskId).length, inputsBefore, '不再入队返工输入');
-    assert.equal(f.ledger.acceptedWithoutReview(taskId), true);
-    const approval = f.ledger.listApprovals(taskId).find(({ id }) => id === approvalId)!;
-    assert.equal(approval.state, 'answered');
-    const acceptChange = changes(f, 'task.accept').at(-1) as { basis: string; without_review: boolean };
-    assert.equal(acceptChange.without_review, true);
-    assert.equal(acceptChange.basis, '边角问题可后续跟踪');
-    assert.equal(f.ledger.listTriggerFires({ triggerId: sub.id, limit: 10 }).length, 1);
-  }
-
-  // 2. Abandon via approval answer
-  {
-    const f = fixture(t);
-    const { taskId, approvalId } = makeLegacyRejectedApproval(f);
-    const inputsBefore = f.ledger.listInputs(taskId).length;
-    const res = f.ledger.answerApproval(approvalId, ['放弃这个任务：方案已废弃'], 'user', 'wecom');
-    assert.equal(res.status, 'accepted');
-    assert.equal(res.action, 'abandon');
-    assert.equal(f.task(taskId).state, 'abandoned');
-    assert.equal(f.task(taskId).reason, '方案已废弃');
-    assert.equal(f.ledger.listInputs(taskId).length, inputsBefore, '不再入队返工输入');
-    const approval = f.ledger.listApprovals(taskId).find(({ id }) => id === approvalId)!;
-    assert.equal(approval.state, 'answered');
-  }
+test('historical review approval preserves its review link and refuses legacy answers', (t) => {
+  const f = fixture(t);
+  setUp(f);
+  const task = f.newTask({ tier: 'standard', tierReason: '难' });
+  f.ledger.queueTask(task.id, USER);
+  const approvalId = f.ledger.openApproval(task.id, [{ question: '审阅打回，怎么处理？', options: ['不经审阅直接验收', '放弃这个任务'] }], USER);
+  f.force('UPDATE approval SET review_task_id = ? WHERE id = ?', 'legacy-review-1', approvalId);
+  assert.equal(f.ledger.getApprovalCard(approvalId)?.review_task_id, 'legacy-review-1');
+  assert.throws(() => f.ledger.answerApproval(approvalId, ['不经审阅直接验收'], 'user', 'console'), /仅供查阅/);
+  assert.equal(f.task(task.id).state, 'waiting_person');
 });

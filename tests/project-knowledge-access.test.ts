@@ -68,7 +68,7 @@ test('project collaboration counts authorized pages at the grant commit and list
     ['allowed', [projectId, other], ['own-machine', 'other-machine'], true],
     ['wrong-project', [other], null, true], ['wrong-machine', null, ['other-machine'], true], ['disabled', null, null, false],
   ] as const) {
-    ledger.putSkillBinding(slug, { enabled, project_ids, machine_ids, roles: [], loading: 'resident' }, USER);
+    ledger.putSkillBinding(slug, { enabled, project_ids, machine_ids, loading: 'resident' }, USER);
   }
   // The view reads the last completed source sync. The transport is exercised in skill-sources.test.
   put(f.dir, 'skills/from-git/SKILL.md', '---\nname: From Git\ndescription: Publication\n---\nSteps');

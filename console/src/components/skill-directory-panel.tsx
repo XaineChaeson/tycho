@@ -66,7 +66,6 @@ function BindingEditor({
     enabled,
     loading,
     project_ids: scope === 'global' ? null : [...projectIds].sort(),
-    roles: [],
     machine_ids: machineScope === 'all' ? null : [...machineIds].sort(),
   };
   const missingProjects = scope === 'projects' && projectIds.length === 0;

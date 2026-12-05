@@ -774,7 +774,6 @@ test('notify.skipReason and render gracefully skip orphan outbox rows whose refe
     { kind: 'assign', payload: { external_id: 'orphan-assign', message_id: 'deleted-msg' }, expectedReason: /关联记录已删除/ },
     { kind: 'verify', payload: { external_id: 'orphan-verify', finding: 'residue', task_id: 'deleted-task', run_id: 'deleted-run' }, expectedReason: /关联记录已删除/ },
     { kind: 'approval', payload: { external_id: 'orphan-approval', approval_id: 'deleted-approval', task_id: 'deleted-task' }, expectedReason: /关联记录已删除/ },
-    { kind: 'knowledge_proposal', payload: { external_id: 'orphan-proposal', proposal_id: 'deleted-proposal' }, expectedReason: /关联记录已删除/ },
     { kind: 'remind', payload: { external_id: 'orphan-remind-verify', kind: 'verify', payload: { finding: 'residue', task_id: 'deleted-task', run_id: 'deleted-run' }, n: 1, of: 3 }, expectedReason: /关联记录已删除/ },
   ];
 

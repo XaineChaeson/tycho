@@ -27,7 +27,7 @@ import { expect, test, vi } from 'vitest';
 import { modelText } from '@shared/labels.ts';
 import { POLL_MS } from '@/lib/queries';
 import { deferred, go, holdClock, open, pass, refusal } from '@/test/harness';
-import { HOST_MACHINE_UNKNOWN_TEXT, RETIRED_TIER_STANDING } from '@shared/logins.ts';
+import { HOST_MACHINE_UNKNOWN_TEXT } from '@shared/logins.ts';
 import {
   ACCOUNTS_PAGE, ADD, CODEX, INVITE, JOIN, MACHINES, MODELS, REVOKED, SPAWNED_ENDS, TIERED, WINDOWS, accountsPage,
   machinesApp, nodeMachine, onB1, own, ownSaved, spawned, unreadable, type LoginsApp,
@@ -548,20 +548,17 @@ test("when there is no list for a machine's own login, its block and its form sa
   expect(p.tiersOf(CODEX)[1]).toBe('standard=<手填的>@');
 });
 
-test("a machine's own login reads as usable only where dispatch would use it: never while signed out, refused, unreported or holding a retired tier", async () => {
-  // What the service says of a tier stored as a profile name (service/ledger.ts reads it out).
-  const retired = { tier: 'standard', was: 'execute', text: '机器 b1 上的 opencode 登录 的标准档原来写的是机器上的文件或 profile「execute」：到“机器”页这份登录那里重新填' };
+test("a machine's own login reads as usable only where dispatch would use it: never while signed out, refused, unreported or missing tiers", async () => {
   const machines = () => MACHINES.map((each) => (each.id === 'b1' ? { ...each, logins: [
     own('b1', 'codex'),
     own('b1', 'claude', { signed_in: false, usable_here: false }),
     own('b1', 'dsh', { refused: true }),
     own('b1', 'gemini', { signed_in: null, usable_here: false }),
-    own('b1', 'opencode', { tiers: {}, retired_tiers: [retired] }),
+    own('b1', 'opencode', { tiers: {} }),
   ] } : each));
   const p = await machinesApp(undefined, undefined, machines);
-  const badge = (executor: string): string => within(ownRow(p, 'b1', executor)).getAllByText(/^(可用|歇着|到上限|本机未登录|登录失效|等机器报告|还没填档位|档位要重填)$/)[0]!.textContent!;
-  expect(badge('opencode'), '档位原来是机器上的 profile：不显示可用').toBe(RETIRED_TIER_STANDING);
-  expect(ownRow(p, 'b1', 'opencode')).toHaveTextContent(retired.text);
+  const badge = (executor: string): string => within(ownRow(p, 'b1', executor)).getAllByText(/^(可用|歇着|到上限|本机未登录|登录失效|等机器报告|还没填档位)$/)[0]!.textContent!;
+  expect(badge('opencode')).toBe('还没填档位');
   expect(badge('codex')).toBe('可用');
   expect(badge('claude'), '本机未登录时不显示可用').toBe('本机未登录');
   expect(badge('dsh'), '执行器拒过这份登录').toBe('登录失效');

@@ -12,7 +12,7 @@ import type { HistoricalRole, HistoricalAccess, TierSource } from '../shared/his
 import { isTierId, resolveTaskTier, resolveTier, tierOverrides, type ResolvedLoginTiers, type TierId, type TierValue } from '../shared/tiers.ts';
 import type { ReviewOf, SameExecutor } from '../shared/review.ts';
 import { parseReviewOf } from '../service/review.ts';
-import { loginName, type RetiredTier } from '../shared/logins.ts';
+import { loginName } from '../shared/logins.ts';
 import { SPAWN_SECTION } from './conventions.ts';
 import { CONFIG_KINDS, type MachineInputs } from '../shared/machine-inputs.ts';
 import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER, type ReportedStatus } from '../shared/node-protocol.ts';
@@ -38,9 +38,6 @@ export interface Login {
   provider?: Provider;
   tiers: Record<string, Tier>;
   tierSources?: ResolvedLoginTiers<Tier>['tierSources'];
-  // Tiers it holds in a shape no round can be given (shared/logins.ts): read out with the
-  // login so that what is said about them comes from one place. Absent when there are none.
-  retiredTiers?: RetiredTier[];
   timeoutMs?: number;
   maxRuns?: number;
   credential?: CredentialState;
@@ -661,8 +658,7 @@ ${receiptSpec({ spawn })}
 function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierValue<Tier> {
   const tier = task.tier;
   const held = resolveTaskTier(task, login);
-  const retired = login.retiredTiers?.find((each) => each.tier === tier);
-  if (held === undefined) throw new InputError(retired?.text ?? `${loginName(login)} 没有档位 ${tier}`);
+  if (held === undefined) throw new InputError(`${loginName(login)} 没有档位 ${tier}`);
   const value = held.value;
   if (value.kind !== 'content') throw new InputError(`${loginName(login)} 档位 ${tier} 的值不是档位内容`);
   const why = executors[login.executor]?.checkTier?.(value);

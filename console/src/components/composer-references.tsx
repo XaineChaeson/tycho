@@ -26,9 +26,9 @@ import {
   composerReferenceMatchesQuery,
   emptyComposerReferenceTally,
   type ComposerReference,
-  type ComposerReferenceCatalogue,
+  type LiveComposerReference,
   type ComposerReferenceTally,
-  type ComposerReferences,
+  type ComposerReferenceCatalogue,
 } from '@shared/composer-references.ts';
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { Badge } from '@/components/ui/badge';
@@ -53,7 +53,6 @@ import { cn } from '@/lib/utils';
 export type ComposerRefCategory = 'skill' | 'wiki' | 'file' | 'task' | 'machine' | 'pool';
 
 // A reference the menu and the tray draw: everything but the retired knowledge kind.
-type LiveComposerReference = Exclude<ComposerReference, { kind: 'knowledge' }>;
 
 function isLiveComposerReference(reference: ComposerReference): reference is LiveComposerReference {
   return reference.kind !== 'knowledge';
@@ -212,7 +211,7 @@ const MATCH_LIMIT = 60;
 type ComposerCatalogueGroup = Exclude<ComposerRefCategory, 'file'>;
 
 // One group of the reference page the service answered.
-function referencesOf(data: ComposerReferences, group: ComposerCatalogueGroup): LiveComposerReference[] {
+function referencesOf(data: ComposerReferenceCatalogue, group: ComposerCatalogueGroup): LiveComposerReference[] {
   switch (group) {
     case 'skill': return data.skills;
     case 'wiki': return data.wiki_pages;
@@ -275,7 +274,7 @@ function firstCataloguePage(previous: CataloguePage): CataloguePage {
     : { ...previous, offset: 0, group: null };
 }
 
-function groupsOf(data: ComposerReferences): Record<ComposerCatalogueGroup, LiveComposerReference[]> {
+function groupsOf(data: ComposerReferenceCatalogue): Record<ComposerCatalogueGroup, LiveComposerReference[]> {
   return {
     skill: [...data.skills],
     wiki: [...data.wiki_pages],

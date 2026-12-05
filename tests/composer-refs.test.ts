@@ -16,7 +16,7 @@ import { createNodes } from '../service/nodes.ts';
 import { parseAttachmentIds } from '../service/project-files.ts';
 import { createTools } from '../service/tools.ts';
 import type { Ledger } from '../service/ledger.ts';
-import { parseMessageReferences, type ComposerReference, type ComposerReferenceCatalogue, type ComposerWikiRef } from '../shared/composer-references.ts';
+import { parseMessageReferences, type LiveComposerReference, type ComposerReferenceCatalogue, type ComposerWikiRef } from '../shared/composer-references.ts';
 import type { WikiPage } from '../shared/wiki.ts';
 import { consoleApp } from './console-helpers.ts';
 import { accepting, fixture, holdMachine, memoryLogins, NODES_TUNED, testMachine, USER, type Fixture } from './helpers.ts';
@@ -86,7 +86,7 @@ async function isolationSetup(t: TestContext) {
   writeSkill(f.dir, 'refs-b-skill', 'B 专属技能', '只在 B 项目里');
   writeSkill(f.dir, 'refs-machine-a', '绑给 A 机器的技能', '只在 A 的机器上');
   const binding = (projectIds: string[] | null, machineIds: string[] | null) =>
-    ({ enabled: true, loading: 'on_demand' as const, project_ids: projectIds, roles: [], machine_ids: machineIds });
+    ({ enabled: true, loading: 'on_demand' as const, project_ids: projectIds, machine_ids: machineIds });
   f.ledger.putSkillBinding('refs-a-skill', binding([a], null), USER);
   f.ledger.putSkillBinding('refs-b-skill', binding([b], null), USER);
   f.ledger.putSkillBinding('refs-machine-a', binding(null, ['refs-a']), USER);
@@ -154,9 +154,9 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.deepEqual(catA.machines.map(({ id }) => id), ['refs-a']);
   assert.deepEqual(catA.machines[0], { kind: 'machine', id: 'refs-a', name: 'refs-a', pool_id: null, ephemeral: false, detail: 'refs-a' });
   assert.deepEqual(catA.pools.map(({ id }) => id), ['refs-pool-a']);
-  assert.deepEqual(catA.knowledge, []);
+  assert.equal(Object.hasOwn(catA, 'knowledge'), false);
   // A project this small holds nothing back, and each group says so.
-  assert.deepEqual(catA.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.deepEqual(catA.has_more, { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false });
 
   // And the same the other way round.
   const catB = await catalogueOf(app, b);
@@ -166,7 +166,7 @@ test('补全路由严格按项目隔离，且答案里没有凭据', async (t) =
   assert.ok(!skillsB.includes('A 专属技能'));
   assert.ok(!skillsB.includes('绑给 A 机器的技能'), '绑到 A 机器的技能漏进了 B');
   assert.ok(!skillsB.includes('A 机器本机技能'));
-  assert.deepEqual(catB.knowledge, []);
+  assert.equal(Object.hasOwn(catB, 'knowledge'), false);
   assert.deepEqual(catB.wiki_pages.map(({ title }) => title), ['B 的部署说明']);
   assert.deepEqual(catB.tasks.map(({ title }) => title), ['B 任务']);
   assert.deepEqual(catB.machines.map(({ id }) => id), ['refs-b']);
@@ -186,7 +186,7 @@ test('技能按来源各自成条：两台机器的同 slug 不合并，机器�
 
   // A host directory skill carrying the same slug as the machines' own.
   writeSkill(f.dir, 'deploy', '主机部署技能', '主机目录里的');
-  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [project], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
 
   const local: Record<string, { slug: string; name: string; description: string }[]> = {
     'ids-x': [{ slug: 'deploy', name: 'X 的 deploy', description: 'X 机器上的部署技能' }],
@@ -281,12 +281,12 @@ test('空项目的六个分组都是空数组，project_id 原样回显', async 
   const cat = await catalogueOf(app, empty);
   assert.equal(cat.project_id, empty);
   assert.deepEqual(cat.skills, []);
-  assert.deepEqual(cat.knowledge, []);
+  assert.equal(Object.hasOwn(cat, 'knowledge'), false);
   assert.deepEqual(cat.wiki_pages, []);
   assert.deepEqual(cat.tasks, []);
   assert.deepEqual(cat.machines, []);
   assert.deepEqual(cat.pools, []);
-  assert.deepEqual(cat.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.deepEqual(cat.has_more, { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false });
   assert.ok(!Number.isNaN(Date.parse(cat.generated_at)));
 });
 
@@ -308,7 +308,7 @@ async function messageSetup(t: TestContext) {
   const a = f.ledger.createProject({ name: '消息引用 A', loginMode: 'all' }, USER);
   const b = f.ledger.createProject({ name: '消息引用 B', loginMode: 'all' }, USER);
   writeSkill(f.dir, 'msg-skill', '消息技能', '用在消息里');
-  f.ledger.putSkillBinding('msg-skill', { enabled: true, loading: 'on_demand', project_ids: [a], roles: [], machine_ids: null }, USER);
+  f.ledger.putSkillBinding('msg-skill', { enabled: true, loading: 'on_demand', project_ids: [a], machine_ids: null }, USER);
   const pageA = await ownerPageIn(f, { title: 'A 的知识', project_ids: [a] });
   const pageB = await ownerPageIn(f, { title: 'B 的知识', project_ids: [b] });
   const app = await consoleApp(t, { f });
@@ -322,8 +322,8 @@ async function messageSetup(t: TestContext) {
   return { f, app, a, b, file, pageA, pageB };
 }
 
-const skillRef = (over: Record<string, unknown> = {}): ComposerReference =>
-  ({ kind: 'skill', id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '客户端伪造的技能名', detail: '客户端伪造', origin: 'directory', revision: null, machine_id: null, ...over } as ComposerReference);
+const skillRef = (over: Record<string, unknown> = {}): LiveComposerReference =>
+  ({ kind: 'skill', id: 'host:msg-skill', ref_id: 'dir-msg-skill', slug: 'msg-skill', title: '客户端伪造的技能名', detail: '客户端伪造', origin: 'directory', revision: null, machine_id: null, ...over } as LiveComposerReference);
 
 // A Wiki reference as the console posts one: the page the owner picked, with labels the service
 // must not trust.
@@ -471,7 +471,7 @@ test('offset 分页：第 2 页与第 1 页不重叠，has_more 到最后一页�
   const first = await catalogueOf(app, project);
   assert.equal(first.tasks.length, 80, '浏览上限是 80');
   assert.equal(first.has_more.tasks, true);
-  assert.deepEqual(Object.keys(first.has_more).sort(), ['knowledge', 'machines', 'pools', 'skills', 'tasks', 'wiki_pages']);
+  assert.deepEqual(Object.keys(first.has_more).sort(), ['machines', 'pools', 'skills', 'tasks', 'wiki_pages']);
 
   const second = await catalogueOf(app, project, { offset: 80 });
   assert.equal(second.tasks.length, 20);
@@ -487,8 +487,8 @@ test('offset 分页：第 2 页与第 1 页不重叠，has_more 到最后一页�
 
   // Past the end: every group empty, and no group claims to hold anything back.
   const beyond = await catalogueOf(app, project, { offset: 1_000 });
-  assert.deepEqual([beyond.skills, beyond.knowledge, beyond.wiki_pages, beyond.tasks, beyond.machines, beyond.pools], [[], [], [], [], [], []]);
-  assert.deepEqual(beyond.has_more, { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false });
+  assert.deepEqual([beyond.skills, beyond.wiki_pages, beyond.tasks, beyond.machines, beyond.pools], [[], [], [], [], []]);
+  assert.deepEqual(beyond.has_more, { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false });
 
   // Blank is the first page, as if it were never sent.
   assert.equal((await app.get(`/api/projects/${project}/composer-references?offset=`)).status, 200);
@@ -524,7 +524,7 @@ async function machineAccessFixture(t: TestContext) {
 
   for (const id of ['scoped-b', 'pool-node-b', 'pool-node-a']) {
     writeSkill(f.dir, id, id, 'Directory binding');
-    f.ledger.putSkillBinding(id, { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [id] }, USER);
+    f.ledger.putSkillBinding(id, { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: [id] }, USER);
   }
   const local = ['scoped-b', 'pool-node-b', 'pool-node-a', 'h1'];
   const localSkills = (id: string) => (local.includes(id) ? [{ slug: 'local', name: `${id} 本机技能`, description: '只在这台上' }] : []);
@@ -559,8 +559,8 @@ test('机器与算力池按派发的同一条判定可见：别的项目的专�
   // The same judgment on the way in: resolve refuses both of A's, and a machine-local skill of
   // one of them with it; the message route refuses them and writes nothing.
   const refs = createComposerRefs(f.ledger, { localSkills: (id) => (local.includes(id) ? [{ slug: 'local', name: `${id} 本机技能`, description: '' }] : null) });
-  const machineRef = (id: string): ComposerReference => ({ kind: 'machine', id, name: id, pool_id: null, ephemeral: false, detail: '' });
-  const machineSkillRef = (machineId: string): ComposerReference =>
+  const machineRef = (id: string): LiveComposerReference => ({ kind: 'machine', id, name: id, pool_id: null, ephemeral: false, detail: '' });
+  const machineSkillRef = (machineId: string): LiveComposerReference =>
     ({ kind: 'skill', id: `machine:${machineId}:local`, ref_id: null, slug: 'local', title: '客户端伪造', detail: '', origin: 'machine', revision: null, machine_id: machineId });
   for (const id of ['scoped-b', 'pool-node-b']) {
     await assert.rejects(() => refs.resolve(a, [machineRef(id)]), /不属于本项目/, `resolve 应当拒收 ${id}`);
@@ -612,7 +612,7 @@ test('a machine-bound directory skill is offered only where that machine is usab
   writeSkill(f.dir, 'bound-to-b', '绑给 B 机器的技能', '只在 B 专属机器上');
   writeSkill(f.dir, 'bound-to-temp', '绑给临时机器的技能', '只在临时机器上');
   const bind = (slug: string, machineIds: string[]) =>
-    f.ledger.putSkillBinding(slug, { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: machineIds }, USER);
+    f.ledger.putSkillBinding(slug, { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: machineIds }, USER);
   bind('bound-to-b', ['scoped-b']);
   bind('bound-to-temp', ['temporary']);
 

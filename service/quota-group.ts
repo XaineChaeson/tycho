@@ -3,6 +3,9 @@
 // how their reports of one window combine. The dispatcher's pick, the Router's tools and the
 // usage page all read the figures from here, so a stale report on one machine's login cannot
 // hide a fresh one on another login of the same subscription.
+import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
+import type { Login } from '../runner/snapshot.ts';
+import type { TierId } from '../shared/tiers.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
 import { isTransientRestReason, restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
 
@@ -11,19 +14,20 @@ export type QuotaOwnerKind = 'owner' | 'org';
 // The key of one owner of quota. Two logins of one executor with the same key are the same
 // subscription, whichever machine or pool holds them. JSON rather than a separator, so a
 // login id can never be mistaken for one of these.
-export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: string): string {
-  return JSON.stringify([executor, kind, value]);
+export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: string, route?: string | null): string {
+  const provider = normalizeRouteKey(route);
+  return JSON.stringify(provider === null ? [executor, kind, value] : [executor, kind, value, provider]);
 }
 
 // The owner keys of one login: the account's own (an opaque handle from the probe) and the
 // organization it belongs to. Nothing when the login has reported neither.
-export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undefined | null): string[] {
+export function ownerKeysOf(executor: string, identity: ExecutorIdentity | undefined | null, route = identity?.routeLabel): string[] {
   if (!identity) return [];
   const keys: string[] = [];
   const owner = identity.quotaOwner?.trim();
-  if (owner) keys.push(quotaOwnerKey(executor, 'owner', owner));
+  if (owner) keys.push(quotaOwnerKey(executor, 'owner', owner, route));
   const organization = identity.organizationId?.trim();
-  if (organization) keys.push(quotaOwnerKey(executor, 'org', organization));
+  if (organization) keys.push(quotaOwnerKey(executor, 'org', organization, route));
   return keys;
 }
 
@@ -43,9 +47,15 @@ export function mergeUsageWindow(prev: UsageWindow | undefined, next: UsageWindo
 
 // One login as the merge reads it: what its executor reported, and the identity that says
 // which subscription it belongs to.
+export function quotaRouteOf(login: Pick<Login, 'provider' | 'tiers'>, state: LoginState | undefined, tier?: TierId | null): string | null {
+  return effectiveRouteOfLogin({ tiers: login.tiers, routeLabel: state?.identity.routeLabel }, tier)
+    ?? (typeof login.provider?.line === 'string' ? login.provider.line : null);
+}
+
 export interface QuotaPeer {
   executor: string;
   state: LoginState | undefined;
+  route?: string | null;
 }
 
 export interface MergedQuota {
@@ -57,7 +67,7 @@ export interface MergedQuota {
 
 export interface QuotaPeers {
   // One login's figures, merged with the peers of every subscription it shares.
-  of(executor: string, state: LoginState | undefined): MergedQuota;
+  of(executor: string, state: LoginState | undefined, route?: string | null): MergedQuota;
 }
 
 // Every peer's report of one subscription, merged once: `of()` is then asked per login in the
@@ -65,13 +75,14 @@ export interface QuotaPeers {
 export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeers {
   const byKey = new Map<string, MergedQuota>();
   for (const peer of peers) {
-    const keys = ownerKeysOf(peer.executor, peer.state?.identity);
+    const route = peer.route ?? peer.state?.identity.routeLabel;
+    const keys = ownerKeysOf(peer.executor, peer.state?.identity, route);
     if (keys.length === 0) continue;
     // A sit-out after the provider's link broke is per machine, not per subscription: it stays
     // that login's own and is not read as a peer's. A used-up quota is the subscription's fact
     // and does spread, which is the whole point of this merge (ledger.ts `restLoginTransient`).
     const rest = isTransientRestReason(peer.state?.rest_reason) ? undefined : restingUntil(peer.state, at);
-    const windows = usageNow(peer.state, at);
+    const windows = quotaWindowsForRoute(usageNow(peer.state, at), route);
     if (rest === undefined && windows.length === 0) continue;
     for (const key of keys) {
       const held = byKey.get(key) ?? { windows: [] };
@@ -85,10 +96,10 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
     }
   }
   return {
-    of(executor: string, state: LoginState | undefined): MergedQuota {
-      const windows = new Map(usageNow(state, at).map((window) => [window.window, window]));
+    of(executor: string, state: LoginState | undefined, route = state?.identity.routeLabel): MergedQuota {
+      const windows = new Map(quotaWindowsForRoute(usageNow(state, at), route).map((window) => [window.window, window]));
       let rest = restingUntil(state, at);
-      for (const key of ownerKeysOf(executor, state?.identity)) {
+      for (const key of ownerKeysOf(executor, state?.identity, route)) {
         const peer = byKey.get(key);
         if (!peer) continue;
         if (peer.restUntil !== undefined && (rest === undefined || peer.restUntil > rest)) rest = peer.restUntil;

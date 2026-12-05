@@ -34,7 +34,7 @@ async function setup(t: TestContext) {
 
 test('PUT /api/skills/registry/:slug validates a binding and leaves the skill file intact', async (t) => {
   const { f, send, catalog, alpha } = await setup(t);
-  const binding = { enabled: true, loading: 'resident', project_ids: [f.projectId], roles: [], machine_ids: null };
+  const binding = { enabled: true, loading: 'resident', project_ids: [f.projectId], machine_ids: null };
   const path = `${REGISTRY}/alpha-skill`;
   const response = await send('PUT', path, binding);
   assert.equal(response.status, 200);
@@ -42,7 +42,6 @@ test('PUT /api/skills/registry/:slug validates a binding and leaves the skill fi
 
   for (const [badPath, input, error] of [
     [path, { ...binding, project_ids: ['missing-project'] }, /项目不存在/],
-    [path, { ...binding, roles: ['missing-role'] }, /仅按项目与机器/],
     [path, { ...binding, enabled: 'yes' }, /enabled/],
     // An encoded separator keeps the traversal segment intact until the route decodes the slug.
     [`${REGISTRY}/${encodeURIComponent('../alpha-skill')}`, binding, /技能目录名不合法/],
@@ -67,7 +66,7 @@ test('a skill scope reports project scope and measures UTF-8 brief and snapshot 
     entries: applicable(projectId), projectName: project.name, limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
   });
   const update = async (loading: 'on_demand' | 'resident') => {
-    const response = await put('alpha-skill', { enabled: true, loading, project_ids: [project.id], roles: [], machine_ids: null });
+    const response = await put('alpha-skill', { enabled: true, loading, project_ids: [project.id], machine_ids: null });
     assert.equal(response.status, 200);
   };
 
@@ -108,7 +107,7 @@ test('machine scope filters the node skill package, and deleting the bound machi
   }
 
   // The skill is for the company workstation alone.
-  const putSkill = await put('alpha-skill', { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['work-pc'] });
+  const putSkill = await put('alpha-skill', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['work-pc'] });
   assert.equal(putSkill.status, 200);
 
   const workPkg = await get('/api/node/skills/alpha-skill', { Authorization: `Bearer ${workToken}` });
@@ -122,7 +121,7 @@ test('machine scope filters the node skill package, and deleting the bound machi
   // Deleting work-pc fail-closes the skill instead of widening it to all machines.
   ledger.deleteMachine('work-pc', USER);
   assert.deepEqual(ledger.skillRegistry()['alpha-skill'], {
-    enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null,
+    enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null,
   });
 });
 

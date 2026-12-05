@@ -6,7 +6,6 @@
 // in shared/labels.ts.
 import { t } from '@shared/i18n.ts';
 import { loginFull, materialText } from '@shared/labels.ts';
-import { RETIRED_TIER_STANDING } from '@shared/logins.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import type { Invite, Machine, MachineExecutor, MachineExecutors, MachineLogin, MachineNode } from './types.ts';
@@ -28,8 +27,7 @@ export function nodeStateLine(node: Pick<MachineNode, 'connected' | 'last_seen_a
 // One reading, used by both pages that show a machine's own login.
 export function machineLoginStanding(login: MachineLogin): { text: string; tone: 'failed' | 'waiting' | 'success' } {
   const { status } = login;
-  if (login.retired_tiers?.length) return { text: RETIRED_TIER_STANDING, tone: 'failed' };
-  if (!login.configured) return { text: t('mach.standing.unconfigured'), tone: 'waiting' };
+  if (!login.configured || Object.keys(login.tiers).length === 0) return { text: t('mach.standing.unconfigured'), tone: 'waiting' };
   if (login.refused) return { text: t('mach.standing.refused'), tone: 'failed' };
   if (!login.usable_here) return { text: login.signed_in === false ? t('mach.standing.signedOut') : t('mach.standing.awaitingReport'), tone: 'waiting' };
   if (status.rest) return { text: t('mach.standing.resting'), tone: 'waiting' };

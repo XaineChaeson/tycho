@@ -414,7 +414,7 @@ export async function readDshMachineQuota(ctx: DshMachineQuotaContext): Promise<
         );
         const usageObj = asObj(usageRes.body);
         const usedUsd = (asNum(usageObj?.total_usage) ?? 0) / 100;
-        const routeTag = sanitizeRouteTag(provider.displayName || provider.id);
+        const routeTag = sanitizeRouteTag(provider.id);
         const isUnlimited = hardLimitUsd <= 0 || hardLimitUsd >= UNLIMITED_HARD_LIMIT_USD;
         const usedRatio = isUnlimited ? 0 : Math.max(0, Math.min(1, usedUsd / hardLimitUsd));
         const windowName = isUnlimited

@@ -49,6 +49,55 @@ test('sync upgrades a legacy v60 trimmed digest without expiring a pending page 
   assert.equal((await wiki.decideProposal(pending.id, { action: 'approve' }, USER)).proposal.status, 'applied');
 });
 
+test('approving one path leaves an independent pending edit open, and supersedes a competing creation by path', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  const index = await wiki.readPage(vault.id, 'index');
+  const submit = (path: string, content: string, base?: typeof index) => wiki.submitUpdate({
+    vault_id: vault.id, path, new_content: content, source: 'console', proposed_by: 'owner',
+    base_commit: vault.published_commit!,
+    ...(base ? { base_content_sha256: base.content_sha256, base_mutation_version: base.mutation_version } : {}),
+  }, USER);
+  const a = await submit('new.md', '---\nid: first-new\n---\n# First');
+  const a2 = await submit('new.md', '---\nid: second-new\n---\n# Second');
+  const b = await submit('index.md', '# Independent index', index);
+  const b2 = await submit('index.md', '# Competing index edit', index);
+  await wiki.reviewProposal(a.id, { action: 'approve' }, USER);
+  const proposals = wiki.listProposals();
+  assert.equal(proposals.find(p => p.id === b.id)?.status, 'pending');
+  const conflict = proposals.find(p => p.id === a2.id);
+  assert.equal(conflict?.status, 'stale');
+  assert.match(conflict?.status_reason ?? '', /目标页面.*new[.]md/);
+  await assert.rejects(wiki.reviewProposal(a2.id, { action: 'approve' }, USER), /stale/);
+  assert.equal((await wiki.reviewProposal(b.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+  assert.equal(wiki.listProposals().find(p => p.id === b2.id)?.status, 'stale');
+  await assert.rejects(wiki.reviewProposal(b2.id, { action: 'approve' }, USER), /stale/);
+  assert.equal((await wiki.readPage(vault.id, 'index')).title, 'Independent index');
+  assert.equal((await wiki.readPage(vault.id, 'first-new')).title, 'First');
+});
+
+test('approval uses the saved blob when an external edit was reverted before approval', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  const saved = await wiki.readPage(vault.id, 'index');
+  const original = readFileSync(join(vault.repo_path, 'index.md'), 'utf8');
+  // Git has restored the original blob while the index still describes the interim edit.
+  writeFileSync(join(vault.repo_path, 'index.md'), '# External change\n');
+  git(vault.repo_path, 'commit', '-am', 'change index');
+  await wiki.syncVault(vault.id, USER);
+  writeFileSync(join(vault.repo_path, 'index.md'), original);
+  git(vault.repo_path, 'commit', '-am', 'restore index');
+  const pending = await wiki.submitUpdate({
+    vault_id: vault.id, path: 'index.md', new_content: '# Approved', source: 'console',
+    proposed_by: 'owner', base_commit: saved.commit_sha, base_content_sha256: saved.content_sha256,
+  }, USER);
+  await wiki.syncVault(vault.id, USER);
+  assert.equal(wiki.listProposals().find(p => p.id === pending.id)?.status, 'pending');
+  assert.equal((await wiki.reviewProposal(pending.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+});
+
 test('queued commits compare only the target page and enforce locks before CAS', async (t) => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;

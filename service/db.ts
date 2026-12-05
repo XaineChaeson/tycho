@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -3682,6 +3682,7 @@ function copyBeforeUpgrade(conn: DatabaseSync, path: string, version: number): s
     // What an attempt that died left: VACUUM INTO refuses a file that is not empty.
     rmSync(partial, { force: true });
     conn.prepare('VACUUM INTO ?').run(partial);
+    if (process.platform !== 'win32') chmodSync(partial, 0o600);
     if (verifySnapshot(partial).get('schema_version') !== String(version)) throw new Error('副本的版本和账本对不上');
     const fd = openSync(partial, 'r+');
     try {

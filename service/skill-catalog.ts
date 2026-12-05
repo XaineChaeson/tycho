@@ -234,7 +234,6 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
       enabled: DEFAULT_SKILL_BINDING.enabled,
       loading: DEFAULT_SKILL_BINDING.loading,
       project_ids: DEFAULT_SKILL_BINDING.project_ids,
-      roles: [...DEFAULT_SKILL_BINDING.roles],
       machine_ids: DEFAULT_SKILL_BINDING.machine_ids,
     };
   }
@@ -252,10 +251,6 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
     projectIds = cleaned.length === 0 ? null : cleaned;
   }
 
-  const roles = Array.isArray(obj.roles)
-    ? [...new Set(obj.roles.filter((role): role is string => typeof role === 'string' && role.trim() !== ''))].sort(compareCodePoint)
-    : [];
-
   let machineIds: string[] | null = null;
   if (obj.machine_ids === null || obj.machine_ids === undefined) {
     machineIds = null;
@@ -263,7 +258,7 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
     machineIds = [...new Set(obj.machine_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))].sort(compareCodePoint);
   }
 
-  return { enabled, loading, project_ids: projectIds, roles, machine_ids: machineIds };
+  return { enabled, loading, project_ids: projectIds, machine_ids: machineIds };
 }
 
 export function parseSkillRegistry(raw: unknown): SkillRegistryMap {
@@ -334,12 +329,9 @@ export function validateSkillBinding(
     throw new InputError('project_ids 必须为 null（全局）或项目编号数组');
   }
 
-  if (obj.roles !== undefined && (!Array.isArray(obj.roles) || obj.roles.length)) {
-    throw new InputError('技能仅按项目与机器限定范围');
-  }
   const machineIds = obj.machine_ids === undefined ? null : validateMachineIds(obj.machine_ids, knownMachines);
 
-  return { enabled: obj.enabled, loading, project_ids: projectIds, roles: [], machine_ids: machineIds };
+  return { enabled: obj.enabled, loading, project_ids: projectIds, machine_ids: machineIds };
 }
 
 // ---- Safe read-only directory scanner ----
@@ -431,7 +423,6 @@ export function scanSkillDirectory(skillsDir: string, registry: SkillRegistryMap
       rel_path: `skills/${slug}/SKILL.md`,
       binding,
       // No SKILL.md is written by tycho any more; kept for the shared shape only.
-      managed_ledger_id: null,
     });
   }
 

@@ -166,7 +166,6 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       if (!approval) return DELETED_SKIP_REASON;
       return approval.state === 'open' ? undefined : '已处理';
     }
-    if (row.kind === 'knowledge_proposal') return DELETED_SKIP_REASON;
     if (row.kind === 'held') {
       try {
         const task = ledger.getTask(payload.task_id);

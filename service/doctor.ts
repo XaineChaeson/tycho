@@ -6,7 +6,7 @@
 import { accessSync, constants } from 'node:fs';
 import { missingLoginText } from '../shared/labels.ts';
 import { expiryDay } from '../shared/credential.ts';
-import { HOST_MACHINE_UNKNOWN_TEXT, loginName as loginLabel, loginPage, type LoginDisplay, type RetiredTier } from '../shared/logins.ts';
+import { HOST_MACHINE_UNKNOWN_TEXT, loginName as loginLabel, loginPage, type LoginDisplay } from '../shared/logins.ts';
 import { join } from 'node:path';
 import { nodeIsEnough, requiredNode } from '../cli/paths.ts';
 import type { MachineFact } from '../runner/runner.ts';
@@ -37,7 +37,7 @@ export interface DoctorInput {
   claude: ClaudeInspection;
   // Every login a round can run as: the accounts and the machines' own logins, with the tiers
   // each holds in a shape no round can be given.
-  logins: { id: string; name: string; machine?: string; executor?: string; retiredTiers?: RetiredTier[]; credential?: 'set' | 'rejected' | 'missing' }[];
+  logins: { id: string; name: string; machine?: string; executor?: string; credential?: 'set' | 'rejected' | 'missing' }[];
   // The login the next start of the Router would use, resolved by the caller from the
   // account it is bound to: an account name, or empty for this machine's own login.
   routerLogin?: RouterLogin;
@@ -232,12 +232,9 @@ function loginChecks(logins: DoctorInput['logins'], machines: MachineFact[] | un
   }
   const count: DoctorCheck = { id: 'logins', level: 'ok', title: '登录', text: `${logins.length} 个`, fix: null };
   // A tier left in a shape no round can be given: the same words the login's page shows.
-  const retired = logins.flatMap((login): DoctorCheck[] => (login.retiredTiers?.length
-    ? [{ id: `login-retired:${login.id}`, level: 'warn', title: `${loginLabel(login)} 的档位`, text: login.retiredTiers.map(({ text }) => text).join('；'), fix: loginPlace(login).fix }]
-    : []));
   const credentials = logins.flatMap((login): DoctorCheck[] => login.credential === 'missing'
     ? [{ id: `login-credential:${login.id}`, level: 'fail', title: `${loginLabel(login)} 的凭据`, text: '凭据缺失，到账号页重新登录或更换密钥', fix: ACCOUNTS }] : []);
-  return [count, ...unknown, ...retired, ...credentials, ...logins.map((login): DoctorCheck => {
+  return [count, ...unknown, ...credentials, ...logins.map((login): DoctorCheck => {
     const { id } = login;
     const { fix, page } = loginPlace(login);
     const base = { id: `login:${id}`, title: `${loginLabel(login)} 的机器` };

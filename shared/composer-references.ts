@@ -43,7 +43,8 @@ export interface ComposerSkillRef {
   machine_id: string | null;
 }
 
-export interface ComposerKnowledgeRef {
+// Read from messages saved before the Git Wiki cutover.
+interface ComposerKnowledgeRef {
   kind: 'knowledge';
   id: string;
   revision: number;
@@ -108,6 +109,8 @@ export type ComposerReference =
   | ComposerMachineRef
   | ComposerPoolRef;
 
+export type LiveComposerReference = Exclude<ComposerReference, ComposerKnowledgeRef>;
+
 export interface ComposerReferences {
   skills: ComposerSkillRef[];
   knowledge: ComposerKnowledgeRef[];
@@ -123,21 +126,20 @@ export interface ComposerReferences {
 // (`?offset=` asks for the next slice).
 export interface ComposerReferenceTally {
   skills: boolean;
-  knowledge: boolean;
   wiki_pages: boolean;
   tasks: boolean;
   machines: boolean;
   pools: boolean;
 }
 
-export interface ComposerReferenceCatalogue extends ComposerReferences {
+export interface ComposerReferenceCatalogue extends Omit<ComposerReferences, 'knowledge'> {
   project_id: string;
   generated_at: string;
   has_more: ComposerReferenceTally;
 }
 
 export function emptyComposerReferenceTally(): ComposerReferenceTally {
-  return { skills: false, knowledge: false, wiki_pages: false, tasks: false, machines: false, pools: false };
+  return { skills: false, wiki_pages: false, tasks: false, machines: false, pools: false };
 }
 
 export function emptyComposerReferences(): ComposerReferences {
@@ -166,7 +168,7 @@ export function composerReferenceSearchFields(ref: ComposerReference): readonly 
   switch (ref.kind) {
     case 'wiki': return [ref.title, ref.path, ref.summary];
     case 'skill': return [ref.title, ref.slug, ref.detail];
-    case 'knowledge':
+    case 'knowledge': return [];
     case 'task': return [ref.title, ref.id, ref.detail];
     case 'machine':
     case 'pool': return [ref.name, ref.id, ref.detail];
@@ -353,24 +355,12 @@ export function flattenComposerReferences(grouped: ComposerReferences): Composer
 // The references a posted body may carry: deduped, bounded, and of known kinds. Null means the
 // body is not one this service will take. Which project each one belongs to is not decided here:
 // only the caller holds the ledger that can answer that.
-export function composerRequestReferences(raw: unknown): ComposerReference[] | null {
+export function composerRequestReferences(raw: unknown): LiveComposerReference[] | null {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) return null;
   if (raw.length > MAX_MESSAGE_REFERENCES) return null;
   for (const item of raw) {
-    if (!isComposerReference(item)) return null;
+    if (!isComposerReference(item) || item.kind === 'knowledge') return null;
   }
-  return dedupe(raw);
-}
-
-// The group each kind is shown under, so the console names it once.
-export function composerReferenceGroupKey(reference: ComposerReference): keyof ComposerReferences {
-  switch (reference.kind) {
-    case 'skill': return 'skills';
-    case 'knowledge': return 'knowledge';
-    case 'wiki': return 'wiki_pages';
-    case 'task': return 'tasks';
-    case 'machine': return 'machines';
-    case 'pool': return 'pools';
-  }
+  return dedupe(raw).filter(reference => reference.kind !== 'knowledge');
 }

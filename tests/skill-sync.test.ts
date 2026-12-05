@@ -216,11 +216,11 @@ describe('buildMachineSkillsManifest & packAuthorizedSkillBundle', () => {
     writeSkill('orphan-machine-skill', '---\nname: Orphan\ndescription: Bound to deleted machine\n---\nBody\n');
 
     const registry: SkillRegistryMap = {
-      'company-deploy': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['work-pc'] },
-      'home-homelab': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: ['home-linux'] },
-      'global-web': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
-      'disabled-skill': { enabled: false, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
-      'orphan-machine-skill': { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: [] },
+      'company-deploy': { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['work-pc'] },
+      'home-homelab': { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['home-linux'] },
+      'global-web': { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null },
+      'disabled-skill': { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null },
+      'orphan-machine-skill': { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: [] },
     };
 
     // Empty/null skillsDir yields stable empty manifest
@@ -771,7 +771,7 @@ test('createSkillsManifestCache refreshes asynchronously off poll path after ref
 
   const query = {
     skillsDir,
-    registry: { ext: { enabled: true, loading: 'on_demand' as const, project_ids: null, roles: [], machine_ids: null } },
+    registry: { ext: { enabled: true, loading: 'on_demand' as const, project_ids: null, machine_ids: null } },
     skillsDiskRevision: 0,
     machineId: 'm1',
   };
@@ -836,7 +836,7 @@ describe('node client home projection decides skill reporting and projection', (
     writeFileSync(join(hostSkillsDir, 'deploy', 'SKILL.md'), '---\nname: Deploy\ndescription: 要部署时\n---\n\n部署的步骤\n');
     mkdirSync(dataDir, { recursive: true });
     const registry: SkillRegistryMap = {
-      deploy: { enabled: true, loading: 'on_demand', project_ids: null, roles: [], machine_ids: null },
+      deploy: { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null },
     };
     const manifest = buildMachineSkillsManifest({ skillsDir: hostSkillsDir, registry, machineId: 'm1' });
     const polls: NodePollRequest[] = [];

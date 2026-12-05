@@ -34,7 +34,6 @@ import { TIERS } from '@shared/tiers.ts';
 import { POLL_MS } from '@/lib/queries';
 import { deferred, go, holdClock, pass, refusal, type Call } from '@/test/harness';
 import { ACCOUNTS_PAGE, ADD, CODEX, CX, GPU, LEGACY, MODELS, NARROWED, SERVICE_NAMED, TIERED, accountsApp, accountsPage, loginsApp, nodeMachine, numbered, own, saved, unreadable, type LoginsApp } from '@/test/logins';
-import { RETIRED_TIER_STANDING } from '@shared/logins.ts';
 
 // In the Master-Detail split view, select a centralized account or machine-own login in the left rail.
 const selectAccount = (name: string): void => {
@@ -160,6 +159,27 @@ test('同一台机器的同名账号按执行器区分，dsh 显示默认线路�
   expect(decide).toHaveTextContent('DSH · custom-gw');
 });
 
+test('dispatch shows the gateway figure on DSH demo-gateway and the wallet on the official route', async () => {
+  const windows = ['balance:CNY:39.84', 'gateway_unlimited:demo-gateway:$1.00'].map(window => ({
+    window, used: 0, resets_at: null, at: new Date().toISOString(),
+  }));
+  const machines = ['demo-gateway', 'deepseek-official'].map((route, i) => {
+    const id = 'm' + i;
+    const login = own(id, 'dsh');
+    return { ...nodeMachine(id, { connected: true }), logins: [{
+      ...login, route_label: route, status: { ...login.status, usage: windows },
+    }] };
+  });
+  const p = await loginsApp({ hash: '#/accounts', title: '账号', readMachines: () => machines,
+    read: () => accountsPage() });
+  await p.user.click(screen.getByRole('tab', { name: /派发策略/ }));
+  const policy = within(screen.getByRole('region', { name: '各档位全局默认派发策略' }));
+  const row = (name: string) => policy.getByText(name, { selector: 'span.font-semibold' }).parentElement!.parentElement!;
+  expect(row('DSH · demo-gateway')).toHaveTextContent('$1.00');
+  expect(row('DSH · demo-gateway')).not.toHaveTextContent('39.84');
+  expect(row('DSH · deepseek-official')).toHaveTextContent('39.84');
+});
+
 test('accounts page separates 账号池 and 派发策略 tabs, and priority slots persist via PUT /api/dispatch/slots', async () => {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const p = await accountsApp((call) => {
@@ -217,17 +237,6 @@ test('renaming an account displays its name and updates the same opaque identity
   expect(p.target('原来的名字')).toBeNull();
   await p.click('新的名字', '修改');
   expect(p.control('新的名字', '名字')).toHaveValue('新的名字');
-});
-
-test('an account holding a tier that was a file on the machine says so, and is not shown as usable', async () => {
-  const text = '账号 cx 的决策档原来写的是机器上的文件或 profile「/etc/tiers/decide.json」：到“账号”页这份登录那里重新填';
-  const p = await accountsApp(undefined, () => accountsPage(GPU, { ...CX, tiers: {}, retired_tiers: [{ tier: 'decide', was: '/etc/tiers/decide.json', text }] }));
-  expect(within(p.target('gpu')!).getByText('可用')).toBeInTheDocument();
-  selectAccount('cx');
-  const cx = p.target('cx')!;
-  expect(within(cx).getByText(RETIRED_TIER_STANDING)).toBeInTheDocument();
-  expect(within(cx).queryByText('可用')).toBeNull();
-  expect(cx).toHaveTextContent(text);
 });
 
 test('the accounts page lists each account as it is set, and nothing of the machines', async () => {

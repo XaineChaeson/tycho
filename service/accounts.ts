@@ -28,7 +28,8 @@ import { credentialRejected, loginRefused } from './ledger.ts';
 import type { Ctx, Ledger, AccountRecord } from './ledger.ts';
 import { accountsSecretDir, accountCredentialFile, putSecret, readSecret } from './secrets.ts';
 import { restingUntil, usageNow } from './ledger.ts';
-import type { MergedQuota } from './quota-group.ts';
+import { quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
+import { quotaRouteOf, type MergedQuota } from './quota-group.ts';
 
 // What a login may set per executor is the executor's own declaration, read here and in
 // the console: this file knows no executor by name. The name's shape is declared in
@@ -224,7 +225,7 @@ interface AccountsOptions {
 // two cannot come to say different things.
 export function loginStatus(
   ledger: Pick<Ledger, 'loginState' | 'listActiveRuns' | 'accountCredentialRef'> & Partial<Pick<Ledger, 'activeRunsOnLogin'>>,
-  login: Pick<Login, 'id' | 'maxRuns'>,
+  login: Pick<Login, 'id' | 'maxRuns' | 'provider' | 'tiers'>,
   now: number = Date.now(),
   activeRunsByLogin?: ReadonlyMap<string, number>,
   // The subscription's reading, when the caller has already merged it (service/quota-group.ts):
@@ -249,7 +250,7 @@ export function loginStatus(
     active_runs: activeRuns,
     max_runs: login.maxRuns ?? null,
     rest: rest === undefined ? null : { until: new Date(rest).toISOString(), reason: learned.rest_reason },
-    usage: (merged?.windows ?? usageNow(learned, now)).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
+    usage: (merged?.windows ?? quotaWindowsForRoute(usageNow(learned, now), quotaRouteOf(login, learned))).map(({ window, used, resets_at, at }) => ({ window, used, resets_at, at })),
     ...(loginRefused(learned, ref) ? { rejected: true } : {}),
   };
 }

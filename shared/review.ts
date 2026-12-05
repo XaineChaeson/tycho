@@ -156,8 +156,6 @@ export const reviewHeldGateText = (reason?: string | null): string =>
   reason ? t('sh.review.heldGateWithReason', { reason }) : t('sh.review.heldGate');
 export let RELEASE_NEEDS_PASS_TEXT: string = t('sh.review.releaseNeedsPass');
 
-export let DECIDE_ACCEPT_OPTION: string = t('sh.review.decideAcceptOption');
-export let DECIDE_ABANDON_OPTION: string = t('sh.review.decideAbandonOption');
 
 onLocaleChange(() => {
   ACCEPT_WITHOUT_REVIEW_LABEL = t('sh.review.acceptWithoutReview');
@@ -165,8 +163,6 @@ onLocaleChange(() => {
   NEEDS_PASS_TEXT = t('sh.review.needsPass');
   REVIEW_IN_PROGRESS_TEXT = t('sh.review.inProgress');
   RELEASE_NEEDS_PASS_TEXT = t('sh.review.releaseNeedsPass');
-  DECIDE_ACCEPT_OPTION = t('sh.review.decideAcceptOption');
-  DECIDE_ABANDON_OPTION = t('sh.review.decideAbandonOption');
 });
 
 // What the reviewed Task's next round is told, as its input, when a review sends it back.

@@ -59,7 +59,7 @@ const HELP = `tycho：个人工作流编排服务
   tycho wiki-mcp [--node] [--url <地址>]
                               Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
-                             （tycho knowledge-mcp 是它改名前的同一条命令）
+
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）
@@ -779,10 +779,7 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
     case 'node':
       return node(cli, args);
     // A stdio server for as long as its session lives: nothing else may write to stdout.
-    // `knowledge-mcp` is the name it was installed under before the Wiki unification, kept for
-    // one version so a machine that has not followed the host still starts a working server.
-    case 'wiki-mcp':
-    case 'knowledge-mcp': {
+    case 'wiki-mcp': {
       const { node: viaNode, url } = parse(args, { node: false, url: true });
       await wikiMcpMain([...(viaNode === true ? ['--node'] : []), ...(typeof url === 'string' ? ['--url', url] : [])], cli.system.env);
       return 0;

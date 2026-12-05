@@ -1580,6 +1580,7 @@ function TaskDetails({ data, run, wide, embedded = false, selected, snapshot, so
                 <>
                   <p className={LABEL}>{t('tsk.details.preferExecutor')}</p>
                   <p className="wrap-anywhere">{task.prefer.executor}</p>
+                  <Note className="mt-1 text-xs">{t('tsk.details.preferExecutorHelp')}</Note>
                 </>
               ) : null}
               {task.prefer.login_ids.length > 0 ? (

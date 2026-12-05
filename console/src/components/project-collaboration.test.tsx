@@ -93,7 +93,7 @@ const skillsCatalog = {
   registry: {},
   skills: [{
     slug: 'check', id: 'dir-check', name: '巡检', description: '检查读数', body: '# 巡检\n\n逐项检查读数。',
-    bytes: 1234, sha256: 'sha', rel_path: 'skills/check/SKILL.md', binding: {}, managed_ledger_id: null,
+    bytes: 1234, sha256: 'sha', rel_path: 'skills/check/SKILL.md', binding: {},
   }],
 };
 

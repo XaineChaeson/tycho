@@ -3,7 +3,7 @@
 // backups is written to the ledger. The directory can hold the owner's own things, so a
 // name never makes a directory ours: only the mark written into it, or its report, does.
 import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -301,6 +301,7 @@ export function createBackups({ dataDir, config, ledger, recovering, onFailure, 
     } finally {
       source.close();
     }
+    if (process.platform !== 'win32') await chmod(file, 0o600);
     await hooks.afterLedger?.(file);
     let settings;
     try {

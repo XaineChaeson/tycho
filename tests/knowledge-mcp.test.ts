@@ -6,9 +6,7 @@
 // machine elsewhere reaching it without both its node token and a Wiki token; and the three ways a
 // read can end — the service unavailable, nothing in that range, a hit — being told apart wrongly or
 // not at all, so that a session takes "unavailable" for "nothing there".
-// And it holds the rolling-upgrade promise (docs/design/nodes.md §1.4): `knowledge-mcp` and
-// `/api/node/knowledge/mcp` with the old header name are the same command and the same
-// implementation as `wiki-mcp` and `/api/wiki/mcp`, not a second server written alongside.
+// The retired node URL and header cannot authorize a call.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -145,7 +143,7 @@ test('no file of the host is read by a path or an id a request names', async (t)
   assert.ok((await call(app, token, 'search_wiki', { query: 'TOPSECRET' })).text.startsWith(notFoundInScope()));
 });
 
-test("a machine elsewhere reaches the tools through its node channel, with its node token and a Wiki token both, and the old node path is the same implementation", async (t) => {
+test("a machine elsewhere reaches the tools through its node channel, with its node token and a Wiki token both", async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
   await app.f.ledger.wiki.ensureDefaultVault();
@@ -159,18 +157,13 @@ test("a machine elsewhere reaches the tools through its node channel, with its n
   assert.equal((await ask('/api/node/wiki/mcp', { 'X-Tycho-Wiki-Token': token })).status, 401, '没有机器令牌');
   assert.equal((await ask('/api/node/wiki/mcp', { Authorization: `Bearer ${nodeToken}` })).status, 401, '没有 Wiki 令牌');
   assert.equal((await ask('/api/node/wiki/mcp', { Authorization: `Bearer ${token}`, 'X-Tycho-Wiki-Token': token })).status, 401, 'Wiki 令牌当不了机器令牌');
-  // Both node paths and both header names reach the one implementation behind /api/wiki/mcp, and
-  // answer it identically: a machine that has not taken the rename keeps working.
-  const wikiJson = await (await mcp(app, token, body)).json();
-  for (const [path, headers] of [
-    ['/api/node/wiki/mcp', { Authorization: `Bearer ${nodeToken}`, 'X-Tycho-Wiki-Token': token }],
-    ['/api/node/knowledge/mcp', { Authorization: `Bearer ${nodeToken}`, 'X-Tycho-Knowledge-Token': token }],
-    ['/api/node/wiki/mcp', { Authorization: `Bearer ${nodeToken}`, 'X-Tycho-Knowledge-Token': token }],
-  ] as const) {
-    const response = await ask(path, headers);
-    assert.equal(response.status, 200, path);
-    assert.deepEqual(await response.json(), wikiJson, path);
-  }
+  const authorization = { Authorization: 'Bearer ' + nodeToken };
+  const response = await ask('/api/node/wiki/mcp', { ...authorization, 'X-Tycho-Wiki-Token': token });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), await (await mcp(app, token, body)).json());
+  assert.equal((await app.post('/api/node/knowledge/mcp', body)).status, 404);
+  assert.equal((await app.post('/api/node/knowledge/mcp/stream', body)).status, 404);
+  assert.equal((await ask('/api/node/wiki/mcp', { ...authorization, 'X-Tycho-Knowledge-Token': token })).status, 401);
 });
 
 test('unavailable, nothing found and a hit are three different answers', async (t) => {

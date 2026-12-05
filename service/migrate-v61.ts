@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { SKILL_REGISTRY_SETTING_KEY, type SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { SKILL_REGISTRY_SETTING_KEY, type SkillRegistryBinding } from '../shared/skill-catalog.ts';
 import { normalizeWikiPathPrefixes, parseWikiMarkdown, type WikiLoading } from '../shared/wiki.ts';
 import { ulid } from './ids.ts';
 import { isUnsafeSlug, MAX_SKILL_FILE_BYTES, parseSkillMarkdown, slugForLedgerEntry } from './skill-catalog.ts';
@@ -414,6 +414,9 @@ function uniqueSlug(entry: Entry, taken: ReadonlySet<string>): string {
   for (let n = 2; taken.has(candidate); n += 1) candidate = `${base}-${n}`;
   return candidate;
 }
+
+// Preserve the registry bytes written by the v61 cutover.
+type SkillRegistryMap = Record<string, SkillRegistryBinding & { roles?: string[] }>;
 
 interface ExportPlan {
   pages: Map<string, string>;
