@@ -95,11 +95,11 @@ export interface WikiGrant {
   created_at: string;
   pinned_commit: string | null;
   can_propose: boolean;
+  // What this project's context is built from: the shared directories it is granted plus its own
+  // room. Since the read/context decoupling it is a *default* scope — the resident injection, the
+  // default catalog, the default search, an external inbound turn's ceiling and every write — and
+  // no longer a barrier on an explicit on-demand read (see `WikiReadScope`).
   path_prefixes: string[];
-  // The owner's on-demand widening (schema v64): the grant may read another project's room when
-  // it is explicitly asked for one, and nothing else changes. Resident injection, the default
-  // catalog and the default search all read the strict predicate, so this never pollutes them.
-  read_all_rooms: boolean;
   granted_by: string;
 }
 
@@ -370,50 +370,66 @@ export function wikiPathRoom(path: string): string | null {
   return match ? match[1]! : null;
 }
 
+// What a caller may reach inside one mounted Wiki vault. It is not a grant field and not a tool
+// argument: the entrance decides it from the ledger's own inbound batch (`projectMessageOriginOf`,
+// the Host's stamp) and hands it to the read paths, so nothing a model sends can widen it.
+//
+//   `project` — an external, untrusted inbound turn (a colleague `@`-ing the bot in a bound group
+//               chat, an external webhook, or a turn that inherited `external` through
+//               `message_project`): reads stay inside the grant's own directories and this
+//               project's room, and a request that names anything else is refused outright.
+//   `vault`   — every other turn (owner and internal turns, the Worker's own per-round MCP): the
+//               mounted vault is readable on demand. Only the default injection, the default
+//               catalog and the default search stay at the project's own scope, which is what
+//               keeps the context signal-to-noise ratio (and the KV cache) where it was.
+//
+// The physical boundary is the vault: a Wiki repository this project is not mounted on stays
+// unreadable, unsarchable and unwritable whatever the scope says.
+export type WikiReadScope = 'vault' | 'project';
+
 // Whether one project's grant reaches a path: the grant's own directory prefixes, minus the one
 // invariant no grant can widen. An empty prefix list means every path of the vault — and never
-// another project's room, which is unreadable and unwritable whatever a grant says (P0-1). A grant
-// therefore needs no special case to keep the rooms apart, and handing one out cannot open one.
+// another project's room, which the default scope keeps out of the context and out of an external
+// turn's reach.
 //
-// `allowOtherRooms` is the one explicit exception (schema v64, `wiki_grant.read_all_rooms`): the
-// owner turned on "read other rooms on demand" for this grant, and a caller that names another
-// project's room is answered. It is never implied by an empty prefix list, and nothing that
-// injects knowledge by default passes it.
+// `scope: 'vault'` is the on-demand read of the whole mounted vault that a trusted turn gets: it is
+// passed only where a caller explicitly names one page, one directory or a wider search — never by
+// anything that injects knowledge by default.
 export function wikiProjectReachesPath(
   path: string,
   projectId: string,
   prefixes: readonly string[],
-  opts: { allowOtherRooms?: boolean } = {},
+  opts: { readScope?: WikiReadScope } = {},
 ): boolean {
+  if (opts.readScope === 'vault') return true;
   const room = wikiPathRoom(path);
-  if (room !== null && room !== projectId) return opts.allowOtherRooms === true;
+  if (room !== null && room !== projectId) return false;
   return wikiPathMatchesPrefixes(path, prefixes);
 }
 
+// The strict half, for what the context is built from and for what an external turn may read: the
+// page's own `projects` whitelist still decides inside the project's scope. Kept as its own name so
+// a default-injection path cannot accidentally ask the widened question.
 export function wikiPageVisibleToProject(page: { path: string; status: string; projects?: string[] },
   projectId: string, prefixes: readonly string[]): boolean {
   return page.status !== 'deprecated' && wikiProjectReachesPath(page.path, projectId, prefixes)
     && wikiProjectMatches(page.projects, projectId);
 }
 
-// The same question as `wikiPageVisibleToProject` without the status half: may this project read
-// this page at all. Deprecation is not an authorization fact (reading one page by its id answers
-// with it, `service/wiki.ts`), so a list and a read agree. `allowOtherRooms` is the caller's
-// explicit on-demand widening for one grant (`wiki_grant.read_all_rooms`): an on-demand read of
-// another project's room lifts the page's own `projects` whitelist with the room check, which is
-// what "read everything there" means; inside this project's own scope the whitelist still decides.
+// The same question without the status half: may this project read this page at all. Deprecation is
+// not an authorization fact (reading one page by its id answers with it, `service/wiki.ts`), so a
+// list and a read agree. An explicit ask that leaves the project's own scope — a citation of
+// another project's room, a `path_prefix` beyond it, `include_other_rooms` — lifts the page's own
+// `projects` whitelist with it, because "read this page" is exactly what naming it means; inside
+// the project's own scope the whitelist still decides.
 export function wikiPageReadableByProject(
   page: { path: string; projects?: string[] },
   projectId: string,
   prefixes: readonly string[],
-  opts: { allowOtherRooms?: boolean } = {},
+  opts: { readScope?: WikiReadScope } = {},
 ): boolean {
-  if (!wikiProjectReachesPath(page.path, projectId, prefixes, opts)) return false;
-  if (opts.allowOtherRooms === true) {
-    const room = wikiPathRoom(page.path);
-    if (room !== null && room !== projectId) return true;
-  }
-  return wikiProjectMatches(page.projects, projectId);
+  if (opts.readScope === 'vault') return true;
+  return wikiProjectReachesPath(page.path, projectId, prefixes) && wikiProjectMatches(page.projects, projectId);
 }
 
 // Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so

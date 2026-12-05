@@ -1415,7 +1415,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { content: [{ type: 'text', text: late }], isError: true });
         return;
       }
-      const { messageId, messageIds, projectId, leadId, contextId, crossProject, redact } = admission;
+      const { messageId, messageIds, projectId, leadId, contextId, origin, crossProject, redact } = admission;
       const toolCallId = ulid();
       const knownTool = tools.names.includes(name);
       ledger.startRouterCall({
@@ -1431,7 +1431,7 @@ export function createHttp(options: HttpOptions) {
         }
       };
       try {
-        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId, ...(crossProject === undefined ? {} : { crossProject }) });
+        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId, origin, ...(crossProject === undefined ? {} : { crossProject }) });
         const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
         const safeResult = result.isError ? null : routerCallText(result, redact);
         finish(state, safeResult);
@@ -1458,6 +1458,7 @@ export function createHttp(options: HttpOptions) {
       tools: tools.list({
         projectId,
         ...(scope?.leadId ? { leadId: scope.leadId } : {}),
+        ...(scope?.origin === undefined ? {} : { origin: scope.origin }),
         ...(scope?.crossProject === undefined ? {} : { crossProject: scope.crossProject }),
       }),
     });
@@ -6689,7 +6690,6 @@ export function createHttp(options: HttpOptions) {
             pinned_commit: body.pinned_commit,
             can_propose: body.can_propose === true,
             path_prefixes: body.path_prefixes,
-            read_all_rooms: body.read_all_rooms === true,
           }, { actor: CONSOLE_ACTOR }),
         });
       },
@@ -7415,9 +7415,11 @@ export function createHttp(options: HttpOptions) {
   }
 
   // Who is asking, in the shape the library authorizes against: the project comes from the round's
-  // token, never from an argument, so no argument can widen it.
+  // token, never from an argument, so no argument can widen it. A Worker's round is not an inbound
+  // turn: the knowledge tools it is granted reach the whole mounted vault on demand, while the
+  // round's own brief and its resident injection stay at the project's default scope.
   function wikiCaller(session: RunKnowledgeSession, via: string): Caller {
-    return { ctx: { actor: 'worker:' + session.name }, projectId: session.projectId, source: 'mcp', proposedBy: session.name + via };
+    return { ctx: { actor: 'worker:' + session.name }, projectId: session.projectId, source: 'mcp', proposedBy: session.name + via, readScope: 'vault' };
   }
 
   // The four tools this token's grants open, and no others.

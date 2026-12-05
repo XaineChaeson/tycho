@@ -194,6 +194,38 @@ test('unavailable, nothing found and a hit are three different answers', async (
   assert.match((await stranger.tool('search_wiki', { query: '差距' })).text, /主机回答 401/);
 });
 
+test('a Worker round reads the whole mounted vault on demand, while its defaults stay at its own scope', async (t) => {
+  const auth = createRunKnowledgeAuth();
+  const app = await consoleApp(t, { runKnowledgeAuth: auth });
+  const other = app.f.ledger.createProject({ name: '别的项目' }, USER);
+  const vault = await app.f.ledger.wiki.ensureDefaultVault();
+  const room = `projects/${other}/secret.md`;
+  await seedPage(app.f, { path: room, id: `projects/${other}/secret`, title: '别人房间的秘密', body: 'WORKER_ROOM_MARKER', project_ids: [other] });
+  const { token } = issue(auth, app.f.projectId, ['read']);
+
+  // The round's default answers are the project's own scope: another project's room never appears.
+  const plain = await call(app, token, 'search_wiki', { query: '别人房间的秘密' });
+  assert.equal(plain.isError, false, plain.text);
+  assert.equal(plain.text.includes(`projects/${other}/`), false, '默认检索不进别人的房间');
+  const defaultList = await call(app, token, 'list_wiki', { vault_id: vault.id });
+  assert.equal(defaultList.text.includes(`projects/${other}/`), false, '默认列表里没有别人的房间');
+
+  // An explicit ask from the same round reaches it, with no switch to turn on.
+  const listed = JSON.parse((await call(app, token, 'list_wiki', { vault_id: vault.id, path_prefix: `projects/${other}/` })).text) as
+    { pages?: { path: string }[] };
+  assert.deepEqual(listed.pages?.map((entry) => entry.path), [room]);
+  const read = await call(app, token, 'read_wiki', { cite: `wiki:${vault.id}/projects/${other}/secret` });
+  assert.equal(read.isError, false, read.text);
+  assert.match(read.text, /WORKER_ROOM_MARKER/);
+  for (const args of [{ query: '别人房间的秘密', include_other_rooms: true }, { query: '别人房间的秘密', path_prefix: `projects/${other}/` }]) {
+    const hits = JSON.parse((await call(app, token, 'search_wiki', args)).text) as { items?: { path: string }[] };
+    assert.ok(hits.items?.some((hit) => hit.path === room), JSON.stringify(hits));
+  }
+  // Writing that room is a different question and stays refused.
+  const wrote = await call(app, token, 'write_wiki', { path: `projects/${other}/x.md`, content: '# x', rationale: '改' });
+  assert.equal(wrote.isError, true, wrote.text);
+});
+
 test('a session writes, reads and finds a page through the stdio MCP, and lists its vault', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });

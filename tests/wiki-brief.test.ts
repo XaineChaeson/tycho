@@ -240,7 +240,7 @@ test('catalog citations use Git commit_sha (readable by read_wiki) while routerW
   assert.equal(catalogCite, wikiCitation(vault.id, ref.page_id, ref.commit_sha));
 
   const tools = createLibrary(ledger);
-  const caller = { ctx: USER, projectId, source: 'router', proposedBy: 'router' };
+  const caller = { ctx: USER, projectId, source: 'router', proposedBy: 'router', readScope: 'vault' as const };
   const readRes = await callLibrary(tools, 'read_wiki', { cite: catalogCite }, caller, ['read']);
   assert.equal(readRes.isError, undefined, `read_wiki must resolve catalog cite ${catalogCite}: ${readRes.content[0]?.text}`);
   const parsed = JSON.parse(readRes.content[0]!.text) as { body: string; commit: string };

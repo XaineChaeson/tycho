@@ -293,7 +293,7 @@ test('the four tools read and write by project authorization, and a review round
     defaultWritePolicy: 'auto_commit', default_path_prefixes: ['global/', 'projects/{project_slug}/'], autoSync: true }, USER);
   const other = f.ledger.createProject({ name: '另一个项目' }, USER);
   const tools = createLibrary(f.ledger);
-  const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router' };
+  const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router', readScope: 'vault' as const };
   const text = (result: Awaited<ReturnType<typeof callLibrary>>) => String((result.content[0] as { text: string }).text);
   const cite = `wiki:${vault.id}/projects/${f.projectId}/note`;
 
@@ -321,10 +321,13 @@ test('the four tools read and write by project authorization, and a review round
   const read = await callLibrary(tools, 'read_wiki', { cite }, caller, ['read']);
   assert.match(text(read), /便签/);
 
-  // Another project reads neither that room nor its page, and cannot write into it — while its
-  // own room stays open to it.
+  // Another project's room is not writable by that project and stays out of its default context —
+  // while a trusted turn reads the page on demand when it names the page itself, which is the whole
+  // point of separating context filtering from read isolation.
   const stranger = { ...caller, projectId: other };
-  assert.equal((await callLibrary(tools, 'read_wiki', { cite }, stranger, ['read'])).isError, true);
+  const onDemand = await callLibrary(tools, 'read_wiki', { cite }, stranger, ['read']);
+  assert.notEqual(onDemand.isError, true, text(onDemand));
+  assert.match(text(onDemand), /便签/);
   assert.equal((await callLibrary(tools, 'write_wiki',
     { path: `projects/${f.projectId}/x.md`, content: '# x\n', rationale: 'r' }, stranger, ['read', 'write'])).isError, true);
   const own = await callLibrary(tools, 'write_wiki', {
@@ -333,33 +336,41 @@ test('the four tools read and write by project authorization, and a review round
     rationale: 'r',
   }, stranger, ['read', 'write']);
   assert.notEqual(own.isError, true, text(own));
-  // The index does not leak it either: a search is scoped by the same grant.
+  // The index does not leak it either: the default search is scoped by the same grant.
   const search = await callLibrary(tools, 'search_wiki', { query: '便签' }, stranger, ['read']);
   assert.doesNotMatch(text(search), new RegExp(`projects/${f.projectId}/note`));
-  // And the stranger asking for a prefix outside its own scope is refused, not answered with the
-  // whole list it may read: `env/` is not in this vault's default prefixes for that project.
-  const refusedPrefix = await callLibrary(tools, 'list_wiki', { path_prefix: 'env/' }, stranger, ['read']);
+  // An external inbound turn is the one caller held to that scope — said as a refusal, not as
+  // silence: `env/` is not in this vault's default prefixes for that project either.
+  const external = { ...stranger, readScope: 'project' as const };
+  const refusedRead = await callLibrary(tools, 'read_wiki', { cite }, external, ['read']);
+  assert.equal(refusedRead.isError, true);
+  assert.match(text(refusedRead), /外部入站/);
+  const refusedPrefix = await callLibrary(tools, 'list_wiki', { path_prefix: 'env/' }, external, ['read']);
   assert.equal(refusedPrefix.isError, true);
   assert.match(text(refusedPrefix), /项目授权未覆盖该 Wiki 目录：env\//);
   assert.notEqual((await callLibrary(tools, 'list_wiki', { path_prefix: `projects/${other}/` }, stranger, ['read'])).isError, true,
     '自己房间的前缀照旧给');
 });
 
-// The failures this guards: a path read as a room when it only sits beside the rooms, and a grant
-// read as reaching a room it does not own. `wikiProjectReachesPath` is the one question every
-// project-scoped read, list, search and write asks.
-test('a path\u2019s room is the project directory it sits in, and a grant never widens it', () => {
+// The failures this guards: a path read as a room when it only sits beside the rooms, and a default
+// scope read as reaching a room it does not own. `wikiProjectReachesPath` is the one question every
+// project-scoped read, list, search and write asks; `readScope: 'vault'` is the one thing that
+// widens it, and only an explicit on-demand read a trusted turn asked for passes it.
+test('a path\u2019s room is the project directory it sits in, and only an explicit whole-vault read reaches another room', () => {
   assert.deepEqual(
     ['projects/p/a.md', 'projects/p/x/y.md', 'projects/.gitkeep', 'projects', 'global/p/a.md', 'env/p/a.md', '/projects/p/a.md', 'projects\\p\\a.md']
       .map((path) => [path, wikiPathRoom(path)]),
     [['projects/p/a.md', 'p'], ['projects/p/x/y.md', 'p'], ['projects/.gitkeep', null], ['projects', null],
       ['global/p/a.md', null], ['env/p/a.md', null], ['/projects/p/a.md', 'p'], ['projects\\p\\a.md', 'p']],
   );
-  assert.equal(wikiProjectReachesPath('projects/other/x.md', 'p', []), false, '整库授权也不进别人的房间');
+  assert.equal(wikiProjectReachesPath('projects/other/x.md', 'p', []), false, '默认范围不进别人的房间');
   assert.equal(wikiProjectReachesPath('projects/p/x.md', 'p', []), true);
   assert.equal(wikiProjectReachesPath('env/x.md', 'p', []), true);
-  assert.equal(wikiProjectReachesPath('env/x.md', 'p', ['playbooks/']), false, '前缀照旧是收窄的');
+  assert.equal(wikiProjectReachesPath('env/x.md', 'p', ['playbooks/']), false, '默认范围里前缀照旧是收窄的');
   assert.equal(wikiProjectReachesPath('playbooks/x.md', 'p', ['playbooks/']), true);
+  assert.equal(wikiProjectReachesPath('projects/other/x.md', 'p', [], { readScope: 'vault' }), true, '按需读整库时别人的房间可达');
+  assert.equal(wikiProjectReachesPath('env/x.md', 'p', ['playbooks/'], { readScope: 'vault' }), true, '按需读整库不受默认前缀限制');
+  assert.equal(wikiPathRoom('projects/'), null, 'rooms 目录本身不是任何项目自己的房间');
 });
 
 // The failure this guards: a whole-vault write grant — `path_prefixes: []`, which means every
@@ -404,7 +415,7 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.deepEqual(access.effective_path_prefixes, [], '整库授权：空前缀表就是每条路径');
 
   const tools = createLibrary(f.ledger);
-  const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router' };
+  const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router', readScope: 'vault' as const };
   const text = (result: Awaited<ReturnType<typeof callLibrary>>) => String((result.content[0] as { text: string }).text);
   const read = (cite: string) => callLibrary(tools, 'read_wiki', { cite: `wiki:${vault.id}/${cite}` }, caller, ['read']);
   const write = (path: string, content = '# 页面\n') =>
@@ -418,17 +429,19 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   const own = JSON.parse(text(await write(`projects/${f.projectId}/note.md`, '# 页面\n\n新的。\n'))) as { mode: string };
   assert.deepEqual([shared.mode, own.mode], ['proposed', 'proposed'], '共用路径与自己房间照旧可提议');
 
-  // Another project's room is refused, and nothing is left waiting for review.
-  const refusedRead = await read(`projects/${other}/secret`);
-  assert.equal(refusedRead.isError, true);
-  assert.match(text(refusedRead), /目录授权未覆盖|没有/);
+  // Another project's room stays unwritable, and nothing is left waiting for review — while a
+  // trusted turn reads it on demand, because it named the page itself.
+  const onDemandRead = await read(`projects/${other}/secret`);
+  assert.notEqual(onDemandRead.isError, true, text(onDemandRead));
+  assert.match(text(onDemandRead), /别人的房间/);
   const refusedWrite = await write(`projects/${other}/x.md`);
   assert.equal(refusedWrite.isError, true);
   assert.match(text(refusedWrite), /目录授权未覆盖路径/);
   assert.deepEqual(wiki.listProposals({ vaultId: vault.id }).map((p) => p.path).sort(),
     ['env/oncall.md', `projects/${f.projectId}/note.md`], '跨项目写提议连提议都没有生成');
 
-  // Nor does the room show up in a listing or a search — while the project's own room does.
+  // Nor does the room show up in a listing or a search — while the project's own room does. This is
+  // the context narrowing that the read/context decoupling leaves exactly where it was.
   const list = (args: Record<string, unknown>) => callLibrary(tools, 'list_wiki', args, caller, ['read']);
   const unfilteredText = text(await list({ vault_id: vault.id }));
   const unfiltered = JSON.parse(unfilteredText) as { vaults: { page_count: number }[]; resident: { path: string }[] };
@@ -437,11 +450,18 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.ok(unfiltered.resident.some(({ path }) => path === `projects/${f.projectId}/note.md`));
   assert.ok(unfiltered.resident.some(({ path }) => path === 'env/shared.md'), '共用路径上本项目该看的常驻页照列');
 
-  // `path_prefix` is asked for and answered: it narrows the resident index and the count, and a
-  // prefix in another project's room is refused outright — a whole-vault grant included.
-  const refusedPrefix = await list({ vault_id: vault.id, path_prefix: `projects/${other}/` });
+  // `path_prefix` is asked for and answered: inside the project's own directories it narrows the
+  // resident index and the count; another project's room is answered on demand for a trusted turn
+  // and refused for an external inbound one.
+  const onDemandPrefix = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: `projects/${other}/` }))) as
+    { pages?: { path: string }[]; resident: { path: string }[] };
+  assert.deepEqual(onDemandPrefix.pages?.map(({ path }) => path), [`projects/${other}/secret.md`], '按需列出别人房间');
+  assert.deepEqual(onDemandPrefix.resident.map(({ path }) => path), [`projects/${other}/secret.md`],
+    '常驻子集按所问目录算，不等于本项目的常驻索引');
+  const external = { ...caller, readScope: 'project' as const };
+  const refusedPrefix = await callLibrary(tools, 'list_wiki', { vault_id: vault.id, path_prefix: `projects/${other}/` }, external, ['read']);
   assert.equal(refusedPrefix.isError, true);
-  assert.match(text(refusedPrefix), /项目授权未覆盖该 Wiki 目录/);
+  assert.match(text(refusedPrefix), /外部入站/);
   const scopedList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'env/' }))) as
     { vaults: { page_count: number }[]; resident: { path: string }[] };
   assert.deepEqual(scopedList.resident.map(({ path }) => path), ['env/shared.md'], '只给这个前缀下的常驻页');
@@ -455,6 +475,13 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.doesNotMatch(searched, new RegExp(`projects/${other}/`));
   const sharedSearch = text(await callLibrary(tools, 'search_wiki', { query: '只给别人的共用页' }, caller, ['read']));
   assert.doesNotMatch(sharedSearch, /env\/theirs\.md/);
+
+  // An explicit on-demand search reaches it; an external inbound turn is refused it.
+  const widenedSearch = text(await callLibrary(tools, 'search_wiki', { query: '别人的房间', include_other_rooms: true }, caller, ['read']));
+  assert.match(widenedSearch, new RegExp(`projects/${other}/secret\\.md`));
+  const refusedSearch = await callLibrary(tools, 'search_wiki', { query: '别人的房间', include_other_rooms: true }, external, ['read']);
+  assert.equal(refusedSearch.isError, true);
+  assert.match(text(refusedSearch), /外部入站/);
 });
 
 test('frontmatter distinguishes YAML blanks from quoted text and edits metadata without touching the body', () => {
@@ -484,7 +511,7 @@ test('MCP writes and legacy approvals share the frontmatter rules without relaxi
   const vault = await proposeVault(f);
   await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
   const tools = createLibrary(f.ledger);
-  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER };
+  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER, readScope: 'vault' as const };
   const call = (path: string, content: string, base_content_sha256?: string) => callLibrary(tools, 'write_wiki', {
     path, content, rationale: 'Update page', ...(base_content_sha256 ? { base_content_sha256 } : {}),
   }, caller, ['read', 'write']);
@@ -548,7 +575,7 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
   await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
   await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit' }, USER);
   const tools = createLibrary(f.ledger);
-  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER };
+  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER, readScope: 'vault' as const };
   const path = 'global/mcp-guide.md';
   const cite = `wiki:${vault.id}/guide-v2`;
   const call = (name: string, args: Record<string, unknown>) => callLibrary(tools, name, args, caller, ['read', 'write']);

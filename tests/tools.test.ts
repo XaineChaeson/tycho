@@ -45,7 +45,7 @@ import type { Account } from '../runner/snapshot.ts';
 import { createAcceptor } from '../service/accept.ts';
 import { createMachines } from '../service/machines.ts';
 import { registrationDir } from '../service/releases.ts';
-import { createTools } from '../service/tools.ts';
+import { createTools, type Scope } from '../service/tools.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { hasGit, scratchRepo } from './git-repo.ts';
 import { accepting, claudeTier, codexTier, RUN_LIMIT_MS, holdMachine, testMachine, uidsOf } from './helpers.ts';
@@ -119,8 +119,10 @@ function setup(t: Parameters<typeof fixture>[0]) {
     }),
   });
   const ctx = { actor: 'router', messageId };
-  const here = { projectId };
-  const call = async (name: string, args: unknown = {}, scope = here) => {
+  // The owner's own console message is what this turn works, so that is where it came from: the
+  // Wiki reads it may make are scoped by this, and the service never reads it off the model.
+  const here = { projectId, origin: 'owner' as const };
+  const call = async (name: string, args: unknown = {}, scope: Scope = here) => {
     const result = await tools.call(name, args, ctx, scope);
     return { text: result.content[0]!.text, isError: result.isError === true };
   };
@@ -880,7 +882,7 @@ test("a review of another project's Task is refused before anything of it is tak
   assert.deepEqual(registered, [], '先判定归属，再取回产物');
 });
 
-test("Wiki reads and writes stop at this project's authorization", async (t) => {
+test("Wiki reads stop at where the turn came from, and writes at this project's authorization", async (t) => {
   const { f, call, projectId } = setup(t);
   const other = f.ledger.createProject({ name: '别的项目' }, USER);
   const global = await ownerPageIn(f, { title: '全局的', project_ids: null });
@@ -889,14 +891,18 @@ test("Wiki reads and writes stop at this project's authorization", async (t) => 
   const cite = (page: WikiPage): string => wikiCitation(page.vault_id, page.page_id, page.commit_sha);
   assert.equal((await call('read_wiki', { cite: cite(global) })).isError, false);
   assert.equal((await call('read_wiki', { cite: cite(mine) })).isError, false);
-  const denied = await call('read_wiki', { cite: cite(theirs) });
-  assert.equal(denied.isError, true, '知道编号也读不到别的项目房间里的页面');
+  // A trusted turn that names a page itself reads it, another project's room included; an external
+  // inbound turn is the one held back to this project's own directories, and is told so.
+  assert.equal((await call('read_wiki', { cite: cite(theirs) })).isError, false, '常规回合点名即可按需读整库');
+  const narrowed = await call('read_wiki', { cite: cite(theirs) }, { projectId, origin: 'external' as const });
+  assert.equal(narrowed.isError, true, '外部入站回合只读本项目范围');
+  assert.match(narrowed.text, /外部入站/);
   const listed = JSON.parse((await call('list_wiki')).text) as { project_id: string; vaults: { id: string }[] };
   assert.equal(listed.project_id, projectId);
   assert.ok(listed.vaults.some((vault) => vault.id === mine.vault_id));
   // The model's own word for a project is not an argument at all.
   assert.match((await call('list_wiki', { project_id: other })).text, /未知参数 arguments\.project_id/);
-  // A search is scoped by the same authorization: another project's page is not offered.
+  // A search is scoped by the same default: another project's page is not offered unless asked for.
   assert.ok((await call('search_wiki', { query: '别人' })).text.startsWith(notFoundInScope()));
   // A write into another project's room is refused; this project's own room takes one.
   assert.equal((await call('write_wiki', { path: `projects/${other}/x.md`, content: '# x', rationale: 'r' })).isError, true);

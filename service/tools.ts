@@ -81,6 +81,10 @@ export interface Scope {
   projectId: string;
   leadId?: string | null;
   crossProject?: CrossProjectTurn;
+  // Who set this turn going, as the Host stamped it from the ledger's own inbound batch
+  // (`projectMessageOriginOf`, never a model's claim). It is what decides how far a Wiki read may
+  // reach; the service's own default is the narrowest thing that is not the internet's.
+  origin?: ProjectMessageOrigin;
 }
 
 const PROJECT_ROUTER_ONLY_TOOLS = new Set([
@@ -672,7 +676,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const wikiTools = createLibrary(ledger);
   const wikiToolByName = new Map(wikiTools.map((tool) => [tool.name, tool]));
   const ROUTER_WIKI_GRANTS: readonly WikiTokenGrant[] = ['read', 'write'];
-  const wikiCaller = (ctx: Ctx, here: Scope): Caller => ({ ctx, projectId: here.projectId, source: 'router', proposedBy: 'router' });
+  const wikiCaller = (ctx: Ctx, here: Scope): Caller => ({
+    ctx, projectId: here.projectId, source: 'router', proposedBy: 'router',
+    // An external inbound turn reads only inside this project's own directories; every other turn
+    // reads the mounted vault on demand when it names a page or a directory itself.
+    readScope: here.origin === 'external' ? 'project' : 'vault',
+  });
   const wikiRow = (name: WikiToolName): RouterTool => {
     const tool = wikiToolByName.get(name);
     if (tool === undefined) throw new Error(`Wiki 工具 ${name} 没有实现：service/library.ts`);

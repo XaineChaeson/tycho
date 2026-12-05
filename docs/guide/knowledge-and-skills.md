@@ -78,13 +78,13 @@ superseded_by: ""               # 当 status 为 deprecated 时指向新页面 i
 | 控制层级 | 配置位置 | 作用范围 |
 | --- | --- | --- |
 | **仓库默认可见性** | Wiki 库设置（`default_access` + `default_path_prefixes`） | 选择 **「仅显式授权项目（`granted_only`）」** 或 **「对所有项目开放（`all_projects`）」**；开放给所有项目时可限定默认可见目录前缀（例如只开放 `env/` 与 `playbooks/`） |
-| **项目级显式授权** | 单个项目的 Wiki 授权（`wiki_grant`） | 为指定项目追加额外的目录前缀（如 `domains/payments/`）、锁定特定 Git Commit（`pinned_commit`）、开启修订提议权（`can_propose`）或开启跨项目房间按需只读（`read_all_rooms`） |
+| **项目级显式授权** | 单个项目的 Wiki 授权（`wiki_grant`） | 为指定项目追加额外的目录前缀（如 `domains/payments/`）、锁定特定 Git Commit（`pinned_commit`）、开启修订提议权（`can_propose`） |
 
-前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录；默认库把它给每个项目当自己的房间，项目在这里写入不必先手工授权。房间是路径本身的归属，不是授权能开的：别的项目的 `projects/<对方>/` 无论拿的是整库授权（空前缀表=每条共用路径）还是点名到这条路径的授权，都读不到、列不出、检索不到、也提议不进去。
+前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录；默认库把它给每个项目当自己的房间，项目在这里写入不必先手工授权。**授权前缀管的是上下文与写入，不是读的门槛。** 常驻注入、默认目录、默认 `search_wiki` 与可写范围都停在这份前缀（加项目自己的房间）之内，这就是上下文信噪比和 KV-Cache 的来源；而**调用方自己点名一个位置**时——`list_wiki` 传 `path_prefix`、`search_wiki` 传 `include_other_rooms` 或点名目录、`read_wiki` 直接按引用读那一页——负责人回合与执行轮次按需查阅所在库的任意页面，不需要任何开关，目标页 `projects` 只写了别的项目也不再硬拒。
 
-唯一的例外是主人显式打开的 `read_all_rooms`（账本 v64，默认关闭）：打开后这份授权在**明确点名**别的项目房间时放行只读——`list_wiki` 传 `path_prefix: "projects/<对方>/"`、`search_wiki` 传 `include_other_rooms: true` 或点名该房间、`read_wiki` 直接按引用读那一页。它不进入常驻注入、默认目录和默认 `search_wiki`，也不影响写入：跨房间的 `write_wiki` 照旧硬拒，既不 `auto_commit` 也不建提议。控制台在「知识库 › 访问与授权」里给出这个勾选，并把空前缀表的授权标为「当前放开全库共享目录」，方便主人一键收窄到具体目录。
+真正的读隔离只剩两处：**物理分仓**（没被本项目挂载的另一台 Wiki 仓库永远读不到、搜不到、列不出、写不进）与 **`external` 外部入站回合**。Host 按账本里的真实入站批次给每一轮盖章（`owner` / `internal` / `external`，混合批次 `external > owner > internal`，跨项目消息经 `message_project` 继承来源），模型自述不算数；`external` 回合的四个读路径一律收窄回共享目录与本项目房间（尊重 `read_prefixes` 与页面 `projects`），显式跨房间的 `path_prefix`、`include_other_rooms` 或引用会被明确拒绝，`read_wiki` 返回的反链也同步过滤掉范围外的页面。**写入归属照旧**：跨项目房间的 `write_wiki` 一律硬拒，既不 `auto_commit` 也不建提议。控制台在「知识库 › 访问与授权」里把这份前缀标成项目的**默认目录范围**，并把空前缀表的授权标为「默认放开全库共享目录」，方便主人一键收窄。
 
-当某项目同时命中仓库默认范围与项目显式授权时，Tycho 自动取目录前缀的**并集**；未授权的领域目录在检索与阅读阶段均严格隔离、零泄露。
+当某项目同时命中仓库默认范围与项目显式授权时，Tycho 自动取目录前缀的**并集**，并集同样只是这个项目的默认上下文。
 
 ### 4. 内置 Host 级定期巡检（零 Token）
 
@@ -154,9 +154,9 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 
 | 工具名 | 用途 | 所需权限 |
 | --- | --- | --- |
-| `list_wiki` | 列出本项目可读的 Wiki 库（固定提交、页数、目录前缀与写策略）与各库常驻页索引；授权开了 `read_all_rooms` 且 `path_prefix` 点名别的项目房间时，只读返回该房间的页面清单（含按需页） | `read` |
-| `search_wiki` | 在授权范围内按文字检索（FTS5 词法检索与直接命中融合），只给摘要与引用；显式传 `include_other_rooms` 或点名别的项目房间时，只有 `read_all_rooms` 开了才放行 | `read` |
-| `read_wiki` | 按 `wiki:<vault_id>/<页面编号或路径>[@commit]` 读正文、元数据、人类锁定区块、链接与生效写策略。`raw_frontmatter` 给出该版本分隔线之间的完整 YAML，含自定义字段。读别的项目房间须有 `read_all_rooms` 授权 | `read` |
+| `list_wiki` | 列出本项目可读的 Wiki 库（固定提交、页数、默认目录范围与写策略）与各库常驻页索引；不传 `path_prefix` 只看本项目默认范围内的常驻页，显式传（含别的项目房间 `projects/<项目>/` 或本库其他目录）时常规回合直接返回匹配的页面清单（含按需页），外部入站回合只在本项目授权目录与本项目房间内放行 | `read` |
+| `search_wiki` | 在授权范围内按文字检索（FTS5 词法检索与直接命中融合），只给摘要与引用；默认只查本项目默认范围，显式传 `include_other_rooms` 或本库其他目录的 `path_prefix` 时常规回合按需放行、外部入站回合明确拒绝 | `read` |
+| `read_wiki` | 按 `wiki:<vault_id>/<页面编号或路径>[@commit]` 读正文、元数据、人类锁定区块、链接与生效写策略。`raw_frontmatter` 给出该版本分隔线之间的完整 YAML，含自定义字段。常规回合可按需读本库任意页面，外部入站回合只限本项目授权目录与本项目房间 | `read` |
 | `write_wiki` | 按 `upsert` / `deprecate` 提交页面，返回 `mode: committed` 或 `mode: proposed`。更新继承省略的 frontmatter 字段。共享页缺少维护者或适用范围时附带 `warnings`，跨项目房间的写入一律拒绝 | `write` |
 
 项目来自调用方，不由工具参数放宽；复核轮只给 `read`。

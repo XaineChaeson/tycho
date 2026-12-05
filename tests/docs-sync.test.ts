@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkChangedSurfaces, checkContracts, checkLibraryGuide, checkReadmeDefaults, checkRoutes, checkTerms, isUserDoc } from '../scripts/check-docs-sync.ts';
+import { checkChangedSurfaces, checkContracts, checkGuideRetiredSwitch, checkLibraryGuide, checkReadmeDefaults, checkRoutes, checkTerms, isUserDoc } from '../scripts/check-docs-sync.ts';
 
 test('all current reader entry points, nested READMEs and Pages templates are checked', () => {
   for (const file of ['README.zh-CN.md', 'desktop/README.md', 'tests/fixtures/x/README.md',
@@ -83,4 +83,13 @@ test('unknown tiers, wrong defaults and incorrect MCP grants fail independently'
 
 test('published navigation, tier defaults, and MCP grants agree with source and a new task', () => {
   assert.deepEqual(checkContracts(), []);
+});
+
+// The failure this guards: the reader-facing guide promising the owner still has to switch something
+// on before a project may read another room, when that reach is the ordinary one now. History keeps
+// the ledger column and what v64 did; only the guide's own promise is scanned.
+test('the knowledge guide cannot promise the retired cross-room switch', () => {
+  assert.deepEqual(checkGuideRetiredSwitch('| `read_wiki` | 常规回合可按需读本库任意页面 | `read` |'), []);
+  for (const gone of ['开启 `read_all_rooms` 后', '跨项目房间按需只读是另一个独立勾选', '跨房间只读'])
+    assert.ok(checkGuideRetiredSwitch(gone).length, gone);
 });

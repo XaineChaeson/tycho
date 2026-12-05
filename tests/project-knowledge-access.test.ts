@@ -97,7 +97,7 @@ test('project collaboration counts authorized pages at the grant commit and list
   assert.equal(view.all_shared_paths, true);
   // The vault's own default is the service's new-vault default: a write lands at once and stays a
   // revertible Git commit.
-  assert.deepEqual([view.grant.can_propose, view.grant.read_all_rooms, view.own_room_writable, view.write_policy], [false, false, true, 'auto_commit']);
+  assert.deepEqual([view.grant.can_propose, view.own_room_writable, view.write_policy], [false, true, 'auto_commit']);
   assert.deepEqual(view.write_rules, [{ prefix: ownRoom, policy: 'auto_commit' }]);
   assert.equal(view.sync_error, true);
   assert.equal(view.push_error, true);

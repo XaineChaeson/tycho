@@ -223,6 +223,8 @@ export async function consoleApp(
           messageId: state.current,
           messageIds: [state.current],
           projectId: f.projectId,
+          // The console's own tool turns are the owner's: nothing here is an external inbound batch.
+          origin: 'owner' as const,
           // What the barrier says once the body is in: a test sets it while the body is on its way.
           recheck: () => state.refusedLater,
           done: () => {
