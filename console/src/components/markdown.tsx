@@ -25,7 +25,7 @@ import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { slugifyWikiHeading } from '@shared/wiki.ts';
+import { slugifyWikiHeading, splitWikiLinks, type WikiLinkSegment } from '@shared/wiki.ts';
 
 const LazyProjectFilePreview = lazy(() =>
   import('@/components/file-preview').then((m) => ({ default: m.ProjectFilePreview })),
@@ -87,7 +87,44 @@ function InlineTaskPill({ task }: { task: Task }) {
   );
 }
 
-function linkifyText(text: string, taskMap: ReadonlyMap<string, Task>): ReactNode {
+// What a `[[wikilink]]` in a page's body turns into. The reader that owns the page answers this:
+// markdown.tsx knows a link when it sees one, never which vault or project it belongs to. A
+// target the reader cannot open still reads as itself, styled so it is not mistaken for a link.
+export interface WikiLinkView {
+  label: string;
+  // An address that opens it, when the reader has one; otherwise it opens in place.
+  to?: string | undefined;
+  onOpen?: (() => void) | undefined;
+  tone?: 'deprecated' | 'missing' | undefined;
+  hint?: string | undefined;
+}
+
+export type WikiLinkResolver = (link: { target: string; label: string }) => WikiLinkView;
+
+function WikiLinkPill({ link, resolve }: { link: { target: string; label: string }; resolve: WikiLinkResolver }) {
+  const inRouter = useInRouterContext();
+  const view = resolve(link);
+  const className = cn(
+    'mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded px-0.5 align-baseline font-medium no-underline transition-colors duration-100',
+    view.tone === 'missing'
+      ? 'cursor-help border border-dashed border-border text-muted-foreground'
+      : view.tone === 'deprecated'
+        ? 'bg-muted/70 text-muted-foreground hover:text-foreground'
+        : 'text-link hover:bg-brand-soft/60 hover:text-brand-foreground',
+  );
+  const title = view.hint ?? link.target;
+  if (view.to !== undefined && inRouter) {
+    return <Link to={view.to} title={title} data-wiki-link={link.target} className={className}>{view.label}</Link>;
+  }
+  if (view.onOpen !== undefined) {
+    return <button type="button" title={title} data-wiki-link={link.target} className={className} onClick={view.onOpen}>{view.label}</button>;
+  }
+  return <span title={title} data-wiki-link={link.target} className={className}>{view.label}</span>;
+}
+
+// Task ULIDs named by a round, inside one run of plain text: the reader turns the ones it knows
+// into pills and leaves the rest of the sentence alone.
+function linkifyTasks(text: string, taskMap: ReadonlyMap<string, Task>): ReactNode {
   TASK_ULID_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null = null;
   let lastIndex = 0;
@@ -110,12 +147,32 @@ function linkifyText(text: string, taskMap: ReadonlyMap<string, Task>): ReactNod
   return parts;
 }
 
-function linkifyChildren(children: ReactNode, taskMap: ReadonlyMap<string, Task>): ReactNode {
-  if (typeof children === 'string') return linkifyText(children, taskMap);
+// A run of plain text: every `[[wikilink]]` and every task pill it names, in the order they were
+// written. Only text nodes come through here, so brackets and ULIDs inside a code fence or an
+// inline code span reach the page exactly as typed.
+function linkifyText(text: string, taskMap: ReadonlyMap<string, Task>, resolve: WikiLinkResolver | undefined): ReactNode {
+  const segments: WikiLinkSegment[] = resolve ? splitWikiLinks(text) : [{ text }];
+  const parts: ReactNode[] = [];
+  segments.forEach((segment, index) => {
+    if ('text' in segment) {
+      const linked = taskMap.size > 0 ? linkifyTasks(segment.text, taskMap) : segment.text;
+      if (typeof linked === 'string') { if (linked !== '') parts.push(linked); return; }
+      parts.push(<Fragment key={`t${index}`}>{linked}</Fragment>);
+      return;
+    }
+    parts.push(<WikiLinkPill key={`w${index}`} link={segment} resolve={resolve!} />);
+  });
+  if (parts.length === 1 && typeof parts[0] === 'string') return parts[0];
+  if (parts.length === 0) return text;
+  return parts;
+}
+
+function linkifyChildren(children: ReactNode, taskMap: ReadonlyMap<string, Task>, resolve: WikiLinkResolver | undefined): ReactNode {
+  if (typeof children === 'string') return linkifyText(children, taskMap, resolve);
   if (Array.isArray(children)) {
     return children.map((child, index) => (
       typeof child === 'string'
-        ? <Fragment key={index}>{linkifyText(child, taskMap)}</Fragment>
+        ? <Fragment key={index}>{linkifyText(child, taskMap, resolve)}</Fragment>
         : child
     ));
   }
@@ -355,6 +412,7 @@ interface MarkdownRenderContextValue {
   files: readonly ProjectFileSummary[] | undefined;
   taskMap: ReadonlyMap<string, Task>;
   headingAnchorPrefix: string | undefined;
+  wikiLink: WikiLinkResolver | undefined;
 }
 
 const MarkdownRenderContext = createContext<MarkdownRenderContextValue>({
@@ -362,6 +420,7 @@ const MarkdownRenderContext = createContext<MarkdownRenderContextValue>({
   files: undefined,
   taskMap: EMPTY_TASK_MAP,
   headingAnchorPrefix: undefined,
+  wikiLink: undefined,
 });
 
 function ContextualHeading({
@@ -382,10 +441,10 @@ function ContextualHeading({
 }
 
 function ContextualTaskLinkified({ children }: { children: ReactNode }) {
-  const { taskMap } = useContext(MarkdownRenderContext);
+  const { taskMap, wikiLink } = useContext(MarkdownRenderContext);
   const insideLink = useContext(InsideLinkContext);
-  if (insideLink || taskMap.size === 0) return <>{children}</>;
-  return <>{linkifyChildren(children, taskMap)}</>;
+  if (insideLink || (taskMap.size === 0 && wikiLink === undefined)) return <>{children}</>;
+  return <>{linkifyChildren(children, taskMap, wikiLink)}</>;
 }
 
 function ContextualInlineCode({ children, ...props }: ComponentProps<'code'>) {
@@ -494,6 +553,7 @@ function MarkdownView({
   files,
   taskMap,
   headingAnchorPrefix,
+  wikiLink,
 }: {
   text: string | null | undefined;
   className?: string;
@@ -501,10 +561,11 @@ function MarkdownView({
   files?: readonly ProjectFileSummary[];
   taskMap: ReadonlyMap<string, Task>;
   headingAnchorPrefix?: string;
+  wikiLink?: WikiLinkResolver | undefined;
 }) {
   const renderCtx = useMemo<MarkdownRenderContextValue>(
-    () => ({ projectId, files, taskMap, headingAnchorPrefix }),
-    [projectId, files, taskMap, headingAnchorPrefix],
+    () => ({ projectId, files, taskMap, headingAnchorPrefix, wikiLink }),
+    [projectId, files, taskMap, headingAnchorPrefix, wikiLink],
   );
 
   return (
@@ -530,12 +591,14 @@ function MarkdownWithTasks({
   projectId,
   files,
   headingAnchorPrefix,
+  wikiLink,
 }: {
   text: string | null | undefined;
   className?: string;
   projectId?: string;
   files?: readonly ProjectFileSummary[];
   headingAnchorPrefix?: string;
+  wikiLink?: WikiLinkResolver | undefined;
 }) {
   // Subscribe passively to the tasks cache populated by Shell without issuing new requests.
   const { data } = useQuery({
@@ -554,7 +617,7 @@ function MarkdownWithTasks({
     return map;
   }, [data?.tasks, data?.children]);
 
-  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={taskMap} headingAnchorPrefix={headingAnchorPrefix} />;
+  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={taskMap} headingAnchorPrefix={headingAnchorPrefix} wikiLink={wikiLink} />;
 }
 
 export function Markdown({
@@ -563,16 +626,20 @@ export function Markdown({
   projectId,
   files,
   headingAnchorPrefix,
+  wikiLink,
 }: {
   text: string | null | undefined;
   className?: string;
   projectId?: string;
   files?: readonly ProjectFileSummary[];
   headingAnchorPrefix?: string;
+  // How this reader opens a `[[wikilink]]` it meets in the body. Left out, the body keeps its
+  // brackets as written (every other surface that shows Markdown).
+  wikiLink?: WikiLinkResolver | undefined;
 }) {
   const client = useContext(QueryClientContext);
   if (client) {
-    return <MarkdownWithTasks text={text} className={className} projectId={projectId} files={files} headingAnchorPrefix={headingAnchorPrefix} />;
+    return <MarkdownWithTasks text={text} className={className} projectId={projectId} files={files} headingAnchorPrefix={headingAnchorPrefix} wikiLink={wikiLink} />;
   }
-  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={EMPTY_TASK_MAP} headingAnchorPrefix={headingAnchorPrefix} />;
+  return <MarkdownView text={text} className={className} projectId={projectId} files={files} taskMap={EMPTY_TASK_MAP} headingAnchorPrefix={headingAnchorPrefix} wikiLink={wikiLink} />;
 }

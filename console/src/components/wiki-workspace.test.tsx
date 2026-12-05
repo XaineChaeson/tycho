@@ -3,12 +3,20 @@
 // to land on that vault, that page, and that version of it rather than on the first of each and
 // whatever the index holds now.
 // Also guards against flattening project rooms and exposing stored IDs and role codes as labels.
+// Also guards the reader's two-count rule: a deprecated page is not part of the working tree (its
+// folder count, the docs tab count and the archive section must agree on what is shown), it never
+// wears the 常驻 badge even when its frontmatter says `loading: resident`, and a `[[wikilink]]` is
+// a link to a title — an alias when written, grey text when the target is not loaded, a real link
+// with a deprecation note when the target is deprecated, and never touched inside code.
+// Also guards the proposals view: it opens on what still waits, decided proposals are reachable
+// only under 历史记录, and 全部通过 is one request for exactly the ids on screen whose outcome
+// (a stale page and its reason) stays visible and refreshes both lists.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
-import type { WikiGrant } from '@shared/wiki.ts';
+import type { WikiGrant, WikiProposal } from '@shared/wiki.ts';
 import { WikiWorkspace } from '@/components/wiki-workspace';
 import { I18nProvider, type Locale } from '@/lib/i18n';
 import { serve, type Handler } from '@/test/harness';
@@ -23,11 +31,12 @@ const vault = (id: string, name: string): WikiVaultSummary => ({
   page_count: 2, pending_proposals: 0, grants: [],
 });
 
-const page = (vaultId: string, pageId: string, title: string, path: string): WikiPageDetail => ({
+const page = (vaultId: string, pageId: string, title: string, path: string, over: Partial<WikiPageDetail> = {}): WikiPageDetail => ({
   vault_id: vaultId, page_id: pageId, path, title, summary: '', body: `# ${title}\n\n正文`, owner: 'owner',
   scope: 'team', status: 'active', review_after: null, superseded_by: null, search_phrases: [], sources: [],
   links: [], locked_sections: [], content_sha256: 'sha', commit_sha: 'abcdef1234567890', mutation_version: 1,
   dirty: false, updated_at: '2026-11-05T00:00:00Z', loading: 'on_demand', backlinks: [], vault_name: '工程 Wiki',
+  ...over,
 });
 
 const WIKI: Handler = (call) => {
@@ -259,4 +268,230 @@ test('a grant that reads the whole shared vault is named, and an empty directory
   await user.selectOptions(screen.getByLabelText('授权项目'), 'p2');
   expect(screen.getByRole('radio', { name: '放开全库共享目录' })).toBeChecked();
   expect(screen.queryByLabelText('目录前缀（可多个）')).toBeNull();
+});
+
+// ---------------------------------------------------------------------------------------------
+// The documentation reader: which pages the tree holds, what the counts say, and what a
+// `[[wikilink]]` in a body becomes.
+
+const wikiTree = (): HTMLElement => screen.getByRole('navigation', { name: '已索引页面' });
+
+// A vault that hands the same page list to the tree and to the reader, so a click lands on the row
+// the test just read.
+function pageService(pages: WikiPageDetail[], proposals: WikiProposal[] = []): Handler {
+  return ({ path }) => {
+    if (path === '/api/wiki') return { vaults: [vault('v1', '工程库')], proposals, projects: [] };
+    if (path === '/api/wiki/vaults/v1/pages') return { pages };
+    return pages.find((entry) => path === `/api/wiki/vaults/v1/page?page_id=${entry.page_id}`);
+  };
+}
+
+const livePage = page('v1', 'live', '现行手册', 'a/live.md', { loading: 'resident' });
+const archivedPage = page('v1', 'old', '旧版手册', 'a/old.md', {
+  status: 'deprecated', superseded_by: 'live', loading: 'resident',
+});
+const droppedPage = page('v1', 'gone', '更旧手册', 'b/gone.md', { status: 'deprecated' });
+
+test('a deprecated page leaves the tree and its counts, and the archive section reveals it', async () => {
+  const user = userEvent.setup();
+  const service = mount({ vaultId: 'v1' }, pageService([livePage, archivedPage, droppedPage]));
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  const tree = wikiTree();
+
+  // Not in the folders, and the folder that held only deprecated pages is gone with them.
+  expect(within(tree).queryByRole('button', { name: /旧版手册/ })).toBeNull();
+  expect(within(tree).queryByText('目录 · b/')).toBeNull();
+  // Every count describes the rows on screen: one live page under a/, one in the docs tab.
+  expect(within(tree).getByText('目录 · a/').closest('summary')).toHaveTextContent('1');
+  const docsTab = (): HTMLElement => screen.getByRole('button', { name: /文档阅读/ });
+  expect(within(docsTab()).getByText('1')).toBeVisible();
+
+  // The archive carries its own count and stays closed until it is asked for.
+  const archive = within(tree).getByRole('button', { name: '已废弃 / 归档 (2)' });
+  expect(archive).toHaveAttribute('aria-expanded', 'false');
+  await user.click(archive);
+  const archivedRow = within(tree).getByRole('button', { name: /旧版手册/ });
+  expect(archivedRow).toBeVisible();
+  expect(within(tree).getByRole('button', { name: /更旧手册/ })).toBeVisible();
+  // A page with superseded_by names its replacement readably, and is still openable.
+  expect(within(archivedRow).getByText('替代页：现行手册')).toBeVisible();
+  await user.click(archivedRow);
+  expect(await screen.findByRole('heading', { level: 3, name: '旧版手册' })).toBeVisible();
+  expect(service.reads).toContain('/api/wiki/vaults/v1/page?page_id=old');
+
+  // 含已废弃 folds them back into their folders; nothing is hidden, so the archive goes and the
+  // counts follow the rows that are shown.
+  await user.click(screen.getByRole('checkbox', { name: '含已废弃' }));
+  expect(within(tree).queryByRole('button', { name: '已废弃 / 归档 (2)' })).toBeNull();
+  expect(within(tree).getByRole('button', { name: /更旧手册/ })).toBeVisible();
+  expect(within(tree).getByText('目录 · a/').closest('summary')).toHaveTextContent('2');
+  expect(within(docsTab()).getByText('3')).toBeVisible();
+});
+
+test('a deprecated page never wears the 常驻 badge, in the tree or in its header', async () => {
+  const user = userEvent.setup();
+  mount({ vaultId: 'v1' }, pageService([livePage, archivedPage, droppedPage]));
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  const tree = wikiTree();
+
+  // An active resident page still says so: the rule is "not for a page that is not active".
+  expect(within(within(tree).getByRole('button', { name: /现行手册/ })).getByText('常驻')).toBeVisible();
+
+  // Its frontmatter says `loading: resident`, and it is not active: no badge, only its status.
+  await user.click(screen.getByRole('checkbox', { name: '含已废弃' }));
+  const deprecatedRow = within(tree).getByRole('button', { name: /旧版手册/ });
+  expect(within(deprecatedRow).getByText('已废弃')).toBeVisible();
+  expect(within(deprecatedRow).queryByText('常驻')).toBeNull();
+
+  await user.click(deprecatedRow);
+  const header = (await screen.findByRole('heading', { level: 3, name: '旧版手册' })).closest('header')!;
+  expect(within(header).getByText('已废弃')).toBeVisible();
+  expect(within(header).queryByText('常驻')).toBeNull();
+});
+
+const linkBody = [
+  '见 [[retry]]、[[a/limits|配额]]、[[nope]] 和 [[old]]。',
+  '',
+  '```text',
+  '[[retry]]',
+  '```',
+  '',
+  '行内 `[[retry]]` 不是链接。',
+].join('\n');
+
+const linkPages = [
+  page('v1', 'home', '首页', 'index.md', { body: linkBody }),
+  page('v1', 'retry', '回调重试', 'retry.md'),
+  page('v1', 'limits', '接口配额', 'a/limits.md'),
+  page('v1', 'old', '历史手册', 'old.md', { status: 'deprecated', superseded_by: 'retry' }),
+];
+
+test('wikilinks resolve to titles and aliases, and keep their brackets inside code', async () => {
+  mount({ vaultId: 'v1' }, pageService(linkPages));
+  await screen.findByRole('heading', { level: 3, name: '首页' });
+
+  expect(screen.getByRole('link', { name: '回调重试' })).toHaveAttribute('href', '/wiki?vault=v1&page=retry');
+  expect(screen.getByRole('link', { name: '配额' })).toHaveAttribute('href', '/wiki?vault=v1&page=limits');
+  // A target the vault has not loaded keeps the words it was typed as, and is not a link.
+  expect(screen.queryByRole('link', { name: 'nope' })).toBeNull();
+  expect(document.querySelector('[data-wiki-link="nope"]')).toHaveTextContent('nope');
+  // A deprecated target still opens, and says so with what replaced it.
+  const deprecatedLink = screen.getByRole('link', { name: '历史手册' });
+  expect(deprecatedLink).toHaveAttribute('href', '/wiki?vault=v1&page=old');
+  expect(deprecatedLink).toHaveAttribute('title', '该页已废弃；替代页：回调重试');
+  // Only body text became a link: the fence and the inline code span keep their brackets.
+  expect(document.querySelectorAll('[data-wiki-link="retry"]')).toHaveLength(1);
+  expect(screen.getAllByText('[[retry]]').filter((node) => node.tagName === 'CODE')).toHaveLength(2);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The proposals view: what waits, what was decided, and one request to pass a batch.
+
+const proposal = (over: Partial<WikiProposal>): WikiProposal => ({
+  id: 'p1', created_at: '2026-11-05T00:00:00Z', vault_id: 'v1', project_id: null, page_id: 'retry',
+  path: 'retry.md', proposed_by: 'router', source: 'tool', base_commit: 'abcdef1234567890',
+  base_mutation_version: 1, branch_name: null, title: '提案', summary: '', new_content: '正文',
+  rationale: '', status: 'pending', status_reason: null, decided_at: null, decided_by: null,
+  applied_commit: null, ...over,
+});
+
+const pendingRetry = proposal({ id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案' });
+const pendingLimits = proposal({ id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案' });
+const appliedLimits: WikiProposal = {
+  ...pendingLimits, status: 'applied', applied_commit: 'fedcba9876543210', decided_at: '2026-11-06T00:00:00Z',
+};
+const appliedRetry: WikiProposal = {
+  ...pendingRetry, status: 'applied', applied_commit: 'abc1234567890abc', decided_at: '2026-11-06T01:00:00Z',
+};
+
+test('the proposals view opens on what waits, and applied proposals live under 历史记录', async () => {
+  const user = userEvent.setup();
+  mount({ vaultId: 'v1' }, pageService([livePage], [pendingRetry, appliedLimits]));
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  await user.click(screen.getByRole('button', { name: /修订提案/ }));
+
+  expect(await screen.findByText('回调重试提案')).toBeVisible();
+  expect(screen.queryByText('配额提案')).toBeNull();
+  expect(screen.getByRole('radio', { name: '待审批 (1)' })).toBeVisible();
+  // One pending proposal is not a batch: no 全部通过 button.
+  expect(screen.queryByRole('button', { name: /全部通过/ })).toBeNull();
+
+  await user.click(screen.getByRole('radio', { name: '历史记录 (1)' }));
+  expect(screen.getByText('配额提案')).toBeVisible();
+  expect(screen.queryByText('回调重试提案')).toBeNull();
+});
+
+test('全部通过 sends one request for the pending ids and keeps a stale reason visible', async () => {
+  const user = userEvent.setup();
+  let decided = false;
+  const service = mount({ vaultId: 'v1' }, ({ path, method }) => {
+    if (path === '/api/wiki/vaults/v1/proposals/approve' && method === 'POST') {
+      decided = true;
+      return {
+        results: [
+          { id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案', outcome: 'stale', reason: '页面已被他人改写' },
+          { id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案', outcome: 'approved', commit: 'fedcba9876543210' },
+        ],
+      };
+    }
+    if (path === '/api/wiki') {
+      return {
+        vaults: [vault('v1', '工程库')], projects: [],
+        proposals: decided ? [pendingRetry, appliedLimits] : [pendingRetry, pendingLimits],
+      };
+    }
+    if (path === '/api/wiki/vaults/v1/pages') return { pages: [livePage] };
+    if (path === '/api/wiki/vaults/v1/page?page_id=live') return livePage;
+    return undefined;
+  });
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  await user.click(screen.getByRole('button', { name: /修订提案/ }));
+  await user.click(await screen.findByRole('button', { name: '全部通过 (2)' }));
+
+  // Both lists refreshed: one proposal still waits, the approved one moved to the history.
+  await waitFor(() => expect(screen.getByRole('radio', { name: '待审批 (1)' })).toBeVisible());
+  expect(screen.getByRole('radio', { name: '历史记录 (1)' })).toBeVisible();
+  expect(screen.queryByText('配额提案')).toBeNull();
+
+  // One request, exactly the ids that were on screen, and the failure says which page and why.
+  const sent = service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/proposals/approve');
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.body).toEqual({ ids: ['p1', 'p2'] });
+  const failed = screen.getByText('1 条没能通过：').closest('[data-tone="failed"]')!;
+  expect(within(failed as HTMLElement).getByText('回调重试提案')).toBeVisible();
+  expect(within(failed as HTMLElement).getByText('页面已被他人改写')).toBeVisible();
+});
+
+test('a batch that goes through in full says so once, and leaves nothing to act on', async () => {
+  const user = userEvent.setup();
+  let decided = false;
+  const service = mount({ vaultId: 'v1' }, ({ path, method }) => {
+    if (path === '/api/wiki/vaults/v1/proposals/approve' && method === 'POST') {
+      decided = true;
+      return {
+        results: [
+          { id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案', outcome: 'approved', commit: 'abc12345' },
+          { id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案', outcome: 'approved', commit: 'def67890' },
+        ],
+      };
+    }
+    if (path === '/api/wiki') {
+      const proposals = decided
+        ? [appliedRetry, appliedLimits]
+        : [pendingRetry, pendingLimits];
+      return { vaults: [vault('v1', '工程库')], projects: [], proposals };
+    }
+    if (path === '/api/wiki/vaults/v1/pages') return { pages: [livePage] };
+    if (path === '/api/wiki/vaults/v1/page?page_id=live') return livePage;
+    return undefined;
+  });
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  await user.click(screen.getByRole('button', { name: /修订提案/ }));
+  await user.click(await screen.findByRole('button', { name: '全部通过 (2)' }));
+
+  expect(await screen.findByText('已全部通过并写入 Git：2 条。')).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('radio', { name: '待审批 (0)' })).toBeVisible());
+  expect(screen.getByText('当前没有待处理的 Wiki 修订提案。')).toBeVisible();
+  expect(screen.queryByText(/没能通过/)).toBeNull();
+  expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/proposals/approve')).toHaveLength(1);
 });

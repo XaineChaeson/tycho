@@ -6751,6 +6751,18 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
       },
     },
+    // Approving a whole queue in one request: the console asks for the pending proposals it is
+    // showing, and each answer says which one landed and which one was left behind. One request,
+    // one pass, one notice — not a waterfall of N approvals that the owner watches arrive.
+    {
+      method: 'POST', path: '/api/wiki/vaults/:id/proposals/approve', outside: true,
+      handle: async ({ request, response, params: [id] }) => {
+        const body = await readJson(request);
+        const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.trim() !== '') : [];
+        if (ids.length === 0) throw new InputError('请给出要通过的修订提案编号');
+        sendJson(response, 200, await ledger.wiki.approveProposals(id!, ids, { actor: CONSOLE_ACTOR }));
+      },
+    },
     // A project's context: the Wiki and skills its grants and machines make effective.
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,

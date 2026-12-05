@@ -1768,7 +1768,7 @@ function CollaborationTab({ id, project }: { id: string; project: Project | unde
   return (
     <>
       <ProjectBar id={id} project={project} />
-      <PageBody width="wide">
+      <PageBody width="full">
         <ProjectCollaboration projectId={id} />
       </PageBody>
     </>

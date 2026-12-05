@@ -169,6 +169,41 @@ review_after: 2027-03-01
 
 EU 集群大促期间如需临时缩短回调窗口，必须同步调整下游限流配额，切勿单方面把上限压低到 30 秒以内。
 `,
+    // Two pages that are no longer in force: the reader keeps them out of the tree and out of the
+    // counts until the owner asks for them, and one of them is also a resident page, which is the
+    // pair of facts a deprecated page must never carry at once.
+    'domains/payments/webhook-retry-legacy.md': `---
+id: domains/payments/webhook-retry-legacy
+title: Webhook 重试策略（旧版）
+owner: payments-team
+scope: payments
+status: deprecated
+superseded_by: domains/payments/webhook-backoff
+search_phrases:
+  - 旧重试策略
+review_after: 2026-09-01
+---
+
+# Webhook 重试策略（旧版）
+
+此规范已被 [[domains/payments/webhook-backoff]] 取代：旧版按固定 30 秒间隔重试，无上限、无抖动，在下游恢复时会造成重试洪峰。
+
+保留本文仅作为历史依据：排查 2026 年之前的回调堆积工单时，需按此处的固定间隔口径核对现场。
+`,
+    'env/legacy-proxy-notes.md': `---
+id: env/legacy-proxy-notes
+title: 内网代理出口（旧记录）
+owner: platform-team
+scope: global
+status: deprecated
+loading: resident
+superseded_by: env/workstation-topology
+---
+
+# 内网代理出口（旧记录）
+
+这里曾记录旧的代理出口与本地端口约定，已由 [[env/workstation-topology]] 全面取代，不再随轮次注入。
+`,
     'playbooks/cross-model-review.md': `---
 id: playbooks/cross-model-review
 title: 跨模型独立审阅标准流程
@@ -613,6 +648,10 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       auto_push: true,
       default_access: 'all_projects',
       default_path_prefixes: ['env/', 'playbooks/', 'projects/{project_slug}/'],
+      // No `defaultWritePolicy`: the vault takes the service's own default (`auto_commit`), so the
+      // demo shows real 一键 Revert-able history. `domains/` is the one directory the owner holds
+      // for review, which is what keeps a review queue on this page.
+      writeRules: [{ prefix: 'domains/', policy: 'propose' }],
       autoSync: true,
     }, USER);
     await ledger.wiki.grantProject(demoVault.id, {
@@ -636,6 +675,49 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       proposed_by: 'codex @ linux-gpu-01',
       source: 'mcp',
     }, USER);
+    // A second revision waiting on the same directory, so the owner has a queue rather than one
+    // decision: 「全部通过 (2)」 is a real action here, and one approval never stands in for two.
+    await ledger.wiki.proposeUpdate({
+      vault_id: demoVault.id,
+      path: 'domains/payments/idempotency-key-rotation.md',
+      new_content: `---
+id: domains/payments/idempotency-key-rotation
+title: 幂等键轮换与回填
+owner: payments-team
+scope: payments
+status: draft
+---
+
+# 幂等键轮换与回填
+
+轮换联合幂等键时先双写 \`(source_id, event_id)\` 与 \`(source_id, event_id_v2)\` 至少一个结算周期，再停写旧键。
+
+回填脚本必须可重入：按 \`event_id\` 分桶，单批不超过 50,000 行，失败即整批回滚。
+`,
+      rationale: '新增幂等键轮换与回填流程（草案，待主人核定后并入 [[domains/payments/webhook-backoff]]）',
+      base_commit: demoVault.published_commit,
+      base_mutation_version: 0,
+      proposed_by: '主人',
+      source: 'console',
+    }, USER);
+    // One revision on a directory that commits at once: the demo shows what 一键 Revert undoes, and
+    // the 历史记录 segment is not empty beside the queue.
+    const currentPlaybook = await ledger.wiki.readPage(demoVault.id, 'playbooks/cross-model-review');
+    const rawPlaybookMd = readFileSync(join(demoWikiDir, 'playbooks', 'cross-model-review.md'), 'utf8');
+    const landedPlaybook = await ledger.wiki.proposeUpdate({
+      vault_id: demoVault.id,
+      path: 'playbooks/cross-model-review.md',
+      new_content: rawPlaybookMd.replace(
+        '3. **知识沉淀**',
+        '- **证据留档**：审阅意见与原始证据一并留档，便于事后复核。\n3. **知识沉淀**',
+      ),
+      rationale: '补充「证据留档」一条（命中默认 auto_commit，直接成为一次可 Revert 的提交）',
+      base_commit: currentPlaybook.commit_sha,
+      base_mutation_version: currentPlaybook.mutation_version,
+      proposed_by: '主人',
+      source: 'console',
+    }, USER);
+    if (landedPlaybook.status !== 'applied') throw new Error('演示种子：默认写策略应让 playbooks/ 的修订直接提交');
     await ledger.wiki.patrolAll(USER, { syncRemote: false });
 
     const from30d = new Date(nowDate.getTime() - 30 * 86400_000).toISOString();
@@ -1269,6 +1351,29 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (v && Array.isArray(v.grants)) v.grants = v.grants.filter(g => g.project_id !== pid);
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ ok: true });
+    }
+    // The one-request batch approval the Proposals page offers when more than one revision waits.
+    const wikiBatchApproveMatch = method === 'POST'
+      && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/proposals\\/approve$/.exec(parsed.pathname);
+    if (wikiBatchApproveMatch) {
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const wikiBox = db['/api/wiki'];
+      const results = ids.map((propId: string) => {
+        const prop = (wikiBox?.proposals || []).find(p => p.id === propId);
+        if (!prop) return { id: propId, page_id: '', path: '', title: propId, outcome: 'failed', reason: '提议不存在' };
+        const identity = { id: prop.id, page_id: prop.page_id, path: prop.path, title: prop.title };
+        if (prop.status !== 'pending') {
+          return { ...identity, outcome: prop.status === 'stale' ? 'stale' : 'failed',
+            reason: prop.status_reason || '该提议状态为 ' + prop.status + '，无法再处理' };
+        }
+        prop.status = 'applied';
+        prop.decided_at = new Date().toISOString();
+        prop.decided_by = 'owner';
+        prop.applied_commit = (prop.applied_commit || '0000000000000000000000000000000000000000').slice(0, 40);
+        return { ...identity, outcome: 'approved', commit: prop.applied_commit, pushed: false };
+      });
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ results });
     }
     const wikiPropDecMatch = method === 'POST' && /^\\/api\\/wiki\\/proposals\\/([^/]+)\\/decide$/.exec(parsed.pathname);
     if (wikiPropDecMatch) {

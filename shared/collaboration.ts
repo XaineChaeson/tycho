@@ -1,17 +1,24 @@
 // What a project's context view reads: the Wiki vaults its grants reach, the pages and skills
 // that apply to it, and the skills its authorized machines report. Every field is derived from the
 // Wiki, dispatch and machine scopes at read time; nothing here is a second store of them.
-import type { WikiLoading, WikiWriteGovernance, WikiWritePolicy } from './wiki.ts';
+import type { WikiLoading, WikiPageStatus, WikiWriteGovernance, WikiWritePolicy } from './wiki.ts';
 import type { NodeLocalSkillSummary } from './node-protocol.ts';
 
-// One Wiki page as the context view lists it, without its body: identity, where it is read, and
-// the machines its frontmatter names (null when it names none).
+// One Wiki page as the context view lists it, without its body: identity, where it is read, how
+// much text it carries at the frozen commit, and the machines its frontmatter names (null when it
+// names none). Resident and on-demand pages are the same thing here, so the two lists can never
+// disagree about a page's title, size or review date.
 export interface ContextWikiPage {
   page_id: string;
   path: string;
   title: string;
   summary: string;
   cite: string;
+  loading: WikiLoading;
+  status: WikiPageStatus;
+  review_after: string | null;
+  // Bytes of the page's own text at the frozen commit: what the brief's budget is spent on.
+  bytes: number;
   machines: string[] | null;
 }
 
@@ -50,7 +57,7 @@ export interface ProjectKnowledgeAccess {
     write_policy: WikiWritePolicy;
     write_rules: WikiWriteGovernance['writeRules'];
     page_count: number | null;
-    resident: { page_id: string; path: string; title: string; summary: string; cite: string }[];
+    resident: ContextWikiPage[];
     on_demand_pages: ContextWikiPage[];
     on_demand: number | null;
     sync_error: boolean;

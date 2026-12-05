@@ -81,7 +81,10 @@ test('project collaboration counts authorized pages at the grant commit and list
   assert.ok(view);
   assert.deepEqual([view.effective_commit, view.page_count, view.on_demand], [pin, 3, 2]);
   assert.deepEqual(view.resident, [{ page_id: 'resident', path: ownRoom + 'old.md', title: 'Old resident',
-    summary: 'Project instructions', cite: wikiCitation(vault.id, 'resident', pin) }]);
+    summary: 'Project instructions', cite: wikiCitation(vault.id, 'resident', pin),
+    // A resident page carries the same facts an on-demand one does, plus the byte count the brief's
+    // budget is spent on. `Body only` is the page's whole body at the pinned commit.
+    loading: 'resident', status: 'active', review_after: null, bytes: 9, machines: null }]);
   // Every on-demand page the project may read is listed, with where it sits and which machines its
   // frontmatter names; none of it is another project's room.
   assert.equal(view.on_demand_pages.length, view.on_demand);
@@ -92,7 +95,9 @@ test('project collaboration counts authorized pages at the grant commit and list
   }
   assert.deepEqual(view.effective_path_prefixes, []);
   assert.equal(view.all_shared_paths, true);
-  assert.deepEqual([view.grant.can_propose, view.grant.read_all_rooms, view.own_room_writable, view.write_policy], [false, false, true, 'propose']);
+  // The vault's own default is the service's new-vault default: a write lands at once and stays a
+  // revertible Git commit.
+  assert.deepEqual([view.grant.can_propose, view.grant.read_all_rooms, view.own_room_writable, view.write_policy], [false, false, true, 'auto_commit']);
   assert.deepEqual(view.write_rules, [{ prefix: ownRoom, policy: 'auto_commit' }]);
   assert.equal(view.sync_error, true);
   assert.equal(view.push_error, true);

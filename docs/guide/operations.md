@@ -137,6 +137,16 @@ v64 给 Wiki 授权加一列 `wiki_grant.read_all_rooms`（`INTEGER NOT NULL DEF
 
 要回退，请停服并把 `<dataDir>/ledger.before-v64.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v64 账本，升级过的账本不是回退路径。回退会一并丢掉 `read_all_rooms` 这一列，所以回退前先记下哪些授权开着它。
 
+### 新库的默认写策略改为即时提交（不动账本）
+
+新登记的 Wiki 库默认 `auto_commit`：满足准入的写入立即成为一次 Git 提交，控制台一键 `Revert` 就能撤回。这是服务端建库时的默认值，**不是账本迁移**：`wiki_vault.default_write_policy` 列的定义与既有行的取值都没有改，已有库保持它们原来的策略，升级不会静默改写任何一份治理设置。
+
+想让新库回到「先审后写」，在 **知识库 › 写策略** 里把默认策略切成 `propose`；想只让某个目录等审批，加一条 `{prefix, policy: "propose"}` 规则即可。全局常驻页与未带任何基准的直接覆盖始终等审批，与默认策略无关。
+
+```json
+{"defaultWritePolicy":"auto_commit","writeRules":[{"prefix":"domains/","policy":"propose"}]}
+```
+
 ### 控制台自动检测与安全一键升级（推荐）
 
 主机默认每 6 小时自动向 GitHub Releases 检查最新的统一发行版（仅提示与校验，绝不会未经确认擅自升级；可在 **「设置 › 上线 › 主机自动检查更新的间隔」** 调整或填 `0` 关闭）。

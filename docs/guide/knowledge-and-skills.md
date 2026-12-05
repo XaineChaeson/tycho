@@ -32,7 +32,7 @@
 
 1. 空环境可直接使用数据目录的 `wiki/`，也就是「本地 Wiki」这份默认库（分支 `main`、对所有项目可读、目录前缀 `global/`、`projects/{project_slug}/`、`index.md`、`SCHEMA.md`），零配置开箱即用；这个目录里已经有别的东西就报错，不覆盖。也可把私有 GitHub / Git 仓库克隆到 `<dataDir>/wikis/<库编号>`（GitHub HTTPS 凭据通过一次性临时 `GIT_ASKPASS` 注入，不写入 `.git/config` 也不进备份），或直接登记主机上已有的本地 Git 目录。
 2. 直接从已发布提交的对象库（`git ls-tree` / `git show <commit>:<path>`）读取与建立 FTS5 索引，永远跳过未提交工作区与 `raw/` 草稿目录；页面的修订以内容摘要和修订号做页级 CAS。
-3. 写入按目录写策略决定：命中 `auto_commit` 即时提交（控制台可一键 Revert），否则入审批队列；开启自动推送后，主机会在提交后推送远端，启动时也会补推遗漏的本地发布提交。
+3. 写入按目录写策略决定：新库默认 `auto_commit`，命中即提交（控制台可一键 Revert）；把目录或整库设为 `propose` 则入审批队列。全局常驻页与未带基准的直接覆盖始终等审批。开启自动推送后，主机会在提交后推送远端，启动时也会补推遗漏的本地发布提交。
 
 ### 2. 推荐分层目录与 Frontmatter 规范
 
@@ -96,13 +96,17 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 
 ### 5. 安全修订提议与人类锁定保护
 
-默认修订策略 `propose` 要求主人审批。仓库治理设置支持 `defaultWritePolicy` 和按最长目录前缀匹配的 `writeRules`。获准写入的目录可设为 `auto_commit`，全局常驻页仍须审批。
+新登记的库默认 `auto_commit`：满足准入的写入立即成为一次 Git 提交，控制台里一键 `Revert` 就能撤回，无需先经主人审批。仓库治理设置支持 `defaultWritePolicy` 和按最长目录前缀匹配的 `writeRules`；要让某个目录（或整库）等主人审批，把它设为 `propose`。**全局常驻页（`loading: resident` 且属于全库共享页）和未带任何基准的直接覆盖始终走 `propose`**，与库的默认策略无关。
 
-主人在已登录的控制台会话中，通过 `PATCH /api/wiki/vaults/:id` 更新写策略。例如，以下配置仅允许 `playbooks/drafts/` 自动提交。需要撤销时，向同一仓库的 `POST /api/wiki/vaults/:id/revert` 提交 `{"commit":"完整提交号"}`，Git 历史会追加一条反向提交。
+已有库保持它们自己的 `default_write_policy`，升级不会静默改动：在 **知识库 › 写策略** 页把默认策略改成 `propose` 或 `auto_commit` 即可。
+
+主人在已登录的控制台会话中，通过 `PATCH /api/wiki/vaults/:id` 更新写策略。例如，以下配置让 `domains/` 下的修订等主人审批，其余目录照旧即时提交。需要撤销时，向同一仓库的 `POST /api/wiki/vaults/:id/revert` 提交 `{"commit":"完整提交号"}`，Git 历史会追加一条反向提交。
 
 ```json
-{"defaultWritePolicy":"propose","writeRules":[{"prefix":"playbooks/drafts/","policy":"auto_commit"}]}
+{"defaultWritePolicy":"auto_commit","writeRules":[{"prefix":"domains/","policy":"propose"}]}
 ```
+
+在 **知识库 › 修订提案** 页，待审批与历史提交分成两段：待审批超过一条时顶部提供 **全部通过**，一次请求逐条走同一套页级 CAS，结果按条列出已通过、过期与失败，其中一条过期不会挡住其余路径的提案。
 
 绑定远端时，空仓库接收本地分支。远端领先时本地快进，本地领先时绑定会保留待推送的提交。如果两边各有独立提交，绑定会报告分叉。请在保留两边历史的情况下手动合并，或选择空仓库后重试。
 

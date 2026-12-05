@@ -68,6 +68,19 @@ export function defaultVault(f: Fixture): Promise<WikiVault> {
   return f.ledger.wiki.ensureDefaultVault();
 }
 
+// A vault whose writes wait for review, whatever the service's own default is. A new vault now
+// commits straight away (the owner asked for that, with one-click revert behind it), so a test
+// about approval says so itself instead of inheriting a default it is not about. The own-room rule
+// `ensureDefaultVault` writes follows the default, so it is put back as well: these vaults behave
+// exactly as they did before that default changed.
+export async function proposeVault(f: Fixture): Promise<WikiVault> {
+  const vault = await defaultVault(f);
+  return f.ledger.wiki.updateVault(vault.id, {
+    defaultWritePolicy: 'propose',
+    writeRules: (vault.writeRules ?? []).map((rule) => ({ ...rule, policy: 'propose' as const })),
+  }, OWNER);
+}
+
 // One card, as the owner writes it. A page the vault's policy holds for review is approved in the
 // same call, so the caller gets a page in force; rewriting a card it already wrote compares against
 // what is published now, so it is an edit rather than a stale snapshot.

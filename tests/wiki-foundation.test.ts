@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { consoleApp } from './console-helpers.ts';
 import { until } from './cli-helpers.ts';
 import { fixture, USER } from './helpers.ts';
+import { proposeVault } from './wiki-seed.ts';
 import { callLibrary, createLibrary } from '../service/library.ts';
 import { type WikiVault, type WikiPage, type WikiProposal, parseWikiMarkdown, withWikiFrontmatter, wikiPathRoom, wikiProjectReachesPath } from '../shared/wiki.ts';
 
@@ -38,7 +39,7 @@ test('default vault and portable page metadata preserve project isolation', asyn
 test('sync upgrades a legacy v60 trimmed digest without expiring a pending page edit', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const v = await wiki.ensureDefaultVault();
+  const v = await proposeVault(f);
   const current = await wiki.readPage(v.id, 'index');
   const oldDigest = createHash('sha256').update(readFileSync(join(v.repo_path, 'index.md'), 'utf8').trimEnd()).digest('hex');
   f.force('UPDATE wiki_page SET content_sha256 = ? WHERE vault_id = ? AND path = ?', oldDigest, v.id, 'index.md');
@@ -52,7 +53,7 @@ test('sync upgrades a legacy v60 trimmed digest without expiring a pending page 
 test('approving one path leaves an independent pending edit open, and supersedes a competing creation by path', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await wiki.ensureDefaultVault();
+  const vault = await proposeVault(f);
   const index = await wiki.readPage(vault.id, 'index');
   const submit = (path: string, content: string, base?: typeof index) => wiki.submitUpdate({
     vault_id: vault.id, path, new_content: content, source: 'console', proposed_by: 'owner',
@@ -80,7 +81,7 @@ test('approving one path leaves an independent pending edit open, and supersedes
 test('approval uses the saved blob when an external edit was reverted before approval', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await wiki.ensureDefaultVault();
+  const vault = await proposeVault(f);
   const saved = await wiki.readPage(vault.id, 'index');
   const original = readFileSync(join(vault.repo_path, 'index.md'), 'utf8');
   // Git has restored the original blob while the index still describes the interim edit.
@@ -132,7 +133,7 @@ test('queued commits compare only the target page and enforce locks before CAS',
 test('pending independent approvals survive intervening commits and a revoked directory grant', async (t) => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const v = await wiki.ensureDefaultVault();
+  const v = await proposeVault(f);
   const prefix = 'domains/';
   const own = 'projects/' + f.projectId + '/';
   await wiki.grantProject(v.id, { project_id: f.projectId, path_prefixes: [prefix], can_propose: true }, USER);
@@ -197,11 +198,11 @@ test('failed background push preserves an applied proposal and records push_erro
 test('startup resumes interrupted writes, skips synchronized and disabled vaults, and preserves a fork', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const local = await wiki.ensureDefaultVault();
+  const local = await proposeVault(f);
   const clone = async (name: string, auto_push = true) => {
     const remote = join(f.dir, name + '.git');
     git(f.dir, 'clone', '--bare', local.repo_path, remote);
-    return (await wiki.createVault({ name, remote_url: pathToFileURL(remote).href, auto_push }, USER)).vault;
+    return (await wiki.createVault({ name, remote_url: pathToFileURL(remote).href, auto_push, defaultWritePolicy: 'propose' }, USER)).vault;
   };
   const fresh = await clone('fresh');
   const synced = await clone('synced');
@@ -480,7 +481,7 @@ test('frontmatter distinguishes YAML blanks from quoted text and edits metadata 
 test('MCP writes and legacy approvals share the frontmatter rules without relaxing write gates', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await wiki.ensureDefaultVault();
+  const vault = await proposeVault(f);
   await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
   const tools = createLibrary(f.ledger);
   const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER };

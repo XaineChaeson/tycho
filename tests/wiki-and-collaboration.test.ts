@@ -102,6 +102,9 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
     repo_path: repoDir,
     branch: 'main',
     description: '行情与集群共识 Wiki',
+    // This vault is about review: a proposal has to stay pending until it is approved. A new
+    // vault's own default is `auto_commit`; a test about approval says so itself.
+    defaultWritePolicy: 'propose',
   }, OWNER);
 
   assert.ok(sync);

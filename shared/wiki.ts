@@ -639,6 +639,45 @@ export function extractWikiLinks(body: string): string[] {
   return [...links].sort();
 }
 
+// A `[[target]]` or `[[target|alias]]` as plain text, split so a reader can turn it into
+// something clickable. The scan is the same pattern `extractWikiLinks` reads, so "this page
+// links to X" and "the reader can click X" can never drift apart. Only text nodes are ever
+// passed in, so brackets inside a fenced block or an inline code span are left alone.
+export type WikiLinkSegment = { text: string } | { target: string; label: string };
+
+export function splitWikiLinks(text: string): WikiLinkSegment[] {
+  const segments: WikiLinkSegment[] = [];
+  let last = 0;
+  for (const match of text.matchAll(WIKILINK_RE)) {
+    const at = match.index;
+    const parts = match[0].slice(2, -2).split('|');
+    const target = (parts[0] ?? '').split('#')[0]!.trim();
+    if (!target) continue;
+    const alias = parts.slice(1).join('|').trim();
+    if (at > last) segments.push({ text: text.slice(last, at) });
+    segments.push({ target, label: alias === '' ? target : alias });
+    last = at + match[0].length;
+  }
+  if (segments.length === 0) return [{ text }];
+  if (last < text.length) segments.push({ text: text.slice(last) });
+  return segments;
+}
+
+// One batch approval's outcome for one proposal. `stale` is the page having moved under the
+// proposal (service/wiki.ts's own `stale_snapshot`); `failed` is anything else, with the reason
+// kept so the owner sees which proposal was left behind and why.
+export interface WikiApprovalResult {
+  id: string;
+  page_id: string;
+  path: string;
+  title: string;
+  outcome: 'approved' | 'stale' | 'failed';
+  reason?: string;
+  commit?: string | null;
+  pushed?: boolean;
+  push_error?: string;
+}
+
 export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiMarkdown {
   const { meta, body, hasFrontmatter } = parseFrontmatter(rawContent);
   const strOf = (key: string): string => {

@@ -110,7 +110,10 @@ export function PageTabs({ label, tabs }: { label: string; tabs: { to: string; l
   );
 }
 
-const WIDTHS = { narrow: 'max-w-[760px]', default: 'max-w-[1040px]', wide: 'max-w-[1360px]' };
+// `full` is for a surface made of panes rather than a column of prose: it takes the whole window
+// up to a bound, and each pane inside caps its own reading measure. Everything that reads as one
+// column stays at `wide` or narrower.
+const WIDTHS = { narrow: 'max-w-[760px]', default: 'max-w-[1040px]', wide: 'max-w-[1360px]', full: 'max-w-[1680px]' };
 
 // The part of a page under its bar. A title, a path, a machine or a branch name can be one
 // long word: it breaks anywhere rather than push the page wider than the screen.
