@@ -54,7 +54,7 @@ import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } fro
 import { ulid } from './ids.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
-import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
@@ -1398,9 +1398,6 @@ function receiptWasUsed(exitCode: number | null, receipt: Receipt | null, stopIn
 const RELEASE_HANDLED_KEY = 'release_handled';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// The skills a Task names, in the order it named them.
-export const namedSkillsOf = (task: Pick<TaskRow, 'skills_json'>): string[] => (task.skills_json === null ? [] : (JSON.parse(task.skills_json) as string[]));
-
 export function openLedger(path: string, options: LedgerOptions = {}) {
   const dispatchListeners = new Set<(actions: readonly string[]) => void>();
   // Tests may arm a crash hook after the ledger opens.
@@ -1565,13 +1562,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     if (skillsDir === null) return [];
     return applicableDirectorySkills(skillsDir, readSkillRegistry(), projectId, machineId);
   }
-  function directorySkillEntry(id: string) {
-    if (skillsDir === null || !isDirectorySkillId(id)) return undefined;
-    const skill = scanSkillDirectory(skillsDir, readSkillRegistry()).skills.find(
-      (each) => each.id === id && each.binding.enabled,
-    );
-    return skill;
-  }
   // Bumped whenever the skills directory may have changed under a reader's feet, so a page that
   // cached a scan knows to read it again.
   let skillsDiskRevision = 0;
@@ -1687,23 +1677,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const model = executors[executor]?.tierForm?.parse(snapshot.tier_value.text)?.model.trim();
     return model === undefined || model === '' ? undefined : model;
   }
-  // The skills a Task names: a skill of this project's skills directory, whether global or bound
-  // to this project, without an artificial count cap. A named id that is not a skill of this
-  // project is refused here.
-  function namedSkills(ids: readonly unknown[] | undefined, projectId: string | null): string[] {
-    if (ids === undefined) return [];
-    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || id === '')) throw new InputError('skill_ids 要是技能编号的列表');
-    const unique = [...new Set(ids as string[])];
-    for (const id of unique) {
-      const skill = directorySkillEntry(id);
-      if (!skill) throw new InputError(`没有这个技能：${id}`);
-      if (skill.binding.project_ids !== null && (projectId === null || !skill.binding.project_ids.includes(projectId))) {
-        throw new InputError(`技能 ${id}“${skill.name}”不属于这个项目`);
-      }
-    }
-    return unique;
-  }
-
   // An override as it is stored: one of the tiers, and the reason if one was given. The
   // Router's tools insist on the reason; the owner may leave it out (§3.3).
   function overrideOf(override: TierOverrideInput | null | undefined): TierOverride | null {
@@ -4640,7 +4613,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return { message_id: msgId, truncated: compressed.truncated, original_chars: compressed.original_chars };
       });
     },
-    getDirectorySkillEntry: directorySkillEntry,
     // The directory skills one project x one machine may use, as one answer: a reader that has to
     // fold the registry's bindings itself would be a second way of reading them.
     applicableSkills: applicableAll,
@@ -5108,8 +5080,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // reported, checked where it lives (service/accept.ts). The binding itself is made
         // here from the files that registration holds and that commit.
         reviewOf?: { taskId: string; runId?: string; revision?: number; registration?: string; reviewed?: ReviewedCommit | null };
-        // The skills its rounds are to follow, given to them in full.
-        skillIds?: readonly string[];
         // The project source its rounds work on (docs/design/code-sources.md §1). Absent: the
         // project's default (the first), or null when targeting a machine whose default folder
         // lives elsewhere. Null: explicitly use Tycho's default empty task directory.
@@ -5196,12 +5166,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再创建任务`);
           leads.touchLeadActivity(effectiveLeadId, nowIso(), ctx);
         }
-        const skills = namedSkills(fields.skillIds, fields.projectId);
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
-          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, skills_json, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task (id, created_at, project_id, parent_id, title, goal, scope, acceptance, login_id, tier, tier_reason, priority, state, created_by, review_of_json, trigger_fire_id, landing_json, prefer_json, source_json, machine_id, pool_id, target_labels_json, prefer_machine_id, lead_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           nowIso(),
           fields.projectId,
@@ -5217,7 +5186,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ctx.actor,
           binding === null ? null : JSON.stringify(binding),
           origin,
-          skills.length === 0 ? null : JSON.stringify(skills),
           fields.landing === undefined ? null : landingJson(fields.landing),
           prefer === null ? null : JSON.stringify(prefer),
           source === null ? null : JSON.stringify(source),
@@ -5239,7 +5207,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(fields.onReady === undefined ? {} : { on_ready: fields.onReady }),
           ...(timeoutOverride === null ? {} : { timeout_ms: timeoutOverride }),
           ...(effectiveLeadId === null ? {} : { lead_id: effectiveLeadId }),
-          tier: fields.tier ?? binding?.tier ?? 'standard', independent_review: !!review, ...(skills.length ? { skills } : {}),
+          tier: fields.tier ?? binding?.tier ?? 'standard', independent_review: !!review,
           ...(source === null ? {} : { source: source.source_id }),
           ...(machineId === null ? {} : { machine_id: machineId }),
           ...(poolId === null ? {} : { pool_id: poolId }),
@@ -5272,9 +5240,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // Like the pin, it is not part of what the Task asks: no new revision.
         prefer?: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null;
         priority?: number;
-        // The skills its rounds follow, in full; an empty list names none. Part of what the
-        // Task asks, like its goal: changing it is a new revision.
-        skillIds?: readonly string[];
         // The project source it works on, moved to another item of the project's list or null
         // for Tycho's default empty task directory.
         sourceId?: string | null;
@@ -5337,13 +5302,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // Moving the pin checks the project's list as it stands now; a source removed since is
         // refused here, which is how the Router moves a stopped Task to one that is still there.
         const source = patch.sourceId === undefined ? undefined : pinSource(task.project_id, patch.sourceId, nextMachineId);
-        const { skillIds: _skills, prefer: _prefer, sourceId: _source, machineId: _machineId, poolId: _poolId, targetLabels: _targetLabels, preferMachineId: _preferMachineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
+        const { prefer: _prefer, sourceId: _source, machineId: _machineId, poolId: _poolId, targetLabels: _targetLabels, preferMachineId: _preferMachineId, timeoutMs: _timeoutMs, requeue: _requeue, ...rest } = patch;
         const timeoutOverride = patch.timeoutMs === undefined ? undefined : parseTaskTimeoutOverride(patch.timeoutMs);
         const next = { ...task, ...rest };
-        const skills = patch.skillIds === undefined
-          ? namedSkillsOf(task)
-          : namedSkills(patch.skillIds, task.project_id);
-        const skillsJson = skills.length === 0 ? null : JSON.stringify(skills);
         const sourceJson = source === undefined ? task.source_json : source === null ? null : JSON.stringify(source);
         const nextSource = sourceJson === null ? null : (JSON.parse(sourceJson) as TaskSource);
         if (source !== undefined && task.review_of_json !== null && sourceJson !== task.source_json) {
@@ -5360,18 +5321,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (isBlank(next.title) || isBlank(next.goal)) throw new InputError('标题和目标不能为空');
         const revised =
           next.goal !== task.goal || next.scope !== task.scope || next.acceptance !== task.acceptance
-          || skillsJson !== task.skills_json || sourceMoved || changingPolicy;
+          || sourceMoved || changingPolicy;
         // Settlement refusing the old receipt protects the ledger, but the Worker
         // would keep acting on the old brief; the stop has to come first.
         if (revised && (task.state === 'stopping' || activeRun(task))) {
-          throw new InputError(`任务 ${taskId} 正在执行，要改目标、范围、验收、点名的技能或代码来源请先中断`);
+          throw new InputError(`任务 ${taskId} 正在执行，要改目标、范围、验收或代码来源请先中断`);
         }
         const revision = revised ? task.revision + 1 : task.revision;
         const preferBefore = parseTaskPrefer(task.prefer_json);
         const preferJson = prefer === undefined ? task.prefer_json : prefer === null ? null : JSON.stringify(prefer);
         const preferChanged = prefer !== undefined && JSON.stringify(prefer) !== JSON.stringify(preferBefore);
         db.run(
-          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, tier = ?, tier_reason = ?, priority = ?, revision = ?, skills_json = ?, prefer_json = ?, source_json = ?, machine_id = ?, pool_id = ?, target_labels_json = ?, prefer_machine_id = ? WHERE id = ?',
+          'UPDATE task SET title = ?, goal = ?, scope = ?, acceptance = ?, login_id = ?, tier = ?, tier_reason = ?, priority = ?, revision = ?, prefer_json = ?, source_json = ?, machine_id = ?, pool_id = ?, target_labels_json = ?, prefer_machine_id = ? WHERE id = ?',
           next.title,
           next.goal,
           next.scope,
@@ -5381,7 +5342,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           patch.tierReason === undefined ? task.tier_reason : patch.tierReason,
           next.priority,
           revision,
-          skillsJson,
           preferJson,
           sourceJson,
           nextMachineId,

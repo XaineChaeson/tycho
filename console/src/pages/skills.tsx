@@ -94,7 +94,14 @@ export function SkillsPage() {
                       title={(
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold">{machine.host}</span>
-                          <Mono className="text-[11px]">{machine.id}</Mono>
+                          {machine.node.skill_projection ? (
+                            <>
+                              <Badge tone="success">{t('mach.nativeSkillsCount', { count: machine.node.skill_projection.linked })}</Badge>
+                              {machine.node.skill_projection.local > 0 && (
+                                <Badge tone="waiting">{t('mach.keptSkillsCount', { count: machine.node.skill_projection.local })}</Badge>
+                              )}
+                            </>
+                          ) : <Badge tone="ended">{t('proj.collab.nativeUnknown')}</Badge>}
                           <Badge tone={machine.node.connected ? 'success' : 'ended'}>
                             {machine.node.connected ? t('know.skills.machineOnline') : t('know.skills.machineOffline')}
                           </Badge>
@@ -102,7 +109,7 @@ export function SkillsPage() {
                       )}
                     >
                       {local.length === 0 ? (
-                        <Note className="mt-1.5 text-xs">{t('know.machine.noLocalSkills')}</Note>
+                        <Note className="mt-1.5 text-xs">{t(machine.node.local_skills === undefined ? 'know.machine.localSkillsUnreported' : 'know.machine.noLocalSkills')}</Note>
                       ) : (
                         <Rows className="mt-2">
                           <ul className="divide-y divide-border">
@@ -110,7 +117,7 @@ export function SkillsPage() {
                               <li key={skill.slug} className="flex flex-wrap items-baseline gap-2 px-3.5 py-2 text-xs">
                                 <Sparkles className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
                                 <span className="font-medium text-foreground">{skill.name}</span>
-                                <Mono className="text-[11px] text-muted-foreground">{`machine:${machine.id}:${skill.slug}`}</Mono>
+                                <Mono className="text-[11px] text-muted-foreground">{skill.slug}</Mono>
                                 {skill.description ? <span className="text-muted-foreground wrap-anywhere">{skill.description}</span> : null}
                               </li>
                             ))}

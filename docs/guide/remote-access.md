@@ -96,6 +96,8 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ---
 
+常驻直连节点默认把授权的全局技能接到本机原生目录。共享 HOME 可用 `--home-projection none` 保持用户管理，适用技能仍可随轮次读取。
+
 ## 方案 2：Tailscale / WireGuard 或局域网直连
 
 不想把控制台暴露到公网时，在主机登录控制台打开 **「设置 › 服务」**：

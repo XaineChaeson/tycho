@@ -132,13 +132,13 @@
 
 - **怎么选。** 派发前 `service/dispatcher.ts` 调 `fitWikiForRound`（`service/wiki-brief.ts`），按任务的项目、机器和分管的 `wiki_prefixes` 挑页面：非 `deprecated`、路径在库的生效前缀内、`projects` 匹配项目、机器的轮次只看 `machines` 不限或含自己的页面（`scoped`）。结果冻结进快照：`sections`、`files`、每份库的 `pins`（`runner/snapshot.ts` 的 `RoundWiki`）。项目为空的任务不拟合 Wiki；复核轮走它自己的绑定，也不夹带作者的报告。
 - **常驻与按需。** 常驻页正文进 brief 的 `## Wiki` 段；其余页只给一行目录（标题、引用、摘要），页面多到放不下时折成目录计数。这一轮有 Wiki MCP 时正文由工具按需读；没有 MCP 时，按需页正文另存成快照文件 `wiki/<哈希>.md`，目录行注明文件路径（`fitWikiForRound` 的 `hasWikiMcp` 分支）。
-- **技能。** 本项目×这台机器可用的目录技能由 `applicableDirectorySkills` 按 `skill_registry` 的绑定选出（`service/skill-catalog.ts`），`fitSkillsForRound` 把它拟进这一轮：常驻技能与任务点名的技能给全文，其余给一行目录行（指向快照里同名的 `skills/<slug>/SKILL.md`）；点名而机器已原生持有的按需技能只给一行「按原生调用」的提示，不重复贴正文。结果与 Wiki 那一路一起冻结进快照的 `sections` 与 `round_skills`。技能到机器走的是节点侧镜像：主机按机器范围发清单（`service/skill-bundles.ts` 的 `buildMachineSkillsManifest`，随节点 poll 的 `skills` 字段下发），机器的客户端写进执行器自己的技能目录（`node/skill-sync.ts`），执行器按自己的规则加载；节点上报的 `synced` 就是「这台机器已原生持有」的依据，未上报（机器刚接入、上报失败或客户端较旧）按未持有处理，正文照旧随轮送达。**机器镜像按机器过滤、不按项目**：项目范围只在这一轮的技能段里生效，别的项目的技能不会出现在这一轮的 `sections` 里。
-- **任务点名。** 总控的 `create_task` / `update_task` 带 `skill_ids`；账本的 `namedSkills` 只收本项目技能目录里存在、且项目范围允许的编号；派发只挑这台机器适用的技能集合与准备时一致的机器（`runner/runner.ts`）。点名后不再适用（退役、停用、被删，或已不在这台机器/这个项目的范围里）的技能由 `fitSkillsForRound` 从「任务点名的编号」与「这一轮真正可用的技能」两个集合里判定，交给 `runner/snapshot.ts` 在 brief 里明说「已跳过」；`round_skills.missing` 同一份决定也随快照留下，不从渲染出来的文字里反推。
+- **技能。** Host 用同一条规则授权节点清单与包下载。只有启用、项目范围为全局且机器绑定允许的技能进入共享 HOME。客户端增量拉包，Windows 用 junction，POSIX 用目录软链。镜像摘要记包，按执行器报告的 `native` 记已核实的入口。保留本机同名技能，缺链会在定期扫描时用原包修复。
+- **随轮交付。** 项目限定技能只按项目和机器绑定给授权轮次。未确认原生发现的执行器、禁用 HOME 投影的节点及桥接节点也从逐轮快照读取适用技能。全局技能的逐轮回退按需交付。按需项在 brief 给出路径，正文在 `skills/<slug>/SKILL.md`。需要冻结的机器范围随原材料入账。历史轮次继续读取当时冻结的 brief 和技能文件。
 - **四个预算。** 都登记成设置项，按 UTF-8 字节或字符算最终生成的输入（`service/wiki-limits.ts` 把三个 KiB 项换成字节）：
 
   | 设置项 | 默认值 | 管什么 |
   |---|---|---|
-  | `wiki.briefLimitKb` | 24 | brief 里的 Wiki 常驻正文与目录，以及技能段（常驻与点名的技能全文）；两段合起来算一个预算 |
+  | `wiki.briefLimitKb` | 24 | brief 里的 Wiki 常驻正文与目录，以及技能段（常驻技能正文与按需目录）；两段合起来算一个预算 |
   | `wiki.snapshotLimitKb` | 512 | 快照里的 Wiki 页面文件与技能正文文件合计 |
   | `wiki.entryLimitKb` | 32 | 单篇页面或单份技能在这一轮副本里的正文；写入的硬上限是 256 KiB |
   | `wiki.catalogTriggerMaxChars` | 120 | 目录行里摘要保留的字符数 |
@@ -210,7 +210,7 @@
 
 ## 第 1 步落地：Wiki 的形状
 
-账本 v61 的对象就是 §1 那六个：`wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_proposal` / `skill_source`，加上技能目录与 `skill_registry` 绑定。库的默认库标记、写策略和页面的作用域都是列；任务多一列 `skills_json` 记点名的技能（`namedSkillsOf`）；`project_lead` 的读范围列叫 `wiki_prefixes_json`。审计动作是 `wiki.vault_create` / `wiki.vault_update` / `wiki.vault_delete`、`wiki.grant_set` / `wiki.grant_revoke`、`wiki.sync` / `wiki.push` / `wiki.patrol`、`wiki.propose` / `wiki.proposal_apply` / `wiki.proposal_reject`。
+账本 v61 的对象就是 §1 那六个：`wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_proposal` / `skill_source`，加上技能目录与 `skill_registry` 绑定。库的默认库标记、写策略和页面的作用域都是列；历史任务的 `skills_json` 保留原文；`project_lead` 的读范围列叫 `wiki_prefixes_json`。审计动作是 `wiki.vault_create` / `wiki.vault_update` / `wiki.vault_delete`、`wiki.grant_set` / `wiki.grant_revoke`、`wiki.sync` / `wiki.push` / `wiki.patrol`、`wiki.propose` / `wiki.proposal_apply` / `wiki.proposal_reject`。
 
 读取只有两条路，说的是同一个索引：`service/library.ts` 的四个工具按库和前缀查 `wiki_page`；`service/wiki.ts` 的 `readPageForSession` / `readPage` 核对授权后读固定提交的 Git blob（`pagesAtCommit` 加 `git cat-file`）。
 
@@ -231,7 +231,7 @@
 - **目录技能与 Git 技能源。** `skill_source` 是另一个对象：远端仓库、分支、子路径、包含的 slug 和自动同步间隔（`shared/skill-sources.ts`）。`syncSource` clone 或拉取到 `<dataDir>/skill-sources/<编号>`，把发现的 `<slug>/SKILL.md` 用软链（Windows 上是目录联接）投进 `<dataDir>/skills/<slug>`；本地已有同名真实目录、或这个 slug 已被别的技能源托管，就列为跳过并写明原因，不覆盖（`service/skill-sources.ts` 的 `projectSkills`）。手动同步、定时轮询和 GitHub push webhook 走同一段（`syncMatchingGithubPush`）。
 - **执行器自己装的技能**是机器的本机技能，按机器各算一条，不属账本；控制台的 `@` 菜单按来源分开（`service/composer-refs.ts` 的 `host:` 与 `machine:`）。
 - **谁可用。** `applicableDirectorySkills` 按绑定选出项目×机器可用的技能，全局在前、项目在后；`machine_ids` 为空是失败关闭，绑的机器没了就停用，不扩成所有机器（`service/ledger.ts` 的 `putSkillBinding`）。
-- **点名与材料。** 任务用 `skill_ids` 点名（§4.1）；控制台的 `@` 菜单里技能、Wiki 页面、任务、机器、算力池各成一组，`@知识` / `@knowledge` 指到 Wiki 页面那一组（`service/composer-refs.ts` 的 `COMPOSER_CATALOGUE_GROUPS`、`shared/composer-references.ts`）。
+- **聊天引用。** `/` 菜单列出项目可用的技能，也按来源列出机器自有技能。引用传达主人希望使用的技能和来源，授权和加载由实际范围决定。
 
 ## 附：组织的依据
 
@@ -250,7 +250,7 @@
 
 项目移交包只装账本自己的行和登记文件（`service/project-home-transfer.ts` 的 `exportBundle`），不带知识。知识是主机数据目录里的 Git Wiki：页面的 `projects` / `machines` / `loading` 是页面自己的 frontmatter，库的发布提交在它自己的 Git 历史里；技能是主机技能目录里的文件加 `skill_registry` 绑定。两者都不随包搬。
 
-- **移交前先解绑。** `requirePortable` 拒绝带着登录、机器、优先登录或点名技能的任务（`task.skills_json` 非空就走不了），也不接受工作绑着本机代码目录这类依赖。
+- **移交前先解绑。** `requirePortable` 拒绝带着登录、机器或优先登录的任务，也不接受工作绑着本机代码目录这类依赖。
 - **接管方按自己的主机选。** 目标服务的知识是它自己的库和授权（`wiki_grant`、库的默认访问与项目自己的房间），技能是它自己技能目录里的文件加绑定；不继承源服务的在途执行权，也不把源项目的页面当作全局现行页面。
 - **历史照原样留。** 结束轮次的快照、正式报告和旧绑定随账本行移交，不改写；已经存在的正式报告不能在迁移时丢掉。
 - **旧格式的包**（v1）导出仍拒绝快照里带着旧知识或技能材料的轮次；新格式（v2）不再看这些历史字段。

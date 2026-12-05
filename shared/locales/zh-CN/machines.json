@@ -9,7 +9,7 @@
   "mach.viewSwitchLabel": "机器视图切换",
   "mach.cardAriaLabel": "机器 {id}",
   "mach.endsLabel": "结束情况",
-  "mach.localSkillsLink": "本机私有技能（{count}）· 在知识页查看",
+  "mach.localSkillsLink": "机器自有技能 {count} 项 · 在技能页查看",
   "mach.state.connected": "已连接",
   "mach.state.neverSeen": "未连接：尚未收到心跳消息",
   "mach.state.lastSeen": "已断开：上次在线 {at}",
@@ -395,5 +395,7 @@
   "mach.exec.needsLogin": "需要登录本机 CLI 或添加托管账号",
   "mach.exec.localStatus": "本机登录 · {status}",
   "mach.pool.versionFilter": "按版本状态筛选成员",
-  "mach.pool.allVersions": "全部版本状态 · {count}"
+  "mach.pool.allVersions": "全部版本状态 · {count}",
+  "mach.nativeSkillsCount": "原生技能 {count} 项",
+  "mach.keptSkillsCount": "保留本机同名技能 {count} 项"
 }

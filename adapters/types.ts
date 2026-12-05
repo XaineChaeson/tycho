@@ -368,6 +368,8 @@ export interface Adapter {
   // Absent when any version of its command will do.
   minVersion?: MinVersion;
   home: { env?: string; dir: string };
+  // Path relative to this adapter's effective machine home. Managed account homes may be isolated.
+  nativeSkills: { path: readonly string[]; managed: boolean } | null;
   // Its own notes across sessions. Absent is the same as 'unknown'.
   memory?: ExecutorMemory;
   // How each kind of its own configuration on a machine is listed. Absent: none can be.

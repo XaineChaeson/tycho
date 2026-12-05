@@ -26,6 +26,7 @@ import { NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX } from '../shared/node
 import { computeManifestDigest, computeSkillBundleDigest, decodeTarGz } from '../service/skill-bundles.ts';
 import { isUnsafeSlug } from '../service/skill-catalog.ts';
 import { envHome } from '../shared/env-home.ts';
+import { ADAPTERS } from '../adapters/all.ts';
 
 interface LocalMirrorState {
   manifest_digest: string;
@@ -38,6 +39,7 @@ export interface SyncNodeSkillsOptions {
   manifest: NodeSkillsManifest;
   fetchBundle: (slug: string) => Promise<Buffer>;
   linkDirs?: readonly string[];
+  nativeDirs?: Readonly<Record<string, string>>;
   skipLinkDirs?: readonly string[];
 }
 
@@ -77,7 +79,7 @@ function pathExistsNoFollow(target: string): boolean {
 function isRegularSkillDir(dirPath: string): boolean {
   const st = lstatSync(dirPath, { throwIfNoEntry: false });
   if (st === undefined || st.isSymbolicLink() || !st.isDirectory()) return false;
-  return existsSync(join(dirPath, 'SKILL.md'));
+  return statSync(join(dirPath, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 function removeLinkOnly(linkPath: string): void {
@@ -122,13 +124,7 @@ function isLinkPointingInto(linkPath: string, mirrorDir: string, mirrorRealRoot:
 
 function isLinkPointingToTarget(linkPath: string, expectedTarget: string): boolean {
   const direct = readLinkResolvedTarget(linkPath);
-  if (direct === null) return false;
-  if (normalizeForCompare(direct) === normalizeForCompare(expectedTarget)) return true;
-  try {
-    return normalizeForCompare(realpathSync(linkPath)) === normalizeForCompare(realpathSync(expectedTarget));
-  } catch {
-    return false;
-  }
+  return direct !== null && normalizeForCompare(direct) === normalizeForCompare(expectedTarget);
 }
 
 function loadLocalState(mirrorDir: string): LocalMirrorState {
@@ -222,14 +218,16 @@ function findPrevManagedSlugs(links: Record<string, string[]>, linkDir: string):
   return [...found];
 }
 
-export function defaultExecutorSkillDirs(env?: NodeJS.ProcessEnv, home?: string): string[] {
-  const resolvedHome = home ?? envHome(env);
-  return [
-    join(resolvedHome, '.agents', 'skills'),
-    join(resolvedHome, '.claude', 'skills'),
-    join(resolvedHome, '.codex', 'skills'),
-    join(resolvedHome, '.gemini', 'config', 'skills'),
-  ];
+export function nativeExecutorSkillDirs(env: NodeJS.ProcessEnv, home = envHome(env)): Record<string, string> {
+  return Object.fromEntries(Object.entries(ADAPTERS).flatMap(([executor, adapter]) => {
+    if (adapter.nativeSkills === null) return [];
+    const override = adapter.home.env === undefined ? undefined : env[adapter.home.env]?.trim();
+    return [[executor, resolve(override || join(home, adapter.home.dir), ...adapter.nativeSkills.path)]];
+  }));
+}
+
+export function defaultExecutorSkillDirs(env: NodeJS.ProcessEnv = {}, home = envHome(env)): string[] {
+  return [join(home, '.agents', 'skills'), ...Object.values(nativeExecutorSkillDirs(env, home))];
 }
 
 export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<NodeSkillsReport> {
@@ -319,6 +317,7 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      nextItems[oldSlug] = localState.items[oldSlug]!;
       errors.push(`清理已移除技能 ${oldSlug} 失败：${message}`);
     }
   }
@@ -337,8 +336,11 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
     skipDirSet.has(normalizeForCompare(dir)) || skipDirSet.has(normalizeForCompare(realpathOrResolve(dir)));
 
   const nextLinks: Record<string, string[]> = {};
-  const activeMirrorSlugs = Object.keys(nextItems).sort(compareCodePoint);
+  const activeMirrorSlugs = Object.keys(nextItems).filter((slug) => desiredSlugs.has(slug)).sort(compareCodePoint);
   const visitedLinkDirKeys = new Set<string>();
+  const native: NonNullable<NodeSkillsReport['native']> = Object.fromEntries(
+    Object.keys(options.nativeDirs ?? {}).map((executor) => [executor, { linked: [], local: [] }]),
+  );
 
   for (const rawLinkDir of options.linkDirs ?? []) {
     const linkDir = resolve(rawLinkDir);
@@ -350,6 +352,7 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
 
     const prevManaged = new Set<string>(findPrevManagedSlugs(localState.links, linkDir));
     const managedNow: string[] = [];
+    const localNow: string[] = [];
 
     for (const slug of activeMirrorSlugs) {
       const target = join(mirrorDir, slug);
@@ -362,76 +365,70 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
           symlinkSync(target, linkPath, dirLinkType());
           managedNow.push(slug);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          addSkipped(slug, `创建链接失败：${message}`);
+          addSkipped(slug, `创建链接失败：${(err as NodeJS.ErrnoException).code ?? '未知错误'}`);
         }
         continue;
       }
 
       if (!st.isSymbolicLink()) {
-        // Real user-owned directory or file — never overwrite or delete.
         addSkipped(slug, '本地已存在非托管目录，已保留');
+        if (readSkillHead(join(linkPath, 'SKILL.md')) !== null) localNow.push(slug);
         continue;
       }
 
-      const pointsIntoMirror = isLinkPointingInto(linkPath, mirrorDir, mirrorRealRoot);
-      if (pointsIntoMirror) {
-        if (!isLinkPointingToTarget(linkPath, target)) {
-          try {
-            removeLinkOnly(linkPath);
-            symlinkSync(target, linkPath, dirLinkType());
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            addSkipped(slug, `更新链接失败：${message}`);
-            continue;
-          }
-        }
+      if (isLinkPointingToTarget(linkPath, target)) {
         managedNow.push(slug);
       } else {
-        // External symlink/junction not managed by Tycho — never overwrite or delete.
         addSkipped(slug, '本地已存在其他链接，已保留');
+        if (!isLinkPointingInto(linkPath, mirrorDir, mirrorRealRoot)
+          && readSkillHead(join(linkPath, 'SKILL.md')) !== null) localNow.push(slug);
       }
     }
 
     // Prune links we previously created in this linkDir for removed slugs.
     for (const oldSlug of prevManaged) {
-      if (Object.hasOwn(nextItems, oldSlug) || isUnsafeSlug(oldSlug)) continue;
+      if (desiredSlugs.has(oldSlug) || isUnsafeSlug(oldSlug)) continue;
       const linkPath = join(linkDir, oldSlug);
       const st = lstatSync(linkPath, { throwIfNoEntry: false });
-      if (st !== undefined && st.isSymbolicLink() && isLinkPointingInto(linkPath, mirrorDir, mirrorRealRoot)) {
+      if (st !== undefined && st.isSymbolicLink() && isLinkPointingToTarget(linkPath, join(mirrorDir, oldSlug))) {
         try {
           removeLinkOnly(linkPath);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          managedNow.push(oldSlug);
           errors.push(`清理旧链接 ${oldSlug} 失败：${message}`);
         }
       }
     }
 
+    for (const [executor, root] of Object.entries(options.nativeDirs ?? {})) {
+      if (normalizeForCompare(root) !== linkDirKey) continue;
+      native[executor] = { linked: managedNow.filter((slug) => synced.includes(slug)), local: localNow };
+    }
     if (managedNow.length > 0) {
       nextLinks[linkDir] = [...new Set(managedNow)].sort(compareCodePoint);
     }
   }
 
-  // Also prune removed slugs from any previously tracked linkDirs not in current options.linkDirs.
+  // A root dropped from the active configuration must stop exposing its old projections.
   for (const [prevDir, prevSlugs] of Object.entries(localState.links)) {
     const prevKey = normalizeForCompare(prevDir);
     if (visitedLinkDirKeys.has(prevKey)) continue;
-    if (shouldSkipLinkDir(prevDir)) continue;
+    if (shouldSkipLinkDir(prevDir)) {
+      nextLinks[prevDir] = prevSlugs;
+      continue;
+    }
     const remaining: string[] = [];
     for (const slug of prevSlugs) {
       if (isUnsafeSlug(slug)) continue;
-      if (Object.hasOwn(nextItems, slug)) {
-        remaining.push(slug);
-        continue;
-      }
       const linkPath = join(prevDir, slug);
       const st = lstatSync(linkPath, { throwIfNoEntry: false });
-      if (st !== undefined && st.isSymbolicLink() && isLinkPointingInto(linkPath, mirrorDir, mirrorRealRoot)) {
+      if (st !== undefined && st.isSymbolicLink() && isLinkPointingToTarget(linkPath, join(mirrorDir, slug))) {
         try {
           removeLinkOnly(linkPath);
-        } catch {
-          // Best-effort cleanup of stale link.
+        } catch (err) {
+          remaining.push(slug);
+          errors.push(`清理旧链接 ${slug} 失败：${(err as Error).message}`);
         }
       }
     }
@@ -467,6 +464,7 @@ export async function syncNodeSkills(options: SyncNodeSkillsOptions): Promise<No
   return {
     digest: reportDigest,
     synced: sortedSynced,
+    ...(options.nativeDirs === undefined ? {} : { native }),
     ...(skipped.length > 0 ? { skipped } : {}),
     ...(localSkills !== undefined ? { local_skills: localSkills } : {}),
     ...(errors.length > 0 ? { error: errors.join('；') } : {}),

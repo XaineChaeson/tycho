@@ -26,11 +26,8 @@ export interface ComposerSkillRef {
   // `ledger:<entry id>`, `host:<slug>` or `machine:<machine id>:<slug>`. Two machines that each
   // carry a skill of the same slug are two entries, not one.
   id: string;
-  // What a Task's `skill_ids` takes, when this skill is one the *host* can name: a ledger
-  // entry's id, or `dir-<slug>` for a skill in the host's own directory. Null for a skill that
-  // exists only on one machine, which no `skill_ids` can name: offering one would be offering
-  // an id that `create_task` refuses (docs/design/knowledge-and-skills.md §3).
-  ref_id: string | null;
+  // The retired task parameter, retained when reading a historical message.
+  ref_id?: string | null;
   // The directory name a skill is known by; null for a ledger entry.
   slug: string | null;
   title: string;
@@ -254,7 +251,7 @@ function normalizeReference(reference: ComposerReference): ComposerReference {
     case 'skill':
       return {
         ...reference,
-        ref_id: reference.ref_id ?? null,
+        ...(reference.ref_id === undefined ? {} : { ref_id: reference.ref_id }),
         slug: reference.slug ?? null,
         revision: reference.revision ?? null,
         machine_id: reference.machine_id ?? null,

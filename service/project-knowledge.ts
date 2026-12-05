@@ -7,14 +7,27 @@ import { projectSkillMachines } from './skill-catalog.ts';
 
 type KnowledgeNodes = Pick<Nodes, 'connected'> & Partial<Pick<Nodes, 'reportedSkills'>>;
 
-// What one machine's own skill report says about a host skill slug's native mirror. A machine that
-// has not reported since it was registered answers `unknown`, which is not the same as "it skipped
-// it". One mapping, shared with the console's context preview.
-export function skillNativeSync(report: NodeSkillsReport | null, machineId: string, host: string, slug: string): SkillNativeSync {
-  if (report?.synced.includes(slug)) return { machine_id: machineId, host, state: 'synced', reason: null };
+export function nativeSkillCounts(roots: NodeSkillsReport['native']) {
+  if (roots === undefined) return null;
+  const reports = Object.values(roots);
+  return {
+    linked: new Set(reports.flatMap(({ linked }) => linked)).size,
+    local: new Set(reports.flatMap(({ local }) => local)).size,
+  };
+}
+
+export function skillNativeSync(
+  report: NodeSkillsReport | null, machineId: string, host: string, slug: string,
+  projectOnly = false, executor?: string | null,
+): SkillNativeSync {
+  const row = { machine_id: machineId, host, reason: null };
+  if (projectOnly) return { ...row, state: 'round' };
+  const roots = executor ? [report?.native?.[executor]] : Object.values(report?.native ?? {});
   const skipped = report?.skipped?.find((entry) => entry.slug === slug);
-  if (skipped) return { machine_id: machineId, host, state: 'skipped', reason: skipped.reason };
-  return { machine_id: machineId, host, state: 'unknown', reason: null };
+  if (roots.some((root) => root?.local.includes(slug))) return { ...row, state: 'skipped', reason: skipped?.reason ?? null };
+  if (roots.some((root) => root?.linked.includes(slug))) return { ...row, state: 'synced' };
+  if (skipped) return { ...row, state: 'unknown', reason: skipped.reason };
+  return { ...row, state: 'unknown' };
 }
 
 export async function projectKnowledgeAccess(ledger: Ledger, projectId: string, nodes: KnowledgeNodes): Promise<ProjectKnowledgeAccess> {
@@ -35,7 +48,7 @@ export async function projectKnowledgeAccess(ledger: Ledger, projectId: string, 
       source: sources.has(slug) ? 'managed' : 'directory', scope: binding.project_ids === null ? 'global' : 'project',
       bytes, rel_path,
       native_sync: (machine_ids ?? [...machineIds]).map(machineId => skillNativeSync(
-        nodes.reportedSkills?.(machineId) ?? null, machineId, hostOf.get(machineId) ?? machineId, slug)),
+        nodes.reportedSkills?.(machineId) ?? null, machineId, hostOf.get(machineId) ?? machineId, slug, binding.project_ids !== null)),
     });
   }
   const managedSlugs = new Set(skills.map(skill => skill.slug));

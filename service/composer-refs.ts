@@ -2,7 +2,6 @@
 import type { Ledger, MachineRecord } from './ledger.ts';
 import { InputError } from './errors.ts';
 import {
-  directorySkillId,
   type DirectorySkill,
   type SkillDirectoryScan,
 } from '../shared/skill-catalog.ts';
@@ -155,7 +154,6 @@ function directorySkillRef(skill: DirectorySkill): ComposerSkillRef {
   return {
     kind: 'skill',
     id: `host:${skill.slug}`,
-    ref_id: directorySkillId(skill.slug),
     slug: skill.slug,
     title: skill.name,
     detail: skill.description,
@@ -169,7 +167,6 @@ function machineSkillRef(machineId: string, skill: MachineLocalSkill): ComposerS
   return {
     kind: 'skill',
     id: `machine:${machineId}:${skill.slug}`,
-    ref_id: null,
     slug: skill.slug,
     title: skill.name,
     detail: skill.description,
@@ -307,9 +304,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     // Skills, told apart by origin. Each entry's `id` is its own identity and is the only thing
     // deduped: a host directory skill is `host:<slug>`, and a skill a machine reported is
     // `machine:<machine id>:<slug>` — two machines carrying the same slug stay two entries, and
-    // neither shadows the other. What a Task's `skill_ids` takes is `ref_id`: `dir-<slug>` for a
-    // host directory skill; null for a machine's own skill, which no `skill_ids` can name
-    // (shared/composer-references.ts).
+    // Neither source shadows the other in the composer.
     const skills: ComposerSkillRef[] = [];
     if (groups.has('skills')) {
       const skillIds = new Set<string>();
@@ -327,7 +322,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
 
       // What the machines this project may use last read from their own skill directories. Each
       // machine keeps its own entry even when another reports the same slug: it is that machine's
-      // skill, and the host cannot name it at all (`ref_id` is null). The `/` menu is where the
+      // skill. The composer exposes its machine of origin.
       // owner reads them, so the skills group carries them.
       for (const machine of access.machines().values()) {
         for (const skill of deps.localSkills(machine.id) ?? []) pushSkill(machineSkillRef(machine.id, skill));
@@ -456,7 +451,7 @@ export function createComposerRefs(ledger: Ledger, deps: ComposerRefsDeps): Comp
     return requested.map(one);
   }
 
-  // A skill's identity says which origin it is; the client's own `origin`, `slug` and `ref_id`
+  // A skill's identity says which origin it is; the client's own `origin`, `slug` and legacy ref_id
   // are not read at all. Each origin is checked the way the menu checks it.
   function resolveSkill(
     projectId: string,
@@ -516,17 +511,11 @@ export function renderComposerReferenceSection(references: readonly ComposerRefe
   const lines = references.map((reference) => {
     switch (reference.kind) {
       case 'skill': {
-        // A skill the host can name is spelled by the id `skill_ids` takes. One only a machine
-        // has is not, and the line says so rather than offering an id `create_task` would refuse.
-        if (reference.ref_id === null) {
-          return `- 机器本机技能 ${reference.title}（不在主机技能目录里，不能填 skill_ids；只在机器 ${reference.machine_id ?? '（未知）'} 上可用，本机 slug=${reference.slug ?? '（未知）'}）`;
-        }
-        const parts = [`skill_id=${reference.ref_id}`];
-        if (reference.slug !== null) parts.push(`slug=${reference.slug}`);
-        parts.push(`来源=${reference.origin === 'machine' && reference.machine_id !== null
+        const origin = reference.origin === 'machine' && reference.machine_id !== null
           ? `${SKILL_ORIGIN_TEXT.machine}（${reference.machine_id}）`
-          : SKILL_ORIGIN_TEXT[reference.origin]}`);
-        return `- 技能 ${reference.title}（${parts.join(', ')}）`;
+          : SKILL_ORIGIN_TEXT[reference.origin];
+        const slug = reference.slug === null ? '' : `，名称 ${reference.slug}`;
+        return `- 技能 ${reference.title}（${origin}${slug}）`;
       }
       case 'knowledge':
         // The revision the owner picked, spelled in the identifier the Lead receives.

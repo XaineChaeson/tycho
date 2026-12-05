@@ -22,6 +22,7 @@ export function isUserDoc(file: string): boolean {
 }
 
 const retired: [string, RegExp][] = [
+  ['retired skill selection', /\b(?:skill_ids|named_skills|missing_skills)\b/],
   ['retired console visual', /\bPCB\b|45\s*[°度]\s*(?:走线|派发|蓝图|布线|(?:dispatch )?blueprint)|(?:派发|调度)蓝图|dispatch blueprint|(?:6|9|六|九)\s*(?:套(?:内置)?(?:皮肤|主题)|(?:built.in )?(?:skins|themes))|测控星盘|工业合成器/i],
   ['retired task role', /(?:四|4)\s*(?:个)?(?:工种|职能)|职能(?:管理|配置|页|必填)|按职能|选职能|由职能|(?:manage|configure) (?:task )?roles|role management|task roles page|\b(?:role_id|list_roles|PRESET_ROLES|ReadOnlyLayer)\b|\/(?:api\/)?roles(?=$|[/?#`\s"'）)，。、])/i],
   ['retired compute tier', /(?:[`'"](?:operate|execute|decide)[`'"]|\b(?:operate|execute|decide)\s*(?:\/|→|,\s*(?:and\s+)?|、|和|and\s+)\s*(?:operate|execute|decide)\b|(?:dispatch\.order\.|tier\s*[=:]\s*|(?:the\s+)?(?:compute\s+)?tier\s+)(?:operate|execute|decide)\b|\b(?:operate|execute|decide)\s+(?:compute\s+)?tier\b|三档(?:算力|派发)|three (?:fixed |compute )?tiers)/i],

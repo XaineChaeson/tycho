@@ -1,3 +1,5 @@
+import { ADAPTERS } from '../adapters/all.ts';
+import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 // Native <dataDir>/skills/ directory catalog, top-level Registry Map validation, and
 // Project x Machine effective context calculator. Zero runtime dependencies (Node 24 built-ins only).
 import { createHash } from 'node:crypto';
@@ -15,7 +17,7 @@ import {
   type SkillRegistryMap,
 } from '../shared/skill-catalog.ts';
 import { InputError } from './errors.ts';
-import { fittedText, wikiMachineNote } from './wiki-brief.ts';
+import { fittedText } from './wiki-brief.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
@@ -238,7 +240,7 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
     };
   }
   const obj = raw as Record<string, unknown>;
-  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_SKILL_BINDING.enabled;
+  let enabled = typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_SKILL_BINDING.enabled;
   const loading: WikiLoading = (WIKI_LOADINGS as readonly unknown[]).includes(obj.loading)
     ? (obj.loading as WikiLoading)
     : DEFAULT_SKILL_BINDING.loading;
@@ -247,8 +249,12 @@ export function normalizeBinding(raw: unknown): SkillRegistryBinding {
   if (obj.project_ids === null) {
     projectIds = null;
   } else if (Array.isArray(obj.project_ids)) {
-    const cleaned = [...new Set(obj.project_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))].sort(compareCodePoint);
-    projectIds = cleaned.length === 0 ? null : cleaned;
+    const cleaned = [...new Set(obj.project_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim()))].sort(compareCodePoint);
+    projectIds = cleaned;
+    if (cleaned.length === 0 || obj.project_ids.some((id) => typeof id !== 'string' || id.trim() === '')) enabled = false;
+  } else if (Object.hasOwn(obj, 'project_ids')) {
+    enabled = false;
+    projectIds = [];
   }
 
   let machineIds: string[] | null = null;
@@ -522,52 +528,34 @@ const catalogLine = (skill: DirectorySkill, omitted = false): string =>
     ? `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}（快照体积受限，正文未附带）`
     : `- ${skill.name}（${citationOf(skill)}）：${compactTrigger(skill.description)}。正文：本文件同目录的 \`${skillFile(skill)}\``;
 
-// How one round's brief and snapshot carry the skills of its scope. `nativeSyncedIds` are already
-// in the executor's own skill directories on the target machine, so an on-demand one is named
-// rather than copied. `foldedIds` are rendered as catalog lines although their binding says
-// resident: the round had to shorten them to fit. `omittedIds` have no text in the snapshot, and
-// their catalog line says so.
-export interface SkillShaping {
-  nativeSyncedIds?: ReadonlySet<string>;
+interface SkillShaping {
+  nativeSlugs?: ReadonlySet<string>;
   foldedIds?: ReadonlySet<string>;
   omittedIds?: ReadonlySet<string>;
 }
 
-// A resident skill's text goes into every brief by definition, so only an on-demand one can be
-// left to the machine's own copy (docs/design/knowledge-and-skills.md §4.1).
 const heldNatively = (skill: DirectorySkill, shaping: SkillShaping): boolean =>
-  skill.binding.loading === 'on_demand' && (shaping.nativeSyncedIds?.has(skill.id) ?? false);
+  skill.binding.project_ids === null && (shaping.nativeSlugs?.has(skill.slug) ?? false);
+
+const scopedResident = ({ binding }: DirectorySkill): boolean =>
+  binding.project_ids !== null && binding.loading === 'resident';
 
 const fullText = (skill: DirectorySkill, shaping: SkillShaping): boolean =>
-  skill.binding.loading === 'resident' && !(shaping.foldedIds?.has(skill.id) ?? false);
+  scopedResident(skill) && !(shaping.foldedIds?.has(skill.id) ?? false);
 
-// The skill sections of a round's brief: the resident skills in full, the ones the Task named in
-// full (or as a one-line native call when the machine already holds them), then the catalog of the
-// rest, whose text the snapshot carries. The rendering of one skill is the same wherever it lands.
 export function skillSections(
   entries: readonly DirectorySkill[],
   projectName: string,
-  named: readonly string[] = [],
   shaping: SkillShaping = {},
 ): string {
-  if (entries.length === 0) return '';
-  const namedSet = new Set(named);
-  const resident = entries.filter((skill) => fullText(skill, shaping));
-  const catalog = entries.filter((skill) => !fullText(skill, shaping));
-  const chosen = catalog.filter(({ id }) => namedSet.has(id));
-  const listed = catalog.filter((skill) => !namedSet.has(skill.id) && !heldNatively(skill, shaping));
+  const carried = entries.filter((skill) => !heldNatively(skill, shaping));
+  const resident = carried.filter((skill) => fullText(skill, shaping));
+  const listed = carried.filter((skill) => !fullText(skill, shaping));
   const part = (heading: string, list: readonly DirectorySkill[]): string =>
     list.length === 0 ? '' : `## ${heading}\n\n${list.map((skill) => skillText(skill)).join('\n')}\n`;
-  const global = resident.filter(({ binding }) => binding.project_ids === null);
-  const project = resident.filter(({ binding }) => binding.project_ids !== null);
-  const catalogSection = listed.length === 0
-    ? ''
+  const catalogSection = listed.length === 0 ? ''
     : `## 技能\n\n${SKILL_CATALOG_RULE}\n\n${listed.map((skill) => catalogLine(skill, shaping.omittedIds?.has(skill.id) ?? false)).join('\n')}\n\n`;
-  const namedLine = (skill: DirectorySkill): string => heldNatively(skill, shaping)
-    ? `- ${skill.name}（${citationOf(skill)}）：本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循。\n`
-    : skillText(skill);
-  const namedSection = chosen.length === 0 ? '' : `## 指定技能\n\n${chosen.map(namedLine).join('\n')}\n`;
-  const body = `${part('全局技能', global)}${part(`项目技能（${projectName}）`, project)}${catalogSection}${namedSection}`;
+  const body = part(`项目技能（${projectName}）`, resident) + catalogSection;
   return body === '' ? '' : `${SKILL_RULE}\n\n${body}`;
 }
 
@@ -576,20 +564,25 @@ export interface FittedSkills {
   sections: string;
   // The skill texts this snapshot carries, for a skill the target machine has no native copy of.
   files: { path: string; text: string }[];
-  // The Task-named skills the scope does not hold at all: retired, switched off, or out of this
-  // project's or this machine's range. Said in the brief, never dropped silently.
-  missing: string[];
+  // Intersection of machine scopes for the frozen delivery. Null means any eligible machine.
+  machine_ids: string[] | null;
   // Asked for by the console's context preview: what each skill of the scope became. A round
   // itself never asks, so a snapshot records what was delivered and not the fitting report.
   diagnostics?: ContextFitDiagnostics;
+}
+
+export function nativeSkillSlugs(report: NodeSkillsReport | null | undefined, executor: string | null, managed: boolean): Set<string> {
+  const support = executor === null || !Object.hasOwn(ADAPTERS, executor) ? null : ADAPTERS[executor]!.nativeSkills;
+  if (executor === null || support === null || (managed && !support.managed)) return new Set();
+  const projection = report?.native?.[executor];
+  return new Set([...(projection?.linked ?? []), ...(projection?.local ?? [])]);
 }
 
 export interface FitSkillsInput {
   // The skills this project x this machine may use (applicableDirectorySkills).
   entries: readonly DirectorySkill[];
   projectName: string;
-  named?: readonly string[];
-  nativeSyncedIds?: ReadonlySet<string>;
+  nativeSlugs?: ReadonlySet<string>;
   limits: WikiLimits;
   // What the round's Wiki took of the same budgets, so one setting governs both (§4.1).
   taken?: { briefBytes?: number; snapshotBytes?: number };
@@ -599,19 +592,15 @@ export interface FitSkillsInput {
 // Fits one round's skills within the budgets the Wiki already took its share of (§4.1). A single
 // body over the per-body cap is cut, the longest resident bodies become catalog lines, and what
 // still does not fit is cut — each step saying so in the brief. Fitting never blocks a dispatch,
-// and a Task-named skill the scope does not hold is reported in `missing`.
+// and native entries are diagnosed without spending the brief budget.
 export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
-  const named = [...(input.named ?? [])];
-  const namedSet = new Set(named);
-  const known = new Set(input.entries.map(({ id }) => id));
-  const missing = named.filter((id) => !known.has(id));
   const briefBytes = Math.max(0, input.limits.briefBytes - (input.taken?.briefBytes ?? 0));
   const snapshotBytes = Math.max(0, input.limits.snapshotBytes - (input.taken?.snapshotBytes ?? 0));
   // A scope with no skill still reports its empty fitting: "nothing applies" is an answer, and the
   // preview must be able to say so rather than show an unknown.
   if (input.entries.length === 0) {
     return {
-      sections: '', files: [], missing,
+      sections: '', files: [], machine_ids: null,
       ...(input.diagnostics === true
         ? { diagnostics: { brief_bytes: 0, brief_limit_bytes: briefBytes, snapshot_bytes: 0, snapshot_limit_bytes: snapshotBytes, entries: [] } }
         : {}),
@@ -623,7 +612,7 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
 
   const warnings: string[] = [];
   const entries = input.entries.map((skill) => {
-    if (utf8Bytes(skill.body) <= input.limits.entryBytes) return skill;
+    if (heldNatively(skill, input) || utf8Bytes(skill.body) <= input.limits.entryBytes) return skill;
     warnings.push(`${citationOf(skill)} 正文超出单条上限，已由 Tycho 截断`);
     clipped.add(skill.id);
     return { ...skill, body: fittedText(skill.body, input.limits.entryBytes) };
@@ -631,17 +620,16 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
 
   const folded = new Set<string>();
   const shaping: SkillShaping = {
-    ...(input.nativeSyncedIds === undefined ? {} : { nativeSyncedIds: input.nativeSyncedIds }),
+    ...(input.nativeSlugs === undefined ? {} : { nativeSlugs: input.nativeSlugs }),
     foldedIds: folded,
   };
   const sectionsOf = (omittedIds?: ReadonlySet<string>): string =>
-    skillSections(entries, input.projectName, named, omittedIds === undefined ? shaping : { ...shaping, omittedIds });
+    skillSections(entries, input.projectName, omittedIds === undefined ? shaping : { ...shaping, omittedIds });
   let sections = sectionsOf();
   if (utf8Bytes(sections) > briefBytes) {
     // The longest resident bodies go to catalog lines first, the way the Wiki's own fitting works.
-    // A resident skill the Task named keeps its text: the hard cut below is what says otherwise.
     const residents = entries
-      .filter((skill) => skill.binding.loading === 'resident' && !namedSet.has(skill.id))
+      .filter(scopedResident)
       .sort((a, b) => utf8Bytes(b.body) - utf8Bytes(a.body));
     const foldedNames: string[] = [];
     for (const skill of residents) {
@@ -653,11 +641,7 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
     if (foldedNames.length > 0) warnings.push(`常驻技能超出说明上限，已将 ${foldedNames.join('、')} 转为按需目录`);
   }
 
-  // Texts nobody will read natively: the on-demand skills the Task did not name and the machine
-  // does not hold. What does not fit is left out, and its catalog line says so rather than
-  // pointing at a file that is not there.
-  const carried = entries.filter((skill) => !fullText(skill, shaping)
-    && !namedSet.has(skill.id) && !heldNatively(skill, shaping));
+  const carried = entries.filter((skill) => !fullText(skill, shaping) && !heldNatively(skill, shaping));
   const files: { path: string; text: string }[] = [];
   const omitted: string[] = [];
   let used = 0;
@@ -680,12 +664,21 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
   const warning = warnings.length > 0 ? warnings.join('；') : undefined;
   if (warning !== undefined) sections = `> 注意：${warning}。\n\n${sections}`;
   if (utf8Bytes(sections) > briefBytes) sections = fittedText(sections, briefBytes);
+  let machineIds: string[] | null = null;
+  const written = new Set(files.map(({ path }) => skillSlugOf(path)));
+  for (const skill of entries) {
+    const { binding, slug } = skill;
+    if (binding.machine_ids === null || heldNatively(skill, shaping)) continue;
+    if (!fullText(skill, shaping) && !written.has(slug)) continue;
+    const allowed = binding.machine_ids;
+    machineIds = machineIds === null ? allowed : machineIds.filter((machine) => allowed.includes(machine));
+  }
   return {
-    sections, files, missing,
+    sections, files, machine_ids: machineIds,
     ...(input.diagnostics === true
       ? {
         diagnostics: skillDiagnostics({
-          entries, namedSet, shaping, folded, clipped,
+          entries, shaping, folded, clipped,
           omitted: new Set(omitted), files, rawBytesOf, sections, briefBytes, snapshotBytes,
         }),
       }
@@ -697,7 +690,6 @@ export function fitSkillsForRound(input: FitSkillsInput): FittedSkills {
 // `effective_mode` says how the skill reached the round; `loading` keeps the binding's own fact.
 function skillDiagnostics(input: {
   entries: readonly DirectorySkill[];
-  namedSet: ReadonlySet<string>;
   shaping: SkillShaping;
   folded: ReadonlySet<string>;
   clipped: ReadonlySet<string>;
@@ -710,7 +702,6 @@ function skillDiagnostics(input: {
 }): ContextFitDiagnostics {
   const fileOf = new Map(input.files.map((file) => [skillSlugOf(file.path), file.text]));
   const entries: ContextFitDiagnostic[] = input.entries.map((skill) => {
-    const named = input.namedSet.has(skill.id);
     const native = heldNatively(skill, input.shaping);
     const fileText = fileOf.get(skill.slug);
     let mode: ContextEffectiveMode;
@@ -723,10 +714,10 @@ function skillDiagnostics(input: {
       reason = '正文超出单条上限，已由 Tycho 截断';
     } else if (native) {
       mode = 'native_synced';
-      reason = '本机执行器技能目录里已有它，本轮只点名不重复送正文';
+      reason = '由目标执行器原生发现';
     } else if (fileText !== undefined) {
       mode = 'snapshot_file';
-    } else if (fullText(skill, input.shaping) || named) {
+    } else if (fullText(skill, input.shaping)) {
       mode = 'resident';
     } else {
       // Every other skill keeps its catalog line, so it is never absent from the round; only its
@@ -742,14 +733,14 @@ function skillDiagnostics(input: {
     } else if (fileText !== undefined) {
       fitted = utf8Bytes(fileText);
     } else if (mode === 'native_synced') {
-      fitted = named ? utf8Bytes(skillText(skill)) : 0;
+      fitted = 0;
     } else if (mode === 'catalog' || mode === 'folded_to_catalog') {
       fitted = utf8Bytes(catalogLine(skill, input.omitted.has(skill.id)));
     } else {
       fitted = utf8Bytes(skillText(skill));
     }
     return {
-      id: skill.id, kind: 'skill', title: skill.name, loading: skill.binding.loading,
+      id: skill.id, kind: 'skill', title: skill.name, loading: scopedResident(skill) ? 'resident' : 'on_demand',
       effective_mode: mode, raw_bytes: input.rawBytesOf.get(skill.id) ?? utf8Bytes(skill.body),
       fitted_bytes: fitted, ...(reason === undefined ? {} : { reason }),
     };
@@ -766,16 +757,14 @@ function skillDiagnostics(input: {
 // The slug a skill file path names: `skills/<slug>/SKILL.md` (`skillFile`).
 const skillSlugOf = (path: string): string => path.split('/')[1] ?? path;
 
-// What a project's Router or a Domain Lead carries of the directory skills (§4.2): one line per
-// skill it may name in a Task, with the same citation a round's brief renders. The Router reads no
-// skill body — the text travels to the Worker that runs it.
+// Leads see the project-only summary. The Worker receives the authorized material.
 export function routerSkillsCatalog(
   entries: readonly DirectorySkill[],
   options: { catalogTriggerMaxChars?: number } = {},
 ): string {
-  if (entries.length === 0) return '';
+  const scoped = entries.filter(({ binding }) => binding.project_ids !== null);
+  if (scoped.length === 0) return '';
   const maxChars = options.catalogTriggerMaxChars ?? CATALOG_TRIGGER_CHARS;
-  const lines = entries.map((skill) => `- ${skill.name}（${citationOf(skill)}，${skill.binding.loading === 'resident' ? '常驻，每轮全文进说明' : '按需，点名后进说明'}）：`
-    + `${compactTrigger(skill.description, maxChars)}${wikiMachineNote(skill.binding.machine_ids ?? undefined, undefined)}`);
-  return `[tycho 技能] 技能目录（建任务用 skill_ids 点名；正文随这一轮发给执行器）：\n${lines.join('\n')}`;
+  const lines = scoped.map((skill) => `- ${skill.name}：${compactTrigger(skill.description, maxChars)}`);
+  return `[tycho 技能] 项目技能（按适用范围随轮次提供）：\n${lines.join('\n')}`;
 }

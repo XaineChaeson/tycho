@@ -234,17 +234,16 @@ export const projectCollaborationQuery = (projectId: string) => ({
 // their change makes a different answer.
 export const projectContextPreviewQuery = (
   projectId: string,
-  params: { role: 'router' | 'lead' | 'worker'; leadId?: string | null; machineId?: string | null; namedSkills?: readonly string[] },
+  params: { role: 'router' | 'lead' | 'worker'; leadId?: string | null; machineId?: string | null; executor?: string },
 ) => {
   const search = new URLSearchParams({ role: params.role });
   if (params.role === 'lead' && params.leadId) search.set('lead_id', params.leadId);
   if (params.role === 'worker') {
     if (params.machineId) search.set('machine_id', params.machineId);
-    if (params.namedSkills?.length) search.set('named_skills', params.namedSkills.join(','));
+    if (params.executor) search.set('executor', params.executor);
   }
-  const named = params.role === 'worker' ? (params.namedSkills ?? []).join(',') : '';
   return {
-    queryKey: [PAGE, 'project-context-preview', projectId, params.role, params.leadId ?? '', params.machineId ?? '', named],
+    queryKey: [PAGE, 'project-context-preview', projectId, params.role, params.leadId ?? '', params.machineId ?? '', params.executor ?? ''],
     queryFn: () => api<ContextPreview>(`/api/projects/${encodeURIComponent(projectId)}/context-preview?${search.toString()}`),
     enabled:
       params.role === 'router'

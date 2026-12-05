@@ -37,15 +37,16 @@ const access = {
     {
       id: 'dir-check', slug: 'check', name: '巡检', description: '检查读数', loading: 'resident', enabled: true,
       source: 'directory', scope: 'project', machine_ids: ['lab-1'], bytes: 1234, rel_path: 'skills/check/SKILL.md',
-      native_sync: [
-        { machine_id: 'lab-1', host: '研发机', state: 'synced', reason: null },
-        { machine_id: 'lab-2', host: '设备间', state: 'skipped', reason: '本机已有同名目录' },
-      ],
+      native_sync: [{ machine_id: 'lab-1', host: '研发机', state: 'round', reason: null }],
     },
     {
       id: 'dir-deploy', slug: 'deploy', name: '部署', description: '发布到机器', loading: 'on_demand', enabled: false,
       source: 'managed', scope: 'global', machine_ids: null, bytes: 2048, rel_path: 'skills/deploy/SKILL.md',
-      native_sync: [{ machine_id: 'lab-2', host: '设备间', state: 'unknown', reason: null }],
+      native_sync: [
+        { machine_id: 'lab-1', host: '研发机', state: 'synced', reason: null },
+        { machine_id: 'lab-2', host: '设备间', state: 'skipped', reason: '本机已有同名目录' },
+        { machine_id: 'lab-3', host: '空节点', state: 'unknown', reason: null },
+      ],
     },
   ],
   local_skills: [
@@ -60,7 +61,7 @@ const access = {
 };
 
 const routerPreview = {
-  role: 'router', project_id: 'p1', lead_id: null, machine_id: null, named_skills: [],
+  role: 'router', project_id: 'p1', lead_id: null, machine_id: null,
   limit_bytes: 8192, limit_label: 'router.materialKb',
   blocks: [{ id: 'wiki_resident', label: '常驻 Wiki 正文', bytes: 4096, tokens: 1366 }],
   total: { bytes: 4096, tokens: 1366, over_limit: false },
@@ -71,11 +72,11 @@ const routerPreview = {
       { id: 'dir-deploy', kind: 'skill', title: '部署', loading: 'on_demand', effective_mode: 'catalog', raw_bytes: 2048, fitted_bytes: 80, reason: '超出预算' },
     ],
   }],
-  native_sync: [], missing_skills: ['dir-gone'], text: '常驻 Wiki：维护约定正文', warning: '预算紧张',
+  native_sync: [], text: '常驻 Wiki：维护约定正文', warning: '预算紧张',
 };
 
 const workerPreview = {
-  role: 'worker', project_id: 'p1', lead_id: null, machine_id: 'lab-1', named_skills: ['dir-deploy'],
+  role: 'worker', project_id: 'p1', lead_id: null, machine_id: 'lab-1',
   limit_bytes: 16384, limit_label: 'wiki.briefLimitKb',
   blocks: [{ id: 'skills', label: '技能说明', bytes: 9000, tokens: 3000 }],
   total: { bytes: 9000, tokens: 3000, over_limit: true },
@@ -101,8 +102,8 @@ const handler: Handler = ({ path }) => {
   if (path === endpoint) return access;
   if (path === '/api/projects/p1/context-preview?role=router') return routerPreview;
   if (path === '/api/projects/p1/context-preview?role=lead&lead_id=ops') return { ...routerPreview, role: 'lead', lead_id: 'ops' };
-  if (path === '/api/projects/p1/context-preview?role=worker&machine_id=lab-1') return { ...workerPreview, named_skills: [] };
-  if (path === '/api/projects/p1/context-preview?role=worker&machine_id=lab-1&named_skills=dir-deploy') return workerPreview;
+  if (path === '/api/projects/p1/context-preview?role=worker&machine_id=lab-1') return workerPreview;
+  if (path === '/api/projects/p1/context-preview?role=worker&machine_id=lab-1&executor=claude') return workerPreview;
   if (path === '/api/skills') return skillsCatalog;
   return undefined;
 };
@@ -171,7 +172,7 @@ test('the skills section names hosts, native sync, and a local collision, and pr
 
   // Managed/directory skills: source, scope, bytes and host names — never a bare machine id.
   expect(skills.getByText('巡检')).toBeVisible();
-  expect(skills.getByText('常驻')).toBeVisible();
+  expect(skills.getByText('仅本轮交付')).toBeVisible();
   expect(skills.getByText('主机目录')).toBeVisible();
   expect(skills.getByText('按项目授权')).toBeVisible();
   expect(skills.getByText('1234 字节')).toBeVisible();
@@ -181,10 +182,10 @@ test('the skills section names hosts, native sync, and a local collision, and pr
   expect(skills.getByText('全部授权机器')).toBeVisible();
 
   // Native sync per machine: synced, same-name conflict (with its reason), not reported.
-  expect(skills.getByText('原生已同步')).toBeVisible();
-  const conflict = skills.getByText('同名冲突').closest('[data-slot="badge"]')!;
+  expect(skills.getByText('原生已确认')).toBeVisible();
+  const conflict = skills.getByText('保留本机同名技能').closest('[data-slot="badge"]')!;
   expect(conflict).toHaveAttribute('title', '本机已有同名目录');
-  expect(skills.getByText('未上报')).toBeVisible();
+  expect(skills.getByText('原生未确认')).toBeVisible();
   expect(skills.queryByText('lab-1')).toBeNull();
   expect(skills.queryByText('lab-2')).toBeNull();
 
@@ -229,8 +230,6 @@ test('the injection preview shows the budget, per-entry fates, missing skills an
   expect(within(droppedRow).getByText('2048 → 80')).toBeVisible();
   expect(within(droppedRow).getByText('超出预算')).toBeVisible();
 
-  expect(preview.getByText('点名了但不在范围')).toBeVisible();
-  expect(preview.getByText('dir-gone')).toBeVisible();
   expect(preview.getByText('常驻 Wiki：维护约定正文')).toBeVisible();
   expect(preview.getByRole('button', { name: /复制正文/ })).toBeVisible();
 
@@ -246,10 +245,9 @@ test('a worker preview names the machine and the on-demand skills, and reports n
 
   await user.selectOptions(preview.getByLabelText('预览角色'), 'worker');
   expect((preview.getByLabelText('目标机器') as HTMLSelectElement).value).toBe('lab-1');
-  await user.click(preview.getByRole('checkbox', { name: /部署/ }));
-  expect(preview.getByRole('checkbox', { name: /部署/ })).toBeChecked();
+  await user.selectOptions(preview.getByLabelText('执行器（预览按托管账号）'), 'claude');
   await waitFor(() => {
-    expect(reads).toContain('/api/projects/p1/context-preview?role=worker&machine_id=lab-1&named_skills=dir-deploy');
+    expect(reads).toContain('/api/projects/p1/context-preview?role=worker&machine_id=lab-1&executor=claude');
   });
 
   expect(await preview.findByText('整轮 brief 预算')).toBeVisible();

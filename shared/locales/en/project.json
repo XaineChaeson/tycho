@@ -691,9 +691,9 @@
   "proj.collab.skillBytes": "{bytes} bytes",
   "proj.collab.skillMachines": "Machines: {hosts}",
   "proj.collab.skillMissing": "The host skill directory has no such SKILL.md.",
-  "proj.collab.nativeSynced": "Natively synced",
-  "proj.collab.nativeSkipped": "Same-name conflict",
-  "proj.collab.nativeUnknown": "Not reported",
+  "proj.collab.nativeSynced": "Native projection confirmed",
+  "proj.collab.nativeSkipped": "Local skill kept",
+  "proj.collab.nativeUnknown": "Native projection unconfirmed",
   "proj.collab.localSkillsNote": "Each machine’s own executor loads these from its native skill directories; Tycho never injects them into the brief or the snapshot.",
   "proj.collab.localConflict": "Same slug as an effective skill: the local directory wins",
   "proj.collab.previewTitle": "Injection preview",
@@ -706,8 +706,6 @@
   "proj.collab.previewNoLeads": "This project has no domain leads yet.",
   "proj.collab.previewMachine": "Target machine",
   "proj.collab.previewNoMachines": "This project has no authorized machines yet.",
-  "proj.collab.previewNamedSkills": "Named on-demand skills (multi-select)",
-  "proj.collab.previewNoNamedSkills": "This project has no on-demand skills to name.",
   "proj.collab.previewUnavailable": "Choose what this role needs before a preview can be built.",
   "proj.collab.previewBudget": "Material budget",
   "proj.collab.previewUsed": "Used {used} / {limit} bytes",
@@ -879,5 +877,10 @@
   "proj.settings.poolsHintPart1": "Elastic pool nodes are managed by pool rather than per-machine checkboxes. Adjust pool access or sign in members under",
   "proj.settings.poolsManageLink": "Machines › Node Pools",
   "proj.settings.poolsHintPart2": ".",
-  "proj.settings.poolsEmpty": "No compute pools are currently authorized for this project."
+  "proj.settings.poolsEmpty": "No compute pools are currently authorized for this project.",
+  "proj.collab.roundDelivery": "Delivered per round",
+  "proj.collab.nativeDelivery": "Native skill",
+  "proj.collab.previewExecutor": "Executor (managed login preview)",
+  "proj.collab.previewFallback": "Preview per-round fallback",
+  "proj.collab.unknownMachine": "Unknown machine"
 }

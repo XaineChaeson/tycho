@@ -120,9 +120,9 @@ test('project collaboration counts authorized pages at the grant commit and list
   // The machine reports the mirror slug as synced for one skill and as skipped for another: both
   // are said, and neither carries the machine's source text or a host path.
   assert.deepEqual(allowed.native_sync,
-    [{ machine_id: 'own-machine', host: 'own-machine', state: 'synced', reason: null }]);
+    [{ machine_id: 'own-machine', host: 'own-machine', state: 'round', reason: null }]);
   assert.deepEqual(body.skills.find(skill => skill.slug === 'global-skill')!.native_sync,
-    [{ machine_id: 'own-machine', host: 'own-machine', state: 'skipped', reason: '本地同名目录已保留' }]);
+    [{ machine_id: 'own-machine', host: 'own-machine', state: 'unknown', reason: '本地同名目录已保留' }]);
   assert.deepEqual(body.skills.find(skill => skill.slug === 'from-git')!.native_sync,
     [{ machine_id: 'own-machine', host: 'own-machine', state: 'unknown', reason: null }]);
   assert.deepEqual(body.local_skills, [{ machine_id: 'own-machine', host: 'own-machine', connected: true, skills: [

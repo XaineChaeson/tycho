@@ -149,12 +149,7 @@ export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, option
   };
 }
 
-// What a project's Router or a Domain Lead carries of the Wiki and of the directory skills it may
-// name in a Task (§4.2). One composition, so the catalog a turn carries and the one the restored
-// material holds agree. A skill bound to machines is not filtered out here — the host's own Router
-// has no machine, and the line says which machines it is for — while the resident Wiki citations
-// that decide a new context stay the page index's own (routerWikiCitations), which reads no skill
-// directory and no page body.
+// Compose the Wiki input with the project-only skill summary.
 export function routerKnowledgeMaterial(
   ledger: Pick<MaterialLedger, 'wiki'> & Partial<Pick<Ledger, 'applicableSkills'>>,
   projectId: string,

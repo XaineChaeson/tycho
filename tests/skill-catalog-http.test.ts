@@ -118,10 +118,15 @@ test('machine scope filters the node skill package, and deleting the bound machi
   const homePkg = await get('/api/node/skills/alpha-skill', { Authorization: `Bearer ${homeToken}` });
   assert.equal(homePkg.status, 404, '没授权的机器拿不到技能包');
 
+  assert.equal((await put('alpha-skill', {
+    enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: ['work-pc'],
+  })).status, 200);
+  assert.equal((await get('/api/node/skills/alpha-skill', { Authorization: `Bearer ${workToken}` })).status, 404);
+
   // Deleting work-pc fail-closes the skill instead of widening it to all machines.
   ledger.deleteMachine('work-pc', USER);
   assert.deepEqual(ledger.skillRegistry()['alpha-skill'], {
-    enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null,
+    enabled: false, loading: 'on_demand', project_ids: [f.projectId], machine_ids: null,
   });
 });
 

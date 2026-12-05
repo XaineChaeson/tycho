@@ -708,6 +708,7 @@ export const claudeAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
+  nativeSkills: { path: ['skills'], managed: true },
   memory: MEMORY,
   config: CONFIG,
   // Measured with setup-token on 2026-11-12: /api/oauth/usage needs user:profile;

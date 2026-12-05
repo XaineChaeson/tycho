@@ -747,9 +747,17 @@ status: draft
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
         executors: { at: new Date().toISOString(), executors: execs },
-        skills: { digest: 'demo-skills', synced: [], local_skills: id === 'linux-gpu-01'
-          ? [{ slug: 'internal-ops', name: '内部运维', description: '只在内网机器上有的一页操作手册' }]
-          : [] },
+        skills: {
+          digest: 'demo-skills', synced: [demoSkills[0]!.slug],
+          native: {
+            codex: id === 'linux-gpu-01'
+              ? { linked: [], local: [demoSkills[0]!.slug] }
+              : { linked: [demoSkills[0]!.slug], local: [] },
+          },
+          local_skills: id === 'linux-gpu-01'
+            ? [{ slug: demoSkills[0]!.slug, name: demoSkills[0]!.name, description: '这台机器自己维护的版本' }]
+            : [],
+        },
         output_survey_pending: true });
     }
     const seedMap: Record<string, unknown> = {};
@@ -900,7 +908,11 @@ status: draft
       const activeLead = access.lead_wiki_prefixes.find((entry) => entry.state === 'active');
       if (activeLead) await takePreview(`role=lead&lead_id=${encodeURIComponent(activeLead.id)}`);
       const previewMachine = access.machines?.[0];
-      if (previewMachine) await takePreview(`role=worker&machine_id=${encodeURIComponent(previewMachine.id)}`);
+      if (previewMachine) {
+        const worker = `role=worker&machine_id=${encodeURIComponent(previewMachine.id)}`;
+        await takePreview(worker);
+        for (const executor of ['claude', 'codex', 'gemini', 'dsh']) await takePreview(worker + '&executor=' + executor);
+      }
     }
 
     // Polish display-only GitHub remote URL on the snapshotted Wiki vault (offline build safety)
@@ -1433,18 +1445,19 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
-      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ wiki_vaults: [], lead_wiki_prefixes: [], machines: [], skills: [], local_skills: [] });
+      if (parsed.pathname.endsWith('/collaboration')) return jsonRes(deepClone(db[parsed.pathname] || { wiki_vaults: [], lead_wiki_prefixes: [], machines: [], skills: [], local_skills: [] }));
       // The context preview is asked per role: answer from whichever sample of that role the seed
       // captured, and with an empty-but-shaped report when it captured none.
       if (parsed.pathname.endsWith('/context-preview')) {
         const role = parsed.searchParams.get('role') ?? 'router';
-        const sample = Object.keys(db).find((key) => key.startsWith(parsed.pathname + '?') && key.includes('role=' + role));
+        const exact = parsed.pathname + parsed.search;
+        const sample = exact in db ? exact : Object.keys(db).find((key) => key.startsWith(parsed.pathname + '?') && key.includes('role=' + role));
         return jsonRes(sample === undefined
           ? {
-            role, project_id: '', lead_id: null, machine_id: null, named_skills: [], limit_bytes: 0,
+            role, project_id: '', lead_id: null, machine_id: null, limit_bytes: 0,
             limit_label: role === 'worker' ? 'wiki.briefLimitKb' : 'router.materialKb',
             blocks: [], total: { bytes: 0, tokens: 0, over_limit: false },
-            diagnostics: [], native_sync: [], missing_skills: [], text: '',
+            diagnostics: [], native_sync: [], text: '',
           }
           : deepClone(db[sample]));
       }

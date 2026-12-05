@@ -39,7 +39,7 @@ export interface LeadWikiPrefixPage {
 export interface SkillNativeSync {
   machine_id: string;
   host: string;
-  state: 'synced' | 'skipped' | 'unknown';
+  state: 'synced' | 'skipped' | 'round' | 'unknown';
   reason: string | null;
 }
 
@@ -144,7 +144,6 @@ export interface ContextPreview {
   project_id: string;
   lead_id: string | null;
   machine_id: string | null;
-  named_skills: string[];
   // The budget the material is measured against: `router.materialKb` for a Router or a Lead,
   // `wiki.briefLimitKb` (the whole round's brief) for a Worker.
   limit_bytes: number;
@@ -156,8 +155,6 @@ export interface ContextPreview {
   diagnostics: ContextFitDiagnostics[];
   // Worker only: how the chosen machine's own report stands for the skills in scope.
   native_sync: SkillNativeSync[];
-  // The Task-named skills the scope does not hold: named, never dropped silently.
-  missing_skills: string[];
   text: string;
   warning?: string;
 }

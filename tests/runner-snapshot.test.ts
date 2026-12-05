@@ -86,7 +86,7 @@ test('a task without usable standard content is refused before any run exists', 
   assert.equal(f.ledger.listRuns(task.id).length, 0);
 });
 
-test('a Task-named skill the round does not carry is skipped with a note, and a round with no skills claims nothing', (t) => {
+test('a new brief never generates a retired skill warning and old material can still render', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
   // What the dispatcher fitted for this round (service/skill-catalog.ts): the sections that go
@@ -100,7 +100,7 @@ test('a Task-named skill the round does not carry is skipped with a note, and a 
       missing: ['gone'],
     },
   });
-  assert.match(snapshot.brief, /任务原指定的技能 `gone` 已退役或当前不适用，已跳过/);
+  assert.doesNotMatch(snapshot.brief, /gone/);
   assert.match(snapshot.brief, /dir-kept@2/);
   assert.deepEqual(snapshot.round_skills, {
     sections: '- 目录技能（dir-kept@2）：要用它时。',

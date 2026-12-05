@@ -35,7 +35,7 @@ function sameBinding(left: SkillRegistryBinding, right: SkillRegistryBinding): b
 function machineScopeLabel(machineIds: readonly string[] | null, machines: readonly SkillMachineOption[]): string {
   if (machineIds === null) return tr('know.machine.allShort');
   if (machineIds.length === 0) return tr('know.machine.onlyLabel', { short: tr('know.machine.unassigned') });
-  const named = machineIds.map((id) => machines.find((machine) => machine.id === id)?.host ?? id);
+  const named = machineIds.map((id) => machines.find((machine) => machine.id === id)?.host ?? tr('proj.collab.unknownMachine'));
   if (named.length <= 2) return tr('know.machine.onlyLabel', { short: named.join(tr('know.listSep')) });
   return tr('know.machine.shortMore', { head: named[0]!, count: named.length });
 }
@@ -98,10 +98,10 @@ function BindingEditor({
           />
           <span className="font-medium text-foreground">{t('know.catalog.dispatchEnabled')}</span>
         </Choice>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground">{t('know.field.loading')}</span>
+        {scope === 'projects' ? <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground">{t('know.catalog.skillRoundLoading')}</span>
           <Segmented
-            label={t('know.field.loading')}
+            label={t('know.catalog.skillRoundLoading')}
             value={loading}
             options={[
               { value: 'on_demand' as const, label: WIKI_LOADING_LABELS.on_demand },
@@ -110,7 +110,8 @@ function BindingEditor({
             disabled={busy}
             onChange={(value) => { setLoading(value); setError(null); }}
           />
-        </div>
+        </div> : null}
+        <Badge tone="plain">{t(scope === 'global' ? 'proj.collab.nativeDelivery' : 'proj.collab.roundDelivery')}</Badge>
         <Button
           size="sm"
           variant={dirty ? 'primary' : 'secondary'}

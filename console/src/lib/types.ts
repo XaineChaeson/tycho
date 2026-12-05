@@ -870,6 +870,7 @@ export interface MachineNode {
   executors: MachineExecutors | null;
   // Read-only metadata summary of non-mirror local skills on this node (zero body/scripts).
   local_skills?: { slug: string; name: string; description: string }[];
+  skill_projection?: { linked: number; local: number } | null;
   // What version its client runs and what it is doing about being behind the host
   // (docs/design/nodes.md §1.4). Null: a client too old to report it.
   release: NodeRelease | null;

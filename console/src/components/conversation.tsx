@@ -318,12 +318,8 @@ function referenceIdentifiers(reference: ComposerReference): string {
   switch (reference.kind) {
     case 'skill': {
       // Where the skill comes from decides what identifies it: a ledger entry is named by the
-      // `ref_id` a Task takes, a host directory skill by its `dir-<slug>`, and a machine-local one
-      // by the machine and the slug only that machine knows.
-      if (reference.machine_id !== null) {
-        return `skill ${reference.slug ?? reference.id} · machine ${reference.machine_id}`;
-      }
-      return `skill ${reference.ref_id ?? reference.id}`;
+      if (reference.origin === 'machine' && reference.machine_id !== null) return `skill ${reference.slug ?? reference.title} · machine ${reference.machine_id}`;
+      return `skill ${reference.slug ?? reference.title}`;
     }
     case 'knowledge': return `${reference.id}@${reference.revision}`;
     case 'wiki': return `wiki:${reference.vault_id}/${reference.path}`;
