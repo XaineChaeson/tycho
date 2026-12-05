@@ -65,7 +65,7 @@ async function grantVault(f: Fixture, repo: string, options: { projectId?: strin
   return vault;
 }
 
-function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[] }) {
+function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: readonly string[]; confirmed?: boolean }) {
   const f = fixture(t);
   const launched: RunRow[] = [];
   const dispatcher = createDispatcher({ ...DISPATCH_TUNED,
@@ -91,16 +91,15 @@ function setup(t: TestContext, limits?: () => WikiLimits, mirror?: { synced: rea
     executors: { claude: claudeAdapter },
     ...(limits ? { wikiLimits: limits } : {}),
     // What a machine's client reports of its own skill mirror: the slugs it holds natively.
-    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: 'mirror', synced: [...mirror.synced] }) }),
+    ...(mirror === undefined ? {} : { reportedSkills: () => ({ digest: 'mirror', synced: [...mirror.synced], ...(mirror.confirmed ? { native: { claude: { linked: [...mirror.synced], local: [] } } } : {}) }) }),
     intervalMs: 10,
     watchIntervalMs: 7,
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const queued = (fields: { skillIds?: string[]; projectId?: string } = {}) => {
+  const queued = (fields: { projectId?: string } = {}) => {
     const task = f.ledger.createTask({
       projectId: fields.projectId ?? f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1',
-      ...(fields.skillIds === undefined ? {} : { skillIds: fields.skillIds }),
     }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
@@ -212,43 +211,25 @@ test('a deprecated page leaves the rounds that used it as they were, and later r
   assert.doesNotMatch(after.brief, /OLD_RULE/);
 });
 
-test('a skill the target machine already mirrors is one line in the brief and no second copy', async (t) => {
-  const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy', 'often'] });
-  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\nDEPLOY_STEPS' });
-  // Nobody named this one, and the machine holds it natively: it is neither listed nor copied.
-  writeSkill(f, 'often', { name: '常用', body: 'OFTEN_STEPS' });
-  queued({ skillIds: [deploy] });
+test('confirmed native skills do not enter the brief or snapshot', async (t) => {
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy'], confirmed: true });
+  writeSkill(f, 'deploy', { name: '部署', body: 'DEPLOY_STEPS' });
+  queued();
   await dispatcher.tick();
-  assert.equal(launched.length, 1);
   const snapshot = snapshotOf(launched[0]!);
-
-  assert.match(snapshot.brief, /## 指定技能/);
-  assert.match(snapshot.brief, /本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循/);
-  assert.match(snapshot.brief, /dir-deploy@\d+/);
-  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS/, '机器上已有正文，就不再贴一遍');
-  assert.doesNotMatch(snapshot.brief, /OFTEN_STEPS/, '没人点名又已在机器上的，不重复列目录');
-  assert.deepEqual(snapshot.round_skills?.files, [], '不重复拷贝全文到 snapshot/skills/');
-  assert.deepEqual(snapshot.round_skills?.missing, []);
+  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS|dir-deploy/);
+  assert.deepEqual(snapshot.round_skills?.files, []);
 });
 
-test('a named skill the machine does not hold comes as its text, and an unnamed one as a snapshot file', async (t) => {
-  const { f, dispatcher, launched, queued, snapshotOf } = setup(t);
-  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\nDEPLOY_STEPS' });
-  const migrate = writeSkill(f, 'migrate', { name: '迁移', body: 'MIGRATE_STEPS' });
-  queued({ skillIds: [deploy] });
+test('receipt of a mirror alone retains the per-round fallback', async (t) => {
+  const { f, dispatcher, launched, queued, snapshotOf } = setup(t, undefined, { synced: ['deploy'] });
+  writeSkill(f, 'deploy', { name: '部署', body: 'DEPLOY_STEPS' });
+  queued();
   await dispatcher.tick();
-  assert.equal(launched.length, 1);
   const snapshot = snapshotOf(launched[0]!);
-
-  // The Task named it: its text is injected into the brief.
-  assert.match(snapshot.brief, /## 指定技能/);
-  assert.match(snapshot.brief, /DEPLOY_STEPS/);
-  // Nobody named it and the machine has no copy: a catalog line whose text the snapshot carries.
-  assert.match(snapshot.round_skills!.sections, /## 技能/);
-  assert.match(snapshot.round_skills!.sections, /正文：本文件同目录的 `skills\/migrate\/SKILL\.md`/);
-  assert.deepEqual(snapshot.round_skills!.files.map(({ path }) => path), ['skills/migrate/SKILL.md']);
-  assert.match(snapshot.round_skills!.files[0]!.text, /MIGRATE_STEPS/);
-  assert.doesNotMatch(snapshot.brief, /MIGRATE_STEPS/, '按需技能的正文只落成快照文件，不内联');
+  assert.match(snapshot.brief, /dir-deploy/);
+  assert.doesNotMatch(snapshot.brief, /DEPLOY_STEPS/);
+  assert.match(snapshot.round_skills!.files[0]!.text, /DEPLOY_STEPS/);
 });
 
 test('a skill scoped to one project reaches no other project\u2019s rounds', async (t) => {
@@ -278,7 +259,7 @@ test('a skill scoped to one project reaches no other project\u2019s rounds', asy
   await dispatcher.tick();
   assert.equal(launched.length, 2);
   const theirs = snapshotOf(launched[1]!);
-  assert.equal(theirs.round_skills, undefined, '别的项目这一轮没有可用技能');
+  assert.deepEqual(theirs.round_skills?.files, [], '别的项目这一轮没有可用技能');
   assert.doesNotMatch(theirs.brief, /HEALTH_STEPS/);
   assert.doesNotMatch(theirs.brief, /TRIAGE_STEPS|webhook-triage/);
 });
@@ -290,7 +271,7 @@ test('the Wiki and the skills are held to one brief budget, and each says when i
   await grantVault(f, repo.dir, { prefixes: ['global/'] });
   // A resident skill far larger than what the Wiki's page left of the budget.
   writeSkill(f, 'long-skill', { name: '长技能', description: '每次都要看', body: `# 长技能\n\n${'LONG_STEPS'.repeat(200)}\n` });
-  f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: null, machine_ids: null }, USER);
+  f.ledger.putSkillBinding('long-skill', { enabled: true, loading: 'resident', project_ids: [f.projectId], machine_ids: null }, USER);
   queued();
   await dispatcher.tick();
   assert.equal(launched.length, 1, '说明放不下也不许不派发');

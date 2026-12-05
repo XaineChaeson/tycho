@@ -548,7 +548,7 @@ export function isSkillAuthorizedForMachine(
   skill: Pick<DirectorySkill, 'binding'>,
   machineId: string,
 ): boolean {
-  if (!skill.binding.enabled) return false;
+  if (!skill.binding.enabled || skill.binding.project_ids !== null) return false;
   return skill.binding.machine_ids === null || skill.binding.machine_ids.includes(machineId);
 }
 

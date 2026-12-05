@@ -481,6 +481,7 @@ export const dshAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
+  nativeSkills: null,
   // Its own packages keep no notes they write and read back across sessions; its session
   // search is opt-in and limited to the same working directory. But a tier, and the machine's
   // own profile, can insert any plugin: what a round has cannot be told from here.

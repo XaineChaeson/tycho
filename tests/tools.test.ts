@@ -793,6 +793,8 @@ test('the tools tell the Router that a account is normally left out in the schem
   const schema = (name: string) => tools.list(here).find((tool) => tool.name === name)!.inputSchema;
   assert.deepEqual(schema('create_task').required, ['title', 'goal'], '项目由服务绑定，acceptance 与 role_id 可选');
   assert.equal(schema('create_task').properties!.project_id, undefined);
+  assert.equal(schema('create_task').properties!.skill_ids, undefined);
+  assert.equal(schema('update_task').properties!.skill_ids, undefined);
   assert.match(schema('create_task').properties!.login_id!.description!, /仅当主人明确点名指定某个账号\/模型时才填/);
   assert.deepEqual(schema('create_task').properties!.login_id!.enum, ['t1'], '只给这个项目能用的');
   assert.deepEqual(schema('update_task').properties!.login_id!.enum, ['t1']);

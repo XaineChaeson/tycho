@@ -1084,7 +1084,7 @@ test('master-detail fleet rail filters by status and search, switches machines b
   expect(screen.getByRole('region', { name: '机器 kr' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: '机器 offline-box' })).toBeNull();
   expect(execRow(p, 'kr', 'codex')).toBeInTheDocument();
-  expect(within(p.target('机器 kr')!).getByRole('link', { name: '本机私有技能（1）· 在知识页查看' })).toHaveAttribute('href', '#/skills');
+  expect(within(p.target('机器 kr')!).getByRole('link', { name: '机器自有技能 1 项 · 在技能页查看' })).toHaveAttribute('href', '#/skills');
 
   // ArrowDown on window does not hijack scrolling when focus is outside the left rail
   fireEvent.keyDown(window, { key: 'ArrowDown' });

@@ -1,12 +1,5 @@
 // What this file guards: the directory-skill model (docs/design/knowledge-and-skills.md §3, §4.1).
-// A Task naming a skill that is not a skill of its project — an old ledger entry id, a name no
-// directory holds, a disabled one, or one bound to another project; a Task placed on a machine
-// whose binding for one of its named skills excludes it (including the fail-closed empty machine
-// list), or held nowhere at all; and a named skill the dispatched round does not carry being said
-// to be skipped in the brief instead of dropped silently. What one round is handed of the skills
-// it may use — including the machine's own copy — is guarded by tests/wiki-dispatch.test.ts and
-// tests/skill-catalog.test.ts; what each machine is handed as a node-side mirror by
-// tests/skill-sync.test.ts.
+// Scope failures must not stall the task or expose a skill on the wrong machine.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -49,61 +42,33 @@ function setup(t: TestContext) {
     log: () => {},
   });
   t.after(() => dispatcher.stop());
-  const queue = (fields: { projectId?: string; skillIds?: string[] }) => {
-    const task = f.ledger.createTask({ projectId: fields.projectId ?? f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1', ...(fields.skillIds ? { skillIds: fields.skillIds } : {}) }, USER);
+  const queue = () => {
+    const task = f.ledger.createTask({ projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', loginId: 't1' }, USER);
     f.ledger.queueTask(task.id, USER);
     return f.task(task.id);
   };
   return { f, dispatcher, launched, queue };
 }
 
-test('a Task names directory skills of its project; an unknown, out-of-scope or disabled one is refused', (t) => {
-  const f = fixture(t);
-  const other = f.ledger.createProject({ name: '别的项目' }, USER);
-  const global = writeSkill(f, 'global-skill', { name: '全局技能' });
-  const mine = writeSkill(f, 'mine-skill', { name: '项目技能' });
-  f.ledger.putSkillBinding('mine-skill', { enabled: true, loading: 'on_demand', project_ids: [f.projectId], machine_ids: null }, USER);
-  const elsewhere = writeSkill(f, 'elsewhere-skill', { name: '别处的技能' });
-  f.ledger.putSkillBinding('elsewhere-skill', { enabled: true, loading: 'on_demand', project_ids: [other], machine_ids: null }, USER);
-  const off = writeSkill(f, 'off-skill', { name: '关掉的技能' });
-  f.ledger.putSkillBinding('off-skill', { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
-
-  const make = (skillIds: string[]) => f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g', acceptance: 'a', skillIds }, USER);
-  assert.throws(() => make(['dir-nope']), /没有这个技能/);
-  // A ledger entry id names nothing any more: skills are files of the directory.
-  assert.throws(() => make(['k_01JXYZ000001']), /没有这个技能/);
-  assert.throws(() => make([elsewhere]), /不属于这个项目/);
-  assert.throws(() => make([off]), /没有这个技能/);
-
-  const task = make([global, mine, global]);
-  assert.deepEqual(JSON.parse(task.skills_json!), [global, mine], '同一个只点一次');
-  const renamed = f.ledger.updateTask(task.id, { skillIds: [mine] }, USER);
-  assert.deepEqual([renamed.revision, JSON.parse(renamed.skills_json!)], [task.revision + 1, [mine]]);
-  assert.equal(f.ledger.updateTask(task.id, { skillIds: [] }, USER).skills_json, null);
-
-  // A binding is validated against what the ledger really holds, and keeps its old roles.
-  assert.throws(() => f.ledger.putSkillBinding('mine-skill', { enabled: true, loading: 'on_demand', project_ids: ['missing'] }, USER), /项目不存在/);
-  assert.throws(() => f.ledger.putSkillBinding('../escape', { enabled: true, loading: 'on_demand', project_ids: null }, USER), /技能目录名不合法/);
-});
-
-test('a Task naming a skill one machine may not run is placed on a machine that may', async (t) => {
+test('a skill scoped to one machine does not restrict task placement is placed on a machine that may', async (t) => {
   const { f, dispatcher, launched, queue } = setup(t);
-  const deploy = writeSkill(f, 'deploy', { name: '部署' });
+  writeSkill(f, 'deploy', { name: '部署' });
   holdMachine(f.ledger, testMachine('h2', 'h2.local'), USER);
-  // The skill is bound to the second machine alone: h1 must not be offered the Task.
+  // h1 can run the task, while the skill stays restricted to h2.
   f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['h2'] }, USER);
-  queue({ skillIds: [deploy] });
+  queue();
   await dispatcher.tick();
-  assert.equal(launched.length, 1, '必须派到能跑这个技能的那台机器');
-  assert.equal(launched[0]!.machine_id, 'h2');
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0]!.machine_id, 'h1');
+  assert.deepEqual(JSON.parse(f.run(launched[0]!.id).snapshot_json).round_skills.files, []);
 });
 
-test('a Task whose named skill no machine may run is not left stalled in the queue', async (t) => {
+test('a Task after the only machine bound to a skill leaves is not left stalled in the queue', async (t) => {
   const { f, dispatcher, queue } = setup(t);
-  const deploy = writeSkill(f, 'deploy', { name: '部署' });
+  writeSkill(f, 'deploy', { name: '部署' });
   holdMachine(f.ledger, testMachine('h2', 'h2.local'), USER);
   f.ledger.putSkillBinding('deploy', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: ['h2'] }, USER);
-  const task = queue({ skillIds: [deploy] });
+  const task = queue();
   // The one machine that may run it is gone and the binding failed closed: the Task still moves,
   // with a reason of its own, rather than waiting forever for a machine that cannot come back.
   f.ledger.deleteMachine('h2', USER);
@@ -112,17 +77,13 @@ test('a Task whose named skill no machine may run is not left stalled in the que
   assert.notEqual(f.task(task.id).state, 'queued', '不许永远排队');
 });
 
-test('a Task naming a skill the round no longer carries is told it was skipped, not silently dropped', async (t) => {
+test('a disabled skill is left out of a new round', async (t) => {
   const { f, dispatcher, launched, queue } = setup(t);
-  const deploy = writeSkill(f, 'deploy', { name: '部署', body: '# 部署\n\n先核对发布记录' });
-  const task = queue({ skillIds: [deploy] });
-  // The skill is switched off after the Task named it: no machine can run it now, and the Task
-  // still moves — the round carries no such skill and says so, rather than going out as if it had.
+  writeSkill(f, 'deploy', { name: '部署', body: 'PRIVATE_DEPLOY_BODY' });
+  queue();
   f.ledger.putSkillBinding('deploy', { enabled: false, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
   await dispatcher.tick();
-  assert.equal(launched.length, 1, '技能没了也要派出去，不能悄悄少给');
-  assert.deepEqual(launched[0]!.task_id, task.id);
-  const snapshot = JSON.parse(f.run(launched[0]!.id).snapshot_json) as { brief: string; round_skills?: { missing: string[] } };
-  assert.match(snapshot.brief, /任务原指定的技能 `dir-deploy` 已退役或当前不适用，已跳过/);
-  assert.deepEqual(snapshot.round_skills?.missing, [deploy]);
+  const snapshot = JSON.parse(f.run(launched[0]!.id).snapshot_json);
+  assert.doesNotMatch(snapshot.brief, /PRIVATE_DEPLOY_BODY/);
+  assert.deepEqual(snapshot.round_skills.files, []);
 });

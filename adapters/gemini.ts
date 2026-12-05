@@ -679,6 +679,7 @@ export const geminiAdapter: Adapter = {
   ambient: GEMINI_AMBIENT,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
+  nativeSkills: { path: ['config', 'skills'], managed: false },
   memory: {
     scope: 'shared',
     why: 'agy 在 ~/.gemini 下保存跨会话轨迹与记忆，命令行没有单轮关闭开关',

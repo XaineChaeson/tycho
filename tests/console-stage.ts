@@ -164,6 +164,22 @@ try {
   // What the chat box's `/` and `@` menus offer this project: skills, knowledge, Wiki pages,
   // files and a pool. Additive, and written as the owner's own changes.
   const composer = await seedComposerFixture(ledger, { dataDir, projectId });
+  if (process.env.TYCHO_SKILL_SCREENSHOTS) {
+    for (const id of [MACHINE.id, 'h2']) {
+      const machine = ledger.getMachine(id)!;
+      const primary = id === MACHINE.id;
+      await service.nodes.poll(id, {
+        runs: [],
+        facts: { name: id, hostname: machine.host, platform: 'test', node_id: machine.nodeId! },
+        skills: {
+          digest: 'fixture', synced: ['release-checklist'],
+          native: { claude: { linked: primary ? ['release-checklist'] : [], local: primary ? [] : ['release-checklist'] } },
+          local_skills: primary ? [] : [{ slug: 'release-checklist', name: '发布检查清单（本机）', description: '由这台机器自己维护' }],
+        },
+        output_survey_pending: true,
+      });
+    }
+  }
 
   // One cross-project exchange the owner can read from both ends (docs/design/project-sessions.md
   // §4): 甲项目 sends with the owner's own word behind it, 试跑 answers, and the answer comes back

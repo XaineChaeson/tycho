@@ -1627,11 +1627,13 @@ export function createRunner(options: RunnerOptions) {
                 .sort()
                 .join(',');
             };
-            const preparedKnowledge = skillRevisions(placed.machine_id ?? undefined);
+            const skillMachines = snapshot.round_skills?.machine_ids;
+            const preparedKnowledge = skillMachines === undefined ? skillRevisions(placed.machine_id ?? undefined) : undefined;
             const fitting = movable && target && rehostTask && availableTo(target, placed)
               .filter((each) => (options.outputReady?.(each.id) ?? true)
                 && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
-                && skillRevisions(each.id) === preparedKnowledge);
+                && (skillMachines === undefined ? skillRevisions(each.id) === preparedKnowledge
+                  : skillMachines === null || skillMachines.includes(each.id)));
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
             const moved = await serial(run.id, async () => {
               if (!mayStart(run.id)) return undefined;

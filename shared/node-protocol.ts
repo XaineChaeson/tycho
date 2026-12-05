@@ -172,6 +172,7 @@ export interface NodeLocalSkillSummary {
 export interface NodeSkillsReport {
   digest: string;
   synced: string[];
+  native?: Record<string, { linked: string[]; local: string[] }>;
   skipped?: { slug: string; reason: string }[];
   local_skills?: NodeLocalSkillSummary[];
   error?: string;

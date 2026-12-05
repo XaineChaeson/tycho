@@ -497,6 +497,7 @@ export const codexAdapter: Adapter = {
   resumable: true,
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
+  nativeSkills: { path: ['skills'], managed: true },
   memory: MEMORY,
   config: CONFIG,
   // A tier is one `键=值` per line; the form edits the model and the reasoning effort and

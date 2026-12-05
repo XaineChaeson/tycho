@@ -27,6 +27,7 @@ import {
   revisionForDirectorySkill,
   revisionFromHash,
   routerSkillsCatalog,
+  nativeSkillSlugs,
   scanSkillDirectory,
   skillSections,
   slugForLedgerEntry,
@@ -286,7 +287,7 @@ describe('registry validation & applicableDirectorySkills', () => {
       badVal: 'string',
     });
     assert.deepEqual(parsed.good, { enabled: false, loading: 'resident', project_ids: ['p1', 'p2'], machine_ids: null });
-    assert.deepEqual(parsed.partial, DEFAULT_SKILL_BINDING);
+    assert.deepEqual(parsed.partial, { ...DEFAULT_SKILL_BINDING, enabled: false, project_ids: [] });
     assert.equal(Object.hasOwn(parsed, '../escape'), false);
     assert.equal(Object.hasOwn(parsed, 'badVal'), false);
   });
@@ -389,12 +390,12 @@ describe('slugForLedgerEntry', () => {
 
 describe('fitSkillsForRound diagnostics', () => {
   test('reports what each skill of the scope became and the bytes it cost', () => {
-    const residentGlobal = directorySkill({
+    const residentProject = directorySkill({
       slug: 'core-rules',
       name: '全局规范',
       description: '每轮遵守',
       body: '所有改动必须附带测试。',
-      binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident' },
+      binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', project_ids: ['p1'] },
     });
     const onDemandProject = directorySkill({
       slug: 'db-migrate',
@@ -410,14 +411,13 @@ describe('fitSkillsForRound diagnostics', () => {
       body: '## 按什么顺序\n1. npm run typecheck',
       binding: { ...DEFAULT_SKILL_BINDING, loading: 'on_demand' },
     });
-    const entries = [residentGlobal, onDemandProject, named];
-    const namedIds = ['dir-named-one'];
+    const entries = [residentProject, onDemandProject, named];
     const fitted = fitSkillsForRound({
-      entries, projectName: 'Tycho', named: namedIds, limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
+      entries, projectName: 'Tycho', limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
     });
     const modeOf = new Map(fitted.diagnostics!.entries.map((entry) => [entry.id, entry.effective_mode]));
     assert.equal(modeOf.get('dir-core-rules'), 'resident');
-    assert.equal(modeOf.get('dir-named-one'), 'resident', '点名后正文进说明');
+    assert.equal(modeOf.get('dir-named-one'), 'snapshot_file', '未确认投影的按需技能随快照交付');
     assert.equal(modeOf.get('dir-db-migrate'), 'snapshot_file', '按需且没人点名时正文随快照送出');
 
     // Single source of truth: the report's bytes are the sections and files a round is handed.
@@ -428,7 +428,7 @@ describe('fitSkillsForRound diagnostics', () => {
     assert.equal(fitted.diagnostics!.snapshot_limit_bytes, DEFAULT_WIKI_LIMITS.snapshotBytes);
 
     // A round never asks for the report: the snapshot records what was delivered.
-    assert.equal(fitSkillsForRound({ entries, projectName: 'Tycho', named: namedIds, limits: DEFAULT_WIKI_LIMITS }).diagnostics, undefined);
+    assert.equal(fitSkillsForRound({ entries, projectName: 'Tycho', limits: DEFAULT_WIKI_LIMITS }).diagnostics, undefined);
 
     // A body over the per-entry cap is clipped, and says so with the bytes it had and has.
     const big = directorySkill({ slug: 'big', name: '大技能', body: 'x'.repeat(500), binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident' } });
@@ -440,7 +440,7 @@ describe('fitSkillsForRound diagnostics', () => {
     // A skill the machine already mirrors is named, not copied.
     const deploy = directorySkill({ slug: 'deploy', name: '部署', binding: { ...DEFAULT_SKILL_BINDING, loading: 'on_demand' } });
     const synced = fitSkillsForRound({
-      entries: [deploy], projectName: 'Tycho', named: ['dir-deploy'], nativeSyncedIds: new Set(['dir-deploy']),
+      entries: [deploy], projectName: 'Tycho', nativeSlugs: new Set(['deploy']),
       limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
     });
     assert.equal(synced.diagnostics!.entries[0]!.effective_mode, 'native_synced');
@@ -449,7 +449,7 @@ describe('fitSkillsForRound diagnostics', () => {
     // A tight brief folds a resident body to a catalog line, and a tight snapshot leaves the rest
     // as catalog lines whose text is not attached.
     const tight = fitSkillsForRound({
-      entries, projectName: 'Tycho', named: [], limits: { ...DEFAULT_WIKI_LIMITS, briefBytes: 60, snapshotBytes: 1 }, diagnostics: true,
+      entries, projectName: 'Tycho', limits: { ...DEFAULT_WIKI_LIMITS, briefBytes: 60, snapshotBytes: 1 }, diagnostics: true,
     });
     const tightModeOf = new Map(tight.diagnostics!.entries.map((entry) => [entry.id, entry]));
     assert.equal(tightModeOf.get('dir-core-rules')!.effective_mode, 'folded_to_catalog');
@@ -467,56 +467,39 @@ describe('fitSkillsForRound diagnostics', () => {
   });
 });
 
+test('only a supported login with a confirmed root omits the global fallback', () => {
+  const mirror = { digest: 'received', synced: ['deploy'], native: {
+    claude: { linked: ['deploy'], local: [] },
+    codex: { linked: [], local: ['deploy'] },
+    gemini: { linked: ['deploy'], local: [] },
+    dsh: { linked: ['deploy'], local: [] },
+  } };
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'claude', true)], ['deploy']);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'codex', true)], ['deploy']);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', true)], []);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'gemini', false)], ['deploy']);
+  assert.deepEqual([...nativeSkillSlugs(mirror, 'dsh', false)], []);
+  assert.deepEqual([...nativeSkillSlugs({ digest: 'old', synced: ['deploy'] }, 'claude', false)], []);
+});
+
 describe('one round\u2019s skills', () => {
   const limits = DEFAULT_WIKI_LIMITS;
   const resident = (overrides: Partial<DirectorySkill> & Pick<DirectorySkill, 'slug'>): DirectorySkill =>
-    directorySkill({ ...overrides, binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', ...overrides.binding, project_ids: overrides.binding?.project_ids ?? null } });
+    directorySkill({ ...overrides, binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', ...overrides.binding, project_ids: overrides.binding?.project_ids ?? ['p1'] } });
 
-  test('names an on-demand skill the machine already mirrors in one line, and still gives a resident one its text', () => {
-    const held: DirectorySkill = directorySkill({ slug: 'deploy', name: '部署' });
-    const rule = resident({ slug: 'core-rules', name: '全局规范', body: '所有改动必须附带测试。' });
-    const sections = skillSections([rule, held], 'Tycho', ['dir-deploy'], { nativeSyncedIds: new Set(['dir-core-rules', 'dir-deploy']) });
-
-    assert.match(sections, /## 全局技能/);
-    assert.match(sections, /所有改动必须附带测试。/, '常驻技能的正文每轮都要在说明里');
-    assert.match(sections, /## 指定技能/);
-    assert.match(sections, /本技能已同步至本机执行器技能目录，请直接按原生技能调用并遵循。/);
-    assert.doesNotMatch(sections, /### 部署/, '点名且本机已有：不再贴一遍正文');
-    assert.doesNotMatch(sections, /## 技能/, '本机已有的按需技能不再重复列目录');
-
-    // Folded by budget: it keeps its own binding's citation, and becomes a catalog line.
-    const folded = skillSections([rule], 'Tycho', [], { foldedIds: new Set(['dir-core-rules']) });
+  test('native confirmation omits global skills but does not suppress project skills', () => {
+    const held = directorySkill({ slug: 'deploy', name: '部署' });
+    const rule = directorySkill({ slug: 'core-rules', binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident' }, name: '全局规范', body: '所有改动必须附带测试。' });
+    const privateSkill = directorySkill({ slug: 'private', binding: { ...DEFAULT_SKILL_BINDING, project_ids: ['p1'] } });
+    const nativeSlugs = new Set(['core-rules', 'deploy', 'private']);
+    const fitted = fitSkillsForRound({ entries: [rule, held, privateSkill], projectName: 'Tycho', limits, nativeSlugs });
+    assert.equal(fitted.files.length, 1);
+    assert.equal(fitted.files[0]!.path, 'skills/private/SKILL.md');
+    assert.doesNotMatch(fitted.sections, /全局规范|部署/);
+    const folded = skillSections([rule], 'Tycho', { foldedIds: new Set(['dir-core-rules']) });
     assert.match(folded, /## 技能/);
-    assert.doesNotMatch(folded, /## 全局技能/);
-    assert.match(folded, new RegExp(`dir-core-rules@${revisionForDirectorySkill(rule.sha256, 'resident')}）`));
-  });
-
-  test('reports a Task-named skill the scope does not hold, and carries the ones it does', () => {
-    const deploy = directorySkill({ slug: 'deploy', name: '部署' });
-    const migrate = directorySkill({ slug: 'migrate', name: '迁移' });
-    const fitted = fitSkillsForRound({ entries: [deploy, migrate], projectName: 'Tycho', named: ['dir-deploy', 'dir-gone'], limits });
-    assert.deepEqual(fitted.missing, ['dir-gone']);
-    // The named one comes as its text; the one nobody named as a catalog line the snapshot backs.
-    assert.match(fitted.sections, /## 指定技能/);
-    assert.match(fitted.sections, /dir-deploy@\d+/);
-    assert.match(fitted.sections, /正文：本文件同目录的 `skills\/migrate\/SKILL\.md`/);
-    assert.deepEqual(fitted.files.map(({ path }) => path), ['skills/migrate/SKILL.md']);
-
-    // A scope that holds nothing says the named ones are missing, and carries nothing else.
-    const empty = fitSkillsForRound({ entries: [], projectName: 'Tycho', named: ['dir-gone'], limits });
-    assert.deepEqual(empty, { sections: '', files: [], missing: ['dir-gone'] });
-  });
-
-  test('does not copy a skill the target machine holds natively', () => {
-    const deploy = directorySkill({ slug: 'deploy', name: '部署' });
-    const synced = new Set(['dir-deploy']);
-    const listed = fitSkillsForRound({ entries: [deploy], projectName: 'Tycho', limits, nativeSyncedIds: synced });
-    assert.deepEqual(listed.files, []);
-    assert.doesNotMatch(listed.sections, /## 技能/);
-
-    const named = fitSkillsForRound({ entries: [deploy], projectName: 'Tycho', named: ['dir-deploy'], limits, nativeSyncedIds: synced });
-    assert.match(named.sections, /请直接按原生技能调用并遵循/);
-    assert.deepEqual(named.files, [], '机器上已有，就不重复拷贝全文到快照');
+    assert.doesNotMatch(folded, /## 项目技能/);
+    assert.match(folded, new RegExp('dir-core-rules@' + revisionForDirectorySkill(rule.sha256, 'resident')));
   });
 
   test('cuts a single body over the per-body cap and says who cut it', () => {
@@ -537,7 +520,6 @@ describe('one round\u2019s skills', () => {
     assert.ok(utf8(fitted.sections) <= 600, '说明不超过一个预算');
     assert.deepEqual(fitted.files.map(({ path }) => path), ['skills/long/SKILL.md']);
     assert.match(fitted.files[0]!.text, /LONG_STEPS/);
-    assert.deepEqual(fitted.missing, []);
   });
 
   test('leaves out a text the snapshot budget cannot hold, and its catalog line says so', () => {
@@ -555,9 +537,8 @@ describe('one round\u2019s skills', () => {
       binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident', project_ids: ['p1'], machine_ids: ['work-pc'] },
     });
     const catalog = routerSkillsCatalog([mine, global]);
-    assert.match(catalog, /^\[tycho 技能\] 技能目录（建任务用 skill_ids 点名；正文随这一轮发给执行器）：/);
-    assert.match(catalog, /\n- 数据库迁移（dir-db-migrate@\d+，常驻，每轮全文进说明）：改 schema 时 \[仅限机器: work-pc\]$/m);
-    assert.match(catalog, /\n- 全局规范（dir-core-rules@\d+，按需，点名后进说明）：每轮遵守$/m);
+    assert.match(catalog, /项目技能.*\n- 数据库迁移：改 schema 时/);
+    assert.doesNotMatch(catalog, /全局规范/);
     assert.equal(routerSkillsCatalog([]), '');
   });
 });

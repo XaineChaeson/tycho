@@ -691,9 +691,9 @@
   "proj.collab.skillBytes": "{bytes} 字节",
   "proj.collab.skillMachines": "适用机器：{hosts}",
   "proj.collab.skillMissing": "主机技能目录里没有这份 SKILL.md。",
-  "proj.collab.nativeSynced": "原生已同步",
-  "proj.collab.nativeSkipped": "同名冲突",
-  "proj.collab.nativeUnknown": "未上报",
+  "proj.collab.nativeSynced": "原生已确认",
+  "proj.collab.nativeSkipped": "保留本机同名技能",
+  "proj.collab.nativeUnknown": "原生未确认",
   "proj.collab.localSkillsNote": "这些由机器执行器从原生技能目录加载，Tycho 不自动注入 brief 或快照。",
   "proj.collab.localConflict": "与生效技能同名：本地目录优先",
   "proj.collab.previewTitle": "实际注入预览",
@@ -706,8 +706,6 @@
   "proj.collab.previewNoLeads": "本项目还没有分管负责人。",
   "proj.collab.previewMachine": "目标机器",
   "proj.collab.previewNoMachines": "本项目还没有授权机器。",
-  "proj.collab.previewNamedSkills": "点名按需技能（可多选）",
-  "proj.collab.previewNoNamedSkills": "本项目没有按需技能可点名。",
   "proj.collab.previewUnavailable": "先选好这个角色需要的对象，才能预览。",
   "proj.collab.previewBudget": "材料预算",
   "proj.collab.previewUsed": "已用 {used} / {limit} 字节",
@@ -879,5 +877,10 @@
   "proj.settings.poolsHintPart1": "算力池节点属于弹性池资源，不在此处按单机勾选；需调整项目授权或管理池节点请前往",
   "proj.settings.poolsManageLink": "机器 › 算力池",
   "proj.settings.poolsHintPart2": "。",
-  "proj.settings.poolsEmpty": "当前没有授权给本项目的算力池。"
+  "proj.settings.poolsEmpty": "当前没有授权给本项目的算力池。",
+  "proj.collab.roundDelivery": "仅本轮交付",
+  "proj.collab.nativeDelivery": "原生技能",
+  "proj.collab.previewExecutor": "执行器（预览按托管账号）",
+  "proj.collab.previewFallback": "按逐轮回退预览",
+  "proj.collab.unknownMachine": "未知机器"
 }

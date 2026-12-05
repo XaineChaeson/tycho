@@ -25,7 +25,6 @@ import {
 } from '@shared/wiki.ts';
 import { Callout, Copyable, CopyButton, Details, Fact, Facts, Mono, Note, PRE, Problem, Rows, SectionTitle } from '@/components/bits';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
-import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
@@ -84,11 +83,11 @@ function nativeSyncLabel(state: SkillNativeSync['state'], t: Translate): string 
     ? t('proj.collab.nativeSynced')
     : state === 'skipped'
       ? t('proj.collab.nativeSkipped')
-      : t('proj.collab.nativeUnknown');
+      : state === 'round' ? t('proj.collab.roundDelivery') : t('proj.collab.nativeUnknown');
 }
 
 function nativeSyncTone(state: SkillNativeSync['state']): BadgeTone {
-  return state === 'synced' ? 'success' : state === 'skipped' ? 'waiting' : 'ended';
+  return state === 'synced' ? 'success' : state === 'skipped' ? 'waiting' : state === 'round' ? 'plain' : 'ended';
 }
 
 function limitLabel(label: string, t: Translate): string {
@@ -616,7 +615,7 @@ function SkillRow({ skill, projectId, machineName }: { skill: Skill; projectId: 
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="text-sm font-medium text-foreground wrap-anywhere">{skill.name}</span>
         <Mono className="text-muted-foreground">{skill.slug}</Mono>
-        <Badge tone="plain">{WIKI_LOADING_LABELS[skill.loading]}</Badge>
+        <Badge tone="plain">{skill.scope === 'project' ? t('proj.collab.roundDelivery') : t('proj.collab.nativeDelivery')}</Badge>
         <Badge tone="plain">{skill.source === 'managed' ? t('proj.collab.managedSource') : t('proj.collab.directorySource')}</Badge>
         <Badge tone={skill.enabled ? 'success' : 'ended'}>{skill.enabled ? t('common.enabled') : t('common.disabled')}</Badge>
       </div>
@@ -630,7 +629,7 @@ function SkillRow({ skill, projectId, machineName }: { skill: Skill; projectId: 
             : t('proj.collab.skillMachines', { hosts: skill.machine_ids.map(machineName).join(t('know.listSep')) })}
         </span>
       </div>
-      {skill.native_sync.length > 0 && (
+      {skill.scope === 'global' && skill.native_sync.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
           {skill.native_sync.map((entry) => (
             <span key={entry.machine_id} className="inline-flex items-center gap-1">
@@ -647,9 +646,9 @@ function SkillRow({ skill, projectId, machineName }: { skill: Skill; projectId: 
       <Details id={`project-skill-${projectId}-${skill.id}`} lazy className="py-1" title={title}>
         <div className="grid gap-2 border-t border-border pt-2 pb-2">
           <span className="text-xs text-muted-foreground">{t('proj.collab.skillPreview')}</span>
-          {skipped.length > 0 && (
+          {skipped.some((entry) => entry.reason) && (
             <ul className="grid gap-0.5">
-              {skipped.map((entry) => (
+              {skipped.filter((entry) => entry.reason).map((entry) => (
                 <li key={entry.machine_id}>
                   <Note className="text-xs">{`${entry.host} · ${entry.reason ?? ''}`}</Note>
                 </li>
@@ -753,8 +752,10 @@ function SkillsSection({ access, projectId, machineName }: { access: ProjectKnow
 
 // What one role would actually be handed: the budget, the per-entry fitting decisions and the very
 // text, straight from the service's own fitting functions.
-function PreviewResult({ data }: { data: ContextPreview }) {
+function PreviewResult({ data, vaults, projectId }: { data: ContextPreview; vaults: Vault[]; projectId: string }) {
   const { t } = useI18n();
+  const displayText = vaults.reduce((text, vault) => text.replaceAll('wiki:' + vault.id + '/', () => 'wiki:' + vault.name + '/'), data.text)
+    .replaceAll('/projects/' + projectId + '/', () => '/' + t('proj.collab.ownRoom') + '/');
   const entries = data.diagnostics.flatMap((surface) => surface.entries);
   const percent = data.limit_bytes > 0 ? Math.min(100, Math.round((data.total.bytes / data.limit_bytes) * 100)) : 100;
   return (
@@ -827,11 +828,6 @@ function PreviewResult({ data }: { data: ContextPreview }) {
           </div>
         )}
       </div>
-      {data.missing_skills.length > 0 && (
-        <Callout tone="waiting" title={t('proj.collab.previewMissingTitle')}>
-          <Mono>{data.missing_skills.join(t('know.listSep'))}</Mono>
-        </Callout>
-      )}
       {data.native_sync.length > 0 && (
         <div className="grid gap-1.5">
           <h4 className="text-xs font-semibold">{t('proj.collab.previewNativeSync')}</h4>
@@ -852,7 +848,7 @@ function PreviewResult({ data }: { data: ContextPreview }) {
         </div>
         {data.text === ''
           ? <Note className="text-xs">{t('proj.collab.previewTextEmpty')}</Note>
-          : <pre className={cn(PRE, 'max-h-96 overflow-y-auto')}>{data.text}</pre>}
+          : <pre className={cn(PRE, 'max-h-96 overflow-y-auto')}>{displayText}</pre>}
       </div>
     </div>
   );
@@ -866,10 +862,9 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
   const [role, setRole] = useState<'router' | 'lead' | 'worker'>('router');
   const [leadId, setLeadId] = useState('');
   const [machineId, setMachineId] = useState('');
-  const [named, setNamed] = useState<string[]>([]);
+  const [executor, setExecutor] = useState('');
 
   const leads = access.lead_wiki_prefixes;
-  const onDemandSkills = useMemo(() => access.skills.filter((skill) => skill.loading === 'on_demand'), [access.skills]);
   const effectiveLead = leadId || leads[0]?.id || '';
   const effectiveMachine = machineId || access.machines[0]?.id || '';
   const canPreview = role === 'router'
@@ -880,7 +875,7 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
     role,
     leadId: role === 'lead' ? effectiveLead : null,
     machineId: role === 'worker' ? effectiveMachine : null,
-    namedSkills: role === 'worker' ? named : [],
+    ...(role === 'worker' && executor ? { executor } : {}),
   }));
 
   return (
@@ -918,20 +913,16 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
                 </Select>
               </label>
             ) : <Note className="text-xs">{t('proj.collab.previewNoMachines')}</Note>}
-            <fieldset className="grid gap-1 wide:col-span-2">
-              <legend className="text-sm font-medium">{t('proj.collab.previewNamedSkills')}</legend>
-              {onDemandSkills.length ? onDemandSkills.map((skill) => (
-                <Choice key={skill.id} className="min-h-0 py-0.5">
-                  <Checkbox
-                    checked={named.includes(skill.id)}
-                    onChange={(event) => setNamed((previous) => (
-                      event.target.checked ? [...previous, skill.id] : previous.filter((id) => id !== skill.id)
-                    ))}
-                  />
-                  <span className="min-w-0 wrap-anywhere">{skill.name} <Mono className="text-muted-foreground">{skill.id}</Mono></span>
-                </Choice>
-              )) : <Note className="text-xs">{t('proj.collab.previewNoNamedSkills')}</Note>}
-            </fieldset>
+            <label className="grid content-start gap-1.5">
+              <span className="text-sm font-medium">{t('proj.collab.previewExecutor')}</span>
+              <Select value={executor} onChange={(event) => setExecutor(event.target.value)}>
+                <Option value="">{t('proj.collab.previewFallback')}</Option>
+                <Option value="claude">Claude</Option>
+                <Option value="codex">Codex</Option>
+                <Option value="gemini">Gemini</Option>
+                <Option value="dsh">DeepSeek Harness</Option>
+              </Select>
+            </label>
           </>
         )}
       </div>
@@ -942,7 +933,7 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
       ) : preview.error ? (
         <Problem role="alert">{preview.error.message}</Problem>
       ) : preview.data ? (
-        <PreviewResult data={preview.data} />
+        <PreviewResult data={preview.data} vaults={access.wiki_vaults} projectId={projectId} />
       ) : null}
     </section>
   );
@@ -951,7 +942,7 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
 export function ProjectKnowledge({ access, projectId }: { access: ProjectKnowledgeAccess; projectId: string }) {
   const { t } = useI18n();
   const machineNames = useMemo(() => new Map(access.machines.map((machine) => [machine.id, machine.host])), [access.machines]);
-  const machineName = useCallback((id: string): string => machineNames.get(id) ?? id, [machineNames]);
+  const machineName = useCallback((id: string): string => machineNames.get(id) ?? t('proj.collab.unknownMachine'), [machineNames, t]);
   const [openPage, setOpenPage] = useState<OpenPage | null>(null);
   const openPreview = useCallback((vault: Vault, page: ContextWikiPage) => setOpenPage({ vault, page }), []);
   const openLinked = useCallback(

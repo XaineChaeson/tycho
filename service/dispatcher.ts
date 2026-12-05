@@ -17,15 +17,14 @@ import {
 import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
-import { loginRefused, namedSkillsOf, neverStarted, workerNeverRan } from './ledger.ts';
+import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
 import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
 import type { Candidate, Wait } from './pick.ts';
 import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { fitWikiForRound } from './wiki-brief.ts';
-import { fitSkillsForRound } from './skill-catalog.ts';
-import { directorySkillId } from '../shared/skill-catalog.ts';
+import { fitSkillsForRound, nativeSkillSlugs } from './skill-catalog.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier, type TierId } from '../shared/tiers.ts';
@@ -368,7 +367,6 @@ export function createDispatcher(options: DispatcherOptions) {
             ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
           }));
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
-    const named = namedSkillsOf(task);
     const limits = options.wikiLimits();
     // The Wiki input this round is fitted to, frozen at the commits the project's grants name
     // (service/wiki-brief.ts). A Task with no project reads no Wiki of its own, and a review round
@@ -384,14 +382,10 @@ export function createDispatcher(options: DispatcherOptions) {
         // The Runner mounts the Wiki MCP on a project's round (runner/runner.ts, `wantsKnowledgeMcp`),
         // so a page can be read there and the brief carries the resident bodies and the catalog.
         true);
-    // The skills this project x this machine may use, fitted into what the Wiki left of the same
-    // budgets (docs/design/knowledge-and-skills.md §4.1). What the machine's client reports as
-    // mirrored into its own executor skill directories is named there instead of carried again.
     const skills = fitSkillsForRound({
       entries: ledger.applicableSkills(task.project_id, machine.id),
       projectName: project?.name ?? '',
-      named,
-      nativeSyncedIds: new Set((options.reportedSkills?.(machine.id)?.synced ?? []).map(directorySkillId)),
+      nativeSlugs: nativeSkillSlugs(options.reportedSkills?.(machine.id), login.executor, login.machine === undefined && login.poolId === undefined),
       limits,
       taken: {
         briefBytes: bytesOf(wiki?.sections ?? ''),
@@ -401,7 +395,7 @@ export function createDispatcher(options: DispatcherOptions) {
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
       ...(wiki ? { wiki } : {}),
-      ...(skills.sections === '' && skills.files.length === 0 && skills.missing.length === 0 ? {} : { skills }),
+      skills,
       ...(sessionRef ? { sessionRef } : {}),
       ...(resumedDefinitionChanged ? { resumedDefinitionChanged: true } : {}),
       timeoutMs: ledger.taskTimeoutMs(task.id) ?? login.timeoutMs ?? options.runTimeoutMs(),
@@ -483,25 +477,9 @@ export function createDispatcher(options: DispatcherOptions) {
       }
       return all;
     })();
-    const named = namedSkillsOf(task);
     const failover = ledger.earlyFailoverPlacement(task);
-    let scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task)
+    const scoped = candidates.filter((machine) => machineFitsTaskPool(machine, task)
       && (!failover || (failover.poolId === (machine.poolId ?? null) && !failover.excludeMachineUids?.includes(machine.uid!))));
-    if (named.length > 0 && scoped.length > 0) {
-      // A named skill is a directory skill now: which machines may run it is its own binding's
-      // `machine_ids` (null = every machine), read from the skills directory rather than from a
-      // ledger entry the cutover took away.
-      const hasNamedOn = (machineId: string): boolean => named.every((id) => {
-        const skill = ledger.getDirectorySkillEntry(id);
-        return skill !== undefined && (skill.binding.machine_ids === null || skill.binding.machine_ids.includes(machineId));
-      });
-      // Only narrow by machine scope when at least one registered machine can satisfy the named
-      // skills; if a named skill is retired or out of project scope everywhere, leave
-      // candidates intact so prepare() raises a clear hold reason instead of stalling in queue.
-      if (machines.list().some((machine) => hasNamedOn(machine.id))) {
-        scoped = scoped.filter((machine) => hasNamedOn(machine.id));
-      }
-    }
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)

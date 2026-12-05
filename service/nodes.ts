@@ -725,10 +725,20 @@ export function createNodes(options: NodeOptions) {
       }
       localSkills = kept;
     }
+    const cleanSlugs = (value: unknown): string[] => Array.isArray(value)
+      ? [...new Set(value.map((slug) => cleanLine(slug, MAX_FACTS_CHARS)).filter((slug): slug is string => slug !== null))].slice(0, NODE_LOCAL_SKILLS_MAX)
+      : [];
+    const native = raw.native && typeof raw.native === 'object' && !Array.isArray(raw.native)
+      ? Object.fromEntries(Object.entries(raw.native).slice(0, 16).flatMap(([executor, entry]) =>
+        entry && typeof entry === 'object'
+          ? [[executor, { linked: cleanSlugs(entry.linked).filter((slug) => synced.includes(slug)), local: cleanSlugs(entry.local) }]]
+          : []))
+      : undefined;
     const error = typeof raw.error === 'string' ? cleanLine(raw.error, MAX_EXECUTOR_CHARS) ?? undefined : undefined;
     return {
       digest,
       synced,
+      ...(native === undefined ? {} : { native }),
       ...(skipped === undefined ? {} : { skipped }),
       ...(localSkills !== undefined ? { local_skills: localSkills } : {}),
       ...(error !== undefined ? { error } : {}),
@@ -1433,7 +1443,7 @@ export function createNodes(options: NodeOptions) {
       // has none: the last report stands until it is replaced by a newer one.
       const fresh = asked.executors === undefined ? undefined : asExecutorReport(asked.executors, (line) => log(`机器 ${machineId} ${line}`));
       const executors = online.get(machineId)?.executors;
-      const skills = asked.skills === undefined ? online.get(machineId)?.skills : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
+      const skills = asked.skills === undefined ? undefined : asSkillsReport(asked.skills, (line) => log(`机器 ${machineId} ${line}`));
       const output=outputReport(asked.output);
       const serviceManager = serviceManagerReport(asked.service_manager);
       if (serviceManager !== undefined) {

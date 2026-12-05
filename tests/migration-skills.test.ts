@@ -45,7 +45,7 @@ const version = (path: string): string => {
   }
 };
 
-test('a version 22 ledger\'s Tasks name no skills, and a Task after the step can name a directory skill', (t) => {
+test('a version 22 ledger\'s Tasks name no skills, and new Tasks leave the historical column empty', (t) => {
   const path = version22(t);
   // A skill is a file of the data directory's skills folder now, not a ledger entry.
   const skillsDir = join(dirname(path), 'skills', 'release');
@@ -54,8 +54,8 @@ test('a version 22 ledger\'s Tasks name no skills, and a Task after the step can
   const ledger = openLedger(path, { copyBeforeUpgrade: false });
   t.after(() => ledger.close());
   assert.equal(ledger.getTask('k1').skills_json, null);
-  const task = ledger.createTask({ projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收', skillIds: ['dir-release'] }, USER);
-  assert.deepEqual(JSON.parse(ledger.getTask(task.id).skills_json!), ['dir-release']);
+  const task = ledger.createTask({ projectId: 'p1', title: '新任务', goal: '目标', acceptance: '验收' }, USER);
+  assert.equal(ledger.getTask(task.id).skills_json, null);
   ledger.close();
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
 });

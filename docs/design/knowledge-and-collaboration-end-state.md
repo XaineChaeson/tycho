@@ -8,7 +8,7 @@
 | Layer | Authoritative Store | Scope & Lifecycle | Delivery to Execution Rounds |
 | --- | --- | --- | --- |
 | **Git Markdown Wiki** | Host-managed Git repositories (`wiki_vault`, `wiki_grant`, `wiki_page`, `wiki_proposal`); the default library is `<dataDir>/wiki/` | Long-lived domain architecture, runbooks, and structured concepts, one page per Markdown file | Read directly from immutable Git blobs pinned to `published_commit` (or a grant's `pinned_commit`); `raw/` excluded. |
-| **Directory Skills** | `<dataDir>/skills/<slug>/SKILL.md` plus the `skill_registry` binding; Git skill sources (`skill_source`) project into it | Step-by-step operational methods; the binding sets `enabled`, `loading`, project scope and machine scope | Selected per project and machine and frozen into `Snapshot` & `brief.md`; resident skills in full, the rest as catalog lines. |
+| **Directory Skills** | `<dataDir>/skills/<slug>/SKILL.md` plus the `skill_registry` binding; Git skill sources (`skill_source`) project into it | Step-by-step operational methods; the binding sets `enabled`, `loading`, project scope and machine scope | Global skills project into native executor directories. Project-scoped skills and unconfirmed projections use the authorized per-round snapshot. |
 
 Skills are orthogonal to the Wiki: neither is a ledger entry, and neither is read through the other.
 

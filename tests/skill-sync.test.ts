@@ -4,7 +4,7 @@
 // that hands a machine a skill its binding excludes, or one whose only bound machine is gone; a
 // mirror that overwrites the user's own directory or an external link, refetches an unchanged
 // skill, prunes a live one, or swaps in a bundle whose digest does not match; a local-skill scan
-// that leaks a body or a path; a manifest cache that misses an edit; and a client whose
+// that leaks a body or a path; a project skill escaping into a shared HOME; a manifest cache that misses an edit; and a client whose
 // `--home-projection`/`skills.enabled` decision is wrong, so it reports or writes where it must not.
 import './guard.ts';
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ import { NODE_PROTOCOL, type NodeSkillsManifest, type NodePollRequest } from '..
   encodeTarGz,
   packAuthorizedSkillBundle,
 } from '../service/skill-bundles.ts';
-import { scanSkillDirectory } from '../service/skill-catalog.ts';
+import { applicableDirectorySkills, fitSkillsForRound, scanSkillDirectory } from '../service/skill-catalog.ts';
 import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from '../node/skill-sync.ts';
 import { createClient, factsOf, identityOf } from '../node/client.ts';
 import { nodeCommand } from '../node/cli.ts';
@@ -827,7 +827,7 @@ async function waitFor(ready: () => boolean, what: string): Promise<void> {
 describe('node client home projection decides skill reporting and projection', () => {
   // One client run against a stand-in host: the answer carries one skill bundle, and the poll
   // bodies are what the machine said about its own skills.
-  async function probe(t: TestContext, options: { homeProjection?: 'manage' | 'none'; enabled?: boolean }) {
+  async function probe(t: TestContext, options: { homeProjection?: 'manage' | 'none'; enabled?: boolean; repair?: boolean }) {
     const root = makeTempDir(t, 'tycho-home-projection-');
     const hostSkillsDir = join(root, 'host-skills');
     const dataDir = join(root, 'data');
@@ -840,6 +840,10 @@ describe('node client home projection decides skill reporting and projection', (
     };
     const manifest = buildMachineSkillsManifest({ skillsDir: hostSkillsDir, registry, machineId: 'm1' });
     const polls: NodePollRequest[] = [];
+    const projected = join(linkDir, 'deploy', 'SKILL.md');
+    let downloads = 0;
+    let removed = false;
+    if (options.repair) t.mock.timers.enable({ apis: ['Date'] });
     const stop = new AbortController();
     const client = createClient({
       dataDir,
@@ -853,20 +857,29 @@ describe('node client home projection decides skill reporting and projection', (
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         if (url.includes('/api/node/skills/')) {
+          downloads++;
           const packed = packAuthorizedSkillBundle({ skillsDir: hostSkillsDir, registry, machineId: 'm1', slug: 'deploy' });
           assert.ok(packed);
           return new Response(packed.tarGz, { status: 200 });
         }
         if (url.endsWith('/api/node/poll')) {
-          polls.push(JSON.parse(String(init?.body)) as NodePollRequest);
-          if (polls.length >= 3) stop.abort();
-          return Response.json({ protocol: NODE_PROTOCOL, command: null, skills: manifest });
+          const poll = JSON.parse(String(init?.body)) as NodePollRequest;
+          polls.push(poll);
+          if (options.repair && poll.skills?.digest === manifest.digest && !removed) {
+            assert.ok(existsSync(projected));
+            rmSync(join(linkDir, 'deploy'));
+            removed = true;
+            t.mock.timers.tick(60_001);
+          } else if (options.repair ? removed && existsSync(projected) : polls.length >= 3) stop.abort();
+          return Response.json({ protocol: NODE_PROTOCOL, command: null,
+            ...(poll.skills?.digest === manifest.digest ? {} : { skills: manifest }),
+          });
         }
         return new Response('{}', { status: 200 });
       }) as typeof globalThis.fetch,
     });
-    await client.run(stop.signal);
-    return { polls, projected: join(linkDir, 'deploy', 'SKILL.md') };
+    await client.run(AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]));
+    return { polls, projected, downloads, removed };
   }
 
   test('with home projection on, every poll reports skills and the mirror reaches the executor skill dirs', async (t) => {
@@ -875,6 +888,13 @@ describe('node client home projection decides skill reporting and projection', (
     assert.ok(polls.every((poll) => poll.skills !== undefined), 'manage 时每次 poll 都上报技能');
     await waitFor(() => existsSync(projected), '技能包被投影到执行器技能目录');
     assert.match(readFileSync(projected, 'utf8'), /部署的步骤/);
+  });
+
+  test('periodic reconciliation restores a deleted link without a new host manifest', async (t) => {
+    const { projected, downloads, removed } = await probe(t, { repair: true });
+    assert.equal(removed, true);
+    assert.ok(existsSync(projected));
+    assert.equal(downloads, 1);
   });
 
   test('with --home-projection=none nothing is reported and nothing is projected', async (t) => {
@@ -908,4 +928,57 @@ test('the CLI entry accepts only manage or none for --home-projection, --ephemer
   await assert.rejects(() => run(['--ephemeral', '--home-projection', 'always']), /--home-projection 只能是 manage 或 none/);
   // A bare flag is not a mode either.
   await assert.rejects(() => run(['--home-projection']), /--home-projection 后面要跟一个值/);
+});
+
+test('a project skill leaves a shared node when it becomes restricted', async (t) => {
+  const root = makeTempDir(t);
+  const skillsDir = join(root, 'host');
+  const slug = 'private-guide';
+  mkdirSync(join(skillsDir, slug), { recursive: true });
+  writeFileSync(join(skillsDir, slug, 'SKILL.md'), '# Guide\n\nPRIVATE_STEPS');
+  const registry: SkillRegistryMap = { [slug]: { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null } };
+  const query = { skillsDir, registry, machineId: 'shared' };
+  const mirrorDir = join(root, 'mirror');
+  const linkDir = join(root, 'executor');
+  const userDir = join(root, 'user-executor');
+  const local = join(root, 'local-guide');
+  mkdirSync(local);
+  mkdirSync(userDir);
+  writeFileSync(join(local, 'SKILL.md'), 'LOCAL');
+  symlinkSync(local, join(userDir, slug), dirLinkType());
+  let downloads = 0;
+  const fetchBundle = async () => {
+    downloads++;
+    const packed = packAuthorizedSkillBundle({ ...query, slug });
+    assert.ok(packed);
+    return packed.tarGz;
+  };
+  const sync = (manifest: NodeSkillsManifest) => syncNodeSkills({ manifest, mirrorDir, fetchBundle, linkDirs: [linkDir, userDir] });
+  const global = buildMachineSkillsManifest(query);
+  await sync(global);
+  assert.ok(existsSync(join(linkDir, slug, 'SKILL.md')));
+  rmSync(join(linkDir, slug));
+  await sync(global);
+  assert.equal(downloads, 1);
+  assert.ok(existsSync(join(linkDir, slug, 'SKILL.md')));
+  registry[slug]!.project_ids = ['A'];
+  const restricted = buildMachineSkillsManifest(query);
+  assert.deepEqual(restricted.items, []);
+  const cache = createSkillsManifestCache();
+  t.after(() => cache.close());
+  assert.deepEqual(cache.getForMachine({ ...query, skillsDiskRevision: 0 }).items, []);
+  assert.equal(packAuthorizedSkillBundle({ ...query, slug }), null);
+  const carried = (projectId: string) => fitSkillsForRound({
+    entries: applicableDirectorySkills(skillsDir, registry, projectId, 'shared'),
+    projectName: projectId, limits: { entryBytes: 1000, briefBytes: 1000, snapshotBytes: 1000 },
+  }).files;
+  assert.match(carried('A')[0]!.text, /PRIVATE_STEPS/);
+  assert.deepEqual(carried('B'), []);
+  await sync(restricted);
+  assert.equal(existsSync(join(mirrorDir, slug)), false);
+  assert.equal(lstatSync(join(linkDir, slug), { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(join(userDir, slug, 'SKILL.md'), 'utf8'), 'LOCAL');
+  registry[slug]!.project_ids = [];
+  assert.deepEqual(buildMachineSkillsManifest(query).items, []);
+  assert.deepEqual(carried('A'), []);
 });

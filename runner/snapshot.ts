@@ -350,12 +350,12 @@ export interface RoundWiki {
 
 // One round's frozen skill input, as `fitSkillsForRound` produced it (service/skill-catalog.ts):
 // the sections that go into the brief, the skill texts this snapshot carries for a skill the
-// machine has no native copy of, and the Task-named skills the round does not carry at all
-// (docs/design/knowledge-and-skills.md §4.1). What was delivered, not what was read.
+// machine cannot load natively, and the authorized machines of that delivery.
 export interface RoundSkills {
   sections: string;
   files: { path: string; text: string }[];
-  missing: string[];
+  machine_ids?: string[] | null;
+  missing?: string[];
 }
 
 // The Wiki the round is granted, said once: which vaults and at which frozen commit. What a page
@@ -848,12 +848,7 @@ export function prepareSnapshot(
   // A skill the Task named and the fitted sections do not carry (retired, switched off, or out of
   // this project's or this machine's range): said in the brief rather than silently dropped
   // (service/skill-catalog.ts decides it, where the Task's names and the applicable set meet).
-  const missing = options.skills?.missing ?? [];
-  const missingSkillsNote = missing.length === 0
-    ? ''
-    : `> 注意：任务原指定的技能 \`${missing.join('`、`')}\` 已退役或当前不适用，已跳过。\n\n`;
-  // The order the brief reads in: the Wiki's material first, then the skills' (§4.1).
-  const knowledge = `${missingSkillsNote}${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
+  const knowledge = `${options.wiki?.sections ?? ''}${options.skills?.sections ?? ''}`;
   const projectFiles = materializeSnapshotProjectFiles(options.projectFiles);
   const wikiVaults = options.wikiVaults ? [...options.wikiVaults] : [];
   const vaultsSection = wikiVaultsSection(wikiVaults);

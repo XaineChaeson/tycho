@@ -11,6 +11,7 @@
 - **多端桌面客户端与手机全屏 PWA** → [客户端分发与使用指南](clients.md)
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
+- **常驻节点技能**：授权的全局技能默认投影到原生目录。共享 HOME 可关闭投影，项目限定技能始终随授权轮次交付。
 - **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Knowledge MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
 - **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`）
 - 绑定远端并开启自动推送的 Wiki 在主机启动后，会在后台补推升级导出或上次停机前积压的提交。远端分叉或连接失败时，可在控制台 Wiki 页查看推送错误。

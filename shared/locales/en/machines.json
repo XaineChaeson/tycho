@@ -9,7 +9,7 @@
   "mach.viewSwitchLabel": "Machines view",
   "mach.cardAriaLabel": "Machine {id}",
   "mach.endsLabel": "Teardown status",
-  "mach.localSkillsLink": "Machine private skills ({count}) · View in Knowledge",
+  "mach.localSkillsLink": "Machine-local skills: {count} · open Skills",
   "mach.state.connected": "Connected",
   "mach.state.neverSeen": "Disconnected: never heard from yet",
   "mach.state.lastSeen": "Disconnected: last seen {at}",
@@ -395,5 +395,7 @@
   "mach.exec.needsLogin": "Sign in locally or add a Host-managed account",
   "mach.exec.localStatus": "Local login · {status}",
   "mach.pool.versionFilter": "Filter members by version status",
-  "mach.pool.allVersions": "All version states · {count}"
+  "mach.pool.allVersions": "All version states · {count}",
+  "mach.nativeSkillsCount": "Native skills: {count}",
+  "mach.keptSkillsCount": "Local matches kept: {count}"
 }

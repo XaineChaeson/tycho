@@ -910,7 +910,7 @@ export function MachinesPage() {
           )}
         </section>
 
-        {(!outputAttention || !serviceAttention || (node.local_skills && node.local_skills.length > 0)) ? (
+        {(!outputAttention || !serviceAttention || node.skill_projection || (node.local_skills && node.local_skills.length > 0)) ? (
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border/60 pt-2.5">
             {!outputAttention || !serviceAttention ? (
               <Details id={`machine-diag-${machine.uid}`} title={t('mach.diag.title')} className="text-xs">
@@ -919,6 +919,12 @@ export function MachinesPage() {
                   {!serviceAttention ? serviceSection : null}
                 </div>
               </Details>
+            ) : null}
+            {node.skill_projection ? (
+              <Link className="text-xs text-muted-foreground hover:underline" to="/skills">
+                {t('mach.nativeSkillsCount', { count: node.skill_projection.linked })}
+                {node.skill_projection.local > 0 ? ' · ' + t('mach.keptSkillsCount', { count: node.skill_projection.local }) : ''}
+              </Link>
             ) : null}
             {node.local_skills && node.local_skills.length > 0 ? (
               <Link

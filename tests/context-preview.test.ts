@@ -69,7 +69,7 @@ test('the preview of a Router or a Lead is the material those roles are handed, 
   const routerResponse = await preview(app, 'role=router');
   assert.equal(routerResponse.status, 200);
   const router = await routerResponse.json() as ContextPreview;
-  assert.deepEqual([router.role, router.lead_id, router.machine_id, router.named_skills], ['router', null, null, []]);
+  assert.deepEqual([router.role, router.lead_id, router.machine_id], ['router', null, null]);
   assert.equal(router.limit_label, 'router.materialKb');
   assert.equal(router.limit_bytes, settings.get('router.materialKb') * 1024);
   assert.ok(router.total.bytes > 0);
@@ -110,18 +110,17 @@ test('the preview refuses a role, a lead or a machine that does not belong to th
 
 test('the worker preview fits the Wiki and the skills the way a round does, and reports what each became', async (t) => {
   const app = await setup(t);
-  const response = await preview(app, `role=worker&machine_id=lab-1&lead_id=${app.lead.id}&named_skills=dir-deploy`);
+  const response = await preview(app, `role=worker&machine_id=lab-1&lead_id=${app.lead.id}&executor=claude`);
   assert.equal(response.status, 200);
   const view = await response.json() as ContextPreview;
-  assert.deepEqual([view.role, view.machine_id, view.lead_id, view.named_skills], ['worker', 'lab-1', app.lead.id, ['dir-deploy']]);
+  assert.deepEqual([view.role, view.machine_id, view.lead_id], ['worker', 'lab-1', app.lead.id]);
   assert.equal(view.limit_label, 'wiki.briefLimitKb');
   assert.equal(view.limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.equal(view.total.bytes, Buffer.byteLength(view.text, 'utf8'), '预览正文就是它自己量过的字节');
   assert.ok(view.blocks.reduce((sum, block) => sum + block.bytes, 0) > 0);
   assert.ok(view.text.includes(RESIDENT_BODY));
-  assert.ok(view.text.includes('本技能已同步至本机执行器技能目录'), '原生已同步的点名技能只给一行提示，不重复送正文');
+  assert.match(view.text, /skills\/deploy\/SKILL.md/);
   assert.equal(view.text.includes(SKILL_BODY), false, '正文不随快照重复送');
-  assert.deepEqual(view.missing_skills, []);
 
   // Two fitting reports, one per surface: the Wiki's pages and the skills'.
   assert.equal(view.diagnostics.length, 2);
@@ -130,15 +129,11 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   assert.ok(wiki!.entries.some((entry) => entry.id === 'global/oncall' && entry.effective_mode === 'catalog'), JSON.stringify(wiki!.entries));
   assert.equal(wiki!.brief_limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.ok(wiki!.entries.every((entry) => entry.fitted_bytes <= entry.raw_bytes || entry.raw_bytes === 0));
-  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'native_synced']]);
+  assert.deepEqual(skills!.entries.map((entry) => [entry.id, entry.effective_mode]), [['dir-deploy', 'snapshot_file']]);
   assert.ok(skills!.entries[0]!.raw_bytes > 0);
   assert.ok(skills!.brief_limit_bytes <= wiki!.brief_limit_bytes, '技能拟合的是说明预算剩下的那一份');
 
   // How the chosen machine's own report stands for the skills in scope.
-  assert.deepEqual(view.native_sync, [{ machine_id: 'lab-1', host: 'lab-1', state: 'synced', reason: null }]);
+  assert.deepEqual(view.native_sync, [{ machine_id: 'lab-1', host: 'lab-1', state: 'round', reason: null }]);
 
-  // A Task-named skill the scope does not hold is named, never dropped silently.
-  const missing = await preview(app, 'role=worker&machine_id=lab-1&named_skills=dir-retired');
-  assert.equal(missing.status, 200);
-  assert.deepEqual((await missing.json() as ContextPreview).missing_skills, ['dir-retired']);
 });

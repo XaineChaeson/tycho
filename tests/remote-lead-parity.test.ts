@@ -87,7 +87,7 @@ function assertParityReferenceSection(text: string): void {
   assert.equal(text.indexOf('[主人引用]', text.indexOf('[主人引用]') + 1), -1, '[主人引用] 段只能出现一次');
   // The exact identifiers the tools take: the point of the section is that the Lead never has to
   // search for what the owner already named.
-  for (const id of ['cref-skill-1', 'cref-knowledge-1', 'cref-vault-1', 'cref-task-1', 'cref-machine-1', 'cref-pool-1']) {
+  for (const id of ['parity-skill', 'cref-knowledge-1', 'cref-vault-1', 'cref-task-1', 'cref-machine-1', 'cref-pool-1']) {
     assert.ok(text.includes(id), `[主人引用] 段缺少标识 ${id}`);
   }
   for (const name of ['灰度发布技能', '发布纪律', 'notes/cref-runbook.md', '迁移任务', 'parity-box', '训练池']) {

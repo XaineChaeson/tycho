@@ -77,10 +77,10 @@ const failed: ProjectKnowledgeAccess = {
 };
 
 const preview: ContextPreview = {
-  role: 'router', project_id: projectId, lead_id: null, machine_id: null, named_skills: [],
+  role: 'router', project_id: projectId, lead_id: null, machine_id: null,
   limit_bytes: 8192, limit_label: 'router.materialKb',
   blocks: [], total: { bytes: 2600, tokens: 867, over_limit: false },
-  diagnostics: [], native_sync: [], missing_skills: [], text: '',
+  diagnostics: [], native_sync: [], text: '',
 };
 
 const detail = (over: Pick<WikiPageDetail, 'page_id' | 'path' | 'title' | 'body'>): WikiPageDetail => ({

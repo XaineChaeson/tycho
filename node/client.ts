@@ -26,7 +26,7 @@ import type {
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
-import { defaultExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
+import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
 import { runExecutorUpdate } from './executor-updater.ts';
@@ -622,10 +622,11 @@ export function createClient(options: ClientOptions) {
   let localSkillsAt = 0;
   let skillsSyncChain: Promise<void> = Promise.resolve();
   let desiredSkills: NodeSkillsManifest | null = null;
-  function resolvedSkillDirs(): { mirrorDir: string; linkDirs: readonly string[]; skipLinkDirs: readonly string[] } {
+  function resolvedSkillDirs() {
     return {
       mirrorDir: join(machineScope(dataDir), 'skills-mirror'),
-      linkDirs: options.skills?.linkDirs ?? defaultExecutorSkillDirs(),
+      linkDirs: options.skills?.linkDirs ?? defaultExecutorSkillDirs(process.env),
+      nativeDirs: options.skills?.linkDirs === undefined ? nativeExecutorSkillDirs(process.env) : {},
       skipLinkDirs: [join(dataDir, 'skills'), ...(options.skills?.skipLinkDirs ?? [])],
     };
   }
@@ -634,6 +635,10 @@ export function createClient(options: ClientOptions) {
     const nowMs = Date.now();
     if (!force && nowMs - localSkillsAt < LOCAL_SKILLS_REFRESH_MS) return;
     localSkillsAt = nowMs;
+    if (desiredSkills !== null) {
+      reconcileSkills();
+      return;
+    }
     try {
       const scanned = scanLocalNonMirrorSkills(resolvedSkillDirs());
       skillsReport = { ...skillsReport, local_skills: scanned };
@@ -661,29 +666,37 @@ export function createClient(options: ClientOptions) {
     if (!skillsEnabled) return;
     const given = value as Partial<NodeSkillsManifest> | undefined;
     if (given === null || typeof given !== 'object' || typeof given.digest !== 'string' || !Array.isArray(given.items)) return;
-    desiredSkills = given as NodeSkillsManifest;
+    const manifest = given as NodeSkillsManifest;
+    if (desiredSkills?.digest === manifest.digest && skillsReport.digest === manifest.digest) return;
+    desiredSkills = manifest;
+    reconcileSkills();
+  }
+
+  let skillsSyncPending = false;
+  function reconcileSkills(): void {
+    if (skillsSyncPending) return;
+    skillsSyncPending = true;
     skillsSyncChain = skillsSyncChain.then(async () => {
       const manifest = desiredSkills;
-      if (manifest === null || manifest.digest === skillsReport.digest) return;
-      const { mirrorDir, linkDirs, skipLinkDirs } = resolvedSkillDirs();
-      if (manifest.items.length === 0 && !existsSync(mirrorDir)) {
-        const scanned = scanLocalNonMirrorSkills({ mirrorDir, linkDirs, skipLinkDirs });
-        localSkillsAt = Date.now();
-        skillsReport = { digest: manifest.digest, synced: [], local_skills: scanned };
-        return;
-      }
       try {
+        if (manifest === null) return;
+        const dirs = resolvedSkillDirs();
+        if (manifest.items.length === 0 && !existsSync(dirs.mirrorDir)) {
+          skillsReport = { digest: manifest.digest, synced: [], local_skills: scanLocalNonMirrorSkills(dirs) };
+          return;
+        }
         skillsReport = await syncNodeSkills({
-          mirrorDir,
+          ...dirs,
           manifest,
           fetchBundle: (slug) => getBinary(`${NODE_SKILLS_PACKAGE_PREFIX}/${encodeURIComponent(slug)}`),
-          linkDirs,
-          skipLinkDirs,
         });
-        localSkillsAt = Date.now();
       } catch (error) {
         log(`同步主机技能包失败：${(error as Error).message}`);
-        skillsReport = { ...skillsReport, error: (error as Error).message };
+        skillsReport = { digest: '', synced: [], ...(skillsReport.local_skills === undefined ? {} : { local_skills: skillsReport.local_skills }), error: (error as Error).message };
+      } finally {
+        localSkillsAt = Date.now();
+        skillsSyncPending = false;
+        if (desiredSkills !== manifest) reconcileSkills();
       }
     });
   }
