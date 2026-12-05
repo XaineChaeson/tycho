@@ -22,9 +22,11 @@ import { t } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
+  inheritWikiFrontmatter,
   isGitHubHttpsUrl,
   isGlobalWikiPage,
   wikiProjectMatches,
+  wikiPageReadableByProject,
   wikiPageVisibleToProject,
   wikiCitation,
   WIKI_BOUNDARY_FIELDS,
@@ -1428,9 +1430,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const raw = blob === null ? null : await readBlobAtCommit(repo, head, path);
     const old = raw === null ? null : parseWikiMarkdown(path, raw);
     if (old && fields.project_id && !wikiProjectMatches(old.projects, fields.project_id)) throw new InputError('项目授权未覆盖该 Wiki 页面');
-    const parsed = parseWikiMarkdown(path, submitted);
+    const inherited = old ? inheritWikiFrontmatter(submitted, old.raw_frontmatter) : submitted;
+    const parsed = parseWikiMarkdown(path, inherited);
     const { fields: boundary, clears } = normalizeWikiBoundary(path, parsed, old, fields.proposed_by.trim());
-    const content = withWikiFrontmatter(submitted, boundary);
+    const content = withWikiFrontmatter(inherited, boundary);
     if (content !== submitted) {
       if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面不得超过 256 KiB');
       assertNoWikiSecrets(content, 'Wiki 修订正文');
@@ -2072,31 +2075,34 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       };
       const grant = checkGrant();
       const ref = options?.commit ?? grant?.pinned_commit;
-      if (ref == null) return this.readPage(vaultId, pageId, options);
-      if (!COMMIT_HEX.test(ref)) throw new InputError('Wiki 提交号不合法');
+      if (!projectId && ref == null) return { ...await this.readPage(vaultId, pageId, options), raw_frontmatter: undefined };
+      if (ref != null && !COMMIT_HEX.test(ref)) throw new InputError('Wiki 提交号不合法');
       const denied = () => new InputError('项目授权未覆盖该 Wiki 页面或提交');
-      if (grant?.pinned_commit && !grant.pinned_commit.startsWith(ref.toLowerCase())) throw denied();
-      const commit = (await snapshotGit(vault.repo_path, ['rev-parse', '--verify', ref + '^{commit}'])).toString().trim();
+      if (ref != null && grant?.pinned_commit && !grant.pinned_commit.startsWith(ref.toLowerCase())) throw denied();
+      const commit = ref == null ? vault.published_commit
+        : (await snapshotGit(vault.repo_path, ['rev-parse', '--verify', ref + '^{commit}'])).toString().trim();
+      if (commit === null) throw new InputError('Wiki 知识库还没有发布提交');
       const grantForCommit = () => {
         const current = checkGrant();
         if (current?.pinned_commit && current.pinned_commit !== commit) throw denied();
         return current;
       };
       grantForCommit();
-      const pages = await pagesAtCommit(vault.id, vault.repo_path, commit);
+      const pages = ref == null
+        ? db.all<Pick<WikiPageRef, 'page_id' | 'path'>>('SELECT page_id, path FROM wiki_page WHERE vault_id = ? AND (page_id = ? OR path = ?)', vault.id, pageId, pageId)
+        : await pagesAtCommit(vault.id, vault.repo_path, commit);
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
-      // The room this page lives in, and whether this grant was explicitly widened to read it.
-      // Only a real `read_all_rooms` on the grant widens; nothing an argument says can.
-      const pageRoom = wikiPathRoom(meta.path);
-      const widened = current?.read_all_rooms === true && pageRoom !== null && pageRoom !== projectId;
-      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { allowOtherRooms: widened })) throw denied();
+      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { allowOtherRooms: current.read_all_rooms })) {
+        if (ref == null) throw new InputError(`项目 ${projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${meta.path}`);
+        throw denied();
+      }
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
-      if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes, { allowOtherRooms: widened })) throw denied();
-      const { has_frontmatter: _, boundary_fields: _boundary, ...parsed } = parseWikiMarkdown(meta.path, raw);
-      if (projectId && !widened && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
+      const { has_frontmatter: _, boundary_fields: _boundary, raw_frontmatter, ...parsed } = parseWikiMarkdown(meta.path, raw);
+      if (finalGrant && !wikiPageReadableByProject({ path: meta.path, projects: parsed.projects }, projectId!, finalGrant.path_prefixes,
+        { allowOtherRooms: finalGrant.read_all_rooms })) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
       // the indexed row names precisely this commit, page and path.
       const indexed = db.get<{ dirty: number; mutation_version: number; updated_at: string }>(
@@ -2107,7 +2113,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const backlinks = commit === requireVault(vaultId).published_commit
         ? computeBacklinks(vault.id, meta, finalGrant, projectId ?? null)
         : [];
-      return { ...parsed, path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
+      return { ...parsed, raw_frontmatter: projectId ? raw_frontmatter : undefined,
+        path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
         content_sha256: sha256(raw), dirty: indexed?.dirty === 1, mutation_version: indexed?.mutation_version ?? null,
         updated_at: indexed?.updated_at ?? null, backlinks };
     },
@@ -2150,7 +2157,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         } else {
           const resolved = await resolveCommit(vault.repo_path, effectiveCommit!);
           const raw = await readBlobAtCommit(vault.repo_path, resolved, row.path);
-          const parsed = parseWikiMarkdown(row.path, raw);
+          const { raw_frontmatter: _rawFrontmatter, ...parsed } = parseWikiMarkdown(row.path, raw);
           if (options?.projectId) {
             const current = effectiveProjectAccess(requireVault(vaultId), options.projectId);
             const currentWidened = current?.read_all_rooms === true && rowRoom !== null && rowRoom !== options.projectId;
@@ -2312,11 +2319,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         const superseded = typeof fields.superseded_by === 'string' && fields.superseded_by.trim() !== ''
           ? fields.superseded_by.trim() : null;
         const raw = await readBlobAtCommit(vault.repo_path, head, path);
-        const parsed = parseWikiMarkdown(path, raw);
         return proposeUpdate({
           vault_id: vault.id, project_id: fields.project_id, path,
           new_content: withWikiFrontmatter(raw,
-            { status: 'deprecated', title: parsed.title, ...(superseded === null ? {} : { superseded_by: superseded }) }),
+            { status: 'deprecated', ...(superseded === null ? {} : { superseded_by: superseded }) }),
           rationale: fields.rationale, base_content_sha256: fields.base_content_sha256,
           base_mutation_version: fields.base_mutation_version, proposed_by: fields.proposed_by, source: fields.source,
         }, ctx);

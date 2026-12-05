@@ -217,13 +217,15 @@ test('a session writes, reads and finds a page through the stdio MCP, and lists 
   assert.ok(listed.vaults.some((each) => each.id === vault.id));
 });
 
-test('the stdio server emits standard JSON Schema by default and passes the OpenAPI dialect through', async (t) => {
-  // A stub host, so the check is the stdio server's own dialect switch and nothing else: a nullable
-  // field is what the standard branch rewrites and the OpenAPI branch keeps.
+test('the stdio server exports nullable enums in both dialects and retains scalar nullable in Gemini', async (t) => {
+  const properties = {
+    a: { type: 'string', nullable: true, description: 'd' },
+    b: { type: 'string', nullable: true, enum: ['guide'] },
+  };
   const server = createServer((request, response) => {
     if (request.url === '/api/wiki/mcp') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ tools: [{ name: 'stub', description: 'd', inputSchema: { type: 'object', properties: { a: { type: 'string', nullable: true, description: 'd' } }, required: [], additionalProperties: false } }] }));
+      response.end(JSON.stringify({ tools: [{ name: 'stub', description: 'd', inputSchema: { type: 'object', properties, required: [], additionalProperties: false } }] }));
       return;
     }
     response.writeHead(404);
@@ -251,4 +253,7 @@ test('the stdio server emits standard JSON Schema by default and passes the Open
   const openApi = await listedTools('openapi');
   assert.equal(hasNullableKey(openApi), true, 'OpenAPI 方言保留 nullable');
   assert.deepEqual(openApi[0]!.inputSchema.properties.a, { type: 'string', nullable: true, description: 'd' });
+  const nullableEnum = { anyOf: [{ type: 'string', enum: ['guide'] }, { type: 'null' }] };
+  assert.deepEqual(standard[0]!.inputSchema.properties.b, nullableEnum);
+  assert.deepEqual(openApi[0]!.inputSchema.properties.b, nullableEnum);
 });

@@ -41,7 +41,7 @@ async function answer({ method, params }: Request): Promise<unknown> {
       return {};
     case 'tools/list': {
       const result = await forward(listPath, {});
-      return process.env.TYCHO_MCP_SCHEMA_DIALECT === 'openapi' ? result : toJsonSchemaToolsList(result);
+      return toJsonSchemaToolsList(result, process.env.TYCHO_MCP_SCHEMA_DIALECT);
     }
     case 'tools/call':
       // No retry: the call may have committed, and only the Router can decide what

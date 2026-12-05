@@ -46,6 +46,10 @@
 
 Host 读取登录时按档解析覆盖、执行器全局默认和适配器默认。派发与模型展示读同一个有效值，创建 Run 时重检并冻结。机器按既有快照字段启动。
 
+通过 MCP 编辑分管配置时，先用 `list_leads` 读取知识前缀、默认代码来源、机器、算力池和休眠设置，再通过 `update_lead` 提交要改的字段。列表用 `[]` 表示空的知识前缀，用 `null` 表示未设置的默认目标或休眠天数。
+
+在 `create_task` 和 `update_task` 中，`source` 传 `null` 会使用目标机器的默认空任务目录。`prefer_executor` 传 `null` 会撤销软偏好，`update_task` 的 `login_id` 和 `machine_id` 也可传 `null` 撤销固定。MCP schema 将 `null` 和合法的枚举字符串声明为可选值，服务端按同一份工具定义校验参数。
+
 设计依据见[派发档位与跨模型独立复核](../design/roles-and-tiers.md)。设计为何改变，见[退役 Role 的架构反思](../notes/2026-12-03-role-retirement.md)。
 
 ## 跨项目通讯（`message_project`）
