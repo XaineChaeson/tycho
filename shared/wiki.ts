@@ -265,6 +265,7 @@ export interface ParsedWikiMarkdown extends WikiFrontmatter {
   links: string[];
   locked_sections: string[];
   has_frontmatter: boolean;
+  raw_frontmatter: string;
   boundary_fields: WikiBoundaryField[];
 }
 
@@ -512,7 +513,14 @@ export function findViolatedHumanLockedSection(originalMarkdown: string, propose
   return null;
 }
 
-const YAML_KEY = /^([a-zA-Z0-9_-]+)[ \t]*:[ \t]*(.*)$/;
+const YAML_KEY = /^(?:("(?:\\.|[^"\\\r\n])*"|'(?:''|[^'\r\n])*'|(?![-?:](?:[ \t]|$))[^\s#"'{}\[\],&*!|>%@`][^\r\n]*?)[ \t]*:(?=[ \t\r\n]|$)|([\w-]+)[ \t]*:)/;
+const YAML_FIELDS = new RegExp(YAML_KEY.source, 'gm');
+
+function yamlKey(match: RegExpExecArray): string {
+  const key = (match[1] ?? match[2]!).trimEnd();
+  if (key.startsWith("'")) return key.slice(1, -1).replaceAll("''", "'").toLowerCase();
+  return (key.startsWith('"') ? yamlScalar(key) : key).toLowerCase();
+}
 
 function stripYamlComment(raw: string): string {
   const text = raw.trim();
@@ -556,6 +564,38 @@ function frontmatterHeader(text: string) {
   return { eol, header, start, end };
 }
 
+function frontmatterEntries(header: string) {
+  const matches = [...header.matchAll(YAML_FIELDS)];
+  return matches.map((match, i) => ({ key: yamlKey(match), start: match.index, end: matches[i + 1]?.index ?? header.length }));
+}
+
+// Inherit source slices, since the parsed fields do not represent arbitrary YAML values.
+export function inheritWikiFrontmatter(raw: string, previousHeader: string): string {
+  if (!previousHeader) return raw;
+  const block = frontmatterHeader(raw);
+  if (!block) {
+    const eol = previousHeader.match(/\r\n?|\n/)?.[0] ?? '\n';
+    return '---' + eol + previousHeader + '---' + eol + raw;
+  }
+  const positions = new Map(frontmatterEntries(block.header).map(entry => [entry.key, entry.start]));
+  const insertions = new Map<number, string>();
+  // Use the next shared field as the insertion point so inherited YAML aliases stay after
+  // their anchors when an adjacent field is edited.
+  let offset = block.header.length;
+  for (const { key, start, end } of frontmatterEntries(previousHeader).toReversed()) {
+    const present = positions.get(key);
+    if (present !== undefined) offset = present;
+    else insertions.set(offset, previousHeader.slice(start, end) + (insertions.get(offset) ?? ''));
+  }
+  let result = '';
+  let start = 0;
+  for (const [at, inherited] of [...insertions].sort(([a], [b]) => a - b)) {
+    result += block.header.slice(start, at) + inherited;
+    start = at;
+  }
+  return raw.slice(0, block.start) + result + raw.slice(block.start + start);
+}
+
 // Only named top-level fields are replaced. Keep the raw header and body slices so Git input
 // outside those fields, including line endings in human notes, survives unchanged.
 export function withWikiFrontmatter(raw: string, fields: Readonly<Record<string, string>>): string {
@@ -566,18 +606,22 @@ export function withWikiFrontmatter(raw: string, fields: Readonly<Record<string,
   const added = entries.map(([key, value]) => key + ': ' + JSON.stringify(value)).join(eol) + eol;
   if (!block) return '---' + eol + added + '---' + eol + raw;
 
-  const untouched = block.header.replace(/^([\w-]+)[ \t]*:[^\r\n]*(?:\r\n?|\n)(?:(?:[ \t]+|-[ \t]+)[^\r\n]*(?:\r\n?|\n))*/gm,
-    (entry, key: string) => Object.hasOwn(fields, key.toLowerCase()) ? '' : entry);
-  return raw.slice(0, block.start) + untouched + added + raw.slice(block.start + block.header.length);
+  const replaced = frontmatterEntries(block.header).filter(entry => Object.hasOwn(fields, entry.key));
+  let result = '';
+  let start = 0;
+  for (const entry of replaced) {
+    result += block.header.slice(start, entry.start);
+    start = entry.end;
+  }
+  return raw.slice(0, block.start) + result + block.header.slice(start) + added + raw.slice(block.start + block.header.length);
 }
 
 function parseFrontmatter(text: string) {
-  const normalized = normalizeLineEndings(text);
-  const block = frontmatterHeader(normalized);
+  const block = frontmatterHeader(text);
   const meta: Record<string, string | string[]> = Object.create(null);
-  if (!block) return { meta, body: normalized, hasFrontmatter: false };
+  if (!block) return { meta, body: normalizeLineEndings(text), hasFrontmatter: false, rawFrontmatter: '' };
 
-  const lines = block.header.split('\n');
+  const lines = normalizeLineEndings(block.header).split('\n');
   let currentListKey: string | null = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
@@ -591,8 +635,8 @@ function parseFrontmatter(text: string) {
     const kv = YAML_KEY.exec(line);
     currentListKey = null;
     if (!kv) continue;
-    const key = kv[1]!.toLowerCase();
-    const rawVal = stripYamlComment(kv[2]!);
+    const key = yamlKey(kv);
+    const rawVal = stripYamlComment(line.slice(kv[0].length));
     if (rawVal === '') {
       meta[key] = [];
       currentListKey = key;
@@ -608,7 +652,7 @@ function parseFrontmatter(text: string) {
       meta[key] = yamlScalar(rawVal);
     }
   }
-  return { meta, body: normalized.slice(block.end).replace(/^\n/, ''), hasFrontmatter: true };
+  return { meta, body: normalizeLineEndings(text.slice(block.end)).replace(/^\n/, ''), hasFrontmatter: true, rawFrontmatter: block.header };
 }
 
 function defaultPageIdFromPath(path: string): string {
@@ -679,7 +723,7 @@ export interface WikiApprovalResult {
 }
 
 export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiMarkdown {
-  const { meta, body, hasFrontmatter } = parseFrontmatter(rawContent);
+  const { meta, body, hasFrontmatter, rawFrontmatter } = parseFrontmatter(rawContent);
   const strOf = (key: string): string => {
     const v = meta[key];
     return typeof v === 'string' ? v.trim() : Array.isArray(v) ? v.join(', ').trim() : '';
@@ -722,6 +766,7 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     ...(meta.machines !== undefined ? { machines: [...new Set(listOf('machines'))] } : {}),
     ...(strOf('migrated_from') ? { migrated_from: strOf('migrated_from') } : {}),
     has_frontmatter: hasFrontmatter,
+    raw_frontmatter: rawFrontmatter,
     boundary_fields: WIKI_BOUNDARY_FIELDS.filter(key => Object.hasOwn(meta, key)),
   };
 }

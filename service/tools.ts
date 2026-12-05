@@ -353,8 +353,11 @@ function reviewFields(ledger: Pick<Ledger, 'reviewsOf' | 'reviewGate'>, task: Ta
   return reviews.length === 0 && gate === null ? {} : { reviews, ...(gate === null ? {} : { accept_blocked: gate }) };
 }
 
-// The snapshot is the whole brief and the skills: too much for a status answer.
-function runView({ snapshot_json, receipt_json, error_json, ...run }: RunRow, currentName: (id: string) => string | undefined) {
+// The snapshot is the whole brief and the skills: too much for a status answer. The narrow
+// metadata parsed from that snapshot is storage for the hot read paths, not a second report of
+// it, so it stays out of the answer as well: what a status answer says must not change because
+// the ledger learned to read a round without its snapshot (schema v65).
+function runView({ snapshot_json, receipt_json, error_json, role_id, role_name, tier, executor, ...run }: RunRow, currentName: (id: string) => string | undefined) {
   return { ...run, receipt: parsed(receipt_json), error: runErrorView({ ...run, error_json }, currentName) };
 }
 
@@ -2060,7 +2063,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // ---- Domain Leads (2-level bounded hierarchy: docs/design/domain-leads.md) ----
     {
       name: 'list_leads',
-      description: '列出本项目已有的分管负责人清单（含职责边界、运行位置、活跃任务与待拍板数）；传 include_dormant=true 可查休眠分管以便优先唤醒复用。',
+      description: '列出本项目的分管负责人（含可编辑的配置、活跃任务与待拍板数）；传 include_dormant=true 可查休眠分管以便优先唤醒复用。',
       inputSchema: object({
         include_dormant: { type: 'boolean', description: '是否包含休眠（dormant）分管（默认 true）' },
         include_retired: { type: 'boolean', description: '是否包含已退役（retired）分管（默认 false）' },
@@ -2079,9 +2082,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               charter: l.charter,
               state: l.state,
               pinned: l.pinned,
+              dormant_after_days: l.dormant_after_days,
               placement_mode: l.placement_mode,
               placement_machines: l.placement_machines,
               offline_policy: l.offline_policy,
+              default_source_id: l.default_source_id,
+              default_machine_id: l.default_machine_id,
+              default_pool_id: l.default_pool_id,
+              wiki_prefixes: l.wiki_prefixes,
               grants: Object.fromEntries(GRANT_IDS.map((grant) => [GRANTS[grant].label, effectiveGrants.includes(grant)])),
               grants_customized: l.grants_override !== null,
               active_tasks: l.active_tasks,

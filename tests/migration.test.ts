@@ -194,6 +194,14 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
     if (row.settlement_digest === null) delete row.settlement_digest;
     // v43 adds output disposition; older Runs have none (asserted separately below).
     if (row.capture_result_json === null) delete row.capture_result_json;
+    // v65 adds a Run's narrow metadata, parsed from the snapshot the Run already carried. What the
+    // step made of the snapshot is asserted in its own test; the historical comparison carries
+    // neither side of it (`role_id` and `tier` are dropped above for the Task columns of the same
+    // names). An account's own `executor` is not this, so it is only the Run that loses them.
+    if (Object.hasOwn(row, 'snapshot_json')) {
+      delete row.role_name;
+      delete row.executor;
+    }
     // v36 adds the Router's preference for a Task; no Task of an older ledger has one.
     if (row.prefer_json === null) delete row.prefer_json;
     if (row.tool_call_id === null) delete row.tool_call_id;
@@ -2210,9 +2218,16 @@ for (const point of ['none', 'before', 'after'] as const) {
       finally { peek.close(); }
     };
     const before = rows();
-    const expected = {
+    // Where the v43 step leaves a v42 row: its own column, and nothing a later step adds.
+    const atV43 = {
       run: before.run!.map((row) => ({ ...row, capture_result_json: null })),
       work_cleanup: before.work_cleanup!.map((row) => ({ ...row, output_release_json: null })),
+    };
+    // ... and where the whole upgrade leaves it: v65's narrow columns too, which this snapshot
+    // records none of.
+    const expected = {
+      run: atV43.run.map((row) => ({ ...row, role_id: null, role_name: null, tier: null, executor: null })),
+      work_cleanup: atV43.work_cleanup,
     };
     if (point === 'none') new Db(path, false, {}, { log: () => {} }).close();
     else {
@@ -2221,7 +2236,7 @@ for (const point of ['none', 'before', 'after'] as const) {
         : { afterMigrationCommit(from: number) { assert.equal(from, 42); throw new Crash(); } };
       assert.throws(() => new Db(path, false, hooks, { log: () => {} }), Crash);
       assert.equal(version(), point === 'before' ? '42' : '43');
-      assert.deepEqual(rows(), point === 'before' ? before : expected, 'columns and version commit together without altering an old value');
+      assert.deepEqual(rows(), point === 'before' ? before : atV43, 'columns and version commit together without altering an old value');
     }
     let steps = 0;
     new Db(path, false, { beforeMigrationCommit() { steps += 1; } }, { log: () => {} }).close();
@@ -2232,7 +2247,7 @@ for (const point of ['none', 'before', 'after'] as const) {
       'only uncommitted and subsequent migrations run',
     );
     assert.equal(version(), String(SCHEMA_VERSION));
-    assert.deepEqual(rows(), expected, 'every historical column stays equal; only the two new null columns appear');
+    assert.deepEqual(rows(), expected, 'every historical column stays equal; only the columns later steps add appear');
     assertNoOutputDisposition(path);
   });
 }

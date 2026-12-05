@@ -1,5 +1,5 @@
 // Protects independent edits, governance, local initialization and non-destructive remote binding.
-// Guards frontmatter against false nonempty values, lost ownership and scope, and mismatched patrol reports.
+// Guards frontmatter against silent loss in MCP round trips, false nonempty values, and mismatched patrol reports.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -539,6 +539,82 @@ test('MCP writes and legacy approvals share the frontmatter rules without relaxi
   const committed = await submit('global/missing.md', '# Missing both');
   assert.equal(committed.mode, 'committed');
   assert.deepEqual(committed.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
+});
+
+test('Wiki MCP reads and preserves Git frontmatter through partial upserts and deprecation', async t => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
+  await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit' }, USER);
+  const tools = createLibrary(f.ledger);
+  const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER };
+  const path = 'global/mcp-guide.md';
+  const cite = `wiki:${vault.id}/guide-v2`;
+  const call = (name: string, args: Record<string, unknown>) => callLibrary(tools, name, args, caller, ['read', 'write']);
+  async function result(name: string, args: Record<string, unknown>) {
+    const response = await call(name, args);
+    assert.equal(response.isError, undefined, response.content[0]!.text);
+    return JSON.parse(response.content[0]!.text);
+  }
+  const fields = [
+    'id: guide-v2', 'title: Guide', 'owner: team # maintainers', 'scope: operations',
+    `projects: [${f.projectId}]`, 'machines:', '- host-a',
+    'search_phrases: [alerts, incidents]', 'review_after: 2031-06-30',
+    'superseded_by: next-guide', 'migrated_from: old-guide@2', 'sources: [handbook]',
+    '"extension.details":', '  enabled: true', '  notes: |-', '    keep these bytes',
+  ];
+  const header = fields.join('\n') + '\n';
+  const notes = '\n\n## My Notes\nKeep the notes\n';
+  const write = (fields: Record<string, unknown>) => result('write_wiki', { path, rationale: 'Update guide', ...fields });
+  const stored = (commit: string) => git(vault.repo_path, 'show', `${commit}:${path}`);
+  const created = await write({ content: `---\n${header}---\n# Original${notes}` });
+  assert.equal(created.mode, 'committed');
+  const initial = await result('read_wiki', { cite });
+  assert.deepEqual({
+    id: initial.id, projects: initial.projects, machines: initial.machines, search_phrases: initial.search_phrases,
+    review_after: initial.review_after, superseded_by: initial.superseded_by, migrated_from: initial.migrated_from,
+    sources: initial.sources, raw_frontmatter: initial.raw_frontmatter,
+  }, {
+    id: 'guide-v2', projects: [f.projectId], machines: ['host-a'], search_phrases: ['alerts', 'incidents'],
+    review_after: '2031-06-30', superseded_by: 'next-guide', migrated_from: 'old-guide@2',
+    sources: ['handbook'], raw_frontmatter: header,
+  });
+
+  const bodyOnly = await write({ content: '# New body' + notes, base_content_sha256: initial.content_sha256 });
+  assert.equal(bodyOnly.mode, 'committed');
+  assert.equal(stored(bodyOnly.commit), `---\n${header}---\n# New body${notes.trimEnd()}`);
+  const edited = await write({
+    content: '---\nreview_after: 2032-01-01\n---\n# New body' + notes,
+    base_content_sha256: (await result('read_wiki', { cite })).content_sha256,
+  });
+  assert.equal(edited.mode, 'committed');
+  const current = await result('read_wiki', { cite });
+  assert.equal(current.review_after, '2032-01-01');
+  assert.equal((await result('read_wiki', { cite: initial.cite })).raw_frontmatter, header);
+  const editedLines = stored(edited.commit).split('\n');
+  for (const line of fields.filter(line => !line.startsWith('review_after:'))) assert.ok(editedLines.includes(line), line);
+
+  const cleared = await write({
+    content: '---\nsearch_phrases: []\nreview_after: null\n"extension.details": null\n---\n# New body' + notes,
+    base_content_sha256: current.content_sha256,
+  });
+  const clearedPage = await result('read_wiki', { cite });
+  assert.deepEqual([clearedPage.search_phrases, clearedPage.review_after], [[], null]);
+  assert.match(stored(cleared.commit), /^"extension\.details": null$/m);
+  assert.doesNotMatch(stored(cleared.commit), /keep these bytes/);
+  for (const key of ['owner', 'scope']) {
+    const refused = await call('write_wiki', {
+      path, content: `---\n${key}: null\n---\n# New body${notes}`, rationale: 'Attempt to clear',
+      base_content_sha256: clearedPage.content_sha256,
+    });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0]!.text, new RegExp(`清空.*${key}|${key}.*清空`));
+  }
+  const retired = await write({ action: 'deprecate', base_content_sha256: clearedPage.content_sha256 });
+  const after = await result('read_wiki', { cite });
+  assert.deepEqual([after.status, after.id, after.migrated_from], ['deprecated', 'guide-v2', 'old-guide@2']);
+  assert.match(stored(retired.commit), /^"extension\.details": null$/m);
 });
 
 test('full patrol exempts private rooms and metadata documents while incremental lint reports its scope', async t => {

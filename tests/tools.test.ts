@@ -4,6 +4,7 @@
 // control that is not its to use (pause, whitelist, settling a Run).
 // Standing threads must remain visible across task churn without granting a lead control
 // over another lead's work or the owner's pins.
+// Nullable enum arguments must remain clearable in task calls and every exported schema.
 // And against a Task with no account that can never be placed: created with no role to
 // derive a tier from, or in a project none of whose accounts has that tier; and against naming a
 // account no longer pinning the Task, or a pin that cannot be taken off again.
@@ -704,6 +705,34 @@ test('a Task is created without a account when its project has one with the tier
   assert.match((await call('create_task', { ...unplaced, role_id: 'design' })).text, /未知参数/);
 });
 
+test('nullable task arguments clear the binding and still reject out-of-enum strings', async (t) => {
+  const { f, call, projectId, taskArgs } = setup(t);
+  f.ledger.setProjectSources(projectId, [{ kind: 'repo', url: 'https://example.test/a.git' }], USER);
+  const [source] = f.ledger.projectSources(projectId);
+  const result = await call('create_task', { ...taskArgs, source: null, prefer_executor: null });
+  assert.equal(result.isError, false, result.text);
+  const blank = f.ledger.listTasks({ projectId })[0]!;
+  assert.deepEqual([blank.source_json, blank.prefer_json], [null, null]);
+
+  const bound = await call('create_task', { ...taskArgs, source: source!.id, machine_id: 'h1', prefer_executor: 'codex' });
+  assert.equal(bound.isError, false, bound.text);
+  const boundId = f.ledger.listTasks({ projectId }).find(task => task.id !== blank.id)!.id;
+  const before = f.task(boundId);
+  assert.deepEqual([JSON.parse(before.source_json!).source_id, before.login_id, before.machine_id, JSON.parse(before.prefer_json!).executor],
+    [source!.id, 't1', 'h1', 'codex']);
+
+  const cleared = { source: null, login_id: null, machine_id: null, prefer_executor: null };
+  for (const field of Object.keys(cleared)) {
+    const invalid = await call('update_task', { task_id: boundId, [field]: 'invalid-id' });
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.text, new RegExp(`arguments\\.${field} 只能是`));
+  }
+  const updated = await call('update_task', { task_id: boundId, ...cleared });
+  assert.equal(updated.isError, false, updated.text);
+  const after = f.task(boundId);
+  assert.deepEqual([after.source_json, after.login_id, after.machine_id, after.prefer_json], [null, null, null, null]);
+});
+
 test('a Task with no account returns an advisory warning when no account of its project holds the tier', async (t) => {
   const { f, call, taskArgs, projectId } = setup(t);
   const { login_id: _none, ...unplaced } = taskArgs;
@@ -954,8 +983,9 @@ test('list_machines exposes the same last service observation without requiring 
   assert.equal((await listed()).connected, false);
 });
 
-test('toJsonSchema and tools-proxy emit standard JSON Schema 2020-12 by default and preserve OpenAPI dialect for Gemini', async (t) => {
-  const { tools, here } = setup(t);
+test('tools-proxy admits null and retains enum validation in the standard and Gemini schemas', async (t) => {
+  const { tools, here, f, projectId } = setup(t);
+  f.ledger.setProjectSources(projectId, [{ kind: 'repo', url: 'https://example.test/a.git' }], USER);
 
   // Direct unit check on recursive nullable conversion.
   const converted = toJsonSchema({
@@ -1049,12 +1079,25 @@ test('toJsonSchema and tools-proxy emit standard JSON Schema 2020-12 by default 
   assert.equal(stdUpdate.inputSchema.properties.login_id.nullable, undefined);
   for (const tool of standardTools) walkEnums(tool.inputSchema, tool.name);
 
-  // Gemini OpenAPI dialect: preserves scalar `type` + `nullable: true`, zero empty strings in enum.
+  // Gemini accepts the union for nullable enums and retains scalar nullable for ordinary fields.
   const openApiTools = await queryProxy({ TYCHO_MCP_SCHEMA_DIALECT: 'openapi' });
-  const gemUpdate = openApiTools.find((tool) => tool.name === 'update_task')!;
-  assert.equal(gemUpdate.inputSchema.properties.login_id.type, 'string');
-  assert.equal(gemUpdate.inputSchema.properties.login_id.nullable, true);
-  assert.equal(gemUpdate.inputSchema.properties.login_id.anyOf, undefined);
+  const toolsByName = (list: typeof openApiTools, name: string) => list.find(tool => tool.name === name)!.inputSchema.properties;
+  const gemUpdate = toolsByName(openApiTools, 'update_task');
+  assert.equal(gemUpdate.pool_id.type, 'string');
+  assert.equal(gemUpdate.pool_id.nullable, true);
+  for (const [name, fields] of [
+    ['create_task', ['source', 'prefer_executor']], ['update_task', ['source', 'login_id', 'machine_id', 'prefer_executor']],
+  ] as const) {
+    const original = listed.find(tool => tool.name === name)!.inputSchema.properties!;
+    const standard = toolsByName(standardTools, name);
+    const gemini = toolsByName(openApiTools, name);
+    for (const field of fields) {
+      assert.ok(original[field]!.enum?.length, field);
+      const expected = { anyOf: [{ type: 'string', enum: original[field]!.enum }, { type: 'null' }], description: original[field]!.description };
+      assert.deepEqual(standard[field], expected, field);
+      assert.deepEqual(gemini[field], expected, field);
+    }
+  }
   for (const tool of openApiTools) walkEnums(tool.inputSchema, tool.name);
 });
 

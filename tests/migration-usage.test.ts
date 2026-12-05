@@ -38,10 +38,12 @@ test('26 → 28 adds the usage table empty; an older round counts with no figure
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
   const after = new DatabaseSync(path);
   try {
-    // Later versions add columns that are empty on older rounds.
+    // Later versions add columns that are empty on older rounds. v65's four are derived from the
+    // snapshot the round already carried, so they are filled rather than empty.
     const rows = after.prepare('SELECT * FROM run').all()
-      .map(({ releases_dropped_at, code_dropped_at, settlement_digest,capture_result_json, ...row }) => {
-        assert.deepEqual([releases_dropped_at, code_dropped_at, settlement_digest,capture_result_json], [null, null, null,null]);
+      .map(({ releases_dropped_at, code_dropped_at, settlement_digest, capture_result_json, role_id, role_name, tier, executor, ...row }) => {
+        assert.deepEqual([releases_dropped_at, code_dropped_at, settlement_digest, capture_result_json], [null, null, null, null]);
+        assert.deepEqual([role_id, role_name, tier, executor], [null, null, null, 'codex']);
         return row;
       });
     assert.deepEqual(rows, before);

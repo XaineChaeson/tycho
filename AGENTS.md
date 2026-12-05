@@ -17,6 +17,8 @@
 - **待传输出有界**（docs/design/nodes.md §1.5，账本 schema43、节点协议7的 `bounded_output:1`）。新 Run 必须冻结格式1并先预留；适配器 reader 和物理 spool 各守自己的边界，超限仍排空、held待核实，不用尾段恢复正式报告。结果处置和原结算同事务；改派/删除后的释放仍须持久原身份依据，未知材料不自动清。旧无字段 Run 才走 legacy，不添加测试专用 fallback；不得改供应商原生权限。schema43 不由只换回789程序回退。
 - **九条底线不删：** 启动前持久化意图、旧执行判定不在之前不重派（判定可以靠看到、机器被移除、或失联超过宽限期；之后旧执行的结果不被采用，它自己退出或在重连时被清掉）、单活跃 Run、修订绑定、原子单次结算、答复校验、写库失败停止副作用、总控进程唯一归属（每个项目一个驱动进程）、输入如实记录（tycho 送去的记进快照、确定送达；机器上执行器自己的配置照常生效，只记录可能读到什么，不控制）。
 
+- **一轮的窄元数据只有一处解析，位置是物理决定**（账本 v65）。`run` 的 `role_id`/`role_name`/`tier`/`executor` 由 `service/run-meta.ts` 从这一轮的快照解析一次：`ledger.createRun`/`rehostRun` 写新轮次、`db.ts` 的 v64→v65 自建表回填都调它，严禁出现第二套解析。窄读路径（用量报表、可续线程列表、任务卡片的 executor）只读这些列，宽读路径（历史详情、会话恢复、归档导出）照旧整份读 `run.snapshot_json`——那份快照是当时真送出去的输入，任何迁移不得改写它的字节。列在记录里的**位置**是性能的一部分：SQLite 把放不进页面的记录尾部放进溢出页，所以 `run` 的建表定义（`service/db.ts` 的 `RUN_TABLE_COLUMNS`，新账本与迁移共用一个定义）一律「小列在前、`snapshot_json` 在最后」，往末尾追加列会让每次读它都走完溢出链；改这张表前先量（`scripts/measure-run-narrow-metadata.ts`）。
+
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - **控制台用成熟的前端方案，不手写。** React + TypeScript + Vite + shadcn/ui（Tailwind、Radix）+ TanStack Query，是 `console/` 下一个独立的前端工程，有自己的 `package.json`。构建产物随发布包走：装好的 tycho 不需要前端工具链，也不在运行时从网上取任何资源（字体也随包带）。页面放在哪、长什么样、用哪些现成的件，只有 docs/design/console.md 一处写；颜色、字号、圆角、阴影只在 `console/src/index.css` 声明，页面不写色值。**信息架构遵循「扫描密度与详情深度分离」与「生命周期驱动可见性」：** 兼具多条筛选/研判与单条深度阅读/表单操作的视图禁止平铺长卡片（按场景采用 Master-Detail 分栏、紧凑列表 + 抽屉等渐进披露模式，而非机械堆叠）；活跃列表的显示集合应由真实语义状态或保鲜窗口决定，禁止用无语义魔数（如硬截断 8 条）拿历史冷数据充数。上一条只约束服务端，不约束这里。服务端和控制台共用的文字与纯函数（状态标签、动作文字、时间格式）只有 `shared/` 里的一份；服务端不 import `console/` 下的任何东西。服务只提供 `console/dist/` 里真实存在的文件。
 - **项目文件保留方式**（账本 v62）。文件 API 与 TTL 清扫共用 `service/project-files.ts` 的临时判定，控制台按 `is_ephemeral` 展示。聊天草稿和 Worker 验收截图默认临时，从抽屉上传或原地固定的文件长期保留。清扫保护在途任务引用，并在删元数据的事务内登记逐文件删盘重试。
@@ -43,7 +45,9 @@
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
-Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。待审提议凭 `base_commit` 里目标路径的 Git blob 与发布提交比较。其他路径提交后仍可审批，同一路径内容变化时标为过期。项目房间自动补齐，共享页省略时继承，显式清空已有有效值会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步更新索引、待审提议的冲突状态和巡检报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
+`read_wiki` 从获准的 Git 版本读取 `raw_frontmatter` 和标准元数据。Wiki 提交和审批在 `checkUpdate` 继承省略的元数据原文，再归一化 `owner`、`scope`。待审提议凭 `base_commit` 里目标路径的 Git blob 与发布提交比较。其他路径提交后仍可审批，同一路径内容变化时标为过期。项目房间自动补齐，共享页显式清空已有有效 `owner` 或 `scope` 会被拒绝。共享页缺项通过 `warnings` 回显并由巡检报告。外部 Git 同步更新索引、待审提议的冲突状态和巡检报告。详见 [知识与技能](docs/design/knowledge-and-skills.md#2-写入四道门禁与写策略)。
+
+`list_leads` 复用账本分管视图的可编辑配置，Wiki 前缀空值为 `[]`，未设置的默认目标和休眠天数为 `null`。编排和知识 MCP 共用 `service/tool-schema.ts` 校验和导出参数。nullable enum 的导出用 `anyOf` 表示合法非空枚举与 `null`，Gemini 对无枚举的可空字段沿用 `nullable: true`。
 
 聊天框引用的项目可见性、分页和固定提交读取约定见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
 
