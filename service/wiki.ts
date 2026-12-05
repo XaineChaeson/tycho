@@ -2075,6 +2075,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       };
       const grant = checkGrant();
       const ref = options?.commit ?? grant?.pinned_commit;
+      if (!projectId && ref == null) return { ...await this.readPage(vaultId, pageId, options), raw_frontmatter: undefined };
       if (ref != null && !COMMIT_HEX.test(ref)) throw new InputError('Wiki 提交号不合法');
       const denied = () => new InputError('项目授权未覆盖该 Wiki 页面或提交');
       if (ref != null && grant?.pinned_commit && !grant.pinned_commit.startsWith(ref.toLowerCase())) throw denied();
@@ -2099,7 +2100,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
-      const { has_frontmatter: _, boundary_fields: _boundary, ...parsed } = parseWikiMarkdown(meta.path, raw);
+      const { has_frontmatter: _, boundary_fields: _boundary, raw_frontmatter, ...parsed } = parseWikiMarkdown(meta.path, raw);
       if (finalGrant && !wikiPageReadableByProject({ path: meta.path, projects: parsed.projects }, projectId!, finalGrant.path_prefixes,
         { allowOtherRooms: finalGrant.read_all_rooms })) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
@@ -2112,7 +2113,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const backlinks = commit === requireVault(vaultId).published_commit
         ? computeBacklinks(vault.id, meta, finalGrant, projectId ?? null)
         : [];
-      return { ...parsed, path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
+      return { ...parsed, raw_frontmatter: projectId ? raw_frontmatter : undefined,
+        path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
         content_sha256: sha256(raw), dirty: indexed?.dirty === 1, mutation_version: indexed?.mutation_version ?? null,
         updated_at: indexed?.updated_at ?? null, backlinks };
     },

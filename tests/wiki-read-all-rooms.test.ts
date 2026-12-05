@@ -9,10 +9,11 @@
 //   - a cross-room read the switch did not authorize: another project's room must stay unreadable
 //     through `read_wiki`, `list_wiki`, `search_wiki` and the default catalog;
 //   - `write_wiki` reading the switch at all: a cross-room write is refused whether it is on or off.
+//   - the owner's unpinned Console read losing its indexed copy while the repository is offline.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -202,7 +203,7 @@ test('read_all_rooms opens another project\u2019s room on demand only, and only 
   assert.equal(revoked.isError, true, '读 Git 对象时收回跨房间授权，返回前须复核');
 });
 
-test('the console route answers the backlinks of an 8-character citation too', async (t) => {
+test('the console serves pinned backlinks and uses the index for the owner’s unpinned read', async (t) => {
   const app = await consoleApp(t);
   const seeded = await seedWiki(t, app.f.ledger, app.f.dir, app.f.projectId);
   const { vaultId, mine, other, published } = seeded;
@@ -215,4 +216,11 @@ test('the console route answers the backlinks of an 8-character citation too', a
   assert.equal(page.commit_sha, published);
   // The console is the owner and reads no project's grant: every real backlink is the answer.
   assert.deepEqual(page.backlinks.sort(), [`projects/${mine}/ours`, `projects/${other}/secret`]);
+
+  const repo = join(app.f.dir, 'rooms-wiki');
+  renameSync(repo, repo + '-offline');
+  const indexed = await app.get(`/api/wiki/vaults/${vaultId}/page?page_id=global%2Ffacts`);
+  const indexedRaw = await indexed.text();
+  assert.equal(indexed.status, 200, indexedRaw);
+  assert.equal(JSON.parse(indexedRaw).title, '共用事实');
 });
