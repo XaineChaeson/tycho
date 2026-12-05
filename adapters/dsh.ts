@@ -9,6 +9,7 @@ import { accountLabelOf } from '../shared/logins.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
 import { discoverLocalDshRoutesAndModels } from './dsh-routes.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Json = Record<string, unknown>;
 
@@ -104,7 +105,8 @@ function lineOf(text: string): Json | undefined {
 }
 
 // The code decides when it is one dsh named; the wording only catches provider errors that
-// arrive without one.
+// arrive without one. A transient network wording is read last, after the code and after the
+// quota/auth wordings: a 401/403 or a 429 beside it is still that credential or that quota.
 function classify(code: unknown, message: string): ReadingError['kind'] {
   if (typeof code === 'string') {
     if (QUOTA_CODES.has(code)) return 'quota';
@@ -112,6 +114,7 @@ function classify(code: unknown, message: string): ReadingError['kind'] {
   }
   if (/\bquota\b|insufficient[\s_-]+(?:quota|balance|credits?)|out of[\s_-]+(?:credits?|budget)/i.test(message)) return 'quota';
   if (/\b40[13]\b|no api key|not logged in|not authenticated|invalid api key|unauthorized|forbidden/i.test(message)) return 'auth';
+  if (isTransientNetworkError(message)) return 'network';
   return 'other';
 }
 

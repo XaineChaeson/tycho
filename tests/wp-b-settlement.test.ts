@@ -111,7 +111,7 @@ test('a write failure after auto-accept rolls back the verdict, the product stat
   assert.deepEqual(f.peek("SELECT 1 FROM push WHERE kind = 'work_ready'"), []);
 });
 
-for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', 'alias', 'pinned', 'legacy budget'] as const) {
+for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', 'network work', 'alias', 'pinned', 'legacy budget'] as const) {
   test(`early failover requires proof, distinct backup and unspent budget (${scenario})`, (t) => {
     const f = fixture(t);
     const clock = t.mock.timers;
@@ -133,14 +133,21 @@ for (const scenario of ['59999', '60000', 'negative', 'dirty', 'network text', '
     }
     const run = f.ledger.createRun(task.id, runFields, USER);
     clock.setTime(EPOCH + (scenario === '60000' ? 60_000 : scenario === 'negative' ? -1 : 59_999));
-    f.ledger.settleRun(run.id, 1, null, scenario === 'network text' ? { reason: 'fetch failed: EOF', toolCalls: 0 } : {
-      workerNotStarted: 'spawn failed',
-      ...(scenario === 'dirty' ? { sourceHead: { kind: 'repo', start: 'a'.repeat(40), head: 'b'.repeat(40) } as const } : {}),
-    });
+    // The two ways a round can prove it produced nothing and failed on the provider's link: the
+    // machine's own "no Worker ran", and a network ending with zero tool calls. `network work` is
+    // the same ending with real output behind it, which is not proof of anything.
+    f.ledger.settleRun(run.id, 1, null, scenario === 'network text' || scenario === 'network work'
+      ? { reason: 'fetch failed: EOF', toolCalls: scenario === 'network work' ? 3 : 0 }
+      : {
+          workerNotStarted: 'spawn failed',
+          ...(scenario === 'dirty' ? { sourceHead: { kind: 'repo', start: 'a'.repeat(40), head: 'b'.repeat(40) } as const } : {}),
+        });
     const mark = JSON.parse(f.run(run.id).error_json!).early_failover;
-    assert.equal(f.task(task.id).state, scenario === '59999' ? 'queued' : 'held');
-    assert.equal(mark?.elapsed_ms, scenario === '59999' ? 59_999 : undefined);
-    if (scenario !== '59999') return;
+    const switched = scenario === '59999' || scenario === 'network text';
+    assert.equal(f.task(task.id).state, switched ? 'queued' : 'held');
+    assert.equal(mark?.proof, switched ? (scenario === 'network text' ? 'startup_network_timeout' : 'worker_not_started') : undefined);
+    assert.equal(mark?.elapsed_ms, switched ? 59_999 : undefined);
+    if (!switched) return;
     assert.deepEqual(f.open().earlyFailoverPlacement(f.task(task.id)), { runId: run.id, poolId: null, loginIds: ['b'] });
     assert.throws(() => f.ledger.createRun(task.id, { ...runFields, failoverOf: run.id }, USER), /候选登录/);
     const next = f.ledger.createRun(task.id, { ...runFields, login: f.ledger.getAccount('b')!, failoverOf: run.id }, USER);

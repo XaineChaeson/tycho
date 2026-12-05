@@ -11,6 +11,8 @@
 // retry read as a failure.
 // And a round's use: a resumed round counted with the rounds before it (the CLI's cumulative
 // figures), a price taken on a basis other than list prices, or the model it ran lost.
+// And classification: a recorded transient network wording read as an ordinary failure, or a
+// 401/403/429 beside the same wording read as a network error worth retrying.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -213,10 +215,12 @@ test('failure: ten retries then an error, though subtype says success', () => {
   assert.deepEqual(retries[0], { kind: 'diagnostic', level: 'recovering', message: 'unknown', attempt: 1, maxRetries: 10 });
   const fatal = said.filter((event) => event.level === 'fatal');
   assert.equal(fatal.length, 1);
-  assert.equal(fatal[0]?.cause, 'other');
+  // The recorded result line ends with `(ECONNREFUSED)`: the link broke, so this is a network
+  // failure, not an ordinary one.
+  assert.equal(fatal[0]?.cause, 'network');
   assert.ok(events.indexOf(fatal[0]!) > events.indexOf(retries.at(-1)!));
   assert.equal(reading.finished, true);
-  assert.equal(reading.error?.kind, 'other');
+  assert.equal(reading.error?.kind, 'network');
   assert.match(reading.error?.message ?? '', /Connection refused/);
   assert.equal(reading.sessionRef, '76635a41-fdc9-478b-8d8e-60ea38fbae03');
 });
@@ -259,6 +263,25 @@ test('quota and login failures are told apart from other errors', () => {
     JSON.stringify({ type: 'result', is_error: true, result: 'x' }),
   ];
   assert.equal(claudeAdapter.result(lines.join('\n'), 1, '').error?.kind, 'quota');
+});
+
+// A wording the CLI recorded when the link to the provider broke is a network failure, worth
+// another try (service/session-host.ts reads the same value as a diagnostic's `cause`). The
+// same text beside a 401/403 or a 429 is still that credential or that quota, never a retry.
+test('a transient network wording is classified network, and auth or quota still wins over it', () => {
+  const failed = (fields: object) =>
+    claudeAdapter.result(JSON.stringify({ type: 'result', is_error: true, result: 'x', ...fields }), 1, '').error?.kind;
+  assert.equal(failed({ result: 'There was a network issue connecting to the server' }), 'network');
+  assert.equal(failed({ result: 'socket hang up' }), 'network');
+  assert.equal(failed({ result: 'socket hang up', api_error_status: 401 }), 'auth');
+  assert.equal(failed({ result: 'There was a network issue connecting to the server', api_error_status: 429 }), 'quota');
+  // The recorded result line's own diagnostic carries it too: that is the value the session
+  // host reads back as the Router result line's `cause`.
+  const line = JSON.stringify({ type: 'result', is_error: true, result: 'fetch failed', session_id: 's' });
+  assert.deepEqual(claudeAdapter.parse(line), [
+    { kind: 'diagnostic', level: 'fatal', message: 'fetch failed', cause: 'network' },
+    { kind: 'turn.end' },
+  ]);
 });
 
 // The names beyond Bash and Write are not recorded: the category table follows the CLI's

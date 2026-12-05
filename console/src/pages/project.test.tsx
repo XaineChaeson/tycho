@@ -8,7 +8,8 @@
 // what was typed and not sent gone after a look at another page, a text refused while
 // the owner was on another page neither back in the box nor explained, and the late
 // answer to a connection that broke turning a finished reply back into a half-written
-// one with the Router shown as at work.
+// one with the Router shown as at work, and an unfinished request offering a replay of
+// side effects it had already committed (or hiding the one replay the service would take).
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import type { Message } from '@/lib/types';
@@ -202,6 +203,56 @@ test('an unfinished request says so and lists what it had already committed', as
   expect(rows[0]).not.toHaveTextContent('没有已提交的操作');
   expect(rows[1]).toHaveTextContent('没有已提交的操作');
   expect(within(rows[1]!).queryByRole('listitem')).toBeNull();
+});
+
+// The service replays a turn only when it committed nothing but its reply: the card offers
+// the retry exactly there, asks for that very message, and reads the conversation again so
+// the card can flip back to the queued shape. A second press while the answer is out must
+// not reach the service twice.
+test('an unfinished request that committed nothing offers a retry, asks for that message, and refetches the conversation', async () => {
+  const answer = deferred();
+  const { user, calls, reads } = open('#/projects/p1', withMessages(
+    [inbound('01', '什么都没做', { state: 'unverified' }), inbound('02', '已经动过手', { state: 'unverified' })],
+    (call) => (call.method === 'POST' && call.path === '/api/projects/p1/messages/01/retry' ? answer.promise : undefined),
+    {
+      '01': { changes: [], tasks: [] },
+      '02': { changes: [{ action: 'task.create', at: '2026-11-05T00:00:00Z' }], tasks: [] },
+    },
+  ));
+  expect(await screen.findByText('什么都没做')).toBeInTheDocument();
+  const retry = screen.getByTestId('unverified-retry:01');
+  expect(retry).toHaveTextContent('重试');
+  // The turn that committed something is never offered: a blind replay of side effects is forbidden.
+  expect(screen.queryByTestId('unverified-retry:02')).toBeNull();
+  expect(within(log()).getByText('创建任务')).toBeInTheDocument();
+  const before = reads.filter((path) => path === '/api/projects/p1/conversation').length;
+
+  await user.click(retry);
+  expect(calls).toEqual([{ path: '/api/projects/p1/messages/01/retry', method: 'POST', body: {} }]);
+  expect(retry).toBeDisabled();
+  expect(retry).toHaveTextContent('正在重试…');
+  // A press that gets through anyway is refused by the page's own re-entry guard.
+  fireEvent.click(retry);
+  expect(calls).toHaveLength(1);
+
+  await act(async () => { answer.resolve({ message: { id: '01' } }); });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await waitFor(() => expect(reads.filter((path) => path === '/api/projects/p1/conversation').length).toBeGreaterThan(before));
+});
+
+test('a retry the service refuses says why and leaves the card pressable', async () => {
+  const { user } = open('#/projects/p1', withMessages(
+    [inbound('01', '什么都没做', { state: 'unverified' })],
+    (call) => {
+      if (call.method === 'POST' && call.path === '/api/projects/p1/messages/01/retry') throw refusal('这一回合已经提交过操作，不能重放', 409);
+      return undefined;
+    },
+    { '01': { changes: [], tasks: [] } },
+  ));
+  expect(await screen.findByText('什么都没做')).toBeInTheDocument();
+  await user.click(screen.getByTestId('unverified-retry:01'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('重试没有成功：这一回合已经提交过操作，不能重放');
+  expect(screen.getByTestId('unverified-retry:01')).toBeEnabled();
 });
 
 const QUESTION = {

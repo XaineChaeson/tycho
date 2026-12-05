@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { decodeCodexOAuthLease, formatCodexAuthFile, isCodexOAuthLease, isCodexOAuthSecret, writeCodexAuthHome } from '../adapters/codex-auth.ts';
 import { codexAmbientArgs, codexCredentialStoreArgs } from '../adapters/codex.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Config = { argv: string[]; prompt: string; resume?: string; tools: string[]; mcp: { command: string; args: string[]; env: Record<string, string> }; model?: string; effort?: string; managedHome?: string };
 type Json = Record<string, any>;
@@ -20,14 +21,48 @@ function imageExtension(mediaType: string): string {
   }
 }
 
+function stringContent(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return Object.values(value as Record<string, unknown>).flatMap(stringContent);
+  }
+  return [];
+}
+
+// Codex reports a failure either as a `codexErrorInfo` variant (a bare name, or an object keyed by
+// the variant) or, on the `turn/start` rejection path, as the bridge's own Error. Quota and auth
+// outrank the network reading so a rate-limited or logged-out turn is never retried as an outage.
+function codexErrorKind(info: unknown): 'quota' | 'auth' | 'transient_network' | undefined {
+  const record = info && typeof info === 'object' && !Array.isArray(info) && !(info instanceof Error)
+    ? (info as Record<string, any>)
+    : undefined;
+  const key = typeof info === 'string' ? info : record ? Object.keys(record)[0] : undefined;
+  const nested = key && record ? record[key] : undefined;
+  const status = typeof record?.httpStatusCode === 'number'
+    ? record.httpStatusCode
+    : typeof nested?.httpStatusCode === 'number'
+      ? nested.httpStatusCode
+      : undefined;
+  const text = [
+    ...(typeof info === 'string' ? [info] : []),
+    ...(info instanceof Error ? [info.message] : []),
+    ...(key ? [key] : []),
+    ...(record ? Object.values(record).flatMap(stringContent) : []),
+  ].join('\n');
+  if (status === 429 || status === 402 || key === 'usageLimitExceeded' || key === 'rateLimitExceeded' || key === 'insufficientCredits' || /\b429\b|\b402\b/.test(text)) return 'quota';
+  if (status === 401 || status === 403 || key === 'unauthorized' || key === 'authenticationFailed' || /\b401\b|\b403\b/.test(text)) return 'auth';
+  if (status === 500 || status === 502 || status === 503 || status === 504) return 'transient_network';
+  return isTransientNetworkError(text) ? 'transient_network' : undefined;
+}
+
 // Only structured error categories leave the bridge; server error text may contain secrets.
 function errorText(info: unknown): string {
-  const kind = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] : undefined;
-  const status = kind && typeof info === 'object' && info !== null
-    ? (info as Record<string, { httpStatusCode?: number }>)[kind]?.httpStatusCode : undefined;
-  if (status === 429 || status === 402 || kind === 'usageLimitExceeded' || kind === 'rateLimitExceeded' || kind === 'insufficientCredits') return 'Codex usage limit reached';
-  if (status === 401 || status === 403 || kind === 'unauthorized' || kind === 'authenticationFailed') return 'Codex not logged in';
-  return 'Codex turn did not complete';
+  switch (codexErrorKind(info)) {
+    case 'quota': return 'Codex usage limit reached';
+    case 'auth': return 'Codex not logged in';
+    case 'transient_network': return 'Codex transient network error';
+    default: return 'Codex turn did not complete';
+  }
 }
 
 
@@ -165,7 +200,9 @@ async function main(): Promise<void> {
       }
       const counts = total && baseline ? Object.fromEntries(['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'].map(k => [k, Math.max(0, (total![k] ?? 0) - (baseline![k] ?? 0))])) : (!config.resume ? total : undefined);
       const usage = counts ? { input_tokens: Math.max(0, counts.inputTokens - counts.cachedInputTokens), output_tokens: counts.outputTokens, cache_read_input_tokens: counts.cachedInputTokens, cache_creation_input_tokens: counts.cacheWriteInputTokens } : undefined;
-      emit({ type: 'result', is_error: p.turn.status !== 'completed', result: p.turn.status === 'completed' ? finalText : errorText(p.turn.error?.codexErrorInfo), ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
+      const failed = p.turn.status !== 'completed';
+      const kind = failed ? codexErrorKind(p.turn.error?.codexErrorInfo) : undefined;
+      emit({ type: 'result', is_error: failed, ...(kind === 'transient_network' ? { error_kind: 'transient_network' as const } : {}), result: failed ? errorText(p.turn.error?.codexErrorInfo) : finalText, ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
       baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; finalText = '';
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
@@ -279,7 +316,7 @@ async function main(): Promise<void> {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
       starting = true; interrupting = false; baseline = total; last = undefined; finalText = '';
-      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch(() => { cleanupTurnTempFiles(); starting = false; interrupting = false; queued.length = 0; emit({ type: 'result', is_error: true, result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
+      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch((error: unknown) => { cleanupTurnTempFiles(); starting = false; interrupting = false; queued.length = 0; emit({ type: 'result', is_error: true, ...(codexErrorKind(error) === 'transient_network' ? { error_kind: 'transient_network' as const } : {}), result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
     };
     for (const line of buffered.splice(0)) handleInput(line);
   } catch (error) {

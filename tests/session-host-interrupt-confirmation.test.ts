@@ -29,25 +29,29 @@ async function interrupted(t: TestContext, control: string, overrides: Partial<S
   return context;
 }
 
-test('the interrupt as recorded from the real CLI ends the turn and keeps the process', options, async (t) => {
+test('the interrupt as recorded from the real CLI ends the turn and replaces the process', options, async (t) => {
   const { host, starts, send, settled, log } = await interrupted(t, 'replay');
   assert.equal(await settled(send('下一条')), 'processed');
-  assert.equal(starts().length, 1);
+  // An interrupted process is destroyed rather than handed the next message, whatever the CLI's
+  // own record of the interrupt: its context is the thing that was cut off.
+  assert.equal(starts().length, 2);
+  assert.ok(starts()[1]?.argv?.includes('--resume'));
   assert.equal(host.status().error, null);
   assert.equal(log().filter((entry) => entry.control === 'interrupt').length, 1);
 });
 
-test('confirmation then result keeps the process', options, async (t) => {
+test('confirmation then result replaces the process too', options, async (t) => {
   const { host, starts, send, settled } = await interrupted(t, 'success');
   assert.equal(await settled(send('下一条')), 'processed');
-  assert.equal(starts().length, 1);
+  assert.equal(starts().length, 2);
+  assert.ok(starts()[1]?.argv?.includes('--resume'));
   assert.equal(host.status().error, null);
 });
 
-test('a result ahead of its confirmation keeps the process too', options, async (t) => {
+test('a result ahead of its confirmation replaces the process as well', options, async (t) => {
   const { starts, send, settled } = await interrupted(t, 'result-first');
   assert.equal(await settled(send('下一条')), 'processed');
-  assert.equal(starts().length, 1);
+  assert.equal(starts().length, 2);
 });
 
 test('a refused interrupt ends the process', options, async (t) => {

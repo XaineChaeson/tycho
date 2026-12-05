@@ -123,16 +123,20 @@ test('a new context that starts over the limit is not rebuilt at every message, 
   assert.equal(logLines.filter((line) => line.includes('开头就有')).length, 1);
 });
 
-// Review of step 1, B: only a resume the CLI itself refused — it ended on its own before any init,
+// Review of step 1, B: a resume the CLI itself refused — it ended on its own before any init,
 // with no tool admitted — puts the message back. A process that is alive but cannot be talked to
-// is a failure of the line, not a refusal, and the message ends unverified as any other.
-test('a resumed process that never initialises because the line to it fails does not put the message back', options, async (t) => {
-  const { f, host, send, settled } = closedStdin(t, {}, { initTimeoutMs: () => 1500 });
+// is a failure of the line, not a refusal: where the line still takes the write it is tried again
+// on the transient ladder, each try on a fresh context; where the write itself fails there is
+// nothing to put back. Either way it ends unverified, never in an unbounded loop.
+test('a resumed process that never initialises because the line to it fails ends unverified, at most on the ladder', options, async (t) => {
+  const { f, host, send } = closedStdin(t, {}, { initTimeoutMs: () => 500, transientRetryDelaysMs: [200, 200] });
   existingSession(f);
   await host.start(1);
   const id = send('续接时线路坏了');
-  assert.equal(await settled(id), 'unverified');
-  assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'message.requeue'`).length, 0);
+  // The window is this test's own: each try is a whole process that has to start first.
+  await until(() => ['processed', 'unverified'].includes(f.ledger.getMessage(id).state ?? ''), '收尾', 45_000);
+  assert.equal(f.ledger.getMessage(id).state, 'unverified');
+  assert.ok(f.peek(`SELECT 1 FROM change WHERE action = 'message.requeue'`).length <= 2, '至多阶梯上的两次');
 });
 
 test('Gemini/Codex result.usage updates context_tokens every turn, rotates when over limit, and labels context with active executor', options, async (t) => {

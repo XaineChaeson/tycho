@@ -14,6 +14,7 @@ import { ADAPTERS } from '../adapters/all.ts';
 import type { Account, LoginStore } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import type { LoginState } from '../service/ledger.ts';
+import { TRANSIENT_REST_REASON } from '../service/ledger.ts';
 import { mergeUsageWindow, ownerKeysOf, quotaPeersOf } from '../service/quota-group.ts';
 import { createTools } from '../service/tools.ts';
 import { codexTier, DISPATCH_TUNED, fixture, readOnlyEverywhere, tuned, USER } from './helpers.ts';
@@ -172,4 +173,21 @@ test('a subscription whose only fresh window has started over keeps the stale-bu
   f.ledger.queueTask(task.id, USER);
   await dispatcher.tick();
   assert.equal(f.ledger.listRuns(task.id)[0]!.login_id, 'acc-stale', '过期窗口不把一个健康的 P1 判成用尽');
+});
+
+// A sit-out after the provider's link broke is about one machine's link, not about the
+// subscription: the login handed the work next must not be idled by it. A used-up quota is the
+// subscription's own fact and does spread.
+test('a network sit-out is not merged into the subscription while a used-up quota is', () => {
+  const at = Date.now();
+  const until = new Date(at + 2 * 60_000).toISOString();
+  const owner = { quotaOwner: OWNER };
+  const peers = (reason: string) => quotaPeersOf([
+    { executor: 'codex', state: stateOf({ identity: owner, rest_until: until, rest_streak: 1, rest_reason: reason }) },
+    { executor: 'codex', state: stateOf({ identity: owner }) },
+  ], at);
+  const network = peers(TRANSIENT_REST_REASON);
+  assert.equal(network.of('codex', stateOf({ identity: owner, rest_until: until, rest_reason: TRANSIENT_REST_REASON })).restUntil, Date.parse(until), '自己仍然在歇');
+  assert.equal(network.of('codex', stateOf({ identity: owner })).restUntil, undefined, '同订阅的对端不跟着歇');
+  assert.equal(peers('用量额度用完，等恢复').of('codex', stateOf({ identity: owner })).restUntil, Date.parse(until), '额度用尽是订阅级的事实');
 });

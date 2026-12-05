@@ -10,6 +10,7 @@ import { inputText, readCommand } from './shell.ts';
 import { checkTierText } from './tier.ts';
 import type { Adapter, AmbientPolicy, FileChange, InstallPlace, Launch, ModelInfo, NormalizedEvent, QuotaReading, QuotaWindow, Reading, ReadingError, Tier, ToolCall, ToolCategory, Turn, Usage } from './types.ts';
 import { addUsage } from './usage.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Json = Record<string, any>;
 
@@ -314,9 +315,12 @@ export function parseGeminiUsage(stdout: string): QuotaReading {
   return { problem: 'agy /usage 没有返回可识别的额度窗口' };
 }
 
+// Auth and quota are decided first, in this file's own order; a transient network wording is
+// read last, so a 401/429 beside it is never taken as something worth retrying.
 function classifyError(message: string): ReadingError['kind'] {
   if (/\b401\b|\b403\b|UNAUTHENTICATED|API_KEY_INVALID|not logged in|invalid api key|unauthorized|forbidden|auth_required|sign-in update needed/i.test(message)) return 'auth';
   if (/\b429\b|\b402\b|RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|usage limit|insufficient balance|credit/i.test(message)) return 'quota';
+  if (isTransientNetworkError(message)) return 'network';
   return 'other';
 }
 

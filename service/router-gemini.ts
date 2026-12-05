@@ -4,6 +4,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { routerSteerForAdapter } from '../adapters/all.ts';
 import { geminiAdapter, geminiUsageCounts } from '../adapters/gemini.ts';
+import { isGeminiInlineErrorBanner, isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Config = {
   argv: string[];
@@ -16,21 +17,38 @@ type Config = {
   managedHome?: string;
   baseUrl?: string;
   cwd?: string | null;
+  inlineErrorTimeoutMs?: number;
 };
 type Json = Record<string, any>;
 
-// Only structured error categories leave the bridge; server error text may contain secrets.
-function errorText(error: unknown): string {
+// The wordings the provider uses when it wants credentials, not a retry. Shared so the emitted
+// `error_kind`, the result sentence and the bridge's own error can never disagree about which
+// failures mean "log in again".
+const AUTH_ERROR_MESSAGE = /UNAUTHENTICATED|API_KEY_INVALID|not logged in|invalid api key|unauthorized|forbidden|auth_required|authentication required/i;
+
+// A JSON-RPC `-32000` says only "server error"; its message decides whether it is a quota, a
+// network outage or a credential problem. Quota and auth outrank the network reading so a
+// rate-limited or logged-out reply can never be mistaken for something worth retrying.
+function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'other' {
   const obj = error && typeof error === 'object' ? (error as Json) : {};
   const code = typeof obj.code === 'number' ? obj.code : undefined;
   const message = typeof obj.message === 'string' ? obj.message : error instanceof Error ? error.message : '';
   if (code === 429 || code === 402 || /\b429\b|\b402\b|RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|usage limit|insufficient/i.test(message)) {
-    return 'Gemini usage limit reached';
+    return 'quota';
   }
-  if (code === -32000 || code === 401 || code === 403 || /\b401\b|\b403\b|UNAUTHENTICATED|API_KEY_INVALID|not logged in|invalid api key|unauthorized|forbidden|auth_required|authentication required/i.test(message)) {
-    return 'Gemini not logged in';
+  if (isTransientNetworkError(message)) return 'transient_network';
+  if (code === 401 || code === 403 || AUTH_ERROR_MESSAGE.test(message)) return 'auth';
+  return 'other';
+}
+
+// Only structured error categories leave the bridge; server error text may contain secrets.
+function errorText(error: unknown): string {
+  switch (errorKind(error)) {
+    case 'quota': return 'Gemini usage limit reached';
+    case 'transient_network': return 'Gemini transient network error';
+    case 'auth': return 'Gemini not logged in';
+    default: return 'Gemini turn did not complete';
   }
-  return 'Gemini turn did not complete';
 }
 
 function normalizeToolName(raw: unknown): string {
@@ -234,6 +252,11 @@ interface ActiveTurn {
   pendingSteers: Array<{ id: string; text: string }>;
   cancelled: boolean;
   finalText: string;
+  // Set when `agy` reported a standalone provider-outage banner instead of an answer. The
+  // watchdog turns a prompt that never settles into a transient result, and finalizeTurn uses
+  // this to report the outage rather than an empty successful turn.
+  inlineTransientError?: string;
+  bannerTimer?: NodeJS.Timeout;
   lastContextUsed?: number;
   startedTools: Set<string>;
   completedTools: Set<string>;
@@ -337,6 +360,10 @@ async function main(): Promise<void> {
     throw new Error('invalid bridge configuration');
   }
   if (config.cwd !== undefined && config.cwd !== null && typeof config.cwd !== 'string') {
+    throw new Error('invalid bridge configuration');
+  }
+  if (config.inlineErrorTimeoutMs !== undefined
+    && (typeof config.inlineErrorTimeoutMs !== 'number' || !Number.isFinite(config.inlineErrorTimeoutMs) || config.inlineErrorTimeoutMs < 0)) {
     throw new Error('invalid bridge configuration');
   }
   const workspace = config.cwd === null
@@ -451,6 +478,10 @@ async function main(): Promise<void> {
 
   const finalizeTurn = (turn: ActiveTurn): void => {
     if (activeTurn !== turn) return;
+    if (turn.bannerTimer) {
+      clearTimeout(turn.bannerTimer);
+      turn.bannerTimer = undefined;
+    }
     activeTurn = null;
     const stopReasonLabel = turn.cancelled ? 'turn cancelled' : 'turn completed';
     rejectPendingSteers(turn, stopReasonLabel);
@@ -461,6 +492,19 @@ async function main(): Promise<void> {
         type: 'assistant',
         message: { usage: { input_tokens: turn.lastContextUsed }, content: [] },
       });
+    }
+    // A provider outage that `agy` reported as a banner and that produced no answer at all is a
+    // transient network failure, whatever stop reason came with it: an `end_turn` on a bare
+    // outage would otherwise be recorded as a successful turn and silently swallow the message.
+    if (turn.inlineTransientError !== undefined && turn.finalText.trim() === '') {
+      emit({
+        type: 'result',
+        is_error: true,
+        error_kind: 'transient_network',
+        result: 'Gemini transient network error',
+        ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
+      });
+      return;
     }
     if (outcome.kind === 'resolved') {
       const classified = classifyStopReason(outcome.stopReason, turn.finalText);
@@ -473,13 +517,30 @@ async function main(): Promise<void> {
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
     } else {
+      const rejection = { code: outcome.error.code, message: outcome.error.rawMessage ?? outcome.error.message };
       emit({
         type: 'result',
         is_error: true,
-        result: errorText({ code: outcome.error.code, message: outcome.error.rawMessage ?? outcome.error.message }),
+        ...(errorKind(rejection) === 'transient_network' ? { error_kind: 'transient_network' as const } : {}),
+        result: errorText(rejection),
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
     }
+  };
+
+  // `agy` sometimes answers a provider outage with the banner and then never settles
+  // `session/prompt` at all (recorded: 26 minutes of nothing). Cancel the turn once the grace
+  // period is up; the transient result above then ends the round instead of hanging it.
+  const armBannerWatchdog = (turn: ActiveTurn): void => {
+    if (turn.bannerTimer) return;
+    turn.bannerTimer = setTimeout(() => {
+      turn.bannerTimer = undefined;
+      if (activeTurn !== turn) return;
+      turn.cancelled = true;
+      write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+      finalizeTurn(turn);
+    }, config.inlineErrorTimeoutMs ?? 15_000);
+    turn.bannerTimer.unref();
   };
 
   const sendPrompt = (turn: ActiveTurn, promptBlocks: Json[], steerReqId?: string): void => {
@@ -612,9 +673,17 @@ async function main(): Promise<void> {
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
       if (text !== '') {
-        confirmIfExecutionProgress(turn);
-        turn.finalText += text;
-        emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+        // A bare outage banner is not an answer: it must not ACK a pending steer, pollute the
+        // reply with an English fragment, or count as the turn's text. Ordinary prose that merely
+        // quotes the banner is a message like any other and takes the branch below.
+        if (isGeminiInlineErrorBanner(text)) {
+          turn.inlineTransientError = text.trim();
+          armBannerWatchdog(turn);
+        } else {
+          confirmIfExecutionProgress(turn);
+          turn.finalText += text;
+          emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+        }
       }
       return;
     }
@@ -682,13 +751,18 @@ async function main(): Promise<void> {
     pending.delete(msg.id);
     if (msg.error) {
       const code = typeof msg.error.code === 'number' && Number.isFinite(msg.error.code) ? msg.error.code : undefined;
-      const err = new Error(
-        code === -32000
+      const rawMessage = typeof msg.error.message === 'string' ? msg.error.message : undefined;
+      // `-32000` is ACP's generic server error: only its message says whether credentials are
+      // missing or the provider had a network outage. `rawMessage` still carries the server text
+      // for `causeOf`-style consumers; only the reason written to stderr is categorised.
+      const failure = isTransientNetworkError(rawMessage ?? '')
+        ? 'acp transient network error'
+        : code === -32000 && AUTH_ERROR_MESSAGE.test(rawMessage ?? '')
           ? 'acp authentication required'
-          : `acp request rejected: ${entry.method}${code !== undefined ? ` (${code})` : ''}`,
-      ) as Error & { code?: number; rawMessage?: string };
+          : `acp request rejected: ${entry.method}${code !== undefined ? ` (${code})` : ''}`;
+      const err = new Error(failure) as Error & { code?: number; rawMessage?: string };
       if (code !== undefined) err.code = code;
-      if (typeof msg.error.message === 'string') err.rawMessage = msg.error.message;
+      if (rawMessage !== undefined) err.rawMessage = rawMessage;
       entry.reject(err);
     } else {
       entry.resolve(msg.result);
@@ -888,7 +962,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    const allowed = /^(acp authentication required|session verification failed|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
+    const allowed = /^(acp authentication required|acp transient network error|session verification failed|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
     process.stderr.write(`Gemini bridge: ${error instanceof Error && allowed.test(error.message) ? error.message : 'initialization failed'}\n`);
     process.exitCode = 1;
   });

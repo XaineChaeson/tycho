@@ -31,7 +31,10 @@ export interface QuotaWindow {
 }
 
 export interface ReadingError {
-  kind: 'quota' | 'auth' | 'other';
+  // 'network' means the executor's own output says the link to the provider broke: worth
+  // another try, unlike a dead credential or an exhausted quota, which are both decided
+  // before it and never reclassified.
+  kind: 'quota' | 'auth' | 'network' | 'other';
   message: string;
   // With 'quota', when the executor's own output says the quota comes back. Never read
   // out of the message: that is a sentence for people, in the account's time zone.

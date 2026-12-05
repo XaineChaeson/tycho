@@ -67,6 +67,7 @@ Wiki 提交和审批在 `checkUpdate` 归一化 `owner`、`scope`。项目房间
 
 - 额度页只合并已确认属于同一个人订阅的登录。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。详见 [usage.md](docs/design/usage.md)。
 
+- 上游瞬态断连的判定只有一处：`shared/transient-error.ts` 的 `isTransientNetworkError`（`Gemini agy acp` 那条独立 `⚠` 横幅另有严格锚定的 `isGeminiInlineErrorBanner`）。所有调用点先判 `auth`/`quota`，再判网络瞬态；负责人回合的自动重试还必须同时满足「这一回合零副作用」（没有工具被接纳，且该消息下没有 `message.reply` 之外的已提交变更），间隔与次数由 `transientRetryDelaysMs` 一处决定（默认 3 秒/10 秒/25 秒，最多 3 次），重试前必须 `clearUnfinalizedReply` 并关闭脏上下文。Worker 侧的启动期切流只在 `settleRun` 的 `startupNetworkFailure` 六道门禁全中时发生，短冷却复用 `login_state.rest_until`/`rest_streak` 并靠 `TRANSIENT_REST_REASON` 与额度歇息区分（`quota-group.ts` 不把它并给同订阅的其他登录）。
 - 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。
 - 测试默认目录只有 `service/home-paths.ts` 一个出口，依据首次捕获的当前进程测试身份防护，不信任调用者可裁剪的 env。所有根测试入口先导入 `tests/guard.ts`，它在测试运行时的子进程创建出口保留身份，`env: {}` 也不能丢失；生产不替换进程 API。安装脚本是尚无 Node 时的 bootstrap，不能调用 TS 出口，必须在计算默认程序目录之前识别相同测试身份并拒绝。
 - 测试碰不到主人的安装：在测试里（`node --test` 或直接跑测试文件），默认的数据目录和程序目录一律报错，每个测试自己给 `TYCHO_DATA`、`TYCHO_PREFIX`。沙箱挡得住写目录，挡不住发到本机端口的请求。

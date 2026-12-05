@@ -169,6 +169,8 @@ export async function consoleApp(
     calls: 0,
     shutdowns: 0,
     restarts: 0,
+    // The scope wakes the console asked for by a message retry: the route's own reach.
+    retriedScopes: [] as { projectId: string; leadId: string | null }[],
   };
   const settings = serviceSettings({ ledger: f.ledger, dataDir: f.dir, log: () => {} });
   const secretFile = wecomSecretFile(f.dir);
@@ -245,6 +247,9 @@ export async function consoleApp(
         projects: [{ project_id: f.projectId, alive: true, pid: 7, turn: state.current ?? null, context_id: null, error: null, remote_notice: null }],
       }),
       retryLead: () => {},
+      retryMessage: (projectId: string, leadId: string | null) => {
+        state.retriedScopes.push({ projectId, leadId });
+      },
       restart: async () => {
         state.restarts += 1;
       },

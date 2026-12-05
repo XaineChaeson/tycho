@@ -44,16 +44,17 @@ test('a resume whose first turn fails marks that message and opens a new session
   assert.deepEqual(await hostProcesses.find(ref), []);
 });
 
-test('a resume with no init in time counts as failed too', options, async (t) => {
-  // Short only for the process that is never going to init: the new one has to start under
-  // whatever load the machine has, and a limit it could miss would fail the wrong message.
-  let initLimit = 300;
-  const { f, host, send, settled, starts } = setup(t, { FAKE_CLAUDE_RESUME: 'silent' }, { initTimeoutMs: () => initLimit });
+test('a resume with no init in time counts as failed too, and the retry answers the message', options, async (t) => {
+  // Short only for the process that is never going to init: the fresh context the retry opens has
+  // to start under whatever load the machine has, and a limit it could miss would fail the wrong
+  // message.
+  const { f, host, send, settled, starts } = setup(t, { FAKE_CLAUDE_RESUME: 'silent' }, { initTimeoutMs: () => 300 });
   const ref = existingSession(f);
   await host.start(1);
-  assert.equal(await settled(send('第一条')), 'unverified');
-  initLimit = 20_000;
-  assert.equal(await settled(send('第二条')), 'processed');
+  // The silent resume is not a refusal the CLI reported: it is a turn with no answer at all, so it
+  // goes on the transient ladder. The retry opens a fresh context, and the fake answers one that is
+  // not resumed — the owner's message is answered rather than left unverified.
+  assert.equal(await settled(send('第一条')), 'processed');
   assert.equal(starts()[1]?.argv?.includes('--resume'), false);
   assert.notEqual(f.ledger.currentContext(f.projectId)?.marker, ref);
 });

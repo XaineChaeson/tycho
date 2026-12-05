@@ -9,7 +9,9 @@
 // turn that ended for a reason other than `completed`, reported as itself; and a failure
 // dsh recorded without a message, reported as what the Runner saw instead of as nothing.
 // For the page: a call's input, title or file lost, and a result's output, reason or dsh's
-// own truncation mark lost.
+// own truncation mark lost. And classification: a recorded transient network wording read as
+// an ordinary failure, or a 401/403/quota code beside the same wording read as a network
+// error worth retrying.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -252,6 +254,22 @@ test('credential problems, a used-up quota and a transient rate limit are told a
   assert.equal(kindOf('PROVIDER_ERROR', '401 Unauthorized'), 'auth', '没有 dsh 的码时按话术兜底');
   assert.equal(kindOf('PROVIDER_ERROR', 'insufficient balance'), 'quota');
   assert.equal(kindOf('PROVIDER_ERROR', 'connection reset'), 'other');
+});
+
+// A transport wording dsh records when the link to the provider breaks is a network failure,
+// worth another try. The code and the quota/auth wording are decided first: a QUOTA or AUTH
+// code, or a 401/403 in the message, is never read as something to retry.
+test('a transient network wording is classified network, and auth or quota still wins over it', () => {
+  const kindOf = (code: string, message = 'x') =>
+    dshAdapter.result(JSON.stringify({ type: 'final', sessionId: 's', reason: { kind: 'error', error: { code, message } }, text: '' }), 1, '')
+      .error?.kind;
+  assert.equal(kindOf('TRANSPORT', 'socket hang up'), 'network');
+  assert.equal(kindOf('PROVIDER_ERROR', 'fetch failed'), 'network');
+  assert.equal(kindOf('PROVIDER_ERROR', 'ECONNRESET'), 'network');
+  assert.equal(kindOf('AUTH', 'socket hang up'), 'auth', '码先定了性，话术不改写它');
+  assert.equal(kindOf('QUOTA', 'fetch failed'), 'quota');
+  assert.equal(kindOf('PROVIDER_ERROR', '401 Unauthorized: ECONNRESET'), 'auth');
+  assert.equal(kindOf('PROVIDER_ERROR', '429 quota: socket hang up'), 'quota');
 });
 
 // A turn does not only end as completed or as an error: dsh's TurnEndReasonMap has
