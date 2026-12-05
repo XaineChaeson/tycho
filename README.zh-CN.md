@@ -38,13 +38,13 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 | 退池后保留外部实例 | 负责人调用 `retire_pool_node` 时传 `keep_external: true`，节点注销时自动记为保留。已注销的节点可用 `confirm_machine_retained` 补记。 |
 | 取得独立结论 | 跨模型独立复核默认关闭。代码、文件或非代码报告均可绑定复核；用 `review_focus` 写明要查的风险或证据，新会话会回避参与制作的执行器。 |
 | 交接产物 | 账本核对产物修订、所需裁决和验收授权，要求主人验收时保留待办。合入与发布分别按项目授权处理。 |
-| 问另一个项目 | 项目总负责人用 `ask_project` 向另一个项目发一条只读问询。默认关闭，主人在 **「设置 › 跨项目问询」** 里逐对放行。答复自动回到发起项目的收件箱，不用轮询；只允许一跳，被问项目的负责人不能再往外问。 |
+| 跨项目协作 | 项目总负责人用 `message_project` 给另一个项目发消息；默认开启。各项目的入站策略在 **「设置 › 跨项目协作」** 里设置（open / confirm / read_only / off，默认 open）。答复自动回到发起项目的收件箱，不用轮询；跳数有上限（默认 3，最多 5）。 |
 | 推进队列 | 事件提交后唤醒调度器，跨项目批量派发。同一修订若有可信未开工证据，符合早失败条件时可在原池另选合格登录一次；Worker 在启动窗口内丢了网络又零产出（没有工具调用、没有用量、没有回执）时，同样换一个合格登录一次。两种情况都让原来那份登录短歇：2 分钟起、每次翻倍、上限 10 分钟，且不波及同订阅的其他机器。 |
 | 查明耗时 | 打开**用量 → 耗时诊断**（`/usage?view=performance`），对照排队、执行、复核与等待时间，查看任务拆分和可归因的返工。刷新只读账本快照。 |
 
 在独立 Git worktree 开 PR 时，把该 PR 的提交号写进回执，复核就会核对这个版本。`artifacts/` 下的文件按相对路径登记，子目录也会保留。
 
-[文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md) · [知识为什么只剩一台 Git Wiki](docs/notes/2026-12-03-wiki-unification.md) · [读它的代码走了，等它的队列也得走](docs/notes/2026-12-05-task-contract-retirement.md)
+[文档站](https://xainechaeson.github.io/tycho/docs/) · [退役 Role 的架构反思](docs/notes/2026-12-03-role-retirement.md) · [知识为什么只剩一台 Git Wiki](docs/notes/2026-12-03-wiki-unification.md) · [读它的代码走了，等它的队列也得走](docs/notes/2026-12-05-task-contract-retirement.md) · [从默认关闭到默认互通：跨项目协作的反转](docs/notes/2026-12-06-project-messaging.md)
 
 - **100% 透传原生 CLI 与官方订阅** — 直接驱动真实的 `claude`、`codex`、`agy`、`dsh`，完整保留原厂工具链、MCP、技能与订阅额度，不重造套壳循环；负责人回合内实时插入（`steer`，已支持 Codex `turn/steer` 与 Gemini `agy acp` 并发 `session/prompt`）等跨执行器能力均收口在统一 `ADAPTERS` 能力契约，四家执行器均显式声明，核心编排层不写死执行器名称。当同一回合包含开轮合并批次或已确认的回合内插入消息时，`/api/messages` 与 SSE 统一从 `message.take` 派生 `turn_message_id`，控制台把该回合的回复与任务卡锚定在当前页最后一条已确认可见输入之后（排队、退队与 `unverified` 未确认消息不误归）。
 - **单 SQLite 持久化账本** — 服务端零运行时依赖（Node 24 + `node:sqlite`）。先落意图再执行，数据库唯一索引保证单任务至多一个活跃轮次，断电重启如实核对现场。执行器报的用量在产生处各记一次：Worker 每轮在结算里记、总控每回合在结果行到达时记（机器托管的分管回合也算）、问额度那一次记在被问的登录上。

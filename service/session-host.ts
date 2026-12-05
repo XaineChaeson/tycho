@@ -31,12 +31,19 @@ import { parseMessageReferences } from '../shared/composer-references.ts';
 import { instructionsOf } from '../runner/snapshot.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { restingUntil, scopeKey } from './ledger.ts';
-import { fromOwner, PROJECT_ASK_CHANNEL, TRIGGER_CHANNEL } from '../shared/triggers.ts';
+import {
+  fromOwner,
+  PROJECT_MESSAGE_CHANNEL,
+  TRIGGER_CHANNEL,
+  projectMessageInboundFor,
+  projectMessageMetaOf,
+  projectMessageTurnIsReadOnly,
+} from '../shared/triggers.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
-import type { Tools } from './tools.ts';
+import type { CrossProjectTurn, Tools } from './tools.ts';
 import {
   isRasterImageMime,
   matchesRasterImageMagic,
@@ -310,7 +317,7 @@ export interface SessionHostOptions {
 }
 
 type ToolAdmission =
-  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; isCrossProjectAsk: boolean; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
+  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; crossProject?: CrossProjectTurn; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
   | { refused: string };
 
 interface Control {
@@ -616,10 +623,10 @@ function renderInternalGroup(rows: readonly MessageRow[]): string {
 
 function renderTurn({ message, attached }: Pick<Turn, 'message' | 'attached'>): string {
   if (message.channel === TRIGGER_CHANNEL) return `${TRIGGER_PREFIX} ${message.text}`;
-  // An external project's read-only ask: its wrapper is tycho's own words, written where the
-  // message was written (shared/triggers.ts), and passed through as they stand — no layer here
+  // An external project's cross-project message: its banner is tycho's own words, written where
+  // the message was written (shared/triggers.ts), and passed through as they stand — no layer here
   // may rewrite them, and it is never folded together with other words into one batch.
-  if (message.channel === PROJECT_ASK_CHANNEL) return message.text;
+  if (message.channel === PROJECT_MESSAGE_CHANNEL) return message.text;
   if (message.channel !== 'internal') return message.text;
   return renderInternalGroup([message, ...attached]);
 }
@@ -1647,11 +1654,11 @@ export function createSessionHost(options: SessionHostOptions) {
         : undefined;
       ledger.finishMessage(message.id, 'processed');
       for (const each of attached) ledger.finishMessage(each.id, 'processed');
-      // A cross-project ask ends in the same transaction that ends this turn: the asking
-      // project's Router is handed the answer, or learns it was not confirmed. Nothing of it
-      // is sent twice — the reply's external id is the ask's.
-      if (message.channel === PROJECT_ASK_CHANNEL) {
-        askReply = ledger.settleProjectAskReply(message, {
+      // A cross-project message ends in the same transaction that ends this turn: the sending
+      // project's Router is handed the answer, or learns it was not confirmed. Nothing of it is
+      // sent twice — the reply's external id is the delivery's.
+      if (message.channel === PROJECT_MESSAGE_CHANNEL) {
+        askReply = ledger.settleProjectMessageReply(message, {
           status: 'processed',
           replyText: reply,
           ...(written ? { replyMessageId: written.id } : {}),
@@ -2111,11 +2118,11 @@ export function createSessionHost(options: SessionHostOptions) {
       ledger.transaction(() => {
         ledger.finishMessage(message.id, 'unverified');
         for (const each of attached) ledger.finishMessage(each.id, 'unverified');
-        // A cross-project ask whose turn did not end as it should is answered as that: the
-        // asking project is told it was not confirmed, rather than left waiting for a reply
+        // A cross-project message whose turn did not end as it should is answered as that: the
+        // sending project is told it was not confirmed, rather than left waiting for a reply
         // that will never come.
-        if (message.channel === PROJECT_ASK_CHANNEL) {
-          askReply = ledger.settleProjectAskReply(message, { status: 'unverified', reason: '目标项目的负责人这一轮没有正常结束' });
+        if (message.channel === PROJECT_MESSAGE_CHANNEL) {
+          askReply = ledger.settleProjectMessageReply(message, { status: 'unverified', reason: '收到这条跨项目消息的项目这一轮没有正常结束' });
         }
         options.notify?.unverified(message, transientReason === undefined ? {} : { reason: transientReason });
         for (const each of attached) options.notify?.unverified(each, { committedBy: message.id, ...(transientReason === undefined ? {} : { reason: transientReason }) });
@@ -2672,9 +2679,9 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   function trySteerActiveTurn(d: Driver): Promise<void> {
-    // A cross-project ask is settled by its own turn alone: nothing may be steered into it, or
-    // the answer that goes back would also be an answer to words the caller never sent.
-    if (d.turn?.message.channel === PROJECT_ASK_CHANNEL || d.remoteTurn?.message.channel === PROJECT_ASK_CHANNEL) {
+    // A cross-project message is settled by its own turn alone: nothing may be steered into it,
+    // or the answer that goes back would also be an answer to words the sender never sent.
+    if (d.turn?.message.channel === PROJECT_MESSAGE_CHANNEL || d.remoteTurn?.message.channel === PROJECT_MESSAGE_CHANNEL) {
       return d.steeringPromise ?? Promise.resolve();
     }
     if (d.steering || stopped || halted || restarting || ledger.dispatchConditions().degraded) {
@@ -2956,6 +2963,25 @@ export function createSessionHost(options: SessionHostOptions) {
     return now === 'degraded' ? '账本写不进去，服务处于降级模式，工具不执行' : now === 'recovering' ? '服务正在恢复清点，工具不执行' : undefined;
   }
 
+  // What a turn working another project's message may do here (project-sessions §4), read from the
+  // message this Host itself wrote: the real source of the thread it came by, how far the thread
+  // has come against the budget stamped on it, and whether this project's own inbound policy lets
+  // the turn act at all. Nothing the model says enters this judgement.
+  function crossProjectTurnOf(message: MessageRow): CrossProjectTurn | undefined {
+    if (message.channel !== PROJECT_MESSAGE_CHANNEL || message.project_id === null) return undefined;
+    const meta = projectMessageMetaOf(message.text);
+    if (meta === null) return undefined;
+    const inbound = projectMessageInboundFor(ledger.getProjectMessagingPolicy(), message.project_id);
+    return {
+      origin: meta.origin,
+      fromProjectId: meta.from_project_id,
+      fromProjectName: meta.from_project_name,
+      hop: meta.hop,
+      maxHops: meta.max_hops,
+      readOnly: projectMessageTurnIsReadOnly(inbound, meta),
+    };
+  }
+
   function admitTool(token: string | undefined): ToolAdmission {
     const blocked = barrierRefusal();
     if (blocked !== undefined) return { refused: blocked };
@@ -2968,6 +2994,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const { promise, resolve } = Promise.withResolvers<void>();
     current.calls.add(promise);
     current.admitted += 1;
+    const crossProject = crossProjectTurnOf(current.message);
     return {
       messageId: current.message.id,
       // What the turn is about, in the order it was sent: a merged turn's trigger source may sit
@@ -2976,9 +3003,9 @@ export function createSessionHost(options: SessionHostOptions) {
       projectId: d.projectId,
       leadId: d.leadId,
       contextId: owner.context.id,
-      // The authority a one-hop guardrail rests on, read from the turn itself: even a process
-      // holding an old `tools/list` is refused here, whatever it believes about its tools.
-      isCrossProjectAsk: current.message.channel === PROJECT_ASK_CHANNEL,
+      // The authority the read-only gate and the hop ceiling rest on, read from the turn itself:
+      // even a process holding an old `tools/list` is refused here, whatever it believes.
+      ...(crossProject === undefined ? {} : { crossProject }),
       redact: (text) => hider([owner.secret, owner.token], REDACTED)(text),
       // Asked again once the body is read, right before the call acts: the barrier may have come
       // up, or the turn been interrupted, while it was on its way.
@@ -3095,19 +3122,19 @@ export function createSessionHost(options: SessionHostOptions) {
     // The tokens the tool routes take: one per process that runs.
     toolTokens: (): string[] => procs().map(({ token }) => token),
     // The project (and optional domain lead) of the process showing this token, while it runs;
-    // and whether the turn it is in is an external project's ask, the one scope where the tools
-    // of that project are not offered (`isCrossProjectAsk`).
+    // and what a turn working another project's message may do here (`crossProject`).
     projectOfToken: (token: string | undefined): string | undefined =>
       token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
-    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null; isCrossProjectAsk: boolean } | undefined => {
+    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null; crossProject?: CrossProjectTurn } | undefined => {
       if (token === undefined) return undefined;
       const proc = procs().find((each) => each.token === token);
       if (!proc) return undefined;
       const turn = proc.driver.turn ?? proc.driver.remoteTurn;
+      const crossProject = turn === undefined ? undefined : crossProjectTurnOf(turn.message);
       return {
         projectId: proc.driver.projectId,
         leadId: proc.driver.leadId,
-        isCrossProjectAsk: turn?.message.channel === PROJECT_ASK_CHANNEL,
+        ...(crossProject === undefined ? {} : { crossProject }),
       };
     },
 

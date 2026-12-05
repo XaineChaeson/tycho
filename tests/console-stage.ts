@@ -165,9 +165,22 @@ try {
   // files and a pool. Additive, and written as the owner's own changes.
   const composer = await seedComposerFixture(ledger, { dataDir, projectId });
 
+  // One cross-project exchange the owner can read from both ends (docs/design/project-sessions.md
+  // §4): 甲项目 sends with the owner's own word behind it, 试跑 answers, and the answer comes back
+  // to 甲项目's inbox by itself. The row settles here, once, so the smoke reads a finished exchange
+  // rather than a race between it and the Router's turn.
+  const neighbour = ledger.createProject({ name: '甲项目', logins: [ownLogin.id] }, USER);
+  const asked = ledger.receiveMessage({ channel: 'console', externalId: 'smoke-cross-project', actor: 'console', text: '把排期同步给试跑', projectId: neighbour });
+  const delivery = ledger.messageProject(neighbour, projectId, '把这一周的排期同步过来：里程碑与风险各写一句。', { summary: '周排期' }, { actor: 'router', messageId: asked.id });
+  ledger.settleProjectMessageReply(ledger.getMessage(delivery.message_id!), {
+    status: 'processed',
+    replyText: '排期已同步：周三一个里程碑，唯一风险是登录页的改动。',
+  });
+
   console.log(JSON.stringify({
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
+    neighbour,
     login: ('/login#' + service.auth.createLink().credential),
     work: work.id,
     reported: reported.id,

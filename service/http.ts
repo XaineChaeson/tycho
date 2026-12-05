@@ -48,7 +48,7 @@ import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
 import { DIRECTORY_FEED_PATH } from '../shared/project-directory.ts';
-import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, type ProjectAskPolicy, type RefusalReason } from '../shared/triggers.ts';
+import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, PROJECT_MESSAGE_HOP_LIMIT, type ProjectMessagePolicy, type RefusalReason } from '../shared/triggers.ts';
 import type { GatewayStatus } from './gateway.ts';
 import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
@@ -1408,7 +1408,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { content: [{ type: 'text', text: late }], isError: true });
         return;
       }
-      const { messageId, messageIds, projectId, leadId, contextId, isCrossProjectAsk, redact } = admission;
+      const { messageId, messageIds, projectId, leadId, contextId, crossProject, redact } = admission;
       const toolCallId = ulid();
       const knownTool = tools.names.includes(name);
       ledger.startRouterCall({
@@ -1424,7 +1424,7 @@ export function createHttp(options: HttpOptions) {
         }
       };
       try {
-        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId, isCrossProjectAsk });
+        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId, ...(crossProject === undefined ? {} : { crossProject }) });
         const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
         const safeResult = result.isError ? null : routerCallText(result, redact);
         finish(state, safeResult);
@@ -1445,13 +1445,13 @@ export function createHttp(options: HttpOptions) {
     const scope = session.scopeOfToken?.(token);
     const projectId = scope?.projectId ?? session.projectOfToken(token);
     if (projectId === undefined) throw new HttpError(401, '这个负责人进程已经不在了');
-    // A turn that is handling an external project's ask is offered no way to ask on: the
-    // static half of the one-hop guardrail, with the call itself refused under it.
+    // A turn working another project's message is offered only what it may do there: the static
+    // half of the read-only gate and the hop ceiling, with the call itself refused under them.
     sendJson(response, 200, {
       tools: tools.list({
         projectId,
         ...(scope?.leadId ? { leadId: scope.leadId } : {}),
-        ...(scope?.isCrossProjectAsk ? { isCrossProjectAsk: true } : {}),
+        ...(scope?.crossProject === undefined ? {} : { crossProject: scope.crossProject }),
       }),
     });
   }
@@ -5483,12 +5483,14 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  // The cross-project ask policy as its page reads it (project-sessions §4): the policy itself,
-  // and every project to pick the pairs from — the pairs name projects, so the page must be able
-  // to offer them without a second request.
-  const projectAskPage = (policy: ProjectAskPolicy) => ({
-    ...policy,
+  // The cross-project messaging policy as its page reads it (project-sessions §4): the policy
+  // itself, every project to offer in the inbound table, and the largest hop budget the owner may
+  // set — the page can render and save it all without a second request. The policy's own
+  // per-project map lives under `policy`, so `projects` here is free for the list.
+  const projectMessagingPage = (policy: ProjectMessagePolicy) => ({
+    policy,
     projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
+    hop_limit: PROJECT_MESSAGE_HOP_LIMIT,
   });
 
   function attachStream({ request, response, url, outside, visitor }: Asked & { visitor: Visitor }): void {
@@ -6103,18 +6105,18 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/settings', outside: true,
       handle: async ({ request, response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
     },
-    // Which project pairs may ask each other (docs/design/project-sessions.md §4), the whole
-    // policy in the one shape the settings page reads and writes, plus what it needs to offer
-    // the pairs. The owner's own page, so it answers on the listener they reach.
+    // Cross-project messaging (docs/design/project-sessions.md §4): the whole policy in the one
+    // shape the settings page reads and writes, plus what it needs to render the inbound table.
+    // The owner's own page, so it answers on the listener they reach.
     {
-      method: 'GET', path: '/api/settings/project-ask', outside: true,
-      handle: ({ response }) => sendJson(response, 200, projectAskPage(ledger.getProjectAskPolicy())),
+      method: 'GET', path: '/api/settings/project-messaging', outside: true,
+      handle: ({ response }) => sendJson(response, 200, projectMessagingPage(ledger.getProjectMessagingPolicy())),
     },
     {
-      method: 'PUT', path: '/api/settings/project-ask', outside: true,
+      method: 'PUT', path: '/api/settings/project-messaging', outside: true,
       handle: async ({ request, response }) => {
         const body = await readJson(request);
-        sendJson(response, 200, projectAskPage(ledger.setProjectAskPolicy(body, { actor: CONSOLE_ACTOR })));
+        sendJson(response, 200, projectMessagingPage(ledger.setProjectMessagingPolicy(body, { actor: CONSOLE_ACTOR })));
       },
     },
     {

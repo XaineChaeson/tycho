@@ -4,21 +4,32 @@
 // question cards where they were asked. Days are told apart by a line between them.
 import { t } from '@shared/i18n.ts';
 import { eventHeadline } from '@shared/labels.ts';
-import { PROJECT_ASK_CHANNEL, PROJECT_ASK_REPLY_PREFIX, fromOwner, projectAskMetaOf, projectAskReplyMetaOf, splitMessageMeta } from '@shared/triggers.ts';
+import {
+  LEGACY_PROJECT_ASK_CHANNEL,
+  LEGACY_PROJECT_ASK_REPLY_PREFIX,
+  PROJECT_MESSAGE_CHANNEL,
+  PROJECT_MESSAGE_REPLY_PREFIX,
+  fromOwner,
+  projectMessageMetaOf,
+  projectMessageReplyMetaOf,
+  splitMessageMeta,
+} from '@shared/triggers.ts';
 import { flattenComposerReferences } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import type { ProjectAskMeta, ProjectAskReplyMeta } from '@shared/triggers.ts';
+import type { ProjectMessageMeta, ProjectMessageReplyMeta } from '@shared/triggers.ts';
 import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnChanges } from './types.ts';
 
 export type Item =
   | { key: string; kind: 'date'; text: string }
   | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
-  // An ask another project's Router sent here (project-sessions §4): a card, not the owner's
-  // words; `body` is the wrapper and question with the metadata line taken off.
-  | { key: string; kind: 'project_ask'; meta: ProjectAskMeta; body: string; messageId?: string; at?: string }
-  // The answer to an ask this project sent, back in this project's own inbox: a compact card.
-  | { key: string; kind: 'project_ask_reply'; meta: ProjectAskReplyMeta; body: string; at?: string }
+  // A cross-project message another project's Router sent here (project-sessions §4): a card,
+  // not the owner's words; `body` is the wrapper and message with the metadata line taken off,
+  // and `state` is how the receiving turn stands, so the card can say 处理中 / 已回复 / 未完成.
+  | { key: string; kind: 'project_message'; meta: ProjectMessageMeta; body: string; state?: string; messageId?: string; at?: string }
+  // The receipt of a cross-project message this project sent, back in this project's own inbox:
+  // a compact card.
+  | { key: string; kind: 'project_message_reply'; meta: ProjectMessageReplyMeta; body: string; at?: string }
   | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   // `messageId` is the row this card speaks for, so a retry can be asked for by name.
@@ -98,11 +109,73 @@ function replyItem(row: Message, turnActive = false): Item {
   return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
 }
 
+// The metadata line the retired read-only ask wrote (shared/triggers.ts
+// LEGACY_PROJECT_ASK_CHANNEL). Rows of that shape are still in ledgers, so they are read here
+// and drawn with the same cards as a message of the unified tool; every field is `unknown`
+// because a stored row is not trusted to be well formed.
+interface LegacyProjectAskMeta {
+  ask_id?: unknown;
+  caller_project_id?: unknown;
+  caller_project_name?: unknown;
+  origin_owner_message_id?: unknown;
+  summary?: unknown;
+  verified_decision_id?: unknown;
+}
+interface LegacyProjectAskReplyMeta {
+  ask_id?: unknown;
+  status?: unknown;
+  target_project_id?: unknown;
+  target_project_name?: unknown;
+  reply_message_id?: unknown;
+  truncated?: unknown;
+  reason?: unknown;
+}
+
+// What the read-only ask implied, mapped onto the message it became: one hop, read-only, and
+// the origin only what its own owner-message id proves. Null when the row carries no metadata
+// this reader recognises, so such a row falls through to the ordinary event line as before.
+function legacyProjectMessageMetaOf(text: string): ProjectMessageMeta | null {
+  const { meta } = splitMessageMeta<LegacyProjectAskMeta>(text);
+  if (meta === null || typeof meta.ask_id !== 'string' || typeof meta.caller_project_id !== 'string') return null;
+  return {
+    delivery_id: meta.ask_id,
+    from_project_id: meta.caller_project_id,
+    from_project_name: typeof meta.caller_project_name === 'string' ? meta.caller_project_name : meta.caller_project_id,
+    from_lead_id: null,
+    origin: typeof meta.origin_owner_message_id === 'string' && meta.origin_owner_message_id !== '' ? 'owner' : 'internal',
+    hop: 1,
+    max_hops: 1,
+    thread_id: meta.ask_id,
+    correlation_id: meta.ask_id,
+    root_project_id: meta.caller_project_id,
+    chain: [meta.caller_project_id],
+    summary: typeof meta.summary === 'string' ? meta.summary : '',
+    verified_decision_id: typeof meta.verified_decision_id === 'string' ? meta.verified_decision_id : null,
+    read_only: true,
+  };
+}
+
+function legacyProjectMessageReplyMetaOf(text: string): ProjectMessageReplyMeta | null {
+  const { meta } = splitMessageMeta<LegacyProjectAskReplyMeta>(text);
+  if (meta === null || typeof meta.ask_id !== 'string' || typeof meta.target_project_id !== 'string') return null;
+  return {
+    delivery_id: meta.ask_id,
+    status: meta.status === 'processed' ? 'processed' : 'unverified',
+    from_project_id: meta.target_project_id,
+    from_project_name: typeof meta.target_project_name === 'string' ? meta.target_project_name : meta.target_project_id,
+    reply_message_id: typeof meta.reply_message_id === 'string' ? meta.reply_message_id : null,
+    truncated: meta.truncated === true,
+    reason: typeof meta.reason === 'string' ? meta.reason : null,
+  };
+}
+
 // One accepted message of the project: the owner's own words, or — when the service wrote the
-// message — the row its own kind draws. An ask and its answer are read back from the metadata
-// line the service put at the end; a message of either shape without it is not one of them and
-// stays an ordinary event line. A plain-language reply card carries no turn of its own, so it
-// takes no trajectory; the ask is a turn this project's Router works and keeps it.
+// message — the row its own kind draws. A cross-project message and its receipt are read back
+// from the metadata line the service put at the end; a message of either shape without it is not
+// one of them and stays an ordinary event line. A row the retired read-only ask wrote is read
+// with the legacy reader above and drawn with the same cards, never dropped. A receipt card
+// carries no turn of its own, so it takes no trajectory; a message is a turn this project's
+// Router works and keeps it — and its row state says how that turn stands.
 function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
   if (fromOwner(row.channel ?? '')) {
     return {
@@ -115,13 +188,22 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
       ...at(row.created_at),
     };
   }
-  if ((row.channel ?? '') === PROJECT_ASK_CHANNEL) {
-    const meta = projectAskMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_ask', meta, body: splitMessageMeta(row.text).body, ...trajectory, ...at(row.created_at) };
+  const state = row.state === null || row.state === undefined ? {} : { state: row.state };
+  if ((row.channel ?? '') === PROJECT_MESSAGE_CHANNEL) {
+    const meta = projectMessageMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: splitMessageMeta(row.text).body, ...state, ...trajectory, ...at(row.created_at) };
   }
-  if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(PROJECT_ASK_REPLY_PREFIX)) {
-    const meta = projectAskReplyMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_ask_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
+  if ((row.channel ?? '') === LEGACY_PROJECT_ASK_CHANNEL) {
+    const meta = legacyProjectMessageMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: splitMessageMeta(row.text).body, ...state, ...trajectory, ...at(row.created_at) };
+  }
+  if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(PROJECT_MESSAGE_REPLY_PREFIX)) {
+    const meta = projectMessageReplyMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
+  }
+  if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(LEGACY_PROJECT_ASK_REPLY_PREFIX)) {
+    const meta = legacyProjectMessageReplyMetaOf(row.text);
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
   }
   return { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) };
 }

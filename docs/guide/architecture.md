@@ -48,24 +48,19 @@ Host 读取登录时按档解析覆盖、执行器全局默认和适配器默认
 
 设计依据见[派发档位与跨模型独立复核](../design/roles-and-tiers.md)。设计为何改变，见[退役 Role 的架构反思](../notes/2026-12-03-role-retirement.md)。
 
-## 跨项目只读问询（`ask_project`）
+## 跨项目通讯（`message_project`）
 
-一个项目的总负责人可以只读地问另一个项目的总负责人，答复是异步回来的通知，不是授权。
+一个项目的负责人可以给另一个项目发一条消息，答复异步回到发起项目的收件箱。它不再是只读问询，而是项目之间普通的、有界的协作通道：默认全互通，但收件方能做什么由目标项目自己的策略、grants 和知识边界决定。
 
-- **只有项目总负责人有 `ask_project`。** 参数是目标项目（项目 ID，或与项目列表一字不差的名称，不能填本项目）、问题正文（必填，UTF-8 最多 4000 字节）、可选摘要（最多 120 字）和可选的 `decision_id`。分管负责人与 Worker 都拿不到这个工具。
-- **单跳。** 目标项目的负责人处理这次问询的回合里，工具清单不再提供 `ask_project`；就算进程缓存了旧清单，`tools/call` 也会被无条件拒绝。一条问询不会变成第三个项目的问题。
-- **异步。** 调用立刻返回 `{asked, ask_id, target_project_id, target_project_name, message_id, verified_decision_id, async}`，并附一段独立异步契约：答复会自动回到本项目收件箱并唤醒负责人，本轮不轮询、不等待。
-- **只读。** 问询只带问题和已核验决策的原件摘要，不携带发起方任何写权限或 grants；服务端包装明示只读边界：不得据此外派写操作、越权派单或改动文件、仓库、机器。答复不是授权，也不自动把外部问询变成新任务。
-
-四道硬护栏都实现在账本和工具作用域里，不在提示词里：目标必须是本项目以外、未暂停、未归档的既有项目（同名歧义要求填项目 ID）；主人在控制台放行的策略（默认关闭）；同一对「目标项目 ← 发起项目」未答复的问询最多 3 条；单跳（`PROJECT_ASK_MAX_HOPS = 1`）。
-
-**策略存哪里。** 策略是账本 `setting` 表里的 `project_ask_policy`，形状 `{enabled, mode: 'allowlist' | 'all_projects', pairs: [{from, to}]}`，默认 `{enabled: false, mode: 'allowlist', pairs: []}`（默认关闭）。它**不是** `service/settings.ts` 登记的可调项，不新增 schema、协议或账本版本（`SCHEMA_VERSION` 仍是 63）。读取时会丢弃已不存在的项目 ID，`from === to` 直接拒绝。控制台在 **「设置 › 跨项目问询」** 读写它（`GET`/`PUT /api/settings/project-ask`，只认控制台主人身份）。
-
-**它到目标项目是什么样。** 目标项目收件箱里的这条消息 `channel = 'project_ask'`，独占一个回合：不与 `internal` 内部事件合批，也不会被 steer 插进别人的回合。正文是服务端写死的包装加问题，最后一行是结构化元数据 `{ask_id, caller_project_id, caller_project_name, caller_lead_id: null, origin_owner_message_id, verified_decision_id, summary}`，读的人解析它而不用猜。发起方由服务端从进程与回合作用域派生，模型参数改不了；`origin_owner_message_id` 只在发起回合本身就来自主人渠道时填，内部事件或触发器发起的是 `null`；`decision_id` 由账本核验（必须是发起项目 `task_id` 为空的已拍板项目级决策），跨项目伪造一律拒绝，附上的原件摘要注明「仅供参考，非目标项目授权」。
-
-**答复怎么回来。** 收口只有 `settleProjectAskReply` 一处，在三个终态的事务里调用：目标项目回合正常结束（`processed`）、本地未确认（`unverified`）、服务重启把遗留的 `processing` 标为未确认。答复写进发起项目收件箱（`channel = 'internal'`、`external_id = 'project_ask_reply:<问询消息 ID>'`），正文先脱敏再按 UTF-8 边界安全截断到 4096 字节，截断时指到目标项目那条回复读全文；`UNIQUE(channel, external_id)` 加 `INSERT OR IGNORE` 保证绝不双发。发起项目已被删除或归档时静默跳过，不阻断目标项目的回合结算。`project_ask` 的消息不推外部 IM（企业微信、微信都静默）。
-
-**控制台怎么看。** 目标项目（B）的聊天流把它画成「跨项目问询」引用卡：徽章 `跨项目问询 · 来自 <发起项目名>`、摘要、已核验决策标签、跳转发起项目，问询正文可展开。发起项目（A）的聊天流画成紧凑的可展开回执卡：`跨项目回执 · 来自 <目标项目名>`，状态 `已回复` 或 `未确认完成`，有截断提示，可跳转目标项目。
+- **一个工具。** 项目总负责人与分管负责人都有 `message_project`（Worker 永远没有它）；发起方由 Host 从回合绑定的项目与分管派生，模型改不了。参数是目标项目（项目 ID，或与项目列表一字不差的名称，必填，不能填本项目）、正文（必填，UTF-8 最多 8192 字节）、可选摘要（最多 120 字）和可选的 `decision_id`——引用本项目已拍板的项目级决策时，账本核验后把只读原件摘要附在消息里，并注明仅供参考、非目标项目授权。
+- **默认全互通，主人按项目收紧。** 策略是账本 `setting` 表里的 `project_messaging_policy`，形状 `{ enabled, maxHops, projects }`，默认 `{ enabled: true, maxHops: 3, projects: {} }`：没登记的项目一律 `open`，主人要写的是例外。它**不是** `service/settings.ts` 登记的可调项，不新增 schema、协议或账本版本（`SCHEMA_VERSION` 仍是 64）。旧只读问询留下的形状或损坏的 JSON 在入口一次性归一化为默认值，不报错。控制台在 **「设置 › 跨项目协作」** 读写它（`GET`/`PUT /api/settings/project-messaging`，响应 `{ policy, projects, hop_limit }`，只认控制台主人身份）。
+- **四档项目级入站策略。** `open`（默认）收到就正常处理：问询、同步、任务转交都可以；`confirm` 先把这条消息挂成一张 blocking 的项目级决策卡，三个选项「批准投递并执行」「仅只读答复」「拒绝」，主人拍板后再按所选投递或回投 `rejected` 回执；`read_only` 只做只读核查与答复，写工具被硬拦截；`off` 在调用时同步拒绝，不入队。全局 `enabled === false` 时同样同步拒绝。
+- **触发源由 Host 盖章。** 一个回合的真实来源（`owner` / `internal` / `external`）由 Host 从账本当前回合的入站消息批次判定，绝不信任模型自报；混合批次的优先级是「任何外部不可信入站 > 任何主人直发 > 纯内部/触发器」。处理上游 `message_project` 的回合继承上游的来源；主人对 `confirm` 卡点「批准投递并执行」后升级为 `owner`。
+- **收件方回合能做什么。** 只有入站策略是 `open`（或 `confirm` 经主人选了「批准投递并执行」）且触发源是 `owner` 的回合才拿完整常规工具集（仍受目标项目自己的 grants、Wiki 写策略、目录隔离与 `ask_user(blocking)` 约束）。入站策略是 `read_only`、来源是 `internal`/`external`，或主人选了「仅只读答复」时，MCP 工具执行层机械硬拒全部写、变更、派单、外发工具，只留只读查询与 `ask_user`。入站消息带固定横幅：来源项目、真实触发源、`第 k/N 跳`，以及可选的决策原件摘要。
+- **有界跳数与防风暴。** 线程元数据（`ProjectMessageMeta`：`delivery_id`、`from_project_id`、`origin`、`hop`、`max_hops`、`thread_id`、`chain`、`summary`、`verified_decision_id`、`read_only` 等）由 Host 自动传播，模型不用手传；`project === 本项目` 拒绝，当前 `hop >= maxHops` 拒绝（默认 3 跳，范围 1–5），单回合最多 5 次调用（`PROJECT_MESSAGE_FANOUT_MAX`）。
+- **独立通道。** 目标项目收件箱里的这条消息 `channel = 'project_message'`，独占一个回合：不与 `internal` 内部事件合批，也不会被 steer 插进别的回合。
+- **答复怎么回来。** 收口只有 `settleProjectMessageReply` 一处，在三个终态的事务里把答复写进发起项目收件箱（`channel = 'internal'`、`external_id = 'project_message_reply:<delivery_id>'`）：目标项目回合正常结束（`processed`）、本地未确认或重试耗尽（`unverified`，瞬态退避期间不提前回投）、`confirm` 卡被主人拒绝（`rejected`）。正文先脱敏再按 UTF-8 边界安全截断到 8192 字节，截断时指到目标项目那条回复读全文；`UNIQUE(channel, external_id)` 加 `INSERT OR IGNORE` 保证绝不双发。发起项目已被删除或归档时静默跳过，不阻断目标项目的回合结算。跨项目消息不推外部 IM（企业微信、微信都静默）。
+- **控制台怎么看。** 全局设置页是 **「设置 › 跨项目协作」** 区块：启用开关默认开、最大跳数 1–5 默认 3、各项目入站策略一览；项目设置页有本项目的入站策略选择器。对话流两端有引用卡：目标项目把来件画成「跨项目消息」卡（方向、触发源徽章、跳数、摘要/正文），发起项目把回执画成紧凑的可展开回执卡（状态、回执摘要、截断提示、跳转目标项目）。两张卡都是服务写的消息，不是主人的话。
 
 ## 上游瞬态断连怎么办
 
@@ -75,7 +70,7 @@ Host 读取登录时按档解析覆盖、执行器全局默认和适配器默认
 
 - **协议边缘先归一。** JSON-RPC `code === -32000` 不再无条件等于「未登录」：只有正文命中认证关键词、且不命中瞬态网络词才算 `auth`。`agy acp` 把上游故障报成一条独立的 `⚠` 横幅，桥接器认出它既不确认待定的 steer、也不写进正文，并起 15 秒收口看门狗——超时就主动 `session/cancel` 并按 `transient_network` 收尾，所以 `agy` 不再假死几十分钟；普通对话里引用这句报错的正文照旧原样送达。结果行里 503 配 `end_turn` 的「假成功」也一律转成 `is_error: true, error_kind: 'transient_network'`。
 - **有界退避重试。** 只有同时满足三条才自动重试：命中瞬态断连（含进程压根没应答就超时的 `no_init`）；这一回合**证明零副作用**（没有工具被接纳，且该消息下没有任何 `message.reply` 之外的已提交变更）；这条消息的重试次数还没用完。间隔 3 秒 → 10 秒 → 25 秒，最多 3 次，内存里按 `message.id` 计数，成功或最终 `unverified` 时清掉。重试前把 `final = 0` 的半截草稿删掉，并关闭那一轮的上下文，让下一轮基于账本恢复材料重建——半截失败轨迹不会污染下一轮。被主人打断的回合不算。机器托管的分管走同一套判断。
-- **重试耗尽才认输。** 落到既有的 `unverified` 审计与通知，通知里写明「上游服务网络临时中断，已自动重试 N 次仍未恢复」；跨项目问询也只在此时才回投失败回执，重试期间不会提前把问题标成未确认。
+- **重试耗尽才认输。** 落到既有的 `unverified` 审计与通知，通知里写明「上游服务网络临时中断，已自动重试 N 次仍未恢复」；跨项目消息也只在此时才回投 `unverified` 回执，瞬态退避期间不会提前把消息标成未确认。
 - **绝不盲目重放。** 回合提交过任何操作（建任务、开决策、发卡片）就不自动重放，只在卡片上列出已提交的操作让主人决定。控制台的「未完成」卡片只在已提交操作为空时给出「重试」按钮：`POST /api/projects/:id/messages/:messageId/retry` 在同一事务里清掉残稿、把消息原子重置为 `received`，并只唤醒这条消息所属的作用域（本机负责人或机器托管的分管）；有已提交操作时返回 `409`，什么都不做。
 
 **Worker 轮次。** 一轮在启动窗口内丢了网络、又零产出时不该算「做过活」：`settleRun` 的 `startupNetworkFailure` 用六道门禁一起判定——失败且无回执、普通任务、该修订还没切过、确实是网络类错误（`auth`/`quota` 除外）、**严格零产出**（没有工具调用、没有用量、没有最终回复、没有回执、没有登记文件、没有报告、来源未推进）、耗时在 6 分钟内（覆盖 Codex 实测的 5+5 次重连约 240 秒）。命中且同池有异源合格登录时写 `early_failover`（`proof: 'startup_network_timeout'`）把任务重新排队，同一修订只切一次；没有备用登录就正常 `held` 并写明原因。机器自己的「这一轮没有 Worker 起过」是更强的证据，仍走原来的 `proof: 'worker_not_started'`，两条路互不重叠。
