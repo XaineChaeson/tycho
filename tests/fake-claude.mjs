@@ -37,6 +37,14 @@
 //                      api_error_status 401, "Invalid API key · Please run /login"). Not
 //                      recorded: the shape is the one adapters/claude.ts classifies as auth.
 //
+// FAKE_CLAUDE_NETWORK_WORD  a word: a turn whose text contains it ends as an is_error result
+//                      carrying the executor's own wording for a provider it could not reach,
+//                      after one streamed fragment. That is the shape the Host reads as a
+//                      transient network failure and tries again. The word comes from the
+//                      environment so this stand-in carries no Chinese of its own.
+// FAKE_CLAUDE_NETWORK_ONCE  a file: the first flaking turn creates it, and while it exists no
+//                      turn flakes again. That is what lets a retried turn get a real answer.
+//
 // FAKE_CLAUDE_EXPECT_TOKEN  the login token the Router's account holds. What this process
 //                      got is recorded as `token_ok` — whether it is that one — and never
 //                      as the value: a log that carried it would be the leak itself.
@@ -51,7 +59,7 @@
 // A process that is alive with its stdin closed is fake-claude-no-stdin.ps1 on Windows
 // and fake-claude-no-stdin.sh elsewhere.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -129,9 +137,19 @@ function startChild(kind) {
 
 if (process.env.FAKE_CLAUDE_CHILD) startChild(process.env.FAKE_CLAUDE_CHILD);
 
+// A resume the CLI refuses by itself: it never takes the turn up, and ends with a failed result
+// and no init. It waits for the host's write before ending, and that wait is the point: a process
+// that is already gone when the host writes leaves the host a failed write instead of a refusal,
+// and which of the two it sees depends on the platform and on the load. The write is not read as a
+// turn either way — the host must still see a resume that took nothing up.
 if (mode === 'exit') {
-  result('', true, 'error_during_execution');
-  process.exit(1);
+  process.stdin.once('data', () => {
+    result('', true, 'error_during_execution');
+    // Ended from the write's own callback: nothing the host is about to read can be cut off, and a
+    // child this process started does not keep it alive.
+    process.stdout.write('', () => process.exit(1));
+  });
+  process.stdin.resume();
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -163,10 +181,21 @@ let waiting = false;
 let ignoring = false;
 let firstTurn = true;
 const loginLost = () => Boolean(process.env.FAKE_CLAUDE_LOGIN_LOST) && existsSync(process.env.FAKE_CLAUDE_LOGIN_LOST);
+// The wording of a provider the process could not reach, in the shape adapters/claude.ts reads
+// it: `is_error`, no answer. The word that asks for it lives in the environment rather than in
+// this file, so the stand-in carries no Chinese of its own; `FAKE_CLAUDE_NETWORK_ONCE` names a
+// file the first flaking turn creates, and while it exists no turn flakes again — that is what
+// lets a retried turn get a real answer.
+const networkWord = process.env.FAKE_CLAUDE_NETWORK_WORD;
+const networkOnce = process.env.FAKE_CLAUDE_NETWORK_ONCE;
+const flaky = () => networkWord !== undefined && (networkOnce === undefined || !existsSync(networkOnce));
 
 function turn(text) {
   const first = firstTurn;
   firstTurn = false;
+  // The refused resume above ends the process on the host's first write; readline may still see
+  // that line, and it is not a turn.
+  if (mode === 'exit') return;
   if (first && mode === 'silent') return;
   emit({ type: 'system', subtype: 'init', tools });
   if (first && mode === 'error') return result('No conversation found', true);
@@ -188,6 +217,14 @@ function turn(text) {
     return undefined;
   }
   if (text.includes('出错')) return result('出错了', true);
+  // A provider the process could not reach, after a half-written answer: the shape the Host
+  // reads as a transient network failure and tries again. `flaky()` says whether this turn is
+  // one of them, and creates the once-file so the retry sees a working link.
+  if (flaky() && text.includes(networkWord)) {
+    if (networkOnce !== undefined) writeFileSync(networkOnce, '');
+    delta('半截');
+    return result('There was a network issue connecting to the server', true);
+  }
   // A used-up quota, as the CLI reports one: the account has to rest.
   if (text.includes('额度用完') && !text.includes('从账本重建')) {
     return emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm" });
@@ -277,6 +314,9 @@ function answerInterrupt(id) {
 }
 
 createInterface({ input: process.stdin }).on('line', (line) => {
+  // The refused resume ends on the host's first write and never took a turn up: readline may still
+  // see that line, and it must not be logged as one.
+  if (mode === 'exit') return;
   const message = JSON.parse(line);
   if (message.type === 'control_request') {
     record({ control: message.request.subtype });

@@ -58,6 +58,7 @@ import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillD
 import { DEFAULT_WIKI_LIMITS, type WikiLimits } from './wiki-limits.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
@@ -1025,8 +1026,10 @@ export interface SettleOptions {
   outputProcessed?: true;
   // The adopted final reply, not a decision input or a late-result payload.
   finalReply?: string;
-  // Set by the Runner when the exit code alone cannot say what happened.
-  kind?: 'interrupted' | 'lost' | 'quota' | 'auth';
+  // Set by the Runner when the exit code alone cannot say what happened. `network` is a round
+  // that gave up on the link to the provider, not on the work: it ends like any other failure,
+  // but it is the one kind that may be handed to another login (§ settleRun, startupNetworkFailure).
+  kind?: 'interrupted' | 'lost' | 'quota' | 'auth' | 'network';
   reason?: string;
   // The Run's output ends on a used-up quota: what the executor said, and when it says
   // the quota comes back, if it does. The Run's account rests from this settlement on,
@@ -1293,6 +1296,22 @@ export function neverStarted(run: Pick<RunRow, 'exit_kind' | 'error_json'>): boo
 const INVALID_SESSION_RE = /(?:session|thread|conversation).{0,120}(?:not found|does not exist|expired|invalid)|(?:invalid|unknown) (?:session|thread|conversation)/i;
 const EARLY_FAILOVER_NO_BACKUP = '启动失败，同一算力池内没有可换用的合格登录';
 const NO_BACKUP_MACHINE = '同一算力池内没有可用原登录重试的其他合格机器';
+// A round that ran and produced nothing before the provider's link broke. The account is not
+// what failed and no machine is what failed: another login may simply get through.
+const STARTUP_NETWORK_REASON = '执行器的网络连接中断，这一轮没有产出任何结果';
+const STARTUP_NETWORK_NO_BACKUP = '网络中断且同一算力池内没有可换用的合格登录';
+// The account's short sit-out after such a round, doubling per consecutive failure on the same
+// login and capped: a provider-wide outage must not turn into a hammering loop, and it must not
+// wait as long as a used-up quota does. Deliberately independent of `quota.restMs`: this is not
+// the account running out of anything, so it neither reads nor writes that tuning.
+const TRANSIENT_NETWORK_REST_MS = [120_000, 240_000, 480_000, 600_000] as const;
+// The reason a login's short sit-out after a transient network failure is written under, in
+// `login_state.rest_reason`. It is also the one marker that tells that sit-out apart from a used-up
+// quota without a new column: `service/quota-group.ts` merges rests across the logins of one
+// subscription, and the provider being unreachable from one machine is not a fact about the
+// subscription — the peer the work was just handed to must not be idled by it.
+export const TRANSIENT_REST_REASON = '上游服务网络临时中断，这一份登录稍后再试';
+export const isTransientRestReason = (reason: string | null | undefined): boolean => reason === TRANSIENT_REST_REASON;
 // Old nodes only reported the canonical message from prepareSource / the SSH bridge.
 const LEGACY_SOURCE_FAILURE = /没能把仓库 .* 克隆到任务目录里|远端(?:克隆仓库失败|签出这一轮的代码失败|文件夹不存在)|克隆下来的仓库里签不出|这一轮的代码(?:来源读不出来|是这台机器上的文件夹)|代码来源的绑定身份不能|任务工作目录里的代码副本用不了/s;
 const SOURCE_CONFIG_FAILURE = /permission denied|access denied|authentication failed|repository .*not found|host key verification failed|could not read username|transport .*not allowed|(?:error: |HTTP\s+)(?:401|403|404)\b|EACCES|EPERM|没有访问权限|没有权限|托管 GitHub Token|签不出提交|远端(?:签出这一轮的代码失败|文件夹不存在)|代码来源读不出来|代码来源的绑定身份不能/i;
@@ -1315,7 +1334,7 @@ interface EarlyFailover {
   from_login_uid: string;
   pool_id: string | null;
   exclude_machine_uids?: string[];
-  proof: 'worker_not_started';
+  proof: 'worker_not_started' | 'startup_network_timeout';
   elapsed_ms: number;
 }
 type FailoverOrigin = { run: RunRow; mark: EarlyFailover };
@@ -1347,6 +1366,10 @@ function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent
   }
   if (opts.kind === 'lost') return { exitKind: 'lost', state: 'continue' };
   if (opts.kind === 'quota' || opts.kind === 'auth') return { exitKind: opts.kind, state: 'requeue' };
+  // A round that lost the network ends as a failure of its own: it must never be read as a
+  // receipt-less success (an executor can exit 0 while its own output says the link broke), and
+  // it must never be requeued like a used-up quota, because the account is not what failed.
+  if (opts.kind === 'network') return { exitKind: 'failed', state: 'held', reason: opts.reason ?? STARTUP_NETWORK_REASON };
   if (exitCode !== 0) {
     return { exitKind: 'failed', state: 'held', reason: opts.reason ?? `进程退出码 ${exitCode}` };
   }
@@ -3324,6 +3347,32 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     db.run(
       'UPDATE login_state SET rest_seq = ?, rest_until = ?, rest_streak = ?, rest_reason = ? WHERE id = ?',
       tried ? seq('SELECT max(seq) AS seq FROM change') : state.rest_seq, new Date(until).toISOString(), streak, quota.message.slice(0, MAX_REST_REASON_CHARS), loginId,
+    );
+    return new Date(until).toISOString();
+  }
+
+  // A short sit-out for a login whose round lost the network before producing anything. The
+  // account is not what failed and no quota was touched, so this reads none of the quota
+  // tunings and writes only that login's own `rest_until`/`rest_streak`. A rest already running
+  // for another reason is left as it is: relabelling a used-up quota as a network sit-out would
+  // stop the subscription's other logins from being seen as resting too (quota-group.ts). The
+  // reason it writes is the marker that keeps this sit-out from spreading to them. A round that
+  // succeeds later clears the streak, as it does for a quota rest.
+  function restLoginTransient(run: RunRow, reason: string): string | undefined {
+    if (run.login_id === null || !loginExists(run.login_id)) return undefined;
+    db.noteNews();
+    const at = nowIso();
+    const now = Date.parse(at);
+    db.run('INSERT INTO login_state (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', run.login_id, at);
+    const state = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', run.login_id)!;
+    const held = restingUntil(stateOf(state), now);
+    if (held !== undefined && !isTransientRestReason(state.rest_reason)) return new Date(held).toISOString();
+    const streak = state.rest_streak + 1;
+    const delay = TRANSIENT_NETWORK_REST_MS[Math.min(streak, TRANSIENT_NETWORK_REST_MS.length) - 1]!;
+    const until = Math.max(now + delay, held ?? 0);
+    db.run(
+      'UPDATE login_state SET rest_until = ?, rest_streak = ?, rest_reason = ? WHERE id = ?',
+      new Date(until).toISOString(), streak, reason.slice(0, MAX_REST_REASON_CHARS), run.login_id,
     );
     return new Date(until).toISOString();
   }
@@ -7474,9 +7523,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (outcome.exitKind === 'completed' && (snapObj.quota_generation ?? null) === quotaGeneration(run.login_id)) db.run('UPDATE login_state SET rest_streak = 0 WHERE id = ? AND rest_streak != 0', run.login_id);
         const usedSessionRef = typeof snapObj.session_ref === 'string' && snapObj.session_ref.trim() !== '' ? snapObj.session_ref.trim() : null;
         const notRestoring = !readSetting<RestoreMark | null>('restore', null);
+        // A failed round that provably did no work at all. `network` is included: such a round
+        // produced nothing either, and its own ending (failed/held) is already decided above.
         const failedWithoutWork = late === undefined
           && !stopIntent
-          && opts.kind === undefined
+          && (opts.kind === undefined || opts.kind === 'network')
           && outcome.exitKind === 'failed'
           && outcome.state === 'held'
           && effectiveReceipt === null
@@ -7523,7 +7574,36 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id,
               proof: 'worker_not_started', elapsed_ms: elapsed, ...(machineFailure ? { exclude_machine_uids: [placement.machine_uid] } : {}) }
           : undefined;
-        const earlyFailover = attempt && failoverLogins(task, { run, mark: attempt }).length > 0 ? attempt : undefined;
+        const notStartedFailover = attempt && failoverLogins(task, { run, mark: attempt }).length > 0 ? attempt : undefined;
+        // Six gates, every one of them required, because a wrong guess here spends a healthy
+        // login's round and can only be undone by the owner:
+        //   1. the round failed without a receipt, on an ordinary Task, and nothing had been
+        //      switched for this revision yet;
+        //   2. the failure is the provider's link, not an auth refusal or a used-up quota;
+        //   3. it provably produced nothing — no tool call, no usage figure, no reply, no
+        //      receipt, no file, no report, and the round's source was not moved on;
+        //   4. it is still inside the startup window (6 minutes, which covers Codex's recorded
+        //      5+5 reconnects at ~240s); `workerNotStarted` keeps its own, shorter one;
+        //   5. the machine's own "the Worker never ran" evidence is absent: that ending has its
+        //      own, stronger failover above and must not be claimed twice;
+        //   6. another healthy login of the pool can actually take the Task.
+        const startupNetworkFailure = failedWithoutWork && ordinaryTask(task) && !budgetSpent && !deterministicConfigFailure
+          && opts.workerNotStarted === undefined
+          && (opts.kind === 'network' || isTransientNetworkError(failureReasonText))
+          && (opts.toolCalls ?? 0) === 0
+          && (opts.usage?.length ?? 0) === 0
+          && !opts.finalReply?.trim()
+          && effectiveReceipt === null
+          && !(opts.sourceHead?.start && opts.sourceHead.head !== opts.sourceHead.start)
+          && registeredFiles(run) === null
+          && runReport(run.id) === undefined
+          && elapsed >= 0 && elapsed < 360_000;
+        const networkAttempt: EarlyFailover | undefined = startupNetworkFailure && run.login_id && placement.machine_uid
+          ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id ?? null,
+              proof: 'startup_network_timeout', elapsed_ms: elapsed }
+          : undefined;
+        const startupFailover = networkAttempt && failoverLogins(task, { run, mark: networkAttempt }).length > 0 ? networkAttempt : undefined;
+        const earlyFailover = notStartedFailover ?? startupFailover;
         const resumeAutoFallback = failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
           && !opts.residue && !opts.lost && !opts.quota && (opts.toolCalls ?? 0) === 0
           && !priorRunsOnTask.some((prior) => retryHistory(prior).resume_failed && JSON.parse(prior.snapshot_json).session_ref === usedSessionRef);
@@ -7533,13 +7613,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held'
-          ? (earlyFamily && !budgetSpent && !earlyFailover ? `${outcome.reason}。${machineFailure ? NO_BACKUP_MACHINE : EARLY_FAILOVER_NO_BACKUP}` : outcome.reason)
+          ? (earlyFamily && !budgetSpent && !notStartedFailover ? `${outcome.reason}。${machineFailure ? NO_BACKUP_MACHINE : EARLY_FAILOVER_NO_BACKUP}`
+            : startupNetworkFailure && !startupFailover ? `${outcome.reason}。${STARTUP_NETWORK_NO_BACKUP}`
+            : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
         const never = opts.workerNotStarted === undefined ? {}
           : workerNotStarted ? { worker_not_started: opts.workerNotStarted, ...(phase ? { not_started_phase: phase } : {}) }
             : { worker_start_conflict: true };
         const stood = opts.sourceHead === undefined ? {} : { source_head: opts.sourceHead };
-        const fallbackMark = { ...(clearRef ? { resume_failed: true } : {}), ...(earlyFailover ? { early_failover: earlyFailover } : {}) };
+        // `startup_network_retry` is the mark that keeps a provider-wide outage from moving one
+        // Task's revision between logins forever: it is read back by `budgetSpent` before any
+        // later round of the same revision may be switched again.
+        const fallbackMark = {
+          ...(clearRef ? { resume_failed: true } : {}),
+          ...(earlyFailover ? { early_failover: earlyFailover } : {}),
+          ...(startupFailover ? { startup_network_retry: true } : {}),
+        };
         const settlementDigest = outcome.exitKind === 'completed' && late === undefined ? successfulInput : null;
         const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || earlyFailover
           ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...stood, ...fallbackMark, ...(reason ? { reason } : {}) })
@@ -7579,6 +7668,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 runId,
               ]),
         );
+        // The login sits out a while before another round knocks on the same closed door. In this
+        // transaction, so the rest and the ending stand or fall together, and only when the round
+        // really was a network failure that produced nothing: an auth refusal and a used-up quota
+        // have their own endings and their own rests.
+        const networkRestUntil = startupNetworkFailure ? restLoginTransient(run, TRANSIENT_REST_REASON) : undefined;
         const receiptUsed = late === undefined && receiptWasUsed(exitCode, effectiveReceipt, stopIntent, opts);
         if (receiptUsed && opts.finalReply !== undefined && (plainProse || hasFinalMessageReport(effectiveReceipt))) saveRunReport(run, opts.finalReply, 'settlement');
         if (opts.usage && opts.usage.length > 0) {
@@ -7734,6 +7828,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           task_state: taskState,
           ...(outcome.exitKind === 'lost' ? { basis } : {}),
           ...(opts.quota ? { login_id: run.login_id, rest_until: restUntil ?? null } : {}),
+          ...(networkRestUntil ? { login_id: run.login_id, network_rest_until: networkRestUntil } : {}),
         });
         // Into ready in this settlement; ready again after rework is a new round and a new time.
         const selfBecameReady = reviewWorkReady === null && !readyBefore && workReady(task);

@@ -7,6 +7,8 @@
 // killed; and against a writable round
 // started in a way the CLI takes as read-only (`codex exec` with no sandbox switch, or on
 // Windows with no Windows sandbox kind), which runs, refuses every write and says done.
+// And classification: a recorded transient network wording read as an ordinary failure, or a
+// 401/429 beside the same wording read as a network error worth retrying.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -300,6 +302,18 @@ test('error events before a completed turn with exit 0 are warnings, not a failu
 test('codex reports no quota windows: no recording yields a quota event, and a used-up account has no time', () => {
   for (const name of ['normal', 'resume', 'interrupt', 'fail-provider-unreachable']) assert.equal(recording(name).events.some((event) => event.kind === 'quota'), false);
   assert.deepEqual(codexAdapter.result('{"type":"turn.failed","error":{"message":"You have hit your usage limit"}}', 1, '').error, { kind: 'quota', message: 'You have hit your usage limit' });
+});
+
+// The wording a killed transport leaves is a network failure, worth another try; a 401 or a 429
+// beside the same wording is still that credential or that quota.
+test('a transient network wording is classified network, and auth or quota still wins over it', () => {
+  const kind = (message: string) =>
+    codexAdapter.result(JSON.stringify({ type: 'turn.failed', error: { message } }), null, '').error?.kind;
+  assert.equal(kind('fetch failed'), 'network');
+  assert.equal(kind('503 Service Unavailable'), 'network');
+  assert.equal(kind('ECONNRESET while streaming'), 'network');
+  assert.equal(kind('401 unauthorized: ECONNRESET'), 'auth');
+  assert.equal(kind('429 rate limit: socket hang up'), 'quota');
 });
 
 // Recorded (fixtures/readonly/codex/codex-readonly-mcp.ndjson, line 19): an MCP call the

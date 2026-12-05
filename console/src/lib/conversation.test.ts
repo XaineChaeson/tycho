@@ -65,9 +65,9 @@ test('an unfinished request lists what it had committed, says when it committed 
   ]);
   const list = items([inbound('01', '建任务', { state: 'unverified' }), inbound('02', '再来', { state: 'unverified' }), inbound('03', '没读到', { state: 'unverified' })], { changes });
   expect(list.map(({ kind }) => kind)).toEqual(['mine', 'unverified', 'capsules', 'mine', 'unverified', 'mine', 'unverified']);
-  expect(list[1]).toMatchObject({ changes: [{ action: 'task.create' }] });
-  expect(list[4]).toMatchObject({ changes: [] });
-  expect(list[6]).toMatchObject({ changes: null });
+  expect(list[1]).toMatchObject({ messageId: '01', changes: [{ action: 'task.create' }] });
+  expect(list[4]).toMatchObject({ messageId: '02', changes: [] });
+  expect(list[6]).toMatchObject({ messageId: '03', changes: null });
 });
 
 test('a reply is cut off only when its turn is over: one being written is not', () => {

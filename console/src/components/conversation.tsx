@@ -1,7 +1,7 @@
 // A conversation with a Router as the rows it is drawn from (lib/conversation.ts): the
 // owner's messages on the right, the Router's replies as written text on the left, what
 // happened in between as one gray line, the tasks a turn made, and the questions asked.
-import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
+import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Loader2, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { wikiPagePath } from '@/lib/wiki-path';
@@ -12,6 +12,7 @@ import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, ConversationImage, FilePlaceholder } from '@/components/artifact-preview';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Callout, Chevron, PRE, Rows, StateBadge, StatusDot, Time } from '@/components/bits';
 import { ProjectFilePreview } from '@/components/file-preview';
 import { Markdown } from '@/components/markdown';
@@ -430,13 +431,15 @@ function ProjectAskReplyCard({ item }: { item: Extract<Item, { kind: 'project_as
   );
 }
 
-export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQuote }: {
+export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQuote, onRetry, retryingMessageId }: {
   item: Item;
   empty?: ReactNode;
   projectId?: string;
   onSelectTask?: (taskId: string) => void;
   liveTasks?: ReadonlyMap<string, Task>;
   onQuote?: (quote: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }) => void;
+  onRetry?: (messageId: string) => void;
+  retryingMessageId?: string | null;
 }) {
   const { t } = useI18n();
   switch (item.kind) {
@@ -530,9 +533,33 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
           </div>
         </div>
       );
-    case 'unverified':
+    case 'unverified': {
+      // Only a turn that committed nothing but the reply can be replayed: a blind retry of
+      // side effects is forbidden, and an unread change list cannot say either way.
+      const retry = onRetry !== undefined && item.changes !== null && item.changes.length === 0 ? onRetry : undefined;
+      const retrying = retryingMessageId === item.messageId;
       return (
-        <Callout tone="plain" title={t('proj.conv.unverifiedTitle')} className="group" action={<Stamp at={item.at} />}>
+        <Callout
+          tone="plain"
+          title={t('proj.conv.unverifiedTitle')}
+          className="group"
+          action={(
+            <div className="flex items-center gap-2">
+              {retry ? (
+                <Button
+                  size="sm"
+                  disabled={retrying}
+                  data-testid={`unverified-retry:${item.messageId}`}
+                  onClick={() => retry?.(item.messageId)}
+                >
+                  {retrying ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
+                  {t(retrying ? 'proj.conv.retrying' : 'proj.conv.retryAction')}
+                </Button>
+              ) : null}
+              <Stamp at={item.at} />
+            </div>
+          )}
+        >
           {item.changes === null ? (
             <p className="mt-1 text-muted-foreground">{t('proj.conv.unverifiedUnread')}</p>
           ) : item.changes.length ? (
@@ -542,6 +569,7 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
           ) : <p className="mt-1 text-muted-foreground">{t('proj.conv.unverifiedNone')}</p>}
         </Callout>
       );
+    }
     case 'capsules':
       return (
         <Rows className="ml-9">

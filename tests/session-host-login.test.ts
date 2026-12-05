@@ -84,7 +84,7 @@ const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
 createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') { write({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }); return; }
-  if (msg.method === 'session/new') { write({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'gem-auth-1' } }); return; }
+  if (msg.method === 'session/new' || msg.method === 'session/load') { write({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'gem-auth-1' } }); return; }
   if (msg.method === 'session/prompt') {
     const text = msg.params.prompt.map((b) => b.text || '').join('');
     if (text.includes('额度')) { write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED' } }); return; }
@@ -102,7 +102,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (!m.id) return;
   if (m.method === 'initialize') { send({ id: m.id, result: {} }); return; }
   if (m.method === 'config/read') { send({ id: m.id, result: { config: { mcp_servers: {} } } }); return; }
-  if (m.method === 'thread/start') { send({ id: m.id, result: { thread: { id: 'thr-auth-1' }, approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false }, model: 'gpt-5' } }); return; }
+  if (m.method === 'thread/start' || m.method === 'thread/resume') { send({ id: m.id, result: { thread: { id: 'thr-auth-1' }, approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false }, model: 'gpt-5' } }); return; }
   if (m.method === 'mcpServerStatus/list') { send({ id: m.id, result: { data: [{ name: 'tycho', runtimeStatus: 'connected', tools: { list_tasks: {} }, toolsError: null }], nextCursor: null } }); return; }
   if (m.method === 'turn/start') {
     const text = m.params.input.map((b) => b.text || '').join('');

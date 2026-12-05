@@ -203,6 +203,9 @@ export const RUNNER_TUNED = {
 export const ROUTER_TUNED = {
   initTimeoutMs: tuned('router.startTimeoutMs'),
   interruptGraceMs: tuned('router.interruptGraceMs'),
+  // The production ladder is 3s/10s/25s (service/session-host.ts). A test only cares about how
+  // many tries there are and that each waits longer than the last, so it runs the same shape fast.
+  transientRetryDelaysMs: [10, 20, 40] as const,
 };
 // Explicit report from these stand-in Node clients, not a production legacy default.
 export const OUTPUT_AVAILABLE = {bounded_output:1 as const,capacity:{limit_bytes:1073741824,used_bytes:0,reserved_bytes:0,external_bytes:0,free_bytes:1073741824,available_runs:9}};

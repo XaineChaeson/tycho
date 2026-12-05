@@ -4,7 +4,7 @@
 // usage page all read the figures from here, so a stale report on one machine's login cannot
 // hide a fresh one on another login of the same subscription.
 import type { ExecutorIdentity } from '../shared/logins.ts';
-import { restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
+import { isTransientRestReason, restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
 
 export type QuotaOwnerKind = 'owner' | 'org';
 
@@ -67,7 +67,10 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
   for (const peer of peers) {
     const keys = ownerKeysOf(peer.executor, peer.state?.identity);
     if (keys.length === 0) continue;
-    const rest = restingUntil(peer.state, at);
+    // A sit-out after the provider's link broke is per machine, not per subscription: it stays
+    // that login's own and is not read as a peer's. A used-up quota is the subscription's fact
+    // and does spread, which is the whole point of this merge (ledger.ts `restLoginTransient`).
+    const rest = isTransientRestReason(peer.state?.rest_reason) ? undefined : restingUntil(peer.state, at);
     const windows = usageNow(peer.state, at);
     if (rest === undefined && windows.length === 0) continue;
     for (const key of keys) {

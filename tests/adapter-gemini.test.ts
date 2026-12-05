@@ -6,7 +6,8 @@
 // confusing `print_timeout` or interrupted runs with completed failures, dropping or duplicating
 // `text_delta` / tool calls, missing forbidden permission keys in `checkTier`, and claiming
 // credentials/readOnly/canRoute that `agy` does not enforce, or moving the directory it calls
-// its own.
+// its own. And classification: a recorded transient network wording read as an ordinary
+// failure, or a 401/429 beside the same wording read as a network error worth retrying.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -253,6 +254,17 @@ test('classifies quota, auth, and transient/server failures', () => {
   assert.equal(errResult('Error 401 UNAUTHENTICATED: not logged in').error?.kind, 'auth');
   assert.equal(errResult('Error 403 forbidden').error?.kind, 'auth');
   assert.equal(errResult('Error 500 internal DEADLINE_EXCEEDED').error?.kind, 'other');
+});
+
+// The banner `agy` shows when the provider is unreachable is a network failure, worth another
+// try; the same text beside a 401 or a 429 is still that credential or that quota.
+test('a transient network wording is classified network, and auth or quota still wins over it', () => {
+  const errResult = (error: string) =>
+    geminiAdapter.result(JSON.stringify({ event: 'result', result: { conversation_id: 'c1', status: 'ERROR', error, finished_reason: 'error' } }), 3, '');
+  assert.equal(errResult('UNAVAILABLE (code 503): service unavailable').error?.kind, 'network');
+  assert.equal(errResult('There was a network issue connecting to the server').error?.kind, 'network');
+  assert.equal(errResult('Error 401 UNAUTHENTICATED: network error').error?.kind, 'auth');
+  assert.equal(errResult('Error 429 RESOURCE_EXHAUSTED: socket hang up').error?.kind, 'quota');
 });
 
 test('malformed lines yield nothing and never throw in parse or result', () => {

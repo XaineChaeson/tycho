@@ -534,7 +534,7 @@ export interface HttpOptions {
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'>;
   auth: Auth;
-  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken'>> & {
+  session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken' | 'retryMessage'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
       resting_until?: string | null;
       projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
@@ -3612,6 +3612,29 @@ export function createHttp(options: HttpOptions) {
     }
     session.retryLead(projectId, leadId);
     sendJson(response, 200, { lead: leadRuntimeView(projectId, lead) });
+  }
+
+  // The owner's retry of one unfinished request (project-sessions §5.1). Never a blind replay: a
+  // turn that committed anything is refused here, and the owner decides what to do with what
+  // stands. The ledger does the whole state change in one transaction, and only the scope the
+  // message belongs to is woken — here or on the machine that hosts it.
+  function retryUnverifiedMessage(response: ServerResponse, projectId: string, messageId: string): void {
+    requireSteady('重试未完成的消息');
+    const message = ledger.getMessage(messageId);
+    if (message.project_id !== projectId) throw new HttpError(404, '这条消息不属于这个项目');
+    if (message.state !== 'unverified') throw new HttpError(409, '只有未核实完成的消息可以重试');
+    const committed = ledger.listChanges({ messageId }).filter((change) => change.action !== 'message.reply');
+    if (committed.length > 0) {
+      throw new HttpError(409, `这一回合已经提交过 ${committed.length} 项操作，不能再重放；请按已提交的操作自行处理`);
+    }
+    ledger.reopenUnverified(messageId);
+    const reopened = ledger.getMessage(messageId);
+    stream.publish('message', reopened);
+    stream.publish('changed', {});
+    // Optional for a page that renders without a Host behind it: without the wake the message is
+    // still taken up by the next poll, only not at once.
+    session.retryMessage?.(projectId, reopened.lead_id ?? null);
+    sendJson(response, 200, { message: reopened });
   }
 
   async function retireProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string, leadId: string): Promise<void> {
@@ -6897,6 +6920,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/retry', outside: true, handle: ({ response, params }) => retryProjectLead(response, params[0]!, params[1]!) },
+    { method: 'POST', path: '/api/projects/:id/messages/:messageId/retry', outside: true, handle: ({ response, params }) => retryUnverifiedMessage(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/retire', outside: true, handle: ({ request, response, params }) => retireProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/revoke-merge', outside: true, handle: ({ response, params }) => revokeMergeProjectLead(response, params[0]!, params[1]!) },

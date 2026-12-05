@@ -404,23 +404,26 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
     // §5.1: not redelivered; the owner sees what stands and decides. The Console shows
     // this by itself, and an internal event has nobody waiting on it. `committedBy`: the message
     // whose committed operations describe the turn, when this one was taken with another (the
-    // first of a merged turn); the audit rows hang on that one.
-    unverified(message: MessageRow, options: { committedBy?: string } = {}): void {
+    // first of a merged turn); the audit rows hang on that one. `reason`: why the turn ended as
+    // it did, in the service's words and already redacted — a transient network failure that
+    // survived its retries says so here rather than looking like an unexplained timeout.
+    unverified(message: MessageRow, options: { committedBy?: string; reason?: string } = {}): void {
       // Same for an ask that could not be confirmed: the asking project is told by the ledger,
       // and the owner of the asked project is not woken by chat noise over it.
       if (message.channel === PROJECT_ASK_CHANNEL) return;
       const done = ledger.listChanges({ messageId: options.committedBy ?? message.id }).map(({ action }) => ACTION_TEXT[action] ?? action);
       const committed = done.length ? `已提交的操作如下：\n${done.map((each) => `- ${each}`).join('\n')}` : '没有已提交的操作。';
+      const why = options.reason && options.reason.trim() !== '' ? `${options.reason.trim()}。` : '';
       if (message.channel === TRIGGER_CHANNEL || message.channel === 'internal') {
         // Said as it stands, under the key its final reply would have gone by (§8).
         const fires = ledger.triggerFiresOfMessage(message.id);
         if (fires.length > 0) {
-          pushTriggerNotice(message, (fire) => `${fireNoun(fire)}“${fire.trigger_name}”这一次的处理未确认完成：回合没有正常结束。${committed}\n\n不会自动重做。`);
+          pushTriggerNotice(message, (fire) => `${fireNoun(fire)}“${fire.trigger_name}”这一次的处理未确认完成：回合没有正常结束。${why}${committed}\n\n不会自动重做。`);
           return;
         }
         if (message.channel === 'internal') {
           const asked = message.text.slice(0, QUOTE_CHARS);
-          enqueue(`一条内部事件处理未确认完成（${asked}）。${committed}\n\n不会自动重做，请到控制台查看并决定后续操作。`, {
+          enqueue(`一条内部事件处理未确认完成（${asked}）。${why}${committed}\n\n不会自动重做，请到控制台查看并决定后续操作。`, {
             projectId: message.project_id,
             key: `unverified:${message.id}`,
           });
@@ -429,7 +432,7 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       }
       if (message.channel !== CHANNEL && message.channel !== 'weixin') return;
       const asked = message.text.slice(0, QUOTE_CHARS);
-      const content = `该请求未完成（${asked}）。${committed}\n\n不会自动重做，要不要重新下达由你决定。`;
+      const content = `该请求未完成（${asked}）。${why}${committed}\n\n不会自动重做，要不要重新下达由你决定。`;
       enqueue(content, { channel: message.channel, target: replyTarget(message), projectId: message.project_id, key: `unverified:${message.id}` });
     },
 

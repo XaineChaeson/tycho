@@ -8,6 +8,7 @@ import { inputText } from './shell.ts';
 import { addUsage } from './usage.ts';
 import { checkTierText } from './tier.ts';
 import { SETTINGS_JSON } from '../shared/tier-form.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Json = Record<string, any>;
 
@@ -350,11 +351,15 @@ function usageOf(line: Json): Usage[] {
 // (status 429 with api_error "model_requires_usage_credits"); a used-up five-hour window
 // is the coordinator's sample (tests/fixtures/claude/coordinator-sample). The other status codes and error names come from the
 // API's published errors, and the text patterns cover what the CLI prints.
+//
+// A transient network wording is read last, after quota and auth: the same text beside a
+// 401/403 or a 429 is still that credential or that quota, never something to retry.
 function classify(message: string, status: unknown, code?: unknown): ReadingError['kind'] {
   if (status === 429 || status === 402 || code === 'rate_limit' || code === 'billing_error' || code === 'usage_limit_reached') return 'quota';
   if (status === 401 || status === 403 || code === 'authentication_failed') return 'auth';
   if (/usage limit|hit your (?:\w+ )?limit|quota|credit balance/i.test(message)) return 'quota';
   if (/not logged in|invalid api key|please run \/login/i.test(message)) return 'auth';
+  if (isTransientNetworkError(message)) return 'network';
   return 'other';
 }
 

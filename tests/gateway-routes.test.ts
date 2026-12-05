@@ -230,6 +230,8 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'PUT /api/projects/:id/leads/:leadId',
     'POST /api/projects/:id/leads/:leadId/activate',
     'POST /api/projects/:id/leads/:leadId/retry',
+    // Trying one unfinished request again, from the card the owner is reading (project-sessions §5.1).
+    'POST /api/projects/:id/messages/:messageId/retry',
     'POST /api/projects/:id/leads/:leadId/retire',
     'POST /api/projects/:id/leads/:leadId/revoke-merge',
     'GET /api/projects/:id/files',

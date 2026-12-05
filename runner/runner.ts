@@ -924,6 +924,20 @@ export function createRunner(options: RunnerOptions) {
     state.partialBytes += fragment.length;
   }
 
+  // How many tool calls this round provably made, read from the run's own tail after the last
+  // poll: one per `tool.start`, plus one per `tool.end` that carries its call (an executor that
+  // reports a call only at its end still made it). The ledger asks this to tell a Worker that
+  // produced nothing from one whose work was never reported.
+  function toolCallsOf(state: TailState): number {
+    let calls = 0;
+    for (const event of state.events) {
+      if (event.kind === 'tool.start' || (event.kind === 'tool.end' && event.call !== undefined)) calls += 1;
+    }
+    // Anything trimmed means evidence this round did work may have gone with it; reporting a
+    // count of zero there would read as a Worker that produced nothing.
+    return state.dropped > 0 ? Math.max(calls, 1) : calls;
+  }
+
   async function readProgress(run: RunRow, blocks: number, final = false, temporary?:TailState): Promise<string | undefined> {
     const active = !temporary&&run.state !== 'ended';
     const state = temporary??tailOf(run.id, run);
@@ -1091,13 +1105,19 @@ export function createRunner(options: RunnerOptions) {
     // The executor refused the login the round ran as, whichever kind: an account's token or
     // a machine's own sign-in. Either way the login takes no more work until it is put right.
     const rejected = reading.error?.kind === 'auth';
+    // The executor's own output says the link to the provider broke: worth another try. A round
+    // whose Worker was never started keeps its own, stronger evidence, and auth/quota decide
+    // first, so this is only the ending when nothing else named one.
+    const broke = reading.error?.kind === 'network' && opts.workerNotStarted === undefined;
     const kind = !stopping && opts.kind === undefined
-      ? rejected ? { kind: 'auth' as const } : used ? { kind: 'quota' as const } : {} : {};
+      ? rejected ? { kind: 'auth' as const } : used ? { kind: 'quota' as const } : broke ? { kind: 'network' as const } : {} : {};
     // No poll follows, and with the group gone the file has stopped growing.
     await readProgress(run, diagnosticsDir ? BLOCKS_PER_POLL : Infinity, opts.kind !== 'lost').catch(() => {});
+    const toolCalls = toolCallsOf(tailOf(run.id, run));
     ledger.settleRun(run.id, exitCode, receipt, {
       ...(captured?{captureResult:captured.evidence}:{outputProcessed:true as const}),
       ...opts,
+      toolCalls,
       ...kind,
       ...quota,
       ...(reason === undefined ? {} : { reason }),

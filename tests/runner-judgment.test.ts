@@ -1,4 +1,3 @@
-import {capturedHost} from './capture-host.ts';
 // Guards against: any row of §4's table landing on the wrong ledger operation; a
 // new start while the executor is unknown; an orphan Worker being called lost; a
 // success receipt beating a stop; a lost contact, a repeated poll or a timeout
@@ -10,6 +9,9 @@ import {capturedHost} from './capture-host.ts';
 // one broken Run stopping recovery; a display failure reaching a settlement; residue
 // that cannot be cleared going unreported, or reported once per poll; and tidying the
 // script directory getting in the way of an inventory.
+// And what the settlement is handed about the round's own work: a tail that shows tool calls
+// reported as a Worker that produced nothing, or the reverse.
+import {capturedHost} from './capture-host.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -1374,4 +1376,34 @@ test('仓库来源的后续轮次：上传没送到也不换机器，这一轮�
   assert.equal(f.run(second.id).exit_kind, 'lost');
   assert.equal(JSON.parse(f.run(second.id).error_json!).lost.basis, 'not_started', '没送到就是没起来，下一轮还等那台机器');
   assert.equal(fake.calls.filter((call) => call === 'start.sh').length, 0);
+});
+
+// The settlement is handed what the round's own tail kept: a Worker that called tools must not
+// settle as one that produced nothing, and one whose tail shows no call reports zero. The count
+// is read after the last poll, from the run's own state (runner/runner.ts).
+test('settleRun is handed the tool calls the round\'s tail shows, and zero when it shows none', async (t) => {
+  const f = fixture(t);
+  const seen: (number | undefined)[] = [];
+  // A ledger that records what the settlement was handed, and is the real one in every other
+  // respect (the neighbouring tests build their Runner on f.ledger the same way).
+  const ledger: Ledger = Object.create(f.ledger) as Ledger;
+  const settle = ledger.settleRun.bind(ledger);
+  ledger.settleRun = (id, exitCode, receipt, opts = {}) => {
+    seen.push(opts.toolCalls);
+    return settle(id, exitCode, receipt, opts);
+  };
+
+  // The recorded Claude shapes: one tool_use and its tool_result ahead of the result line.
+  const withCalls = `${[
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }),
+  ].join('\n')}\n${DONE_OUTPUT}`;
+
+  const worked = launchingRun(f);
+  assert.equal(await runnerFor(f, fakeHost(EXITED, withCalls), ledger).verify(worked), 'ended');
+  assert.equal(seen.at(-1), 1, 'tail 里有一次工具调用，不能报 0');
+
+  const silent = launchingRun(f);
+  assert.equal(await runnerFor(f, fakeHost(EXITED, DONE_OUTPUT), ledger).verify(silent), 'ended');
+  assert.equal(seen.at(-1), 0, 'tail 里没有工具调用就是 0');
 });

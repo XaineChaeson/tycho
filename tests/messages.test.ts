@@ -123,6 +123,44 @@ test('drafts of a reply share one row, and the final text replaces and ends it',
   assert.equal(f.ledger.listChanges({ messageId: id }).filter((c) => c.action === 'message.reply').length, 1);
 });
 
+// A turn that failed before it answered leaves its half-written draft behind. A retry streams a
+// fresh one under the same key, so the leftover would be shown as an answer that never came — but
+// a reply of a turn that did finish is `final = 1` and must never be touched by that cleanup.
+test('an unfinished draft is dropped by message, and a finished reply never is', (t) => {
+  const f = fixtureOf(t);
+  const { id } = f.ledger.receiveMessage(message('m1'));
+  f.ledger.takeNextTurn(f.projectId);
+  const draft = f.ledger.writeOutbound({ channel: 'console', text: '写到一半', final: false, replyTo: id });
+  assert.equal(f.ledger.clearUnfinalizedReply(id), 1);
+  assert.equal(f.peek(`SELECT 1 FROM message WHERE id = ?`, draft.id).length, 0, '残稿那一行没了');
+  assert.equal(f.ledger.clearUnfinalizedReply(id), 0, '再清一次什么也没有');
+  f.ledger.finishMessage(id, 'processed');
+
+  const other = f.ledger.receiveMessage(message('m2'));
+  f.ledger.takeNextTurn(f.projectId);
+  const done = f.ledger.writeOutbound({ channel: 'console', text: '答复', final: true, replyTo: other.id });
+  f.ledger.finishMessage(other.id, 'processed');
+  assert.equal(f.ledger.clearUnfinalizedReply(other.id), 0);
+  assert.equal(f.ledger.getMessage(done.id).final, 1, '正式回复不动');
+});
+
+// The owner's retry in the console: the whole state change in one transaction, and only from
+// `unverified` — a message still being handled belongs to the turn holding it.
+test('only an unfinished request goes back to the queue, with its draft, and it is said so once', (t) => {
+  const f = fixtureOf(t);
+  const { id } = f.ledger.receiveMessage(message('m1'));
+  f.ledger.takeNextTurn(f.projectId);
+  f.ledger.writeOutbound({ channel: 'console', text: '半截', final: false, replyTo: id });
+  f.ledger.finishMessage(id, 'unverified');
+
+  f.ledger.reopenUnverified(id);
+  const back = f.ledger.getMessage(id);
+  assert.deepEqual([back.state, back.segment_id], ['received', null]);
+  assert.deepEqual(f.peek(`SELECT 1 FROM message WHERE direction = 'out'`), [], '残稿随它一起回队');
+  assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'message.requeue'`).length, 1);
+  assert.throws(() => f.ledger.reopenUnverified(id), InputError);
+});
+
 test('messages page forward from a cursor, and the newest page without one', (t) => {
   const f = fixtureOf(t);
   const ids = ['m1', 'm2', 'm3'].map((each) => f.ledger.receiveMessage(message(each)).id);

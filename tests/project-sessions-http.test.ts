@@ -8,6 +8,7 @@
 // queued; giving waiting messages a project being half done or moving one already taken; and the
 // tools listed for a process with choices of another project, or for a token of no process.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import { consoleApp, TOOL_TOKEN } from './console-helpers.ts';
@@ -225,4 +226,49 @@ test('an empty project is deleted from the console once its name is typed, and o
   assert.equal((await send('DELETE', `/api/projects/${f.projectId}`, { confirm_name: '试跑' })).status, 200);
   assert.equal((await json(await get('/api/projects'))).projects.some(({ id }: { id: string }) => id === f.projectId), false);
   assert.equal((await send('DELETE', '/api/projects/nowhere', { confirm_name: 'x' })).status, 400);
+});
+
+// One unfinished request the owner can try again from its card (project-sessions §5.1). What must
+// never be possible is a blind replay: a turn that committed anything is refused, and the owner is
+// left with what stands.
+function unfinished(f: Awaited<ReturnType<typeof consoleApp>>['f'], { committed = false } = {}) {
+  const row = f.ledger.receiveMessage({ channel: 'console', externalId: `retry-${randomUUID()}`, actor: 'console', text: '做了一半', projectId: f.projectId });
+  f.ledger.takeNextTurn(f.projectId);
+  f.ledger.writeOutbound({ channel: 'console', text: '写到一半', final: false, replyTo: row.id });
+  if (committed) f.ledger.createTask({ projectId: f.projectId, title: '已提交', goal: '目标' }, { actor: 'router', messageId: row.id });
+  f.ledger.finishMessage(row.id, 'unverified');
+  return row.id;
+}
+
+test('an unfinished request that committed nothing is put back in its place, and its draft goes with it', async (t) => {
+  const { f, post, state } = await consoleApp(t);
+  const id = unfinished(f);
+  const answer = await post(`/api/projects/${f.projectId}/messages/${id}/retry`, {});
+  assert.equal(answer.status, 200);
+  const back = f.ledger.getMessage(id);
+  assert.deepEqual([back.state, back.segment_id], ['received', null]);
+  assert.deepEqual(f.peek(`SELECT 1 FROM message WHERE direction = 'out'`), [], '残稿清掉了');
+  assert.deepEqual(state.retriedScopes, [{ projectId: f.projectId, leadId: null }], '唤醒的就是这条消息的作用域');
+  // Twice is not a retry: it is no longer unfinished.
+  assert.equal((await post(`/api/projects/${f.projectId}/messages/${id}/retry`, {})).status, 409);
+});
+
+test('an unfinished request with committed operations is refused a blind replay', async (t) => {
+  const { f, post, state } = await consoleApp(t);
+  const id = unfinished(f, { committed: true });
+  const refused = await post(`/api/projects/${f.projectId}/messages/${id}/retry`, {});
+  assert.equal(refused.status, 409);
+  assert.match((await json(refused)).error, /已经提交过 1 项操作/);
+  assert.equal(f.ledger.getMessage(id).state, 'unverified', '不重放：留给主人决定');
+  assert.deepEqual(state.retriedScopes, []);
+});
+
+test('a message of another project, and one that is not unfinished, are each refused by name', async (t) => {
+  const { f, post } = await consoleApp(t);
+  const other = f.ledger.createProject({ name: '乙' }, USER);
+  const id = unfinished(f);
+  assert.equal((await post(`/api/projects/${other}/messages/${id}/retry`, {})).status, 404);
+  const received = f.ledger.receiveMessage({ channel: 'console', externalId: 'fresh', actor: 'console', text: '新的', projectId: f.projectId });
+  assert.equal((await post(`/api/projects/${f.projectId}/messages/${received.id}/retry`, {})).status, 409);
+  assert.equal(f.ledger.getMessage(received.id).state, 'received');
 });

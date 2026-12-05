@@ -1,6 +1,9 @@
+// Guards that an `agy` provider-outage banner ends the turn as a transient network error instead
+// of being streamed as an answer or silently recorded as a successful empty turn.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -16,6 +19,7 @@ function writeMockAcpServer(dir: string): string {
   const script = join(dir, 'mock-agy.mjs');
   writeFileSync(script, `
 import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
 const mode = process.env.MOCK_MODE || 'normal';
 const seen = {
   argv: process.argv.slice(2),
@@ -26,8 +30,11 @@ const seen = {
   permissions: [],
   cancelled: false,
 };
+const seenFile = process.env.MOCK_SEEN_FILE || '';
+const dumpSeen = () => { if (seenFile) { try { writeFileSync(seenFile, JSON.stringify(seen)); } catch {} } };
 const write = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
 let permReqId = 900;
+let promptCount = 0;
 const permResolvers = new Map();
 
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -40,7 +47,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   seen.methods.push(msg.method);
   if (msg.method === 'initialize') {
-    write({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    write({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, ...(mode === 'steer_banner' ? { agentInfo: { name: 'agy', version: '1.5.24' } } : {}) } });
     return;
   }
   if (msg.method === 'session/new' || msg.method === 'session/load') {
@@ -95,9 +102,38 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (msg.method === 'session/cancel') {
     seen.cancelled = true;
+    dumpSeen();
     return;
   }
   if (msg.method === 'session/prompt') {
+    if (mode === 'banner_end_turn' || mode === 'banner_hang' || mode === 'quote_banner') {
+      const banner = '⚠ There was a network issue connecting to the server, please try again.';
+      if (mode === 'quote_banner') {
+        write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '例如报错 ' + banner + ' 这种情况要重试' } } } });
+        write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        return;
+      }
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: banner } } } });
+      if (mode === 'banner_end_turn') {
+        write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+      return;
+    }
+    if (mode === 'steer_banner') {
+      promptCount += 1;
+      const banner = '⚠ Our servers are experiencing high traffic right now, please try again in a minute.';
+      if (promptCount === 1) {
+        setTimeout(() => { write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }); }, 40);
+      } else {
+        setTimeout(() => { write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: banner } } } }); }, 100);
+        setTimeout(() => { write({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'already in flight' } }); }, 200);
+      }
+      return;
+    }
+    if (mode === 'auth_prompt' || mode === 'network_prompt') {
+      write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: mode === 'auth_prompt' ? 'Authentication required secret=DO_NOT_LEAK' : 'There was a network issue connecting to the server' } });
+      return;
+    }
     if (mode === 'quota_fail') {
       write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED key=AIzaSecretLeak' } });
       return;
@@ -469,3 +505,168 @@ test('router-gemini reports ACP tools honestly and fails when Tycho MCP server f
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('router-gemini reports a standalone outage banner as a transient error, not a successful empty turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-banner-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'banner_end_turn' });
+    await run.waitFor((list) => list.some((e) => e.type === 'system'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
+    run.child.stdin.end();
+
+    const results = events.filter((e) => e.type === 'result');
+    assert.equal(results.length, 1);
+    assert.equal(results[0]!.is_error, true);
+    assert.equal(results[0]!.error_kind, 'transient_network');
+    assert.equal(results[0]!.result, 'Gemini transient network error');
+    assert.ok(!results[0]!.result.includes('⚠'), 'the banner must never be the result text');
+    assert.deepEqual(events.filter((e) => e.type === 'stream_event'), [], 'the banner must never be streamed as a text_delta');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini watchdog cancels a banner-only prompt that never settles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-hang-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    const seenPath = join(dir, 'seen.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+      inlineErrorTimeoutMs: 250,
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'banner_hang', MOCK_SEEN_FILE: seenPath });
+    await run.waitFor((list) => list.some((e) => e.type === 'system'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
+    const result = events.find((e) => e.type === 'result')!;
+    assert.equal(result.is_error, true);
+    assert.equal(result.error_kind, 'transient_network');
+    assert.equal(result.result, 'Gemini transient network error');
+
+    const deadline = Date.now() + 3000;
+    let seen: Record<string, any> | undefined;
+    while (Date.now() < deadline) {
+      try {
+        seen = JSON.parse(readFileSync(seenPath, 'utf8'));
+        break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+    }
+    assert.ok(seen, `bridge must send session/cancel; stderr=${run.getStderr()}`);
+    assert.equal(seen.cancelled, true);
+    run.child.stdin.end();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini streams ordinary prose that quotes the banner and keeps it in the result', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-quote-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'quote_banner' });
+    await run.waitFor((list) => list.some((e) => e.type === 'system'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
+    run.child.stdin.end();
+
+    const result = events.find((e) => e.type === 'result')!;
+    assert.equal(result.is_error, false);
+    const streamed = events.filter((e) => e.type === 'stream_event').map((e) => e.event.delta.text).join('');
+    assert.ok(streamed.includes('例如报错 ⚠ There was a network issue connecting to the server, please try again. 这种情况要重试'));
+    assert.equal(streamed, result.result);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini does not confirm a pending steer from a banner chunk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-steer-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'steer_banner' });
+    await run.waitFor((list) => list.some((e) => e.type === 'system'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    run.child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'steer-1', request: { subtype: 'steer', text: 'do this instead' } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'control_response' && e.response.request_id === 'steer-1'));
+    run.child.stdin.end();
+
+    const responses = events.filter((e) => e.type === 'control_response' && e.response.request_id === 'steer-1');
+    assert.equal(responses.length, 1);
+    assert.equal(responses[0]!.response.subtype, 'error', 'the banner must not ACK the steer');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini reads a -32000 by its message: auth stays auth, an outage becomes transient', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-32000-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const authRun = runBridge(cfg, { MOCK_MODE: 'auth_prompt' });
+    await authRun.waitFor((list) => list.some((e) => e.type === 'system'));
+    authRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const authEvents = await authRun.waitFor((list) => list.some((e) => e.type === 'result'));
+    authRun.child.stdin.end();
+    const authResult = authEvents.find((e) => e.type === 'result')!;
+    assert.equal(authResult.is_error, true);
+    assert.equal(authResult.result, 'Gemini not logged in');
+    assert.equal(authResult.error_kind, undefined);
+    assert.ok(!authResult.result.includes('DO_NOT_LEAK'));
+
+    const networkRun = runBridge(cfg, { MOCK_MODE: 'network_prompt' });
+    await networkRun.waitFor((list) => list.some((e) => e.type === 'system'));
+    networkRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const networkEvents = await networkRun.waitFor((list) => list.some((e) => e.type === 'result'));
+    networkRun.child.stdin.end();
+    const networkResult = networkEvents.find((e) => e.type === 'result')!;
+    assert.equal(networkResult.is_error, true);
+    assert.equal(networkResult.error_kind, 'transient_network');
+    assert.equal(networkResult.result, 'Gemini transient network error');
+    assert.notEqual(networkResult.result, 'Gemini not logged in');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

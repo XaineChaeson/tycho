@@ -1,4 +1,5 @@
 // Guards first-message delivery, turn identity, and access to the scoped Tycho MCP.
+import './guard.ts';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
@@ -23,6 +24,51 @@ if(m.method==='mcpServerStatus/list') result={data:[{name:'tycho',runtimeStatus:
 if(m.method==='turn/start') { if(m.params.input[0].text!=='question') process.exit(5); result={turn:{id:'a'}}; send({method:'turn/started',params:{threadId:'t',turn:{id:'old'}}}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'old',delta:'wrong'}}); send({id:m.id,result}); send({method:'item/agentMessage/delta',params:{threadId:'t',turnId:'a',delta:'hi'}}); send({method:'item/started',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',server:'tycho',tool:'hello',arguments:{}}}}); return; }
 if(m.method==='turn/interrupt') { send({id:m.id,result:{}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'mcpToolCall',id:'i',result:{}}}}); send({method:'item/completed',params:{threadId:'t',turnId:'a',item:{type:'agentMessage',text:'done'}}}); send({method:'turn/completed',params:{threadId:'t',turn:{id:'a',status:'completed'}}}); return; }
 send({id:m.id,result}); });`;
+
+// A failed turn whose `codexErrorInfo` names an outage, a quota or an auth problem, and a
+// `turn/start` that is rejected outright: the result line must carry `error_kind` only for the
+// outage, and quota/auth must stay ahead of it.
+const transient = `
+const rl = require('node:readline').createInterface({input:process.stdin});
+const send = x => process.stdout.write(JSON.stringify(x)+'\\n');
+const mode = process.env.MOCK_CODEX_MODE;
+const info = mode === 'turn_transient_other' ? { other: 'stream error: ECONNRESET' }
+  : mode === 'turn_transient_flat' ? { httpStatusCode: 503 }
+  : mode === 'turn_quota' ? 'usageLimitExceeded'
+  : mode === 'turn_auth' ? 'unauthorized'
+  : { httpConnectionFailed: { httpStatusCode: 503 } };
+rl.on('line', line => { const m=JSON.parse(line); if(!m.id)return;
+if(m.method==='initialize') { send({id:m.id,result:{}}); return; }
+if(m.method==='thread/start'||m.method==='thread/resume') { send({id:m.id,result:{thread:{id:'t'},model:'test'}}); return; }
+if(m.method==='turn/start') {
+  if(mode==='turn_start_reject_503'||mode==='turn_start_reject_429') { send({id:m.id,error:{code:mode==='turn_start_reject_503'?503:429,message:'server text must not leak'}}); return; }
+  send({id:m.id,result:{turn:{id:'a'}}});
+  send({method:'turn/completed',params:{threadId:'t',turn:{id:'a',status:'failed',error:{codexErrorInfo:info}}}});
+  return;
+}
+send({id:m.id,result:{}}); });`;
+
+async function codexTransientRun(mode: string): Promise<{ result: Record<string, any>; stderr: string }> {
+  const dir = mkdtempSync(join(tmpdir(), 'router-codex-transient-'));
+  const server = join(dir, 'server.cjs');
+  const config = join(dir, 'config.json');
+  writeFileSync(server, transient);
+  writeFileSync(config, JSON.stringify({ argv: [process.execPath, server], prompt: '', resume: 't', tools: [], mcp: { command: 'proxy', args: [], env: {} } }));
+  const child = spawn(process.execPath, ['service/router-codex.ts', '--marker', 'm', '--config', config], { env: { ...env, MOCK_CODEX_MODE: mode }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const read = async () => JSON.parse((await lines.next()).value!);
+    child.stdin.write(JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'question' }] } }) + '\n');
+    assert.equal((await read()).subtype, 'init');
+    return { result: await read(), stderr };
+  } finally {
+    child.stdin.end();
+    await once(child, 'close');
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test('bridge verifies and translates a resumed turn and interrupt', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'router-codex-'));
@@ -94,3 +140,36 @@ test('bridge refuses mismatched resumed threadId or missing thread id', async ()
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+test('bridge marks a failed turn whose codexErrorInfo names a transient network condition', async () => {
+  for (const mode of ['turn_transient_status', 'turn_transient_flat', 'turn_transient_other'] as const) {
+    const { result } = await codexTransientRun(mode);
+    assert.equal(result.type, 'result');
+    assert.equal(result.is_error, true, mode);
+    assert.equal(result.error_kind, 'transient_network', mode);
+    assert.equal(result.result, 'Codex transient network error', mode);
+  }
+});
+
+test('bridge keeps a failed turn quota or auth reading ahead of a transient one', async () => {
+  for (const [mode, expected] of [['turn_quota', 'Codex usage limit reached'], ['turn_auth', 'Codex not logged in']] as const) {
+    const { result } = await codexTransientRun(mode);
+    assert.equal(result.is_error, true, mode);
+    assert.equal(result.error_kind, undefined, mode);
+    assert.equal(result.result, expected, mode);
+  }
+});
+
+test('bridge marks a transient turn/start rejection and keeps quota ahead of it', async () => {
+  const transientRejection = await codexTransientRun('turn_start_reject_503');
+  assert.equal(transientRejection.result.is_error, true);
+  assert.equal(transientRejection.result.error_kind, 'transient_network');
+  assert.equal(transientRejection.result.result, 'Codex turn could not start');
+  assert.ok(!transientRejection.stderr.includes('server text must not leak'));
+
+  const quotaRejection = await codexTransientRun('turn_start_reject_429');
+  assert.equal(quotaRejection.result.is_error, true);
+  assert.equal(quotaRejection.result.error_kind, undefined);
+  assert.equal(quotaRejection.result.result, 'Codex turn could not start');
+});
+

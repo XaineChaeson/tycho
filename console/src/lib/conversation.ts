@@ -21,7 +21,8 @@ export type Item =
   | { key: string; kind: 'project_ask_reply'; meta: ProjectAskReplyMeta; body: string; at?: string }
   | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
-  | { key: string; kind: 'unverified'; changes: Change[] | null; at?: string }
+  // `messageId` is the row this card speaks for, so a retry can be asked for by name.
+  | { key: string; kind: 'unverified'; messageId: string; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
   | { key: string; kind: 'card'; card: Approval; at?: string }
   | { key: string; kind: 'empty' };
@@ -252,7 +253,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
       }
       const turn = changes.get(turnId);
       if (turnId === row.id && row.state === 'unverified') {
-        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', changes: turn ? turn.changes : null, ...at(row.created_at) });
+        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', messageId: row.id, changes: turn ? turn.changes : null, ...at(row.created_at) });
       }
       if (turn?.tasks.length) drawn.push({ key: `tasks:${turnId}`, kind: 'capsules', tasks: turn.tasks });
     }

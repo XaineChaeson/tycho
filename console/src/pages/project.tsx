@@ -850,6 +850,7 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
     [leads, activeLeadId],
   );
   const [wakingLead, setWakingLead] = useState(false);
+  const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
 
   const selectLead = useCallback((nextLeadId: string | null): void => {
     setAsked(null);
@@ -1107,6 +1108,25 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
     }
   }
 
+  // The service has the durable half of a turn that never finished; it replays it only when
+  // that turn committed nothing but its reply, and answers with the reason it will not.
+  async function retryUnverified(messageId: string): Promise<void> {
+    if (retryingMessageId !== null) return;
+    setRetryingMessageId(messageId);
+    setProblem(null);
+    try {
+      await post(`/api/projects/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/retry`);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: [PAGE, 'conversation', id] }),
+        client.invalidateQueries({ queryKey: stateQuery.queryKey }),
+      ]);
+    } catch (error) {
+      setProblem(t('proj.conv.retryFailed', { reason: messageOf(error) }));
+    } finally {
+      setRetryingMessageId(null);
+    }
+  }
+
   const quoteToMain = useCallback((quote: { source: string; sourceKey?: import('@/lib/quotes').QuoteSourceKey; excerpt: string }): boolean => {
     if (!writable || archived) return false;
     const ok = live.addQuote(quote, id);
@@ -1267,6 +1287,8 @@ function ConversationTab({ id, project }: { id: string; project: Project | undef
                     onSelectTask={openThread}
                     liveTasks={liveTasks}
                     onQuote={writable && !archived ? quoteToMain : undefined}
+                    onRetry={writable && !archived ? retryUnverified : undefined}
+                    retryingMessageId={writable && !archived ? retryingMessageId : null}
                     empty={<EmptyTalk id={id} />}
                   />
                 )) : <TalkSkeleton />}

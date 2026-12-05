@@ -7,6 +7,7 @@ import { readCommand } from './shell.ts';
 import type { Adapter, AmbientPolicy, DiagnosticLevel, FileChange, InstallPlace, ModelInfo, NormalizedEvent, QuotaReading, QuotaStep, QuotaWindow, Reading, ReadingError, Tier, ToolCall, Turn, Usage } from './types.ts';
 import { addUsage } from './usage.ts';
 import { KEY_VALUE_LINES } from '../shared/tier-form.ts';
+import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 // guess: the reasoning levels the CLI's own model catalog lists (read from `codex debug
 // models` on 0.162.0: low, medium, high, xhigh, max); a level outside this list is the
@@ -228,10 +229,12 @@ function usageOf(value: unknown): Usage[] {
   const cached = number('cached_input_tokens');
   return [{ inputTokens: Math.max(0, number('input_tokens') - cached), outputTokens: number('output_tokens'), cacheReadTokens: cached, cacheWriteTokens: number('cache_write_input_tokens') }];
 }
-// guess: authentication and quota wording has not been recorded yet.
+// guess: authentication and quota wording has not been recorded yet. A network wording is
+// read last, after quota and auth: a 429 or a 401 beside it stays that quota or credential.
 function classify(message: string): ReadingError['kind'] {
   if (/\b(429|402)\b|quota|rate.limit|usage limit|credit balance/i.test(message)) return 'quota';
   if (/\b(401|403)\b|unauthorized|forbidden|not logged in|not authenticated|invalid api key/i.test(message)) return 'auth';
+  if (isTransientNetworkError(message)) return 'network';
   return 'other';
 }
 // The top-level `error` and an `error` item go on past (a fallback notice, a configuration

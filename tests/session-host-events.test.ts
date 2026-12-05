@@ -198,7 +198,7 @@ test('turns run one at a time, in order', options, async (t) => {
   assert.deepEqual(users().slice(1), ['一', '二', '三']);
 });
 
-test('an is_error result leaves the message unverified and the session usable', options, async (t) => {
+test('an is_error result leaves the message unverified and the session usable on a new process', options, async (t) => {
   const { host, send, settled, starts, outbound } = setup(t);
   await host.start(1);
   await settled(send('先来一条'));
@@ -206,10 +206,13 @@ test('an is_error result leaves the message unverified and the session usable', 
   assert.equal(outbound().length, 1);
   assert.equal(host.status().error, null, '不是认证失败：只影响这一条，不停摆');
   assert.equal(await settled(send('再来')), 'processed');
-  assert.equal(starts().length, 1);
+  // A process whose turn ended in an error is destroyed, not handed the next message: the session
+  // goes on in a new one that resumes the same context.
+  assert.equal(starts().length, 2);
+  assert.ok(starts()[1]?.argv?.includes('--resume'));
 });
 
-test('interrupt ends the turn unverified, keeps the partial draft, and the session goes on', options, async (t) => {
+test('interrupt ends the turn unverified, keeps the partial draft, and the session goes on in a new process', options, async (t) => {
   const { f, host, send, settled, log, starts, outbound } = setup(t);
   await host.start(1);
   await settled(send('先来一条'));
@@ -223,7 +226,10 @@ test('interrupt ends the turn unverified, keeps the partial draft, and the sessi
   assert.equal(host.interrupt(), false);
   assert.equal(outbound().filter((row) => row.final === 0).length, 1);
   assert.equal(await settled(send('还在吗')), 'processed');
-  assert.equal(starts().length, 1);
+  // An interrupted process is destroyed like any other failed turn; the answer comes from a new
+  // one that resumes the context.
+  assert.equal(starts().length, 2);
+  assert.ok(starts()[1]?.argv?.includes('--resume'));
   assert.equal(f.ledger.takeNextTurn(f.projectId), undefined);
 });
 

@@ -492,6 +492,29 @@ test('an ask a turn answered comes back to the asking project by itself', HOST, 
   assert.equal(f.ledger.getMessage(asked.message_id).state, 'processed');
 });
 
+test('an ask whose turn keeps losing the network is answered as unconfirmed only once the retries are spent', HOST, async (t) => {
+  const context = hostSetup(t, { FAKE_CLAUDE_NETWORK_WORD: 'FLAKE' }, { transientRetryDelaysMs: [500, 500, 500] });
+  const { f, host, settled, send } = context;
+  const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
+  f.ledger.setProjectAskPolicy({ enabled: true, mode: 'allowlist', pairs: [{ from: caller, to: f.projectId }] }, USER);
+  await host.start(1);
+  // A first turn opens the context, so the ask's own turn is the one that loses the link.
+  await settled(send('先来一条'));
+  const asked = f.ledger.askProject(caller, f.projectId, 'FLAKE 乙项目这周的排期是什么？', {}, ROUTER);
+  const replies = () => f.peek(`SELECT 1 FROM message WHERE external_id LIKE 'project_ask_reply:%'`).length;
+
+  // The ask goes back to the queue and is tried again: the asking project must not be told it was
+  // unconfirmed while a retry is still coming.
+  await until(() => f.peek(`SELECT 1 FROM change WHERE action = 'message.requeue'`).length >= 1, '问询回到队列');
+  assert.equal(replies(), 0, '重试期间不得提前回投失败回执');
+  assert.deepEqual(f.ledger.getMessage(asked.message_id).state, 'received');
+
+  assert.equal(await settled(asked.message_id), 'unverified');
+  assert.equal(replies(), 1);
+  const replied = f.peek<{ text: string }>(`SELECT text FROM message WHERE external_id = ?`, PROJECT_ASK_REPLY_PREFIX + asked.message_id);
+  assert.equal(projectAskReplyMetaOf(replied[0]!.text)!.status, 'unverified');
+});
+
 test('an ask whose turn died is answered as unconfirmed, not left waiting', HOST, async (t) => {
   const { f, host, settled } = hostSetup(t);
   const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
