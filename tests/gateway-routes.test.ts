@@ -191,8 +191,6 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/replay/run',
     'GET /api/settings',
     // Cross-project messaging: the owner's own page, reached where they read it.
-    'GET /api/settings/project-messaging',
-    'PUT /api/settings/project-messaging',
     'PUT /api/settings/:key([\\w.]+)',
     'DELETE /api/settings/:key([\\w.]+)',
     'PUT /api/wecom/secret',

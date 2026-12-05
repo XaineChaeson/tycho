@@ -41,19 +41,6 @@ const ORIGIN_TEXT: Readonly<Record<ProjectMessageOrigin, string>> = {
   external: '外部触发', // i18n-ignore
 };
 
-// What a project lets in (project-sessions §4). `open` is the default: within one host the
-// projects the owner made are each other's ordinary collaborators. A project the owner wants to
-// hold back is one entry, and the entry is the only place that is said.
-export type ProjectMessageInbound = 'open' | 'confirm' | 'read_only' | 'off';
-export const PROJECT_MESSAGE_INBOUNDS: readonly ProjectMessageInbound[] = ['open', 'confirm', 'read_only', 'off'];
-// The target sets its own boundary. An external origin never grants write access.
-export function projectMessageTurnIsReadOnly(
-  inbound: ProjectMessageInbound,
-  meta: Pick<ProjectMessageMeta, 'origin' | 'read_only'>,
-): boolean {
-  return meta.read_only || meta.origin === 'external' || inbound === 'read_only';
-}
-
 // The metadata line of the message the receiving project's Router takes up: tycho's own reading
 // of who sent it and what it may do here. Every reader parses this
 // instead of guessing from the wording.
@@ -69,8 +56,8 @@ export interface ProjectMessageMeta {
   correlation_id: string;
   summary: string;
   verified_decision_id: string | null;
-  // The receiving project allowed this delivery for read-only work.
-  read_only: boolean;
+  // Older deliveries may record a read-only choice for display in their history.
+  read_only?: boolean;
 }
 
 export type ProjectMessageReplyStatus = 'processed' | 'unverified' | 'rejected';
@@ -100,7 +87,7 @@ export function projectMessageText(meta: ProjectMessageMeta, body: string, decis
   const parts = [
     `${PROJECT_MESSAGE_HEAD} 来自项目「${meta.from_project_name}」。`, // i18n-ignore
     `[触发源] ${ORIGIN_TEXT[meta.origin]}`, // i18n-ignore
-    projectMessageTurnIsReadOnly('open', meta) ? PROJECT_MESSAGE_READ_ONLY_BOUNDARY : PROJECT_MESSAGE_BOUNDARY,
+    meta.origin === 'external' ? PROJECT_MESSAGE_READ_ONLY_BOUNDARY : PROJECT_MESSAGE_BOUNDARY,
     `本轮答复会自动回到发起项目收件箱并唤醒其负责人。${PROJECT_MESSAGE_CLOSURE}`, // i18n-ignore
     '',
     body.trim(),
@@ -153,7 +140,7 @@ export function projectMessageReplyMetaOf(text: string): ProjectMessageReplyMeta
 // anything from the internet is the internet's, whatever else it holds; otherwise it is the
 // owner's if the owner's own words are in it; otherwise the service's. A message another project
 // sent stands in for what it was stamped with, so a thread carries its real source along.
-export function projectMessageOriginOf(batch: readonly { channel: string; actor: string; text: string }[]): ProjectMessageOrigin {
+export function projectMessageOriginOf(batch: readonly { channel: string; actor: string | null; text: string }[]): ProjectMessageOrigin {
   const seen = new Set<ProjectMessageOrigin>();
   for (const row of batch) {
     if (row.channel === PROJECT_MESSAGE_CHANNEL) {
@@ -170,56 +157,14 @@ export function projectMessageOriginOf(batch: readonly { channel: string; actor:
   return 'internal';
 }
 
-function inboundOriginOf(channel: string, actor: string): ProjectMessageOrigin {
+function inboundOriginOf(channel: string, actor: string | null): ProjectMessageOrigin {
   if (channel === 'internal') return actor === 'console' ? 'owner' : 'internal';
   if ((OWNER_CHANNELS as readonly string[]).includes(channel)) return 'owner';
   // A trigger kept its own two kinds: the owner's clock or an event of this service is internal,
   // an inbound source is somebody outside this host.
-  if (channel === TRIGGER_CHANNEL) return actor.startsWith('inbound:') ? 'external' : 'internal';
+  if (channel === TRIGGER_CHANNEL) return actor === null || actor.startsWith('inbound:') ? 'external' : 'internal';
   // Anything this program did not write itself is not trusted to be the owner's word.
   return 'external';
-}
-
-// One setting owns the global switch and per-project exceptions to the open default.
-export interface ProjectMessagePolicy {
-  enabled: boolean;
-  projects: Record<string, ProjectMessageInbound>;
-}
-export const DEFAULT_PROJECT_MESSAGE_POLICY: ProjectMessagePolicy = { enabled: true, projects: {} };
-
-// The one reading of a stored or sent policy. A shape this program did not write — the read-only
-// ask that came before, or anything malformed — reads as the defaults: what the owner never
-// decided is the default, so a broken setting must not stop cross-project work. A shape the owner
-// sent is refused by name; the console shows the words as they stand, next to the other server
-// messages it cannot translate, so the wording is marked here, not keyed.
-export function projectMessagePolicyOf(value: unknown, source: 'stored' | 'input' = 'input'): { policy: ProjectMessagePolicy; problem: string | null } {
-  const refused = (problem: string) => ({ policy: DEFAULT_PROJECT_MESSAGE_POLICY, problem });
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return refused('应为 { enabled, projects } 的对象'); // i18n-ignore
-  }
-  const held = value as Record<string, unknown>;
-  const unknown = Object.keys(held).filter((field) => field !== 'enabled' && field !== 'projects' && !(source === 'stored' && field === 'maxHops'));
-  if (unknown.length > 0) return refused(`有不认识的字段：${unknown.join('、')}`); // i18n-ignore
-  if (typeof held.enabled !== 'boolean') return refused('enabled 应为 true 或 false'); // i18n-ignore
-  if (held.projects === null || typeof held.projects !== 'object' || Array.isArray(held.projects)) {
-    return refused('projects 应为 { 项目 ID: 入站策略 } 的对象'); // i18n-ignore
-  }
-  const projects: Record<string, ProjectMessageInbound> = {};
-  for (const [projectId, mode] of Object.entries(held.projects as Record<string, unknown>)) {
-    const named = projectId.trim();
-    if (named === '') return refused('projects 的项目 ID 不能为空'); // i18n-ignore
-    if (typeof mode !== 'string' || !(PROJECT_MESSAGE_INBOUNDS as readonly string[]).includes(mode)) {
-      return refused(`项目（${named}）的入站策略只能是 ${PROJECT_MESSAGE_INBOUNDS.join(' 或 ')}`); // i18n-ignore
-    }
-    // `open` is what an unlisted project gets: writing it down would say nothing new.
-    if (mode !== 'open') projects[named] = mode as ProjectMessageInbound;
-  }
-  return { policy: { enabled: held.enabled, projects }, problem: null };
-}
-
-// What one project lets in now. Unlisted is the default, and the default is open.
-export function projectMessageInboundFor(policy: ProjectMessagePolicy, projectId: string): ProjectMessageInbound {
-  return policy.projects[projectId] ?? 'open';
 }
 
 // Where a project's trigger gets what it hands the Router: its own time rule, or an internal

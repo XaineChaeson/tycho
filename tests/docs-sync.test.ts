@@ -19,10 +19,10 @@ test('retired terms fail with a location, legitimate current terms and ordinary 
     '`read_project_ref`', '`get_working_context`', '`search_library`', '`read_library`',
     '`knowledge_client`', 'knowledge.externalEntry', '机器上的 global-entry 投影', '`cross_project_ref`',
     '`task_contract`', '`create_task_contract`', '`list_task_contracts`', '`deliver_task_contract`',
-    '`block_task_contract`', '`clarify_task_contract`']) {
+    '`block_task_contract`', '`clarify_task_contract`', '`project_messaging_policy`', '`#/settings/project-messaging`']) {
     assert.match(checkTerms('README.md', 'Title\n' + text).join('\n'), /README\.md:2:/, text);
   }
-  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`.'), []);
+  assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `message_project` sends directly. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`.'), []);
 });
 
 test('history is exempt only at its declared location, with balanced markers', () => {

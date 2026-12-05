@@ -949,76 +949,14 @@ test('standalone boolean switch saves immediately without a separate 保存 butt
   expect(execNav).toHaveAttribute('data-dirty', 'true');
 });
 
-// project-sessions §4: 跨项目协作 is the one place the owner says whether projects on this host
-// may message each other and what each project lets in. A save sends both settings as one
-// document, and putting a project back to the default removes its entry.
-const MSG_URL = '/api/settings/project-messaging';
-const MSG_PROJECTS = [
-  { id: 'p1', name: '试跑' },
-  { id: 'p2', name: '行情研究' },
-  { id: 'p3', name: '文档站' },
-];
-type MsgPolicy = { enabled: boolean; projects: Record<string, string> };
-// The cross-project messaging block on a service that remembers what was saved; `refused` makes
-// the save fail with the service's own sentence, as a malformed policy would.
-function msgPage(initial: MsgPolicy = { enabled: true, projects: {} }, refused?: string) {
-  let policy = initial;
-  return open('#/settings/project-messaging', (call) => {
-    if (call.path === MSG_URL) {
-      if (call.method === 'PUT') {
-        if (refused) throw refusal(refused);
-        policy = call.body as MsgPolicy;
-      }
-      return { policy, projects: MSG_PROJECTS };
-    }
+test('an obsolete cross-project bookmark falls back to the regular settings navigation', async () => {
+  const { reads } = open('#/settings/project-messaging', (call) => {
     if (call.path === '/api/settings') return SETTINGS_PAGE;
     if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [] };
     if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
     return undefined;
   });
-}
-const msgPanel = () => screen.getByRole('region', { name: '跨项目协作配置' });
-
-test('the cross-project messaging block saves the switch and the per-project inbound policy as one document, and a project can go back to the default', async () => {
-  const { user, calls } = msgPage();
-  const toggle = await screen.findByRole('switch', { name: '允许跨项目协作' });
-  expect(toggle).toBeChecked();
-  expect(screen.queryByText('最大跳数')).not.toBeInTheDocument();
-  await user.click(toggle);
-  await user.selectOptions(screen.getByRole('combobox', { name: '行情研究 的跨项目入站策略' }), 'confirm');
-  await user.selectOptions(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' }), 'off');
-  // The project left alone stays absent: an unlisted project is the default, and saying so writes
-  // nothing new.
-  expect(screen.getByRole('combobox', { name: '试跑 的跨项目入站策略' })).toHaveValue('open');
-  // Nothing is sent until the one save.
-  expect(calls).toEqual([]);
-  await user.click(screen.getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls).toEqual([{
-    path: MSG_URL, method: 'PUT',
-    body: { enabled: false, projects: { p2: 'confirm', p3: 'off' } },
-  }]));
-  expect(within(msgPanel()).getByRole('status')).toHaveTextContent('已保存');
-  // 行情研究 goes back to the default, and the next save no longer names it.
-  await user.selectOptions(screen.getByRole('combobox', { name: '行情研究 的跨项目入站策略' }), 'open');
-  await user.click(screen.getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(calls.at(-1)).toEqual({
-    path: MSG_URL, method: 'PUT',
-    body: { enabled: false, projects: { p3: 'off' } },
-  }));
+  expect(await screen.findByRole('link', { name: /^GitHub$/ })).toBeInTheDocument();
+  expect(screen.queryByText('跨项目协作')).not.toBeInTheDocument();
+  expect(reads).not.toContain('/api/settings/project-messaging');
 });
-
-test('a save the service refuses shows the service sentence as it stands, and the block stays open', async () => {
-  const sentence = '入站策略里有不存在的项目';
-  const { user, calls } = msgPage({ enabled: true, projects: {} }, sentence);
-  await screen.findByRole('switch', { name: '允许跨项目协作' });
-  await user.selectOptions(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' }), 'read_only');
-  await user.click(screen.getByRole('button', { name: '保存' }));
-  expect(await within(msgPanel()).findByRole('alert')).toHaveTextContent(sentence);
-  expect(calls).toEqual([{
-    path: MSG_URL, method: 'PUT',
-    body: { enabled: true, projects: { p3: 'read_only' } },
-  }]);
-  // The edit is not thrown away by the refusal.
-  expect(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' })).toHaveValue('read_only');
-});
-

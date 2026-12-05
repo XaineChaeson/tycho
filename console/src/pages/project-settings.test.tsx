@@ -253,44 +253,17 @@ test('project settings enriches selected login rows and edits per-project dispat
   });
 });
 
-// project-sessions §4: a project's own settings page carries the one control over what other
-// projects may do here. The policy is one document for the whole host, so the page reads it,
-// patches this project's entry and writes the whole thing back — never the project's own record.
-test('project settings writes this project cross-project inbound policy into the host policy', async () => {
-  const calls: Call[] = [];
-  let policy: { enabled: boolean; projects: Record<string, string> } = { enabled: true, projects: { p2: 'read_only' } };
-  const projects = [{ id: 'p1', name: '试跑' }, { id: 'p2', name: '行情研究' }];
-  const { user } = open('#/projects/p1/settings', (call) => {
-    if (call.method === 'GET' && call.path === '/api/projects') return { projects: [PROJECT] };
-    if (call.method === 'GET' && call.path === '/api/settings/project-messaging') return { policy, projects };
-    if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {} };
-    if (call.method === 'GET' && call.path === '/api/machines') return { machines: [], invites: [] };
-    if (call.method === 'GET' && call.path === '/api/projects/p1/groups') return { bindings: [], discovered: [] };
-    if (call.method === 'PUT' && call.path === '/api/settings/project-messaging') {
-      calls.push(call);
-      policy = call.body as typeof policy;
-      return { policy, projects };
-    }
+test('the project channels tab shows chat settings without a cross-project selector or request', async () => {
+  const { user, reads } = open('#/projects/p1/settings', (call) => {
+    if (call.path === '/api/projects') return { projects: [PROJECT] };
+    if (call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {} };
+    if (call.path === '/api/machines') return { machines: [], invites: [] };
+    if (call.path === '/api/projects/p1/groups') return { bindings: [], discovered: [] };
     return undefined;
   });
-
   const article = await screen.findByRole('article', { name: '项目 试跑' });
   await user.click(within(article).getByRole('tab', { name: '群聊与通知' }));
-  const region = within(article).getByRole('region', { name: '本项目的跨项目入站策略' });
-  const select = within(region).getByRole('combobox', { name: '本项目的跨项目入站策略' });
-  // A project the policy does not list is open; another project's entry is not touched.
-  expect(select).toHaveValue('open');
-  await user.selectOptions(select, 'off');
-  await waitFor(() => expect(calls).toEqual([{
-    path: '/api/settings/project-messaging', method: 'PUT',
-    body: { enabled: true, projects: { p2: 'read_only', p1: 'off' } },
-  }]));
-  expect(await within(region).findByRole('status')).toHaveTextContent('已保存');
-  // Back to the default: the entry is dropped rather than written as `open`.
-  await user.selectOptions(within(region).getByRole('combobox', { name: '本项目的跨项目入站策略' }), 'open');
-  await waitFor(() => expect(calls.at(-1)).toEqual({
-    path: '/api/settings/project-messaging', method: 'PUT',
-    body: { enabled: true, projects: { p2: 'read_only' } },
-  }));
-  expect(policy.projects.p1).toBeUndefined();
+  await waitFor(() => expect(reads).toContain('/api/projects/p1/groups'));
+  expect(within(article).queryByText('本项目的跨项目入站策略')).not.toBeInTheDocument();
+  expect(reads).not.toContain('/api/settings/project-messaging');
 });

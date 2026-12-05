@@ -48,7 +48,7 @@ import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
 import { DIRECTORY_FEED_PATH } from '../shared/project-directory.ts';
-import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, type ProjectMessagePolicy, type RefusalReason } from '../shared/triggers.ts';
+import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, type RefusalReason } from '../shared/triggers.ts';
 import type { GatewayStatus } from './gateway.ts';
 import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
@@ -5520,15 +5520,6 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  // The cross-project messaging policy as its page reads it (project-sessions §4): the policy
-  // itself, every project to offer in the inbound table, and the largest hop budget the owner may
-  // set — the page can render and save it all without a second request. The policy's own
-  // per-project map lives under `policy`, so `projects` here is free for the list.
-  const projectMessagingPage = (policy: ProjectMessagePolicy) => ({
-    policy,
-    projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-  });
-
   function attachStream({ request, response, url, outside, visitor }: Asked & { visitor: Visitor }): void {
     const cookie = request.headers.cookie;
     const runs = [...new Set((url.searchParams.get('runs') ?? '').split(',').filter(Boolean))].filter((id) => ledger.getRun(id).state !== 'ended');
@@ -6136,20 +6127,6 @@ export function createHttp(options: HttpOptions) {
     {
       method: 'GET', path: '/api/settings', outside: true,
       handle: async ({ request, response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
-    },
-    // Cross-project messaging (docs/design/project-sessions.md §4): the whole policy in the one
-    // shape the settings page reads and writes, plus what it needs to render the inbound table.
-    // The owner's own page, so it answers on the listener they reach.
-    {
-      method: 'GET', path: '/api/settings/project-messaging', outside: true,
-      handle: ({ response }) => sendJson(response, 200, projectMessagingPage(ledger.getProjectMessagingPolicy())),
-    },
-    {
-      method: 'PUT', path: '/api/settings/project-messaging', outside: true,
-      handle: async ({ request, response }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, projectMessagingPage(ledger.setProjectMessagingPolicy(body, { actor: CONSOLE_ACTOR })));
-      },
     },
     {
       method: 'GET', path: '/api/themes', outside: true,

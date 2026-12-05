@@ -34,10 +34,8 @@ import { restingUntil, scopeKey } from './ledger.ts';
 import {
   fromOwner,
   PROJECT_MESSAGE_CHANNEL,
+  projectMessageOriginOf,
   TRIGGER_CHANNEL,
-  projectMessageInboundFor,
-  projectMessageMetaOf,
-  projectMessageTurnIsReadOnly,
 } from '../shared/triggers.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
@@ -2963,16 +2961,9 @@ export function createSessionHost(options: SessionHostOptions) {
     return now === 'degraded' ? '账本写不进去，服务处于降级模式，工具不执行' : now === 'recovering' ? '服务正在恢复清点，工具不执行' : undefined;
   }
 
-  // Tool scope uses the Host's stored provenance and the target project's own policy.
   function crossProjectTurnOf(message: MessageRow): CrossProjectTurn | undefined {
-    if (message.channel !== PROJECT_MESSAGE_CHANNEL || message.project_id === null) return undefined;
-    const meta = projectMessageMetaOf(message.text);
-    if (meta === null) return undefined;
-    const inbound = projectMessageInboundFor(ledger.getProjectMessagingPolicy(), message.project_id);
-    return {
-      origin: meta.origin,
-      readOnly: projectMessageTurnIsReadOnly(inbound, meta),
-    };
+    if (message.channel !== PROJECT_MESSAGE_CHANNEL) return undefined;
+    return { origin: projectMessageOriginOf([message]) };
   }
 
   function admitTool(token: string | undefined): ToolAdmission {

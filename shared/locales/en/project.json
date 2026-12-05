@@ -34,8 +34,6 @@
   "proj.msgReply.reason": "Reason: {reason}",
   "proj.msgReply.truncated": "Content truncated; the full text is in the source project's reply",
   "proj.msgReply.reveal": "Receipt text",
-  "projMsg.inboundLabel": "This project's cross-project inbound policy",
-  "projMsg.inboundHint": "How messages from other projects are handled here: open hands them to the Router; confirm asks you first; read-only answers without acting; refuse takes nothing.",
   "proj.dir.openService": "Open service",
   "proj.dir.lastReadAt": "Last synced {at}",
   "proj.dir.noCachedCatalog": "No cached project catalog",

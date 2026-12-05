@@ -34,6 +34,7 @@ const retired: [string, RegExp][] = [
   // (docs/notes/2026-12-06-project-messaging.md). The read-only ask that came first cannot creep
   // back into the current docs; only a note that declares itself historical may quote it.
   ['retired cross-project ask', /\b(?:ask_project|PROJECT_ASK_[A-Z_]+)\b|project_ask(?:_reply)?|settings\/project-ask|跨项目只读问询|跨项目问询/],
+  ['retired cross-project messaging settings', /project_messaging_policy|settings\/project-messaging|(?:设置\s*[›→]\s*跨项目协作)|跨项目入站策略|four[- ](?:tier|stage) cross.project inbound polic(?:y|ies)/i],
 ];
 
 export function visibleDoc(file: string, source: string, errors: string[]): string {

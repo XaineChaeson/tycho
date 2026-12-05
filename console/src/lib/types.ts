@@ -6,7 +6,7 @@ import type {OutputCapacity} from '@shared/node-output.ts';
 import type { ReportDescriptor } from '@shared/report.ts';
 export type { ReportDescriptor } from '@shared/report.ts';
 import type { RouterCallTrace } from '@shared/trajectory.ts';
-import type { InboundKind, InboundReach, ProjectMessagePolicy } from '@shared/triggers.ts';
+import type { InboundKind, InboundReach } from '@shared/triggers.ts';
 import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
@@ -811,14 +811,6 @@ export interface SettingsPage {
   deployment: { title: string; value: string }[];
   wecom: { secret_set: boolean };
   router: RouterState;
-}
-
-// How projects may message each other (shared/triggers.ts, project-sessions §4), read from and
-// written to `GET`/`PUT /api/settings/project-messaging`. `policy` is the whole document the
-// owner edits; `projects` is every project the table offers, archived and paused ones included.
-export interface ProjectMessagingConfig {
-  policy: ProjectMessagePolicy;
-  projects: { id: string; name: string }[];
 }
 
 // One executor on a machine that came back by itself, as that machine's own client read it
