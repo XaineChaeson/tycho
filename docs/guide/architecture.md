@@ -54,17 +54,16 @@ Host 读取登录时按档解析覆盖、执行器全局默认和适配器默认
 
 ## 跨项目通讯（`message_project`）
 
-一个项目的负责人可以给另一个项目发一条消息，答复异步回到发起项目的收件箱。它不再是只读问询，而是项目之间普通的、有界的协作通道：默认全互通，但收件方能做什么由目标项目自己的策略、grants 和知识边界决定。
+项目负责人可以用 `message_project` 协作。目标项目处理完后，答复自动回到发起方的收件箱，并唤醒其负责人。跨项目协作默认开启。
 
 - **一个工具。** 项目总负责人与分管负责人都有 `message_project`（Worker 永远没有它）；发起方由 Host 从回合绑定的项目与分管派生，模型改不了。参数是目标项目（项目 ID，或与项目列表一字不差的名称，必填，不能填本项目）、正文（必填，UTF-8 最多 8192 字节）、可选摘要（最多 120 字）和可选的 `decision_id`——引用本项目已拍板的项目级决策时，账本核验后把只读原件摘要附在消息里，并注明仅供参考、非目标项目授权。
-- **默认全互通，主人按项目收紧。** 策略是账本 `setting` 表里的 `project_messaging_policy`，形状 `{ enabled, maxHops, projects }`，默认 `{ enabled: true, maxHops: 3, projects: {} }`：没登记的项目一律 `open`，主人要写的是例外。它**不是** `service/settings.ts` 登记的可调项，不新增 schema、协议或账本版本（`SCHEMA_VERSION` 仍是 64）。旧只读问询留下的形状或损坏的 JSON 在入口一次性归一化为默认值，不报错。控制台在 **「设置 › 跨项目协作」** 读写它（`GET`/`PUT /api/settings/project-messaging`，响应 `{ policy, projects, hop_limit }`，只认控制台主人身份）。
+- **默认全互通，主人按项目收紧。** 在 **「设置 › 跨项目协作」** 管理全局开关和入站策略。账本设置 `project_messaging_policy` 只保存 `enabled` 与 `projects`，默认 `{ enabled: true, projects: {} }`。未登记的项目采用 `open`。
 - **四档项目级入站策略。** `open`（默认）收到就正常处理：问询、同步、任务转交都可以；`confirm` 先把这条消息挂成一张 blocking 的项目级决策卡，三个选项「批准投递并执行」「仅只读答复」「拒绝」，主人拍板后再按所选投递或回投 `rejected` 回执；`read_only` 只做只读核查与答复，写工具被硬拦截；`off` 在调用时同步拒绝，不入队。全局 `enabled === false` 时同样同步拒绝。
 - **触发源由 Host 盖章。** 一个回合的真实来源（`owner` / `internal` / `external`）由 Host 从账本当前回合的入站消息批次判定，绝不信任模型自报；混合批次的优先级是「任何外部不可信入站 > 任何主人直发 > 纯内部/触发器」。处理上游 `message_project` 的回合继承上游的来源；主人对 `confirm` 卡点「批准投递并执行」后升级为 `owner`。
-- **收件方回合能做什么。** 只有入站策略是 `open`（或 `confirm` 经主人选了「批准投递并执行」）且触发源是 `owner` 的回合才拿完整常规工具集（仍受目标项目自己的 grants、Wiki 写策略、目录隔离与 `ask_user(blocking)` 约束）。入站策略是 `read_only`、来源是 `internal`/`external`，或主人选了「仅只读答复」时，MCP 工具执行层机械硬拒全部写、变更、派单、外发工具，只留只读查询与 `ask_user`。入站消息带固定横幅：来源项目、真实触发源、`第 k/N 跳`，以及可选的决策原件摘要。
-- **有界跳数与防风暴。** 线程元数据（`ProjectMessageMeta`：`delivery_id`、`from_project_id`、`origin`、`hop`、`max_hops`、`thread_id`、`chain`、`summary`、`verified_decision_id`、`read_only` 等）由 Host 自动传播，模型不用手传；`project === 本项目` 拒绝，当前 `hop >= maxHops` 拒绝（默认 3 跳，范围 1–5），单回合最多 5 次调用（`PROJECT_MESSAGE_FANOUT_MAX`）。
+- **收件方回合能做什么。** 正常协作时，`owner` 和 `internal` 来源可用收件项目的常规工具，仍受该项目自身的 grants、Wiki 写策略、目录隔离与 `ask_user(blocking)` 约束。外部来源、`read_only` 或「仅只读答复」由 MCP 硬门禁限制为只读查询和 `ask_user`。
 - **独立通道。** 目标项目收件箱里的这条消息 `channel = 'project_message'`，独占一个回合：不与 `internal` 内部事件合批，也不会被 steer 插进别的回合。
 - **答复怎么回来。** 收口只有 `settleProjectMessageReply` 一处，在三个终态的事务里把答复写进发起项目收件箱（`channel = 'internal'`、`external_id = 'project_message_reply:<delivery_id>'`）：目标项目回合正常结束（`processed`）、本地未确认或重试耗尽（`unverified`，瞬态退避期间不提前回投）、`confirm` 卡被主人拒绝（`rejected`）。正文先脱敏再按 UTF-8 边界安全截断到 8192 字节，截断时指到目标项目那条回复读全文；`UNIQUE(channel, external_id)` 加 `INSERT OR IGNORE` 保证绝不双发。发起项目已被删除或归档时静默跳过，不阻断目标项目的回合结算。跨项目消息不推外部 IM（企业微信、微信都静默）。
-- **控制台怎么看。** 全局设置页是 **「设置 › 跨项目协作」** 区块：启用开关默认开、最大跳数 1–5 默认 3、各项目入站策略一览；项目设置页有本项目的入站策略选择器。对话流两端有引用卡：目标项目把来件画成「跨项目消息」卡（方向、触发源徽章、跳数、摘要/正文），发起项目把回执画成紧凑的可展开回执卡（状态、回执摘要、截断提示、跳转目标项目）。两张卡都是服务写的消息，不是主人的话。
+- **控制台怎么看。** 来件卡显示来源、状态、摘要和适用的「外部入站」「仅只读」提示。发起方的回执卡显示答复状态和截断提示。两端都能展开正文、跳转对方项目。收到回执或单向同步已闭环且没有新动作时，无需再发客套消息。
 
 ## 上游瞬态断连怎么办
 

@@ -2,7 +2,7 @@
 // configured keeping projects apart (default OFF), a damaged or older setting taking the service
 // down or silently keeping a project shut; a model naming itself as the sender, or forging what
 // really set a thread going; a message reaching a project that shut it out, a stopped one, or the
-// sender itself; a thread that never ends and a turn that floods; a write slipped through a
+// sender itself; a historical limit blocking ordinary collaboration; a write slipped through a
 // read-only turn, or a read-only turn losing the tools it legitimately has; an owner's "confirm"
 // card delivering anything other than what the owner chose; an answer that goes out twice, goes to
 // an IM chat, or is never sent at all because a turn died; and the two HTTP routes not being the
@@ -24,7 +24,7 @@ import { createNotify } from '../service/notify.ts';
 import { startService } from '../service/main.ts';
 import { HIDDEN_TEXT } from '../runner/redact.ts';
 import {
-  DEFAULT_PROJECT_MESSAGE_POLICY, PROJECT_MESSAGE_CHANNEL, PROJECT_MESSAGE_FANOUT_MAX, PROJECT_MESSAGE_HOP_LIMIT,
+  DEFAULT_PROJECT_MESSAGE_POLICY, PROJECT_MESSAGE_CHANNEL,
   PROJECT_MESSAGE_MAX_BYTES, PROJECT_MESSAGE_REPLY_MAX_BYTES, PROJECT_MESSAGE_REPLY_PREFIX, PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
   fromOwner, projectMessageMetaOf, projectMessageOriginOf, projectMessageReplyMetaOf, projectMessageText,
   splitMessageMeta, type ProjectMessageMeta, type ProjectMessageOrigin,
@@ -71,14 +71,14 @@ function projects(t: TestContext) {
     const result = await call('message_project', args, scope, ctx);
     return { text: result.content[0]!.text, isError: result.isError === true, result };
   };
-  const policy = (patch: Partial<{ enabled: boolean; maxHops: number; projects: Record<string, string> }> = {}) =>
-    f.ledger.setProjectMessagingPolicy({ enabled: true, maxHops: 3, projects: {}, ...patch }, USER);
+  const policy = (patch: Partial<{ enabled: boolean; projects: Record<string, string> }> = {}) =>
+    f.ledger.setProjectMessagingPolicy({ enabled: true, projects: {}, ...patch }, USER);
   return { f, caller, target, ownerMessageId, tools, call, send, policy };
 }
 
 const message = (f: ReturnType<typeof fixture>, id: string): MessageRow => f.ledger.getMessage(id);
 const delivered = (result: { text: string }) =>
-  JSON.parse(result.text) as { message_id: string | null; delivery_id: string; pending_confirmation: boolean; hop: number; max_hops: number; origin: string };
+  JSON.parse(result.text) as { message_id: string | null; delivery_id: string; pending_confirmation: boolean; origin: string };
 
 // One cross-project message as the Host would have written it, without a turn: the sender's
 // Router turn is what this stands in for.
@@ -98,9 +98,9 @@ function deliveredBy(
 // ---- The policy the owner keeps (a `setting`, no schema change) ----
 
 test('cross-project messaging is on by default, and a setting nobody wrote or one that is damaged reads as the defaults', async (t) => {
-  const { f } = projects(t);
+  const { f, caller, target } = projects(t);
   assert.deepEqual(f.ledger.getProjectMessagingPolicy(), DEFAULT_PROJECT_MESSAGE_POLICY);
-  assert.deepEqual(f.ledger.getProjectMessagingPolicy(), { enabled: true, maxHops: 3, projects: {} }, '默认开启且默认 3 跳');
+  assert.deepEqual(f.ledger.getProjectMessagingPolicy(), { enabled: true, projects: {} }, '默认开启');
   // The read-only ask this replaced stored another shape under another key: it is not read at all.
   f.force(`INSERT INTO setting (id, created_at, key, value_json) VALUES ('old', 'now', 'project_ask_policy', ?)`,
     JSON.stringify({ enabled: false, mode: 'allowlist', pairs: [{ from: 'a', to: 'b' }] }));
@@ -111,9 +111,13 @@ test('cross-project messaging is on by default, and a setting nobody wrote or on
   assert.deepEqual(f.ledger.getProjectMessagingPolicy(), DEFAULT_PROJECT_MESSAGE_POLICY);
   f.force(`UPDATE setting SET value_json = ? WHERE key = 'project_messaging_policy'`, 'not json at all');
   assert.deepEqual(f.ledger.getProjectMessagingPolicy(), DEFAULT_PROJECT_MESSAGE_POLICY);
+  const configured = { enabled: false, projects: { [caller]: 'read_only', [target]: 'confirm' } };
+  f.force(`UPDATE setting SET value_json = ? WHERE key = 'project_messaging_policy'`,
+    JSON.stringify({ ...configured, maxHops: 3 }));
+  assert.deepEqual(f.ledger.getProjectMessagingPolicy(), configured);
   // An entry naming a project that is gone is dropped when it is read, and refused when written.
   f.force(`UPDATE setting SET value_json = ? WHERE key = 'project_messaging_policy'`,
-    JSON.stringify({ enabled: true, maxHops: 3, projects: { 'gone-project': 'off' } }));
+    JSON.stringify({ enabled: true, projects: { 'gone-project': 'off' } }));
   assert.deepEqual(f.ledger.getProjectMessagingPolicy().projects, {});
 });
 
@@ -121,13 +125,11 @@ test('the policy is checked strictly when it is written, and `open` is not writt
   const { f, target } = projects(t);
   const bad: [string, unknown][] = [
     ['应为', 'all'],
-    ['有不认识的字段', { enabled: true, maxHops: 3, projects: {}, mode: 'allowlist' }],
-    ['enabled 应为', { enabled: 'yes', maxHops: 3, projects: {} }],
-    ['maxHops 应为', { enabled: true, maxHops: 0, projects: {} }],
-    ['maxHops 应为', { enabled: true, maxHops: PROJECT_MESSAGE_HOP_LIMIT + 1, projects: {} }],
-    ['maxHops 应为', { enabled: true, maxHops: 2.5, projects: {} }],
-    ['projects 应为', { enabled: true, maxHops: 3, projects: [] }],
-    ['入站策略只能是', { enabled: true, maxHops: 3, projects: { [target]: 'allow' } }],
+    ['有不认识的字段', { enabled: true, projects: {}, mode: 'allowlist' }],
+    ['enabled 应为', { enabled: 'yes', projects: {} }],
+    ['有不认识的字段：maxHops', { enabled: true, maxHops: 3, projects: {} }],
+    ['projects 应为', { enabled: true, projects: [] }],
+    ['入站策略只能是', { enabled: true, projects: { [target]: 'allow' } }],
   ];
   for (const [what, value] of bad) {
     assert.throws(
@@ -138,14 +140,14 @@ test('the policy is checked strictly when it is written, and `open` is not writt
   }
   // An entry naming a project nobody has: refused by name, before anything is stored.
   assert.throws(
-    () => f.ledger.setProjectMessagingPolicy({ enabled: true, maxHops: 3, projects: { '无此项目': 'off' } }, USER),
+    () => f.ledger.setProjectMessagingPolicy({ enabled: true, projects: { '无此项目': 'off' } }, USER),
     (err: unknown) => err instanceof InputError && /不存在的项目/.test(err.message),
   );
-  const saved = f.ledger.setProjectMessagingPolicy({ enabled: true, maxHops: 5, projects: { [target]: 'confirm' } }, USER);
-  assert.deepEqual(saved, { enabled: true, maxHops: 5, projects: { [target]: 'confirm' } });
+  const saved = f.ledger.setProjectMessagingPolicy({ enabled: true, projects: { [target]: 'confirm' } }, USER);
+  assert.deepEqual(saved, { enabled: true, projects: { [target]: 'confirm' } });
   assert.deepEqual(f.ledger.getProjectMessagingPolicy(), saved);
   // Writing `open` says nothing an unlisted project does not already get.
-  assert.deepEqual(f.ledger.setProjectMessagingPolicy({ enabled: true, maxHops: 3, projects: { [target]: 'open' } }, USER).projects, {});
+  assert.deepEqual(f.ledger.setProjectMessagingPolicy({ enabled: true, projects: { [target]: 'open' } }, USER).projects, {});
   assert.deepEqual(
     f.peek<{ actor: string }>(`SELECT actor FROM change WHERE action = 'project_message.policy'`).map(({ actor }) => actor),
     ['user', 'user'],
@@ -191,11 +193,11 @@ test('a stopped project, a project that shut the door, and the global switch eac
   assert.equal(off.isError, true);
   assert.match(off.text, /拒收/);
   assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ?`, PROJECT_MESSAGE_CHANNEL).length, 0, '被拒收的什么都没写');
-  f.ledger.setProjectMessagingPolicy({ enabled: false, maxHops: 3, projects: {} }, USER);
+  f.ledger.setProjectMessagingPolicy({ enabled: false, projects: {} }, USER);
   const closed = await send({ project: target, message: '在吗' });
   assert.equal(closed.isError, true);
   assert.match(closed.text, /还没有开启/);
-  f.ledger.setProjectMessagingPolicy({ enabled: true, maxHops: 3, projects: {} }, USER);
+  f.ledger.setProjectMessagingPolicy({ enabled: true, projects: {} }, USER);
   assert.equal((await send({ project: target, message: '在吗' })).isError, false);
   assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ? AND actor = ?`, PROJECT_MESSAGE_CHANNEL, caller).length, 1);
 });
@@ -212,46 +214,33 @@ test('a message past the byte budget, an empty one and a long summary are each r
   assert.match(summary.text, new RegExp(`摘要最多 ${PROJECT_MESSAGE_SUMMARY_MAX_CHARS} 个字`));
 });
 
-test('one turn sends at most the fan-out budget, and counts only what it actually sent', async (t) => {
+test('one turn can send seven messages without changing the self-delivery rule', async (t) => {
   const { f, caller, target, send } = projects(t);
-  for (let index = 0; index < PROJECT_MESSAGE_FANOUT_MAX; index += 1) {
-    assert.equal((await send({ project: target, message: `第 ${index + 1} 条` })).isError, false, `第 ${index + 1} 条`);
+  for (let index = 0; index < 7; index += 1) {
+    const result = await send({ project: target, message: `第 ${index + 1} 条` });
+    assert.equal(result.isError, false, result.text);
   }
-  const sixth = await send({ project: target, message: '第六条' });
-  assert.equal(sixth.isError, true);
-  assert.match(sixth.text, new RegExp(`上限 ${PROJECT_MESSAGE_FANOUT_MAX} 条`));
-  assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ?`, PROJECT_MESSAGE_CHANNEL).length, PROJECT_MESSAGE_FANOUT_MAX);
-  // A refusal is not a send: the same turn may still send one more after one was refused for
-  // another reason, and another turn starts its own count.
-  const other = f.ledger.createProject({ name: '丁项目', loginMode: 'all' }, USER);
-  assert.equal((await send({ project: other, message: '换个目标' })).isError, true, '这一回合的额度已经用完');
-  const fresh = await send({ project: target, message: '新的一回合' });
-  assert.equal(fresh.isError, true, '同一条消息就是同一个回合');
-  assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ? AND actor = ?`, PROJECT_MESSAGE_CHANNEL, caller).length, PROJECT_MESSAGE_FANOUT_MAX);
+  const self = await send({ project: caller, message: '不能自投' });
+  assert.equal(self.isError, true);
+  assert.match(self.text, /不能发给自己/);
+  assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ?`, PROJECT_MESSAGE_CHANNEL).length, 7);
 });
 
-test('a thread stops at its hop budget, and the budget follows the thread rather than the sender', async (t) => {
-  const { f, caller, target, send, policy } = projects(t);
-  policy({ maxHops: 2 });
-  const third = f.ledger.createProject({ name: '丙项目', loginMode: 'all' }, USER);
-  const fourth = f.ledger.createProject({ name: '丁项目', loginMode: 'all' }, USER);
-  const first = deliveredBy(f, caller, target);
-  assert.deepEqual([first.meta.hop, first.meta.max_hops, first.meta.chain], [1, 2, [caller, target]]);
-  // 甲 → 乙 → 丙 is the second hop: allowed, and the budget travels with the thread.
-  const second = deliveredBy(f, target, third, '再往下传', { ...ROUTER, messageId: first.row.id });
-  assert.deepEqual([second.meta.hop, second.meta.max_hops], [2, 2]);
-  assert.deepEqual(second.meta.chain, [caller, target, third]);
-  assert.equal(second.meta.thread_id, first.meta.thread_id, '线程 id 一路继承');
-  assert.equal(second.meta.correlation_id, first.meta.correlation_id);
-  assert.equal(second.meta.root_project_id, caller);
-  const thirdHop = await send(
-    { project: fourth, message: '还想再传' },
-    { projectId: third },
-    { ...ROUTER, messageId: second.row.id },
-  );
-  assert.equal(thirdHop.isError, true);
-  assert.match(thirdHop.text, /达到上限 2 跳/);
-  assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ? AND project_id = ?`, PROJECT_MESSAGE_CHANNEL, fourth).length, 0);
+test('a thread can visit seven receiving turns and keeps its correlation and provenance', async (t) => {
+  const { f, caller, target, ownerMessageId } = projects(t);
+  const first = deliveredBy(f, caller, target, '同步', { ...ROUTER, messageId: ownerMessageId });
+  let previous = first;
+  for (let index = 1; index < 7; index += 1) {
+    const sendFrom = previous.row.project_id!;
+    const sendTo = sendFrom === target ? caller : target;
+    previous = deliveredBy(f, sendFrom, sendTo, '补充同步', { ...ROUTER, messageId: previous.row.id });
+    assert.equal(previous.meta.thread_id, first.meta.thread_id);
+    assert.equal(previous.meta.correlation_id, first.meta.correlation_id);
+    assert.equal(previous.meta.origin, 'owner');
+  }
+  for (const removed of ['hop', 'max_hops', 'root_project_id', 'chain']) {
+    assert.equal(Object.hasOwn(previous.meta, removed), false, removed);
+  }
 });
 
 // ---- Provenance, and the decision a sender cites ----
@@ -296,18 +285,6 @@ test('the sender is the scope the process was bound to, and the trigger source i
   assert.equal(projectMessageOriginOf([{ channel: 'internal', actor: 'console', text: 'x' }]), 'owner', '主人拍板的决策唤醒是主人的');
 });
 
-test('a thread carries its real source along instead of restarting as an internal one', async (t) => {
-  const { f, caller, target } = projects(t);
-  const third = f.ledger.createProject({ name: '丙项目', loginMode: 'all' }, USER);
-  const first = deliveredBy(f, caller, target, '同步一件事');
-  // The hop that forwards it is a turn of the receiving project; whatever set that project going
-  // is not the thread's source, so the source travels with the thread unchanged.
-  const second = deliveredBy(f, target, third, '继续', { ...ROUTER, messageId: first.row.id });
-  assert.equal(second.meta.origin, first.meta.origin);
-  assert.equal(second.meta.root_project_id, caller);
-  assert.equal(second.meta.thread_id, first.meta.thread_id);
-});
-
 test('a decision the sender cites is verified by the ledger, and a foreign or task-level one is refused', async (t) => {
   const { f, caller, target, send } = projects(t);
   const mine = f.ledger.openProjectDecision(caller, {
@@ -344,7 +321,7 @@ test('the message lands in the receiving project\'s inbox on its own channel, wi
   const sent = await send({ project: target, message: '乙项目这周的排期是什么？\n期望回答：里程碑与风险', summary: '周排期' });
   assert.equal(sent.isError, false, sent.text);
   const payload = delivered(sent);
-  assert.deepEqual([payload.pending_confirmation, payload.hop, payload.max_hops, payload.origin], [false, 1, 3, 'owner']);
+  assert.deepEqual([payload.pending_confirmation, payload.origin], [false, 'owner']);
   const row = message(f, payload.message_id!);
   assert.deepEqual(
     [row.channel, row.direction, row.state, row.project_id, row.lead_id, row.actor, row.task_id, row.basis],
@@ -355,8 +332,9 @@ test('the message lands in the receiving project\'s inbox on its own channel, wi
   assert.ok(row.text.includes('期望回答：里程碑与风险'), '期望回答要点随消息送达');
   assert.match(row.text, /处理边界/);
   assert.match(row.text, /主人对话触发/);
-  assert.match(row.text, /第 1\/3 跳/);
-  assert.match(row.text, /可以调用 message_project 回问发起方/);
+  assert.doesNotMatch(row.text, /第 \d+\/\d+ 跳|只读边界/);
+  assert.match(row.text, /答复会自动回到/);
+  assert.match(row.text, /无需再发客套消息/);
   assert.equal(projectMessageMetaOf(row.text)!.summary, '周排期');
   assert.equal(fromOwner(PROJECT_MESSAGE_CHANNEL), false, '跨项目消息不是主人说的话');
   const blocks = sent.result.content as { text: string }[];
@@ -366,9 +344,11 @@ test('the message lands in the receiving project\'s inbox on its own channel, wi
 });
 
 test('a read-only delivery says so in the same banner the receiving Router reads', async (t) => {
-  const { f, caller, target, policy } = projects(t);
+  const { f, caller, target, policy, ownerMessageId } = projects(t);
   policy({ projects: { [target]: 'read_only' } });
-  const { row } = deliveredBy(f, caller, target);
+  const { row, meta } = deliveredBy(f, caller, target, '只读核查', { ...ROUTER, messageId: ownerMessageId });
+  assert.equal(meta.origin, 'owner');
+  assert.equal(meta.read_only, true);
   assert.match(row.text, /只读边界/);
   assert.match(row.text, /一律被机械拒绝/);
   assert.doesNotMatch(row.text, /处理边界/);
@@ -414,9 +394,9 @@ test('the read-only list is every tool this program has, and none of them twice'
 });
 
 test('a read-only cross-project turn keeps what it may read and loses every tool that changes anything', async (t) => {
-  const { tools, caller, target } = projects(t);
+  const { tools, target } = projects(t);
   const readOnly: CrossProjectTurn = {
-    origin: 'internal', fromProjectId: caller, fromProjectName: '甲项目', hop: 1, maxHops: 3, readOnly: true,
+    origin: 'external', readOnly: true,
   };
   const here = { projectId: target, crossProject: readOnly };
   const names = tools.namesFor(here);
@@ -437,19 +417,6 @@ test('a read-only cross-project turn keeps what it may read and loses every tool
   assert.doesNotMatch(wrongArgs.content[0]!.text, /只读模式/, '不是只读拒绝');
 });
 
-test('the hop ceiling hides and refuses message_project in the turn that reached it, without touching read tools', async (t) => {
-  const { tools, caller, target } = projects(t);
-  const here = {
-    projectId: target,
-    crossProject: { origin: 'owner', fromProjectId: caller, fromProjectName: '甲项目', hop: 3, maxHops: 3, readOnly: false } satisfies CrossProjectTurn,
-  };
-  assert.ok(!tools.namesFor(here).includes('message_project'), '静态隐藏');
-  const refused = await tools.call('message_project', { project: caller, message: '再传' }, ROUTER, here);
-  assert.equal(refused.isError, true);
-  assert.match(refused.content[0]!.text, /达到上限 3 跳/);
-  assert.ok(tools.namesFor(here).includes('create_task'), '到达跳数上限并不把回合变成只读');
-});
-
 test('the project\'s Router and its Domain Leads both get message_project, and the old tool is gone', (t) => {
   const { tools, caller } = projects(t);
   // A Domain Lead coordinates inside its own project; talking to another project is the same
@@ -465,7 +432,13 @@ test('the project\'s Router and its Domain Leads both get message_project, and t
 test('a project that asks to confirm gets a decision card instead of a woken Router, and the owner\'s answer delivers it', async (t) => {
   const { f, caller, target, send, policy } = projects(t);
   policy({ projects: { [target]: 'confirm' } });
-  const parked = delivered(await send({ project: target, message: '把接口对齐一下', summary: '接口对齐' }));
+  const externalId = f.ledger.receiveMessage({ channel: 'trigger', externalId: 'confirm-external', actor: 'inbound:calendar', text: '接口对齐请求', projectId: caller }).id;
+  const parked = delivered(await send(
+    { project: target, message: '把接口对齐一下', summary: '接口对齐' },
+    { projectId: caller },
+    { ...ROUTER, messageId: externalId },
+  ));
+  assert.equal(parked.origin, 'external');
   assert.equal(parked.pending_confirmation, true);
   assert.equal(parked.message_id, null);
   assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = ?`, PROJECT_MESSAGE_CHANNEL).length, 0, '主人拍板前不落地、不唤醒');
@@ -476,8 +449,8 @@ test('a project that asks to confirm gets a decision card instead of a woken Rou
   const question = (JSON.parse(card.questions_json) as { question: string; options: string[] }[])[0]!;
   assert.deepEqual(question.options, ['批准投递并执行', '仅只读答复', '拒绝']);
   assert.match(question.question, /甲项目/);
-  assert.match(question.question, /主人对话触发/);
-  assert.match(question.question, /第 1\/3 跳/);
+  assert.match(question.question, /外部触发/);
+  assert.doesNotMatch(question.question, /第 \d+\/\d+ 跳/);
   assert.match(question.question, /把接口对齐一下/);
 
   // 「批准投递并执行」: the message is delivered, and the owner's own word is behind it now.
@@ -493,15 +466,20 @@ test('a project that asks to confirm gets a decision card instead of a woken Rou
   assert.equal(f.peek(`SELECT 1 FROM message WHERE channel = 'internal' AND external_id LIKE 'approval_answer:%'`).length, 0);
 });
 
-test('the owner\'s other two answers narrow the delivery to read-only or refuse it with a回执 back to the sender', async (t) => {
+test('the owner\'s other two answers narrow the delivery to read-only or refuse it with a receipt back to the sender', async (t) => {
   const { f, caller, target, send, policy } = projects(t);
   policy({ projects: { [target]: 'confirm' } });
-  const onlyRead = delivered(await send({ project: target, message: '只读看一下', summary: '只读' }));
+  const externalId = f.ledger.receiveMessage({ channel: 'trigger', externalId: 'readonly-external', actor: 'inbound:calendar', text: '核对请求', projectId: caller }).id;
+  const onlyRead = delivered(await send(
+    { project: target, message: '只读看一下', summary: '只读' },
+    { projectId: caller },
+    { ...ROUTER, messageId: externalId },
+  ));
   const cardA = f.peek<{ id: string }>(`SELECT id FROM approval WHERE task_id IS NULL`)[0]!;
   f.ledger.answerApproval(cardA.id, ['仅只读答复'], 'user', 'console');
   const deliveredRow = f.peek<{ text: string }>(`SELECT text FROM message WHERE channel = ?`, PROJECT_MESSAGE_CHANNEL)[0]!;
   const metaA = projectMessageMetaOf(deliveredRow.text)!;
-  assert.deepEqual([metaA.origin, metaA.read_only], ['owner', true]);
+  assert.deepEqual([metaA.origin, metaA.read_only], ['external', true]);
   assert.match(deliveredRow.text, /只读边界/);
 
   const refused = delivered(await send({ project: target, message: '这条不要发', summary: '拒收' }));
@@ -666,6 +644,7 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   // A turn whose text carries 长回合 is held open by the stand-in CLI, so the admission can be
   // read while the turn really is under way; the interrupt is what ends it.
   const { f, host, settled } = hostSetup(t);
+  const tools = minimalTools(f.ledger);
   const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
   await host.start(1);
 
@@ -678,22 +657,41 @@ test('the turn that works a delivery is bound to what the Host stamped, not to w
   const owned = f.ledger.messageProject(caller, f.projectId, '长回合 请把排期同步进本项目', {}, { ...ROUTER, messageId: ownerId });
   host.kick();
   const ownerTurn = await admittedCrossProject(host, f.projectId, owned.message_id!);
-  assert.deepEqual(
-    [ownerTurn?.origin, ownerTurn?.readOnly, ownerTurn?.fromProjectId, ownerTurn?.fromProjectName, ownerTurn?.hop, ownerTurn?.maxHops],
-    ['owner', false, caller, '甲项目', 1, 3],
-  );
+  assert.deepEqual(ownerTurn, { origin: 'owner', readOnly: false });
   host.interrupt();
   await settled(owned.message_id!);
 
-  // An internal event set this one going: the same project, the same policy, a read-only turn.
-  const internalId = f.ledger.receiveMessage({ channel: 'internal', externalId: 'event-readonly', actor: 'runner', text: '任务结算', projectId: caller }).id;
+  // The same open project can act on an internal event.
+  const internalId = f.ledger.receiveMessage({ channel: 'internal', externalId: 'event-open', actor: 'runner', text: '任务结算', projectId: caller }).id;
   f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, internalId);
   const internal = f.ledger.messageProject(caller, f.projectId, '长回合 结算一下', {}, { ...ROUTER, messageId: internalId });
   host.kick();
   const internalTurn = await admittedCrossProject(host, f.projectId, internal.message_id!);
-  assert.deepEqual([internalTurn?.origin, internalTurn?.readOnly], ['internal', true]);
+  assert.deepEqual([internalTurn?.origin, internalTurn?.readOnly], ['internal', false]);
+  assert.doesNotMatch(f.ledger.getMessage(internal.message_id!).text, /只读边界/);
+  const internalScope = { projectId: f.projectId, crossProject: internalTurn };
+  assert.deepEqual(tools.namesFor(internalScope), tools.namesFor({ projectId: f.projectId }));
+  const written = await tools.call('create_task', { title: '内部触发的任务', goal: '同步排期' }, ROUTER, internalScope);
+  assert.equal(written.isError, undefined, written.content[0]!.text);
   host.interrupt();
   await settled(internal.message_id!);
+
+  const inboundId = f.ledger.receiveMessage({ channel: 'trigger', externalId: 'event-external', actor: 'inbound:calendar', text: '外部排期', projectId: caller }).id;
+  f.force(`UPDATE message SET state = 'processed' WHERE id = ?`, inboundId);
+  const external = f.ledger.messageProject(caller, f.projectId, '长回合 核对外部排期', {}, {
+    ...ROUTER, messageId: ownerId, messageIds: [ownerId, inboundId],
+  });
+  host.kick();
+  const externalTurn = await admittedCrossProject(host, f.projectId, external.message_id!);
+  assert.deepEqual([externalTurn?.origin, externalTurn?.readOnly], ['external', true]);
+  const externalScope = { projectId: f.projectId, crossProject: externalTurn };
+  for (const name of CROSS_PROJECT_WRITE_TOOLS) {
+    const refused = await tools.call(name, {}, ROUTER, externalScope);
+    assert.equal(refused.isError, true, name);
+    assert.match(refused.content[0]!.text, /只读模式/, name);
+  }
+  host.interrupt();
+  await settled(external.message_id!);
 });
 
 test('the delivery turn is read from this project, even while another project is held mid-turn', HOST, async (t) => {
@@ -718,7 +716,7 @@ test('the delivery turn is read from this project, even while another project is
   const sent = f.ledger.messageProject(caller, f.projectId, '长回合 把排期同步进本项目', {}, { ...ROUTER, messageId: held });
   host.kick();
   const turn = await admittedCrossProject(host, f.projectId, sent.message_id!);
-  assert.deepEqual([turn?.origin, turn?.readOnly, turn?.fromProjectId], ['owner', false, caller]);
+  assert.deepEqual(turn, { origin: 'owner', readOnly: false });
   host.interrupt();
   await settled(sent.message_id!);
 });
@@ -730,32 +728,31 @@ test('GET and PUT /api/settings/project-messaging carry the whole policy with wh
   const caller = f.ledger.createProject({ name: '甲项目', loginMode: 'all' }, USER);
   const target = f.ledger.createProject({ name: '乙项目', loginMode: 'all' }, USER);
   const body = async (response: Response) => (await response.json()) as {
-    policy: { enabled: boolean; maxHops: number; projects: Record<string, string> };
+    policy: { enabled: boolean; projects: Record<string, string> };
     projects: { id: string; name: string }[];
-    hop_limit: number;
   };
   const initial = await body(await get('/api/settings/project-messaging'));
-  assert.deepEqual(initial.policy, { enabled: true, maxHops: 3, projects: {} });
-  assert.equal(initial.hop_limit, PROJECT_MESSAGE_HOP_LIMIT);
+  assert.deepEqual(initial.policy, { enabled: true, projects: {} });
+  assert.equal(Object.hasOwn(initial, 'hop_limit'), false);
   assert.ok(initial.projects.some(({ id }) => id === caller) && initial.projects.some(({ id }) => id === target));
 
   const saved = await send('PUT', '/api/settings/project-messaging', {
-    enabled: true, maxHops: 4, projects: { [target]: 'confirm' },
+    enabled: true, projects: { [target]: 'confirm' },
   });
   assert.equal(saved.status, 200);
   const after = await body(saved);
-  assert.deepEqual(after.policy, { enabled: true, maxHops: 4, projects: { [target]: 'confirm' } });
+  assert.deepEqual(after.policy, { enabled: true, projects: { [target]: 'confirm' } });
   assert.deepEqual(f.ledger.getProjectMessagingPolicy().projects, { [target]: 'confirm' });
   // `open` is the default and is not written down.
   assert.deepEqual((await body(await send('PUT', '/api/settings/project-messaging', {
-    enabled: true, maxHops: 3, projects: { [target]: 'open' },
+    enabled: true, projects: { [target]: 'open' },
   }))).policy.projects, {});
   // What the service refuses, it refuses with its own words.
   for (const [what, value] of [
-    ['有不认识的字段', { enabled: true, maxHops: 3, projects: {}, mode: 'allowlist' }],
-    ['maxHops 应为', { enabled: true, maxHops: 0, projects: {} }],
-    ['入站策略只能是', { enabled: true, maxHops: 3, projects: { [target]: 'everything' } }],
-    ['projects 应为', { enabled: true, maxHops: 3, projects: [] }],
+    ['有不认识的字段', { enabled: true, projects: {}, mode: 'allowlist' }],
+    ['有不认识的字段：maxHops', { enabled: true, maxHops: 3, projects: {} }],
+    ['入站策略只能是', { enabled: true, projects: { [target]: 'everything' } }],
+    ['projects 应为', { enabled: true, projects: [] }],
   ] as [string, unknown][]) {
     const refused = await send('PUT', '/api/settings/project-messaging', value);
     assert.equal(refused.status, 400, what);
@@ -764,10 +761,10 @@ test('GET and PUT /api/settings/project-messaging carry the whole policy with wh
     assert.match(told.error, new RegExp(what));
   }
   // An entry naming a project nobody has is refused too, in the words of that check.
-  const missing = await send('PUT', '/api/settings/project-messaging', { enabled: true, maxHops: 3, projects: { '无此项目': 'off' } });
+  const missing = await send('PUT', '/api/settings/project-messaging', { enabled: true, projects: { '无此项目': 'off' } });
   assert.equal(missing.status, 400);
   assert.match(((await missing.json()) as { error: string }).error, /不存在的项目/);
-  assert.deepEqual(f.ledger.getProjectMessagingPolicy(), { enabled: true, maxHops: 3, projects: {} });
+  assert.deepEqual(f.ledger.getProjectMessagingPolicy(), { enabled: true, projects: {} });
 });
 
 test('the old page for the read-only ask is gone, rather than answering a second way', async (t) => {
@@ -844,13 +841,13 @@ test('a delivery a restart left in processing is answered as unverified, once pe
 test('the banner is one text, and both readers parse the same metadata line', () => {
   const meta: ProjectMessageMeta = {
     delivery_id: '01D', from_project_id: 'p-a', from_project_name: '甲', from_lead_id: null,
-    origin: 'external', hop: 2, max_hops: 3, thread_id: 'th', correlation_id: '01D',
-    root_project_id: 'p-a', chain: ['p-a', 'p-b'], summary: '摘要', verified_decision_id: null, read_only: true,
+    origin: 'external', thread_id: 'th', correlation_id: '01D',
+    summary: '摘要', verified_decision_id: null, read_only: true,
   };
   const text = projectMessageText(meta, '正文', null);
   assert.equal(projectMessageMetaOf(text)!.delivery_id, '01D');
   assert.equal(splitMessageMeta(text).body.trimEnd().split('\n').at(-1), '正文');
-  assert.match(text, /第 2\/3 跳/);
+  assert.doesNotMatch(text, /第 \d+\/\d+ 跳/);
   assert.match(text, /外部触发/);
   assert.match(text, /只读边界/);
 });

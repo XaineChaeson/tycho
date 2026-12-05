@@ -38,7 +38,7 @@ import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
 import {
-  PROJECT_MESSAGE_FANOUT_MAX,
+  PROJECT_MESSAGE_CLOSURE,
   PROJECT_MESSAGE_MAX_BYTES,
   PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
   type ProjectMessageOrigin,
@@ -72,16 +72,9 @@ export type { ToolResult } from './tool-schema.ts';
 // The project (and optional domain lead) a call was bound to (project-sessions §4, domain-leads §6):
 // derived strictly by the service from the process/turn token, never from anything the model sends.
 // A turn working another project's cross-project message carries what the Host itself stamped on
-// that message (project-sessions §4): the real source of the thread, how far it has come, and
-// whether this turn may change anything at all.
+// that message (project-sessions §4): where it came from and whether the target may act.
 export interface CrossProjectTurn {
   origin: ProjectMessageOrigin;
-  fromProjectId: string;
-  fromProjectName: string;
-  hop: number;
-  maxHops: number;
-  // Read-only because this project's own inbound policy says so, because the thread's real source
-  // is not the owner, or because the owner answered a `confirm` card with "read-only only".
   readOnly: boolean;
 }
 
@@ -174,7 +167,7 @@ export const CROSS_PROJECT_WRITE_TOOLS: ReadonlySet<string> = new Set([
 // answer arrives in this project's inbox by itself, so nothing in this turn waits for it.
 const MESSAGE_PROJECT_ASYNC_HINT =
   '[异步契约] 跨项目消息是异步的：对方项目处理完后，答复会自动回到本项目收件箱并唤醒你。本轮不要轮询、不要等待，可以继续推进其他无关事项。'
-  + '对方若在本轮先回复「已派发任务 xxx」，那条摘要就随投递回执立即回到你手里。';
+  + PROJECT_MESSAGE_CLOSURE;
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
 interface RouterTool {
@@ -2208,7 +2201,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'message_project',
-      description: `向另一个项目发一条跨项目消息（异步）：正常协作、信息同步、澄清与任务转交都走它。对方项目的负责人处理完后，答复会自动回到本项目收件箱并唤醒你，不要轮询或等待。只能发给别的项目；发不发得出去，取决于它在控制台「设置 › 跨项目协作」里的入站策略。每条消息都带 Host 从账本读出的真实触发源（主人对话触发 / 内部触发 / 外部触发），对方会照此决定本轮能做什么：只有「主人对话触发」才动写工具，其余一律只读。单回合最多 ${PROJECT_MESSAGE_FANOUT_MAX} 条；线程能走几跳由主人在控制台设的上限封顶。`,
+      description: `向另一个项目发消息，用于协作、信息同步、澄清和任务转交。能否投递由「设置 › 跨项目协作」的全局开关和对方的入站策略决定。Host 从账本判定触发源。外部入站或对方仅接收只读答复时，对方的写工具会被拒绝。对方回合结束后，答复会自动回到本项目收件箱并唤醒你，无需轮询或等待。${PROJECT_MESSAGE_CLOSURE}`,
       inputSchema: object({
         project: described('目标项目：项目 ID，或与项目列表里一字不差的名称（不能填本项目）'),
         message: described(`消息正文：要对方做什么、期望回答哪些要点（最多 ${PROJECT_MESSAGE_MAX_BYTES} 字节，UTF-8）`),
@@ -2231,8 +2224,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           target_project_name: res.target_project_name,
           target_inbound: res.target_inbound,
           origin: res.origin,
-          hop: res.hop,
-          max_hops: res.max_hops,
           thread_id: res.thread_id,
           message_id: res.message_id,
           verified_decision_id: res.verified_decision_id,
@@ -2310,22 +2301,15 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
-  // What a message to a third project would mean from here, or nothing when it is allowed.
   const crossProjectRefusal = (name: string, here: Scope): string | undefined => {
     const turn = here.crossProject;
-    if (turn === undefined) return undefined;
-    if (name === 'message_project' && turn.hop >= turn.maxHops) {
-      return `这条跨项目消息已经走到第 ${turn.hop} 跳，达到上限 ${turn.maxHops} 跳：不能再向第三个项目发 message_project。请直接答复这次消息。`;
-    }
-    if (!turn.readOnly || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
-    return `本回合在处理别的项目的跨项目消息，且处于只读模式（本项目入站策略为「仅只读」，或这条消息的触发源是「${
-      turn.origin === 'owner' ? '主人对话触发' : turn.origin === 'internal' ? '内部触发' : '外部触发'}」）：`
-      + `${name} 会写、派单或外发，被机械拒绝。只做只读查询并如实答复；确实需要写操作时用 ask_user 请主人拍板。`;
+    if (!turn?.readOnly || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
+    const reason = turn.origin === 'external' ? '外部入站' : '收件项目仅允许只读答复';
+    return `本回合在只读模式下处理跨项目消息（${reason}），${name} 会写、派单或外发，被机械拒绝。`
+      + '只做只读查询并如实答复。确实需要写操作时用 ask_user 请主人拍板。';
   };
   const allowedInScope = (name: string, here: Scope): boolean => {
-    // A turn working another project's message is offered only what it may actually do: never
-    // past the thread's hop budget, and nothing that changes anything while it is read-only. The
-    // same judgement stands at the call below, for a process holding an older `tools/list`.
+    // Apply the same gate to tool discovery and to calls from a process holding an older list.
     if (crossProjectRefusal(name, here) !== undefined) return false;
     const isLead = Boolean(here.leadId);
     if (isLead && PROJECT_ROUTER_ONLY_TOOLS.has(name)) return false;
