@@ -815,12 +815,10 @@ export interface SettingsPage {
 
 // How projects may message each other (shared/triggers.ts, project-sessions §4), read from and
 // written to `GET`/`PUT /api/settings/project-messaging`. `policy` is the whole document the
-// owner edits; `projects` is every project the table offers, archived and paused ones included,
-// and `hop_limit` is how far the service lets the owner set a thread to travel.
+// owner edits; `projects` is every project the table offers, archived and paused ones included.
 export interface ProjectMessagingConfig {
   policy: ProjectMessagePolicy;
   projects: { id: string; name: string }[];
-  hop_limit: number;
 }
 
 // One executor on a machine that came back by itself, as that machine's own client read it

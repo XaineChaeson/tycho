@@ -258,18 +258,18 @@ test('project settings enriches selected login rows and edits per-project dispat
 // patches this project's entry and writes the whole thing back — never the project's own record.
 test('project settings writes this project cross-project inbound policy into the host policy', async () => {
   const calls: Call[] = [];
-  let policy: { enabled: boolean; maxHops: number; projects: Record<string, string> } = { enabled: true, maxHops: 3, projects: { p2: 'read_only' } };
+  let policy: { enabled: boolean; projects: Record<string, string> } = { enabled: true, projects: { p2: 'read_only' } };
   const projects = [{ id: 'p1', name: '试跑' }, { id: 'p2', name: '行情研究' }];
   const { user } = open('#/projects/p1/settings', (call) => {
     if (call.method === 'GET' && call.path === '/api/projects') return { projects: [PROJECT] };
-    if (call.method === 'GET' && call.path === '/api/settings/project-messaging') return { policy, projects, hop_limit: 5 };
+    if (call.method === 'GET' && call.path === '/api/settings/project-messaging') return { policy, projects };
     if (call.method === 'GET' && call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {} };
     if (call.method === 'GET' && call.path === '/api/machines') return { machines: [], invites: [] };
     if (call.method === 'GET' && call.path === '/api/projects/p1/groups') return { bindings: [], discovered: [] };
     if (call.method === 'PUT' && call.path === '/api/settings/project-messaging') {
       calls.push(call);
       policy = call.body as typeof policy;
-      return { policy, projects, hop_limit: 5 };
+      return { policy, projects };
     }
     return undefined;
   });
@@ -283,14 +283,14 @@ test('project settings writes this project cross-project inbound policy into the
   await user.selectOptions(select, 'off');
   await waitFor(() => expect(calls).toEqual([{
     path: '/api/settings/project-messaging', method: 'PUT',
-    body: { enabled: true, maxHops: 3, projects: { p2: 'read_only', p1: 'off' } },
+    body: { enabled: true, projects: { p2: 'read_only', p1: 'off' } },
   }]));
   expect(await within(region).findByRole('status')).toHaveTextContent('已保存');
   // Back to the default: the entry is dropped rather than written as `open`.
   await user.selectOptions(within(region).getByRole('combobox', { name: '本项目的跨项目入站策略' }), 'open');
   await waitFor(() => expect(calls.at(-1)).toEqual({
     path: '/api/settings/project-messaging', method: 'PUT',
-    body: { enabled: true, maxHops: 3, projects: { p2: 'read_only' } },
+    body: { enabled: true, projects: { p2: 'read_only' } },
   }));
   expect(policy.projects.p1).toBeUndefined();
 });

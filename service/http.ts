@@ -48,7 +48,7 @@ import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
 import { DIRECTORY_FEED_PATH } from '../shared/project-directory.ts';
-import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, PROJECT_MESSAGE_HOP_LIMIT, type ProjectMessagePolicy, type RefusalReason } from '../shared/triggers.ts';
+import { INBOUND_KIND_ABOUT, INBOUND_KINDS, INBOUND_KIND_LABELS, INBOUND_REACH_LABELS, inboundReach, type ProjectMessagePolicy, type RefusalReason } from '../shared/triggers.ts';
 import type { GatewayStatus } from './gateway.ts';
 import { ulid } from './ids.ts';
 import type { WaitingLogin } from './dispatcher.ts';
@@ -5527,7 +5527,6 @@ export function createHttp(options: HttpOptions) {
   const projectMessagingPage = (policy: ProjectMessagePolicy) => ({
     policy,
     projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-    hop_limit: PROJECT_MESSAGE_HOP_LIMIT,
   });
 
   function attachStream({ request, response, url, outside, visitor }: Asked & { visitor: Visitor }): void {
