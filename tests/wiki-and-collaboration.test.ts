@@ -102,6 +102,9 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
     repo_path: repoDir,
     branch: 'main',
     description: '行情与集群共识 Wiki',
+    // This vault is about review: a proposal has to stay pending until it is approved. A new
+    // vault's own default is `auto_commit`; a test about approval says so itself.
+    defaultWritePolicy: 'propose',
   }, OWNER);
 
   assert.ok(sync);
@@ -265,6 +268,9 @@ LEGACY_DEPRECATED_TOKEN_XYZ
     name: 'GitHub 托管 Wiki',
     remote_url: remoteUrl,
     branch: 'main',
+    // This test approves a proposal and follows the push it triggers, so the vault has to hold
+    // one for review: a new vault's own default is `auto_commit` and would land it at once.
+    defaultWritePolicy: 'propose',
   }, OWNER);
   assert.equal(vault.remote_url, remoteUrl);
   assert.equal(vault.auto_push, true);

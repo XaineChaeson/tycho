@@ -6,7 +6,7 @@
 
 1. **知识只有一个存放处：主机数据目录里的 Git Markdown Wiki。** 默认 `<dataDir>/wiki/`，零配置：`service/wiki.ts` 的 `ensureDefaultVault` 在没有库时建库（默认名「本地 Wiki」，分支 `main`，`default_access: all_projects`，目录前缀 `global/`、`projects/{project_slug}/` 和 `index.md`、`SCHEMA.md`），写好骨架后提交；目录里已经有别的东西就报错，不覆盖。库可以绑一个远端仓库（`remote_url` 规范化后 clone，`auto_push` 决定提交后是否推送）。
 2. **页面就是 Git 里的 Markdown 文件。** 文首 frontmatter 写 `title`、`summary`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`loading`、`projects`、`machines`；`## My Notes` 和 `<!-- tycho:human-locked -->` 区块是主人手写、自动写入碰不得的人类锁定区（`shared/wiki.ts` 的 `extractHumanLockedSections`、`findViolatedHumanLockedSection`）。一次写入过四道门禁（§2），按页 CAS。
-3. **写策略按目录前缀决定。** `propose` 等主人审批，`auto_commit` 即时提交；最长前缀胜（`service/wiki.ts` 的 `pathPolicy`）。命中 `auto_commit` 的写入立刻成为一次 Git 提交，控制台一键 `Revert`（`revertCommit` 走 `git revert`）。全局常驻页和新页面的盲写一律 `propose`。
+3. **写策略按目录前缀决定，默认即时提交。** 新库的默认策略是 `auto_commit`（`service/wiki.ts` 的 `createVault` 在建库时给 `parsePolicy` 的 base 值，不是账本列的 `DEFAULT`——列默认值仍是 `propose`，只为不静默改写已有库）；`propose` 等主人审批，`auto_commit` 即时提交，最长前缀胜（`pathPolicy`）。命中 `auto_commit` 的写入立刻成为一次 Git 提交，控制台一键 `Revert`（`revertCommit` 走 `git revert`）。全局常驻页和已有页面的盲写一律 `propose`。
 4. **对外只有四个统一工具。** `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`，一份实现（`service/library.ts`）；Router、项目总控和 Worker 的 MCP 说的是同一套（`tycho wiki-mcp`，服务名 `tycho-wiki`）。读和写是两种授权（`shared/wiki.ts` 的 `WIKI_GRANTS`），复核轮只给 `read`（`service/http.ts` 的 `runKnowledgeMcpSpec`）。工具对着调用方绑定的项目授权，参数放不宽（`service/library.ts` 顶部）。
 5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、角色、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
 6. **出口按作用域和加载方式选。** 派给 Worker 的一轮用快照：常驻页正文进 brief，按需页只给目录，正文在没有 Wiki MCP 时才作为快照文件送达，技能按适用集合给（§4.1）。总控每开一个新执行器上下文拿一次常驻正文和其余页的目录（§4.2）；tycho 之外的会话经 `tycho-wiki` MCP 读（§4.3）。
@@ -107,7 +107,9 @@
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
 4. **页级 CAS。** 提交时核对请求给出的 `base_content_sha256` / `base_mutation_version`，以及基准提交（`base_commit`，默认当前 `published_commit`）中目标路径的 Git blob。同步与审批以该基准 blob 比较最新提交的同一路径。不同路径的提交可连续批准。同路径内容变化、删除或抢先创建时，提议过期，需要重读后提交。
 
-**写策略**由库的 `default_write_policy` 加 `write_rules_json` 决定：规则是 `{prefix, policy}` 列表，最长匹配前缀胜，`{project_slug}` 按项目展开（`pathPolicy`）。`propose` 等主人审批，`auto_commit` 即时提交。两种一律 `propose`：全局常驻页（`loading: resident` 且 `isGlobalWikiPage`），和没有带任何基准的盲写。
+**写策略**由库的 `default_write_policy` 加 `write_rules_json` 决定：规则是 `{prefix, policy}` 列表，最长匹配前缀胜，`{project_slug}` 按项目展开（`pathPolicy`）。建库时默认 `auto_commit`，`propose` 等主人审批。两种一律 `propose`：全局常驻页（`loading: resident` 且 `isGlobalWikiPage`），和没有带任何基准的盲写。
+
+控制台「修订提案」把待审批与历史提交分成两段，待审批多于一条时一次请求逐条走同一套页级 CAS（`approveProposals`，`POST /api/wiki/vaults/:id/proposals/approve`），每条各自报 `approved` / `stale` / `failed`：一条过期不影响其余路径的提议。
 
 `write_wiki` 的返回说明走了哪条路：`mode: committed` 带提交号和 `revertable: true`；`mode: proposed` 带提议编号和基准摘要。
 

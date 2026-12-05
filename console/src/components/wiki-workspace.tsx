@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import {
   WIKI_DEFAULT_ACCESS_LABELS,
@@ -42,6 +42,7 @@ import {
   stripDuplicateLeadingH1,
   wikiCitation,
   wikiPathRoom,
+  type WikiApprovalResult,
   type WikiDefaultAccess,
   type WikiLintIssue,
   type WikiLintReport,
@@ -50,7 +51,7 @@ import {
   type WikiProposal,
 } from '@shared/wiki.ts';
 import { Empty, Callout, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
-import { Markdown } from '@/components/markdown';
+import { Markdown, type WikiLinkResolver } from '@/components/markdown';
 import { VaultPolicyPanel } from '@/components/wiki-policy-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -64,8 +65,17 @@ import { useI18n } from '@/lib/i18n';
 import { PAGE, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { wikiPagePath } from '@/lib/wiki-path';
 
 type WorkspaceTab = 'docs' | 'policy' | 'access' | 'proposals' | 'patrol';
+
+// The proposals view in two segments: what still waits for a decision, and what was decided.
+type ProposalSegment = 'pending' | 'history';
+
+// How many decided proposals the history segment shows, newest first. Like the write panel's
+// change stream: enough to see what has been moving, bounded so a vault with years of traffic
+// does not become one endless page. The count on the segment says how many there are in all.
+const PROPOSAL_HISTORY_LIMIT = 30;
 
 const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | 'ended'> = {
   active: 'success',
@@ -254,6 +264,130 @@ function resolvePageLink(target: string, pages: readonly WikiPage[]): WikiPage |
     pages.find((p) => p.page_id === norm)
     ?? pages.find((p) => p.path.replace(/\.md$/i, '') === norm)
     ?? pages.find((p) => pageSlugName(p.path) === norm)
+  );
+}
+
+// Whether a page's whole text rides in every round it reaches. The badge that says so is a claim
+// about a round right now, so only an active page ever carries it: a draft, a disputed or a
+// deprecated page must not read as currently injected (its status badge says what it is).
+function pageIsInjected(page: Pick<WikiPage, 'loading' | 'status'>): boolean {
+  return page.loading === 'resident' && page.status === 'active';
+}
+
+// One row of the tree, shared by the folders and by the deprecated section, so the badge rule
+// above lives in exactly one place. `dimmed` is the deprecated section's quieter ink.
+function WikiPageRow({ page, active, todayIso, dimmed = false, note, onSelect }: {
+  page: WikiPage;
+  active: boolean;
+  todayIso: string;
+  dimmed?: boolean;
+  note?: ReactNode;
+  onSelect: (pageId: string) => void;
+}) {
+  const { t } = useI18n();
+  const overdue = page.status !== 'deprecated' && Boolean(page.review_after && page.review_after < todayIso);
+  return (
+    <li>
+      <button
+        type="button"
+        title={page.path}
+        aria-current={active ? 'true' : undefined}
+        onClick={() => onSelect(page.page_id)}
+        className={cn(
+          'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
+          active
+            ? '-ml-[11px] rounded-l-none border-l-2 border-primary bg-brand-soft/65 pl-[17px] text-brand-foreground'
+            : 'text-muted-foreground hover:bg-hover/65 hover:text-foreground',
+        )}
+      >
+        <span className={cn(
+          'line-clamp-2 text-[13px] leading-snug',
+          active ? 'font-medium text-foreground' : dimmed ? 'text-muted-foreground' : 'text-foreground/90',
+        )}
+        >
+          {page.title}
+        </span>
+        <span className="flex flex-wrap items-center gap-1.5 empty:hidden">
+          {page.status !== 'active' ? (
+            <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">
+              {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
+            </span>
+          ) : null}
+          {pageIsInjected(page) ? (
+            <span className="flex-none rounded bg-brand-soft px-1 text-[10px] text-brand-foreground">
+              {WIKI_LOADING_LABELS.resident}
+            </span>
+          ) : null}
+          {page.machines && page.machines.length > 0 ? (
+            <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+              {t('know.wiki.machinesBadge', { count: page.machines.length })}
+            </span>
+          ) : null}
+          {overdue ? (
+            <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
+              {t('know.wiki.overdueBadge')}
+            </span>
+          ) : null}
+        </span>
+        {note}
+      </button>
+    </li>
+  );
+}
+
+// Deprecated pages are history, not part of the working tree: they gather at the bottom behind
+// one disclosure, still openable, each saying what replaced it. It stays open by itself while
+// the page being read is one of them, or the reader would be looking at a row the tree hides.
+// "Open" is derived rather than toggled so a page opened from an address is always visible.
+function DeprecatedPages({ pages, allPages, selectedPageId, todayIso, open, onToggle, onSelect }: {
+  pages: readonly WikiPage[];
+  allPages: readonly WikiPage[];
+  selectedPageId: string | null;
+  todayIso: string;
+  open: boolean;
+  onToggle: () => void;
+  onSelect: (pageId: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="mt-1.5 border-t border-border/70 pt-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground transition-colors select-none hover:bg-hover/60 hover:text-foreground"
+      >
+        <ChevronRight
+          className={cn('size-3.5 flex-none transition-transform duration-150', open && 'rotate-90')}
+          aria-hidden="true"
+        />
+        <span className="min-w-0 flex-1 truncate text-left">{t('know.wiki.deprecatedSection', { count: pages.length })}</span>
+      </button>
+      {open ? (
+        <ul className="mt-1 ml-2.5 grid gap-0.5 border-l border-border/85 pl-2.5">
+          {pages.map((page) => {
+            const replacement = page.superseded_by ? resolvePageLink(page.superseded_by, allPages) : undefined;
+            return (
+              <WikiPageRow
+                key={page.page_id}
+                page={page}
+                active={page.page_id === selectedPageId}
+                todayIso={todayIso}
+                dimmed
+                onSelect={onSelect}
+                // The raw frontmatter value stays on the row as its title, so a replacement the
+                // page list cannot resolve is still readable exactly as it was written.
+                note={page.superseded_by ? (
+                  <span className="text-[11px] text-muted-foreground" title={page.superseded_by}>
+                    {t('know.wiki.deprecatedReplacedBy', { title: replacement ? replacement.title : page.superseded_by })}
+                  </span>
+                ) : null}
+              />
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -846,18 +980,20 @@ function VaultAccessPanel({
 
 function WikiProposalRow({
   proposal,
-  vaultName,
   onDecided,
 }: {
   proposal: WikiProposal;
-  vaultName: string;
   onDecided: (notice: string) => void;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  // The rejection reason is asked for after the owner says they are rejecting, so a pending card
+  // stays a card and not a form. Nothing is sent until 确认驳回.
+  const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const shortPath = proposal.path.split('/').pop() ?? proposal.path;
 
   async function decide(action: 'approve' | 'reject'): Promise<void> {
     setBusy(true);
@@ -871,6 +1007,7 @@ function WikiProposalRow({
         },
       );
       const shortCommit = (answer.proposal.applied_commit ?? '').slice(0, 8);
+      setRejecting(false);
       onDecided(
         action === 'approve'
           ? (answer.pushed
@@ -894,7 +1031,8 @@ function WikiProposalRow({
           {WIKI_PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}
         </Badge>
         <span className="text-sm font-semibold text-foreground wrap-anywhere">{proposal.title}</span>
-        <Mono className="text-[11px]">{`${vaultName}/${proposal.path}`}</Mono>
+        {/* The last path segment names the file; the whole vault/path stays on hover. */}
+        <Mono className="text-[11px] text-muted-foreground" title={proposal.path}>{shortPath}</Mono>
         <Button
           type="button"
           size="sm"
@@ -904,7 +1042,21 @@ function WikiProposalRow({
         >
           {expanded ? t('common.collapse') : t('common.expand')}
         </Button>
+        {proposal.status === 'pending' ? (
+          <>
+            <Button type="button" size="sm" variant="primary" className="h-7 text-xs" disabled={busy} onClick={() => void decide('approve')}>
+              <Check className="size-3.5" aria-hidden="true" />
+              {t('know.wiki.proposalApprove')}
+            </Button>
+            {rejecting ? null : (
+              <Button type="button" size="sm" variant="danger" className="h-7 text-xs" disabled={busy} onClick={() => setRejecting(true)}>
+                {t('know.wiki.proposalReject')}
+              </Button>
+            )}
+          </>
+        ) : null}
       </div>
+      {/* One muted line carries the provenance; the body and the rationale wait behind 展开. */}
       <p className="text-muted-foreground">
         {`${proposal.proposed_by} · `}
         {t('know.wiki.proposalBase', { commit: proposal.base_commit.slice(0, 8), version: proposal.base_mutation_version })}
@@ -915,18 +1067,8 @@ function WikiProposalRow({
       {proposal.status_reason ? (
         <p className="text-waiting-foreground wrap-anywhere">{proposal.status_reason}</p>
       ) : null}
-      {proposal.rationale ? (
-        <p className="text-foreground wrap-anywhere">{`${t('know.wiki.proposalRationale')}: ${proposal.rationale}`}</p>
-      ) : null}
-      {expanded ? (
-        <pre className={cn(PRE, 'max-h-72 overflow-y-auto text-xs')}>{proposal.new_content}</pre>
-      ) : null}
-      {proposal.status === 'pending' ? (
+      {rejecting ? (
         <div className="mt-1 flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="primary" disabled={busy} onClick={() => void decide('approve')}>
-            <Check className="size-3.5" aria-hidden="true" />
-            {t('know.wiki.proposalApprove')}
-          </Button>
           <Input
             aria-label={t('know.wiki.proposalRejectReasonPlaceholder')}
             placeholder={t('know.wiki.proposalRejectReasonPlaceholder')}
@@ -936,8 +1078,20 @@ function WikiProposalRow({
             className="h-8 max-w-xs text-xs"
           />
           <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void decide('reject')}>
-            {t('know.wiki.proposalReject')}
+            {t('know.wiki.proposalRejectConfirm')}
           </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setRejecting(false); setReason(''); }}>
+            {t('common.cancel')}
+          </Button>
+        </div>
+      ) : null}
+      {expanded ? (
+        <div className="grid gap-1.5">
+          <p className="font-mono text-[11px] text-muted-foreground wrap-anywhere">{proposal.path}</p>
+          {proposal.rationale ? (
+            <p className="text-foreground wrap-anywhere">{`${t('know.wiki.proposalRationale')}: ${proposal.rationale}`}</p>
+          ) : null}
+          <pre className={cn(PRE, 'max-h-72 overflow-y-auto text-xs')}>{proposal.new_content}</pre>
         </div>
       ) : null}
       {error ? <Problem role="alert">{error}</Problem> : null}
@@ -1052,6 +1206,13 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   const [searchHits, setSearchHits] = useState<WikiSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [copiedCite, setCopiedCite] = useState(false);
+  // A view filter, not a fact about the vault: deprecated pages fold back into their folders —
+  // and every count with them — only while 含已废弃 is on.
+  const [includeDeprecated, setIncludeDeprecated] = useState(false);
+  const [deprecatedOpen, setDeprecatedOpen] = useState(false);
+  const [proposalView, setProposalView] = useState<ProposalSegment>('pending');
+  const [batchApproving, setBatchApproving] = useState(false);
+  const [batchFailures, setBatchFailures] = useState<WikiApprovalResult[]>([]);
 
   const vaults = data?.vaults ?? [];
   const projects = data?.projects ?? [];
@@ -1095,7 +1256,14 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   });
   const pages = pagesQuery.data?.pages ?? [];
   const projectNames = useMemo(() => new Map(data?.projects.map(({ id, name }) => [id, name])), [data?.projects]);
-  const folderGroups = useMemo(() => groupPagesByLayer(pages, projectNames, t), [pages, projectNames, t]);
+  const activePages = useMemo(() => pages.filter((page) => page.status !== 'deprecated'), [pages]);
+  const deprecatedPages = useMemo(() => pages.filter((page) => page.status === 'deprecated'), [pages]);
+  // The rule for every count in the reader: a number always describes the rows the tree is
+  // showing, so 含已废弃 moves the deprecated pages into their folders and the counts with them.
+  // With it off the folders count active pages only and the disclosure at the bottom owns the
+  // deprecated ones; with it on there is nothing hidden, so the disclosure has nothing to own.
+  const treePages = includeDeprecated ? pages : activePages;
+  const folderGroups = useMemo(() => groupPagesByLayer(treePages, projectNames, t), [treePages, projectNames, t]);
   const detectedPrefixes = useMemo(() => detectFolderPrefixes(pages), [pages]);
   const pageById = useMemo(() => new Map(pages.map(page => [page.page_id, page])), [pages]);
   const pageByPath = useMemo(() => new Map(pages.map(page => [page.path, page])), [pages]);
@@ -1106,6 +1274,10 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     setSearchInput('');
     setSelectedPageId(null);
     setSubTab('docs');
+    setIncludeDeprecated(false);
+    setDeprecatedOpen(false);
+    setProposalView('pending');
+    setBatchFailures([]);
   }, [activeVault?.id]);
 
   useEffect(() => {
@@ -1153,15 +1325,53 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     () => (displayBody ? extractWikiHeadings(displayBody) : []),
     [displayBody],
   );
+  // A page with no H2/H3 has nothing to outline: the third column is not reserved, so the reading
+  // column gets its width instead of a bordered strip of nothing.
+  const hasToc = tocHeadings.length > 0;
 
   const vaultProposals = useMemo(
     () => (activeVault ? proposals.filter((p) => p.vault_id === activeVault.id) : proposals),
     [proposals, activeVault],
   );
-  const pendingProposalCount = useMemo(
-    () => vaultProposals.filter((p) => p.status === 'pending').length,
+  const pendingProposals = useMemo(
+    () => vaultProposals.filter((p) => p.status === 'pending'),
     [vaultProposals],
   );
+  const pendingProposalCount = pendingProposals.length;
+  // 历史记录 is every proposal that is no longer pending, newest decision first. Bounded so a
+  // vault with years of traffic does not become one endless page; the segment's own count and
+  // the truncation note say so honestly.
+  const historyProposals = useMemo(
+    () => vaultProposals
+      .filter((p) => p.status !== 'pending')
+      .sort((a, b) => (b.decided_at ?? b.created_at).localeCompare(a.decided_at ?? a.created_at))
+      .slice(0, PROPOSAL_HISTORY_LIMIT),
+    [vaultProposals],
+  );
+  const historyProposalCount = vaultProposals.length - pendingProposals.length;
+
+  // A `[[wikilink]]` in the body, resolved against the pages this vault has loaded. The label is
+  // the alias when one was written and the page's own title otherwise; a target that is not
+  // loaded stays the plain text it was typed as, not a link to nowhere. A deprecated target still
+  // opens, but says so first, so nobody follows it believing it is current. The callback's
+  // identity is the memo key of the whole body render, so the deps are exactly what it reads.
+  const resolveWikiLink = useCallback<WikiLinkResolver>((link) => {
+    const page = resolvePageLink(link.target, pages);
+    if (!page) return { label: link.label, tone: 'missing' };
+    const label = link.label === link.target ? page.title : link.label;
+    const vaultId = activeVault?.id;
+    const to = vaultId ? wikiPagePath(vaultId, page.page_id, null) : undefined;
+    if (page.status !== 'deprecated') return { label, to };
+    const replacement = page.superseded_by ? resolvePageLink(page.superseded_by, pages) : undefined;
+    return {
+      label,
+      to,
+      tone: 'deprecated',
+      hint: replacement
+        ? t('know.wiki.wikiLinkDeprecatedHint', { title: replacement.title })
+        : t('know.wiki.wikiLinkDeprecatedNoReplacement'),
+    };
+  }, [pages, activeVault?.id, t]);
 
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -1297,6 +1507,35 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     }
   }
 
+  // One request for every proposal waiting in the view: the service walks the same per-page CAS
+  // path a single approval takes and reports each outcome, so one stale page never blocks the
+  // rest. The outcomes the owner has to act on stay visible until the list is refreshed.
+  async function handleApproveAll(): Promise<void> {
+    const ids = pendingProposals.map((proposal) => proposal.id);
+    if (!activeVault || ids.length < 2) return;
+    setBatchApproving(true);
+    setBatchFailures([]);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const answer = await post<{ results: WikiApprovalResult[] }>(
+        `/api/wiki/vaults/${encodeURIComponent(activeVault.id)}/proposals/approve`,
+        { ids },
+      );
+      const failed = answer.results.filter((result) => result.outcome !== 'approved');
+      if (failed.length === 0) {
+        setNotice(t('know.wiki.proposalsApprovedAllNotice', { count: answer.results.length }));
+      } else {
+        setBatchFailures(failed);
+      }
+      refreshAll();
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setBatchApproving(false);
+    }
+  }
+
   async function handleDeleteVault(vault: WikiVaultSummary): Promise<void> {
     setActionError(null);
     try {
@@ -1348,6 +1587,8 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
       {/* Compact single-row workspace toolbar: Vault switcher + Host global patrol + Add Vault */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {/* One vault says its name in the frame below: this row keeps only the switcher, so the
+              page lead above is not said a second time (and does not wrap differently). */}
           {vaults.length > 1 ? (
             <nav aria-label={t('know.wiki.vaultsAria')} className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-raised/60 p-0.5">
               {vaults.map((vault) => {
@@ -1378,9 +1619,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                 );
               })}
             </nav>
-          ) : (
-            <p className="text-xs text-muted-foreground">{t('know.wiki.lead')}</p>
-          )}
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1554,7 +1793,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
             {/* Clean Sub-Nav Bar inside the active Vault */}
             <nav aria-label={t('know.wiki.subnavAria')} className="-mb-px flex gap-1 overflow-x-auto border-t border-border/60 pt-1">
               {([
-                { id: 'docs', label: t('know.wiki.tabDocs'), count: pages.length, tone: 'plain' as const },
+                { id: 'docs', label: t('know.wiki.tabDocs'), count: treePages.length, tone: 'plain' as const },
                 { id: 'policy', label: t('know.wiki.tabPolicy'), count: (activeVault.writeRules ?? []).length, tone: 'plain' as const },
                 { id: 'access', label: t('know.wiki.tabAccess'), count: activeVault.grants.length, tone: 'plain' as const },
                 { id: 'proposals', label: t('know.wiki.tabProposals'), count: pendingProposalCount, tone: 'waiting' as const },
@@ -1595,9 +1834,17 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
 
           {/* Sub-View 1: Editorial Documentation Reader */}
           {subTab === 'docs' ? (
-            <div className="grid grid-cols-1 shell:grid-cols-[276px_minmax(0,1fr)] xwide:grid-cols-[276px_minmax(0,1fr)_208px]">
+            /* Three panes only where three fit. The tree is sized as a share of the window (22vw,
+               floored and capped) so the leftover width lands in the reader instead of beside it;
+               the TOC joins at xwide, where the arithmetic still leaves the article its 62–80
+               character measure. Between `wide` and `xwide` a third column would push the
+               article under that measure, so the two panes share the whole width. */
+            <div className={cn(
+              'grid grid-cols-1 wide:grid-cols-[clamp(248px,22vw,320px)_minmax(0,1fr)]',
+              hasToc && 'xwide:grid-cols-[clamp(248px,22vw,320px)_minmax(0,1fr)_224px]',
+            )}>
               {/* Left Sticky Navigation Rail: Inline FTS5 Search + Layered Semantic Folder Tree */}
-              <aside className="flex flex-col border-b border-border bg-raised/35 shell:border-r shell:border-b-0">
+              <aside className="flex flex-col border-b border-border bg-raised/35 wide:border-r wide:border-b-0">
                 <form
                   role="search"
                   aria-label={t('know.wiki.searchAria')}
@@ -1622,6 +1869,16 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                     {t('know.wiki.searchBtn')}
                   </Button>
                 </form>
+
+                {/* The only control that changes what the tree holds: it rides under the search
+                    box so the counts in the tree and this switch are read together. It appears
+                    only when there is something to include. */}
+                {deprecatedPages.length > 0 ? (
+                  <label className="flex cursor-pointer items-center gap-1.5 border-b border-border/70 px-3 py-1.5 text-[11px] text-muted-foreground select-none">
+                    <Checkbox checked={includeDeprecated} onChange={(e) => setIncludeDeprecated(e.target.checked)} />
+                    <span>{t('know.wiki.includeDeprecated')}</span>
+                  </label>
+                ) : null}
 
                 {searchHits !== null ? (
                   <div className="grid gap-1.5 border-b border-border/70 bg-background/70 p-2.5 text-xs">
@@ -1665,7 +1922,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                   </div>
                 ) : null}
 
-                <nav aria-label={t('know.wiki.pagesTitle')} className="wiki-tree flex-1 overflow-y-auto p-2.5 shell:max-h-[72vh]">
+                <nav aria-label={t('know.wiki.pagesTitle')} className="wiki-tree flex-1 overflow-y-auto p-2.5 wide:max-h-[72vh]">
                   {pages.length === 0 ? (
                     <Note className="px-2 py-3 text-xs">{t('know.wiki.noPages')}</Note>
                   ) : (
@@ -1677,54 +1934,28 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                           selectedPageId={selectedPageId}
                           divided={groupIndex > 0}
                         >
-                          {group.pages.map((page) => {
-                            const active = page.page_id === selectedPageId;
-                            const overdue = page.status !== 'deprecated' && Boolean(page.review_after && page.review_after < todayIso);
-                            return (
-                              <li key={page.page_id}>
-                                <button
-                                  type="button"
-                                  title={page.path}
-                                  aria-current={active ? 'true' : undefined}
-                                  onClick={() => setSelectedPageId(page.page_id)}
-                                  className={cn(
-                                    'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
-                                    active
-                                      ? '-ml-[11px] rounded-l-none border-l-2 border-primary bg-brand-soft/65 pl-[17px] text-brand-foreground'
-                                      : 'text-muted-foreground hover:bg-hover/65 hover:text-foreground',
-                                  )}
-                                >
-                                  <span className={cn('line-clamp-2 text-[13px] leading-snug', active ? 'font-medium text-foreground' : 'text-foreground/90')}>
-                                    {page.title}
-                                  </span>
-                                  <span className="flex flex-wrap items-center gap-1.5 empty:hidden">
-                                    {page.status !== 'active' ? (
-                                      <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                                        {WIKI_PAGE_STATUS_LABELS[page.status] ?? page.status}
-                                      </span>
-                                    ) : null}
-                                    {page.loading === 'resident' ? (
-                                      <span className="flex-none rounded bg-brand-soft px-1 text-[10px] text-brand-foreground">
-                                        {WIKI_LOADING_LABELS.resident}
-                                      </span>
-                                    ) : null}
-                                    {page.machines && page.machines.length > 0 ? (
-                                      <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
-                                        {t('know.wiki.machinesBadge', { count: page.machines.length })}
-                                      </span>
-                                    ) : null}
-                                    {overdue ? (
-                                      <span className="flex-none rounded bg-waiting-soft px-1 text-[10px] text-waiting-foreground">
-                                        {t('know.wiki.overdueBadge')}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              </li>
-                            );
-                          })}
+                          {group.pages.map((page) => (
+                            <WikiPageRow
+                              key={page.page_id}
+                              page={page}
+                              active={page.page_id === selectedPageId}
+                              todayIso={todayIso}
+                              onSelect={setSelectedPageId}
+                            />
+                          ))}
                         </WikiFolder>
                       ))}
+                      {!includeDeprecated && deprecatedPages.length > 0 ? (
+                        <DeprecatedPages
+                          pages={deprecatedPages}
+                          allPages={pages}
+                          selectedPageId={selectedPageId}
+                          todayIso={todayIso}
+                          open={deprecatedOpen || deprecatedPages.some((page) => page.page_id === selectedPageId)}
+                          onToggle={() => setDeprecatedOpen((open) => !open)}
+                          onSelect={setSelectedPageId}
+                        />
+                      ) : null}
                     </div>
                   )}
                 </nav>
@@ -1771,10 +2002,14 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                             {t('know.wiki.lockedBadge', { count: detail.locked_sections.length })}
                           </Badge>
                         ) : null}
-                        {/* Whether this page's whole text rides in every round it reaches. */}
-                        <Badge tone={detail.loading === 'resident' ? 'running' : 'plain'}>
-                          {WIKI_LOADING_LABELS[detail.loading ?? 'on_demand']}
-                        </Badge>
+                        {/* Whether this page's whole text rides in every round it reaches — the
+                            same rule as the tree's: only an active page is ever said to be
+                            injected, so a deprecated page cannot read as current. */}
+                        {detail.status === 'active' ? (
+                          <Badge tone={detail.loading === 'resident' ? 'running' : 'plain'}>
+                            {WIKI_LOADING_LABELS[detail.loading ?? 'on_demand']}
+                          </Badge>
+                        ) : null}
                       </div>
 
                       {/* Quiet structured Frontmatter Property Strip */}
@@ -1838,7 +2073,7 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
 
                     {/* Editorial Markdown Body */}
                     <div className="mt-6 min-w-0">
-                      <Markdown text={displayBody} className="wiki-prose" headingAnchorPrefix={headingPrefix} />
+                      <Markdown text={displayBody} className="wiki-prose" headingAnchorPrefix={headingPrefix} wikiLink={resolveWikiLink} />
                     </div>
 
                     {/* Bidirectional Knowledge Graph Footer */}
@@ -1905,9 +2140,9 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                 )}
               </article>
 
-              {/* Right Sticky In-Page TOC (H2 + H3, desktop xwide) */}
-              <aside className="hidden border-l border-border/70 bg-background px-4 py-6 xwide:block">
-                {tocHeadings.length > 0 ? (
+              {/* Right Sticky In-Page TOC (H2 + H3, desktop xwide), only when the page has one */}
+              {hasToc ? (
+                <aside className="hidden border-l border-border/70 bg-background px-4 py-6 xwide:block">
                   <nav aria-label={t('know.wiki.tocAria')} className="sticky top-4 grid gap-2">
                     <div className="text-xs font-semibold text-foreground">{t('know.wiki.tocTitle')}</div>
                     <ul className="grid gap-1 border-l border-border/70 pl-2.5">
@@ -1932,8 +2167,8 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                       ))}
                     </ul>
                   </nav>
-                ) : null}
-              </aside>
+                </aside>
+              ) : null}
             </div>
           ) : null}
 
@@ -1960,29 +2195,92 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
 
           {/* Sub-View 3: Pending & Historical Proposals */}
           {subTab === 'proposals' ? (
-            <section aria-label={t('know.wiki.proposalsTitle')} className="grid max-w-4xl gap-3.5 p-5 sm:p-6">
-              <div className="flex items-center justify-between gap-2">
+            <section aria-label={t('know.wiki.proposalsTitle')} className="grid max-w-5xl gap-3.5 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.proposalsTitle')}</h3>
-                <span className="text-xs text-muted-foreground tabular-nums">{vaultProposals.length}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* A queue-level action, on the row that names the queue: it belongs to the queue
+                      view, not to the history beside it. */}
+                  {proposalView === 'pending' && pendingProposals.length > 1 ? (
+                    <Button type="button" size="sm" variant="primary" disabled={batchApproving} onClick={() => void handleApproveAll()}>
+                      <Check className="size-3.5" aria-hidden="true" />
+                      {batchApproving
+                        ? t('know.wiki.proposalsApprovingAll')
+                        : t('know.wiki.proposalsApproveAll', { count: pendingProposals.length })}
+                    </Button>
+                  ) : null}
+                  {/* Segmented, the same two-way switch the write panel uses: this is a view inside
+                      one sub-view, so the sub-nav's own tab affordance belongs to the level above. */}
+                  <Segmented
+                    label={t('know.wiki.proposalsViewAria')}
+                    value={proposalView}
+                    options={[
+                      { value: 'pending' as const, label: t('know.wiki.proposalsPendingTab', { count: pendingProposalCount }) },
+                      { value: 'history' as const, label: t('know.wiki.proposalsHistoryTab', { count: historyProposalCount }) },
+                    ]}
+                    onChange={setProposalView}
+                  />
+                </div>
               </div>
-              {vaultProposals.length > 0 ? (
-                <Rows>
-                  <ul className="divide-y divide-border">
-                    {vaultProposals.map((proposal) => (
-                      <WikiProposalRow
-                        key={proposal.id}
-                        proposal={proposal}
-                        vaultName={activeVault.name}
-                        onDecided={(msg) => {
-                          setNotice(msg);
-                          refreshAll();
-                        }}
-                      />
-                    ))}
-                  </ul>
-                </Rows>
+
+              {proposalView === 'pending' ? (
+                <>
+                  {/* A batch that could not take every proposal says which ones were left behind
+                      and why; the lists below have already been refreshed. */}
+                  {batchFailures.length > 0 ? (
+                    <Callout tone="failed" title={t('know.wiki.proposalsBatchFailed', { count: batchFailures.length })}>
+                      <ul className="mt-1 grid gap-0.5 text-xs">
+                        {batchFailures.map((result) => (
+                          <li key={result.id}>
+                            <span className="font-medium text-foreground">{result.title}</span>
+                            {': '}
+                            <span>{result.reason ?? t('know.wiki.proposalsBatchFailedUnknown')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </Callout>
+                  ) : null}
+                  {pendingProposals.length === 0 ? (
+                    <Note className="text-xs">{t('know.wiki.proposalsEmpty')}</Note>
+                  ) : (
+                    <Rows>
+                      <ul className="divide-y divide-border">
+                        {pendingProposals.map((proposal) => (
+                          <WikiProposalRow
+                            key={proposal.id}
+                            proposal={proposal}
+                            onDecided={(msg) => {
+                              setNotice(msg);
+                              refreshAll();
+                            }}
+                          />
+                        ))}
+                      </ul>
+                    </Rows>
+                  )}
+                </>
+              ) : historyProposals.length === 0 ? (
+                <Note className="text-xs">{t('know.wiki.proposalsHistoryEmpty')}</Note>
               ) : (
-                <Note className="text-xs">{t('know.wiki.proposalsEmpty')}</Note>
+                <>
+                  <Rows>
+                    <ul className="divide-y divide-border">
+                      {historyProposals.map((proposal) => (
+                        <WikiProposalRow
+                          key={proposal.id}
+                          proposal={proposal}
+                          onDecided={(msg) => {
+                            setNotice(msg);
+                            refreshAll();
+                          }}
+                        />
+                      ))}
+                    </ul>
+                  </Rows>
+                  {historyProposalCount > PROPOSAL_HISTORY_LIMIT ? (
+                    <Note className="text-xs">{t('know.wiki.proposalsTruncated', { limit: PROPOSAL_HISTORY_LIMIT })}</Note>
+                  ) : null}
+                </>
               )}
             </section>
           ) : null}

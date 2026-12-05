@@ -17,11 +17,11 @@ const access = {
     effective_path_prefixes: ['global/', 'projects/p1/'], all_shared_paths: false,
     grant: { can_propose: false, read_all_rooms: false }, own_room_writable: true,
     write_policy: 'propose', write_rules: [{ prefix: 'projects/p1/', policy: 'auto_commit' }],
-    page_count: 4,
-    resident: [{ page_id: 'guide', path: 'global/guide.md', title: '维护约定', summary: '值班交接', cite: 'wiki:v1/guide@01234567' }],
+    page_count: 3,
+    resident: [{ page_id: 'guide', path: 'global/guide.md', title: '维护约定', summary: '值班交接', cite: 'wiki:v1/guide@01234567', loading: 'resident', status: 'active', review_after: null, bytes: 1900, machines: null }],
     on_demand_pages: [
-      { page_id: 'deploy', path: 'global/deploy.md', title: '发布流程', summary: '灰度到全量', cite: 'wiki:v1/deploy@01234567', machines: null },
-      { page_id: 'probe', path: 'global/probe.md', title: '探针手册', summary: '只给设备间', cite: 'wiki:v1/probe@01234567', machines: ['lab-2'] },
+      { page_id: 'deploy', path: 'global/deploy.md', title: '发布流程', summary: '灰度到全量', cite: 'wiki:v1/deploy@01234567', loading: 'on_demand', status: 'active', review_after: null, bytes: 700, machines: null },
+      { page_id: 'probe', path: 'global/probe.md', title: '探针手册', summary: '只给设备间', cite: 'wiki:v1/probe@01234567', loading: 'on_demand', status: 'active', review_after: null, bytes: 300, machines: ['lab-2'] },
     ],
     on_demand: 2, sync_error: false, push_error: true,
   }],
@@ -118,20 +118,23 @@ test('the context tab shows the effective Wiki with readable tags and a searchab
   expect(screen.getByRole('heading', { name: '有效 Wiki' })).toBeVisible();
   expect(wiki.getByRole('link', { name: '前往知识库管理' })).toHaveAttribute('href', '#/wiki');
   expect(wiki.getByText('工程手册')).toBeVisible();
-  expect(wiki.getByText('01234567')).toBeVisible();
-  expect(wiki.getByText(/按需 2/)).toBeVisible();
-  expect(wiki.getByText('推送失败')).toBeVisible();
-  expect(wiki.getByText('直接提交')).toBeVisible();
+  expect(wiki.getByText('可见 3 页 · 常驻 1 · 按需 2')).toBeVisible();
+  expect(wiki.getAllByText('推送失败').length).toBeGreaterThan(0);
 
-  // The project's own room is a readable tag, with the raw path kept on hover.
-  const ownRoom = wiki.getByText('本项目专属空间');
-  expect(ownRoom).toHaveAttribute('title', 'projects/p1/');
-  expect(wiki.getByText('global/')).toBeVisible();
+  // The summary counts bases and pages apart, each with the label of what it counts.
+  const band = wiki.getByText('知识库').closest('[data-slot="stat"]')!;
+  expect(band).toHaveTextContent('1');
+  expect(wiki.getByText('页面').closest('[data-slot="stat"]')).toHaveTextContent('3');
 
-  // Resident pages are open by default, at the frozen commit.
-  expect(wiki.getByRole('link', { name: '维护约定' })).toHaveAttribute('href', '#/wiki?vault=v1&page=guide&commit=' + commit);
-  expect(wiki.getByText('global/guide.md')).toBeVisible();
+  // Resident pages are open by default, at the frozen commit, and the card keeps the full path
+  // on hover rather than printing it.
+  const resident = wiki.getByRole('link', { name: '维护约定' });
+  expect(resident).toHaveAttribute('href', '#/wiki?vault=v1&page=guide&commit=' + commit);
+  expect(resident).toHaveAttribute('title', 'global/guide.md');
+  expect(wiki.getByText('guide.md')).toBeVisible();
   expect(wiki.getByText('值班交接')).toBeVisible();
+  // A page outside any project room is tagged as shared, not with the path that says so.
+  expect(within(resident.closest('[data-slot="wiki-page-card"]') as HTMLElement).getByText('共享')).toBeVisible();
 
   // A lead's resolved prefix is a titled link; a directory prefix keeps the raw string.
   expect(wiki.getByRole('link', { name: '交接规范' })).toHaveAttribute('href', '#/wiki?vault=v1&page=handover&commit=01234567');
@@ -140,10 +143,24 @@ test('the context tab shows the effective Wiki with readable tags and a searchab
   // The full on-demand list is here, each row at its frozen commit, and searchable.
   expect(wiki.getByRole('link', { name: '发布流程' })).toHaveAttribute('href', '#/wiki?vault=v1&page=deploy&commit=' + commit);
   expect(wiki.getByRole('link', { name: '探针手册' })).toHaveAttribute('href', '#/wiki?vault=v1&page=probe&commit=' + commit);
-  expect(wiki.getByText('指定机器：设备间')).toBeVisible();
   await user.type(wiki.getByRole('searchbox', { name: '筛选按需页面' }), '探针');
   expect(wiki.queryByRole('link', { name: '发布流程' })).toBeNull();
   expect(wiki.getByRole('link', { name: '探针手册' })).toBeVisible();
+
+  // This vault reported a push failure, so its authorization block is already open: the failure
+  // is visible without the owner opening anything.
+  const auth = wiki.getByText('授权与写策略').closest('details')!;
+  expect(auth).toHaveAttribute('open');
+  expect(wiki.getByText('直接提交')).toBeVisible();
+  expect(wiki.getByText(commit)).toBeVisible();
+  const ownRoom = wiki.getByText('本项目专属空间');
+  expect(ownRoom).toHaveAttribute('title', 'projects/p1/');
+  expect(wiki.getByText('global/')).toBeVisible();
+
+  // A machine-bound page says so in the drawer, where its detail lives.
+  await user.click(wiki.getByRole('button', { name: '预览「探针手册」的正文' }));
+  expect(within(await screen.findByRole('dialog')).getByText('指定机器')).toBeVisible();
+  expect(within(screen.getByRole('dialog')).getByText('设备间')).toBeVisible();
 });
 
 test('the skills section names hosts, native sync, and a local collision, and previews a SKILL.md', async () => {

@@ -647,7 +647,7 @@
   "sh.wiki.status.draft": "草稿",
   "sh.wiki.status.active": "生效中",
   "sh.wiki.status.disputed": "存在分歧",
-  "sh.wiki.status.deprecated": "已弃用",
+  "sh.wiki.status.deprecated": "已废弃",
   "sh.wiki.proposalStatus.pending": "待审批",
   "sh.wiki.proposalStatus.applied": "已合并提交",
   "sh.wiki.proposalStatus.rejected": "已驳回",

@@ -2,18 +2,38 @@
 // from the same fitting functions a round itself calls — what one role would actually be handed.
 // Nothing here is a second store: every field is derived by the service from the Wiki, the
 // dispatch scope and the machines at read time.
-import { useMemo, useState, type ReactNode } from 'react';
+//
+// The Wiki half answers the two questions a person actually asks of it: what knowledge does this
+// project carry right now, and what rides along in every round. Every count carries the label of
+// what it counts, a page shows its readable title and file name rather than a repository path,
+// and the low-frequency configuration waits inside a disclosure until it is needed.
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import type { ContextEffectiveMode, ContextPreview, ProjectKnowledgeAccess, SkillNativeSync } from '@shared/collaboration.ts';
-import { WIKI_LOADING_LABELS, WIKI_WRITE_POLICY_LABELS, parseWikiCitation } from '@shared/wiki.ts';
-import { Callout, CopyButton, Details, Fact, Facts, Mono, Note, PRE, Problem, Rows, SectionTitle } from '@/components/bits';
+import { BookOpen } from 'lucide-react';
+import type {
+  ContextEffectiveMode, ContextPreview, ContextWikiPage, ProjectKnowledgeAccess, SkillNativeSync,
+} from '@shared/collaboration.ts';
+import {
+  WIKI_LOADING_LABELS,
+  WIKI_PAGE_STATUS_LABELS,
+  WIKI_WRITE_POLICY_LABELS,
+  parseWikiCitation,
+  stripDuplicateLeadingH1,
+  wikiPathRoom,
+  type WikiPageStatus,
+} from '@shared/wiki.ts';
+import { Callout, Copyable, CopyButton, Details, Fact, Facts, Mono, Note, PRE, Problem, Rows, SectionTitle } from '@/components/bits';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
+import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
+import { Markdown, type WikiLinkResolver } from '@/components/markdown';
+import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { projectContextPreviewQuery, skillsQuery } from '@/lib/queries';
+import { PAGE, projectContextPreviewQuery, skillsQuery } from '@/lib/queries';
+import type { WikiPageDetail } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { wikiPagePath } from '@/lib/wiki-path';
 
@@ -21,8 +41,13 @@ type Vault = ProjectKnowledgeAccess['wiki_vaults'][number];
 type Skill = ProjectKnowledgeAccess['skills'][number];
 type Lead = ProjectKnowledgeAccess['lead_wiki_prefixes'][number];
 type Translate = ReturnType<typeof useI18n>['t'];
+type SourceFilter = 'all' | 'own' | 'shared';
+type OpenPage = { vault: Vault; page: ContextWikiPage };
 
 const manageLink = 'text-xs font-medium text-link hover:underline';
+const CARD = 'grid min-w-0 content-start gap-1.5 rounded-lg border px-3 py-2.5';
+// A list of knowledge items, read on a wide window as columns rather than one narrow strip.
+const CARD_GRID = 'grid min-w-0 gap-2 wide:grid-cols-2 xwide:grid-cols-3';
 
 // A citation is the only place a lead's resolved page carries its vault and commit: parse it back
 // to the reader's address so the link opens that page at the version the project reads it at.
@@ -72,8 +97,347 @@ function limitLabel(label: string, t: Translate): string {
   return label;
 }
 
+// Bytes as a person reads them. Local on purpose: this view is the only place in the console that
+// says how big a page or a whole knowledge base is, and it must not pull in a formatting package.
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1_000) return `${bytes} B`;
+  if (bytes < 10_000) return `${(bytes / 1_000).toFixed(1)} KB`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+// The last path segment: what a page is called on disk, without the repository path in front of
+// it. The room is taken off structurally by `wikiPathRoom` wherever the room matters, never by
+// pattern-matching the shape of a project id here.
+function fileName(path: string): string {
+  const segments = path.split('/');
+  return segments[segments.length - 1] || path;
+}
+
+// Whether a page lives in this project's own room, derived from the path's structure.
+function isOwnRoom(page: ContextWikiPage, projectId: string): boolean {
+  return wikiPathRoom(page.path) === projectId;
+}
+
+// Today at the resolution `review_after` is written in, read at call time: a page that was fresh
+// when the tab opened does not stay fresh.
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function statusTone(status: WikiPageStatus): BadgeTone {
+  if (status === 'deprecated') return 'ended';
+  if (status === 'disputed') return 'waiting';
+  return 'plain';
+}
+
+// Whether a `[[target]]` names this page: the ways a person writes a link are its page id, its
+// repository path with or without `.md`, and its bare file name. Nothing wider is guessed.
+function matchesWikiTarget(page: ContextWikiPage, target: string): boolean {
+  const raw = target.trim().replace(/^\/+/, '');
+  if (raw === '') return false;
+  const bare = raw.replace(/\.md$/i, '');
+  const path = page.path.replace(/^\/+/, '');
+  const base = fileName(path).replace(/\.md$/i, '');
+  return raw === page.page_id
+    || bare === page.page_id
+    || raw === path
+    || bare === path.replace(/\.md$/i, '')
+    || bare === base;
+}
+
+// Whether a lead's preferred prefixes reach a path. The service resolved each prefix against the
+// frozen tree, so a directory prefix ends in `/` and matches a subtree and a page prefix matches
+// its one path; a lead whose prefixes resolved to nothing covers nothing.
+function leadCovers(lead: Lead | undefined, path: string): boolean {
+  if (!lead) return false;
+  return lead.pages.some((entry) => (entry.path.endsWith('/') ? path.startsWith(entry.path) : path === entry.path));
+}
+
+// One label/value pair in the summary band. The label says what is counted, so a count of bases
+// and a count of pages can never be read as the same kind of number.
+function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span data-slot="stat" className="inline-flex items-baseline gap-1.5">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium tabular-nums text-foreground">{children}</span>
+    </span>
+  );
+}
+
+// What the Wiki half holds, in the order a person asks it: how many knowledge bases this project
+// reads, how many pages they carry, how many of those are injected every round, how much text
+// that is, how many skills sit beside it. A quiet row of pairs — no hero number, no accent, no
+// icon per figure.
+function SummaryBand({ access, projectId }: { access: ProjectKnowledgeAccess; projectId: string }) {
+  const { t } = useI18n();
+  // The preview section's own answer, read from the cache and never asked for here: the band may
+  // show the resident total against the budget that section already paid for, and adds nothing
+  // when no preview has been read yet.
+  const { data: preview } = useQuery({ ...projectContextPreviewQuery(projectId, { role: 'router' }), enabled: false });
+  const vaults = access.wiki_vaults;
+  // The effective page count: the vault's own `page_count` when the service answered one, and the
+  // resident + on-demand lists this payload carries when it did not. Both count pages, never bases.
+  const pages = vaults.reduce(
+    (total, vault) => total + (vault.page_count ?? vault.resident.length + vault.on_demand_pages.length),
+    0,
+  );
+  const resident = vaults.reduce((total, vault) => total + vault.resident.length, 0);
+  const bytes = vaults.reduce((total, vault) => total + vault.resident.reduce((sum, page) => sum + page.bytes, 0), 0);
+  const limit = preview?.limit_bytes ?? 0;
+  const percent = limit > 0 ? Math.min(100, Math.round((bytes / limit) * 100)) : null;
+  return (
+    <div data-slot="wiki-summary" className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-xs">
+        <Stat label={t('proj.collab.summaryBases')}>{vaults.length}</Stat>
+        <Stat label={t('proj.collab.summaryPages')}>{pages}</Stat>
+        <Stat label={t('proj.collab.summaryResident')}>{resident}</Stat>
+        <Stat label={t('proj.collab.summaryResidentBytes')}>{formatBytes(bytes)}</Stat>
+        <Stat label={t('proj.collab.summarySkills')}>{access.skills.length}</Stat>
+      </div>
+      {percent === null ? null : (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div
+            role="progressbar"
+            aria-label={t('proj.collab.summaryBudget')}
+            aria-valuenow={bytes}
+            aria-valuemin={0}
+            aria-valuemax={limit}
+            className="h-1 w-full max-w-64 overflow-hidden rounded-full bg-hover"
+          >
+            <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="tabular-nums">{t('proj.collab.summaryBudgetShare', { percent })}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// One page as an item of knowledge: what it is called, what it says in a line, where it comes
+// from, how big it is and whether it is still fresh. No repository path and no id: the full path
+// is one hover away and lives in the preview drawer. The title is a link; opening the text is a
+// sibling button, so no interactive thing sits inside another.
+function WikiPageCard({ page, vault, projectId, strong, onOpen }: {
+  page: ContextWikiPage;
+  vault: Vault;
+  projectId: string;
+  strong: boolean;
+  onOpen: (page: ContextWikiPage) => void;
+}) {
+  const { t } = useI18n();
+  const overdue = page.review_after !== null && page.status !== 'deprecated' && page.review_after < todayIso();
+  return (
+    <li
+      data-slot="wiki-page-card"
+      className={cn(CARD, strong ? 'border-border-strong bg-raised' : 'border-border bg-raised/40')}
+    >
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <Link
+          to={wikiPagePath(vault.id, page.page_id, vault.effective_commit)}
+          title={page.path}
+          className="min-w-0 font-medium text-link wrap-anywhere hover:underline"
+        >
+          {page.title}
+        </Link>
+        <Badge tone="plain">{isOwnRoom(page, projectId) ? t('proj.collab.sourceOwn') : t('proj.collab.sourceShared')}</Badge>
+        {page.status === 'active' ? null : <Badge tone={statusTone(page.status)}>{WIKI_PAGE_STATUS_LABELS[page.status]}</Badge>}
+      </div>
+      {/* Three lines at most: a page whose summary is a pasted table must not set the card's
+          height, and the whole text is one click away in the drawer. */}
+      {page.summary && <Note className="line-clamp-3 text-xs">{page.summary}</Note>}
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <Mono title={page.path} className="text-muted-foreground">{fileName(page.path)}</Mono>
+        <span className="tabular-nums">{formatBytes(page.bytes)}</span>
+        {page.review_after === null ? null : overdue
+          ? <span className="text-waiting-foreground">{t('proj.collab.reviewOverdue', { date: page.review_after })}</span>
+          : <span>{t('proj.collab.reviewDue', { date: page.review_after })}</span>}
+        <button
+          type="button"
+          aria-label={t('proj.collab.pagePreviewNamed', { title: page.title })}
+          onClick={() => onOpen(page)}
+          className="inline-flex flex-none items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs transition-colors duration-100 hover:bg-hover hover:text-foreground sm:ml-auto"
+        >
+          <BookOpen className="size-3.5" aria-hidden="true" />
+          {t('proj.collab.pagePreview')}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+// The on-demand catalogue, filtered by what the owner types and by where a page comes from (or
+// whose remit covers it). Every row is a page, so a filter never hides one behind a page of
+// results.
+function OnDemandGroup({ vault, projectId, leads, onOpen }: {
+  vault: Vault;
+  projectId: string;
+  leads: Lead[];
+  onOpen: (page: ContextWikiPage) => void;
+}) {
+  const { t } = useI18n();
+  const [query, setQuery] = useState('');
+  const [source, setSource] = useState<SourceFilter>('all');
+  const [leadId, setLeadId] = useState('');
+  const sourceSelectId = `project-wiki-source-${vault.id}`;
+  const leadSelectId = `project-wiki-lead-${vault.id}`;
+  const needle = query.trim().toLowerCase();
+  const lead = leadId === '' ? undefined : leads.find((entry) => entry.id === leadId);
+  const pages = vault.on_demand_pages.filter((page) => {
+    if (source === 'own' && !isOwnRoom(page, projectId)) return false;
+    if (source === 'shared' && isOwnRoom(page, projectId)) return false;
+    if (leadId !== '' && !leadCovers(lead, page.path)) return false;
+    return needle === '' || `${page.title} ${page.path} ${page.summary}`.toLowerCase().includes(needle);
+  });
+  return (
+    <div className="grid min-w-0 gap-2">
+      <h4 className="text-xs font-semibold text-muted-foreground">
+        {t('proj.collab.onDemandPages', { count: vault.on_demand_pages.length })}
+      </h4>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <Input
+          type="search"
+          aria-label={t('proj.collab.onDemandSearch')}
+          placeholder={t('proj.collab.onDemandSearch')}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          className="h-8 w-full max-w-56 text-xs"
+        />
+        <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground" htmlFor={sourceSelectId}>
+          <span>{t('proj.collab.filterSource')}</span>
+          <Select
+            id={sourceSelectId}
+            value={source}
+            onChange={(event) => setSource(event.target.value as SourceFilter)}
+            className="h-8 text-xs"
+          >
+            <Option value="all">{t('proj.collab.filterAll')}</Option>
+            <Option value="own">{t('proj.collab.sourceOwn')}</Option>
+            <Option value="shared">{t('proj.collab.sourceShared')}</Option>
+          </Select>
+        </label>
+        {leads.length === 0 ? null : (
+          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground" htmlFor={leadSelectId}>
+            <span>{t('proj.collab.filterLead')}</span>
+            <Select
+              id={leadSelectId}
+              value={leadId}
+              onChange={(event) => setLeadId(event.target.value)}
+              className="h-8 text-xs"
+            >
+              <Option value="">{t('proj.collab.filterAll')}</Option>
+              {leads.map((entry) => <Option key={entry.id} value={entry.id}>{entry.name}</Option>)}
+            </Select>
+          </label>
+        )}
+      </div>
+      {pages.length === 0 ? (
+        <Note className="text-xs">{t('proj.collab.onDemandSearchEmpty')}</Note>
+      ) : (
+        <ul className={CARD_GRID}>
+          {pages.map((page) => (
+            <WikiPageCard key={page.page_id} page={page} vault={vault} projectId={projectId} strong={false} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// One vault this project reads: what it is, what rides along every round, what is on demand, and —
+// folded away — how it is authorized and written to. Nothing is nested inside a card: the vault is
+// a block, and the pages are the bordered items.
+function VaultBlock({ vault, projectId, leads, onOpen }: {
+  vault: Vault;
+  projectId: string;
+  leads: Lead[];
+  onOpen: (page: ContextWikiPage) => void;
+}) {
+  const { t } = useI18n();
+  const failed = vault.sync_error || vault.push_error;
+  return (
+    <section aria-label={vault.name} className="grid min-w-0 gap-3">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h3 className="min-w-0 text-sm font-semibold wrap-anywhere">{vault.name}</h3>
+        {vault.is_default && <Badge tone="plain">{t('proj.collab.defaultVault')}</Badge>}
+        {vault.sync_error && <Badge tone="failed">{t('proj.collab.syncError')}</Badge>}
+        {vault.push_error && <Badge tone="failed">{t('proj.collab.pushError')}</Badge>}
+        {!vault.effective_commit && <Badge tone="waiting">{t('know.wiki.unsynced')}</Badge>}
+        {/* The per-vault breakdown, only when the service counted both halves itself: a line that
+            could disagree with the band above it is worse than no line. */}
+        {vault.page_count === null || vault.on_demand === null ? null : (
+          <span className="text-xs text-muted-foreground sm:ml-auto">
+            {t('proj.collab.pageCounts', { total: vault.page_count, resident: vault.resident.length, demand: vault.on_demand })}
+          </span>
+        )}
+      </div>
+
+      {/* What is injected every round, first and never folded: the owner has to see it at a glance. */}
+      <div className="grid min-w-0 gap-2">
+        <h4 className="text-sm font-semibold text-foreground">{t('proj.collab.residentPages', { count: vault.resident.length })}</h4>
+        {vault.resident.length === 0 ? (
+          <Note className="text-xs">{t('proj.collab.residentEmpty')}</Note>
+        ) : (
+          <ul className={CARD_GRID}>
+            {vault.resident.map((page) => (
+              <WikiPageCard key={page.page_id} page={page} vault={vault} projectId={projectId} strong onOpen={onOpen} />
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {vault.on_demand_pages.length > 0 && <OnDemandGroup vault={vault} projectId={projectId} leads={leads} onOpen={onOpen} />}
+
+      {/* Read/write facts are read once and then not again, so they wait here. A vault that failed
+          to sync or push opens itself and says so in the header: silent failure is what was wrong. */}
+      <Details
+        id={`project-wiki-access-${projectId}-${vault.id}`}
+        defaultOpen={failed}
+        lazy
+        title={(
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium text-foreground">{t('proj.collab.authTitle')}</span>
+            {vault.sync_error && <Badge tone="failed">{t('proj.collab.syncError')}</Badge>}
+            {vault.push_error && <Badge tone="failed">{t('proj.collab.pushError')}</Badge>}
+          </span>
+        )}
+      >
+        <Facts className="border-t border-border pt-2 text-xs">
+          <Fact label={t('proj.collab.readPrefixes')}>
+            <ReadPrefixes vault={vault} projectId={projectId}>
+              {vault.access_source === 'default_all' && <Badge tone="plain">{t('know.wiki.accessDefaultAllBadge')}</Badge>}
+            </ReadPrefixes>
+          </Fact>
+          <Fact label={t('proj.collab.writeAccess')}>
+            {vault.grant.can_propose ? t('proj.collab.grantedPaths') : vault.own_room_writable
+              ? t('proj.collab.ownRoom') : t('know.wiki.grantReadOnly')}
+          </Fact>
+          <Fact label={t('know.wiki.policyTitle')}>
+            <ul className="grid gap-1">
+              <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {t('know.wiki.policyDefaultLabel')} <Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[vault.write_policy]}</Badge>
+              </li>
+              {vault.write_rules.map((rule) => (
+                <li key={rule.prefix} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Mono>{rule.prefix}</Mono><Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[rule.policy]}</Badge>
+                </li>
+              ))}
+            </ul>
+          </Fact>
+          <Fact label={t('proj.collab.syncCommit')}>
+            {vault.effective_commit
+              ? <Copyable value={vault.effective_commit} />
+              : <Badge tone="waiting">{t('know.wiki.unsynced')}</Badge>}
+          </Fact>
+        </Facts>
+      </Details>
+    </section>
+  );
+}
+
 // A vault's effective readable paths. The project's own room is the one path the owner should not
-// have to read as a ULID: it is tagged, with the raw path kept on hover.
+// have to read as an id: it is tagged, with the raw path kept on hover.
 function ReadPrefixes({ vault, projectId, children }: { vault: Vault; projectId: string; children?: ReactNode }) {
   const { t } = useI18n();
   const ownRoom = `projects/${projectId}`;
@@ -92,143 +456,119 @@ function ReadPrefixes({ vault, projectId, children }: { vault: Vault; projectId:
   );
 }
 
-// The full on-demand catalogue, filtered by what the owner types: every row is a page, so the
-// filter never hides one behind a page of results.
-function OnDemandPages({ vault, machineName }: { vault: Vault; machineName: (id: string) => string }) {
+// The one page read left open: its rendered text, resolved `[[wikilinks]]` that switch the drawer
+// in place, and the facts that are too long for a card (the repository path, the machines).
+function DrawerBody({ vault, page, machineName, onOpen }: {
+  vault: Vault;
+  page: ContextWikiPage;
+  machineName: (id: string) => string;
+  onOpen: (page: ContextWikiPage) => void;
+}) {
   const { t } = useI18n();
-  const [query, setQuery] = useState('');
-  const needle = query.trim().toLowerCase();
-  const pages = needle
-    ? vault.on_demand_pages.filter((page) => `${page.title} ${page.path} ${page.summary}`.toLowerCase().includes(needle))
-    : vault.on_demand_pages;
+  const commit = vault.effective_commit;
+  // The very address and query key the knowledge base reads this page under: one page is read
+  // once, whichever surface asked for it.
+  const detail = useQuery({
+    queryKey: [PAGE, 'wiki-page-detail', vault.id, page.page_id, commit],
+    queryFn: () => api<WikiPageDetail>(
+      `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(page.page_id)}${commit ? `&commit=${encodeURIComponent(commit)}` : ''}`,
+    ),
+  });
+  // The pages this drawer may switch to: everything the payload already holds for this vault.
+  const pages = useMemo(() => [...vault.resident, ...vault.on_demand_pages], [vault.resident, vault.on_demand_pages]);
+  const openPage = useCallback((target: ContextWikiPage) => onOpen(target), [onOpen]);
+  // The resolver is memoized on its identity: `Markdown` keeps its render context on this function.
+  const resolveLink = useCallback<WikiLinkResolver>(({ target, label }) => {
+    const hit = pages.find((candidate) => matchesWikiTarget(candidate, target));
+    if (!hit) return { label, tone: 'missing', hint: t('proj.collab.linkMissing') };
+    const text = label === target ? hit.title : label;
+    if (hit.status === 'deprecated') {
+      return { label: text, tone: 'deprecated', hint: t('proj.collab.linkDeprecated'), onOpen: () => openPage(hit) };
+    }
+    return { label: text, onOpen: () => openPage(hit) };
+  }, [pages, openPage, t]);
+
+  const body = detail.data ? stripDuplicateLeadingH1(detail.data.title, detail.data.body) : '';
   return (
-    <Details
-      id={`project-wiki-on-demand-${vault.id}`}
-      defaultOpen
-      title={<span className="font-medium text-foreground">{t('proj.collab.onDemandPages', { count: vault.on_demand_pages.length })}</span>}
-    >
-      <div className="grid gap-1.5 border-t border-border pt-2">
-        <Input
-          type="search"
-          aria-label={t('proj.collab.onDemandSearch')}
-          placeholder={t('proj.collab.onDemandSearch')}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-8 max-w-xs text-xs"
+    <SheetContent title={page.title} side="right" className="w-[min(680px,100%)]">
+      <div className="grid min-w-0 gap-4">
+        {detail.isPending ? <Note>{t('common.loading')}</Note> : null}
+        {detail.error ? <Problem role="alert">{detail.error.message}</Problem> : null}
+        {detail.data ? (
+          <div className="grid min-w-0 gap-3">
+            {detail.data.locked_sections.length > 0 && (
+              <Callout tone="plain" title={t('know.wiki.lockedBadge', { count: detail.data.locked_sections.length })}>
+                <ul className="grid gap-0.5">
+                  {detail.data.locked_sections.map((section) => <li key={section}><Mono>{section}</Mono></li>)}
+                </ul>
+              </Callout>
+            )}
+            {body.trim() === ''
+              ? <Note className="text-xs">{t('proj.collab.drawerEmpty')}</Note>
+              : <Markdown text={body} className="wiki-prose" wikiLink={resolveLink} />}
+          </div>
+        ) : null}
+        <Facts className="border-t border-border pt-3 text-xs">
+          <Fact label={t('proj.collab.drawerSize')}><span className="tabular-nums">{formatBytes(page.bytes)}</span></Fact>
+          <Fact label={t('proj.collab.drawerPath')}><Copyable value={page.path} /></Fact>
+          {page.machines && page.machines.length > 0 ? (
+            <Fact label={t('proj.collab.drawerMachines')}>
+              <span>{page.machines.map(machineName).join(t('know.listSep'))}</span>
+            </Fact>
+          ) : null}
+        </Facts>
+        <Link to={wikiPagePath(vault.id, page.page_id, vault.effective_commit)} className={cn(manageLink, 'w-fit')}>
+          {t('proj.collab.drawerOpen')}
+        </Link>
+      </div>
+    </SheetContent>
+  );
+}
+
+// A drawer, not a window: the list stays in sight behind it and the owner keeps reading.
+function WikiPageDrawer({ open, machineName, onOpen, onClose }: {
+  open: OpenPage | null;
+  machineName: (id: string) => string;
+  onOpen: (page: ContextWikiPage) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet open={open !== null} onOpenChange={(next) => { if (!next) onClose(); }}>
+      {open && (
+        <DrawerBody
+          key={`${open.vault.id}:${open.page.page_id}`}
+          vault={open.vault}
+          page={open.page}
+          machineName={machineName}
+          onOpen={onOpen}
         />
-        {pages.length === 0 ? (
-          <Note className="text-xs">{t('proj.collab.onDemandSearchEmpty')}</Note>
-        ) : (
-          <ul className="divide-y divide-border">
-            {pages.map((page) => (
-              <li key={page.page_id} className="grid gap-0.5 py-2 text-xs">
-                <Link
-                  to={wikiPagePath(vault.id, page.page_id, vault.effective_commit)}
-                  title={page.cite}
-                  className="w-fit max-w-full font-medium text-link wrap-anywhere hover:underline"
-                >
-                  {page.title}
-                </Link>
-                <Mono className="text-muted-foreground">{page.path}</Mono>
-                {page.summary && <Note className="text-xs">{page.summary}</Note>}
-                {page.machines && page.machines.length > 0 && (
-                  <span className="text-muted-foreground">
-                    {t('proj.collab.forMachines', { hosts: page.machines.map(machineName).join(t('know.listSep')) })}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </Details>
-  );
-}
-
-function VaultAccess({ vault, projectId, machineName }: { vault: Vault; projectId: string; machineName: (id: string) => string }) {
-  const { t } = useI18n();
-  return (
-    <li className="grid min-w-0 gap-2.5 px-3.5 py-3">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h3 className="min-w-0 text-sm font-semibold wrap-anywhere">{vault.name}</h3>
-        {vault.is_default && <Badge tone="plain">{t('proj.collab.defaultVault')}</Badge>}
-        {vault.effective_commit
-          ? <Mono title={vault.effective_commit}>{vault.effective_commit.slice(0, 8)}</Mono>
-          : <Badge tone="waiting">{t('know.wiki.unsynced')}</Badge>}
-        {vault.sync_error && <Badge tone="failed">{t('proj.collab.syncError')}</Badge>}
-        {vault.push_error && <Badge tone="failed">{t('proj.collab.pushError')}</Badge>}
-        {vault.effective_commit && !vault.sync_error && !vault.push_error &&
-          <span className="text-xs text-muted-foreground">{t('proj.collab.noSyncErrors')}</span>}
-        <span className="text-xs text-muted-foreground sm:ml-auto">
-          {vault.page_count === null || vault.on_demand === null
-            ? t('proj.collab.unavailablePages')
-            : t('proj.collab.pageCounts', { total: vault.page_count, resident: vault.resident.length, demand: vault.on_demand })}
-        </span>
-      </div>
-      <Facts className="text-xs">
-        <Fact label={t('proj.collab.readPrefixes')}>
-          <ReadPrefixes vault={vault} projectId={projectId}>
-            {vault.access_source === 'default_all' && <Badge tone="plain">{t('know.wiki.accessDefaultAllBadge')}</Badge>}
-          </ReadPrefixes>
-        </Fact>
-        <Fact label={t('proj.collab.writeAccess')}>
-          {vault.grant.can_propose ? t('proj.collab.grantedPaths') : vault.own_room_writable
-            ? t('proj.collab.ownRoom') : t('know.wiki.grantReadOnly')}
-        </Fact>
-        <Fact label={t('know.wiki.policyTitle')}>
-          <ul className="grid gap-1">
-            <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {t('know.wiki.policyDefaultLabel')} <Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[vault.write_policy]}</Badge>
-            </li>
-            {vault.write_rules.map((rule) => (
-              <li key={rule.prefix} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <Mono>{rule.prefix}</Mono><Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[rule.policy]}</Badge>
-              </li>
-            ))}
-          </ul>
-        </Fact>
-      </Facts>
-      {vault.resident.length > 0 && (
-        <Details
-          id={`project-wiki-resident-${projectId}-${vault.id}`}
-          defaultOpen
-          title={t('proj.collab.residentPages', { count: vault.resident.length })}
-        >
-          <ul className="divide-y divide-border border-t border-border text-xs">
-            {vault.resident.map((page) => (
-              <li key={page.page_id} className="grid gap-0.5 py-2">
-                <Link to={wikiPagePath(vault.id, page.page_id, vault.effective_commit)} title={page.cite} className="w-fit max-w-full font-medium text-link wrap-anywhere hover:underline">
-                  {page.title}
-                </Link>
-                <Mono className="text-muted-foreground">{page.path}</Mono>
-                {page.summary && <Note className="text-xs">{page.summary}</Note>}
-              </li>
-            ))}
-          </ul>
-        </Details>
       )}
-      {vault.on_demand_pages.length > 0 && <OnDemandPages vault={vault} machineName={machineName} />}
-    </li>
+    </Sheet>
   );
 }
 
-// A lead's preferred prefix, resolved by the service against the frozen tree: a prefix that names
-// exactly one readable page shows its title and cite; a directory keeps the raw string.
+// A lead's preferred prefix, resolved by the service against the frozen tree. A prefix that names
+// one readable page is a titled link; a directory keeps the raw string, with the raw prefix on
+// hover so nothing is lost.
 function LeadPrefixes({ leads }: { leads: Lead[] }) {
   const { t } = useI18n();
   return (
-    <div className="mt-1 grid gap-2">
-      <h3 className="text-xs font-semibold">{t('proj.collab.leadPrefixes')}</h3>
-      <ul className="grid gap-2 text-xs">
+    <div className="grid min-w-0 gap-2">
+      <h3 className="text-sm font-semibold">{t('proj.collab.leadPrefixes')}</h3>
+      <ul className="grid min-w-0 gap-2 wide:grid-cols-2 xwide:grid-cols-3">
         {leads.map((lead) => (
-          <li key={lead.id} className="grid gap-1">
+          <li key={lead.id} className={cn(CARD, 'border-border bg-raised/40 text-xs')}>
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="font-medium wrap-anywhere">{lead.name}</span>
+              <span className="text-sm font-medium wrap-anywhere">{lead.name}</span>
               <span className="text-muted-foreground">{lead.state === 'dormant' ? t('proj.leads.stateDormant') : t('proj.leads.stateActive')}</span>
             </div>
             {lead.pages.length === 0 ? (
               lead.wiki_prefixes.length
-                ? <Mono>{lead.wiki_prefixes.join(t('know.listSep'))}</Mono>
+                ? (
+                  <ul className="grid gap-1">
+                    {lead.wiki_prefixes.map((prefix) => <li key={prefix}><Mono title={prefix}>{prefix}</Mono></li>)}
+                  </ul>
+                )
                 : <span className="text-muted-foreground">{t('proj.collab.noPreference')}</span>
             ) : (
               <ul className="grid gap-1">
@@ -239,7 +579,6 @@ function LeadPrefixes({ leads }: { leads: Lead[] }) {
                       {href && page.title
                         ? <Link to={href} title={page.path} className="font-medium text-link wrap-anywhere hover:underline">{page.title}</Link>
                         : <Mono title={page.prefix}>{page.prefix}</Mono>}
-                      {page.path && page.path !== page.prefix && <Mono className="text-muted-foreground">{page.path}</Mono>}
                     </li>
                   );
                 })}
@@ -456,7 +795,7 @@ function PreviewResult({ data }: { data: ContextPreview }) {
           <div className="overflow-x-auto rounded-lg border border-border/80">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-border bg-surface/70">
+                <tr className="border-b border-border bg-muted/70">
                   <th className="px-3 py-1.5 font-semibold text-muted-foreground">{t('proj.collab.previewColumnItem')}</th>
                   <th className="px-3 py-1.5 font-semibold text-muted-foreground">{t('proj.collab.previewColumnKind')}</th>
                   <th className="px-3 py-1.5 font-semibold text-muted-foreground">{t('proj.collab.previewColumnLoading')}</th>
@@ -548,8 +887,10 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
     <section aria-label={t('proj.collab.previewTitle')} className="grid min-w-0 gap-3">
       <SectionTitle>{t('proj.collab.previewTitle')}</SectionTitle>
       <Note className="text-xs">{t('proj.collab.previewHint')}</Note>
-      <div className="grid max-w-3xl gap-3 rounded-lg border border-border bg-raised/35 p-4">
-        <label className="grid gap-1.5" htmlFor={roleId}>
+      {/* The controls read as one row of fields on a wide window rather than a narrow column
+          that leaves the right half of the page empty. */}
+      <div className="grid gap-3 rounded-lg border border-border bg-raised/40 p-4 wide:grid-cols-2">
+        <label className="grid content-start gap-1.5" htmlFor={roleId}>
           <span className="text-sm font-medium">{t('proj.collab.previewRole')}</span>
           <Select id={roleId} value={role} onChange={(event) => setRole(event.target.value as 'router' | 'lead' | 'worker')}>
             <Option value="router">{t('proj.collab.roleRouter')}</Option>
@@ -559,7 +900,7 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
         </label>
         {role === 'lead' && (
           leads.length ? (
-            <label className="grid gap-1.5" htmlFor={leadSelectId}>
+            <label className="grid content-start gap-1.5" htmlFor={leadSelectId}>
               <span className="text-sm font-medium">{t('proj.collab.previewLead')}</span>
               <Select id={leadSelectId} value={effectiveLead} onChange={(event) => setLeadId(event.target.value)}>
                 {leads.map((lead) => <Option key={lead.id} value={lead.id}>{lead.name}</Option>)}
@@ -570,14 +911,14 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
         {role === 'worker' && (
           <>
             {access.machines.length ? (
-              <label className="grid gap-1.5" htmlFor={machineSelectId}>
+              <label className="grid content-start gap-1.5" htmlFor={machineSelectId}>
                 <span className="text-sm font-medium">{t('proj.collab.previewMachine')}</span>
                 <Select id={machineSelectId} value={effectiveMachine} onChange={(event) => setMachineId(event.target.value)}>
                   {access.machines.map((machine) => <Option key={machine.id} value={machine.id}>{machine.host}</Option>)}
                 </Select>
               </label>
             ) : <Note className="text-xs">{t('proj.collab.previewNoMachines')}</Note>}
-            <fieldset className="grid gap-1">
+            <fieldset className="grid gap-1 wide:col-span-2">
               <legend className="text-sm font-medium">{t('proj.collab.previewNamedSkills')}</legend>
               {onDemandSkills.length ? onDemandSkills.map((skill) => (
                 <Choice key={skill.id} className="min-h-0 py-0.5">
@@ -610,22 +951,43 @@ function InjectionPreview({ access, projectId }: { access: ProjectKnowledgeAcces
 export function ProjectKnowledge({ access, projectId }: { access: ProjectKnowledgeAccess; projectId: string }) {
   const { t } = useI18n();
   const machineNames = useMemo(() => new Map(access.machines.map((machine) => [machine.id, machine.host])), [access.machines]);
-  const machineName = (id: string): string => machineNames.get(id) ?? id;
+  const machineName = useCallback((id: string): string => machineNames.get(id) ?? id, [machineNames]);
+  const [openPage, setOpenPage] = useState<OpenPage | null>(null);
+  const openPreview = useCallback((vault: Vault, page: ContextWikiPage) => setOpenPage({ vault, page }), []);
+  const openLinked = useCallback(
+    (page: ContextWikiPage) => setOpenPage((current) => (current ? { vault: current.vault, page } : current)),
+    [],
+  );
+  const closePreview = useCallback(() => setOpenPage(null), []);
 
   return (
     <>
-      <section aria-label={t('proj.collab.wikiTitle')} className="grid min-w-0 gap-2">
-        <SectionTitle count={access.wiki_vaults.length} action={<Link to="/wiki" className={manageLink}>{t('proj.collab.wikiManageLink')}</Link>}>
+      <section aria-label={t('proj.collab.wikiTitle')} className="grid min-w-0 gap-3">
+        <SectionTitle action={<Link to="/wiki" className={manageLink}>{t('proj.collab.wikiManageLink')}</Link>}>
           {t('proj.collab.wikiTitle')}
         </SectionTitle>
         <Note className="text-xs">{t('proj.collab.wikiHint')}</Note>
-        {access.wiki_vaults.length
-          ? <Rows><ul className="divide-y divide-border">{access.wiki_vaults.map((vault) => <VaultAccess key={vault.id} vault={vault} projectId={projectId} machineName={machineName} />)}</ul></Rows>
-          : <Note>{t('proj.collab.wikiEmpty')}</Note>}
-        {access.lead_wiki_prefixes.length > 0 && <LeadPrefixes leads={access.lead_wiki_prefixes} />}
+        {access.wiki_vaults.length === 0 ? <Note>{t('proj.collab.wikiEmpty')}</Note> : (
+          <>
+            <SummaryBand access={access} projectId={projectId} />
+            <div className="grid min-w-0 gap-6">
+              {access.wiki_vaults.map((vault) => (
+                <VaultBlock
+                  key={vault.id}
+                  vault={vault}
+                  projectId={projectId}
+                  leads={access.lead_wiki_prefixes}
+                  onOpen={(page) => openPreview(vault, page)}
+                />
+              ))}
+            </div>
+            {access.lead_wiki_prefixes.length > 0 && <LeadPrefixes leads={access.lead_wiki_prefixes} />}
+          </>
+        )}
       </section>
       <SkillsSection access={access} projectId={projectId} machineName={machineName} />
       <InjectionPreview access={access} projectId={projectId} />
+      <WikiPageDrawer open={openPage} machineName={machineName} onOpen={openLinked} onClose={closePreview} />
     </>
   );
 }

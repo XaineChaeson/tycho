@@ -16,7 +16,7 @@ export function WikiPage() {
   return (
     <>
       <PageBar title={t('nav.wiki')} />
-      <PageBody width="wide">
+      <PageBody width="full">
         <PageLead>{t('know.wiki.pageLead')}</PageLead>
         <WikiWorkspace vaultId={vaultId} pageId={pageId} commit={commit} />
       </PageBody>

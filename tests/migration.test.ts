@@ -2176,6 +2176,9 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal('knowledge' in oldSnapshot, false);
     // The owner's Wiki write needs no project of its own, and creates no gate Task.
     const vault = await ledger.wiki.ensureDefaultVault();
+    // A vault that waits for review, whatever the service's new-vault default is: this is about
+    // what the migration left behind, and a proposal has to still be pending to be listed.
+    await ledger.wiki.updateVault(vault.id, { defaultWritePolicy: 'propose' }, { actor: 'user' });
     const proposal = await ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
     assert.equal(proposal.project_id, null);
     assert.equal(proposal.status, 'pending');

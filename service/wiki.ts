@@ -43,6 +43,7 @@ import {
   wikiProjectReachesPath,
   withWikiFrontmatter,
   type ParsedWikiMarkdown,
+  type WikiApprovalResult,
   type WikiBoundaryField,
   type WikiLoading,
   type WikiWriteWarning,
@@ -70,8 +71,9 @@ const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 const REMEMBERED_COMMIT_PATHS = 32;
 // How many `(vault, commit)` pinned page-metadata indexes one process keeps. A commit is
 // immutable, so a remembered answer can never go stale either; least recently used goes first.
-// Earlier cache files could have been built from an untyped tree object.
-const PINNED_INDEX_VERSION = 4;
+// Earlier cache files could have been built from an untyped tree object, or without a page's
+// byte count.
+const PINNED_INDEX_VERSION = 5;
 const REMEMBERED_PINNED_INDEXES = 32;
 // How many page paths one `git cat-file --batch` call may ask for. Each answer carries a whole
 // blob and a Wiki page may be up to `MAX_CONTENT_BYTES`, so a cold batch is chunked rather than
@@ -465,6 +467,10 @@ export interface WikiPageRef extends WikiFrontmatter {
   summary: string;
   status: WikiPageStatus;
   commit_sha: string;
+  // How much text the page carries, in bytes of its body: the same number the brief's budget is
+  // spent on, and the same one a reader shows. Counted inside SQLite for the index readers, so a
+  // menu that only lists pages still never parses a body.
+  bytes: number;
 }
 
 // A page reference out of the live page index, which also holds the content digest of the bytes
@@ -725,8 +731,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       for (const [index, entry] of batch.entries()) {
         const raw = blobs[index];
         if (raw == null) throw new InputError('Wiki 固定提交缺少页面内容');
-        const { page_id, title, summary, status, review_after, loading, projects, machines } = parseWikiMarkdown(entry.path, raw);
-        pages.push({ page_id, title, summary, status, review_after, loading, projects, machines, path: entry.path, commit_sha: commit });
+        const parsed = parseWikiMarkdown(entry.path, raw);
+        const { page_id, title, summary, status, review_after, loading, projects, machines } = parsed;
+        pages.push({ page_id, title, summary, status, review_after, loading, projects, machines, path: entry.path, commit_sha: commit, bytes: Buffer.byteLength(parsed.body, 'utf8') });
       }
     }
     if (file) {
@@ -1607,8 +1614,50 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return applied;
   }
 
+  // Approving a queue rather than a decision: each proposal takes the same path a single approval
+  // takes, under the same page-level CAS, and one that cannot land only speaks for itself — the
+  // others still go through. `stale` is the page having moved under the proposal; `failed` is
+  // anything else, with the reason kept so the owner sees what was left behind and why.
+  async function approveProposals(vaultId: string, ids: readonly string[], ctx: Ctx): Promise<{ results: WikiApprovalResult[] }> {
+    requireVault(vaultId);
+    const results: WikiApprovalResult[] = [];
+    for (const id of ids) {
+      const row = db.get<ProposalRow>('SELECT * FROM wiki_proposal WHERE id = ?', id);
+      if (!row || row.vault_id !== vaultId) {
+        results.push({ id, page_id: '', path: '', title: id, outcome: 'failed', reason: '提议不存在或不属于这个知识库' });
+        continue;
+      }
+      const identity = { id, page_id: row.page_id, path: row.path, title: row.title };
+      if (row.status !== 'pending') {
+        // Already decided, or already left behind by a page that moved: told as itself, with the
+        // reason the ledger recorded, rather than lumped in with a genuine failure.
+        results.push({ ...identity, outcome: row.status === 'stale' ? 'stale' : 'failed',
+          reason: row.status_reason ?? '该提议状态为 ' + row.status + '，无法再处理' });
+        continue;
+      }
+      try {
+        const answer = await serialized(row.vault_id, () => decideProposal(id, { action: 'approve' }, ctx));
+        results.push({ ...identity, outcome: 'approved', commit: answer.proposal.applied_commit ?? null,
+          ...(answer.pushed === undefined ? {} : { pushed: answer.pushed }),
+          ...(answer.push_error === undefined ? {} : { push_error: answer.push_error }) });
+      } catch (error) {
+        const status = db.get<{ status: string }>('SELECT status FROM wiki_proposal WHERE id = ?', id)?.status;
+        results.push({ ...identity, outcome: status === 'stale' ? 'stale' : 'failed',
+          reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return { results };
+  }
+
   async function createVault(fields: CreateVaultInput, ctx: Ctx): Promise<{ vault: WikiVault; sync?: Awaited<ReturnType<typeof syncVault>> }> {
-    const policy = parsePolicy(fields, { defaultWritePolicy: 'propose', writeRules: [] });
+    // A new vault commits straight away unless the caller says otherwise: the owner asked for
+    // writes to land without a review queue, and every one of them stays a Git commit with a
+    // one-click revert (`revertCommit`). The hard guards are elsewhere and unchanged: a global
+    // resident page still resolves to `propose` (`checkUpdate`'s `guarded`), the human-locked
+    // blocks and credential scan still run on every write, and a project may still only write
+    // where its grant says. The ledger column's own DEFAULT stays 'propose' so that databases
+    // migrated from the old setting-based policy keep the vaults they already had.
+    const policy = parsePolicy(fields, { defaultWritePolicy: 'auto_commit', writeRules: [] });
     const name = typeof fields.name === 'string' ? fields.name.trim() : '';
     if (!name || name.length > MAX_NAME_CHARS) throw new InputError(`Wiki 名称不能为空且最多 ${MAX_NAME_CHARS} 字`);
     if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
@@ -1941,13 +1990,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         const { id, name, is_default, grant, effective_commit, effective_path_prefixes } = vault;
         const refs = trees.get(id + ':' + effective_commit);
         const pages = refs?.filter(page => wikiPageVisibleToProject(page, projectId, effective_path_prefixes));
-        const resident = (pages ?? []).filter(page => page.loading === 'resident').map(({ page_id, path, title, summary }) =>
-          ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit) }));
-        // Every on-demand page, not only the count: the console expands them by title and reads
-        // each at the frozen commit. `machines` is the page's own frontmatter, null when it names
-        // none (the same fact the brief's machine note carries).
-        const onDemandPages = (pages ?? []).filter(page => page.loading !== 'resident').map(({ page_id, path, title, summary, machines }) =>
-          ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit), machines: machines ?? null }));
+        // One page shape for both lists: resident and on-demand differ in how they reach a round,
+        // not in what the owner can read about them. `machines` is the page's own frontmatter, null
+        // when it names none (the same fact the brief's machine note carries).
+        const contextPage = ({ page_id, path, title, summary, loading, status, review_after, machines, bytes }: WikiPageRef) =>
+          ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit),
+            loading: loading ?? 'on_demand', status, review_after: review_after ?? null, bytes, machines: machines ?? null });
+        const resident = (pages ?? []).filter(page => page.loading === 'resident').map(contextPage);
+        const onDemandPages = (pages ?? []).filter(page => page.loading !== 'resident').map(contextPage);
         return {
           id, name, is_default, access_source: vault.access_source, effective_commit,
           all_shared_paths: effective_path_prefixes.length === 0,
@@ -2012,7 +2062,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
 
       let sql = `SELECT vault_id, page_id, path, title, summary, status, review_after, content_sha256, commit_sha,
-        loading, projects_json, machines_json FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
+        loading, projects_json, machines_json, length(CAST(body AS BLOB)) AS bytes FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
       if (options.limit !== undefined) {
         sql += ' LIMIT ?';
         params.push(options.limit);
@@ -2052,6 +2102,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         status: row.status,
         commit_sha: row.commit_sha,
         content_sha256: row.content_sha256,
+        bytes: Buffer.byteLength(row.body, 'utf8'),
       };
     },
 
@@ -2338,6 +2389,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const row = requireProposal(proposalId);
       return serialized(row.vault_id, () => decideProposal(proposalId, decision, ctx));
     },
+    approveProposals(vaultId: string, ids: readonly string[], ctx: Ctx) { return approveProposals(vaultId, ids, ctx); },
     listProposals(filter: { vaultId?: string; status?: WikiProposalStatus } = {}): WikiProposal[] {
       const clauses: string[] = [];
       const params: string[] = [];
