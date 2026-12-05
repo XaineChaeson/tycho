@@ -813,7 +813,6 @@ function PreviewResult({ data, vaults, projectId }: { data: ContextPreview; vaul
                   <tr key={`${entry.kind}:${entry.id}`} className="border-b border-border/60 align-top last:border-0">
                     <td className="px-3 py-1.5">
                       <span className="font-medium text-foreground wrap-anywhere">{entry.title}</span>
-                      <Mono className="block text-muted-foreground">{entry.id}</Mono>
                     </td>
                     <td className="px-3 py-1.5 text-muted-foreground">{entry.kind === 'page' ? t('proj.collab.previewKindPage') : t('proj.collab.previewKindSkill')}</td>
                     <td className="px-3 py-1.5 text-muted-foreground">{WIKI_LOADING_LABELS[entry.loading]}</td>

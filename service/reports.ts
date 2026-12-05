@@ -123,12 +123,6 @@ export function reportFilesOf(run: Pick<RunRow, 'id' | 'task_id' | 'receipt_json
   });
 }
 
-// Report review hard gate removed: read-only rounds with files in artifacts/ or without an
-// explicit kind:"report" declaration are never blocked (automatic final-message fallback handles missing files).
-export function reportReviewProblem(_run: Pick<RunRow, 'id' | 'task_id' | 'receipt_json' | 'snapshot_json'>, _files?: readonly { name: string }[]): string | null {
-  return null;
-}
-
 export async function readRunReport(options: {
   run: RunRow;
   ref: string | null;

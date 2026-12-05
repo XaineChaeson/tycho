@@ -366,9 +366,16 @@ test('project history finds a reported result and opens the exact round', async 
 test('chat draft pins in place and an unavailable historical attachment keeps a placeholder', async () => {
   await page.goto('/#/projects/' + stage.project);
   const file = { name: '验收.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7T8AAAAASUVORK5CYII=', 'base64') };
-  const response = page.waitForResponse(r => r.url().endsWith('/files') && r.request().method() === 'POST');
-  await page.getByLabel('选择附件', { exact: true }).setInputFiles(file);
-  const uploaded = (await (await response).json()).file;
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '添加附件', exact: true }).click(),
+  ]);
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith(`/api/projects/${stage.project}/files`) && r.request().method() === 'POST'),
+    chooser.setFiles(file),
+  ]);
+  expect(response.ok()).toBe(true);
+  const uploaded = (await response.json()).file;
   expect(uploaded.is_ephemeral).toBe(true);
   await expect(page.getByRole('button', { name: '移除附件 验收.png' })).toBeVisible();
   await page.getByRole('button', { name: /项目文件/ }).first().click();
@@ -399,9 +406,14 @@ test("a trigger made on a project's page is kept by the service and listed with 
   await form.getByRole('button', { name: '保存触发器' }).click();
   await expect(form).toHaveCount(0);
   await page.reload();
-  const row = page.getByRole('region', { name: '试跑 的触发器' }).getByRole('listitem', { name: '触发器 早检' });
-  await expect(row).toContainText('cron 0 8 * * *');
-  await expect(row).toContainText(/下一次：\d{4}-\d{2}-\d{2} 08:00/);
+  const row = section.getByRole('listitem', { name: '触发器 早检' });
+  await expect(row.getByText('08:00', { exact: true })).toBeVisible();
+  await expect(row.getByText(/^(?:即将触发|(?:\d+天(?: \d+h)?|\d+h(?: \d+m)?|\d+m) 后)$/)).toBeVisible();
+
+  await row.getByRole('button', { name: /早检/ }).click();
+  const inspector = section.getByRole('article', { name: '触发器详情 早检' });
+  await expect(inspector).toContainText('cron 0 8 * * *');
+  await expect(inspector).toContainText(/下一次：\d{4}-\d{2}-\d{2} 08:00/);
 });
 
 test('the old roles bookmark opens dispatch settings', async () => {
@@ -416,7 +428,8 @@ test('a work leads to its task, and the task page shows the brief, what the Work
   await page.getByRole('main').getByRole('link', { name: /发布新控制台/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/work/${stage.work}$`));
   // A row reads left to right: its state's sign, the task, and at its end when it last ran.
-  const row = page.getByRole('main').getByRole('link', { name: /整理设计变量/ });
+  const list = page.getByRole('region', { name: '任务', exact: true });
+  const row = list.getByRole('link', { name: /^整理设计变量/ });
   const [sign, name, when] = [await row.locator('svg').first().boundingBox(), await row.getByText('整理设计变量').boundingBox(), await row.locator(':scope > span').last().boundingBox()];
   expect(sign!.x).toBeLessThan(name!.x);
   expect(name!.x).toBeLessThan(when!.x - 200);
@@ -424,30 +437,30 @@ test('a work leads to its task, and the task page shows the brief, what the Work
   await expect(page).toHaveURL(new RegExp(`#/task/${stage.reported}$`));
   await expect(page.getByRole('heading', { level: 1, name: '整理设计变量' })).toBeVisible();
   await expect(page.getByRole('heading', { name: /派发说明 · 第 1 轮/ })).toBeVisible();
-  // The round has ended: its report is what to read, and what it did is folded under one line.
+  // A round that narrated its work opens the process by default, with the report visible.
   await expect(page.getByRole('heading', { name: '汇报' })).toBeVisible();
-  const fold = page.getByText('过程记录 · 2 次工具调用，1 次失败');
-  await expect(fold).toBeVisible();
-  await expect(page.getByText('先看现有的样式。')).toBeHidden();
+  const fold = page.locator('summary').filter({ hasText: '过程记录 · 2 次工具调用，1 次失败' });
+  const narration = page.getByText('先看现有的样式。');
+  await expect(narration).toBeVisible();
   await fold.click();
-  await expect(page.getByText('先看现有的样式。')).toBeVisible();
+  await expect(narration).toBeHidden();
+  await fold.click();
+  await expect(narration).toBeVisible();
   await expect(page.getByText('Read', { exact: true })).toBeVisible();
   await expect(page.getByText('一套变量')).toBeVisible();
-  // An implementation needs an independent review before it can be accepted: the real
-  // service says so, and offers the owner the one way past it.
-  await expect(page.getByText(/这个任务要独立审阅/)).toBeVisible();
-  await expect(page.getByRole('button', { name: '不经审阅验收' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '验收通过' })).toHaveCount(0);
+  // The fixture did not request independent review, so ordinary acceptance is available.
+  await expect(page.getByRole('button', { name: '验收通过' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '不经审阅验收' })).toHaveCount(0);
   // The task's facts stand beside the site, and the drawer that says why this round
   // started is opened from them: opened, read, closed.
   const details = page.getByRole('complementary', { name: '任务详情' });
   await expect(details.getByRole('link', { name: '发布新控制台' })).toBeVisible();
-  const trace = details.getByRole('button', { name: '为什么开始这一轮' });
+  const trace = details.getByRole('button', { name: '本轮触发原因' });
   await trace.click();
-  const drawer = page.getByRole('dialog', { name: '第 1 轮为什么开始' });
-  await expect(drawer.getByRole('heading', { name: '触发' })).toBeVisible();
-  await expect(drawer.getByText('账本已提交操作。')).toBeVisible();
-  await expect(drawer.getByText('总控是否收到结果未知。')).toBeVisible();
+  const drawer = page.getByRole('dialog', { name: '第 1 轮触发原因' });
+  await expect(drawer.getByRole('heading', { name: '触发', exact: true })).toBeVisible();
+  await expect(drawer.getByText('系统已提交变更。')).toBeVisible();
+  await expect(drawer.getByText('负责人是否收到结果未知。')).toBeVisible();
   await drawer.getByText('查看工具输入与结果').click();
   await expect(drawer.locator('pre').getByText(/"title":"整理设计变量"/)).toBeVisible();
   await expect(drawer.getByRole('heading', { name: '结算与通知' })).toBeVisible();
@@ -460,8 +473,10 @@ test('a work leads to its task, and the task page shows the brief, what the Work
 test('a setting is changed where it stands and the new value holds after a reload', async () => {
   await setup().getByRole('link', { name: '设置', exact: true }).click();
   await page.getByRole('navigation', { name: '设置分组' }).getByRole('link', { name: '执行', exact: true }).click();
+  const advanced = page.getByText(/^高级 \/ 底层引擎参数/);
+  await advanced.click();
   const row = page.locator('[id="setting-run.lostGraceMs"]');
-  const field = page.getByRole('textbox', { name: '机器失联宽限期' });
+  const field = row.getByRole('textbox', { name: '节点失联判定宽限期' });
   await expect(field).toHaveValue('10');
   // Nothing typed over it: there is nothing to send.
   await expect(row.getByRole('button', { name: '保存' })).toHaveCount(0);
@@ -470,28 +485,28 @@ test('a setting is changed where it stands and the new value holds after a reloa
   await field.press('Enter');
   await expect(row).toContainText('现在：25 分钟 · 默认：10 分钟');
   await page.reload();
-  await expect(page.getByRole('textbox', { name: '机器失联宽限期' })).toHaveValue('25');
+  await advanced.click();
+  await expect(field).toHaveValue('25');
   await expect(page.locator('[id="setting-run.lostGraceMs"]')).toContainText('由网页修改');
 });
 
 test('the settings groups stay in sight while a group is scrolled, and the search leads into another group', async () => {
   for (const size of [DESK, PHONE]) {
     await page.setViewportSize(size);
-    // The longest group, so that its page has somewhere to scroll to.
-    await page.goto('/#/settings/机器');
+    // A deep link opens the advanced settings and provides enough content to scroll.
+    await page.goto('/#/settings/machine.sweepMs');
     const groups = page.getByRole('navigation', { name: '设置分组' });
     const current = groups.getByRole('link', { name: '机器', exact: true });
     await expect(current).toHaveAttribute('aria-current', 'page');
-    // Down to the end of the group's page, in whichever box scrolls at this width.
-    const far = await page.getByRole('main').evaluate((main) => Math.max(0, ...[...main.querySelectorAll<HTMLElement>('[data-scroll]')].map((node) => {
-      node.scrollTop = node.scrollHeight;
-      return node.scrollTop;
-    })));
-    expect(far, `${size.width} 宽时这一组没有可滚的内容，测不到目录是否跟随`).toBeGreaterThan(0);
-    // There: the groups, the one in view among them, and the search box are all still on
-    // the screen.
-    // The last setting of the group: machine.sweepMs, after the machine timings were registered.
-    await expect(page.locator('[id="setting-machine.sweepMs"]')).toBeInViewport();
+    const lastSetting = page.locator('[id="setting-machine.sweepMs"]');
+    await expect(lastSetting).toBeVisible();
+    const offset = await lastSetting.evaluate((node) => {
+      const scroller = node.closest('[data-scroll]')!;
+      scroller.scrollTop = scroller.scrollHeight;
+      return scroller.scrollTop;
+    });
+    expect(offset, `${size.width} 宽时机器设置应有可滚动内容`).toBeGreaterThan(0);
+    await expect(lastSetting).toBeInViewport();
     await expect(groups).toBeInViewport({ ratio: 1 });
     await expect(current).toBeInViewport();
     await expect(page.getByRole('combobox', { name: '搜索设置' })).toBeInViewport({ ratio: 1 });
@@ -517,7 +532,7 @@ test('the settings groups stay in sight while a group is scrolled, and the searc
   await search.fill('失联');
   const results = page.getByRole('listbox', { name: '搜索结果' });
   await expect(results.getByRole('group', { name: '执行' })).toBeVisible();
-  await results.getByRole('option', { name: /机器失联宽限期/ }).click();
+  await results.getByRole('option', { name: /节点失联判定宽限期/ }).click();
   await expect(page).toHaveURL(/#\/settings\/run\.lostGraceMs$/);
   await expect(page.getByRole('navigation', { name: '设置分组' }).getByRole('link', { name: '执行', exact: true })).toHaveAttribute('aria-current', 'page');
   const row = page.locator('[id="setting-run.lostGraceMs"]');
@@ -536,7 +551,8 @@ test('the machines page says how a machine joins, keeps a note on one, and sets 
   await joining.getByRole('button', { name: '关闭' }).click();
   await expect(joining).toHaveCount(0);
   // The note is one of the less common things to do to a machine: it is in its menu.
-  const h2 = page.getByRole('region', { name: '机器 h2' });
+  await page.getByRole('button', { name: '选择机器 h2', exact: true }).click();
+  const h2 = page.getByRole('region', { name: '机器 h2', exact: true });
   await h2.getByRole('button', { name: '更多' }).click();
   await page.getByRole('menuitem', { name: '加备注' }).click();
   const noting = page.getByRole('dialog', { name: '机器 h2 的备注' });
@@ -546,27 +562,30 @@ test('the machines page says how a machine joins, keeps a note on one, and sets 
   await expect(h2).toContainText('GPU 机器');
   // The claude already signed in on h1 is that machine's own login: its two tiers and limits
   // are set from its block among that machine's executors, in a drawer beside the page.
-  const own = page.getByRole('region', { name: '机器 h1' }).getByRole('group', { name: 'h1 上的 claude 登录' });
+  const selectH1 = page.getByRole('button', { name: '选择机器 h1', exact: true });
+  await selectH1.click();
+  const own = page.getByRole('region', { name: '机器 h1', exact: true }).getByRole('group', { name: 'h1 上的 claude 账号' });
   await own.getByRole('button', { name: '修改' }).click();
-  const editor = page.getByRole('dialog', { name: 'h1 上的 claude 登录' });
+  const editor = page.getByRole('dialog', { name: 'h1 上的 claude 账号' });
   await editor.getByRole('textbox', { name: '最大并行会话数' }).fill('2');
   await editor.getByRole('button', { name: '保存' }).click();
   await expect(editor).toHaveCount(0);
   await expect(own.getByRole('alert')).toHaveCount(0);
   // Kept by the service, not only by the page: read again from scratch, it is still there.
   await page.reload();
-  await page.getByRole('region', { name: '机器 h1' }).getByRole('group', { name: 'h1 上的 claude 登录' }).getByRole('button', { name: '修改' }).click();
-  const again = page.getByRole('dialog', { name: 'h1 上的 claude 登录' });
+  await selectH1.click();
+  await own.getByRole('button', { name: '修改' }).click();
+  const again = page.getByRole('dialog', { name: 'h1 上的 claude 账号' });
   await expect(again.getByRole('textbox', { name: '最大并行会话数' })).toHaveValue('2');
   await again.getByRole('button', { name: '取消' }).click();
   await expect(again).toHaveCount(0);
 });
 
-// The accounts on the page, by the name over each card. A new account is named by the service,
-// so the one just added is the one that was not there before. Read also while a window is
-// open over the page, which hides the cards from a screen reader and leaves them there.
+// The rail contains all account names even when the detail pane shows just one account.
+const selectAccount = (name: string) => page.getByRole('button', { name: `选择账号 ${name}`, exact: true });
 const accountNames = (): Promise<string[]> =>
-  page.getByRole('main', { includeHidden: true }).getByRole('region', { includeHidden: true }).evaluateAll((cards) => cards.map((card) => card.getAttribute('aria-label') ?? ''));
+  page.getByRole('button', { name: /^选择账号 /, includeHidden: true })
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')!.slice('选择账号 '.length)));
 async function addedSince(before: string[]): Promise<string> {
   await expect.poll(async () => (await accountNames()).filter((name) => !before.includes(name)).length).toBe(1);
   return (await accountNames()).find((name) => !before.includes(name))!;
@@ -604,7 +623,7 @@ test('an account is added on the accounts page with the API key that is the acco
   const given = await addedSince(before);
   expect(given).not.toBe('');
   const added = page.getByRole('region', { name: given, exact: true });
-  await expect(added).toContainText('已设置');
+  await expect(added).toContainText('托管密钥');
   await expect(page.getByRole('button', { name: '添加账号' })).toBeVisible();
   await expect(page.getByRole('main')).not.toContainText('smoke-first-credential');
   // The name is the owner's to change afterwards, on the account itself.
@@ -640,6 +659,7 @@ test('a dsh account is a line and its key: picked, filled and saved in the same 
 test('an account can be renamed in its drawer without changing its identity', async () => {
   await page.goto('/#/accounts');
   const rename = async (from: string, to: string): Promise<string> => {
+    await selectAccount(from).click();
     await page.getByRole('region', { name: from, exact: true }).getByRole('button', { name: '修改' }).click();
     const editor = page.getByRole('dialog', { name: `修改 ${from}` });
     await editor.getByRole('textbox', { name: '名字', exact: true }).fill(to);
@@ -648,6 +668,7 @@ test('an account can be renamed in its drawer without changing its identity', as
     const sent = await request;
     await expect(editor).toHaveCount(0);
     await page.reload();
+    await selectAccount(to).click();
     await expect(page.getByRole('region', { name: to, exact: true })).toBeVisible();
     return new URL(sent.url()).pathname;
   };
@@ -679,11 +700,12 @@ test('a Claude account is signed in on Claude\'s own page from the one "添加�
   await tiers.filter({ has: page.getByText('标准档', { exact: true }) }).getByLabel('模型').selectOption('<模型名>', { timeout: 60_000 });
   await window.getByRole('button', { name: '保存' }).click();
   await expect(window).toHaveCount(0);
-  // Named by the service, after who the login said it was where it said.
+  // The rail lists the account using the name returned by the service.
   const given = await addedSince(before);
+  await selectAccount(given).click();
   const added = page.getByRole('region', { name: given, exact: true });
   // A login made on Claude's own page is said as a login, with no box to type one into.
-  await expect(added).toContainText('已登录');
+  await expect(added).toContainText('官方 OAuth 授权');
   // At a phone's width the window fits the screen.
   await page.setViewportSize(PHONE);
   await added.getByRole('button', { name: '重新登录' }).click();
@@ -695,7 +717,7 @@ test('a Claude account is signed in on Claude\'s own page from the one "添加�
   // Closing is cancelling: the account keeps the login it had.
   await page.keyboard.press('Escape');
   await expect(again).toHaveCount(0);
-  await expect(added).toContainText('已登录');
+  await expect(added).toContainText('官方 OAuth 授权');
   await page.setViewportSize(DESK);
 });
 
@@ -721,7 +743,8 @@ test('a machine asking to join is let in through the one entry in the sidebar an
   await request.getByRole('button', { name: '放行', exact: true }).click();
   await expect(admitting.getByRole('status')).toContainText('已放行 smoke-node');
   await admitting.getByRole('button', { name: '关闭' }).click();
-  await expect(page.getByRole('region', { name: '机器 smoke-node' })).toBeVisible();
+  await page.getByRole('button', { name: '选择机器 smoke-node', exact: true }).click();
+  await expect(page.getByRole('region', { name: '机器 smoke-node', exact: true })).toBeVisible();
   // Let in, it is no longer waiting.
   await page.getByRole('button', { name: '接入一台机器' }).click();
   await expect(joining.getByRole('region', { name: '等着放行的机器' })).toContainText('现在没有等着放行的机器');
@@ -759,7 +782,7 @@ test('deleted machine restrictions survive another save and clearing them requir
   await page.setViewportSize(PHONE);
   await card.getByRole('button', { name: '去掉已删除的机器条目' }).click();
   await save(card).click();
-  const confirmation = page.getByRole('alertdialog', { name: '允许哪台机器都接活？' });
+  const confirmation = page.getByRole('alertdialog', { name: '允许任意机器执行本项目任务？' });
   await expect(confirmation).toContainText('保存后不再限制机器，哪台机器都行');
   const bounds = await confirmation.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
@@ -777,8 +800,9 @@ test('deleted machine restrictions survive another save and clearing them requir
 
 test('a typed API key is write-only and is replaced, never taken off', async () => {
   await page.goto('/#/accounts');
+  await selectAccount('smoke').click();
   const account = page.getByRole('region', { name: 'smoke', exact: true });
-  await expect(account).toContainText('已设置');
+  await expect(account).toContainText('托管密钥');
   // The key has a window of its own, opened from the account's menu.
   const window = page.getByRole('dialog', { name: '更换 smoke 的 API 密钥' });
   const token = window.getByLabel('API 密钥', { exact: true });
@@ -796,16 +820,17 @@ test('a typed API key is write-only and is replaced, never taken off', async () 
   await token.fill('smoke-private-credential');
   await window.getByRole('button', { name: '保存密钥', exact: true }).click();
   await expect(window).toHaveCount(0);
-  await expect(account).toContainText('已设置');
+  await expect(account).toContainText('托管密钥');
   await open();
   await expect(token).toHaveValue('');
   await page.reload();
+  await selectAccount('smoke').click();
   await open();
   await expect(token).toHaveValue('');
   await expect(window).toContainText('现在：已设置');
   await window.getByRole('button', { name: '取消' }).click();
   await expect(window).toHaveCount(0);
-  await expect(account).toContainText('已设置');
+  await expect(account).toContainText('托管密钥');
   await expect(account.getByRole('button', { name: '清除', exact: true })).toHaveCount(0);
   await expect(page.getByRole('main')).not.toContainText('smoke-private-credential');
 });
@@ -853,25 +878,25 @@ test('at phone width a signed-in device temporarily approves, lists and signs ou
     await devicesDrawer.getByRole('button', { name: '刷新设备' }).click();
     const devices = devicesDrawer.getByRole('region', { name: '已登录的设备' });
     await expect(devices.getByText('这一台', { exact: true })).toBeVisible();
-    await expect(devices.getByRole('button', { name: '让它退出' })).toHaveCount(1);
+    await expect(devices.getByRole('button', { name: '强制下线' })).toHaveCount(1);
     await expect(devices.getByText(/到期：/)).toHaveCount(2);
     const listWide = await devicesDrawer.evaluate((node) => node.scrollWidth > node.clientWidth + 1);
     expect(listWide, '设备清单有横向滚动').toBe(false);
     const sheet = await devicesDrawer.boundingBox();
     expect(sheet!.x).toBeGreaterThanOrEqual(0);
     expect(sheet!.x + sheet!.width).toBeLessThanOrEqual(PHONE.width);
-    await devices.getByRole('button', { name: '让它退出' }).click();
-    let confirmation = page.getByRole('alertdialog', { name: '让这台设备退出？' });
+    await devices.getByRole('button', { name: '强制下线' }).click();
+    let confirmation = page.getByRole('alertdialog', { name: '强制该设备下线？' });
     await expect(confirmation).toBeVisible();
     const confirmBounds = await confirmation.boundingBox();
     expect(confirmBounds!.x).toBeGreaterThanOrEqual(0);
     expect(confirmBounds!.x + confirmBounds!.width).toBeLessThanOrEqual(PHONE.width);
     await confirmation.getByRole('button', { name: '取消' }).click();
-    await expect(devices.getByRole('button', { name: '让它退出' })).toHaveCount(1);
-    await devices.getByRole('button', { name: '让它退出' }).click();
-    confirmation = page.getByRole('alertdialog', { name: '让这台设备退出？' });
+    await expect(devices.getByRole('button', { name: '强制下线' })).toHaveCount(1);
+    await devices.getByRole('button', { name: '强制下线' }).click();
+    confirmation = page.getByRole('alertdialog', { name: '强制该设备下线？' });
     await confirmation.getByRole('button', { name: '确认退出' }).click();
-    await expect(devices.getByRole('button', { name: '让它退出' })).toHaveCount(0);
+    await expect(devices.getByRole('button', { name: '强制下线' })).toHaveCount(0);
     await expect(devices.getByText('这一台', { exact: true })).toBeVisible();
     await waiting.reload();
     await expect(waiting).toHaveURL(/\/login$/);

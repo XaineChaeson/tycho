@@ -4,7 +4,7 @@
 // until "保存": what was changed waits in a bar under them, with the way to drop it. Things not
 // part of that draft act at once: the pause, the archive, and the delete of an empty or archived
 // project once its name is typed again.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';

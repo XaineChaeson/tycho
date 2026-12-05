@@ -142,7 +142,7 @@ try {
   // One option is a whole sentence with a machine's name in it: as long as a Worker may write one.
   ledger.openApproval(asking.id, [{
     question: '冒烟用哪个浏览器？', about: '机器上已经装了 Edge', recommend: 0,
-    options: ['Edge', 'Chrome', '两个都跑：先用这台机器上已经装好的 Edge 跑一遍，再到 gpu-worker-03.research-cluster.internal 上用 Chrome 重跑同样的用例，结果分开记'],
+    options: ['Edge', 'Chrome', '两个都跑：先用这台机器上已经装好的 Edge 跑一遍，再到 browser-validation-worker-03.example.test 上用 Chrome 重跑同样的用例，结果分开记'],
   }], USER);
 
   // Text with nowhere to break: a branch for a title, a path in the reason it stopped for.
@@ -164,23 +164,6 @@ try {
   // What the chat box's `/` and `@` menus offer this project: skills, knowledge, Wiki pages,
   // files and a pool. Additive, and written as the owner's own changes.
   const composer = await seedComposerFixture(ledger, { dataDir, projectId });
-  if (process.env.TYCHO_SKILL_SCREENSHOTS) {
-    for (const id of [MACHINE.id, 'h2']) {
-      const machine = ledger.getMachine(id)!;
-      const primary = id === MACHINE.id;
-      await service.nodes.poll(id, {
-        runs: [],
-        facts: { name: id, hostname: machine.host, platform: 'test', node_id: machine.nodeId! },
-        skills: {
-          digest: 'fixture', synced: ['release-checklist'],
-          native: { claude: { linked: primary ? ['release-checklist'] : [], local: primary ? [] : ['release-checklist'] } },
-          local_skills: primary ? [] : [{ slug: 'release-checklist', name: '发布检查清单（本机）', description: '由这台机器自己维护' }],
-        },
-        output_survey_pending: true,
-      });
-    }
-  }
-
   // One cross-project exchange the owner can read from both ends (docs/design/project-sessions.md
   // §4): 甲项目 sends with the owner's own word behind it, 试跑 answers, and the answer comes back
   // to 甲项目's inbox by itself. The row settles here, once, so the smoke reads a finished exchange

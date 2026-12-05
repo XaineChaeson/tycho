@@ -217,7 +217,6 @@ export type WikiTokenGrant = (typeof WIKI_GRANTS)[number];
 // The four tools, whatever is speaking them: the Router, a project's Lead, or the Worker's MCP.
 export const WIKI_TOOL_NAMES = ['list_wiki', 'search_wiki', 'read_wiki', 'write_wiki'] as const;
 export type WikiToolName = (typeof WIKI_TOOL_NAMES)[number];
-export const wikiGrantOf = (name: WikiToolName): WikiTokenGrant => name === 'write_wiki' ? 'write' : 'read';
 
 export const wikiMcpInstructions = (): string => t('sh.wiki.mcp.instructions');
 
@@ -412,8 +411,7 @@ export function wikiProjectReachesPath(
 // a default-injection path cannot accidentally ask the widened question.
 export function wikiPageVisibleToProject(page: { path: string; status: string; projects?: string[] },
   projectId: string, prefixes: readonly string[]): boolean {
-  return page.status !== 'deprecated' && wikiProjectReachesPath(page.path, projectId, prefixes)
-    && wikiProjectMatches(page.projects, projectId);
+  return page.status !== 'deprecated' && wikiPageReadableByProject(page, projectId, prefixes);
 }
 
 // The same question without the status half: may this project read this page at all. Deprecation is

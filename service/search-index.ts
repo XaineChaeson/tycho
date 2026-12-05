@@ -84,18 +84,6 @@ export function defaultMinCoverage(queryTokens: readonly string[]): number {
   return 0.34;
 }
 
-export function jaccardSimilarity(a: readonly string[], b: readonly string[]): number {
-  if (a.length === 0 || b.length === 0) return 0;
-  const setA = new Set(a);
-  const setB = new Set(b);
-  let intersection = 0;
-  for (const token of setA) {
-    if (setB.has(token)) intersection += 1;
-  }
-  const union = setA.size + setB.size - intersection;
-  return union === 0 ? 0 : intersection / union;
-}
-
 // Reciprocal Rank Fusion (RRF) across multiple ranked ID lists.
 export function rrfFuse<T extends string>(lists: readonly (readonly T[])[], k = 60): Map<T, number> {
   const scores = new Map<T, number>();

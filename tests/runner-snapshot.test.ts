@@ -89,26 +89,30 @@ test('a task without usable standard content is refused before any run exists', 
 test('a new brief never generates a retired skill warning and old material can still render', (t) => {
   const f = fixture(t);
   const task = f.ledger.createTask({ projectId: f.projectId, title: 't', goal: 'g' }, USER);
-  // What the dispatcher fitted for this round (service/skill-catalog.ts): the sections that go
-  // into the brief, the skill files the snapshot carries, and the Task-named skills the applicable
-  // set does not hold at all. The note is said from that decision, not read back out of the text.
   const snapshot = prepareSnapshot(task, LOGIN, EXECUTORS, {
     timeoutMs: RUN_LIMIT_MS,
     skills: {
       sections: '- 目录技能（dir-kept@2）：要用它时。',
       files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
-      missing: ['gone'],
     },
   });
-  assert.doesNotMatch(snapshot.brief, /gone/);
   assert.match(snapshot.brief, /dir-kept@2/);
   assert.deepEqual(snapshot.round_skills, {
     sections: '- 目录技能（dir-kept@2）：要用它时。',
     files: [{ path: 'skills/kept/SKILL.md', text: '# 目录技能（dir-kept@2）\n\n要做的事\n' }],
-    missing: ['gone'],
   });
 
-  // A round the dispatcher fitted no skills for says nothing about the ones the Task named.
+  const old = {
+    ...snapshot,
+    round_skills: { ...snapshot.round_skills!, missing: ['retired-skill'] },
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stored = JSON.stringify(old);
+  writeSnapshot(JSON.parse(stored) as Snapshot, dir);
+  assert.match(readFileSync(join(dir, 'skills', 'kept', 'SKILL.md'), 'utf8'), /要做的事/);
+  assert.equal(readFileSync(join(dir, 'brief.md'), 'utf8'), snapshot.brief);
+
   const bare = prepareSnapshot(task, LOGIN, EXECUTORS, { timeoutMs: RUN_LIMIT_MS });
   assert.doesNotMatch(bare.brief, /已退役或当前不适用/);
   assert.equal(bare.round_skills, undefined);

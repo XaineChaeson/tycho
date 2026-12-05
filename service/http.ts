@@ -1452,8 +1452,6 @@ export function createHttp(options: HttpOptions) {
     const scope = session.scopeOfToken?.(token);
     const projectId = scope?.projectId ?? session.projectOfToken(token);
     if (projectId === undefined) throw new HttpError(401, '这个负责人进程已经不在了');
-    // A turn working another project's message is offered only what it may do there: the static
-    // half of the read-only gate and the hop ceiling, with the call itself refused under them.
     sendJson(response, 200, {
       tools: tools.list({
         projectId,

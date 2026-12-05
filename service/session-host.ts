@@ -2997,8 +2997,6 @@ export function createSessionHost(options: SessionHostOptions) {
       leadId: d.leadId,
       origin: turnOriginOf(current),
       contextId: owner.context.id,
-      // The authority the read-only gate and the hop ceiling rest on, read from the turn itself:
-      // even a process holding an old `tools/list` is refused here, whatever it believes.
       ...(crossProject === undefined ? {} : { crossProject }),
       redact: (text) => hider([owner.secret, owner.token], REDACTED)(text),
       // Asked again once the body is read, right before the call acts: the barrier may have come

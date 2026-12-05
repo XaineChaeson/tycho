@@ -596,11 +596,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return { ...baseVault(row), ...governance(row) };
   }
 
-  function storePolicy(id: string, policy: WikiWriteGovernance) {
-    db.run('UPDATE wiki_vault SET default_write_policy = ?, write_rules_json = ?, updated_at = ? WHERE id = ?',
-      policy.defaultWritePolicy, JSON.stringify(policy.writeRules), nowIso(), id);
-  }
-
   function docKey(vaultId: string, pageId: string): string {
     return `${vaultId}\0${pageId}`;
   }
