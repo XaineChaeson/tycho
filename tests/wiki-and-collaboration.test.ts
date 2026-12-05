@@ -268,6 +268,9 @@ LEGACY_DEPRECATED_TOKEN_XYZ
     name: 'GitHub 托管 Wiki',
     remote_url: remoteUrl,
     branch: 'main',
+    // This test approves a proposal and follows the push it triggers, so the vault has to hold
+    // one for review: a new vault's own default is `auto_commit` and would land it at once.
+    defaultWritePolicy: 'propose',
   }, OWNER);
   assert.equal(vault.remote_url, remoteUrl);
   assert.equal(vault.auto_push, true);
