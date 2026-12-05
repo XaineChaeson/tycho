@@ -4,8 +4,8 @@
 // writes skills from ledger entries any more); a registry binding normalized or validated to the
 // wrong scope; a directory skill offered to a project or machine its binding excludes, or withheld
 // from one it includes; a revision that does not move when the content or the loading mode does;
-// the effective-context preview disagreeing with the brief sections over the same skills or
-// reporting a budget it did not measure; and one round's skills handed over differently from the
+// the fitting report disagreeing with the sections over the same skills, or reporting a budget it
+// did not measure; and one round's skills handed over differently from the
 // way this file renders them — a second copy of a skill the machine already mirrors, a Task-named
 // skill dropped without being said to be missing, a catalog line pointing at a file the snapshot
 // did not write, or a budget that shortened the material without saying so.
@@ -20,7 +20,6 @@ import { InputError } from '../service/errors.ts';
 import { DEFAULT_WIKI_LIMITS, type WikiLimits } from '../service/wiki-limits.ts';
 import {
   applicableDirectorySkills,
-  buildEffectiveContext,
   fitSkillsForRound,
   MAX_SKILL_FILE_BYTES,
   parseSkillMarkdown,
@@ -393,8 +392,8 @@ describe('slugForLedgerEntry', () => {
   });
 });
 
-describe('buildEffectiveContext', () => {
-  test('matches skillSections for the brief and measures the snapshot over directory skills only', () => {
+describe('fitSkillsForRound diagnostics', () => {
+  test('reports what each skill of the scope became and the bytes it cost', () => {
     const residentGlobal = directorySkill({
       slug: 'core-rules',
       name: '全局规范',
@@ -417,73 +416,59 @@ describe('buildEffectiveContext', () => {
       binding: { ...DEFAULT_SKILL_BINDING, loading: 'on_demand' },
     });
     const entries = [residentGlobal, onDemandProject, named];
-    const project = { id: 'p1', name: 'Tycho' };
     const namedIds = ['dir-named-one'];
-
-    const report = buildEffectiveContext({ entries, project, limits: DEFAULT_WIKI_LIMITS, named: namedIds });
-
-    assert.equal(report.project_id, 'p1');
-    assert.equal(report.project_name, 'Tycho');
-    assert.equal(report.machine_id, null);
-    assert.equal(report.machine_host, null);
-    assert.equal(Object.hasOwn(report, 'role_id'), false);
-
-    // Resident bucket: the resident skill and the one the Task named, both as directory skills.
-    assert.deepEqual(
-      report.resident.map((item) => ({ id: item.id, origin: item.origin, slug: item.slug, revision: item.revision, kind: item.kind })),
-      [
-        { id: 'dir-core-rules', origin: 'directory', slug: 'core-rules', revision: null, kind: 'skill' },
-        { id: 'dir-named-one', origin: 'directory', slug: 'named-one', revision: null, kind: 'skill' },
-      ],
-    );
-
-    // On-demand bucket: the project skill nobody named.
-    assert.deepEqual(
-      report.on_demand.map((item) => ({ id: item.id, origin: item.origin, slug: item.slug, revision: item.revision })),
-      [{ id: 'dir-db-migrate', origin: 'directory', slug: 'db-migrate', revision: null }],
-    );
-
-    // Single source of truth: the preview's brief bytes are the same rendering a round gets.
-    assert.equal(report.budget.brief_bytes, Buffer.byteLength(skillSections(entries, 'Tycho', namedIds), 'utf8'));
-    assert.equal(report.budget.brief_limit_bytes, DEFAULT_WIKI_LIMITS.briefBytes);
-    assert.equal(report.budget.snapshot_limit_bytes, DEFAULT_WIKI_LIMITS.snapshotBytes);
-    assert.ok(report.budget.snapshot_bytes > 0, '一条按需技能要作为快照正文计入');
-    assert.equal(report.budget.over_limit, null);
-
-    // A resident-only set carries no snapshot body.
-    const allResident = buildEffectiveContext({
-      entries: [residentGlobal], project, limits: DEFAULT_WIKI_LIMITS,
+    const fitted = fitSkillsForRound({
+      entries, projectName: 'Tycho', named: namedIds, limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
     });
-    assert.equal(allResident.budget.snapshot_bytes, 0);
-    assert.deepEqual(allResident.on_demand, []);
+    const modeOf = new Map(fitted.diagnostics!.entries.map((entry) => [entry.id, entry.effective_mode]));
+    assert.equal(modeOf.get('dir-core-rules'), 'resident');
+    assert.equal(modeOf.get('dir-named-one'), 'resident', '点名后正文进说明');
+    assert.equal(modeOf.get('dir-db-migrate'), 'snapshot_file', '按需且没人点名时正文随快照送出');
 
-    // Tight limits make the over-budget reason explicit instead of silently dropping a skill.
-    const tightLimits: WikiLimits = { ...DEFAULT_WIKI_LIMITS, briefBytes: 100 };
-    const overReport = buildEffectiveContext({ entries, project, limits: tightLimits, named: namedIds });
-    assert.match(overReport.budget.over_limit ?? '', new RegExp(`技能上下文超出预算：brief \\d+/100 字节，snapshot \\d+/${DEFAULT_WIKI_LIMITS.snapshotBytes} 字节`));
+    // Single source of truth: the report's bytes are the sections and files a round is handed.
+    assert.equal(fitted.diagnostics!.brief_bytes, Buffer.byteLength(fitted.sections, 'utf8'));
+    assert.equal(fitted.diagnostics!.brief_limit_bytes, DEFAULT_WIKI_LIMITS.briefBytes);
+    assert.equal(fitted.diagnostics!.snapshot_bytes, fitted.files.reduce((sum, file) => sum + Buffer.byteLength(file.text, 'utf8'), 0));
+    assert.ok(fitted.diagnostics!.snapshot_bytes > 0);
+    assert.equal(fitted.diagnostics!.snapshot_limit_bytes, DEFAULT_WIKI_LIMITS.snapshotBytes);
 
-    const tightSnapshot = buildEffectiveContext({
-      entries, project, limits: { ...DEFAULT_WIKI_LIMITS, snapshotBytes: 1 }, named: namedIds,
+    // A round never asks for the report: the snapshot records what was delivered.
+    assert.equal(fitSkillsForRound({ entries, projectName: 'Tycho', named: namedIds, limits: DEFAULT_WIKI_LIMITS }).diagnostics, undefined);
+
+    // A body over the per-entry cap is clipped, and says so with the bytes it had and has.
+    const big = directorySkill({ slug: 'big', name: '大技能', body: 'x'.repeat(500), binding: { ...DEFAULT_SKILL_BINDING, loading: 'resident' } });
+    const clipped = fitSkillsForRound({ entries: [big], projectName: 'Tycho', limits: { ...DEFAULT_WIKI_LIMITS, entryBytes: 64 }, diagnostics: true });
+    assert.equal(clipped.diagnostics!.entries[0]!.effective_mode, 'clipped');
+    assert.equal(clipped.diagnostics!.entries[0]!.raw_bytes, 500);
+    assert.ok(clipped.diagnostics!.entries[0]!.fitted_bytes < 500);
+
+    // A skill the machine already mirrors is named, not copied.
+    const deploy = directorySkill({ slug: 'deploy', name: '部署', binding: { ...DEFAULT_SKILL_BINDING, loading: 'on_demand' } });
+    const synced = fitSkillsForRound({
+      entries: [deploy], projectName: 'Tycho', named: ['dir-deploy'], nativeSyncedIds: new Set(['dir-deploy']),
+      limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
     });
-    assert.match(tightSnapshot.budget.over_limit ?? '', /snapshot \d+\/1 字节/);
+    assert.equal(synced.diagnostics!.entries[0]!.effective_mode, 'native_synced');
+    assert.equal(synced.diagnostics!.snapshot_bytes, 0);
+
+    // A tight brief folds a resident body to a catalog line, and a tight snapshot leaves the rest
+    // as catalog lines whose text is not attached.
+    const tight = fitSkillsForRound({
+      entries, projectName: 'Tycho', named: [], limits: { ...DEFAULT_WIKI_LIMITS, briefBytes: 60, snapshotBytes: 1 }, diagnostics: true,
+    });
+    const tightModeOf = new Map(tight.diagnostics!.entries.map((entry) => [entry.id, entry]));
+    assert.equal(tightModeOf.get('dir-core-rules')!.effective_mode, 'folded_to_catalog');
+    assert.equal(tightModeOf.get('dir-db-migrate')!.effective_mode, 'catalog');
+    assert.match(tightModeOf.get('dir-db-migrate')!.reason ?? '', /快照预算不够/);
+    assert.equal(tight.files.length, 0, '快照放不下的正文不假装写了文件');
   });
 
-  test('carries one machine\'s scope through the registry binding', () => {
-    const scoped = directorySkill({
-      slug: 'work-only',
-      binding: { ...DEFAULT_SKILL_BINDING, machine_ids: ['work-pc'] },
+  test('a scope with no skill still reports its empty fitting', () => {
+    const fitted = fitSkillsForRound({ entries: [], projectName: 'Tycho', limits: DEFAULT_WIKI_LIMITS, diagnostics: true });
+    assert.deepEqual(fitted.diagnostics, {
+      brief_bytes: 0, brief_limit_bytes: DEFAULT_WIKI_LIMITS.briefBytes,
+      snapshot_bytes: 0, snapshot_limit_bytes: DEFAULT_WIKI_LIMITS.snapshotBytes, entries: [],
     });
-    const report = buildEffectiveContext({
-      entries: [scoped],
-      project: { id: 'p1', name: 'Tycho' },
-      machine: { id: 'work-pc', host: 'work.local' },
-      registry: { 'work-only': scoped.binding },
-      limits: DEFAULT_WIKI_LIMITS,
-    });
-    assert.equal(report.machine_id, 'work-pc');
-    assert.equal(report.machine_host, 'work.local');
-    assert.deepEqual(report.on_demand[0]!.machine_ids, ['work-pc']);
-    assert.equal(report.budget.over_limit, null);
   });
 });
 

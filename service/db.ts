@@ -15,7 +15,7 @@ import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 63;
+export const SCHEMA_VERSION = 64;
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -887,6 +887,9 @@ CREATE TABLE IF NOT EXISTS wiki_grant (
   can_propose INTEGER NOT NULL DEFAULT 0,
   granted_by TEXT NOT NULL,
   path_prefixes_json TEXT NOT NULL DEFAULT '[]',
+  -- A grant that may read another project's room (projects/<other>/) on demand, and nothing
+  -- else: it never widens the resident injection or the default search (schema v64).
+  read_all_rooms INTEGER NOT NULL DEFAULT 0 CHECK (read_all_rooms IN (0, 1)),
   PRIMARY KEY (vault_id, project_id)
 );
 CREATE INDEX IF NOT EXISTS wiki_grant_by_project ON wiki_grant(project_id);
@@ -3212,6 +3215,15 @@ DROP INDEX IF EXISTS task_contract_by_producer;
 DROP INDEX IF EXISTS task_contract_by_consumer;
 DROP TABLE IF EXISTS task_contract;`);
   },
+  // To 64: a Wiki grant may read another project's room on demand, and only on demand. The
+  // column defaults to 0, so every existing grant keeps exactly what it could read before; a
+  // grant that already means "the whole vault" (empty prefix list) is left as it is rather than
+  // silently narrowed. Nothing here rewrites an owner's widening decision.
+  63: function migrateTo64(conn) {
+    if (!conn.prepare("SELECT 1 FROM pragma_table_info('wiki_grant') WHERE name = 'read_all_rooms'").get()) {
+      conn.exec(`ALTER TABLE wiki_grant ADD COLUMN read_all_rooms INTEGER NOT NULL DEFAULT 0 CHECK (read_all_rooms IN (0, 1))`);
+    }
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3379,6 +3391,9 @@ LEDGER_TABLES[62] = [...LEDGER_TABLES[61]!, 'project_file_cleanup'];
 // v63 retires the intra-project task artifact contracts: the table and its indexes are dropped,
 // and a ledger of this version is whole without them.
 LEDGER_TABLES[63] = LEDGER_TABLES[62]!.filter((table) => table !== 'task_contract');
+
+// v64 adds one column to `wiki_grant` and no table: the same ledger is whole with the same list.
+LEDGER_TABLES[64] = LEDGER_TABLES[63]!;
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.

@@ -30,7 +30,9 @@ test('project collaboration counts authorized pages at the grant commit and list
   const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
   const app = await consoleApp(t, { f, nodes: {
     ...hub, connected: id => id === 'own-machine',
-    reportedSkills: id => ({ digest: id, synced: [], local_skills: [{ slug: id, name: id + ' skill', description: 'local' }] }),
+    reportedSkills: id => ({ digest: id, synced: ['allowed'],
+      skipped: [{ slug: 'global-skill', reason: '本地同名目录已保留' }],
+      local_skills: [{ slug: id, name: id + ' skill', description: 'local' }] }),
   } });
   const vault = await ledger.wiki.ensureDefaultVault();
   const repo = vault.repo_path;
@@ -80,21 +82,46 @@ test('project collaboration counts authorized pages at the grant commit and list
   assert.deepEqual([view.effective_commit, view.page_count, view.on_demand], [pin, 3, 2]);
   assert.deepEqual(view.resident, [{ page_id: 'resident', path: ownRoom + 'old.md', title: 'Old resident',
     summary: 'Project instructions', cite: wikiCitation(vault.id, 'resident', pin) }]);
+  // Every on-demand page the project may read is listed, with where it sits and which machines its
+  // frontmatter names; none of it is another project's room.
+  assert.equal(view.on_demand_pages.length, view.on_demand);
+  assert.deepEqual(view.on_demand_pages.map(page => page.path).sort(), ['SCHEMA.md', 'index.md']);
+  for (const page of view.on_demand_pages) {
+    assert.equal(page.cite, wikiCitation(vault.id, page.page_id, pin));
+    assert.equal(page.machines, null);
+  }
   assert.deepEqual(view.effective_path_prefixes, []);
   assert.equal(view.all_shared_paths, true);
-  assert.deepEqual([view.grant.can_propose, view.own_room_writable, view.write_policy], [false, true, 'propose']);
+  assert.deepEqual([view.grant.can_propose, view.grant.read_all_rooms, view.own_room_writable, view.write_policy], [false, false, true, 'propose']);
   assert.deepEqual(view.write_rules, [{ prefix: ownRoom, policy: 'auto_commit' }]);
   assert.equal(view.sync_error, true);
   assert.equal(view.push_error, true);
   assert.deepEqual(body.lead_wiki_prefixes.map(l => [l.name, l.state, l.wiki_prefixes]),
     [['Active', 'active', ['global/']], ['Dormant', 'dormant', [ownRoom]]]);
+  // A prefix that names a directory, not one page, resolves to nothing: the raw string stays.
+  assert.deepEqual(body.lead_wiki_prefixes.map(l => l.pages), [
+    [{ prefix: 'global/', path: 'global/', page_id: null, title: null, cite: null }],
+    [{ prefix: ownRoom, path: ownRoom, page_id: null, title: null, cite: null }],
+  ]);
+  assert.deepEqual(body.machines, [{ id: 'own-machine', host: 'own-machine' }]);
   assert.deepEqual(body.skills.map(s => [s.slug, s.scope, s.loading, s.source, s.machine_ids]), [
     ['from-git', 'global', 'on_demand', 'managed', null],
     ['global-skill', 'global', 'on_demand', 'directory', null],
     ['allowed', 'project', 'resident', 'directory', ['own-machine']],
   ]);
+  const allowed = body.skills.find(skill => skill.slug === 'allowed')!;
+  assert.equal(allowed.rel_path, 'skills/allowed/SKILL.md');
+  assert.ok(allowed.bytes > 0);
+  // The machine reports the mirror slug as synced for one skill and as skipped for another: both
+  // are said, and neither carries the machine's source text or a host path.
+  assert.deepEqual(allowed.native_sync,
+    [{ machine_id: 'own-machine', host: 'own-machine', state: 'synced', reason: null }]);
+  assert.deepEqual(body.skills.find(skill => skill.slug === 'global-skill')!.native_sync,
+    [{ machine_id: 'own-machine', host: 'own-machine', state: 'skipped', reason: '本地同名目录已保留' }]);
+  assert.deepEqual(body.skills.find(skill => skill.slug === 'from-git')!.native_sync,
+    [{ machine_id: 'own-machine', host: 'own-machine', state: 'unknown', reason: null }]);
   assert.deepEqual(body.local_skills, [{ machine_id: 'own-machine', host: 'own-machine', connected: true, skills: [
-    { slug: 'own-machine', name: 'own-machine skill', description: 'local' },
+    { slug: 'own-machine', name: 'own-machine skill', description: 'local', conflicts_managed: false },
   ] }]);
   const serialized = JSON.stringify(body);
   for (const excluded of [other, 'Hidden other room', 'Hidden audience', 'Hidden lead', 'wrong-project', 'wrong-machine',
@@ -128,7 +155,7 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
   assert.deepEqual(restricted?.write_rules, [{ prefix: 'global/team/', policy: 'auto_commit' }]);
   app.f.force('UPDATE wiki_grant SET pinned_commit = ? WHERE vault_id = ?', 'a'.repeat(40), vault.id);
   const [missing] = await get();
-  assert.deepEqual([missing?.page_count, missing?.resident, missing?.on_demand], [null, [], null]);
+  assert.deepEqual([missing?.page_count, missing?.resident, missing?.on_demand, missing?.on_demand_pages], [null, [], null, []]);
   const reading = wiki.projectVaultAccess(projectId);
   await wiki.revokeProject(vault.id, projectId, USER);
   assert.deepEqual(await reading, []);

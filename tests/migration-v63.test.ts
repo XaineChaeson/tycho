@@ -102,8 +102,9 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
     assert.deepEqual(after[table], before[table]!, `${table} 的行零丢失`);
   }
   // The one setting the step owns is the version it leaves behind; every other key keeps its value.
+  // A later step may carry the ledger further, so the answer is this program's version.
   const settings = (rows: Record<string, unknown>[]) => Object.fromEntries(rows.map((row) => [String(row.key), row.value_json]));
-  assert.deepEqual(settings(after.setting!), { ...settings(before.setting!), schema_version: '63' });
+  assert.deepEqual(settings(after.setting!), { ...settings(before.setting!), schema_version: String(SCHEMA_VERSION) });
 
   // The notice that was still waiting leaves the queue; what it said is kept as the record it is.
   const messages = new Map(after.message!.map((row) => [String(row.id), row]));

@@ -6,6 +6,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
+import type { ContextPreview } from '@shared/collaboration.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
@@ -224,6 +225,31 @@ export const projectCollaborationQuery = (projectId: string) => ({
   queryFn: () => api<ProjectCollaborationPage>(`/api/projects/${encodeURIComponent(projectId)}/collaboration`),
   refetchInterval: POLL_MS,
 });
+
+// What one role would actually be handed of a project's Wiki and skills: the service runs the
+// very fitting functions a round runs, so the preview cannot drift from what is injected. It is
+// read on demand only (no clock): the parameters are the owner's own choice, and nothing but
+// their change makes a different answer.
+export const projectContextPreviewQuery = (
+  projectId: string,
+  params: { role: 'router' | 'lead' | 'worker'; leadId?: string | null; machineId?: string | null; namedSkills?: readonly string[] },
+) => {
+  const search = new URLSearchParams({ role: params.role });
+  if (params.role === 'lead' && params.leadId) search.set('lead_id', params.leadId);
+  if (params.role === 'worker') {
+    if (params.machineId) search.set('machine_id', params.machineId);
+    if (params.namedSkills?.length) search.set('named_skills', params.namedSkills.join(','));
+  }
+  const named = params.role === 'worker' ? (params.namedSkills ?? []).join(',') : '';
+  return {
+    queryKey: [PAGE, 'project-context-preview', projectId, params.role, params.leadId ?? '', params.machineId ?? '', named],
+    queryFn: () => api<ContextPreview>(`/api/projects/${encodeURIComponent(projectId)}/context-preview?${search.toString()}`),
+    enabled:
+      params.role === 'router'
+      || (params.role === 'lead' && Boolean(params.leadId))
+      || (params.role === 'worker' && Boolean(params.machineId)),
+  };
+};
 
 export const projectTeamQuery = (projectId: string, includeRetired = false) => ({
   queryKey: [PAGE, 'project-leads', projectId, 'team', includeRetired ? 'all' : 'live'],

@@ -49,7 +49,7 @@ import {
   type WikiPatrolReport,
   type WikiProposal,
 } from '@shared/wiki.ts';
-import { Empty, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
+import { Empty, Callout, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { VaultPolicyPanel } from '@/components/wiki-policy-panel';
 import { Badge } from '@/components/ui/badge';
@@ -58,6 +58,7 @@ import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
+import { Segmented } from '@/components/ui/segmented';
 import { api, del, messageOf, patch, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, WIKI, wikiQuery } from '@/lib/queries';
@@ -496,6 +497,8 @@ function VaultAccessPanel({
   const [grantPrefixes, setGrantPrefixes] = useState('');
   const [pinnedCommit, setPinnedCommit] = useState('');
   const [canPropose, setCanPropose] = useState(false);
+  const [readAllRooms, setReadAllRooms] = useState(false);
+  const [grantScope, setGrantScope] = useState<'directory' | 'all_shared'>('directory');
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
 
@@ -531,6 +534,13 @@ function VaultAccessPanel({
       setGrantError(t('know.wiki.grantProjectPlaceholder'));
       return;
     }
+    // An empty prefix list is only ever the explicit "whole shared vault" choice: typing nothing
+    // must not silently widen a directory grant to every shared directory.
+    const prefixes = parsePrefixText(grantPrefixes);
+    if (grantScope === 'directory' && prefixes.length === 0) {
+      setGrantError(t('know.wiki.grantScopeEmptyError'));
+      return;
+    }
     setGrantBusy(true);
     setGrantError(null);
     try {
@@ -538,12 +548,15 @@ function VaultAccessPanel({
         project_id: projectId,
         pinned_commit: pinnedCommit.trim() ? pinnedCommit.trim() : null,
         can_propose: canPropose,
-        path_prefixes: parsePrefixText(grantPrefixes),
+        read_all_rooms: readAllRooms,
+        path_prefixes: grantScope === 'all_shared' ? [] : prefixes,
       });
       setProjectId('');
       setGrantPrefixes('');
       setPinnedCommit('');
       setCanPropose(false);
+      setReadAllRooms(false);
+      setGrantScope('directory');
       onChanged();
     } catch (err) {
       setGrantError(messageOf(err));
@@ -685,8 +698,12 @@ function VaultAccessPanel({
                       <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
                     ))
                   ) : (
-                    <span className="text-muted-foreground">{t('know.wiki.allDirectories')}</span>
+                    <>
+                      <Badge tone="failed">{t('know.wiki.grantWideBadge')}</Badge>
+                      <span className="text-muted-foreground">{t('know.wiki.grantWideHint')}</span>
+                    </>
                   )}
+                  {grant.read_all_rooms ? <Badge tone="waiting">{t('know.wiki.grantReadAllRoomsBadge')}</Badge> : null}
                   {grant.pinned_commit ? (
                     <Mono className="text-[11px]">{`@${grant.pinned_commit.slice(0, 8)}`}</Mono>
                   ) : null}
@@ -722,9 +739,18 @@ function VaultAccessPanel({
                     setProjectId(nextPid);
                     const existing = vault.grants.find((g) => g.project_id === nextPid);
                     if (existing) {
-                      setGrantPrefixes((existing.path_prefixes ?? []).join(', '));
+                      const existingPrefixes = existing.path_prefixes ?? [];
+                      setGrantPrefixes(existingPrefixes.join(', '));
                       setPinnedCommit(existing.pinned_commit ?? '');
                       setCanPropose(existing.can_propose);
+                      setReadAllRooms(Boolean(existing.read_all_rooms));
+                      setGrantScope(existingPrefixes.length === 0 ? 'all_shared' : 'directory');
+                    } else {
+                      setGrantPrefixes('');
+                      setPinnedCommit('');
+                      setCanPropose(false);
+                      setReadAllRooms(false);
+                      setGrantScope('directory');
                     }
                   }}
                 >
@@ -743,44 +769,69 @@ function VaultAccessPanel({
               </Field>
             </div>
             <div className="grid gap-2">
-              <Field label={t('know.wiki.grantPrefixesLabel')} htmlFor={grantPrefixId}>
-                <Input
-                  id={grantPrefixId}
-                  placeholder={t('know.wiki.grantPrefixesPlaceholder')}
-                  value={grantPrefixes}
-                  disabled={grantBusy}
-                  onChange={(e) => setGrantPrefixes(e.target.value)}
-                />
-              </Field>
-              {detectedPrefixes.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {detectedPrefixes.map((prefix) => {
-                    const selected = parsePrefixText(grantPrefixes).includes(prefix);
-                    return (
-                      <button
-                        key={prefix}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => setGrantPrefixes((prev) => togglePrefixInText(prev, prefix))}
-                        className={cn(
-                          'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
-                          selected
-                            ? 'border-brand-border bg-brand-soft text-brand-foreground'
-                            : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
-                        )}
-                      >
-                        {prefix}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
+              <Segmented
+                label={t('know.wiki.grantScopeMode')}
+                value={grantScope}
+                disabled={grantBusy}
+                options={[
+                  { value: 'directory' as const, label: t('know.wiki.grantScopeByDir'), title: t('know.wiki.grantScopeByDirHint') },
+                  { value: 'all_shared' as const, label: t('know.wiki.grantScopeWholeVault'), title: t('know.wiki.grantScopeWholeVaultHint') },
+                ]}
+                onChange={setGrantScope}
+              />
+              {grantScope === 'directory' ? (
+                <>
+                  <Field label={t('know.wiki.grantPrefixesLabel')} htmlFor={grantPrefixId} hint={t('know.wiki.grantScopeByDirHint')}>
+                    <Input
+                      id={grantPrefixId}
+                      placeholder={t('know.wiki.grantPrefixesPlaceholder')}
+                      value={grantPrefixes}
+                      disabled={grantBusy}
+                      onChange={(e) => setGrantPrefixes(e.target.value)}
+                    />
+                  </Field>
+                  {detectedPrefixes.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {detectedPrefixes.map((prefix) => {
+                        const selected = parsePrefixText(grantPrefixes).includes(prefix);
+                        return (
+                          <button
+                            key={prefix}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setGrantPrefixes((prev) => togglePrefixInText(prev, prefix))}
+                            className={cn(
+                              'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
+                              selected
+                                ? 'border-brand-border bg-brand-soft text-brand-foreground'
+                                : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
+                            )}
+                          >
+                            {prefix}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <Callout tone="waiting">{t('know.wiki.grantScopeWholeVaultHint')}</Callout>
+              )}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="grid gap-1 pt-1">
               <Choice>
                 <Checkbox checked={canPropose} disabled={grantBusy} onChange={(e) => setCanPropose(e.target.checked)} />
                 {t('know.wiki.grantCanPropose')}
               </Choice>
+              <Choice className="items-start">
+                <Checkbox checked={readAllRooms} disabled={grantBusy} onChange={(e) => setReadAllRooms(e.target.checked)} />
+                <span className="grid gap-0.5">
+                  <span>{t('know.wiki.grantReadAllRooms')}</span>
+                  <span className="text-xs text-muted-foreground">{t('know.wiki.grantReadAllRoomsHint')}</span>
+                </span>
+              </Choice>
+            </div>
+            <div className="flex items-center justify-end">
               <Button type="submit" size="sm" variant="primary" disabled={grantBusy}>
                 {t('know.wiki.grantSubmit')}
               </Button>

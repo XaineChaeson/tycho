@@ -4,10 +4,11 @@
 // whatever the index holds now.
 // Also guards against flattening project rooms and exposing stored IDs and role codes as labels.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
+import type { WikiGrant } from '@shared/wiki.ts';
 import { WikiWorkspace } from '@/components/wiki-workspace';
 import { I18nProvider, type Locale } from '@/lib/i18n';
 import { serve, type Handler } from '@/test/harness';
@@ -205,4 +206,57 @@ test.each([
   expect(await screen.findByText(fullTitle)).toBeVisible();
   await user.click(screen.getByRole('button', { name: count }));
   expect(screen.queryByText('3 项提示')).toBeNull();
+});
+
+const grant = (over: Partial<WikiGrant>): WikiGrant => ({
+  vault_id: 'v1', project_id: 'p1', created_at: '2026-11-01T00:00:00Z', pinned_commit: null,
+  can_propose: false, path_prefixes: [], read_all_rooms: false, granted_by: 'owner', ...over,
+});
+
+test('a grant that reads the whole shared vault is named, and an empty directory scope cannot be saved silently', async () => {
+  const user = userEvent.setup();
+  const wide = grant({ project_id: 'p2', path_prefixes: [], read_all_rooms: true });
+  const service = mount({ vaultId: 'v1' }, ({ path, method, body }) => {
+    if (path === '/api/wiki') {
+      return {
+        vaults: [{ ...vault('v1', '工程库'), grants: [wide] }],
+        proposals: [],
+        projects: [{ id: 'p1', name: '支付服务' }, { id: 'p2', name: '基础设施' }],
+      };
+    }
+    if (path === '/api/wiki/vaults/v1/pages') return { pages: [] };
+    if (path === '/api/wiki/vaults/v1/grants' && method === 'POST') {
+      return { grant: grant({ project_id: 'p1', read_all_rooms: Boolean((body as { read_all_rooms?: boolean }).read_all_rooms) }) };
+    }
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: /访问与授权/ }));
+
+  // The existing wide grant says so where the owner reads it, with the way to narrow it.
+  const wideRow = screen.getByText('当前放开全库共享目录').closest('li')!;
+  expect(within(wideRow).getByText('该授权可读本库所有共享目录。要收窄，请把它改成「按目录授权」并填写前缀。')).toBeVisible();
+  expect(within(wideRow).getByText('可跨项目房间')).toBeVisible();
+
+  // Choosing a project with no grant starts in directory mode; saving with no prefix is refused.
+  await user.selectOptions(screen.getByLabelText('授权项目'), 'p1');
+  expect(screen.getByRole('radio', { name: '按目录授权' })).toBeChecked();
+  await user.click(screen.getByRole('button', { name: '保存授权' }));
+  expect(await screen.findByText('「按目录授权」至少要填一个目录前缀；要放开全库请切换到「放开全库共享目录」。')).toBeVisible();
+  expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/grants')).toHaveLength(0);
+
+  // The whole-shared-vault choice is explicit and is what actually sends an empty prefix list.
+  await user.click(screen.getByRole('radio', { name: '放开全库共享目录' }));
+  expect(screen.getByText('会放开本库全部共享目录（包括 domains/*），但读不到其他项目的房间。')).toBeVisible();
+  await user.click(screen.getByRole('checkbox', { name: /允许读取任何项目的房间/ }));
+  await user.click(screen.getByRole('button', { name: '保存授权' }));
+  await waitFor(() => {
+    expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/grants')).toHaveLength(1);
+  });
+  const saved = service.calls.find((call) => call.path === '/api/wiki/vaults/v1/grants')!;
+  expect(saved.body).toMatchObject({ project_id: 'p1', can_propose: false, read_all_rooms: true, path_prefixes: [] });
+
+  // An existing whole-vault grant reopens in that mode: the prefix field is gone, not blank.
+  await user.selectOptions(screen.getByLabelText('授权项目'), 'p2');
+  expect(screen.getByRole('radio', { name: '放开全库共享目录' })).toBeChecked();
+  expect(screen.queryByLabelText('目录前缀（可多个）')).toBeNull();
 });
