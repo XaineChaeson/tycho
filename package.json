@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 63,
+    "ledger": 64,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 62 → 63 退役项目内任务交付契约：删表与三个索引，未被认领的契约唤醒消息退出队列。回退须恢复升级前留存的旧账本。"
+    "basis": "账本 63 → 64 给 wiki_grant 加 read_all_rooms（跨项目房间按需只读，默认 0，既不常驻注入也不进默认检索）：只加一列，既有授权一字不改。回退须恢复升级前留存的旧账本。"
   },
   "scripts": {
     "start": "node service/main.ts",

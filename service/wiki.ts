@@ -300,6 +300,7 @@ interface GrantRow {
   pinned_commit: string | null;
   can_propose: number;
   path_prefixes_json: string | null;
+  read_all_rooms: number;
   granted_by: string;
 }
 
@@ -408,6 +409,7 @@ const grantOf = (row: GrantRow): WikiGrant => ({
   pinned_commit: row.pinned_commit,
   can_propose: row.can_propose === 1,
   path_prefixes: parsePrefixJson(row.path_prefixes_json),
+  read_all_rooms: row.read_all_rooms === 1,
   granted_by: row.granted_by,
 });
 
@@ -1171,6 +1173,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     pinned_commit: string | null;
     can_propose: boolean;
     path_prefixes: string[];
+    // The owner's on-demand widening for this grant (schema v64). It is read only where a caller
+    // explicitly names another project's room; the resident injection, the default catalog and the
+    // default search never ask with it on.
+    read_all_rooms: boolean;
     // A project's own room inside an all_projects vault: `projects/<its id>/`. The vault's write
     // rules name that prefix, which is what makes the room the project's own without a hand-made
     // grant (v61 adds the rule to the vaults that carry migrated pages). Writing there is a right
@@ -1211,6 +1217,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         pinned_commit: grant.pinned_commit,
         can_propose: grant.can_propose,
         path_prefixes: withOwnRoom(effectivePrefixes),
+        read_all_rooms: grant.read_all_rooms,
         own_room_prefix: ownRoom,
       };
     }
@@ -1225,15 +1232,47 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           pinned_commit: null,
           can_propose: false,
           path_prefixes: prefixes,
+          // A synthesized default is never widened: another project's room needs the owner's
+          // explicit `read_all_rooms` on a real grant.
+          read_all_rooms: false,
           granted_by: 'default_all',
         },
         pinned_commit: null,
         can_propose: false,
         path_prefixes: prefixes,
+        read_all_rooms: false,
         own_room_prefix: ownRoom,
       };
     }
     return null;
+  }
+
+  // Who links to one page, read from the live index under the caller's own reach: the same
+  // predicate the page itself was opened with, so a backlink can never name a page the caller may
+  // not read (P0-1). One helper, because `readPage` and a pinned-commit session read must answer
+  // the same way.
+  function computeBacklinks(
+    vaultId: string,
+    target: { page_id: string; path: string },
+    access: Pick<EffectiveAccess, 'path_prefixes' | 'read_all_rooms'> | null,
+    projectId: string | null,
+  ): string[] {
+    const opensOtherRooms = access?.read_all_rooms === true;
+    const stem = target.path.replace(/\.md$/i, '');
+    const base = stem.split('/').pop() ?? target.page_id;
+    return db
+      .all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id != ?', vaultId, target.page_id)
+      .filter((other) => {
+        if (projectId !== null && access !== null) {
+          if (!wikiProjectReachesPath(other.path, projectId, access.path_prefixes, { allowOtherRooms: opensOtherRooms })) return false;
+          const room = wikiPathRoom(other.path);
+          const widened = opensOtherRooms && room !== null && room !== projectId;
+          if (!widened && !wikiProjectMatches(metadata(other).projects, projectId)) return false;
+        }
+        const links = JSON.parse(other.links_json) as string[];
+        return links.some((l) => l === target.page_id || l === stem || l === base);
+      })
+      .map((other) => other.page_id);
   }
 
   async function patrolVault(vaultId: string, ctx: Ctx, opts: { syncRemote?: boolean; signal?: AbortSignal } = {}): Promise<WikiPatrolVaultResult> {
@@ -1828,7 +1867,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     },
     patrolAll,
 
-    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown; path_prefixes?: unknown }, ctx: Ctx) {
+    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown; path_prefixes?: unknown; read_all_rooms?: unknown }, ctx: Ctx) {
       return serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
         const projectId = typeof fields.project_id === 'string' ? fields.project_id.trim() : '';
@@ -1845,21 +1884,23 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           throw new InputError((err as Error).message);
         }
         const canPropose = fields.can_propose === true ? 1 : 0;
+        const readAllRooms = fields.read_all_rooms === true ? 1 : 0;
         const at = nowIso();
         write(() => {
           db.run(
-            `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, can_propose, path_prefixes_json, granted_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, can_propose, path_prefixes_json, read_all_rooms, granted_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (vault_id, project_id) DO UPDATE SET
                pinned_commit = excluded.pinned_commit,
                can_propose = excluded.can_propose,
                path_prefixes_json = excluded.path_prefixes_json,
+               read_all_rooms = excluded.read_all_rooms,
                granted_by = excluded.granted_by`,
-            vault.id, projectId, at, pinnedCommit, canPropose, JSON.stringify(pathPrefixes), ctx.actor,
+            vault.id, projectId, at, pinnedCommit, canPropose, JSON.stringify(pathPrefixes), readAllRooms, ctx.actor,
           );
           writeChange(db, 'wiki.grant_set', ctx, {}, {
             vault_id: vault.id, project_id: projectId, pinned_commit: pinnedCommit,
-            can_propose: canPropose === 1, path_prefixes: pathPrefixes,
+            can_propose: canPropose === 1, path_prefixes: pathPrefixes, read_all_rooms: readAllRooms === 1,
           });
         });
         return grantOf(db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId)!);
@@ -1893,13 +1934,20 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         const pages = refs?.filter(page => wikiPageVisibleToProject(page, projectId, effective_path_prefixes));
         const resident = (pages ?? []).filter(page => page.loading === 'resident').map(({ page_id, path, title, summary }) =>
           ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit) }));
+        // Every on-demand page, not only the count: the console expands them by title and reads
+        // each at the frozen commit. `machines` is the page's own frontmatter, null when it names
+        // none (the same fact the brief's machine note carries).
+        const onDemandPages = (pages ?? []).filter(page => page.loading !== 'resident').map(({ page_id, path, title, summary, machines }) =>
+          ({ page_id, path, title, summary, cite: wikiCitation(id, page_id, effective_commit), machines: machines ?? null }));
         return {
           id, name, is_default, access_source: vault.access_source, effective_commit,
           all_shared_paths: effective_path_prefixes.length === 0,
           effective_path_prefixes: effective_path_prefixes.filter(prefix => wikiProjectReachesPath(prefix, projectId, [])),
-          grant: { can_propose: grant.can_propose }, own_room_writable: vault.own_room_writable,
+          grant: { can_propose: grant.can_propose, read_all_rooms: grant.read_all_rooms },
+          own_room_writable: vault.own_room_writable,
           write_policy: vault.defaultWritePolicy, write_rules: projectWriteRules(vault, projectId),
-          page_count: pages?.length ?? null, resident, on_demand: pages ? pages.length - resident.length : null,
+          page_count: pages?.length ?? null, resident, on_demand_pages: onDemandPages,
+          on_demand: pages ? onDemandPages.length : null,
           sync_error: vault.sync_error !== null, push_error: vault.push_error !== null,
         };
       });
@@ -1932,7 +1980,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // the title the pinned commit holds rather than the index's newer one.
     listPageRefs(
       vaultId: string,
-      options: { pathPrefixes?: readonly string[]; projectId?: string; limit?: number; loading?: WikiLoading; includeDeprecated?: boolean } = {},
+      options: { pathPrefixes?: readonly string[]; projectId?: string; limit?: number; loading?: WikiLoading; includeDeprecated?: boolean; includeOtherRooms?: boolean } = {},
     ): WikiPageDigestRef[] {
       requireVault(vaultId);
       const where = ['vault_id = ?'];
@@ -1947,8 +1995,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const prefixClause = sqlPathPrefixClause(options.pathPrefixes ?? [], params);
       if (prefixClause !== null) where.push(prefixClause);
       // A reader that is one project also carries the room invariant (`wikiProjectReachesPath`),
-      // in SQL so that a `limit` counts pages it may actually see.
-      if (options.projectId !== undefined) where.push(sqlProjectRoomClause(options.projectId, params));
+      // in SQL so that a `limit` counts pages it may actually see. `includeOtherRooms` is only ever
+      // passed by a caller that has already checked the grant's own `read_all_rooms` and that named
+      // the room it wants by hand.
+      if (options.projectId !== undefined && options.includeOtherRooms !== true) {
+        where.push(sqlProjectRoomClause(options.projectId, params));
+      }
 
       let sql = `SELECT vault_id, page_id, path, title, summary, status, review_after, content_sha256, commit_sha,
         loading, projects_json, machines_json FROM wiki_page WHERE ${where.join(' AND ')} ORDER BY path`;
@@ -2029,20 +2081,29 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
-      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes)) throw denied();
+      // The room this page lives in, and whether this grant was explicitly widened to read it.
+      // Only a real `read_all_rooms` on the grant widens; nothing an argument says can.
+      const pageRoom = wikiPathRoom(meta.path);
+      const widened = current?.read_all_rooms === true && pageRoom !== null && pageRoom !== projectId;
+      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { allowOtherRooms: widened })) throw denied();
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
-      if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes)) throw denied();
+      if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes, { allowOtherRooms: widened })) throw denied();
       const { has_frontmatter: _, boundary_fields: _boundary, ...parsed } = parseWikiMarkdown(meta.path, raw);
-      if (projectId && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
+      if (projectId && !widened && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
       // the indexed row names precisely this commit, page and path.
       const indexed = db.get<{ dirty: number; mutation_version: number; updated_at: string }>(
         'SELECT dirty, mutation_version, updated_at FROM wiki_page WHERE vault_id = ? AND page_id = ? AND path = ? AND (commit_sha = ? OR (? = ? AND content_sha256 = ?))',
         vault.id, meta.page_id, meta.path, commit, commit, requireVault(vaultId).published_commit, sha256(raw));
+      // Backlinks are the live index's answer, and only when this commit is the published head:
+      // an older revision's link graph is not the index's to speak for.
+      const backlinks = commit === requireVault(vaultId).published_commit
+        ? computeBacklinks(vault.id, meta, finalGrant, projectId ?? null)
+        : [];
       return { ...parsed, path: meta.path, vault_id: vault.id, vault_name: vault.name, commit_sha: commit,
         content_sha256: sha256(raw), dirty: indexed?.dirty === 1, mutation_version: indexed?.mutation_version ?? null,
-        updated_at: indexed?.updated_at ?? null, backlinks: [] };
+        updated_at: indexed?.updated_at ?? null, backlinks };
     },
 
     async readPage(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string }): Promise<WikiPage & { backlinks: string[]; vault_name: string }> {
@@ -2061,28 +2122,35 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const row = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id = ?', vault.id, pageId)
         ?? db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, pageId);
       if (!row) throw new InputError(`Wiki 知识库 ${vault.name} 中不存在页面：${pageId}`);
-      if (access && !wikiProjectReachesPath(row.path, options!.projectId!, access.path_prefixes)) {
+      const rowRoom = wikiPathRoom(row.path);
+      const widened = access?.read_all_rooms === true && rowRoom !== null && rowRoom !== options?.projectId;
+      if (access && !wikiProjectReachesPath(row.path, options!.projectId!, access.path_prefixes, { allowOtherRooms: widened })) {
         throw new InputError(`项目 ${options!.projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${row.path}`);
       }
 
-      const page = effectiveCommit && effectiveCommit !== row.commit_sha ? basePage(row) : pageOf(row);
+      // An eight-character citation of the commit the row was indexed from is that commit: comparing
+      // it whole would send the read down the "another commit" path, which answers no backlinks.
+      const sameAsIndexed = !effectiveCommit || effectiveCommit === row.commit_sha
+        || (effectiveCommit.length >= 6 && row.commit_sha.startsWith(effectiveCommit));
+      const page = sameAsIndexed ? pageOf(row) : basePage(row);
       // If a commit other than the one this row was indexed from is what is read, read directly
       // from the Git blob — that commit's content is the answer, whatever the index has moved on
       // to. When a commit was asked for (in the URL, or this project's pin) and the repository is
       // not on this host, say so: answering with the index's newer content would be a different
       // commit than the one requested.
-      if (effectiveCommit && effectiveCommit !== row.commit_sha) {
+      if (!sameAsIndexed) {
         if (!existsSync(vault.repo_path)) {
           if (requestedCommit !== null || options?.projectId) throw new InputError(`Wiki 仓库不在主机上，读不到提交 ${effectiveCommit} 的内容：${vault.repo_path}`);
         } else {
-          const resolved = await resolveCommit(vault.repo_path, effectiveCommit);
+          const resolved = await resolveCommit(vault.repo_path, effectiveCommit!);
           const raw = await readBlobAtCommit(vault.repo_path, resolved, row.path);
           const parsed = parseWikiMarkdown(row.path, raw);
           if (options?.projectId) {
             const current = effectiveProjectAccess(requireVault(vaultId), options.projectId);
+            const currentWidened = current?.read_all_rooms === true && rowRoom !== null && rowRoom !== options.projectId;
             if (!current || (current.pinned_commit && current.pinned_commit !== resolved)
-              || !wikiProjectReachesPath(row.path, options.projectId, current.path_prefixes)
-              || !wikiProjectMatches(parsed.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面或提交');
+              || !wikiProjectReachesPath(row.path, options.projectId, current.path_prefixes, { allowOtherRooms: currentWidened })
+              || (!currentWidened && !wikiProjectMatches(parsed.projects, options.projectId))) throw new InputError('项目授权未覆盖该 Wiki 页面或提交');
           }
           return {
             ...page, ...parsed,
@@ -2100,7 +2168,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
             locked_sections: parsed.locked_sections,
             content_sha256: sha256(raw),
             commit_sha: resolved,
-            backlinks: [],
+            backlinks: resolved === requireVault(vaultId).published_commit
+              ? computeBacklinks(vault.id, { page_id: row.page_id, path: row.path }, access, options?.projectId ?? null)
+              : [],
             vault_name: vault.name,
           };
         }
@@ -2109,30 +2179,25 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       // Reading one page by its id is authorized the same two ways listing is: the directory the
       // grant opens, and the projects the page names. A project that knows another project's page
       // id still may not read it (P0-1: another project's room is strictly unreadable, whether or
-      // not the page names a project at all).
+      // not the page names a project at all) — unless the owner turned on this grant's on-demand
+      // `read_all_rooms`, which is the one explicit widening of that invariant.
       if (options?.projectId) {
-        if (!wikiProjectReachesPath(page.path, options.projectId, access!.path_prefixes)) throw new InputError('项目授权未覆盖该 Wiki 页面');
-        if (!wikiProjectMatches(page.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
+        if (!wikiProjectReachesPath(page.path, options.projectId, access!.path_prefixes, { allowOtherRooms: widened })) throw new InputError('项目授权未覆盖该 Wiki 页面');
+        if (!widened && !wikiProjectMatches(page.projects, options.projectId)) throw new InputError('项目授权未覆盖该 Wiki 页面');
       }
-      const backlinks = db
-        .all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND page_id != ?', vault.id, page.page_id)
-        .filter((other) => {
-          if (options?.projectId && (!wikiProjectReachesPath(other.path, options.projectId, access!.path_prefixes) || !wikiProjectMatches(metadata(other).projects, options.projectId))) return false;
-          const links = JSON.parse(other.links_json) as string[];
-          const stem = page.path.replace(/\.md$/i, '');
-          const base = stem.split('/').pop() ?? page.page_id;
-          return links.some((l) => l === page.page_id || l === stem || l === base);
-        })
-        .map((other) => other.page_id);
+      const backlinks = computeBacklinks(vault.id, page, access, options?.projectId ?? null);
 
       return { ...page, backlinks, vault_name: vault.name };
     },
 
     // Authorized FTS5 search over Wiki vaults (either for a specific project's granted vaults or all vaults for owner console).
-    searchPages(fields: { query: string; projectId?: string; vaultId?: string; pathPrefixes?: readonly string[]; loading?: WikiLoading; limit?: number; minCoverage?: number; includeDeprecated?: boolean }): WikiSearchHit[] {
+    searchPages(fields: { query: string; projectId?: string; vaultId?: string; pathPrefixes?: readonly string[]; loading?: WikiLoading; limit?: number; minCoverage?: number; includeDeprecated?: boolean; includeOtherRooms?: boolean }): WikiSearchHit[] {
       const query = fields.query.trim();
       if (!query) return [];
       const limit = Math.min(Math.max(fields.limit ?? 12, 1), 50);
+      // Only a caller that has already checked this grant's own `read_all_rooms` passes this, and
+      // only for an explicit on-demand search. The vault's default search never does.
+      const widened = fields.includeOtherRooms === true;
 
       const allVaults = db.all<VaultRow>('SELECT * FROM wiki_vault');
       const vaultMap = new Map(allVaults.map((v) => [v.id, v]));
@@ -2158,10 +2223,14 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         if (!fields.includeDeprecated && row.status === 'deprecated') continue;
         if (fields.loading !== undefined && row.loading !== fields.loading) continue;
         if (fields.projectId) {
-          if (!wikiProjectReachesPath(row.path, fields.projectId, prefixes)) continue;
+          if (!wikiProjectReachesPath(row.path, fields.projectId, prefixes, { allowOtherRooms: widened })) continue;
         } else if (!wikiPathMatchesPrefixes(row.path, prefixes)) continue;
         if (fields.pathPrefixes && !wikiPathMatchesPrefixes(row.path, fields.pathPrefixes)) continue;
-        if (fields.projectId && !wikiProjectMatches(metadata(row).projects, fields.projectId)) continue;
+        if (fields.projectId) {
+          const room = wikiPathRoom(row.path);
+          const inOtherRoom = widened && room !== null && room !== fields.projectId;
+          if (!inOtherRoom && !wikiProjectMatches(metadata(row).projects, fields.projectId)) continue;
+        }
         allowedIds.add(key);
       }
       if (allowedIds.size === 0) return [];

@@ -1,5 +1,5 @@
-// Shared contract for Tycho's native skills/ directory catalog, top-level Registry Map bindings,
-// and project and machine effective context preview. Zero runtime dependencies.
+// Shared contract for Tycho's native skills/ directory catalog and top-level Registry Map
+// bindings. Zero runtime dependencies.
 import type { WikiLoading } from './wiki.ts';
 
 export const SKILL_REGISTRY_SETTING_KEY = 'skill_registry';
@@ -57,35 +57,4 @@ export interface SkillDirectoryScan {
   dir: string;
   skills: DirectorySkill[];
   ignored: IgnoredSkillEntry[];
-}
-
-export interface EffectiveContextItem {
-  id: string;
-  title: string;
-  when_to_use: string;
-  loading: WikiLoading;
-  origin: 'directory';
-  kind: 'skill';
-  project_ids: string[] | null;
-  roles: string[];
-  machine_ids: string[] | null;
-  revision: number | null;
-  slug: string | null;
-  bytes: number;
-}
-
-export interface EffectiveContextReport {
-  project_id: string | null;
-  project_name: string | null;
-  machine_id: string | null;
-  machine_host: string | null;
-  resident: EffectiveContextItem[];
-  on_demand: EffectiveContextItem[];
-  budget: {
-    brief_bytes: number;
-    brief_limit_bytes: number;
-    snapshot_bytes: number;
-    snapshot_limit_bytes: number;
-    over_limit: string | null;
-  };
 }

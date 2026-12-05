@@ -96,6 +96,10 @@ export interface WikiGrant {
   pinned_commit: string | null;
   can_propose: boolean;
   path_prefixes: string[];
+  // The owner's on-demand widening (schema v64): the grant may read another project's room when
+  // it is explicitly asked for one, and nothing else changes. Resident injection, the default
+  // catalog and the default search all read the strict predicate, so this never pollutes them.
+  read_all_rooms: boolean;
   granted_by: string;
 }
 
@@ -369,15 +373,46 @@ export function wikiPathRoom(path: string): string | null {
 // invariant no grant can widen. An empty prefix list means every path of the vault — and never
 // another project's room, which is unreadable and unwritable whatever a grant says (P0-1). A grant
 // therefore needs no special case to keep the rooms apart, and handing one out cannot open one.
-export function wikiProjectReachesPath(path: string, projectId: string, prefixes: readonly string[]): boolean {
+//
+// `allowOtherRooms` is the one explicit exception (schema v64, `wiki_grant.read_all_rooms`): the
+// owner turned on "read other rooms on demand" for this grant, and a caller that names another
+// project's room is answered. It is never implied by an empty prefix list, and nothing that
+// injects knowledge by default passes it.
+export function wikiProjectReachesPath(
+  path: string,
+  projectId: string,
+  prefixes: readonly string[],
+  opts: { allowOtherRooms?: boolean } = {},
+): boolean {
   const room = wikiPathRoom(path);
-  return (room === null || room === projectId) && wikiPathMatchesPrefixes(path, prefixes);
+  if (room !== null && room !== projectId) return opts.allowOtherRooms === true;
+  return wikiPathMatchesPrefixes(path, prefixes);
 }
 
 export function wikiPageVisibleToProject(page: { path: string; status: string; projects?: string[] },
   projectId: string, prefixes: readonly string[]): boolean {
   return page.status !== 'deprecated' && wikiProjectReachesPath(page.path, projectId, prefixes)
     && wikiProjectMatches(page.projects, projectId);
+}
+
+// The same question as `wikiPageVisibleToProject` without the status half: may this project read
+// this page at all. Deprecation is not an authorization fact (reading one page by its id answers
+// with it, `service/wiki.ts`), so a list and a read agree. `allowOtherRooms` is the caller's
+// explicit on-demand widening for one grant (`wiki_grant.read_all_rooms`): an on-demand read of
+// another project's room lifts the page's own `projects` whitelist with the room check, which is
+// what "read everything there" means; inside this project's own scope the whitelist still decides.
+export function wikiPageReadableByProject(
+  page: { path: string; projects?: string[] },
+  projectId: string,
+  prefixes: readonly string[],
+  opts: { allowOtherRooms?: boolean } = {},
+): boolean {
+  if (!wikiProjectReachesPath(page.path, projectId, prefixes, opts)) return false;
+  if (opts.allowOtherRooms === true) {
+    const room = wikiPathRoom(page.path);
+    if (room !== null && room !== projectId) return true;
+  }
+  return wikiProjectMatches(page.projects, projectId);
 }
 
 // Strips a leading Markdown `# H1` heading when it duplicates the page's canonical title so

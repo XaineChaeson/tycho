@@ -797,16 +797,28 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       if (pgDetail !== null) seedMap[pgPath] = pgDetail;
     }
 
-    // Resident links open the commit granted to that project, which can differ from today's page.
+    // Any page the console can open — resident or on demand — is opened at the commit granted to
+    // that project, which can differ from today's page.
     for (const projectId of [p1, p2]) {
       const access = seedMap[`/api/projects/${projectId}/collaboration`] as ProjectKnowledgeAccess;
       for (const vault of access.wiki_vaults) {
-        for (const page of vault.resident) {
+        for (const page of [...vault.resident, ...(vault.on_demand_pages ?? [])]) {
           const current = `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(page.page_id)}`;
           const path = vault.effective_commit ? `${current}&commit=${encodeURIComponent(vault.effective_commit)}` : current;
           if (!(path in seedMap)) seedMap[path] = await apiGet(path, true);
         }
       }
+      // The context preview is asked per role; snapshot one of each so the offline demo answers.
+      const preview = `/api/projects/${projectId}/context-preview`;
+      const takePreview = async (query: string): Promise<void> => {
+        const value = await apiGet(`${preview}?${query}`);
+        if (value !== null) seedMap[`${preview}?${query}`] = value;
+      };
+      await takePreview('role=router');
+      const activeLead = access.lead_wiki_prefixes.find((entry) => entry.state === 'active');
+      if (activeLead) await takePreview(`role=lead&lead_id=${encodeURIComponent(activeLead.id)}`);
+      const previewMachine = access.machines?.[0];
+      if (previewMachine) await takePreview(`role=worker&machine_id=${encodeURIComponent(previewMachine.id)}`);
     }
 
     // Polish display-only GitHub remote URL on the snapshotted Wiki vault (offline build safety)
@@ -1316,7 +1328,21 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
-      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ wiki_vaults: [], lead_wiki_prefixes: [], skills: [], local_skills: [] });
+      if (parsed.pathname.endsWith('/collaboration')) return jsonRes({ wiki_vaults: [], lead_wiki_prefixes: [], machines: [], skills: [], local_skills: [] });
+      // The context preview is asked per role: answer from whichever sample of that role the seed
+      // captured, and with an empty-but-shaped report when it captured none.
+      if (parsed.pathname.endsWith('/context-preview')) {
+        const role = parsed.searchParams.get('role') ?? 'router';
+        const sample = Object.keys(db).find((key) => key.startsWith(parsed.pathname + '?') && key.includes('role=' + role));
+        return jsonRes(sample === undefined
+          ? {
+            role, project_id: '', lead_id: null, machine_id: null, named_skills: [], limit_bytes: 0,
+            limit_label: role === 'worker' ? 'wiki.briefLimitKb' : 'router.materialKb',
+            blocks: [], total: { bytes: 0, tokens: 0, over_limit: false },
+            diagnostics: [], native_sync: [], missing_skills: [], text: '',
+          }
+          : deepClone(db[sample]));
+      }
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));

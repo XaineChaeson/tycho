@@ -53,8 +53,8 @@ import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } fro
 import { ulid } from './ids.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
-import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type EffectiveContextReport, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
-import { applicableDirectorySkills, buildEffectiveContext, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
+import { isDirectorySkillId, SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DEFAULT_WIKI_LIMITS, type WikiLimits } from './wiki-limits.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
@@ -4658,31 +4658,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         writeSetting(SKILL_REGISTRY_SETTING_KEY, next);
         writeChange(db, 'skill_registry.update', ctx, {}, { slug, from: prev, to: binding });
         return binding;
-      });
-    },
-    effectiveContext(
-      projectId: string | null,
-      limits: WikiLimits = wikiLimits(),
-      machineId: string | null = null,
-    ): EffectiveContextReport {
-      const project = projectId === null ? null : (() => {
-        const row = db.get<{ id: string; name: string }>('SELECT id, name FROM project WHERE id = ?', projectId);
-        if (!row) throw new InputError(`项目不存在：${projectId}`);
-        return row;
-      })();
-      const machine = machineId === null ? null : (() => {
-        const row = currentMachine(machineId);
-        if (!row) throw new InputError(`机器不存在：${machineId}`);
-        return { id: row.id, host: row.host };
-      })();
-      // Skills only: the ledger's own entries are gone, and a Wiki page is not context input.
-      const entries = applicableAll(project?.id ?? null, machine?.id ?? null);
-      return buildEffectiveContext({
-        entries,
-        project,
-        machine,
-        registry: readSkillRegistry(),
-        limits,
       });
     },
     ...frontDesk,

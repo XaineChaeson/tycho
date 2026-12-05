@@ -1,8 +1,8 @@
 // What this file guards: the HTTP and ledger surface a directory skill is bound and shipped
 // through (docs/design/knowledge-and-skills.md §4.1). A registry binding accepted with a project
 // or machine the ledger does not hold, or with a role scope the model no longer has; a PUT that
-// edits the skill file itself; the console's effective-context preview ignoring project or machine
-// scope, or reporting bytes it did not measure; a node skill package handed to a machine the
+// edits the skill file itself; the console's preview ignoring project or machine scope, or
+// reporting bytes it did not measure; a node skill package handed to a machine the
 // binding excludes; a binding that widens to every machine when the one it named is deleted; and a
 // Task's own timeout override being lost between creation and read.
 import './guard.ts';
@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { applicableDirectorySkills, skillSections } from '../service/skill-catalog.ts';
+import { applicableDirectorySkills, fitSkillsForRound } from '../service/skill-catalog.ts';
 import { DEFAULT_WIKI_LIMITS } from '../service/wiki-limits.ts';
 import { consoleApp } from './console-helpers.ts';
 import { fixture, USER } from './helpers.ts';
@@ -57,41 +57,41 @@ test('PUT /api/skills/registry/:slug validates a binding and leaves the skill fi
   assert.deepEqual(readFileSync(alpha), Buffer.from(ALPHA_FILE));
 });
 
-test('the effective-context preview applies project scope and measures UTF-8 brief and snapshot bytes', async (t) => {
+test('a skill scope reports project scope and measures UTF-8 brief and snapshot bytes', async (t) => {
   const { f, put } = await setup(t);
   const otherProject = f.ledger.createProject({ name: '另一项目' }, USER);
   const project = f.ledger.getProject(f.projectId);
   const applicable = (projectId: string) =>
     applicableDirectorySkills(f.ledger.skillsDirPath()!, f.ledger.skillRegistry(), projectId);
+  const fitted = (projectId: string) => fitSkillsForRound({
+    entries: applicable(projectId), projectName: project.name, limits: DEFAULT_WIKI_LIMITS, diagnostics: true,
+  });
   const update = async (loading: 'on_demand' | 'resident') => {
     const response = await put('alpha-skill', { enabled: true, loading, project_ids: [project.id], roles: [], machine_ids: null });
     assert.equal(response.status, 200);
   };
 
   await update('on_demand');
-  const demand = f.ledger.effectiveContext(project.id);
-  assert.deepEqual(demand.on_demand.map(({ id }) => id), [ALPHA_ID]);
-  assert.deepEqual(demand.resident, []);
-  assert.equal(demand.budget.brief_bytes, Buffer.byteLength(skillSections(applicable(project.id), project.name), 'utf8'));
-  assert.equal(demand.budget.brief_limit_bytes, DEFAULT_WIKI_LIMITS.briefBytes);
-  assert.ok(demand.budget.snapshot_bytes > 0, '按需技能的正文计入快照');
-  assert.equal(demand.budget.over_limit, null);
+  const demand = fitted(project.id);
+  assert.deepEqual(demand.diagnostics!.entries.map(({ id, effective_mode }) => [id, effective_mode]), [[ALPHA_ID, 'snapshot_file']]);
+  assert.equal(demand.diagnostics!.brief_bytes, Buffer.byteLength(demand.sections, 'utf8'));
+  assert.equal(demand.diagnostics!.brief_limit_bytes, DEFAULT_WIKI_LIMITS.briefBytes);
+  assert.ok(demand.diagnostics!.snapshot_bytes > 0, '按需技能的正文计入快照');
+  assert.equal(demand.files.length, 1);
 
   await update('resident');
-  const resident = f.ledger.effectiveContext(project.id);
-  assert.equal(resident.project_id, project.id);
-  assert.deepEqual(resident.resident.map(({ id, origin, bytes }) => ({ id, origin, bytes })),
-    [{ id: ALPHA_ID, origin: 'directory', bytes: Buffer.byteLength(ALPHA_BODY, 'utf8') }]);
-  assert.deepEqual(resident.on_demand, []);
-  assert.equal(resident.budget.brief_bytes, Buffer.byteLength(skillSections(applicable(project.id), project.name), 'utf8'));
-  assert.equal(resident.budget.snapshot_bytes, 0);
+  const resident = fitted(project.id);
+  assert.deepEqual(resident.diagnostics!.entries.map(({ id, effective_mode, raw_bytes }) => ({ id, effective_mode, raw_bytes })),
+    [{ id: ALPHA_ID, effective_mode: 'resident', raw_bytes: Buffer.byteLength(ALPHA_BODY, 'utf8') }]);
+  assert.equal(resident.diagnostics!.brief_bytes, Buffer.byteLength(resident.sections, 'utf8'));
+  assert.equal(resident.diagnostics!.snapshot_bytes, 0);
 
-  // A project the binding does not name gets nothing.
-  const excluded = f.ledger.effectiveContext(otherProject);
-  assert.deepEqual(excluded.resident, []);
-  assert.deepEqual(excluded.on_demand, []);
-  assert.equal(excluded.budget.brief_bytes, 0);
-  assert.equal(excluded.budget.snapshot_bytes, 0);
+  // A project the binding does not name gets nothing, and the preview can say that.
+  const excluded = fitted(otherProject);
+  assert.deepEqual(excluded.diagnostics!.entries, []);
+  assert.equal(excluded.sections, '');
+  assert.equal(excluded.diagnostics!.brief_bytes, 0);
+  assert.equal(excluded.diagnostics!.snapshot_bytes, 0);
 });
 
 test('machine scope filters the node skill package, and deleting the bound machine fails closed', async (t) => {

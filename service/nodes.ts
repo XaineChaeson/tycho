@@ -690,6 +690,24 @@ export function createNodes(options: NodeOptions) {
     const synced = Array.isArray(raw.synced)
       ? raw.synced.map((each) => cleanLine(each, MAX_FACTS_CHARS)).filter((each): each is string => Boolean(each)).slice(0, NODE_LOCAL_SKILLS_MAX)
       : [];
+    // A slug the machine's own executor directory already owns: the mirror kept the local copy and
+    // says why, and the console shows that beside the host's same-named skill. Only the reason and
+    // the slug travel; the machine's source text and absolute paths never do.
+    let skipped: { slug: string; reason: string }[] | undefined;
+    if (Array.isArray(raw.skipped)) {
+      const seen = new Set<string>();
+      const kept: { slug: string; reason: string }[] = [];
+      for (const item of raw.skipped) {
+        if (kept.length >= NODE_LOCAL_SKILLS_MAX) break;
+        if (item === null || typeof item !== 'object') continue;
+        const entry = item as Partial<{ slug: string; reason: string }>;
+        const slug = cleanLine(entry.slug, MAX_FACTS_CHARS);
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        kept.push({ slug, reason: cleanLine(entry.reason ?? '', NODE_LOCAL_SKILL_DESC_MAX) ?? '' });
+      }
+      skipped = kept;
+    }
     let localSkills: NodeLocalSkillSummary[] | undefined;
     if (Array.isArray(raw.local_skills)) {
       const seen = new Set<string>();
@@ -711,6 +729,7 @@ export function createNodes(options: NodeOptions) {
     return {
       digest,
       synced,
+      ...(skipped === undefined ? {} : { skipped }),
       ...(localSkills !== undefined ? { local_skills: localSkills } : {}),
       ...(error !== undefined ? { error } : {}),
     };

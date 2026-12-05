@@ -25,6 +25,7 @@ import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { fitWikiForRound } from './wiki-brief.ts';
 import { fitSkillsForRound } from './skill-catalog.ts';
+import { directorySkillId } from '../shared/skill-catalog.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier, type TierId } from '../shared/tiers.ts';
@@ -169,6 +170,11 @@ function matchResumableFields(
   credentialRef: string | null,
 ): string | undefined {
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
+  // A round that failed with nothing to show (a connect or route-discovery timeout, say) left no
+  // session worth continuing: the id may exist, but resuming it inherits nothing and would stick
+  // the Task to the same broken start. The same "no product" fact the history reports
+  // (`historyEntry`): `exit_kind === 'failed'` with no receipt.
+  if (last.exit_kind === 'failed' && last.receipt_json === null) return undefined;
   if (last.login_id !== login.id) return undefined;
   if (!fields || fields.machine_uid === undefined || fields.machine_uid !== machine.uid
     || last.machine_id !== machine.id || last.node_id === null || last.node_id !== machine.nodeId) return undefined;
@@ -385,7 +391,7 @@ export function createDispatcher(options: DispatcherOptions) {
       entries: ledger.applicableSkills(task.project_id, machine.id),
       projectName: project?.name ?? '',
       named,
-      nativeSyncedIds: new Set((options.reportedSkills?.(machine.id)?.synced ?? []).map((slug) => `dir-${slug}`)),
+      nativeSyncedIds: new Set((options.reportedSkills?.(machine.id)?.synced ?? []).map(directorySkillId)),
       limits,
       taken: {
         briefBytes: bytesOf(wiki?.sections ?? ''),
@@ -888,6 +894,21 @@ export function createDispatcher(options: DispatcherOptions) {
   ): Promise<{ login: Login; machine: Machine; placedBy: PlacedBy } | undefined> {
     const slots = task.login_id === null ? tierSlotsFor(task) : undefined;
     const tier = task.tier;
+    // Read before affinity, because it decides whether affinity applies at all (roles-and-tiers.md):
+    // pickLogin's preference only narrows the slot that already won, so a login of the preferred
+    // executor standing in that same or a higher slot is what the regular pick would choose.
+    const preferExecutor = preferredExecutorOf(task);
+    // Whether the regular pick below would take a login of the executor the Task asked for. If it
+    // would, continuing the previous session instead would quietly ignore the preference the owner
+    // stored; if it would not (the preferred login is resting, capped, off, machine-less, past the
+    // low-quota threshold, or only stands in a lower slot), the preference is dropped in silence
+    // and the session is kept. Asking `pickLogin` itself keeps every rule in one place.
+    const preferredBeatsAffinity = (affinity: { login: Login }): boolean => {
+      if (preferExecutor === undefined || affinity.login.executor === preferExecutor) return false;
+      const choice = pickLogin(standing(candidates, without, except, slots, tier), picking(preferExecutor));
+      if ('wait' in choice) return false;
+      return candidates.find((candidate) => candidate.id === choice.pick)?.executor === preferExecutor;
+    };
     if (grouped) {
       const affinity = resumableAffinity(task, candidates);
       if (affinity) {
@@ -900,7 +921,7 @@ export function createDispatcher(options: DispatcherOptions) {
         const hasFreshAlternative = affinityNearLimit && standing(candidates, without, except).some((c) =>
           c.id !== affinity.login.id && usable(c, now()) && !(c.usage !== undefined && c.usage >= warnAt),
         );
-        if (usable(currentStanding, now()) && !hasFreshAlternative && !priorityWins) {
+        if (usable(currentStanding, now()) && !hasFreshAlternative && !priorityWins && !preferredBeatsAffinity(affinity)) {
           const fitting = fittingMachines(affinity.login, task);
           const matchingMachine = fitting.find((each) => each.id === affinity.machine.id && each.uid === affinity.machine.uid);
           if (matchingMachine) {
@@ -923,7 +944,6 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const groups: PlacementGroup[] = grouped ? groupsOf(task, candidates) : [{ logins: [...candidates], placedBy: 'order' }];
-    const preferExecutor = preferredExecutorOf(task);
     for (const { logins: group, placedBy } of groups) {
       for (;;) {
         const choice = pickLogin(standing(group, without, except, slots, tier), picking(preferExecutor));

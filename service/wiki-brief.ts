@@ -1,6 +1,7 @@
 // Build one round's Wiki input from immutable Git objects. Authorization can change while Git is reading.
 import { createHash } from 'node:crypto';
 import { isGlobalWikiPage, normalizeWikiPathPrefixes, wikiCitation, wikiPathMatchesPrefixes, wikiPageVisibleToProject } from '../shared/wiki.ts';
+import type { ContextEffectiveMode, ContextFitDiagnostic, ContextFitDiagnostics } from '../shared/collaboration.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import type { WikiPageRef, WikiService } from './wiki.ts';
 
@@ -16,6 +17,9 @@ interface WikiScope {
   // shared `env/`/`playbooks/` pages stay visible whatever the lead asked for (P0-2).
   pathPrefixes?: readonly string[];
   today?: string;
+  // Asked for by the console's context preview, which explains what was fitted and why. A round
+  // itself never asks: the snapshot records what was delivered, not the budget it was fitted to.
+  diagnostics?: boolean;
 }
 
 interface FrozenPage {
@@ -30,6 +34,8 @@ interface FrozenPage {
   machineNote: string;
   body?: string;
   clipped?: boolean;
+  // The page's whole body before Tycho's cut, for the preview's diagnostics only.
+  rawBytes?: number;
 }
 
 interface WikiFile {
@@ -40,11 +46,25 @@ interface WikiFile {
   commit_sha: string;
 }
 
+// One page as the rendering carries it, with what the fitting did to it. `resident` is mutated by
+// the fitting (a resident body folded to a catalog line), so a row is not a frozen value.
+interface WikiRow {
+  page: FrozenPage;
+  label: string;
+  body: string;
+  resident: boolean;
+  line: string;
+  folded: boolean;
+  snapshotBytes?: number;
+  fileText?: string;
+}
+
 interface FittedWiki {
   pins: { vault_id: string; effective_commit: string }[];
   sections: string;
   files: WikiFile[];
   warning?: string;
+  diagnostics?: ContextFitDiagnostics;
 }
 
 const size = (text: string) => Buffer.byteLength(text, 'utf8');
@@ -125,6 +145,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
     const blob = await wiki.readPageForSession(vault.id, ref.page_id, { projectId: scope.projectId, commit: ref.commit_sha });
     if (blob.path !== ref.path || blob.commit_sha !== ref.commit_sha) throw new Error('Wiki 页面与冻结的提交或路径不一致');
     const budget = ref.loading === 'resident' ? limits.entryBytes : Math.min(limits.entryBytes, snapshotBytes);
+    page.rawBytes = size(blob.body);
     page.body = fittedText(blob.body, budget);
     page.clipped = page.body !== blob.body;
     if (ref.loading !== 'resident') snapshotBytes -= page.clipped ? budget : size(page.body);
@@ -140,45 +161,57 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
   }
   const allowed = new Set(pins.map((pin) => pin.vault_id));
   const ready = pages.filter(({ ref, vault }) => allowed.has(vault.id) && scoped(ref, current.get(vault.id)!, scope));
-  return { pins, ...render(ready, limits, hasWikiMcp) };
+  return { pins, ...render(ready, limits, hasWikiMcp, scope.diagnostics === true) };
 }
 
-function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<FittedWiki, 'pins'> {
+function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean, diagnostics: boolean): Omit<FittedWiki, 'pins'> {
   const warning = '> Wiki 超出预算，部分正文或目录已缩短。';
   let adjusted = false;
-  const rows = pages.map((page) => {
+  const rows: WikiRow[] = pages.map((page) => {
     const { vault, ref } = page;
     const cite = wikiCitation(vault.id, ref.page_id, ref.commit_sha);
     const label = singleLine(ref.title) + '（' + singleLine(cite) + '）' + (page.overdue ? ' [待复核]' : '') + page.machineNote;
     if (page.clipped) adjusted = true;
-    return { page, label, body: page.body ?? '', resident: ref.loading === 'resident', line: '- ' + label + ' ' + singleLine(ref.summary) };
+    return {
+      page, label, body: page.body ?? '', resident: ref.loading === 'resident',
+      line: '- ' + label + ' ' + singleLine(ref.summary),
+      // How this row's text left the fitting, for the preview's own report.
+      folded: false,
+    };
   });
   const headings = [...new Map(pages.map(({ vault }) => [vault.id, singleLine(vault.name) + ' @ ' + vault.effective_commit])).values()];
-  const residentText = (row: typeof rows[number]) => '### ' + row.label + '\n' + row.body;
-  const catalog = () => rows.filter((row) => !row.resident).map((row) => row.line);
-  function groups() {
-    const counts = new Map<string, { count: number; overdue: number }>();
-    for (const { page, resident } of rows) {
-      if (resident) continue;
-      const { path } = page.ref;
+  const residentText = (row: WikiRow) => '### ' + row.label + '\n' + row.body;
+  const catalog = (): { rows: WikiRow[]; text: string }[] =>
+    rows.filter((row) => !row.resident).map((row) => ({ rows: [row], text: row.line }));
+  function groups(): { rows: WikiRow[]; text: string }[] {
+    const counts = new Map<string, { rows: WikiRow[]; overdue: number }>();
+    for (const row of rows) {
+      if (row.resident) continue;
+      const { path } = row.page.ref;
       const directory = path.includes('/') ? path.slice(0, path.indexOf('/') + 1) : '/';
-      const label = singleLine(page.vault.name) + ' / ' + singleLine(directory);
-      const count = counts.get(label) ?? { count: 0, overdue: 0 };
-      count.count++;
-      if (page.overdue) count.overdue++;
+      const label = singleLine(row.page.vault.name) + ' / ' + singleLine(directory);
+      const count = counts.get(label) ?? { rows: [], overdue: 0 };
+      count.rows.push(row);
+      if (row.page.overdue) count.overdue++;
       counts.set(label, count);
     }
-    return [...counts].map(([label, { count, overdue }]) => '- ' + label + ' · ' + count + ' 页' + (overdue ? '（' + overdue + ' 页待复核）' : ''));
+    return [...counts].map(([label, { rows: group, overdue }]) =>
+      ({ rows: group, text: '- ' + label + ' · ' + group.length + ' 页' + (overdue ? '（' + overdue + ' 页待复核）' : '') }));
   }
-  const parts = (lines: string[]) => [
-    ...(adjusted ? [warning] : []), ...(headings.length ? ['## Wiki', ...headings] : []),
-    ...rows.filter((row) => row.resident).map(residentText), ...lines,
+  // Each entry is one block of the brief, and the rows it speaks for: the final cut keeps or drops
+  // whole blocks, so a page's fate is exactly its block's — a group line speaks for every page it
+  // counts, and a warning or a heading speaks for none.
+  const blocksOf = (lines: { rows: WikiRow[]; text: string }[]): { rows: WikiRow[]; text: string }[] => [
+    ...(adjusted ? [{ rows: [], text: warning }] : []),
+    ...(headings.length ? ['## Wiki', ...headings].map((text) => ({ rows: [], text })) : []),
+    ...rows.filter((row) => row.resident).map((row) => ({ rows: [row], text: residentText(row) })),
+    ...lines,
   ];
   let folded = false;
-  if (size(catalog().join('\n')) > limits.briefBytes) {
+  if (size(catalog().map((line) => line.text).join('\n')) > limits.briefBytes) {
     folded = adjusted = true;
   }
-  let used = size(parts(folded ? groups() : catalog()).join('\n'));
+  let used = size(blocksOf(folded ? groups() : catalog()).map((block) => block.text).join('\n'));
   if (used > limits.briefBytes) {
     if (!adjusted) used += size(warning) + 1;
     adjusted = true;
@@ -186,6 +219,7 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<
     for (const row of descending) {
       if (used <= limits.briefBytes) break;
       row.resident = false;
+      row.folded = true;
       used += folded ? -size(residentText(row)) : size(row.line) - size(residentText(row));
     }
   }
@@ -206,23 +240,77 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean): Omit<
     const key = createHash('sha256').update(JSON.stringify([vault.id, ref.commit_sha, ref.path])).digest('hex');
     const path = 'wiki/' + key + '.md';
     files.push({ path, text, vault_id: vault.id, page_id: ref.page_id, commit_sha: ref.commit_sha });
+    row.fileText = text;
+    row.snapshotBytes = size(text);
     row.line += '（快照 ' + path + '）';
   }
-  let blocks = parts(folded ? groups() : catalog());
-  if (size(blocks.join('\n')) > limits.briefBytes) {
+  let blocks = blocksOf(folded ? groups() : catalog());
+  if (size(blocks.map((block) => block.text).join('\n')) > limits.briefBytes) {
     adjusted = true;
-    blocks = parts(groups());
+    folded = true;
+    blocks = blocksOf(groups());
   }
   // Never hand an executor half a citation, snapshot path, or commit.
   let remaining = limits.briefBytes;
   const kept: string[] = [];
+  const keptRows = new Set<WikiRow>();
   for (const block of blocks) {
-    const cost = size(block) + (kept.length ? 1 : 0);
+    const cost = size(block.text) + (kept.length ? 1 : 0);
     if (cost > remaining) continue;
-    kept.push(block);
+    kept.push(block.text);
     remaining -= cost;
+    for (const row of block.rows) keptRows.add(row);
   }
-  return { sections: kept.join('\n'), files, ...(adjusted ? { warning } : {}) };
+  const sections = kept.join('\n');
+  return {
+    sections, files, ...(adjusted ? { warning } : {}),
+    ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits) } : {}),
+  };
+}
+
+// What each page of the scope became in this round's input, as the preview reports it. The byte
+// counts are the authority; `effective_mode` says how the page reached the round at all.
+function wikiDiagnostics(
+  rows: readonly WikiRow[],
+  keptRows: ReadonlySet<WikiRow>,
+  sections: string,
+  files: readonly WikiFile[],
+  limits: Limits,
+): ContextFitDiagnostics {
+  const entries: ContextFitDiagnostic[] = rows.map((row) => {
+    const { ref } = row.page;
+    const raw = row.page.rawBytes ?? size(row.page.body ?? '');
+    let mode: ContextEffectiveMode;
+    let reason: string | undefined;
+    if (row.snapshotBytes !== undefined) {
+      mode = row.page.clipped ? 'clipped' : 'snapshot_file';
+      if (row.page.clipped) reason = '正文超出单条上限，已由 Tycho 截断后随快照送出';
+    } else if (!keptRows.has(row)) {
+      mode = 'dropped';
+      reason = '说明预算不够，这一页没有进入本轮输入；可用 list_wiki/read_wiki 按需读';
+    } else if (row.folded) {
+      mode = 'folded_to_catalog';
+      reason = '常驻正文超出说明上限，已转为目录行';
+    } else if (row.page.clipped) {
+      mode = 'clipped';
+      reason = '正文超出单条上限，已由 Tycho 截断';
+    } else {
+      mode = row.resident ? 'resident' : 'catalog';
+    }
+    const fitted = row.snapshotBytes !== undefined ? row.snapshotBytes
+      : row.resident ? size(row.body) : keptRows.has(row) ? size(row.line) : 0;
+    return {
+      id: ref.page_id, kind: 'page', title: ref.title, loading: ref.loading ?? 'on_demand',
+      effective_mode: mode, raw_bytes: raw, fitted_bytes: fitted, ...(reason === undefined ? {} : { reason }),
+    };
+  });
+  return {
+    brief_bytes: size(sections),
+    brief_limit_bytes: limits.briefBytes,
+    snapshot_bytes: files.reduce((sum, file) => sum + size(file.text), 0),
+    snapshot_limit_bytes: limits.snapshotBytes,
+    entries,
+  };
 }
 
 export function routerWiki(wiki: WikiReader, scope: WikiScope, limits: Limits): Promise<FittedWiki> {

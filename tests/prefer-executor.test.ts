@@ -3,10 +3,12 @@
 // its P1 -> P2 failover, and the preference only chooses inside that winning slot. A Task that
 // asks for an executor which is resting, at its ceiling, past the low-quota threshold, in a
 // stopped slot or without a machine must fall back to the rest of the slot in silence rather
-// than wait; a preference must never pull a P2 executor ahead of a healthy P1, never beat a
-// `login_id` pin or a resumed session's affinity, and an unknown historical `task.prefer`
-// value must be ignored rather than refused. And against the Router's arguments being a
-// second storage: `create_task`/`update_task` take `prefer_executor` into `task.prefer`.
+// than wait; a preference must never pull a P2 executor ahead of a healthy P1, must never beat a
+// `login_id` pin, and — since a round the pick would place elsewhere is not a session worth
+// keeping — it breaks a resumed session's affinity exactly when that pick would take the
+// preferred executor (and leaves the session alone when it would not); an unknown historical
+// `task.prefer` value must be ignored rather than refused. And against the Router's arguments
+// being a second storage: `create_task`/`update_task` take `prefer_executor` into `task.prefer`.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -193,7 +195,7 @@ for (const [what, arrange] of [
   });
 }
 
-test('a pin beats the preference, and a resumed session keeps its login', async (t) => {
+test('a pin beats the preference, and a preference for another executor breaks a resumed session', async (t) => {
   const { f, dispatcher, launched, slots, make } = setup(t);
   slots([A.id, B.id]);
   const pinned = make({ executor: 'codex' }, A.id);
@@ -204,9 +206,9 @@ test('a pin beats the preference, and a resumed session keeps its login', async 
   f.ledger.markRunRunning(pinnedRun.id);
   f.ledger.settleRun(pinnedRun.id, 0, DONE);
 
-  // A round of its own, then the Task asks for codex and continues: the session affinity of
-  // the previous round's login comes before the preference, even when the preferred login has
-  // more headroom — which is what the pick would take without an affinity.
+  // A round of its own, then the Task asks for codex and continues. The preference is what the
+  // regular pick would take now, so continuing the previous session instead would quietly ignore
+  // the executor the owner asked for: the round starts fresh on the preferred login.
   const resumed = make();
   await dispatcher.tick();
   const first = f.ledger.listRuns(resumed).at(-1)!;
@@ -221,9 +223,49 @@ test('a pin beats the preference, and a resumed session keeps its login', async 
   await dispatcher.tick();
   const next = f.ledger.listRuns(resumed).at(-1)!;
   assert.notEqual(next.id, first.id);
-  assert.equal(next.login_id, A.id, '续跑沿用上一轮的登录，偏好不打断会话');
-  assert.equal((JSON.parse(next.snapshot_json) as { session_ref?: string }).session_ref, 'claude-thread-7');
+  assert.equal(next.login_id, B.id, '偏好执行器可挑时不沿用旧会话，冷启动到偏好执行器');
+  assert.equal((JSON.parse(next.snapshot_json) as { session_ref?: string }).session_ref, undefined, '不把上一轮的会话带过去');
   assert.ok(launched.length >= 3);
+});
+
+test('a preference nothing in the pool can honour keeps the resumed session', async (t) => {
+  const { f, dispatcher, slots, make } = setup(t);
+  slots([A.id, B.id]);
+  const resumed = make();
+  await dispatcher.tick();
+  const first = f.ledger.listRuns(resumed).at(-1)!;
+  assert.equal(first.login_id, A.id);
+  f.ledger.markRunRunning(first.id);
+  f.ledger.settleRun(first.id, 0, DONE, { sessionRef: 'claude-thread-9' });
+  // dsh (C) has an account but no slot: the regular pick would still take A, so the session stands.
+  f.ledger.updateTask(resumed, { prefer: { executor: 'dsh' } }, USER);
+  f.ledger.continueTask(resumed, '接着刚刚的改', undefined, USER);
+  await dispatcher.tick();
+  const next = f.ledger.listRuns(resumed).at(-1)!;
+  assert.notEqual(next.id, first.id);
+  assert.equal(next.login_id, A.id, '挑不出偏好执行器时静默退回，不丢会话');
+  assert.equal((JSON.parse(next.snapshot_json) as { session_ref?: string }).session_ref, 'claude-thread-9');
+});
+
+test('a first round that failed with nothing to show is not resumed, whatever it left', async (t) => {
+  const { f, dispatcher, slots, make } = setup(t);
+  slots([A.id, B.id]);
+  const task = make();
+  await dispatcher.tick();
+  const first = f.ledger.listRuns(task).at(-1)!;
+  assert.equal(first.login_id, A.id);
+  f.ledger.markRunRunning(first.id);
+  // The round failed with no receipt: a connect or route-discovery timeout that left nothing
+  // behind. The login, the machine and the executor all match what a continuation would need.
+  f.ledger.settleRun(first.id, 1, null, { sessionRef: 'claude-thread-broken' });
+  assert.equal(f.ledger.listRuns(task).at(-1)!.session_ref, 'claude-thread-broken');
+  f.ledger.continueTask(task, '再试一次', undefined, USER);
+  await dispatcher.tick();
+  const next = f.ledger.listRuns(task).at(-1)!;
+  assert.notEqual(next.id, first.id);
+  assert.equal(next.login_id, A.id, '冷启动还是常规挑的登录');
+  assert.equal((JSON.parse(next.snapshot_json) as { session_ref?: string }).session_ref, undefined,
+    '没有产出的失败轮次不复用它的会话，免得把任务黏在同一个起不来的地方');
 });
 
 // A value an older program left is not this program's to refuse: it says nothing, and the
