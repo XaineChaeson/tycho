@@ -22,9 +22,11 @@ import { t } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
+  inheritWikiFrontmatter,
   isGitHubHttpsUrl,
   isGlobalWikiPage,
   wikiProjectMatches,
+  wikiPageReadableByProject,
   wikiPageVisibleToProject,
   wikiCitation,
   WIKI_BOUNDARY_FIELDS,
@@ -36,7 +38,6 @@ import {
   normalizeWikiPathPrefixes,
   normalizeWikiRemoteUrl,
   parseWikiMarkdown,
-  inheritWikiFrontmatter,
   wikiPathMatchesPrefixes,
   wikiPathRoom,
   wikiProjectReachesPath,
@@ -2092,19 +2093,15 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
-      // The room this page lives in, and whether this grant was explicitly widened to read it.
-      // Only a real `read_all_rooms` on the grant widens; nothing an argument says can.
-      const pageRoom = wikiPathRoom(meta.path);
-      const widened = current?.read_all_rooms === true && pageRoom !== null && pageRoom !== projectId;
-      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { allowOtherRooms: widened })) {
+      if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { allowOtherRooms: current.read_all_rooms })) {
         if (ref == null) throw new InputError(`项目 ${projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${meta.path}`);
         throw denied();
       }
       const raw = (await snapshotGit(vault.repo_path, ['cat-file', 'blob', commit + '^{commit}:' + meta.path])).toString('utf8');
       const finalGrant = grantForCommit();
-      if (finalGrant && !wikiProjectReachesPath(meta.path, projectId!, finalGrant.path_prefixes, { allowOtherRooms: widened })) throw denied();
       const { has_frontmatter: _, boundary_fields: _boundary, ...parsed } = parseWikiMarkdown(meta.path, raw);
-      if (projectId && !widened && !wikiProjectMatches(parsed.projects, projectId)) throw denied();
+      if (finalGrant && !wikiPageReadableByProject({ path: meta.path, projects: parsed.projects }, projectId!, finalGrant.path_prefixes,
+        { allowOtherRooms: finalGrant.read_all_rooms })) throw denied();
       // A historical blob has no live edit version. Preserve current metadata only when
       // the indexed row names precisely this commit, page and path.
       const indexed = db.get<{ dirty: number; mutation_version: number; updated_at: string }>(
@@ -2158,7 +2155,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         } else {
           const resolved = await resolveCommit(vault.repo_path, effectiveCommit!);
           const raw = await readBlobAtCommit(vault.repo_path, resolved, row.path);
-          const parsed = parseWikiMarkdown(row.path, raw);
+          const { raw_frontmatter: _rawFrontmatter, ...parsed } = parseWikiMarkdown(row.path, raw);
           if (options?.projectId) {
             const current = effectiveProjectAccess(requireVault(vaultId), options.projectId);
             const currentWidened = current?.read_all_rooms === true && rowRoom !== null && rowRoom !== options.projectId;

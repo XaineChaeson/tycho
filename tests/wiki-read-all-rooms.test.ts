@@ -193,6 +193,13 @@ test('read_all_rooms opens another project\u2019s room on demand only, and only 
   assert.equal(write.isError, true);
   assert.match(text(write), /目录授权未覆盖路径/);
   assert.deepEqual(f.ledger.wiki.listProposals({ vaultId }), [], '跨房间写连提议都没有生成');
+
+  const reading = callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/projects/${other}/secret` }, caller, ['read']);
+  await f.ledger.wiki.grantProject(vaultId, {
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+  }, USER);
+  const revoked = await reading;
+  assert.equal(revoked.isError, true, '读 Git 对象时收回跨房间授权，返回前须复核');
 });
 
 test('the console route answers the backlinks of an 8-character citation too', async (t) => {
