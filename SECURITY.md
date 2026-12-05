@@ -7,7 +7,7 @@ Security fixes are applied to the latest release line on `main`:
 | Component | Supported |
 | --- | --- |
 | Tycho Host & Node (`v0.1.x` / `v0.2.x`) | Latest release |
-| Tycho Desktop (`app-v*`) | Latest release |
+| Tycho Desktop (shipped with `v0.2.x`) | Latest release |
 | Older releases | Upgrade to latest |
 
 ## Reporting a Vulnerability

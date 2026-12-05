@@ -1,6 +1,6 @@
 # Knowledge, Git Wiki & Skills (End-State Design)
 
-> Status: Implemented through Ledger Schema v63 (the Wiki unification cutover, with the collaboration objects it had carried retired).
+> Status: Implemented on Ledger Schema v64.
 > Builds on `docs/design/knowledge-and-skills.md` and preserves the existing Tycho invariants (single authoritative SQLite ledger, immutable Run snapshots, read-only/write boundaries, and per-run scoped MCP grants).
 
 ## 1. Architectural Separation (One Wiki, Orthogonal Directories)
@@ -33,5 +33,5 @@ Skills are orthogonal to the Wiki: neither is a ledger entry, and neither is rea
 ## 4. Zero-Config Per-Run MCP & Streamable HTTP (`node/watch.ts`, `service/http.ts`)
 
 - **Zero-Config Per-Run Ephemeral MCP**: For a dispatched Claude Code (`--mcp-config`) or Codex (`-c mcp_servers.tycho_wiki...`) run, the node automatically mounts an ephemeral `tycho-wiki` MCP using a `0o600` token file (`TYCHO_KNOWLEDGE_TOKEN_FILE`) strictly scoped to the run's project — `read` alone for a review round, `read` and `write` otherwise — and revoked automatically when the run finishes.
-- **Streamable HTTP MCP**: `POST /api/wiki/mcp` and `POST /api/wiki/mcp/stream` (the inside listener's Wiki-token routes) and `POST /api/node/wiki/mcp` / `POST /api/node/wiki/mcp/stream` (`node` token plus `X-Tycho-Wiki-Token` in a header of its own) speak JSON-RPC 2.0 MCP directly over HTTP without a local stdio bridge. The pre-cutover node paths (`/api/node/knowledge/mcp`) and header name are read for one version.
+- **Streamable HTTP MCP**: `POST /api/wiki/mcp` and `POST /api/wiki/mcp/stream` (the inside listener's Wiki-token routes) and `POST /api/node/wiki/mcp` / `POST /api/node/wiki/mcp/stream` (`node` token plus `X-Tycho-Wiki-Token` in a header of its own) speak JSON-RPC 2.0 MCP directly over HTTP without a local stdio bridge.
 - A Wiki MCP token opens only the four Wiki tools its grants allow — `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki` — and never raw Task/Run history.
