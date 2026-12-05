@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import type { Approval } from '@/lib/types';
-import { IDLE_STATE, open, type Call, type Handler } from '@/test/harness';
+import { deferred, FakeEventSource, holdClock, IDLE_STATE, open, pass, type Call, type Handler } from '@/test/harness';
 
 const PROJECTS = [
   { id: 'p1', name: 'TY-cluster-alert-fix', paused_at: null, archived_at: null, moving: 1, waiting: 1, unfinished: 2, logins: [], login_mode: 'all', pool: [], machines: [], machines_gone: 0, sources: [] },
@@ -266,3 +266,83 @@ test('Decision Board allows one-click proceed with recommendation on default_tim
     body: { answers: ['紧凑摘要卡'] },
   }]);
 });
+
+// What these two hold: the board does not wait for — nor start — the wide re-read
+// (`overview`, `tasks?top=1`, `projects`, every page read) before it confirms an answered
+// decision and moves to the next waiting one. While the stream is up, the `changed` the
+// same commit sends is what keeps the rest in step; with the stream down, the one
+// `approvals` read is the fallback — not the whole page again.
+
+function secondOpenCard(): Approval {
+  return {
+    id: 'dec-open-2',
+    task_id: null,
+    task_title: '第二个待定决策',
+    project_id: 'p1',
+    project_name: 'TY-cluster-alert-fix',
+    state: 'open',
+    mode: 'blocking',
+    default_answers: null,
+    auto_proceed_at: null,
+    auto_proceeded_at: null,
+    questions: [{ question: '第二个问题？', options: ['甲', '乙'] }],
+    answers: null,
+    answered_by: null,
+    answered_via: null,
+    decided_at: null,
+    prior_answers: null,
+    prior_answered_by: null,
+    prior_answered_via: null,
+    reviewed_at: null,
+    reviewed_by: null,
+    next_step: null,
+    // Older than the first open decision, which sorts newest-first: the board opens on it.
+    created_at: '2026-11-30T07:00:00.000Z',
+  };
+}
+
+test('answering a decision confirms it at once, moves to the next waiting one, and starts no wide re-read', async () => {
+  holdClock();
+  const approvals = makeApprovals();
+  approvals.push(secondOpenCard());
+  const posting = deferred();
+  const app = open('#/decisions?filter=open', (call) => {
+    if (call.path === '/api/approvals/dec-open/answer') return posting.promise;
+    return boardHandler(approvals, [])(call);
+  });
+  const region = await screen.findByRole('region', { name: '等你决定 · 工作空间团队环境区块布局' });
+  // The stream's own first read of the site is over before the click: what follows is the click's.
+  await pass(300);
+  await app.user.click(within(region).getByRole('button', { name: '精简内嵌表' }));
+  const before = app.reads.length;
+  await app.user.click(within(region).getByRole('button', { name: '提交答复' }));
+
+  expect(within(region).getByRole('button', { name: '发送中' })).toBeDisabled();
+  expect(app.calls).toEqual([{
+    path: '/api/approvals/dec-open/answer',
+    method: 'POST',
+    body: { answers: ['精简内嵌表'] },
+  }]);
+
+  posting.resolve({ status: 'accepted' });
+  await pass(0);
+  // The next waiting decision is in front of the owner the moment the answer is in.
+  expect(await screen.findByRole('region', { name: '等你决定 · 第二个待定决策' })).toBeInTheDocument();
+  await pass(0);
+  expect(app.reads.slice(before)).toEqual([]);
+});
+
+test('with the stream down, a confirmed decision is reconciled by the approvals read alone', async () => {
+  FakeEventSource.autoOpen = false;
+  const approvals = makeApprovals();
+  const app = open('#/decisions?filter=open', boardHandler(approvals, []));
+  const region = await screen.findByRole('region', { name: '等你决定 · 工作空间团队环境区块布局' });
+  await app.user.click(within(region).getByRole('button', { name: '精简内嵌表' }));
+  const before = app.reads.length;
+  await app.user.click(within(region).getByRole('button', { name: '提交答复' }));
+
+  await waitFor(() => expect(app.reads.slice(before)).toContain('/api/approvals'));
+  expect(app.reads.slice(before).filter((path) => path !== '/api/approvals')).toEqual([]);
+});
+
+

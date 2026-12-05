@@ -297,13 +297,15 @@ export function DecisionsPage() {
 
   const selectedId = selectedCard?.id ?? null;
 
-  const advanceSelection = useCallback((): void => {
-    if (!selectedId || visible.length <= 1) return;
-    const idx = visible.findIndex((card) => card.id === selectedId);
-    if (idx === -1) return;
-    const next = visible[idx + 1] ?? visible[idx - 1] ?? null;
-    if (next) selectCard(next.id, false);
-  }, [selectedId, visible, selectCard]);
+  // The card just answered has left the list the moment its answer was committed, so the
+  // next decision is picked here and now: the wide re-read is behind the owner, not in
+  // front of them.
+  const advanceSelection = useCallback((completedId?: string): void => {
+    const next = visible.find((card) => card.id !== completedId && card.state === 'open')
+      ?? visible.find((card) => card.id !== completedId)
+      ?? null;
+    if (next !== null && next.id !== selectedId) selectCard(next.id, false);
+  }, [visible, selectedId, selectCard]);
 
   // Keyboard ↑ / ↓ triage navigation across the visible decision index.
   useEffect(() => {

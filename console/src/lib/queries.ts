@@ -16,12 +16,14 @@ export const PAGE = 'page';
 
 export const tasksQuery = {
   queryKey: ['tasks'],
-  queryFn: () => api<{ tasks: Task[]; children?: Task[]; ended_counts?: Record<string, number> }>('/api/tasks?top=1'),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<{ tasks: Task[]; children?: Task[]; ended_counts?: Record<string, number> }>('/api/tasks?top=1', { signal }),
 };
 
 export const approvalsQuery = {
   queryKey: ['approvals'],
-  queryFn: async () => (await api<{ approvals: Approval[] }>('/api/approvals')).approvals,
+  // These reads are the ones a settled decision re-reads: the cancelling signal reaches
+  // the browser's own request, so a superseded read stops instead of landing after it.
+  queryFn: async ({ signal }: { signal: AbortSignal }) => (await api<{ approvals: Approval[] }>('/api/approvals', { signal })).approvals,
 };
 
 export const stateQuery = {
@@ -32,7 +34,7 @@ export const stateQuery = {
 
 export const overviewQuery = {
   queryKey: [PAGE, 'overview'],
-  queryFn: () => api<Overview>('/api/overview'),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<Overview>('/api/overview', { signal }),
   refetchInterval: POLL_MS,
 };
 
@@ -131,7 +133,7 @@ export const projectsQuery = {
 // With why a queued Task waits, which comes from which machines are connected now: on the clock too.
 export const taskQuery = (id: string) => ({
   queryKey: [PAGE, 'task', id],
-  queryFn: () => api<TaskPage>(`/api/tasks/${encodeURIComponent(id)}`),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<TaskPage>(`/api/tasks/${encodeURIComponent(id)}`, { signal }),
   refetchInterval: POLL_MS,
 });
 

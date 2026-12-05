@@ -22,6 +22,14 @@ export const session = {
   },
 };
 
+// A request the browser stopped — the read behind it was cancelled, or the owner left the
+// page — is not an answer from the service and must never be shown as one. `AbortSignal`
+// reaches `fetch` through the `init` below; whoever cancels a read tells the two apart
+// with this.
+export function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   if (response.status === 401) {
@@ -34,7 +42,9 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    // A body aborted midway is the cancellation, never an unreadable response.
+    if (isAbortError(error)) throw error;
     if (response.ok) throw new ApiError(t('core.api.unreadableResponse'), response.status, {});
     if (response.status === 413) throw new ApiError(t('core.api.requestBodyTooLarge'), response.status, {});
   }
