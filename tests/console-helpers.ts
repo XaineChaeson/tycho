@@ -221,7 +221,6 @@ export async function consoleApp(
           messageId: state.current,
           messageIds: [state.current],
           projectId: f.projectId,
-          isCrossProjectAsk: false,
           // What the barrier says once the body is in: a test sets it while the body is on its way.
           recheck: () => state.refusedLater,
           done: () => {

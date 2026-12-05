@@ -7,6 +7,7 @@ import { Link } from 'react-router';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
+import type { ProjectMessageOrigin } from '@shared/triggers.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
@@ -375,24 +376,53 @@ function MineReferences({ references }: { references: readonly ComposerReference
   );
 }
 
-// A read-only ask another project's Router sent here (docs/design/project-sessions.md §4): the
-// words are the service's and the asking project's, never the owner's, so it is a card of its
-// own rather than a bubble. The question is folded away; the header, the summary and the way
-// back to the project that asked are in sight.
-function ProjectAskCard({ item }: { item: Extract<Item, { kind: 'project_ask' }> }) {
+// Who really set a cross-project thread going (shared/triggers.ts ProjectMessageOrigin), as the
+// service read it out of the ledger: never guessed from the wording.
+const ORIGIN_LABEL_KEYS: Readonly<Record<ProjectMessageOrigin, string>> = {
+  owner: 'proj.msg.origin.owner',
+  internal: 'proj.msg.origin.internal',
+  external: 'proj.msg.origin.external',
+};
+
+// How the turn working a cross-project message stands, read off the message row.
+const MESSAGE_STATUS_KEYS: Readonly<Record<string, string>> = {
+  processing: 'proj.msg.statusProcessing',
+  processed: 'proj.msg.statusProcessed',
+  unverified: 'proj.msg.statusUnverified',
+};
+
+// A cross-project message another project's Router sent here (docs/design/project-sessions.md
+// §4): the words are the service's and the sending project's, never the owner's, so it is a card
+// of its own rather than a bubble. The header says where it came from, who set the thread going,
+// how far it has come, whether it may write here and how the turn stands; the body is folded away.
+function ProjectMessageCard({ item }: { item: Extract<Item, { kind: 'project_message' }> }) {
   const { t } = useI18n();
   const { meta } = item;
+  const readOnly = meta.read_only || meta.origin !== 'owner';
+  const originKey = ORIGIN_LABEL_KEYS[meta.origin];
+  const statusKey = MESSAGE_STATUS_KEYS[item.state ?? ''];
   return (
-    <div className="group ml-9 flex flex-col gap-1" data-kind="project-ask">
+    <div className="group ml-9 flex flex-col gap-1" data-kind="project-message">
       <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Badge tone="running">{t('proj.ask.badge', { name: meta.caller_project_name })}</Badge>
-          {meta.verified_decision_id ? <Badge tone="success">{t('proj.ask.verifiedDecision', { id: meta.verified_decision_id })}</Badge> : null}
-          <Link to={projectPath(meta.caller_project_id)} className="text-xs text-link hover:underline">{t('proj.ask.openCaller')}</Link>
+          <Badge tone="running">{t('proj.msg.badge', { name: meta.from_project_name })}</Badge>
+          <span className="text-xs text-muted-foreground">{t('proj.msg.toThisProject')}</span>
+          {originKey ? <Badge tone="plain">{t(originKey)}</Badge> : null}
+          {typeof meta.hop === 'number' && typeof meta.max_hops === 'number'
+            ? <Badge tone="plain">{t('proj.msg.hop', { hop: meta.hop, maxHops: meta.max_hops })}</Badge>
+            : null}
+          {readOnly ? <Badge tone="waiting">{t('proj.msg.readOnly')}</Badge> : null}
+          {statusKey ? (
+            <Badge tone={item.state === 'processed' ? 'success' : item.state === 'processing' ? 'running' : 'waiting'}>
+              {t(statusKey)}
+            </Badge>
+          ) : null}
+          {meta.verified_decision_id ? <Badge tone="success">{t('proj.msg.verifiedDecision', { id: meta.verified_decision_id })}</Badge> : null}
+          <Link to={projectPath(meta.from_project_id)} className="text-xs text-link hover:underline">{t('proj.msg.openProject')}</Link>
         </div>
         {(meta.summary ?? '').trim() ? <p className="mt-1 text-muted-foreground">{meta.summary}</p> : null}
         <details className="mt-1">
-          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.ask.reveal')}</summary>
+          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.msg.reveal')}</summary>
           <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
         </details>
       </div>
@@ -404,25 +434,38 @@ function ProjectAskCard({ item }: { item: Extract<Item, { kind: 'project_ask' }>
   );
 }
 
-// The answer to an ask this project sent, back in its own inbox: compact, because the owner is
-// reading their own project's conversation; how it ended and where the whole answer is are the
-// two things it must say at a glance.
-function ProjectAskReplyCard({ item }: { item: Extract<Item, { kind: 'project_ask_reply' }> }) {
+// How a cross-project message ended, as the receipt says it (shared/triggers.ts
+// ProjectMessageReplyStatus): the service's three outcomes, in the owner's words.
+const REPLY_STATUS_KEYS: Readonly<Record<string, string>> = {
+  processed: 'proj.msgReply.statusProcessed',
+  rejected: 'proj.msgReply.statusRejected',
+  unverified: 'proj.msgReply.statusUnverified',
+};
+
+// The receipt of a cross-project message this project sent, back in its own inbox: compact,
+// because the owner is reading their own project's conversation; how it ended and where the whole
+// answer is are the two things it must say at a glance. It is read here, in the project that sent
+// the message, so its direction is always back to that source — `from_project_name` is the
+// project that answered.
+function ProjectMessageReplyCard({ item }: { item: Extract<Item, { kind: 'project_message_reply' }> }) {
   const { t } = useI18n();
   const { meta } = item;
-  const processed = meta.status === 'processed';
+  const status = meta.status === 'processed' || meta.status === 'rejected' ? meta.status : 'unverified';
+  const statusKey = REPLY_STATUS_KEYS[status]!;
+  const tone = status === 'processed' ? 'success' : status === 'rejected' ? 'failed' : 'waiting';
   return (
-    <div className="group ml-9 flex flex-col gap-1" data-kind="project-ask-reply">
+    <div className="group ml-9 flex flex-col gap-1" data-kind="project-message-reply">
       <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-medium">{t('proj.askReply.title', { name: meta.target_project_name })}</span>
-          <Badge tone={processed ? 'success' : 'waiting'}>{t(processed ? 'proj.askReply.processed' : 'proj.askReply.unverified')}</Badge>
-          <Link to={projectPath(meta.target_project_id)} className="text-xs text-link hover:underline">{t('proj.askReply.openTarget')}</Link>
+          <span className="font-medium">{t('proj.msgReply.title', { name: meta.from_project_name })}</span>
+          <span className="text-xs text-muted-foreground">{t('proj.msgReply.toSource')}</span>
+          <Badge tone={tone}>{t(statusKey)}</Badge>
+          <Link to={projectPath(meta.from_project_id)} className="text-xs text-link hover:underline">{t('proj.msg.openProject')}</Link>
         </div>
-        {!processed && meta.reason ? <p className="mt-1 text-waiting-foreground">{t('proj.askReply.reason', { reason: meta.reason })}</p> : null}
-        {meta.truncated ? <p className="mt-1 text-waiting-foreground">{t('proj.askReply.truncated')}</p> : null}
+        {status !== 'processed' && meta.reason ? <p className="mt-1 text-waiting-foreground">{t('proj.msgReply.reason', { reason: meta.reason })}</p> : null}
+        {meta.truncated ? <p className="mt-1 text-waiting-foreground">{t('proj.msgReply.truncated')}</p> : null}
         <details className="mt-1">
-          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.askReply.reveal')}</summary>
+          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.msgReply.reveal')}</summary>
           <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
         </details>
       </div>
@@ -648,10 +691,10 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
           <Stamp at={item.at} />
         </div>
       );
-    case 'project_ask':
-      return <ProjectAskCard item={item} />;
-    case 'project_ask_reply':
-      return <ProjectAskReplyCard item={item} />;
+    case 'project_message':
+      return <ProjectMessageCard item={item} />;
+    case 'project_message_reply':
+      return <ProjectMessageReplyCard item={item} />;
     case 'empty':
       return <>{empty}</>;
   }

@@ -3,8 +3,9 @@
 // off the whitelist) showing at all, an unfinished request that does not list what it
 // had committed, an open question dropped because it is older than the page of messages,
 // a reply still being written marked as cut off, the "since you last opened" line
-// naming things that did not happen, and a cross-project ask or its answer drawn as an
-// event line instead of the card of its own kind.
+// naming things that did not happen, and a cross-project message or its receipt drawn as an
+// event line instead of the card of its own kind — including the rows the retired read-only
+// ask wrote, which must still be recognised and never dropped.
 import { expect, test } from 'vitest';
 import { conversationItems, dateLabel, dayKey, hasTurn, summaryLine } from './conversation.ts';
 import type { Approval, Message, TurnChanges } from './types.ts';
@@ -428,26 +429,89 @@ test('segment and lead isolation prevent cross-scope turn anchoring, and legacy 
   expect(shape(legacyNull)).toEqual([['mine', '老消息'], ['reply', '老答复']]);
 });
 
-// project-sessions §4: an ask from another project and the answer that comes back are cards of
-// their own, never the owner's bubble and never an internal event's gray line; a message that
-// only carries the channel without the metadata line is not one of them and stays a plain line.
-test('an ask and its answer get kinds of their own, and one without the metadata line stays an event', () => {
-  const ask = {
-    ask_id: 'a1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
-    origin_owner_message_id: null, verified_decision_id: null, summary: '',
+// project-sessions §4: a cross-project message and its receipt are cards of their own, never the
+// owner's bubble and never an internal event's gray line; a message that only carries the channel
+// without the metadata line is not one of them and stays a plain line. The row's own state rides
+// along, so the card can say how the turn working it stands.
+test('a cross-project message and its receipt get kinds of their own, and one without the metadata line stays an event', () => {
+  const message = {
+    delivery_id: 'd1', from_project_id: 'p2', from_project_name: '行情研究', from_lead_id: null,
+    origin: 'owner', hop: 2, max_hops: 3, thread_id: 't1', correlation_id: 'd1', root_project_id: 'p2',
+    chain: ['p2', 'p1'], summary: '想确认字段口径', verified_decision_id: null, read_only: false,
   };
-  const answered = {
-    ask_id: 'a1', status: 'processed', target_project_id: 'p2', target_project_name: '行情研究',
+  const receipt = {
+    delivery_id: 'd1', status: 'processed', from_project_id: 'p2', from_project_name: '行情研究',
     reply_message_id: null, truncated: false, reason: null,
   };
   const list = items([
-    inbound('01', `问的内容\n${JSON.stringify(ask)}`, { channel: 'project_ask' }),
-    inbound('02', `答的内容\n${JSON.stringify(answered)}`, { channel: 'internal', external_id: 'project_ask_reply:a1' }),
-    inbound('03', '没有元数据的问询', { channel: 'project_ask' }),
+    inbound('01', `消息内容\n${JSON.stringify(message)}`, { channel: 'project_message', state: 'processing' }),
+    inbound('02', `回执内容\n${JSON.stringify(receipt)}`, { channel: 'internal', external_id: 'project_message_reply:d1' }),
+    inbound('03', '没有元数据的消息', { channel: 'project_message' }),
     inbound('04', '普通内部事件', { channel: 'internal' }),
   ]);
-  expect(list.map(({ kind }) => kind)).toEqual(['project_ask', 'project_ask_reply', 'note', 'note']);
-  expect(list[0]).toMatchObject({ body: '问的内容', meta: { caller_project_name: '行情研究', ask_id: 'a1' } });
-  expect(list[1]).toMatchObject({ body: '答的内容', meta: { status: 'processed', target_project_id: 'p2' } });
+  expect(list.map(({ kind }) => kind)).toEqual(['project_message', 'project_message_reply', 'note', 'note']);
+  expect(list[0]).toMatchObject({ body: '消息内容', state: 'processing', meta: { from_project_name: '行情研究', delivery_id: 'd1' } });
+  expect(list[1]).toMatchObject({ body: '回执内容', meta: { status: 'processed', from_project_id: 'p2' } });
+  expect(list[2]).toMatchObject({ text: '没有元数据的消息' });
+});
+
+// Rows the retired read-only ask wrote are still in ledgers (shared/triggers.ts
+// LEGACY_PROJECT_ASK_CHANNEL). Their old metadata is read locally and mapped onto the new one —
+// one hop, read-only, and the origin only what its own owner-message id proves — and a legacy row
+// whose metadata is absent or unrecognisable keeps the plain event line it has today.
+test('a row the retired read-only ask wrote is read as a cross-project message, one hop and read-only', () => {
+  const ask = {
+    ask_id: 'a1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
+    origin_owner_message_id: 'm-1', verified_decision_id: 'd-9', summary: '想确认字段口径',
+  };
+  const answer = {
+    ask_id: 'a1', status: 'processed', target_project_id: 'p3', target_project_name: '文档站',
+    reply_message_id: 'm-7', truncated: true, reason: null,
+  };
+  const list = items([
+    inbound('01', `问的内容\n${JSON.stringify(ask)}`, { channel: 'project_ask', state: 'processed' }),
+    inbound('02', `答的内容\n${JSON.stringify(answer)}`, { channel: 'internal', external_id: 'project_ask_reply:a1' }),
+    inbound('03', '没有元数据的问询', { channel: 'project_ask' }),
+    inbound('04', '没有元数据的回执', { channel: 'internal', external_id: 'project_ask_reply:a2' }),
+  ]);
+  expect(list.map(({ kind }) => kind)).toEqual(['project_message', 'project_message_reply', 'note', 'note']);
+  expect(list[0]).toMatchObject({
+    body: '问的内容',
+    state: 'processed',
+    meta: {
+      delivery_id: 'a1', from_project_id: 'p2', from_project_name: '行情研究', from_lead_id: null,
+      origin: 'owner', hop: 1, max_hops: 1, thread_id: 'a1', correlation_id: 'a1',
+      root_project_id: 'p2', chain: ['p2'], summary: '想确认字段口径', verified_decision_id: 'd-9', read_only: true,
+    },
+  });
+  expect(list[1]).toMatchObject({
+    body: '答的内容',
+    meta: {
+      delivery_id: 'a1', status: 'processed', from_project_id: 'p3', from_project_name: '文档站',
+      reply_message_id: 'm-7', truncated: true, reason: null,
+    },
+  });
   expect(list[2]).toMatchObject({ text: '没有元数据的问询' });
+  expect(list[3]).toMatchObject({ text: '没有元数据的回执' });
+});
+
+// A legacy ask the owner did not stand behind is internal, never faked as the owner's word; and a
+// receipt that carries no recognised status said only that it was not confirmed.
+test('a legacy ask with no owner message behind it is internal, and a statusless receipt is unverified', () => {
+  const ask = { ask_id: 'a2', caller_project_id: 'p2', caller_project_name: '行情研究', origin_owner_message_id: null };
+  const answer = { ask_id: 'a3', target_project_id: 'p3', target_project_name: '文档站' };
+  const list = items([
+    inbound('01', `问的内容\n${JSON.stringify(ask)}`, { channel: 'project_ask', state: 'unverified' }),
+    inbound('02', `答的内容\n${JSON.stringify(answer)}`, { channel: 'internal', external_id: 'project_ask_reply:a3' }),
+  ]);
+  const receipt = list.find((item) => item.kind === 'project_message_reply');
+  expect(list[0]).toMatchObject({
+    kind: 'project_message',
+    state: 'unverified',
+    meta: { origin: 'internal', summary: '', verified_decision_id: null, read_only: true },
+  });
+  expect(receipt).toMatchObject({
+    kind: 'project_message_reply',
+    meta: { status: 'unverified', truncated: false, reason: null, reply_message_id: null },
+  });
 });

@@ -22,7 +22,7 @@ import { VersionUpdateDialog } from '@/components/version-update-dialog';
 import { LocalePackManager } from '@/components/locale-pack-manager';
 import { PageBar } from '@/components/page';
 import { PassphraseSetup } from '@/components/passphrase-setup';
-import { ProjectAskSettings } from '@/components/project-ask-settings';
+import { ProjectMessagingSettings } from '@/components/project-messaging-settings';
 import { ImChannelsPanel, type ImChannelsTab } from '@/components/im-channels-panel';
 import { Button } from '@/components/ui/button';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -69,8 +69,8 @@ const SAVED_MS = 2000;
 // Backend `item.group` wire/URL identifiers sent by `service/settings.ts`.
 const DEPLOYMENT = '部署信息'; // i18n-ignore
 const GITHUB = 'GitHub';
-// 跨项目问询 is no item of the list: its own block of the settings page, as GitHub's is.
-const PROJECT_ASK = 'project-ask';
+// 跨项目协作 is no item of the list: its own block of the settings page, as GitHub's is.
+const PROJECT_MESSAGING = 'project-messaging';
 const LOGIN = '登录'; // i18n-ignore
 const RELEASE_GROUP = '上线'; // i18n-ignore
 const IM_CHANNELS = '消息通道'; // i18n-ignore
@@ -99,7 +99,7 @@ const GROUP_LABEL_KEYS: Record<string, string> = {
   '部署信息': 'set.group.deployment', // i18n-ignore
   '企业微信': 'set.group.wecom', // i18n-ignore
   '微信': 'set.group.weixin', // i18n-ignore
-  'project-ask': 'set.ask.title',
+  'project-messaging': 'set.msg.title',
 };
 // Values the owner reads as paths rather than prose.
 const PATHS = ['file', 'directory', 'url'];
@@ -637,13 +637,13 @@ function entriesOf(page: Listing, locale: string, hasOverride: boolean, t: Trans
     help: t('set.entry.github.help'),
     group: GITHUB,
   });
-  // 跨项目问询: no settings item stands for it, so it is named here for the search and the
+  // 跨项目协作: no settings item stands for it, so it is named here for the search and the
   // group it opens, exactly as the GitHub integration is.
   rows.push({
-    key: 'project.ask',
-    title: t('set.entry.projectAsk.title'),
-    help: t('set.entry.projectAsk.help'),
-    group: PROJECT_ASK,
+    key: 'project.messaging',
+    title: t('set.entry.projectMessaging.title'),
+    help: t('set.entry.projectMessaging.help'),
+    group: PROJECT_MESSAGING,
   });
   return rows;
 }
@@ -788,8 +788,8 @@ export function SettingsPage() {
   const current = entries.find(({ key }) => key === marked)?.group
     ?? (place === GITHUB
       ? GITHUB
-      : place === PROJECT_ASK
-        ? PROJECT_ASK
+      : place === PROJECT_MESSAGING
+        ? PROJECT_MESSAGING
         : legacyImPlace
           ? imGroup
           : legacyGatewayPlace
@@ -964,7 +964,7 @@ export function SettingsPage() {
           <div className="px-3 shell:px-0">
             <SettingsSearch
               entries={entries}
-              groups={[...groups, GITHUB, PROJECT_ASK]}
+              groups={[...groups, GITHUB, PROJECT_MESSAGING]}
               onPick={(key) => { setPicks((n) => n + 1); void navigate(placeLink(key)); }}
             />
           </div>
@@ -980,11 +980,11 @@ export function SettingsPage() {
                 {GITHUB}
               </Link>
               <Link
-                to={placeLink(PROJECT_ASK)}
-                aria-current={current === PROJECT_ASK ? 'page' : undefined}
+                to={placeLink(PROJECT_MESSAGING)}
+                aria-current={current === PROJECT_MESSAGING ? 'page' : undefined}
                 className="flex min-h-hit items-center rounded-md px-2.5 text-sm whitespace-nowrap text-muted-foreground no-underline transition-colors duration-100 hover:bg-hover hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:bg-brand-soft aria-[current=page]:font-medium aria-[current=page]:text-brand-foreground"
               >
-                {t('set.ask.title')}
+                {t('set.msg.title')}
               </Link>
             </nav>
           </div>
@@ -1035,7 +1035,7 @@ export function SettingsPage() {
                     </div>
                   )}
                 />
-              ) : current === GITHUB ? <GitHubSetup /> : current === PROJECT_ASK ? <ProjectAskSettings /> : current === DEPLOYMENT ? (
+              ) : current === GITHUB ? <GitHubSetup /> : current === PROJECT_MESSAGING ? <ProjectMessagingSettings /> : current === DEPLOYMENT ? (
                 <>
                   <Note className="mt-1 mb-4">{t('set.deploymentNote')}</Note>
                   <Facts className="rounded-xl bg-raised p-4 shadow-card">

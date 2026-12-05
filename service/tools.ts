@@ -37,7 +37,12 @@ import type { Ctx, Ledger, RunRow, TaskRow, TaskState } from './ledger.ts';
 import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
-import { PROJECT_ASK_MAX_HOPS, PROJECT_ASK_QUESTION_MAX_BYTES, PROJECT_ASK_SUMMARY_MAX_CHARS } from '../shared/triggers.ts';
+import {
+  PROJECT_MESSAGE_FANOUT_MAX,
+  PROJECT_MESSAGE_MAX_BYTES,
+  PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
+  type ProjectMessageOrigin,
+} from '../shared/triggers.ts';
 import { machineEnds } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
@@ -66,13 +71,24 @@ export type { ToolResult } from './tool-schema.ts';
 
 // The project (and optional domain lead) a call was bound to (project-sessions §4, domain-leads §6):
 // derived strictly by the service from the process/turn token, never from anything the model sends.
+// A turn working another project's cross-project message carries what the Host itself stamped on
+// that message (project-sessions §4): the real source of the thread, how far it has come, and
+// whether this turn may change anything at all.
+export interface CrossProjectTurn {
+  origin: ProjectMessageOrigin;
+  fromProjectId: string;
+  fromProjectName: string;
+  hop: number;
+  maxHops: number;
+  // Read-only because this project's own inbound policy says so, because the thread's real source
+  // is not the owner, or because the owner answered a `confirm` card with "read-only only".
+  readOnly: boolean;
+}
+
 export interface Scope {
   projectId: string;
   leadId?: string | null;
-  // The turn is handling an external project's read-only ask: the one scope where the tools of
-  // that project are not offered, and where ask_project is refused outright even if the process
-  // still holds an older `tools/list` (project-sessions §4, one hop).
-  isCrossProjectAsk?: boolean;
+  crossProject?: CrossProjectTurn;
 }
 
 const PROJECT_ROUTER_ONLY_TOOLS = new Set([
@@ -80,17 +96,85 @@ const PROJECT_ROUTER_ONLY_TOOLS = new Set([
   'ensure_lead',
   'update_lead',
   'route_to_lead',
-  'ask_project',
   'propose_lead_retire',
 ]);
 const LEAD_ONLY_TOOLS = new Set([
   'report_to_project_router',
 ]);
 
-// What an ask says about itself, as its own MCP text block next to the structured result: the
+// What a read-only cross-project turn may still do (project-sessions §4): read, and ask the owner.
+// Everything else writes something, dispatches work or sends something out — on this project or on
+// the other side of the wire — and is refused at the call, not merely hidden from the listing.
+// `CROSS_PROJECT_WRITE_TOOLS` is the same list's complement, written out so a new tool has to be
+// put in one of them on purpose; `tests/project-message.test.ts` asserts the two are exactly the
+// tools this program offers.
+export const CROSS_PROJECT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'ask_user',
+  'get_dispatch_policy',
+  'get_project',
+  'get_run_log',
+  'get_run_report',
+  'get_task',
+  'github_get_pr',
+  'github_list_prs',
+  'list_config_proposals',
+  'list_decisions',
+  'list_leads',
+  'list_logins',
+  'list_machines',
+  'list_open_requests',
+  'list_pools',
+  'list_project_files',
+  'list_tasks',
+  'list_triggers',
+  'list_unverified_requests',
+  'list_wiki',
+  'read_group_context',
+  'read_project_file',
+  'read_wiki',
+  'search_history_evidence',
+  'search_wiki',
+]);
+export const CROSS_PROJECT_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'abandon_task',
+  'accept_task',
+  'answer_approval',
+  'conclude_thread',
+  'confirm_machine_destroyed',
+  'confirm_machine_retained',
+  'continue_task',
+  'create_task',
+  'create_trigger',
+  'ensure_lead',
+  'hold_task',
+  'integrate_task',
+  'interrupt_task',
+  'invite_machine',
+  'message_project',
+  'post_group_update',
+  'propose_config_change',
+  'propose_lead_retire',
+  'release_task',
+  'reply_to_inbound_source',
+  'report_to_project_router',
+  'resume_task',
+  'retire_pool_node',
+  'rework_task',
+  'route_to_lead',
+  'schedule_wake',
+  'set_trigger_enabled',
+  'update_lead',
+  'update_task',
+  'update_trigger',
+  'write_project_file',
+  'write_wiki',
+]);
+
+// What a message says about itself, as its own MCP text block next to the structured result: the
 // answer arrives in this project's inbox by itself, so nothing in this turn waits for it.
-const ASK_PROJECT_ASYNC_HINT =
-  '[异步契约] 跨项目问询是异步的：对方项目处理完后，答复会自动回到本项目收件箱并唤醒你。本轮不要轮询、不要等待，可以继续推进其他无关事项。';
+const MESSAGE_PROJECT_ASYNC_HINT =
+  '[异步契约] 跨项目消息是异步的：对方项目处理完后，答复会自动回到本项目收件箱并唤醒你。本轮不要轮询、不要等待，可以继续推进其他无关事项。'
+  + '对方若在本轮先回复「已派发任务 xxx」，那条摘要就随投递回执立即回到你手里。';
 
 // A Router's tool: its arguments may depend on the project, as a login's choices do.
 interface RouterTool {
@@ -2110,25 +2194,33 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
     },
     {
-      name: 'ask_project',
-      description: '向另一个项目发一条只读问询（单跳、异步）：对方项目的负责人处理完后，答复会自动回到本项目收件箱并唤醒你，不要轮询或等待。只能问别的项目、只能问主人在控制台放行的项目；不得借这次问询要求对方执行写操作、越权派单或改动它的仓库与机器。',
+      name: 'message_project',
+      description: `向另一个项目发一条跨项目消息（异步）：正常协作、信息同步、澄清与任务转交都走它。对方项目的负责人处理完后，答复会自动回到本项目收件箱并唤醒你，不要轮询或等待。只能发给别的项目；发不发得出去，取决于它在控制台「设置 › 跨项目协作」里的入站策略。每条消息都带 Host 从账本读出的真实触发源（主人对话触发 / 内部触发 / 外部触发），对方会照此决定本轮能做什么：只有「主人对话触发」才动写工具，其余一律只读。单回合最多 ${PROJECT_MESSAGE_FANOUT_MAX} 条；线程能走几跳由主人在控制台设的上限封顶。`,
       inputSchema: object({
         project: described('目标项目：项目 ID，或与项目列表里一字不差的名称（不能填本项目）'),
-        question: described(`要问什么、期望对方回答哪些要点（最多 ${PROJECT_ASK_QUESTION_MAX_BYTES} 字节，UTF-8）`),
-        summary: described(`可选：一句话主题摘要（最多 ${PROJECT_ASK_SUMMARY_MAX_CHARS} 个字，两端引用卡上显示）`),
-        decision_id: described('可选：本项目已拍板的项目级决策 ID；账本核验通过后随问询附只读原件摘要'),
-      }, ['project', 'question']),
-      run({ project, question, summary, decision_id }, ctx, here) {
-        const res = ledger.askProject(here.projectId, String(project), String(question), {
+        message: described(`消息正文：要对方做什么、期望回答哪些要点（最多 ${PROJECT_MESSAGE_MAX_BYTES} 字节，UTF-8）`),
+        summary: described(`可选：一句话主题摘要（最多 ${PROJECT_MESSAGE_SUMMARY_MAX_CHARS} 个字，两端引用卡上显示）`),
+        decision_id: described('可选：本项目已拍板的项目级决策 ID；账本核验通过后随消息附只读原件摘要'),
+      }, ['project', 'message']),
+      run({ project, message, summary, decision_id }, ctx, here) {
+        const res = ledger.messageProject(here.projectId, String(project), String(message), {
           ...(typeof summary === 'string' ? { summary } : {}),
           ...(typeof decision_id === 'string' ? { decision_id } : {}),
         }, ctx);
-        onWakeScope?.(res.target_project_id, null);
+        // The receiving project's owner decides first when its inbound policy is `confirm`: nothing
+        // is woken, and the owner's answer is what delivers or refuses.
+        if (res.message_id !== null) onWakeScope?.(res.target_project_id, null);
         return json({
-          asked: true,
-          ask_id: res.ask_id,
+          delivered: res.message_id !== null,
+          pending_confirmation: res.pending_approval_id !== null,
+          delivery_id: res.delivery_id,
           target_project_id: res.target_project_id,
           target_project_name: res.target_project_name,
+          target_inbound: res.target_inbound,
+          origin: res.origin,
+          hop: res.hop,
+          max_hops: res.max_hops,
+          thread_id: res.thread_id,
           message_id: res.message_id,
           verified_decision_id: res.verified_decision_id,
           async: true,
@@ -2205,10 +2297,23 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
+  // What a message to a third project would mean from here, or nothing when it is allowed.
+  const crossProjectRefusal = (name: string, here: Scope): string | undefined => {
+    const turn = here.crossProject;
+    if (turn === undefined) return undefined;
+    if (name === 'message_project' && turn.hop >= turn.maxHops) {
+      return `这条跨项目消息已经走到第 ${turn.hop} 跳，达到上限 ${turn.maxHops} 跳：不能再向第三个项目发 message_project。请直接答复这次消息。`;
+    }
+    if (!turn.readOnly || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
+    return `本回合在处理别的项目的跨项目消息，且处于只读模式（本项目入站策略为「仅只读」，或这条消息的触发源是「${
+      turn.origin === 'owner' ? '主人对话触发' : turn.origin === 'internal' ? '内部触发' : '外部触发'}」）：`
+      + `${name} 会写、派单或外发，被机械拒绝。只做只读查询并如实答复；确实需要写操作时用 ask_user 请主人拍板。`;
+  };
   const allowedInScope = (name: string, here: Scope): boolean => {
-    // One hop only: the tools a project's Router is offered are its own, less the way to ask on
-    // while it is answering somebody else's ask.
-    if (here.isCrossProjectAsk === true && name === 'ask_project') return false;
+    // A turn working another project's message is offered only what it may actually do: never
+    // past the thread's hop budget, and nothing that changes anything while it is read-only. The
+    // same judgement stands at the call below, for a process holding an older `tools/list`.
+    if (crossProjectRefusal(name, here) !== undefined) return false;
     const isLead = Boolean(here.leadId);
     if (isLead && PROJECT_ROUTER_ONLY_TOOLS.has(name)) return false;
     if (!isLead && LEAD_ONLY_TOOLS.has(name)) return false;
@@ -2226,11 +2331,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     // A refusal is an answer: the Router reads the ledger's own words and adapts. `here` is the
     // project (and optional lead) the call was bound to before it was read (§4); nothing the model sends changes it.
     async call(name: string, args: unknown, ctx: Ctx, here: Scope): Promise<ToolResult> {
-      // The one-hop guardrail at the call itself, not only in the listing: a turn answering an
-      // external project's ask may not ask a third project, whatever tools it lists.
-      if (name === 'ask_project' && here.isCrossProjectAsk === true) {
-        return refused(`本回合在处理别的项目的只读问询：跨项目问询最多 ${PROJECT_ASK_MAX_HOPS} 跳，不能再向第三个项目发起 ask_project。请直接回答这次问询。`);
-      }
+      // The guardrail at the call itself, not only in the listing: a turn working an external
+      // project's message may not ask a third project on, and a read-only turn may not write —
+      // whatever tools it believes it has.
+      const crossRefusal = crossProjectRefusal(name, here);
+      if (crossRefusal !== undefined) return refused(crossRefusal);
       const tool = byName.get(name);
       if (!tool) return refused(`没有这个工具：${name}`);
       if (!allowedInScope(name, here)) {
@@ -2254,7 +2359,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (invalid) return refused(invalid);
         const primary = await tool.run((args ?? {}) as Args, ctx, here);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
-        if (name === 'ask_project') blocks.push({ type: 'text', text: ASK_PROJECT_ASYNC_HINT });
+        if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
         if (name === 'create_task' || name === 'continue_task') {
           const hints: string[] = [asyncHint];

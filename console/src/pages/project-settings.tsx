@@ -4,10 +4,12 @@
 // until "保存": what was changed waits in a bar under them, with the way to drop it. Things not
 // part of that draft act at once: the pause, the archive, and the delete of an empty or archived
 // project once its name is typed again.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
+import { PROJECT_MESSAGE_INBOUNDS, projectMessagePolicyOf } from '@shared/triggers.ts';
+import type { ProjectMessageInbound } from '@shared/triggers.ts';
 import { loginName } from '@shared/logins.ts';
 import { sameDispatchSlotsConfig, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { TIERS, tierLabel, tierValueFrom, type TierId } from '@shared/tiers.ts';
@@ -18,6 +20,7 @@ import { Callout, Card, Dot, Mono, Note, Problem, Rows, Time } from '@/component
 import { DeleteProjectDialog } from '@/components/delete-project-dialog';
 import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier, type LogicalAccountEntry } from '@/components/dispatch-slots-panel';
 import { ProjectGroupsPanel } from '@/components/project-groups-panel';
+import { INBOUND_LABEL_KEYS } from '@/components/project-messaging-settings';
 import { ProjectLeadsPanel } from '@/components/project-leads-panel';
 import { CODE_SOURCE_HINT, SourceEditor } from '@/components/source-list';
 import { Badge } from '@/components/ui/badge';
@@ -32,10 +35,10 @@ import { useProjectFlag } from '@/hooks/use-project-flag';
 import { messageOf, put } from '@/lib/api';
 import { useI18n, type TranslationParams } from '@/lib/i18n';
 import { changed, draftOf, machinesGoneText, machinesMoved, projectBody, projectCategories, sameNames, withName, withoutName, withProject, type ProjectDraft } from '@/lib/projects';
-import { accountsQuery, projectsQuery } from '@/lib/queries';
+import { accountsQuery, PROJECT_MESSAGING, projectMessagingQuery, projectsQuery } from '@/lib/queries';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { loginChoices } from '@/lib/logins';
-import type { AccountsAndMachines, Project } from '@/lib/types';
+import type { AccountsAndMachines, Project, ProjectMessagingConfig } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const CHANGE = ['project-change'];
@@ -231,6 +234,66 @@ function LoginChoice({ login, checked, busy, readOnly = false, onToggle }: { log
         </span>
       ) : null}
     </li>
+  );
+}
+
+// This project's own cross-project inbound policy (docs/design/project-sessions.md §4): the
+// policy is one document for the whole host, so this selector reads it, patches this project's
+// entry and writes the whole thing back. It saves at once rather than with the page's draft —
+// the setting is not part of the project's own record.
+function ProjectInboundPolicy({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const { data, error } = useQuery(projectMessagingQuery);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const setInbound = async (next: ProjectMessageInbound): Promise<void> => {
+    if (!data || saving) return;
+    const projects = { ...data.policy.projects };
+    if (next === 'open') delete projects[projectId];
+    else projects[projectId] = next;
+    // Anything the service would refuse is caught here, by the service's own reading.
+    const { policy, problem } = projectMessagePolicyOf({
+      enabled: data.policy.enabled,
+      maxHops: data.policy.maxHops,
+      projects,
+    });
+    if (problem !== null) {
+      setFailure(problem);
+      return;
+    }
+    setFailure(null);
+    setSaved(false);
+    setSaving(true);
+    try {
+      const answer = await put<ProjectMessagingConfig>('/api/settings/project-messaging', policy);
+      queryClient.setQueryData(PROJECT_MESSAGING, answer);
+      await queryClient.invalidateQueries({ queryKey: PROJECT_MESSAGING });
+      setSaved(true);
+    } catch (refused) {
+      setFailure(messageOf(refused));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (error && !data) return <Problem role="alert">{messageOf(error)}</Problem>;
+  return (
+    <div className="grid gap-1.5">
+      <Select
+        aria-label={t('projMsg.inboundLabel')}
+        className="w-full max-w-xs"
+        value={data?.policy.projects[projectId] ?? 'open'}
+        disabled={saving || !data}
+        onChange={(event) => void setInbound(event.target.value as ProjectMessageInbound)}
+      >
+        {PROJECT_MESSAGE_INBOUNDS.map((mode) => <Option key={mode} value={mode}>{t(INBOUND_LABEL_KEYS[mode])}</Option>)}
+      </Select>
+      {failure ? <Problem role="alert">{failure}</Problem> : null}
+      {saved && !failure ? <span role="status" className="text-xs text-success-foreground">{t('common.saved')}</span> : null}
+    </div>
   );
 }
 
@@ -821,6 +884,13 @@ export function ProjectSettings({ project }: { project: Project }) {
           title={t('proj.settings.tabChannels')}
           caption={t('proj.settings.channelsCaption')}
         >
+          <Setting
+            label={t('projMsg.inboundLabel')}
+            title={t('projMsg.inboundLabel')}
+            hint={t('projMsg.inboundHint')}
+          >
+            <ProjectInboundPolicy projectId={project.id} />
+          </Setting>
           <div className="pt-4">
             <ProjectGroupsPanel project={project} />
           </div>

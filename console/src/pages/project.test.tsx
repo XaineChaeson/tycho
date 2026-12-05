@@ -1012,72 +1012,126 @@ test('paginated missing-anchor page still shows reply without segment_id and hea
   }
 });
 
-// project-sessions §4: another project's read-only ask is the service's words, not the owner's,
-// so it is a card with the asking project, the summary, the verified decision and a way back, and
-// its question stays folded away. It is a turn this project's Router works, so the trajectory is
-// reachable from it as from any other message the Router took up.
-const ASK_QUESTION = '新版接口的 data 字段是什么意思？';
-const ASK_META = {
-  ask_id: 'ask-1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
-  origin_owner_message_id: null, verified_decision_id: 'd-9', summary: '想确认字段口径',
+// project-sessions §4: a cross-project message is the service's and the sending project's words,
+// not the owner's, so it is a card with where it came from, who set the thread going, how far it
+// has come, whether it may write here and how the turn working it stands; its body stays folded
+// away. It is a turn this project's Router works, so the trajectory is reachable as from any other
+// message the Router took up.
+const MSG_BODY = '新版接口的 data 字段是什么意思？';
+const MSG_META = {
+  delivery_id: 'd-1', from_project_id: 'p2', from_project_name: '行情研究', from_lead_id: null,
+  origin: 'owner', hop: 1, max_hops: 3, thread_id: 't-1', correlation_id: 'd-1', root_project_id: 'p2',
+  chain: ['p2', 'p1'], summary: '想确认字段口径', verified_decision_id: 'd-9', read_only: false,
 };
-const askText = (meta: Record<string, unknown> = ASK_META, question = ASK_QUESTION): string =>
-  `[跨项目只读问询] 来自项目「行情研究」。\n\n${question}\n${JSON.stringify(meta)}`;
+const msgText = (body: string, meta: Record<string, unknown> = MSG_META): string => `${body}\n${JSON.stringify(meta)}`;
 
-test('an ask from another project is a card of its own: who asked, the summary, the verified decision, the way back, and the question folded away', async () => {
+test('a cross-project message is a card of its own: where it came from, its origin, its hop, how the turn stands, and the body folded away', async () => {
   const { user, container } = open('#/projects/p1', withMessages([
-    inbound('01', askText(), { channel: 'project_ask', project_id: 'p1', segment_id: 's1' }),
+    inbound('01', msgText(MSG_BODY), { channel: 'project_message', project_id: 'p1', segment_id: 's1', state: 'processing' }),
   ]));
-  const badge = await screen.findByText('跨项目问询 · 来自 行情研究');
-  const card = badge.closest('[data-kind="project-ask"]') as HTMLElement;
+  const badge = await screen.findByText('来自「行情研究」');
+  const card = badge.closest('[data-kind="project-message"]') as HTMLElement;
   expect(card).not.toBeNull();
+  expect(within(card).getByText('发往本项目')).toBeInTheDocument();
+  expect(within(card).getByText('主人发起')).toBeInTheDocument();
+  expect(within(card).getByText('第 1/3 跳')).toBeInTheDocument();
+  expect(within(card).queryByText('仅只读')).toBeNull();
+  expect(within(card).getByText('处理中')).toBeInTheDocument();
   expect(within(card).getByText('想确认字段口径')).toBeInTheDocument();
   expect(within(card).getByText('已核验决策 d-9')).toBeInTheDocument();
-  expect(within(card).getByRole('link', { name: '查看发起项目' })).toHaveAttribute('href', '#/projects/p2');
-  // The question is the service's, not the owner's, and it is folded away until asked for.
+  expect(within(card).getByRole('link', { name: '查看该项目' })).toHaveAttribute('href', '#/projects/p2');
+  // The body is the service's, not the owner's, and it is folded away until asked for.
   expect(container.querySelector('[data-quote-source-key="owner"]')).toBeNull();
   const body = card.querySelector('pre')!;
   const disclosure = body.closest('details')!;
   expect(disclosure).not.toHaveAttribute('open');
   expect(body).not.toBeVisible();
-  await user.click(within(card).getByText('展开问询正文'));
+  await user.click(within(card).getByText('展开消息正文'));
   expect(disclosure).toHaveAttribute('open');
   expect(body).toBeVisible();
-  expect(body).toHaveTextContent(ASK_QUESTION);
+  expect(body).toHaveTextContent(MSG_BODY);
   // A message this project's Router is working keeps its way into the trajectory.
   expect(within(card).getByRole('button', { name: '查看经过' })).toBeInTheDocument();
 });
 
-test('the answer to an ask is a compact card: how it ended, the reason when unconfirmed, the truncation note, the way to the target, and the body folded away', async () => {
-  const replyText = (meta: Record<string, unknown>): string => `接口字段是 code / msg / data，data 里是结果。\n${JSON.stringify(meta)}`;
-  const replyMessage = (id: string, meta: Record<string, unknown>, to: string): Message => inbound(id, replyText(meta), {
-    channel: 'internal', external_id: `project_ask_reply:${to}`, project_id: 'p1', segment_id: 's1',
-  });
-  const base = {
-    ask_id: 'ask-1', target_project_id: 'p2', target_project_name: '行情研究',
-    reply_message_id: 'm-7', truncated: true, reason: null,
-  };
-  const { user, container } = open('#/projects/p1', withMessages([
-    replyMessage('01', { ...base, status: 'processed' }, 'ask-1'),
-    replyMessage('02', { ...base, ask_id: 'ask-2', target_project_id: 'p3', target_project_name: '文档站', status: 'unverified', truncated: false, reason: '负责人被打断' }, 'ask-2'),
+test('a cross-project message says what really set it going, and is marked read-only unless the owner stands behind it', async () => {
+  const { container } = open('#/projects/p1', withMessages([
+    inbound('01', msgText('只读答复', { ...MSG_META, origin: 'internal', read_only: true }), { channel: 'project_message', project_id: 'p1', segment_id: 's1', state: 'processed' }),
+    inbound('02', msgText('外部来的', { ...MSG_META, delivery_id: 'd-2', origin: 'external', summary: '' }), { channel: 'project_message', project_id: 'p1', segment_id: 's1', state: 'unverified' }),
   ]));
-  const answered = (await screen.findByText('跨项目回执 · 来自 行情研究')).closest('[data-kind="project-ask-reply"]') as HTMLElement;
+  const cards = await screen.findAllByText('发往本项目');
+  expect(container.querySelectorAll('[data-kind="project-message"]')).toHaveLength(2);
+  const shown = cards.map((chip) => chip.closest('[data-kind="project-message"]') as HTMLElement);
+  expect(within(shown[0]!).getByText('内部触发')).toBeInTheDocument();
+  expect(within(shown[0]!).getByText('仅只读')).toBeInTheDocument();
+  expect(within(shown[0]!).getByText('已回复')).toBeInTheDocument();
+  expect(within(shown[1]!).getByText('外部触发')).toBeInTheDocument();
+  expect(within(shown[1]!).getByText('仅只读')).toBeInTheDocument();
+  expect(within(shown[1]!).getByText('未完成')).toBeInTheDocument();
+});
+
+test('the receipt of a cross-project message says how it ended, the reason, the truncation note and the body folded away', async () => {
+  const receipt = (id: string, meta: Record<string, unknown>, delivery: string): Message => inbound(
+    id,
+    `接口字段是 code / msg / data，data 里是结果。\n${JSON.stringify(meta)}`,
+    { channel: 'internal', external_id: `project_message_reply:${delivery}`, project_id: 'p1', segment_id: 's1' },
+  );
+  const base = { delivery_id: 'd-1', from_project_id: 'p2', from_project_name: '行情研究', reply_message_id: 'm-7', truncated: true, reason: null };
+  const { user, container } = open('#/projects/p1', withMessages([
+    receipt('01', { ...base, status: 'processed' }, 'd-1'),
+    receipt('02', { ...base, delivery_id: 'd-2', from_project_id: 'p3', from_project_name: '文档站', status: 'rejected', reason: '主人拒绝' }, 'd-2'),
+    receipt('03', { ...base, delivery_id: 'd-3', from_project_id: 'p4', from_project_name: '接口组', status: 'unverified', truncated: false, reason: '负责人被打断' }, 'd-3'),
+  ]));
+  const answered = (await screen.findByText('跨项目回执 · 来自「行情研究」')).closest('[data-kind="project-message-reply"]') as HTMLElement;
   expect(within(answered).getByText('已回复')).toBeInTheDocument();
-  expect(within(answered).getByText('内容已截断，完整原文见目标项目的回复')).toBeInTheDocument();
-  expect(within(answered).getByRole('link', { name: '查看目标项目' })).toHaveAttribute('href', '#/projects/p2');
+  expect(within(answered).getByText('发往来源项目')).toBeInTheDocument();
+  expect(within(answered).getByText('内容已截断，完整原文见来源项目的回复')).toBeInTheDocument();
+  expect(within(answered).getByRole('link', { name: '查看该项目' })).toHaveAttribute('href', '#/projects/p2');
   const answeredBody = answered.querySelector('pre')!;
   expect(answeredBody).not.toBeVisible();
   await user.click(within(answered).getByText('展开回执正文'));
   expect(answeredBody).toBeVisible();
   expect(answeredBody).toHaveTextContent('接口字段是 code / msg / data，data 里是结果。');
 
-  const unconfirmed = (await screen.findByText('跨项目回执 · 来自 文档站')).closest('[data-kind="project-ask-reply"]') as HTMLElement;
-  expect(within(unconfirmed).getByText('未确认完成')).toBeInTheDocument();
+  const rejected = (await screen.findByText('跨项目回执 · 来自「文档站」')).closest('[data-kind="project-message-reply"]') as HTMLElement;
+  expect(within(rejected).getByText('已拒绝')).toBeInTheDocument();
+  expect(within(rejected).getByText('原因：主人拒绝')).toBeInTheDocument();
+
+  const unconfirmed = (await screen.findByText('跨项目回执 · 来自「接口组」')).closest('[data-kind="project-message-reply"]') as HTMLElement;
+  expect(within(unconfirmed).getByText('未完成')).toBeInTheDocument();
   expect(within(unconfirmed).getByText('原因：负责人被打断')).toBeInTheDocument();
-  expect(within(unconfirmed).getByRole('link', { name: '查看目标项目' })).toHaveAttribute('href', '#/projects/p3');
+  expect(within(unconfirmed).queryByText('内容已截断，完整原文见来源项目的回复')).toBeNull();
   // Never the owner's bubble, and never an internal event's one gray line either.
   expect(container.querySelector('[data-quote-source-key="owner"]')).toBeNull();
-  expect(container.querySelectorAll('[data-kind="project-ask-reply"]')).toHaveLength(2);
+  expect(container.querySelectorAll('[data-kind="project-message-reply"]')).toHaveLength(3);
+});
+
+// Rows the retired read-only ask wrote are still in ledgers: they are read locally and drawn with
+// the same cards — one hop, read-only — and a legacy row with no metadata keeps its plain line.
+test('a row the retired read-only ask wrote still draws as the same card, one hop and read-only', async () => {
+  const legacyAsk = {
+    ask_id: 'ask-1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
+    origin_owner_message_id: null, verified_decision_id: null, summary: '想确认字段口径',
+  };
+  const legacyAnswer = {
+    ask_id: 'ask-1', status: 'processed', target_project_id: 'p3', target_project_name: '文档站',
+    reply_message_id: null, truncated: false, reason: null,
+  };
+  const { container } = open('#/projects/p1', withMessages([
+    inbound('01', `问的内容\n${JSON.stringify(legacyAsk)}`, { channel: 'project_ask', project_id: 'p1', segment_id: 's1' }),
+    inbound('02', `答的内容\n${JSON.stringify(legacyAnswer)}`, { channel: 'internal', external_id: 'project_ask_reply:ask-1', project_id: 'p1', segment_id: 's1' }),
+    inbound('03', '没有元数据的问询', { channel: 'project_ask', project_id: 'p1', segment_id: 's1' }),
+  ]));
+  const card = (await screen.findByText('来自「行情研究」')).closest('[data-kind="project-message"]') as HTMLElement;
+  expect(within(card).getByText('内部触发')).toBeInTheDocument();
+  expect(within(card).getByText('第 1/1 跳')).toBeInTheDocument();
+  expect(within(card).getByText('仅只读')).toBeInTheDocument();
+  expect(within(card).getByText('想确认字段口径')).toBeInTheDocument();
+  const receipt = (await screen.findByText('跨项目回执 · 来自「文档站」')).closest('[data-kind="project-message-reply"]') as HTMLElement;
+  expect(within(receipt).getByText('已回复')).toBeInTheDocument();
+  expect(within(log()).getByText('没有元数据的问询')).toBeInTheDocument();
+  expect(container.querySelectorAll('[data-kind="project-message"]')).toHaveLength(1);
+  expect(container.querySelectorAll('[data-kind="project-message-reply"]')).toHaveLength(1);
 });
 
 

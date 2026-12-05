@@ -83,25 +83,26 @@ import { parseInstant } from './schedule.ts';
 import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './triggers.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
 import {
-  DEFAULT_PROJECT_ASK_POLICY,
-  PROJECT_ASK_CHANNEL,
-  PROJECT_ASK_MAX_IN_FLIGHT,
-  PROJECT_ASK_QUESTION_MAX_BYTES,
-  PROJECT_ASK_REPLY_MAX_BYTES,
-  PROJECT_ASK_REPLY_PREFIX,
-  PROJECT_ASK_SUMMARY_MAX_CHARS,
-  fromOwner,
-  projectAskAllowed,
-  projectAskMetaOf,
-  projectAskPolicyOf,
-  projectAskReplyText,
-  projectAskText,
-  type ProjectAskMeta,
-  type ProjectAskPolicy,
-  type ProjectAskReplyMeta,
-  type ProjectAskStatus,
+  PROJECT_MESSAGE_CHANNEL,
+  PROJECT_MESSAGE_FANOUT_MAX,
+  PROJECT_MESSAGE_MAX_BYTES,
+  PROJECT_MESSAGE_REPLY_MAX_BYTES,
+  PROJECT_MESSAGE_REPLY_PREFIX,
+  PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
+  projectMessageInboundFor,
+  projectMessageMetaOf,
+  projectMessageOriginOf,
+  projectMessagePolicyOf,
+  projectMessageReplyText,
+  projectMessageText,
+  type ProjectMessageInbound,
+  type ProjectMessageMeta,
+  type ProjectMessageOrigin,
+  type ProjectMessagePolicy,
+  type ProjectMessageReplyMeta,
+  type ProjectMessageReplyStatus,
 } from '../shared/triggers.ts';
-export type { ProjectAskPolicy, ProjectAskPair, ProjectAskMode } from '../shared/triggers.ts';
+export type { ProjectMessagePolicy, ProjectMessageInbound, ProjectMessageOrigin, ProjectMessageMeta } from '../shared/triggers.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
@@ -1080,6 +1081,24 @@ function matchDecideAction(answer: string, option: string): { matched: true; rea
 
 // Per channel, who may answer a question.
 export type Whitelist = Record<string, string[]>;
+
+// What settling a cross-project exchange reads off the message that carried it (or off the whole
+// delivery, when the owner refused it before anything was written). A `MessageRow` satisfies it.
+export interface ProjectMessageDelivery {
+  id?: string;
+  channel: string;
+  project_id: string | null;
+  text: string;
+}
+
+// A delivery parked on the receiving project's owner's desk: everything the answer needs to hand
+// the message over, kept in the `confirm` decision's own action so no new object holds it.
+export interface PendingProjectMessage {
+  to_project_id: string;
+  body: string;
+  decision_text: string | null;
+  meta: ProjectMessageMeta;
+}
 
 export interface LedgerOptions {
   projectHome?: ProjectHome;
@@ -3052,13 +3071,84 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return row ? (JSON.parse(row.value_json) as T) : fallback;
   }
 
-  // Which project pairs may ask each other (docs/design/project-sessions.md §4), as the
-  // transaction that applies it sees it: a pair naming a project that is gone is dropped here
-  // rather than kept as a permission nothing can use.
-  function projectAskPolicyNow(): ProjectAskPolicy {
-    const { policy } = projectAskPolicyOf(readSetting<unknown>('project_ask_policy', DEFAULT_PROJECT_ASK_POLICY));
+  // The same, for a setting this program reads but the owner may have written by hand: a row that
+  // is not JSON at all is nothing this program decided, not a reason to stop reading the setting.
+  function readSettingLoose(key: string): unknown {
+    const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', key);
+    if (!row) return undefined;
+    try {
+      return JSON.parse(row.value_json) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The policy the owner set for cross-project messaging (docs/design/project-sessions.md §4), as
+  // the transaction that applies it sees it: entries naming a project that is gone are dropped
+  // here rather than kept as a permission nothing can use, and anything the owner never wrote —
+  // including the read-only ask's older shape — reads as the defaults.
+  function projectMessagePolicyNow(): ProjectMessagePolicy {
+    const { policy } = projectMessagePolicyOf(readSettingLoose('project_messaging_policy'));
     const live = new Set(db.all<{ id: string }>('SELECT id FROM project').map(({ id }) => id));
-    return { ...policy, pairs: policy.pairs.filter((pair) => live.has(pair.from) && live.has(pair.to)) };
+    return {
+      ...policy,
+      projects: Object.fromEntries(Object.entries(policy.projects).filter(([projectId]) => live.has(projectId))),
+    };
+  }
+
+  // Who really set this turn going (project-sessions §4): the ledger's own inbound rows of the
+  // turn, never what a model says. A turn is a message plus the events taken with it, so a mixed
+  // batch is judged as a whole — anything from the internet outranks the owner's own words, which
+  // outrank the service's own.
+  function turnOriginOf(ctx: Ctx): ProjectMessageOrigin {
+    const ids = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
+    if (ids.length === 0) return 'internal';
+    const rows = ids
+      .map((id) => db.get<{ channel: string; actor: string; text: string }>('SELECT channel, actor, text FROM message WHERE id = ?', id))
+      .filter((row): row is { channel: string; actor: string; text: string } => row !== undefined);
+    return projectMessageOriginOf(rows);
+  }
+
+  // A cross-project message the owner has let in, written into the receiving project's inbox: the
+  // one place the row is made, whether the owner's policy let it through at once or a `confirm`
+  // card was answered. The latter may raise the origin to the owner's own word, or narrow the
+  // turn to read-only when the owner chose that answer.
+  function deliverProjectMessage(
+    payload: PendingProjectMessage,
+    ctx: Ctx,
+    action: string,
+    override: { origin?: ProjectMessageOrigin; read_only?: boolean } = {},
+  ): { id: string; meta: ProjectMessageMeta } {
+    const meta: ProjectMessageMeta = {
+      ...payload.meta,
+      ...(override.origin === undefined ? {} : { origin: override.origin }),
+      ...(override.read_only === undefined ? {} : { read_only: override.read_only }),
+    };
+    const id = ulid();
+    const at = nowIso();
+    const inserted = db.get<{ id: string }>(
+      'SELECT id FROM message WHERE channel = ? AND external_id = ?',
+      PROJECT_MESSAGE_CHANNEL, `${PROJECT_MESSAGE_CHANNEL}:${meta.delivery_id}`,
+    );
+    if (inserted === undefined) {
+      db.run(
+        `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
+         VALUES (?, ?, ?, ?, 'in', ?, ?, 'received', ?, ?, 'object', NULL, NULL)`,
+        id, at, PROJECT_MESSAGE_CHANNEL, `${PROJECT_MESSAGE_CHANNEL}:${meta.delivery_id}`, meta.from_project_id,
+        projectMessageText(meta, payload.body, payload.decision_text), at, payload.to_project_id,
+      );
+    }
+    writeChange(db, action, ctx, {}, {
+      delivery_id: meta.delivery_id,
+      message_id: inserted?.id ?? id,
+      from_project_id: meta.from_project_id,
+      target_project_id: payload.to_project_id,
+      origin: meta.origin,
+      hop: meta.hop,
+      max_hops: meta.max_hops,
+      read_only: meta.read_only,
+    });
+    return { id: inserted?.id ?? id, meta };
   }
 
   // Text cut to a byte budget, never in the middle of a code point; what is left out is named
@@ -4389,25 +4479,31 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // One cross-project read-only ask (docs/design/project-sessions.md §4): the caller is the
-    // project whose Router stands in `ctx`, never anything the model sent, and the question goes
-    // to the asked project's own Router as a message of its own channel. The four refusals below
-    // are the whole guardrail: no asking itself, no stopped target, an owner-granted pair, and a
-    // bounded number of unanswered asks from one project to one target. Nothing of the caller's
-    // authority travels with the message but the question and the read-only evidence.
-    askProject(
+    // One cross-project message (docs/design/project-sessions.md §4): the sender is the project
+    // whose Router stands in `ctx`, never anything the model sent, and what it carries goes to the
+    // receiving project's own Router as a message of its own channel. The refusals below are the
+    // whole guardrail: not to itself, not to a stopped project, not into a project the owner shut
+    // out, and bounded twice over — a thread that cannot travel further than its budget, and one
+    // turn that cannot fan out without end. What travels with the message is the message and the
+    // read-only evidence the sender named; none of the sender's authority does.
+    messageProject(
       callerProjectId: string,
       target: string,
-      question: string,
+      body: string,
       detail: { summary?: string; decision_id?: string } = {},
       ctx: Ctx,
     ): {
-      ask_id: string;
-      message_id: string;
+      delivery_id: string;
+      message_id: string | null;
       target_project_id: string;
       target_project_name: string;
-      origin_owner_message_id: string | null;
+      target_inbound: ProjectMessageInbound;
+      origin: ProjectMessageOrigin;
+      hop: number;
+      max_hops: number;
+      thread_id: string;
       verified_decision_id: string | null;
+      pending_approval_id: string | null;
     } {
       return write(() => {
         const caller = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', callerProjectId);
@@ -4427,48 +4523,63 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           }
           goal = byName[0];
         }
-        if (goal!.id === callerProjectId) throw new InputError('不能问自己所在的项目：跨项目问询只问别的项目');
-        if (goal!.archived_at !== null) throw new InputError(`项目「${goal!.name}」已归档，不会接收跨项目问询`);
-        if (goal!.paused_at !== null) throw new InputError(`项目「${goal!.name}」已暂停，不会接收跨项目问询`);
+        if (goal!.id === callerProjectId) throw new InputError('不能发给自己所在的项目：跨项目消息只发给别的项目');
+        if (goal!.archived_at !== null) throw new InputError(`项目「${goal!.name}」已归档，不会接收跨项目消息`);
+        if (goal!.paused_at !== null) throw new InputError(`项目「${goal!.name}」已暂停，不会接收跨项目消息`);
 
-        const policy = projectAskPolicyNow();
+        const policy = projectMessagePolicyNow();
         if (!policy.enabled) {
-          throw new InputError('跨项目问询还没有开启：请在控制台「设置 › 跨项目问询」里打开总开关，并把这一对项目加进白名单');
+          throw new InputError('跨项目协作还没有开启：请在控制台「设置 › 跨项目协作」里打开总开关');
         }
-        if (!projectAskAllowed(policy, callerProjectId, goal!.id)) {
+        const inbound = projectMessageInboundFor(policy, goal!.id);
+        if (inbound === 'off') {
           throw new InputError(
-            `白名单里没有「${caller.name} → ${goal!.name}」这一对：请在控制台「设置 › 跨项目问询」里放行，或把模式改成「全部项目」`,
+            `项目「${goal!.name}」的跨项目入站策略是「拒收」：这条消息没有入队。请主人在控制台「设置 › 跨项目协作」里改成「正常协作」或「需我确认」后再发`,
           );
         }
 
-        const asked = question.trim();
-        if (asked === '') throw new InputError('问询内容不能为空：请写明要问什么、期望回答哪些要点');
-        if (Buffer.byteLength(asked, 'utf8') > PROJECT_ASK_QUESTION_MAX_BYTES) {
-          throw new InputError(`问询内容最多 ${PROJECT_ASK_QUESTION_MAX_BYTES} 字节（UTF-8），当前 ${Buffer.byteLength(asked, 'utf8')} 字节；请压缩或拆成几条`);
+        const asked = body.trim();
+        if (asked === '') throw new InputError('消息内容不能为空：请写明要对方做什么、期望回答哪些要点');
+        if (Buffer.byteLength(asked, 'utf8') > PROJECT_MESSAGE_MAX_BYTES) {
+          throw new InputError(`消息内容最多 ${PROJECT_MESSAGE_MAX_BYTES} 字节（UTF-8），当前 ${Buffer.byteLength(asked, 'utf8')} 字节；请压缩或拆成几条`);
         }
         const summary = typeof detail.summary === 'string' ? detail.summary.trim() : '';
-        if ([...summary].length > PROJECT_ASK_SUMMARY_MAX_CHARS) {
-          throw new InputError(`摘要最多 ${PROJECT_ASK_SUMMARY_MAX_CHARS} 个字，当前 ${[...summary].length} 个`);
+        if ([...summary].length > PROJECT_MESSAGE_SUMMARY_MAX_CHARS) {
+          throw new InputError(`摘要最多 ${PROJECT_MESSAGE_SUMMARY_MAX_CHARS} 个字，当前 ${[...summary].length} 个`);
         }
 
-        const inFlight = db.get<{ n: number }>(
-          `SELECT count(*) AS n FROM message
-            WHERE project_id = ? AND channel = ? AND actor = ? AND state IN ('received', 'processing')`,
-          goal!.id, PROJECT_ASK_CHANNEL, callerProjectId,
-        )?.n ?? 0;
-        if (inFlight >= PROJECT_ASK_MAX_IN_FLIGHT) {
+        // The thread this turn already stands in, read from the message it took up and never from
+        // the model: the hop count, the budget and the thread's ids all carry over, so a
+        // conversation between Routers cannot start over and run forever.
+        const head = ctx.messageId === undefined
+          ? undefined
+          : db.get<{ channel: string; text: string }>('SELECT channel, text FROM message WHERE id = ?', ctx.messageId);
+        const upstream = head !== undefined && head.channel === PROJECT_MESSAGE_CHANNEL ? projectMessageMetaOf(head.text) : null;
+        const currentHop = upstream?.hop ?? 0;
+        const ceiling = Math.min(upstream?.max_hops ?? policy.maxHops, policy.maxHops);
+        if (currentHop >= ceiling) {
           throw new InputError(
-            `「${caller.name}」已经有 ${inFlight} 条问询在「${goal!.name}」那里等着回答（上限 ${PROJECT_ASK_MAX_IN_FLIGHT} 条）：`
-            + '等它回执或结案后再问，不要重复投递同一条问题',
+            `这条跨项目消息已经走到第 ${currentHop} 跳，达到上限 ${ceiling} 跳：不能再往下传（防跨项目无限乒乓）。`
+            + '请直接答复这次消息；要放宽上限请主人在控制台「设置 › 跨项目协作」里调大最大跳数',
           );
         }
 
-        // Only a message whose channel is the owner's own words becomes the origin: an internal
-        // event or a trigger is the service's, and saying otherwise would fake provenance.
-        const inbound = ctx.messageId === undefined
-          ? undefined
-          : db.get<{ id: string; channel: string }>('SELECT id, channel FROM message WHERE id = ?', ctx.messageId);
-        const originOwnerMessageId = inbound !== undefined && fromOwner(inbound.channel) ? inbound.id : null;
+        // One turn's fan-out, counted from the sends this turn already committed. A project or a
+        // domain lead that means to broadcast asks its owner; it does not spray.
+        const sentThisTurn = ctx.messageId === undefined
+          ? 0
+          : db.get<{ n: number }>(
+            `SELECT count(*) AS n FROM change WHERE action = 'project_message.send' AND message_id = ?`,
+            ctx.messageId,
+          )?.n ?? 0;
+        if (sentThisTurn >= PROJECT_MESSAGE_FANOUT_MAX) {
+          throw new InputError(
+            `本回合已经发出 ${sentThisTurn} 条跨项目消息（上限 ${PROJECT_MESSAGE_FANOUT_MAX} 条）：`
+            + '请把要说的合成一条，或下一轮再发；要广而告之请找主人',
+          );
+        }
+
+        const origin = turnOriginOf(ctx);
 
         let verifiedDecisionId: string | null = null;
         let decisionText: string | null = null;
@@ -4494,104 +4605,164 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ].join('\n');
         }
 
-        const askId = ulid();
-        const messageId = ulid();
-        const at = nowIso();
-        const meta: ProjectAskMeta = {
-          ask_id: askId,
-          caller_project_id: callerProjectId,
-          caller_project_name: caller.name,
-          caller_lead_id: null,
-          origin_owner_message_id: originOwnerMessageId,
-          verified_decision_id: verifiedDecisionId,
+        const deliveryId = ulid();
+        const meta: ProjectMessageMeta = {
+          delivery_id: deliveryId,
+          from_project_id: callerProjectId,
+          from_project_name: caller.name,
+          from_lead_id: ctx.actor === 'router' && ctx.messageId !== undefined
+            ? db.get<{ lead_id: string | null }>('SELECT lead_id FROM message WHERE id = ?', ctx.messageId)?.lead_id ?? null
+            : null,
+          origin,
+          hop: currentHop + 1,
+          max_hops: ceiling,
+          thread_id: upstream?.thread_id ?? ulid(),
+          correlation_id: upstream?.correlation_id ?? deliveryId,
+          root_project_id: upstream?.root_project_id ?? callerProjectId,
+          chain: [...(upstream?.chain ?? [callerProjectId]), goal!.id],
           summary,
-        };
-        db.run(
-          `INSERT INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
-           VALUES (?, ?, ?, ?, 'in', ?, ?, 'received', ?, ?, 'object', NULL, NULL)`,
-          messageId, at, PROJECT_ASK_CHANNEL, `project_ask:${askId}`, callerProjectId,
-          projectAskText(meta, asked, decisionText), at, goal!.id,
-        );
-        writeChange(db, 'project_ask.ask', ctx, {}, {
-          ask_id: askId,
-          message_id: messageId,
-          caller_project_id: callerProjectId,
-          target_project_id: goal!.id,
-          origin_owner_message_id: originOwnerMessageId,
           verified_decision_id: verifiedDecisionId,
-        });
+          // Whether the receiving turn is read-only is not the sender's to say: it is read there
+          // from the origin above and from that project's own inbound policy. Only the owner
+          // answering a `confirm` card may narrow it further.
+          read_only: false,
+        };
+
+        if (inbound === 'confirm') {
+          // The receiving project's owner decides first: nothing enters that inbox, so its Router
+          // is not woken by a message the owner has not let in. The card carries the whole
+          // delivery, and the owner's answer is what delivers it or refuses it.
+          const card = api.openProjectDecision(goal!.id, {
+            title: `跨项目消息待确认：来自「${caller.name}」${summary === '' ? '' : ` · ${summary}`}`,
+            mode: 'blocking',
+            questions: [{
+              question: [
+                `项目「${caller.name}」（${callerProjectId}）经 tycho 发来一条跨项目消息，触发源：${
+                  origin === 'owner' ? '主人对话触发' : origin === 'internal' ? '内部触发' : '外部触发'}`,
+                `跳数：第 ${meta.hop}/${meta.max_hops} 跳。本项目的入站策略是「需我确认」，所以在主人拍板前不会唤醒本项目负责人。`,
+                '',
+                summary === '' ? '' : `摘要：${summary}`,
+                '正文：',
+                asked,
+              ].filter((line) => line !== '').join('\n'),
+              options: ['批准投递并执行', '仅只读答复', '拒绝'],
+              recommend: 0,
+            }],
+            action: {
+              kind: 'deliver_project_message',
+              delivery: { to_project_id: goal!.id, body: asked, decision_text: decisionText, meta },
+            },
+          }, ctx);
+          writeChange(db, 'project_message.confirm', ctx, {}, {
+            delivery_id: deliveryId,
+            approval_id: card.id,
+            from_project_id: callerProjectId,
+            target_project_id: goal!.id,
+            origin,
+            hop: meta.hop,
+          });
+          return {
+            delivery_id: deliveryId,
+            message_id: null,
+            target_project_id: goal!.id,
+            target_project_name: goal!.name,
+            target_inbound: inbound,
+            origin,
+            hop: meta.hop,
+            max_hops: meta.max_hops,
+            thread_id: meta.thread_id,
+            verified_decision_id: verifiedDecisionId,
+            pending_approval_id: card.id,
+          };
+        }
+
+        // The owner let it in: the row is written and the receiving Router takes it up as a turn
+        // of its own, on a channel that never merges with anything else.
+        const delivered = deliverProjectMessage({ to_project_id: goal!.id, body: asked, decision_text: decisionText, meta }, ctx, 'project_message.send');
         return {
-          ask_id: askId,
-          message_id: messageId,
+          delivery_id: deliveryId,
+          message_id: delivered.id,
           target_project_id: goal!.id,
           target_project_name: goal!.name,
-          origin_owner_message_id: originOwnerMessageId,
+          target_inbound: inbound,
+          origin,
+          hop: delivered.meta.hop,
+          max_hops: delivered.meta.max_hops,
+          thread_id: delivered.meta.thread_id,
           verified_decision_id: verifiedDecisionId,
+          pending_approval_id: null,
         };
       });
     },
 
-    // The one place an ask ends (docs/design/project-sessions.md §4): called inside the
-    // transaction that already ends the asking project's turn, so the answer to the caller and
-    // the end of the ask stand or fall together. Written as a message of the caller's own inbox
-    // under an external id the ask names, which the unique index makes once and only once.
-    settleProjectAskReply(
-      askMsg: MessageRow,
-      outcome: { status: 'processed'; replyText?: string; replyMessageId?: string } | { status: 'unverified'; reason: string },
+    // The one place a cross-project exchange ends (docs/design/project-sessions.md §4): called
+    // inside the transaction that already ends the receiving project's turn — or that answers the
+    // owner's `confirm` card — so the answer to the sender and the end of the exchange stand or
+    // fall together. Written as a message of the sender's own inbox under an external id the
+    // delivery names, which the unique index makes once and only once.
+    settleProjectMessageReply(
+      delivery: ProjectMessageDelivery,
+      outcome:
+        | { status: 'processed'; replyText?: string; replyMessageId?: string }
+        | { status: 'unverified'; reason: string }
+        | { status: 'rejected'; reason: string },
     ): MessageRow | null {
       return write(() => {
-        if (askMsg.channel !== PROJECT_ASK_CHANNEL || askMsg.project_id === null) return null;
-        const meta = projectAskMetaOf(askMsg.text);
+        if (delivery.channel !== PROJECT_MESSAGE_CHANNEL || delivery.project_id === null) return null;
+        const meta = projectMessageMetaOf(delivery.text);
         if (meta === null) return null;
-        // The caller is gone or put away: nothing to hand the answer to, and no reason to
-        // disturb the transaction that is ending the asked project's turn.
-        const caller = db.get<{ name: string; archived_at: string | null }>(
-          'SELECT name, archived_at FROM project WHERE id = ?', meta.caller_project_id,
+        // The sender is gone or put away: nothing to hand the answer to, and no reason to disturb
+        // the transaction that is ending the receiving project's turn.
+        const sender = db.get<{ name: string; archived_at: string | null }>(
+          'SELECT name, archived_at FROM project WHERE id = ?', meta.from_project_id,
         );
-        if (!caller || caller.archived_at !== null) return null;
-        const goal = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', askMsg.project_id);
+        if (!sender || sender.archived_at !== null) return null;
+        const to = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', delivery.project_id);
+        const toName = to?.name ?? delivery.project_id;
 
-        const status: ProjectAskStatus = outcome.status;
+        const status: ProjectMessageReplyStatus = outcome.status;
         const replyMessageId = outcome.status === 'processed' ? outcome.replyMessageId ?? null : null;
         const raw = outcome.status === 'processed'
           ? (outcome.replyText ?? '').trim()
-          : `目标项目这一轮没有正常结束，无法确认已完成答复（${outcome.reason}）`;
+          : outcome.status === 'rejected'
+            ? `「${toName}」的主人拒绝了这条跨项目消息，没有投递（${outcome.reason}）`
+            : `收到这条跨项目消息的项目这一轮没有正常结束，无法确认已完成答复（${outcome.reason}）`;
         const answer = redactWorkerDiagnosticText(raw, (text) => text).trim();
-        const note = `\n……内容已截断。完整原文见目标项目「${goal?.name ?? askMsg.project_id}」${
-          replyMessageId === null ? '的这一轮回复' : `的这一轮回复（消息 ${replyMessageId}）`}`;
-        const { text: kept, truncated } = cutUtf8Bytes(answer, PROJECT_ASK_REPLY_MAX_BYTES, note);
+        const note = `\n……内容已截断。完整原文见项目「${toName}」${
+          replyMessageId === null ? '的处理记录' : `的这一轮回复（消息 ${replyMessageId}）`}`;
+        const { text: kept, truncated } = cutUtf8Bytes(answer, PROJECT_MESSAGE_REPLY_MAX_BYTES, note);
         const body = truncated ? `${kept}${note}` : kept;
 
-        const replyMeta: ProjectAskReplyMeta = {
-          ask_id: meta.ask_id,
+        const replyMeta: ProjectMessageReplyMeta = {
+          delivery_id: meta.delivery_id,
           status,
-          target_project_id: askMsg.project_id,
-          target_project_name: goal?.name ?? '（已删除的项目）',
+          from_project_id: delivery.project_id,
+          from_project_name: toName,
           reply_message_id: replyMessageId,
           truncated,
-          reason: outcome.status === 'unverified' ? outcome.reason : null,
+          reason: outcome.status === 'processed' ? null : outcome.reason,
         };
-        const externalId = PROJECT_ASK_REPLY_PREFIX + askMsg.id;
+        const externalId = PROJECT_MESSAGE_REPLY_PREFIX + meta.delivery_id;
         const id = ulid();
         const at = nowIso();
-        // Written as the answered project's own message to the asking project: `actor` is the
+        // Written as the receiving project's own message to the sending project: `actor` is the
         // project that answered, which is what a reader of the row needs to tell the two apart.
         db.run(
           `INSERT OR IGNORE INTO message (id, created_at, channel, external_id, direction, actor, text, state, at, project_id, basis, task_id, lead_id)
            VALUES (?, ?, 'internal', ?, 'in', ?, ?, 'received', ?, ?, 'object', NULL, NULL)`,
-          id, at, externalId, askMsg.project_id,
-          projectAskReplyText(replyMeta, body === '' ? '（目标项目没有写出答复正文）' : body),
-          at, meta.caller_project_id,
+          id, at, externalId, delivery.project_id,
+          projectMessageReplyText(replyMeta, body === '' ? '（对方没有写出答复正文）' : body),
+          at, meta.from_project_id,
         );
         // A row with some other id is one written before: the answer was already handed over,
-        // and this settlement only ends the ask.
+        // and this settlement only ends the exchange.
         if (!db.get<{ id: string }>('SELECT id FROM message WHERE id = ?', id)) return null;
-        writeChange(db, 'project_ask.reply', { actor: 'service' }, {}, {
-          ask_id: meta.ask_id,
+        writeChange(db, 'project_message.reply', { actor: 'service' }, {}, {
+          delivery_id: meta.delivery_id,
           reply_id: id,
-          ask_message_id: askMsg.id,
-          caller_project_id: meta.caller_project_id,
-          target_project_id: askMsg.project_id,
+          message_id: delivery.id ?? null,
+          from_project_id: meta.from_project_id,
+          target_project_id: delivery.project_id,
           status,
           truncated,
         });
@@ -8001,10 +8172,39 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                   reason?: string;
                   migrate_to_lead_id?: string | null;
                   migrate_to_project?: boolean;
+                  delivery?: PendingProjectMessage;
                 };
                 const firstAnswer = String(answers[0] ?? '').trim();
                 const approved = firstAnswer.startsWith('同意');
-                if (approved && action.kind === 'create_lead' && action.spec) {
+                // A cross-project message the receiving project asked its owner to confirm
+                // (project-sessions §4): the answer is what delivers it, narrows it to read-only,
+                // or refuses it and tells the sending project so. Nothing was written into this
+                // project's inbox before this point, so a "no" leaves no turn behind.
+                if (action.kind === 'deliver_project_message' && action.delivery) {
+                  const delivery = action.delivery;
+                  const readOnly = firstAnswer.startsWith('仅只读');
+                  if (firstAnswer.startsWith('批准') || readOnly) {
+                    const written = deliverProjectMessage(delivery, { actor, messageId }, 'project_message.deliver', {
+                      // The owner's own word is behind it now, whatever set the thread going.
+                      origin: 'owner',
+                      read_only: readOnly,
+                    });
+                    actionOutcome = {
+                      kind: 'deliver_project_message', executed: true, delivered: true,
+                      message_id: written.id, read_only: readOnly,
+                    };
+                  } else {
+                    const deliveryText = projectMessageText(delivery.meta, delivery.body, delivery.decision_text);
+                    const reply = api.settleProjectMessageReply(
+                      { channel: PROJECT_MESSAGE_CHANNEL, project_id: delivery.to_project_id, text: deliveryText },
+                      { status: 'rejected', reason: `收到消息的项目的主人选择了「${firstAnswer === '' ? '拒绝' : firstAnswer}」` },
+                    );
+                    actionOutcome = {
+                      kind: 'deliver_project_message', executed: true, delivered: false,
+                      reply_id: reply?.id ?? null,
+                    };
+                  }
+                } else if (approved && action.kind === 'create_lead' && action.spec) {
                   const created = leads.findLeadByName(approval.project_id, action.spec.name) ?? leads.createLead(approval.project_id, action.spec, { actor });
                   actionOutcome = { kind: 'create_lead', executed: true, lead_id: created.id, lead_name: created.name };
                 } else if (approved && action.kind === 'update_lead' && action.lead_id && action.patch) {
@@ -8031,27 +8231,39 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                   ? `已新建分管负责人「${String(actionOutcome.lead_name)}」（${String(actionOutcome.lead_id)}）`
                   : actionOutcome.kind === 'update_lead'
                     ? `已更新分管负责人「${String(actionOutcome.lead_name)}」配置`
-                    : `已退役分管负责人「${String(actionOutcome.lead_name)}」`
+                    : actionOutcome.kind === 'deliver_project_message'
+                      // The delivery is itself the message this project's Router takes up, so this
+                      // notice is a record of the answer, not a second turn to act on it.
+                      ? actionOutcome.delivered === true
+                        ? actionOutcome.read_only === true
+                          ? '已按主人的选择以「仅只读」投递这条跨项目消息'
+                          : '已按主人的选择批准投递并执行这条跨项目消息'
+                        : '已按主人的选择拒绝这条跨项目消息，并已回投发起项目'
+                      : `已退役分管负责人「${String(actionOutcome.lead_name)}」`
               }`
               : actionOutcome?.executed === false
                 ? `\n自动执行未完成：${String(actionOutcome.error)}`
                 : '';
-            tellProjectRouter(
-              approval.project_id,
-              `approval_answer:${approvalId}`,
-              actor,
-              `主人已拍板决策「${title}」：\n${qaText}${nextStepLine}${actionLine}\n请按此拍板结论继续推进。`,
-              {
-                approval_id: approvalId,
-                title,
-                via,
-                ...(approval.lead_id ? { lead_id: approval.lead_id } : {}),
-                ...(approval.next_step ? { next_step: approval.next_step } : {}),
-                ...(actionOutcome ? { action_outcome: actionOutcome } : {}),
-                qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
-              },
-              { leadId: approval.lead_id ?? null },
-            );
+            // A delivered cross-project message is its own turn in this project: telling the
+            // Router about the decision as well would make the same thing arrive twice.
+            if (actionOutcome?.kind !== 'deliver_project_message') {
+              tellProjectRouter(
+                approval.project_id,
+                `approval_answer:${approvalId}`,
+                actor,
+                `主人已拍板决策「${title}」：\n${qaText}${nextStepLine}${actionLine}\n请按此拍板结论继续推进。`,
+                {
+                  approval_id: approvalId,
+                  title,
+                  via,
+                  ...(approval.lead_id ? { lead_id: approval.lead_id } : {}),
+                  ...(approval.next_step ? { next_step: approval.next_step } : {}),
+                  ...(actionOutcome ? { action_outcome: actionOutcome } : {}),
+                  qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
+                },
+                { leadId: approval.lead_id ?? null },
+              );
+            }
           }
           enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
             external_id: `approval_answered:${approvalId}`,
@@ -10073,24 +10285,24 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // Which project pairs may ask each other (docs/design/project-sessions.md §4). Read as the
-    // transaction that applies it sees it, and read again as a policy: a pair naming a project
-    // that is gone is dropped here rather than kept as a permission nothing can use.
-    getProjectAskPolicy: (): ProjectAskPolicy => projectAskPolicyNow(),
+    // The owner's cross-project messaging policy (docs/design/project-sessions.md §4). One
+    // document, read and written whole, held as a `setting` rather than as a registered tunable:
+    // no schema, protocol or version changes with it.
+    getProjectMessagingPolicy: (): ProjectMessagePolicy => projectMessagePolicyNow(),
 
-    setProjectAskPolicy(value: unknown, ctx: Ctx): ProjectAskPolicy {
+    setProjectMessagingPolicy(value: unknown, ctx: Ctx): ProjectMessagePolicy {
       return write(() => {
-        const { policy, problem } = projectAskPolicyOf(value);
-        if (problem !== null) throw new InputError(`跨项目问询的设置有误：${problem}`);
-        const asked = new Set(policy.pairs.flatMap((pair) => [pair.from, pair.to]));
-        if (asked.size > 0) {
+        const { policy, problem } = projectMessagePolicyOf(value);
+        if (problem !== null) throw new InputError(`跨项目协作的设置有误：${problem}`);
+        const named = Object.keys(policy.projects);
+        if (named.length > 0) {
           const known = new Set(db.all<{ id: string }>('SELECT id FROM project').map(({ id }) => id));
-          const missing = [...asked].filter((id) => !known.has(id));
-          if (missing.length > 0) throw new InputError(`白名单里有不存在的项目：${missing.join('、')}`);
+          const missing = named.filter((id) => !known.has(id));
+          if (missing.length > 0) throw new InputError(`入站策略里有不存在的项目：${missing.join('、')}`);
         }
-        const before = readSetting<unknown>('project_ask_policy', DEFAULT_PROJECT_ASK_POLICY);
-        writeSetting('project_ask_policy', policy);
-        writeChange(db, 'project_ask.policy', ctx, {}, { from: before, to: policy });
+        const before = readSettingLoose('project_messaging_policy');
+        writeSetting('project_messaging_policy', policy);
+        writeChange(db, 'project_message.policy', ctx, {}, { from: before, to: policy });
         return policy;
       });
     },

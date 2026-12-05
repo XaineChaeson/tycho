@@ -11,7 +11,7 @@ import { loginName, loginPage } from '../shared/logins.ts';
 import { expiryDay } from '../shared/credential.ts';
 import { shortCode, type Candidates } from './front-desk.ts';
 import { createPresenter } from './present.ts';
-import { PROBLEM_LABELS, PROJECT_ASK_CHANNEL, TRIGGER_CHANNEL, type TriggerProblem } from '../shared/triggers.ts';
+import { PROBLEM_LABELS, PROJECT_MESSAGE_CHANNEL, TRIGGER_CHANNEL, type TriggerProblem } from '../shared/triggers.ts';
 
 const CHANNEL = 'wecom';
 const SINGLE = 1;
@@ -380,7 +380,7 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
       // An external project's ask never reaches an IM channel: the answer belongs to the asking
       // project's inbox, and the owner reads it where they read that project, not as noise in
       // a chat of the project that was asked (project-sessions §4).
-      if (inbound.channel === PROJECT_ASK_CHANNEL) return;
+      if (inbound.channel === PROJECT_MESSAGE_CHANNEL) return;
       if ((inbound.channel === CHANNEL || inbound.channel === 'weixin') && reply) {
         enqueue(reply.text, { channel: inbound.channel, target: replyTarget(inbound), projectId: inbound.project_id, key: `reply:${inbound.id}` });
       } else if (inbound.channel === 'internal' && reply && reply.text.trim()) {
@@ -408,9 +408,9 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
     // it did, in the service's words and already redacted — a transient network failure that
     // survived its retries says so here rather than looking like an unexplained timeout.
     unverified(message: MessageRow, options: { committedBy?: string; reason?: string } = {}): void {
-      // Same for an ask that could not be confirmed: the asking project is told by the ledger,
-      // and the owner of the asked project is not woken by chat noise over it.
-      if (message.channel === PROJECT_ASK_CHANNEL) return;
+      // Same for a cross-project message that could not be confirmed: the sending project is told
+      // by the ledger, and the owner of the receiving project is not woken by chat noise over it.
+      if (message.channel === PROJECT_MESSAGE_CHANNEL) return;
       const done = ledger.listChanges({ messageId: options.committedBy ?? message.id }).map(({ action }) => ACTION_TEXT[action] ?? action);
       const committed = done.length ? `已提交的操作如下：\n${done.map((each) => `- ${each}`).join('\n')}` : '没有已提交的操作。';
       const why = options.reason && options.reason.trim() !== '' ? `${options.reason.trim()}。` : '';
