@@ -231,8 +231,8 @@ test('deleteProject cleans up project-level approvals and their pending outbox r
 });
 
 test('HTTP endpoints expose answered_by, recent_decisions, override, and close with Router kick', async (t) => {
-  const { f, get, post, state } = await consoleApp(t);
-  const kicksBefore = state.kicks;
+  const kicked = Promise.withResolvers<void>();
+  const { f, get, post } = await consoleApp(t, { session: { kick: () => kicked.resolve() } });
 
   const dec1 = f.ledger.openProjectDecision(f.projectId, {
     title: '架构方案',
@@ -271,7 +271,7 @@ test('HTTP endpoints expose answered_by, recent_decisions, override, and close w
   assert.deepEqual(overrideBody.approval.prior_answers, ['方案 A']);
   assert.equal(overrideBody.approval.prior_answered_by, 'router');
   assert.equal(overrideBody.approval.answered_by, 'console');
-  assert.ok(state.kicks > kicksBefore);
+  await kicked.promise;
 
   // Close open project decision via HTTP.
   const closeRes = await post(`/api/approvals/${dec2.id}/close`, {});

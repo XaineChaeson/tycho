@@ -180,7 +180,7 @@ const RUN_EXECUTOR = `COALESCE(json_extract(run.snapshot_json, '$.executor'), js
 // round of work. A row whose project's deletion took the round or context it pointed at is a
 // unit of its own, kept with the source and the login it ran as (`project_dropped`), so its
 // figures, its count, its duration and whether it ever reported a figure all stay.
-const UNITS = `
+const unitsSql = (check: string) => `
   SELECT 'run' AS source, run.id AS unit, run.ended_at AS at, task.project_id AS project_id, task.id AS task_id,
          ${RUN_ROLE} AS role_id, json_extract(run.snapshot_json, '$.role.name') AS role_name, ${RUN_TIER} AS tier,
          run.login_id AS login_id, run.login_name AS login_name, ${RUN_EXECUTOR} AS executor,
@@ -188,22 +188,22 @@ const UNITS = `
          CASE WHEN EXISTS (SELECT 1 FROM usage WHERE usage.run_id = run.id AND usage.input_tokens IS NOT NULL) THEN 0 ELSE 1 END AS without_usage,
          0 AS project_dropped
     FROM run JOIN task ON task.id = run.task_id
-   WHERE run.state = 'ended' AND run.ended_at >= ?1 AND run.ended_at < ?2
+   WHERE run.state = 'ended' AND run.ended_at >= ?1 AND run.ended_at < ?2 AND ${check}
      AND (run.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM usage WHERE usage.run_id = run.id))
   UNION ALL
   SELECT 'router', usage.context_id || '@' || usage.at, usage.at, router_context.project_id, NULL, NULL, NULL, NULL,
          router_context.login_id, router_context.login_name, COALESCE(json_extract(router_context.launch_json, '$.executor'), 'claude'), 0, 0, 0
     FROM usage JOIN router_context ON router_context.id = usage.context_id
-   WHERE usage.at >= ?1 AND usage.at < ?2
+   WHERE usage.at >= ?1 AND usage.at < ?2 AND ${check}
    GROUP BY usage.context_id, usage.at
   UNION ALL
   SELECT 'quota', usage.login_id || '@' || usage.at, usage.at, NULL, NULL, NULL, NULL, NULL, usage.login_id, NULL, NULL, 0, 0, 0
-    FROM usage WHERE usage.login_id IS NOT NULL AND usage.dropped_unit IS NULL AND usage.at >= ?1 AND usage.at < ?2
+    FROM usage WHERE usage.login_id IS NOT NULL AND usage.dropped_unit IS NULL AND usage.at >= ?1 AND usage.at < ?2 AND ${check}
    GROUP BY usage.login_id, usage.at
   UNION ALL
   SELECT usage.dropped_source, usage.dropped_unit, usage.at, NULL, NULL, NULL, NULL, NULL, usage.login_id, NULL, NULL,
          MAX(usage.duration_ms), CASE WHEN SUM(usage.input_tokens IS NOT NULL) = 0 THEN 1 ELSE 0 END, 1
-    FROM usage WHERE usage.dropped_unit IS NOT NULL AND usage.at >= ?1 AND usage.at < ?2
+    FROM usage WHERE usage.dropped_unit IS NOT NULL AND usage.at >= ?1 AND usage.at < ?2 AND ${check}
    GROUP BY usage.dropped_unit`;
 
 // A unit's rows of use: a round's by its id, a turn's and a quota read's by owner and moment, a
@@ -225,14 +225,17 @@ type RawUsageCell = Omit<UsageCell, 'project_dropped'> & { project_dropped: numb
 const withBoolean = <T extends { project_dropped: number }>(row: T): Omit<T, 'project_dropped'> & { project_dropped: boolean } =>
   ({ ...row, project_dropped: row.project_dropped !== 0 });
 
-export function usageReport(db: Db, query: UsageQuery): UsageReport {
+export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable = false): UsageReport {
+  // The Worker checks cancellation as SQLite visits rows, including during aggregation.
+  const check = cancellable ? 'perf_check()' : '1';
+  const unitsQuery = unitsSql(check);
   // ?1 and ?2 are the range, ?3 the reader's offset as SQLite's date() takes it.
   const params = [query.from, query.to, `${query.tzOffsetMinutes >= 0 ? '+' : ''}${Math.trunc(query.tzOffsetMinutes)} minutes`];
   const DAY = `date(units.at, ?3)`;
   const DIMENSIONS = `${DAY} AS day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
   const GROUPING = `day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
   const units = db.all<RawUnitCell>(
-    `WITH units AS (${UNITS})
+    `WITH units AS (${unitsQuery})
      SELECT ${DIMENSIONS}, COUNT(*) AS units, SUM(units.without_usage) AS without_usage,
             COALESCE(SUM(units.duration_ms), 0) AS duration_ms
        FROM units GROUP BY ${GROUPING}`,
@@ -256,40 +259,40 @@ export function usageReport(db: Db, query: UsageQuery): UsageReport {
        LEFT JOIN run ON run.id = usage.run_id
        LEFT JOIN task ON task.id = run.task_id
        LEFT JOIN router_context ON router_context.id = usage.context_id
-      WHERE usage.at >= ?1 AND usage.at < ?2 AND usage.input_tokens IS NOT NULL
+      WHERE usage.at >= ?1 AND usage.at < ?2 AND usage.input_tokens IS NOT NULL AND ${check}
       -- By position: the names are also columns of the joined tables.
       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`,
     ...params,
   ).map(withBoolean);
   const topTasks = db.all<TaskUsage>(
-    `WITH units AS (${UNITS})
+    `WITH units AS (${unitsQuery})
      SELECT units.task_id, task.title, units.project_id, COUNT(DISTINCT units.unit) AS rounds, ${FIGURES}
        FROM units JOIN task ON task.id = units.task_id LEFT JOIN usage ON usage.run_id = units.unit
-      WHERE units.source = 'run'
+      WHERE units.source = 'run' AND ${check}
       GROUP BY units.task_id
       ORDER BY input + output + cache_read + cache_write DESC, rounds DESC
       LIMIT ${TOP_TASKS}`,
     query.from, query.to,
   );
-  return { from: query.from, to: query.to, tz_offset_minutes: query.tzOffsetMinutes, units, usage, top_tasks: topTasks, names: namesOf(db, query) };
+  return { from: query.from, to: query.to, tz_offset_minutes: query.tzOffsetMinutes, units, usage, top_tasks: topTasks, names: namesOf(db, query, check) };
 }
 
-function namesOf(db: Db, { from, to }: UsageQuery): UsageNames {
-  const projects = Object.fromEntries(db.all<{ id: string; name: string }>('SELECT id, name FROM project').map(({ id, name }) => [id, name]));
+function namesOf(db: Pick<Db, 'all'>, { from, to }: UsageQuery, check: string): UsageNames {
+  const projects = Object.fromEntries(db.all<{ id: string; name: string }>(`SELECT id, name FROM project WHERE ${check}`).map(({ id, name }) => [id, name]));
   const roles: Record<string, string> = Object.create(null);
   for (const { role_id: id, role_name: name } of db.all<{ role_id: string; role_name: string }>(
     `SELECT DISTINCT json_extract(snapshot_json, '$.role.id') AS role_id, json_extract(snapshot_json, '$.role.name') AS role_name
-       FROM run WHERE ended_at >= ?1 AND ended_at < ?2 AND json_extract(snapshot_json, '$.role.id') IS NOT NULL`,
+       FROM run WHERE ended_at >= ?1 AND ended_at < ?2 AND json_extract(snapshot_json, '$.role.id') IS NOT NULL AND ${check}`,
     from, to,
   )) roles[id] ??= name;
   const logins: Record<string, string> = {};
-  for (const { id, name } of db.all<{ id: string; name: string }>('SELECT id, name FROM account')) logins[id] = name;
-  for (const { id, machine_id: machine, executor } of db.all<{ id: string; machine_id: string; executor: string }>('SELECT id, machine_id, executor FROM machine_login')) {
+  for (const { id, name } of db.all<{ id: string; name: string }>(`SELECT id, name FROM account WHERE ${check}`)) logins[id] = name;
+  for (const { id, machine_id: machine, executor } of db.all<{ id: string; machine_id: string; executor: string }>(`SELECT id, machine_id, executor FROM machine_login WHERE ${check}`)) {
     logins[id] = `${machine}/${executor}`;
   }
   for (const { login_id: id, login_name: name } of db.all<{ login_id: string; login_name: string }>(
-    `SELECT DISTINCT login_id, login_name FROM run WHERE login_id IS NOT NULL AND login_name IS NOT NULL AND ended_at >= ?1 AND ended_at < ?2
-     UNION SELECT DISTINCT login_id, login_name FROM router_context WHERE login_id IS NOT NULL AND login_name IS NOT NULL`,
+    `SELECT DISTINCT login_id, login_name FROM run WHERE login_id IS NOT NULL AND login_name IS NOT NULL AND ended_at >= ?1 AND ended_at < ?2 AND ${check}
+     UNION SELECT DISTINCT login_id, login_name FROM router_context WHERE login_id IS NOT NULL AND login_name IS NOT NULL AND ${check}`,
     from, to,
   )) logins[id] ??= name;
   return { projects, roles, logins };

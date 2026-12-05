@@ -4,7 +4,8 @@ import {
   LEAD_POLL_REPLIES, PERFORMANCE_EXECUTORS, PERFORMANCE_PHASES,
   type PerformanceGap, type PerformanceLatency, type PerfV1,
 } from '../shared/performance.ts';
-import { performanceTime, type PerformanceQuery } from './performance.ts';
+import { performanceTime, type PerformanceQuery, type ReportRequest } from './performance.ts';
+import { usageReport, type UsageReport } from './usage.ts';
 import {
   fragmentationSql, invalidSql, latencySql, MAX_LATENCY_GROUPS, messagesSql, phasesSql,
   pollsSql, reuseSql, reviewsSql, runCoverageSql, stateGapsSql,
@@ -210,21 +211,31 @@ function read(db: DatabaseSync, query: PerformanceQuery): PerfV1 {
   };
 }
 
-function load(): PerfV1 {
-  const { path, query, cancelled, timeout } = workerData as {
-    path: string; query: PerformanceQuery; cancelled: Int32Array; timeout: number;
+function load(): PerfV1 | UsageReport {
+  const { path, request, cancelled, timeout } = workerData as {
+    path: string; request: ReportRequest; cancelled: Int32Array; timeout: number;
   };
   const limit = performance.now() + timeout;
+  const check = () => {
+    if (Atomics.load(cancelled, 0) || performance.now() >= limit) throw new Error('report query cancelled');
+    return 1;
+  };
+  check();
   const db = new DatabaseSync(path, { readOnly: true, timeout: 500 });
   try {
     // Terminating a Worker alone may wait for a synchronous SQLite call to return.
     // The fixed statements check cancellation while visiting their input rows.
-    db.function('perf_check', () => {
-      if (Atomics.load(cancelled, 0) || performance.now() >= limit) throw new Error('performance query cancelled');
-      return 1;
-    });
+    db.function('perf_check', check);
     db.exec('PRAGMA query_only=ON; BEGIN');
-    const report = read(db, query);
+    const report = request.kind === 'performance'
+      ? read(db, request.query)
+      : usageReport({
+        all<T>(sql: string, ...params: SQLInputValue[]): T[] {
+          check();
+          return db.prepare(sql).all(...params) as T[];
+        },
+      }, request.query, true);
+    check();
     db.exec('COMMIT');
     return report;
   } finally {

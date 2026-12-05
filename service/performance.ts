@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import type { UsageQuery, UsageReport } from './usage.ts';
 import { PERFORMANCE_DAY_MS, PERFORMANCE_MAX_DAYS, type PerfV1 } from '../shared/performance.ts';
 
 export interface PerformanceQuery {
@@ -34,60 +35,94 @@ export function performanceQuery(params: URLSearchParams, now: number): Performa
   return { from, to, asOf, project };
 }
 
+export type ReportRequest =
+  | { kind: 'performance'; query: PerformanceQuery }
+  | { kind: 'usage'; query: UsageQuery };
+
+type ReportResult = { performance: PerfV1; usage: UsageReport };
+
 interface Read {
-  result: Promise<PerfV1>;
+  result: Promise<PerfV1 | UsageReport>;
+  exited: Promise<void>;
   cancel(): void;
   subscribers: number;
 }
 
-// Bound CPU, memory, and the number of WAL readers even when clients request distinct windows.
+// Bound CPU, memory, and the number of WAL readers even when clients request distinct reports.
 const MAX_READS = 2;
 const READ_TIMEOUT_MS = 10_000;
-const reads = new Map<string, Read>();
 
-export async function readPerformance(path: string, query: PerformanceQuery, signal?: AbortSignal): Promise<PerfV1> {
-  signal?.throwIfAborted();
-  // Each shared result carries the snapshot's as_of from the first request. The
-  // effective interval and exact authorization scope have to match.
-  const key = JSON.stringify([path, query.project, query.from, query.to]);
-  let read = reads.get(key);
-  if (!read) {
-    if (reads.size >= MAX_READS) throw new Error('performance reader busy');
-    const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-    const worker = new Worker(new URL('./performance-worker.ts', import.meta.url), {
-      workerData: { path, query, cancelled, timeout: READ_TIMEOUT_MS },
-      env: {},
-      execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 64 },
-    });
-    const { promise, resolve, reject } = Promise.withResolvers<PerfV1>();
-    const cancel = () => {
-      Atomics.store(cancelled, 0, 1);
-      reject(new Error('performance read cancelled'));
-    };
-    const timeout = setTimeout(cancel, READ_TIMEOUT_MS);
-    worker.once('message', (answer: PerfV1 | null) => {
-      if (answer) resolve(answer);
-      else reject(new Error('performance read failed'));
-    });
-    worker.once('error', () => reject(new Error('performance read failed')));
-    worker.once('exit', () => {
-      clearTimeout(timeout);
-      reads.delete(key);
-      reject(new Error('performance read ended'));
-    });
-    read = { result: promise, cancel, subscribers: 0 };
-    reads.set(key, read);
+export function createReportReader() {
+  const reads = new Map<string, Read>();
+  let closed = false;
+
+  async function read<Request extends ReportRequest>(
+    path: string, key: string, request: Request, signal?: AbortSignal,
+  ): Promise<ReportResult[Request['kind']]> {
+    signal?.throwIfAborted();
+    if (closed) throw new Error('report reader closed');
+    let active = reads.get(key);
+    if (!active) {
+      if (reads.size >= MAX_READS) throw new Error('report reader busy');
+      const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+      const worker = new Worker(new URL('./performance-worker.ts', import.meta.url), {
+        workerData: { path, request, cancelled, timeout: READ_TIMEOUT_MS },
+        env: {},
+        execArgv: [],
+        resourceLimits: { maxOldGenerationSizeMb: 64 },
+      });
+      const { promise, resolve, reject } = Promise.withResolvers<PerfV1 | UsageReport>();
+      const exited = Promise.withResolvers<void>();
+      const cancel = () => {
+        Atomics.store(cancelled, 0, 1);
+        reject(new Error('report read cancelled'));
+      };
+      const timeout = setTimeout(cancel, READ_TIMEOUT_MS);
+      let answer: PerfV1 | UsageReport | null = null;
+      worker.once('message', (value: typeof answer) => { answer = value; });
+      worker.once('error', () => reject(new Error('report read failed')));
+      worker.once('exit', (code) => {
+        clearTimeout(timeout);
+        reads.delete(key);
+        if (code === 0 && answer !== null) resolve(answer);
+        else reject(new Error('report read failed'));
+        exited.resolve();
+      });
+      active = { result: promise, exited: exited.promise, cancel, subscribers: 0 };
+      reads.set(key, active);
+    }
+
+    active.subscribers++;
+    const abortWait = Promise.withResolvers<never>();
+    const abort = () => abortWait.reject(new Error('report read cancelled'));
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      return await Promise.race([active.result, abortWait.promise]) as ReportResult[Request['kind']];
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      active.subscribers--;
+      if (signal?.aborted && active.subscribers === 0) active.cancel();
+    }
   }
-  read.subscribers++;
-  const { promise, reject } = Promise.withResolvers<never>();
-  const abort = () => reject(new Error('performance read cancelled'));
-  signal?.addEventListener('abort', abort, { once: true });
-  try {
-    return await Promise.race([read.result, promise]);
-  } finally {
-    signal?.removeEventListener('abort', abort);
-    read.subscribers--;
-    if (signal?.aborted && read.subscribers === 0) read.cancel();
-  }
+
+  return {
+    readPerformance(path: string, query: PerformanceQuery, signal?: AbortSignal): Promise<PerfV1> {
+      // Shared results carry as_of from the first request with this window and authorization scope.
+      const key = JSON.stringify(['performance', path, query.project, query.from, query.to]);
+      return read(path, key, { kind: 'performance', query }, signal);
+    },
+
+    readUsage(path: string, query: UsageQuery, signal?: AbortSignal): Promise<UsageReport> {
+      const key = JSON.stringify(['usage', path, query.from, query.to, query.tzOffsetMinutes]);
+      return read(path, key, { kind: 'usage', query }, signal);
+    },
+
+    async close(): Promise<void> {
+      closed = true;
+      await Promise.all(Array.from(reads.values(), (active) => {
+        active.cancel();
+        return active.exited;
+      }));
+    },
+  };
 }
