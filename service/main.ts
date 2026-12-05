@@ -108,6 +108,7 @@ import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
 import { turnFirsts } from './messages.ts';
+import { PROJECT_ASK_CHANNEL } from '../shared/triggers.ts';
 import { isTierId, resolveTier, tierOnlyText } from '../shared/tiers.ts';
 import { foldedRouterText } from '../shared/logins.ts';
 
@@ -2073,6 +2074,13 @@ export async function startService(options: ServiceOptions) {
           if (first === message.id) notify.unverified(message);
           else notify.unverified(message, { committedBy: first });
         });
+        // A cross-project ask a restart left in `processing` ends here too, in the same
+        // transaction: the asking project is told it was not confirmed instead of waiting
+        // forever, and the reply's external id still makes it once only.
+        for (const message of messages) {
+          if (message.channel !== PROJECT_ASK_CHANNEL) continue;
+          ledger.settleProjectAskReply(message, { status: 'unverified', reason: '服务重启时这一轮没有正常结束' });
+        }
         return ids;
       });
       if (unfinished.length > 0) log(`${unfinished.length} 条消息处理中断，已置为待核实`);

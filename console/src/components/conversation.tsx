@@ -11,7 +11,8 @@ import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, ConversationImage, FilePlaceholder } from '@/components/artifact-preview';
-import { Callout, Chevron, Rows, StateBadge, StatusDot, Time } from '@/components/bits';
+import { Badge } from '@/components/ui/badge';
+import { Callout, Chevron, PRE, Rows, StateBadge, StatusDot, Time } from '@/components/bits';
 import { ProjectFilePreview } from '@/components/file-preview';
 import { Markdown } from '@/components/markdown';
 import { formatFileSize } from '@/components/project-files';
@@ -23,6 +24,7 @@ import { projectFileRawUrl } from '@/lib/api';
 import type { Item } from '@/lib/conversation';
 import { canInlinePreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
+import { projectPath } from '@/lib/projects';
 import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -372,6 +374,62 @@ function MineReferences({ references }: { references: readonly ComposerReference
   );
 }
 
+// A read-only ask another project's Router sent here (docs/design/project-sessions.md §4): the
+// words are the service's and the asking project's, never the owner's, so it is a card of its
+// own rather than a bubble. The question is folded away; the header, the summary and the way
+// back to the project that asked are in sight.
+function ProjectAskCard({ item }: { item: Extract<Item, { kind: 'project_ask' }> }) {
+  const { t } = useI18n();
+  const { meta } = item;
+  return (
+    <div className="group ml-9 flex flex-col gap-1" data-kind="project-ask">
+      <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Badge tone="running">{t('proj.ask.badge', { name: meta.caller_project_name })}</Badge>
+          {meta.verified_decision_id ? <Badge tone="success">{t('proj.ask.verifiedDecision', { id: meta.verified_decision_id })}</Badge> : null}
+          <Link to={projectPath(meta.caller_project_id)} className="text-xs text-link hover:underline">{t('proj.ask.openCaller')}</Link>
+        </div>
+        {(meta.summary ?? '').trim() ? <p className="mt-1 text-muted-foreground">{meta.summary}</p> : null}
+        <details className="mt-1">
+          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.ask.reveal')}</summary>
+          <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
+        </details>
+      </div>
+      <div className="flex items-center gap-2">
+        {item.messageId ? <RouterTrajectory messageId={item.messageId} /> : null}
+        <Stamp at={item.at} />
+      </div>
+    </div>
+  );
+}
+
+// The answer to an ask this project sent, back in its own inbox: compact, because the owner is
+// reading their own project's conversation; how it ended and where the whole answer is are the
+// two things it must say at a glance.
+function ProjectAskReplyCard({ item }: { item: Extract<Item, { kind: 'project_ask_reply' }> }) {
+  const { t } = useI18n();
+  const { meta } = item;
+  const processed = meta.status === 'processed';
+  return (
+    <div className="group ml-9 flex flex-col gap-1" data-kind="project-ask-reply">
+      <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-medium">{t('proj.askReply.title', { name: meta.target_project_name })}</span>
+          <Badge tone={processed ? 'success' : 'waiting'}>{t(processed ? 'proj.askReply.processed' : 'proj.askReply.unverified')}</Badge>
+          <Link to={projectPath(meta.target_project_id)} className="text-xs text-link hover:underline">{t('proj.askReply.openTarget')}</Link>
+        </div>
+        {!processed && meta.reason ? <p className="mt-1 text-waiting-foreground">{t('proj.askReply.reason', { reason: meta.reason })}</p> : null}
+        {meta.truncated ? <p className="mt-1 text-waiting-foreground">{t('proj.askReply.truncated')}</p> : null}
+        <details className="mt-1">
+          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.askReply.reveal')}</summary>
+          <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
+        </details>
+      </div>
+      <Stamp at={item.at} />
+    </div>
+  );
+}
+
 export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQuote }: {
   item: Item;
   empty?: ReactNode;
@@ -562,6 +620,10 @@ export function ItemView({ item, empty, projectId, onSelectTask, liveTasks, onQu
           <Stamp at={item.at} />
         </div>
       );
+    case 'project_ask':
+      return <ProjectAskCard item={item} />;
+    case 'project_ask_reply':
+      return <ProjectAskReplyCard item={item} />;
     case 'empty':
       return <>{empty}</>;
   }
