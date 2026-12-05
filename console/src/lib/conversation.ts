@@ -8,6 +8,7 @@ import {
   LEGACY_PROJECT_ASK_CHANNEL,
   LEGACY_PROJECT_ASK_REPLY_PREFIX,
   PROJECT_MESSAGE_CHANNEL,
+  PROJECT_MESSAGE_HEAD,
   PROJECT_MESSAGE_REPLY_PREFIX,
   fromOwner,
   projectMessageMetaOf,
@@ -131,7 +132,7 @@ interface LegacyProjectAskReplyMeta {
   reason?: unknown;
 }
 
-// What the read-only ask implied, mapped onto the message it became: one hop, read-only, and
+// What the read-only ask implied, mapped onto the message it became: read-only, and
 // the origin only what its own owner-message id proves. Null when the row carries no metadata
 // this reader recognises, so such a row falls through to the ordinary event line as before.
 function legacyProjectMessageMetaOf(text: string): ProjectMessageMeta | null {
@@ -140,15 +141,11 @@ function legacyProjectMessageMetaOf(text: string): ProjectMessageMeta | null {
   return {
     delivery_id: meta.ask_id,
     from_project_id: meta.caller_project_id,
-    from_project_name: typeof meta.caller_project_name === 'string' ? meta.caller_project_name : meta.caller_project_id,
+    from_project_name: typeof meta.caller_project_name === 'string' ? meta.caller_project_name : '',
     from_lead_id: null,
     origin: typeof meta.origin_owner_message_id === 'string' && meta.origin_owner_message_id !== '' ? 'owner' : 'internal',
-    hop: 1,
-    max_hops: 1,
     thread_id: meta.ask_id,
     correlation_id: meta.ask_id,
-    root_project_id: meta.caller_project_id,
-    chain: [meta.caller_project_id],
     summary: typeof meta.summary === 'string' ? meta.summary : '',
     verified_decision_id: typeof meta.verified_decision_id === 'string' ? meta.verified_decision_id : null,
     read_only: true,
@@ -162,11 +159,28 @@ function legacyProjectMessageReplyMetaOf(text: string): ProjectMessageReplyMeta 
     delivery_id: meta.ask_id,
     status: meta.status === 'processed' ? 'processed' : 'unverified',
     from_project_id: meta.target_project_id,
-    from_project_name: typeof meta.target_project_name === 'string' ? meta.target_project_name : meta.target_project_id,
+    from_project_name: typeof meta.target_project_name === 'string' ? meta.target_project_name : '',
     reply_message_id: typeof meta.reply_message_id === 'string' ? meta.reply_message_id : null,
     truncated: meta.truncated === true,
     reason: typeof meta.reason === 'string' ? meta.reason : null,
   };
+}
+
+// The prompt envelope belongs to the Router. Keep the author's text and the quoted decision
+// while hiding service annotations from both generations of conversation cards.
+function projectMessageCardBody(text: string, meta: ProjectMessageMeta): string {
+  const { body } = splitMessageMeta(text);
+  const head = body.indexOf('\n\n');
+  if (head < 0 || (!body.startsWith(PROJECT_MESSAGE_HEAD) && !body.startsWith('[跨项目只读问询]'))) return body; // i18n-ignore
+  const content = body.slice(head + 2).trimEnd();
+  if (!meta.verified_decision_id) return content;
+  return content.replace(`\n- 决策 ${meta.verified_decision_id}「`, '\n- 决策「'); // i18n-ignore
+}
+
+function projectMessageReplyCardBody(text: string, meta: ProjectMessageReplyMeta): string {
+  const { body } = splitMessageMeta(text);
+  const suffix = `（消息 ${meta.reply_message_id}）`; // i18n-ignore
+  return meta.truncated && meta.reply_message_id && body.endsWith(suffix) ? body.slice(0, -suffix.length) : body;
 }
 
 // One accepted message of the project: the owner's own words, or — when the service wrote the
@@ -191,19 +205,19 @@ function inboundItem(row: Message, trajectory: { messageId?: string }): Item {
   const state = row.state === null || row.state === undefined ? {} : { state: row.state };
   if ((row.channel ?? '') === PROJECT_MESSAGE_CHANNEL) {
     const meta = projectMessageMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: splitMessageMeta(row.text).body, ...state, ...trajectory, ...at(row.created_at) };
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: projectMessageCardBody(row.text, meta), ...state, ...trajectory, ...at(row.created_at) };
   }
   if ((row.channel ?? '') === LEGACY_PROJECT_ASK_CHANNEL) {
     const meta = legacyProjectMessageMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: splitMessageMeta(row.text).body, ...state, ...trajectory, ...at(row.created_at) };
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message', meta, body: projectMessageCardBody(row.text, meta), ...state, ...trajectory, ...at(row.created_at) };
   }
   if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(PROJECT_MESSAGE_REPLY_PREFIX)) {
     const meta = projectMessageReplyMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: projectMessageReplyCardBody(row.text, meta), ...at(row.created_at) };
   }
   if ((row.channel ?? '') === 'internal' && (row.external_id ?? '').startsWith(LEGACY_PROJECT_ASK_REPLY_PREFIX)) {
     const meta = legacyProjectMessageReplyMetaOf(row.text);
-    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: splitMessageMeta(row.text).body, ...at(row.created_at) };
+    if (meta) return { key: `in:${row.id}`, kind: 'project_message_reply', meta, body: projectMessageReplyCardBody(row.text, meta), ...at(row.created_at) };
   }
   return { key: `in:${row.id}`, kind: 'note', text: eventHeadline(row.text), ...trajectory, ...at(row.created_at) };
 }

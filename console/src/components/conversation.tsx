@@ -1,13 +1,13 @@
 // A conversation with a Router as the rows it is drawn from (lib/conversation.ts): the
 // owner's messages on the right, the Router's replies as written text on the left, what
 // happened in between as one gray line, the tasks a turn made, and the questions asked.
-import { AppWindow, BookOpen, Cpu, Download, FileText, Layers, ListTodo, Loader2, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
+import { AppWindow, BookOpen, ChevronRight, Cpu, Download, FileText, Layers, ListTodo, Loader2, Paperclip, Quote, Sparkles, Waypoints, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { composerReferenceDisplayName, composerReferenceKey } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import type { ProjectMessageOrigin } from '@shared/triggers.ts';
+import { projectMessageTurnIsReadOnly } from '@shared/triggers.ts';
 import { ACTION_TEXT, taskLine } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
@@ -376,14 +376,6 @@ function MineReferences({ references }: { references: readonly ComposerReference
   );
 }
 
-// Who really set a cross-project thread going (shared/triggers.ts ProjectMessageOrigin), as the
-// service read it out of the ledger: never guessed from the wording.
-const ORIGIN_LABEL_KEYS: Readonly<Record<ProjectMessageOrigin, string>> = {
-  owner: 'proj.msg.origin.owner',
-  internal: 'proj.msg.origin.internal',
-  external: 'proj.msg.origin.external',
-};
-
 // How the turn working a cross-project message stands, read off the message row.
 const MESSAGE_STATUS_KEYS: Readonly<Record<string, string>> = {
   processing: 'proj.msg.statusProcessing',
@@ -391,40 +383,42 @@ const MESSAGE_STATUS_KEYS: Readonly<Record<string, string>> = {
   unverified: 'proj.msg.statusUnverified',
 };
 
-// A cross-project message another project's Router sent here (docs/design/project-sessions.md
-// §4): the words are the service's and the sending project's, never the owner's, so it is a card
-// of its own rather than a bubble. The header says where it came from, who set the thread going,
-// how far it has come, whether it may write here and how the turn stands; the body is folded away.
+function CrossProjectBody({ label, text }: { label: string; text: string }) {
+  return (
+    <details className="group/message-body mt-1">
+      <summary className="inline-flex min-h-6 cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="size-3 flex-none group-open/message-body:rotate-90" />
+        {label}
+      </summary>
+      <pre className={cn(PRE, 'mt-1')}>{text}</pre>
+    </details>
+  );
+}
+
+// Keep provenance and status visible, with the full message available on demand.
 function ProjectMessageCard({ item }: { item: Extract<Item, { kind: 'project_message' }> }) {
   const { t } = useI18n();
   const { meta } = item;
-  const readOnly = meta.read_only || meta.origin !== 'owner';
-  const originKey = ORIGIN_LABEL_KEYS[meta.origin];
+  const readOnly = projectMessageTurnIsReadOnly('open', meta);
+  const source = meta.from_project_name && meta.from_project_name !== meta.from_project_id ? meta.from_project_name : t('proj.msg.unknownProject');
   const statusKey = MESSAGE_STATUS_KEYS[item.state ?? ''];
   return (
     <div className="group ml-9 flex flex-col gap-1" data-kind="project-message">
       <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Badge tone="running">{t('proj.msg.badge', { name: meta.from_project_name })}</Badge>
-          <span className="text-xs text-muted-foreground">{t('proj.msg.toThisProject')}</span>
-          {originKey ? <Badge tone="plain">{t(originKey)}</Badge> : null}
-          {typeof meta.hop === 'number' && typeof meta.max_hops === 'number'
-            ? <Badge tone="plain">{t('proj.msg.hop', { hop: meta.hop, maxHops: meta.max_hops })}</Badge>
-            : null}
+          <span className="font-medium">{t('proj.msg.badge', { name: source })}</span>
+          {meta.origin === 'external' ? <Badge tone="waiting">{t('proj.msg.origin.external')}</Badge> : null}
           {readOnly ? <Badge tone="waiting">{t('proj.msg.readOnly')}</Badge> : null}
           {statusKey ? (
             <Badge tone={item.state === 'processed' ? 'success' : item.state === 'processing' ? 'running' : 'waiting'}>
               {t(statusKey)}
             </Badge>
           ) : null}
-          {meta.verified_decision_id ? <Badge tone="success">{t('proj.msg.verifiedDecision', { id: meta.verified_decision_id })}</Badge> : null}
+          {meta.verified_decision_id ? <span className="text-xs text-muted-foreground">{t('proj.msg.verifiedDecision')}</span> : null}
           <Link to={projectPath(meta.from_project_id)} className="text-xs text-link hover:underline">{t('proj.msg.openProject')}</Link>
         </div>
         {(meta.summary ?? '').trim() ? <p className="mt-1 text-muted-foreground">{meta.summary}</p> : null}
-        <details className="mt-1">
-          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.msg.reveal')}</summary>
-          <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
-        </details>
+        <CrossProjectBody label={t('proj.msg.reveal')} text={item.body} />
       </div>
       <div className="flex items-center gap-2">
         {item.messageId ? <RouterTrajectory messageId={item.messageId} /> : null}
@@ -450,6 +444,7 @@ const REPLY_STATUS_KEYS: Readonly<Record<string, string>> = {
 function ProjectMessageReplyCard({ item }: { item: Extract<Item, { kind: 'project_message_reply' }> }) {
   const { t } = useI18n();
   const { meta } = item;
+  const source = meta.from_project_name && meta.from_project_name !== meta.from_project_id ? meta.from_project_name : t('proj.msg.unknownProject');
   const status = meta.status === 'processed' || meta.status === 'rejected' ? meta.status : 'unverified';
   const statusKey = REPLY_STATUS_KEYS[status]!;
   const tone = status === 'processed' ? 'success' : status === 'rejected' ? 'failed' : 'waiting';
@@ -457,17 +452,13 @@ function ProjectMessageReplyCard({ item }: { item: Extract<Item, { kind: 'projec
     <div className="group ml-9 flex flex-col gap-1" data-kind="project-message-reply">
       <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-medium">{t('proj.msgReply.title', { name: meta.from_project_name })}</span>
-          <span className="text-xs text-muted-foreground">{t('proj.msgReply.toSource')}</span>
+          <span className="font-medium">{t('proj.msgReply.title', { name: source })}</span>
           <Badge tone={tone}>{t(statusKey)}</Badge>
           <Link to={projectPath(meta.from_project_id)} className="text-xs text-link hover:underline">{t('proj.msg.openProject')}</Link>
         </div>
         {status !== 'processed' && meta.reason ? <p className="mt-1 text-waiting-foreground">{t('proj.msgReply.reason', { reason: meta.reason })}</p> : null}
         {meta.truncated ? <p className="mt-1 text-waiting-foreground">{t('proj.msgReply.truncated')}</p> : null}
-        <details className="mt-1">
-          <summary className="inline-flex min-h-6 cursor-pointer list-none items-center text-xs text-faint underline decoration-border-strong underline-offset-3 hover:text-foreground [&::-webkit-details-marker]:hidden">{t('proj.msgReply.reveal')}</summary>
-          <pre className={cn(PRE, 'mt-1')}>{item.body}</pre>
-        </details>
+        <CrossProjectBody label={t('proj.msgReply.reveal')} text={item.body} />
       </div>
       <Stamp at={item.at} />
     </div>

@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, FolderGit2, Layers, MessageSquare, RotateCcw, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { PROJECT_MESSAGE_INBOUNDS, projectMessagePolicyOf } from '@shared/triggers.ts';
+import { PROJECT_MESSAGE_INBOUNDS } from '@shared/triggers.ts';
 import type { ProjectMessageInbound } from '@shared/triggers.ts';
 import { loginName } from '@shared/logins.ts';
 import { sameDispatchSlotsConfig, type DispatchSlotsConfig, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
@@ -254,21 +254,11 @@ function ProjectInboundPolicy({ projectId }: { projectId: string }) {
     const projects = { ...data.policy.projects };
     if (next === 'open') delete projects[projectId];
     else projects[projectId] = next;
-    // Anything the service would refuse is caught here, by the service's own reading.
-    const { policy, problem } = projectMessagePolicyOf({
-      enabled: data.policy.enabled,
-      maxHops: data.policy.maxHops,
-      projects,
-    });
-    if (problem !== null) {
-      setFailure(problem);
-      return;
-    }
     setFailure(null);
     setSaved(false);
     setSaving(true);
     try {
-      const answer = await put<ProjectMessagingConfig>('/api/settings/project-messaging', policy);
+      const answer = await put<ProjectMessagingConfig>('/api/settings/project-messaging', { enabled: data.policy.enabled, projects });
       queryClient.setQueryData(PROJECT_MESSAGING, answer);
       await queryClient.invalidateQueries({ queryKey: PROJECT_MESSAGING });
       setSaved(true);

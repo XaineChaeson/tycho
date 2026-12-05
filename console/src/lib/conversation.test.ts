@@ -457,9 +457,9 @@ test('a cross-project message and its receipt get kinds of their own, and one wi
 
 // Rows the retired read-only ask wrote are still in ledgers (shared/triggers.ts
 // LEGACY_PROJECT_ASK_CHANNEL). Their old metadata is read locally and mapped onto the new one —
-// one hop, read-only, and the origin only what its own owner-message id proves — and a legacy row
+// read-only, and the origin only what its own owner-message id proves — and a legacy row
 // whose metadata is absent or unrecognisable keeps the plain event line it has today.
-test('a row the retired read-only ask wrote is read as a cross-project message, one hop and read-only', () => {
+test('a row the retired read-only ask wrote is read as a read-only cross-project message', () => {
   const ask = {
     ask_id: 'a1', caller_project_id: 'p2', caller_project_name: '行情研究', caller_lead_id: null,
     origin_owner_message_id: 'm-1', verified_decision_id: 'd-9', summary: '想确认字段口径',
@@ -480,8 +480,8 @@ test('a row the retired read-only ask wrote is read as a cross-project message, 
     state: 'processed',
     meta: {
       delivery_id: 'a1', from_project_id: 'p2', from_project_name: '行情研究', from_lead_id: null,
-      origin: 'owner', hop: 1, max_hops: 1, thread_id: 'a1', correlation_id: 'a1',
-      root_project_id: 'p2', chain: ['p2'], summary: '想确认字段口径', verified_decision_id: 'd-9', read_only: true,
+      origin: 'owner', thread_id: 'a1', correlation_id: 'a1',
+      summary: '想确认字段口径', verified_decision_id: 'd-9', read_only: true,
     },
   });
   expect(list[1]).toMatchObject({

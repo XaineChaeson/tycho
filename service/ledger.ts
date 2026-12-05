@@ -84,7 +84,6 @@ import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './tr
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
 import {
   PROJECT_MESSAGE_CHANNEL,
-  PROJECT_MESSAGE_FANOUT_MAX,
   PROJECT_MESSAGE_MAX_BYTES,
   PROJECT_MESSAGE_REPLY_MAX_BYTES,
   PROJECT_MESSAGE_REPLY_PREFIX,
@@ -3074,7 +3073,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // here rather than kept as a permission nothing can use, and anything the owner never wrote —
   // including the read-only ask's older shape — reads as the defaults.
   function projectMessagePolicyNow(): ProjectMessagePolicy {
-    const { policy } = projectMessagePolicyOf(readSettingLoose('project_messaging_policy'));
+    const { policy } = projectMessagePolicyOf(readSettingLoose('project_messaging_policy'), 'stored');
     const live = new Set(db.all<{ id: string }>('SELECT id FROM project').map(({ id }) => id));
     return {
       ...policy,
@@ -3104,7 +3103,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ctx: Ctx,
     action: string,
     override: { origin?: ProjectMessageOrigin; read_only?: boolean } = {},
-  ): { id: string; meta: ProjectMessageMeta } {
+  ): string {
     const meta: ProjectMessageMeta = {
       ...payload.meta,
       ...(override.origin === undefined ? {} : { origin: override.origin }),
@@ -3130,11 +3129,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       from_project_id: meta.from_project_id,
       target_project_id: payload.to_project_id,
       origin: meta.origin,
-      hop: meta.hop,
-      max_hops: meta.max_hops,
       read_only: meta.read_only,
     });
-    return { id: inserted?.id ?? id, meta };
+    return inserted?.id ?? id;
   }
 
   // Text cut to a byte budget, never in the middle of a code point; what is left out is named
@@ -4476,8 +4473,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       target_project_name: string;
       target_inbound: ProjectMessageInbound;
       origin: ProjectMessageOrigin;
-      hop: number;
-      max_hops: number;
       thread_id: string;
       verified_decision_id: string | null;
       pending_approval_id: string | null;
@@ -4525,37 +4520,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError(`摘要最多 ${PROJECT_MESSAGE_SUMMARY_MAX_CHARS} 个字，当前 ${[...summary].length} 个`);
         }
 
-        // The thread this turn already stands in, read from the message it took up and never from
-        // the model: the hop count, the budget and the thread's ids all carry over, so a
-        // conversation between Routers cannot start over and run forever.
+        // Correlate successive deliveries using the incoming row bound to this turn.
         const head = ctx.messageId === undefined
           ? undefined
           : db.get<{ channel: string; text: string }>('SELECT channel, text FROM message WHERE id = ?', ctx.messageId);
-        const upstream = head !== undefined && head.channel === PROJECT_MESSAGE_CHANNEL ? projectMessageMetaOf(head.text) : null;
-        const currentHop = upstream?.hop ?? 0;
-        const ceiling = Math.min(upstream?.max_hops ?? policy.maxHops, policy.maxHops);
-        if (currentHop >= ceiling) {
-          throw new InputError(
-            `这条跨项目消息已经走到第 ${currentHop} 跳，达到上限 ${ceiling} 跳：不能再往下传（防跨项目无限乒乓）。`
-            + '请直接答复这次消息；要放宽上限请主人在控制台「设置 › 跨项目协作」里调大最大跳数',
-          );
-        }
-
-        // One turn's fan-out, counted from the sends this turn already committed. A project or a
-        // domain lead that means to broadcast asks its owner; it does not spray.
-        const sentThisTurn = ctx.messageId === undefined
-          ? 0
-          : db.get<{ n: number }>(
-            `SELECT count(*) AS n FROM change WHERE action = 'project_message.send' AND message_id = ?`,
-            ctx.messageId,
-          )?.n ?? 0;
-        if (sentThisTurn >= PROJECT_MESSAGE_FANOUT_MAX) {
-          throw new InputError(
-            `本回合已经发出 ${sentThisTurn} 条跨项目消息（上限 ${PROJECT_MESSAGE_FANOUT_MAX} 条）：`
-            + '请把要说的合成一条，或下一轮再发；要广而告之请找主人',
-          );
-        }
-
+        const upstream = head?.channel === PROJECT_MESSAGE_CHANNEL ? projectMessageMetaOf(head.text) : null;
         const origin = turnOriginOf(ctx);
 
         let verifiedDecisionId: string | null = null;
@@ -4591,18 +4560,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             ? db.get<{ lead_id: string | null }>('SELECT lead_id FROM message WHERE id = ?', ctx.messageId)?.lead_id ?? null
             : null,
           origin,
-          hop: currentHop + 1,
-          max_hops: ceiling,
           thread_id: upstream?.thread_id ?? ulid(),
           correlation_id: upstream?.correlation_id ?? deliveryId,
-          root_project_id: upstream?.root_project_id ?? callerProjectId,
-          chain: [...(upstream?.chain ?? [callerProjectId]), goal!.id],
           summary,
           verified_decision_id: verifiedDecisionId,
-          // Whether the receiving turn is read-only is not the sender's to say: it is read there
-          // from the origin above and from that project's own inbound policy. Only the owner
-          // answering a `confirm` card may narrow it further.
-          read_only: false,
+          read_only: inbound === 'read_only',
         };
 
         if (inbound === 'confirm') {
@@ -4614,9 +4576,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             mode: 'blocking',
             questions: [{
               question: [
-                `项目「${caller.name}」（${callerProjectId}）经 tycho 发来一条跨项目消息，触发源：${
+                `项目「${caller.name}」经 tycho 发来一条跨项目消息，触发源：${
                   origin === 'owner' ? '主人对话触发' : origin === 'internal' ? '内部触发' : '外部触发'}`,
-                `跳数：第 ${meta.hop}/${meta.max_hops} 跳。本项目的入站策略是「需我确认」，所以在主人拍板前不会唤醒本项目负责人。`,
+                '本项目的入站策略是「需我确认」，所以在主人拍板前不会唤醒本项目负责人。',
                 '',
                 summary === '' ? '' : `摘要：${summary}`,
                 '正文：',
@@ -4636,7 +4598,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             from_project_id: callerProjectId,
             target_project_id: goal!.id,
             origin,
-            hop: meta.hop,
           });
           return {
             delivery_id: deliveryId,
@@ -4645,8 +4606,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             target_project_name: goal!.name,
             target_inbound: inbound,
             origin,
-            hop: meta.hop,
-            max_hops: meta.max_hops,
             thread_id: meta.thread_id,
             verified_decision_id: verifiedDecisionId,
             pending_approval_id: card.id,
@@ -4655,17 +4614,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
         // The owner let it in: the row is written and the receiving Router takes it up as a turn
         // of its own, on a channel that never merges with anything else.
-        const delivered = deliverProjectMessage({ to_project_id: goal!.id, body: asked, decision_text: decisionText, meta }, ctx, 'project_message.send');
+        const messageId = deliverProjectMessage({ to_project_id: goal!.id, body: asked, decision_text: decisionText, meta }, ctx, 'project_message.send');
         return {
           delivery_id: deliveryId,
-          message_id: delivered.id,
+          message_id: messageId,
           target_project_id: goal!.id,
           target_project_name: goal!.name,
           target_inbound: inbound,
           origin,
-          hop: delivered.meta.hop,
-          max_hops: delivered.meta.max_hops,
-          thread_id: delivered.meta.thread_id,
+          thread_id: meta.thread_id,
           verified_decision_id: verifiedDecisionId,
           pending_approval_id: null,
         };
@@ -8165,14 +8122,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                   const delivery = action.delivery;
                   const readOnly = firstAnswer.startsWith('仅只读');
                   if (firstAnswer.startsWith('批准') || readOnly) {
-                    const written = deliverProjectMessage(delivery, { actor, messageId }, 'project_message.deliver', {
-                      // The owner's own word is behind it now, whatever set the thread going.
-                      origin: 'owner',
-                      read_only: readOnly,
+                    const policy = projectMessageInboundFor(projectMessagePolicyNow(), delivery.to_project_id);
+                    const restricted = readOnly || policy === 'read_only';
+                    const deliveredId = deliverProjectMessage(delivery, { actor, messageId }, 'project_message.deliver', {
+                      origin: readOnly ? delivery.meta.origin : 'owner',
+                      read_only: restricted,
                     });
                     actionOutcome = {
                       kind: 'deliver_project_message', executed: true, delivered: true,
-                      message_id: written.id, read_only: readOnly,
+                      message_id: deliveredId, read_only: restricted,
                     };
                   } else {
                     const deliveryText = projectMessageText(delivery.meta, delivery.body, delivery.decision_text);

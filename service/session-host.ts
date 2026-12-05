@@ -2963,10 +2963,7 @@ export function createSessionHost(options: SessionHostOptions) {
     return now === 'degraded' ? '账本写不进去，服务处于降级模式，工具不执行' : now === 'recovering' ? '服务正在恢复清点，工具不执行' : undefined;
   }
 
-  // What a turn working another project's message may do here (project-sessions §4), read from the
-  // message this Host itself wrote: the real source of the thread it came by, how far the thread
-  // has come against the budget stamped on it, and whether this project's own inbound policy lets
-  // the turn act at all. Nothing the model says enters this judgement.
+  // Tool scope uses the Host's stored provenance and the target project's own policy.
   function crossProjectTurnOf(message: MessageRow): CrossProjectTurn | undefined {
     if (message.channel !== PROJECT_MESSAGE_CHANNEL || message.project_id === null) return undefined;
     const meta = projectMessageMetaOf(message.text);
@@ -2974,10 +2971,6 @@ export function createSessionHost(options: SessionHostOptions) {
     const inbound = projectMessageInboundFor(ledger.getProjectMessagingPolicy(), message.project_id);
     return {
       origin: meta.origin,
-      fromProjectId: meta.from_project_id,
-      fromProjectName: meta.from_project_name,
-      hop: meta.hop,
-      maxHops: meta.max_hops,
       readOnly: projectMessageTurnIsReadOnly(inbound, meta),
     };
   }

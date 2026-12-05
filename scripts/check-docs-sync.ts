@@ -30,7 +30,7 @@ const retired: [string, RegExp][] = [
   // tools, tables, settings and projections the cutover removed (docs/notes/2026-12-03-wiki-unification.md).
   ['retired knowledge track', /\b(?:curate_knowledge|propose_learning|propose_wiki_update|list_project_refs|read_project_ref|get_working_context|search_library|read_library|knowledge_client)\b|\bknowledge\.externalEntry\b|\bglobal-entry\b|\bcross_project_ref\b/i],
   ['retired task contract', /\b(?:task_contract\w*|TaskContract|ContractClarification|create_task_contract|list_task_contracts|deliver_task_contract|block_task_contract|clarify_task_contract|enqueueContractNotice|claimContractMessage|collab\.contract_\w*|TASK_CONTRACT_STATUSES)\b|项目内(?:任务)?交付契约|上下游交付契约|交付契约|Knowledge & Contracts|知识与契约/i],
-  // Cross-project coordination became one bounded messaging tool and one channel
+  // Cross-project coordination became one messaging tool and one channel
   // (docs/notes/2026-12-06-project-messaging.md). The read-only ask that came first cannot creep
   // back into the current docs; only a note that declares itself historical may quote it.
   ['retired cross-project ask', /\b(?:ask_project|PROJECT_ASK_[A-Z_]+)\b|project_ask(?:_reply)?|settings\/project-ask|跨项目只读问询|跨项目问询/],

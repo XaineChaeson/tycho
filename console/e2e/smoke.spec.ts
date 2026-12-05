@@ -1129,7 +1129,7 @@ test('a hosted lead waiting for its machine can retry without restarting the pro
 
 // docs/design/project-sessions.md §4: what the owner sets about cross-project messaging is one
 // document, read and written where they read it; the exchange itself is drawn at both ends of the
-// conversation — where it came from, what set it going, how far it has come and how it ended.
+// conversation — where it came from and how it ended.
 test('the cross-project policy is read and written in the console, and an exchange is drawn at both ends', async () => {
   const policyOf = async (): Promise<Record<string, string>> =>
     ((await (await page.request.get('/api/settings/project-messaging')).json()).policy.projects) as Record<string, string>;
@@ -1140,7 +1140,7 @@ test('the cross-project policy is read and written in the console, and an exchan
       await page.goto('/#/settings/project-messaging');
       const block = page.getByRole('region', { name: '跨项目协作配置' });
       await expect(block.getByRole('switch', { name: '允许跨项目协作' })).toBeChecked();
-      await expect(block.getByRole('radiogroup', { name: '最大跳数' })).toBeVisible();
+      await expect(block.getByText('最大跳数')).toHaveCount(0);
       for (const name of ['试跑', '甲项目']) {
         await expect(block.getByRole('combobox', { name: `${name} 的跨项目入站策略` })).toHaveValue('open');
       }
@@ -1150,18 +1150,17 @@ test('the cross-project policy is read and written in the console, and an exchan
     await page.goto(`/#/projects/${stage.project}`);
     const arrived = page.locator('[data-kind="project-message"]');
     await expect(arrived).toContainText('来自「甲项目」');
-    await expect(arrived).toContainText('发往本项目');
-    await expect(arrived).toContainText('主人发起');
-    await expect(arrived).toContainText('第 1/3 跳');
+    await expect(arrived).not.toContainText(/发往本项目|主人发起|第 \d+\/\d+ 跳/);
     await expect(arrived).toContainText('周排期');
     await expect(arrived).toContainText('已回复', { timeout: 30_000 });
+    await arrived.getByText('消息正文').click();
+    await expect(arrived.locator('pre')).toHaveText('把这一周的排期同步过来：里程碑与风险各写一句。');
     // The receipt of the message it sent, back in the sending project's own conversation.
     await page.goto(`/#/projects/${stage.neighbour}`);
     const answered = page.locator('[data-kind="project-message-reply"]');
     await expect(answered).toContainText('来自「试跑」');
-    await expect(answered).toContainText('发往来源项目');
     await expect(answered).toContainText('已回复');
-    await answered.getByText('展开回执正文').click();
+    await answered.getByText('回执正文').click();
     await expect(answered.locator('pre')).toContainText('排期已同步');
   }
   await page.emulateMedia({ colorScheme: 'light' });

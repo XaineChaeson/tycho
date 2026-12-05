@@ -950,20 +950,18 @@ test('standalone boolean switch saves immediately without a separate 保存 butt
 });
 
 // project-sessions §4: 跨项目协作 is the one place the owner says whether projects on this host
-// may message each other, how far a thread may travel, and what each project lets in. It is one
-// document — the switch, the hop ceiling and the per-project inbound policy are read and written
-// whole — so a save must carry all three, and a project put back to the default must not stay in
-// the document the service is sent.
+// may message each other and what each project lets in. A save sends both settings as one
+// document, and putting a project back to the default removes its entry.
 const MSG_URL = '/api/settings/project-messaging';
 const MSG_PROJECTS = [
   { id: 'p1', name: '试跑' },
   { id: 'p2', name: '行情研究' },
   { id: 'p3', name: '文档站' },
 ];
-type MsgPolicy = { enabled: boolean; maxHops: number; projects: Record<string, string> };
+type MsgPolicy = { enabled: boolean; projects: Record<string, string> };
 // The cross-project messaging block on a service that remembers what was saved; `refused` makes
 // the save fail with the service's own sentence, as a malformed policy would.
-function msgPage(initial: MsgPolicy = { enabled: true, maxHops: 3, projects: {} }, refused?: string) {
+function msgPage(initial: MsgPolicy = { enabled: true, projects: {} }, refused?: string) {
   let policy = initial;
   return open('#/settings/project-messaging', (call) => {
     if (call.path === MSG_URL) {
@@ -971,7 +969,7 @@ function msgPage(initial: MsgPolicy = { enabled: true, maxHops: 3, projects: {} 
         if (refused) throw refusal(refused);
         policy = call.body as MsgPolicy;
       }
-      return { policy, projects: MSG_PROJECTS, hop_limit: 5 };
+      return { policy, projects: MSG_PROJECTS };
     }
     if (call.path === '/api/settings') return SETTINGS_PAGE;
     if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [] };
@@ -981,13 +979,12 @@ function msgPage(initial: MsgPolicy = { enabled: true, maxHops: 3, projects: {} 
 }
 const msgPanel = () => screen.getByRole('region', { name: '跨项目协作配置' });
 
-test('the cross-project messaging block saves the switch, the hop ceiling and the per-project inbound policy as one document, and a project can go back to the default', async () => {
+test('the cross-project messaging block saves the switch and the per-project inbound policy as one document, and a project can go back to the default', async () => {
   const { user, calls } = msgPage();
   const toggle = await screen.findByRole('switch', { name: '允许跨项目协作' });
   expect(toggle).toBeChecked();
-  expect(screen.getByRole('radio', { name: '3 跳' })).toBeChecked();
+  expect(screen.queryByText('最大跳数')).not.toBeInTheDocument();
   await user.click(toggle);
-  await user.click(screen.getByRole('radio', { name: '5 跳' }));
   await user.selectOptions(screen.getByRole('combobox', { name: '行情研究 的跨项目入站策略' }), 'confirm');
   await user.selectOptions(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' }), 'off');
   // The project left alone stays absent: an unlisted project is the default, and saying so writes
@@ -998,7 +995,7 @@ test('the cross-project messaging block saves the switch, the hop ceiling and th
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(calls).toEqual([{
     path: MSG_URL, method: 'PUT',
-    body: { enabled: false, maxHops: 5, projects: { p2: 'confirm', p3: 'off' } },
+    body: { enabled: false, projects: { p2: 'confirm', p3: 'off' } },
   }]));
   expect(within(msgPanel()).getByRole('status')).toHaveTextContent('已保存');
   // 行情研究 goes back to the default, and the next save no longer names it.
@@ -1006,20 +1003,20 @@ test('the cross-project messaging block saves the switch, the hop ceiling and th
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(calls.at(-1)).toEqual({
     path: MSG_URL, method: 'PUT',
-    body: { enabled: false, maxHops: 5, projects: { p3: 'off' } },
+    body: { enabled: false, projects: { p3: 'off' } },
   }));
 });
 
 test('a save the service refuses shows the service sentence as it stands, and the block stays open', async () => {
-  const sentence = 'maxHops 应为 1 到 5 的整数';
-  const { user, calls } = msgPage({ enabled: true, maxHops: 3, projects: {} }, sentence);
+  const sentence = '入站策略里有不存在的项目';
+  const { user, calls } = msgPage({ enabled: true, projects: {} }, sentence);
   await screen.findByRole('switch', { name: '允许跨项目协作' });
   await user.selectOptions(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' }), 'read_only');
   await user.click(screen.getByRole('button', { name: '保存' }));
   expect(await within(msgPanel()).findByRole('alert')).toHaveTextContent(sentence);
   expect(calls).toEqual([{
     path: MSG_URL, method: 'PUT',
-    body: { enabled: true, maxHops: 3, projects: { p3: 'read_only' } },
+    body: { enabled: true, projects: { p3: 'read_only' } },
   }]);
   // The edit is not thrown away by the refusal.
   expect(screen.getByRole('combobox', { name: '文档站 的跨项目入站策略' })).toHaveValue('read_only');
