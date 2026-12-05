@@ -57,7 +57,11 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
         ? [projectsQuery.queryKey, [PAGE, 'conversation', scope.projectId], [PAGE, 'project-files', scope.projectId]]
         : [projectsQuery.queryKey];
     case 'approvals':
-      return [approvalsQuery.queryKey];
+      // A Worker's Task card also lives in the Task page read: the same decision is a fact
+      // of one Task, so a scoped approval invalidation takes that one Task read with it.
+      return scope.taskId
+        ? [approvalsQuery.queryKey, taskQuery(scope.taskId).queryKey]
+        : [approvalsQuery.queryKey];
     case 'accounts':
       return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':
@@ -83,6 +87,16 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
   }
 }
 
+// Invalidation matches by prefix: a key already under another key collected here
+// (`[PAGE]` covers every `[PAGE, ...]`) is read again by that one alone. Keeping both
+// would cancel and restart the same in-flight query twice in one burst.
+function coveredByAnother(keys: readonly QueryKey[], key: QueryKey, index: number): boolean {
+  return keys.some((other, otherIndex) =>
+    otherIndex !== index
+    && other.length < key.length
+    && other.every((part, partIndex) => Object.is(part, key[partIndex])));
+}
+
 export function collectDomainQueryKeys(
   domains: readonly QueryDomain[],
   scope: InvalidateScope = {},
@@ -97,7 +111,7 @@ export function collectDomainQueryKeys(
       out.push(key);
     }
   }
-  return out;
+  return out.filter((key, index) => !coveredByAnother(out, key, index));
 }
 
 export async function invalidateDomains(

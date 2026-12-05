@@ -1,9 +1,9 @@
 // A structured decision card (project-level or task-level), shown in the project banner,
 // conversation history, overview todo, task page, and Decision Board.
 // Picking only marks the choice; nothing is sent until submit or override confirm.
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ArrowRight, Bot, Check, CheckCheck, ChevronDown, ChevronUp, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
@@ -13,10 +13,12 @@ import { Markdown } from '@/components/markdown';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
-import { messageOf, post } from '@/lib/api';
+import { ApiError, isAbortError, messageOf, post } from '@/lib/api';
 import { useI18n, type MessageKey } from '@/lib/i18n';
+import { LiveContext } from '@/lib/live-context';
+import { approvalsQuery, overviewQuery, taskQuery } from '@/lib/queries';
 import { invalidateDomains } from '@/lib/query-bus';
-import type { Approval, Question } from '@/lib/types';
+import type { Approval, Overview, Question, TaskPage } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface Draft {
@@ -65,6 +67,86 @@ export function formatAutoProceedRemaining(autoProceedAt: string | null | undefi
 // the same card shows in the conversation, on the overview, Decision Board, and task page,
 // and a half-written answer is not lost by walking between them.
 const drafts = new Map<string, Draft>();
+
+// One POST per decision at a time, whichever place the same card is mounted in (project
+// banner, conversation, overview todo, Task page, Decision Board): the card is pending in
+// all of them from the click until that answer is in, and a second click anywhere is the
+// same click. A lock that is never let go is worse than a repeated post, so every caller
+// takes it in `try` and gives it back in `finally`.
+const submitting = new Set<string>();
+const submittingListeners = new Set<() => void>();
+
+function subscribeSubmitting(listener: () => void): () => void {
+  submittingListeners.add(listener);
+  return () => { submittingListeners.delete(listener); };
+}
+
+function beginSubmit(approvalId: string): boolean {
+  if (submitting.has(approvalId)) return false;
+  submitting.add(approvalId);
+  for (const listener of submittingListeners) listener();
+  return true;
+}
+
+function endSubmit(approvalId: string): void {
+  if (!submitting.delete(approvalId)) return;
+  for (const listener of submittingListeners) listener();
+}
+
+function useSubmitting(approvalId: string): boolean {
+  return useSyncExternalStore(subscribeSubmitting, () => submitting.has(approvalId));
+}
+
+// The service answers a decision with what it committed, not with the whole card
+// (`/api/approvals/:id/answer` sends 21–61 bytes of JSON), so the card is confirmed here
+// from the answers just sent — and the service's own card is believed whenever it does
+// send one.
+function mergeApproval(card: Approval, response: unknown): Approval {
+  const given = (response as { approval?: unknown } | null | undefined)?.approval;
+  if (given !== null && typeof given === 'object' && (given as { id?: unknown }).id === card.id) {
+    return { ...card, ...(given as Partial<Approval>) };
+  }
+  return card;
+}
+
+// Every read that holds this decision holds the same record: the Decision Board, the
+// overview todo, and the Task page a Worker's card sits on. Each is told what was just
+// committed, in place; nothing here waits on a wide re-read to confirm the card.
+function confirmInCaches(client: QueryClient, answered: Approval): void {
+  const open = answered.state === 'open';
+  client.setQueryData<Approval[]>(approvalsQuery.queryKey, (cards) =>
+    (cards === undefined ? cards : cards.map((card) => (card.id === answered.id ? { ...card, ...answered } : card))));
+  if (answered.task_id !== null) {
+    client.setQueryData<TaskPage>(taskQuery(answered.task_id).queryKey, (page) => (page === undefined ? page : {
+      ...page,
+      approvals: page.approvals.map((card) => (card.id === answered.id ? { ...card, ...answered } : card)),
+    }));
+  }
+  client.setQueryData<Overview>(overviewQuery.queryKey, (page) => {
+    if (page === undefined || !Array.isArray(page.approvals)) return page;
+    const mine = page.approvals.find((card) => card.id === answered.id);
+    const wasOpen = mine !== undefined;
+    if (!wasOpen && open) return page;
+    const approvals = open
+      ? page.approvals.map((card) => (card.id === answered.id ? { ...card, ...answered } : card))
+      : page.approvals.filter((card) => card.id !== answered.id);
+    // How many works wait on the owner is derived, not stored: one per Task with an open
+    // card, one per open project decision, plus the parked Tasks. This card leaving the
+    // open list drops its Task's count only when no other open card of that Task is left.
+    const taskStillCounted = mine?.task_id != null && approvals.some((card) => card.task_id === mine.task_id);
+    const waiting = !wasOpen || taskStillCounted ? page.counts.waiting : Math.max(0, page.counts.waiting - 1);
+    return {
+      ...page,
+      approvals,
+      counts: { ...page.counts, waiting },
+      // Only a decision that has just been settled is a new row here; one already in the
+      // list keeps the order the service put it in.
+      ...(answered.state === 'answered' && wasOpen
+        ? { recent_decisions: [answered, ...(page.recent_decisions ?? [])].slice(0, 8) }
+        : {}),
+    };
+  });
+}
 
 const answerOf = (draft: Draft | undefined): string => (!draft ? '' : draft.otherOpen ? draft.other.trim() : draft.choice ?? '');
 
@@ -290,12 +372,14 @@ export function ApprovalCard({
   card: Approval;
   className?: string;
   showProject?: boolean;
-  onActionComplete?: () => void;
+  onActionComplete?: (approvalId?: string) => void;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const live = useContext(LiveContext);
   const [failure, setFailure] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  // Pending is the module lock itself, so a sibling mount of the same card is pending too.
+  const sending = useSubmitting(card.id);
   const [directAction, setDirectAction] = useState<DirectAction>(null);
   const [directNote, setDirectNote] = useState('');
   const [overriding, setOverriding] = useState(false);
@@ -315,12 +399,29 @@ export function ApprovalCard({
   const autoProceedLabel = open && card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
   const hasDefaults = open && card.mode === 'default_timeout' && Array.isArray(card.default_answers) && card.default_answers.length === card.questions.length;
 
-  async function refreshAll(): Promise<void> {
-    await invalidateDomains(
-      client,
-      ['approvals', 'tasks', 'overview', 'allPage'],
-      card.task_id ? { taskId: card.task_id } : {},
-    );
+  // With the stream up, the `changed` the same commit sends re-reads everything the ledger
+  // touched: a read started here would cancel and restart that one for the same fact. With
+  // the stream down nothing else would, so this decision's own reads — and its Task's — are
+  // asked again behind the confirmed card, off the path the owner waits on.
+  function reconcile(): void {
+    if (live?.getState().connected) return;
+    void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
+  }
+
+  // Another tab answered it first, or the Worker's Task moved on under this card: the
+  // ledger is the authority, so the one decision is read again rather than left holding an
+  // answer the service never took. Asked for whatever the stream is doing — what came back
+  // was not this tab's to keep — and off the path the owner waits on.
+  function calibrate(): void {
+    void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
+  }
+
+  // Confirmed the moment the service took it: the caches carry the record, the owner is
+  // free to move on, and the read that keeps the rest of the page in step is behind them.
+  function confirm(answered: Approval, response: unknown): void {
+    confirmInCaches(client, mergeApproval(answered, response));
+    onActionComplete?.(card.id);
+    reconcile();
   }
 
   async function submit(explicitAnswers?: unknown[]): Promise<void> {
@@ -329,32 +430,44 @@ export function ApprovalCard({
       setFailure(t('tsk.approval.answerAllRequired'));
       return;
     }
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
-      await post(`/api/approvals/${card.id}/answer`, { answers });
+      const response = await post(`/api/approvals/${card.id}/answer`, { answers });
       for (let i = 0; i < card.questions.length; i += 1) {
         drafts.delete(`${card.id}:${i}`);
       }
-      setFailure(null);
-      await refreshAll();
-      onActionComplete?.();
+      confirm({
+        ...card,
+        state: 'answered',
+        answers,
+        answered_by: 'console',
+        answered_via: 'console',
+        decided_at: new Date().toISOString(),
+      }, response);
     } catch (error) {
+      // A read the browser stopped is not the service refusing; the card says nothing.
+      if (isAbortError(error)) return;
+      // The answers stay where they were typed: the owner can send them again as they are.
       setFailure(messageOf(error));
+      if (error instanceof ApiError && error.status === 409) calibrate();
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
   }
 
   async function markReviewed(): Promise<void> {
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
-      await post(`/api/approvals/${card.id}/review`, {});
-      setFailure(null);
-      await refreshAll();
-      onActionComplete?.();
+      const response = await post(`/api/approvals/${card.id}/review`, {});
+      confirm({ ...card, reviewed_at: new Date().toISOString(), reviewed_by: 'console' }, response);
     } catch (error) {
+      if (isAbortError(error)) return;
       setFailure(messageOf(error));
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
   }
 
   function startOverride(): void {
@@ -387,48 +500,66 @@ export function ApprovalCard({
       setFailure(t('tsk.approval.answerAllRequired'));
       return;
     }
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
-      await post(`/api/approvals/${card.id}/override`, { answers });
+      const response = await post(`/api/approvals/${card.id}/override`, { answers });
       for (let i = 0; i < card.questions.length; i += 1) {
         drafts.delete(`override:${card.id}:${i}`);
       }
       setOverriding(false);
-      setFailure(null);
-      await refreshAll();
-      onActionComplete?.();
+      const at = new Date().toISOString();
+      // A change of conclusion keeps the one it replaced, as the ledger does: the card
+      // still shows what it was changed from.
+      confirm({
+        ...card,
+        answers,
+        answered_by: 'console',
+        answered_via: 'console',
+        decided_at: at,
+        prior_answers: card.prior_answers ?? card.answers,
+        prior_answered_by: card.prior_answered_by ?? card.answered_by,
+        prior_answered_via: card.prior_answered_via ?? card.answered_via,
+        reviewed_at: at,
+        reviewed_by: 'console',
+      }, response);
     } catch (error) {
+      if (isAbortError(error)) return;
       setFailure(messageOf(error));
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
   }
 
   async function dismissProjectDecision(): Promise<void> {
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
-      await post(`/api/approvals/${card.id}/close`, {});
-      setFailure(null);
-      await refreshAll();
-      onActionComplete?.();
+      const response = await post(`/api/approvals/${card.id}/close`, {});
+      confirm({ ...card, state: 'closed', decided_at: new Date().toISOString() }, response);
     } catch (error) {
+      if (isAbortError(error)) return;
       setFailure(messageOf(error));
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
   }
 
   async function revokeEmergentLead(): Promise<void> {
     if (!card.project_id || !emergentLeadId) return;
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
       await post(`/api/projects/${encodeURIComponent(card.project_id)}/leads/${encodeURIComponent(emergentLeadId)}/revoke-merge`, {});
       setRevokedNotice(true);
-      setFailure(null);
-      await refreshAll();
-      onActionComplete?.();
+      onActionComplete?.(card.id);
+      reconcile();
     } catch (error) {
+      if (isAbortError(error)) return;
       setFailure(messageOf(error));
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
   }
 
   async function submitDirect(action: 'accept' | 'abandon'): Promise<void> {
@@ -438,18 +569,22 @@ export function ApprovalCard({
       setFailure(t('tsk.approval.basisRequired'));
       return;
     }
-    setSending(true);
+    if (!beginSubmit(card.id)) return;
+    setFailure(null);
     try {
       const body = action === 'accept' ? { basis: note, without_review: true } : { reason: note };
-      await post(`/api/tasks/${encodeURIComponent(card.task_id)}/${action}`, body);
-      setFailure(null);
+      const response = await post(`/api/tasks/${encodeURIComponent(card.task_id)}/${action}`, body);
       setDirectAction(null);
       setDirectNote('');
+      // Accepting and abandoning both close every open decision of that Task; the card says
+      // so at once instead of waiting for a wide re-read to take it away.
+      confirm({ ...card, state: 'closed', decided_at: new Date().toISOString() }, response);
     } catch (error) {
+      if (isAbortError(error)) return;
       setFailure(messageOf(error));
+    } finally {
+      endSubmit(card.id);
     }
-    setSending(false);
-    void refreshAll();
   }
 
   const headerTitle = card.task_title || t('tsk.approval.projectFallback');
@@ -566,7 +701,9 @@ export function ApprovalCard({
         {open ? (
           <div className="grid gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" disabled={sending} onClick={() => void submit()}>{t('tsk.approval.submitReply')}</Button>
+              <Button variant="primary" disabled={sending} onClick={() => void submit()}>
+                {sending ? t('common.sending') : t('tsk.approval.submitReply')}
+              </Button>
               {hasDefaults ? (
                 <Button variant="ghost" disabled={sending} onClick={() => void submit(card.default_answers ?? undefined)}>
                   <Sparkles className="size-3.5 flex-none" aria-hidden="true" />
