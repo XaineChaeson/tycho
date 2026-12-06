@@ -62,6 +62,8 @@ For a PR developed in a linked Git worktree, include its commit in the receipt s
 
 When consecutive uploads fail before a Worker starts, Tycho schedules progressively later retries and resumes on a connected node. The task timeline shows a neutral exit 1 for recognized searches and comparisons. Test failures and explicit tool errors remain visible in diagnostics.
 
+The `get_task` tool reads only the fields needed for round summaries, including receipts and report links.
+
 ---
 
 ## Quickstart
@@ -80,6 +82,8 @@ tycho run --open
 # In a second terminal, connect this machine as a worker node (auto-approved on loopback)
 tycho node join --to http://127.0.0.1:8787
 ```
+
+To remove the installed program and keep your data, run `tycho uninstall`. On Windows, the installer-provided Node may be removed after the command exits. See the [operations guide](docs/guide/operations.md#五卸载).
 
 ### Public Cloud Server / VPS (24×7 multi-machine hub)
 
