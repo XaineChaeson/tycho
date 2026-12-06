@@ -125,6 +125,7 @@
 - **推送。** `auto_push` 的库在提交后异步推 `remote_url`（`schedulePush`、`pushVault`）；失败写 `push_error` 等下次，不影响本地已生效的这一版。
 - **回退。** `revertCommit` 对某次提交跑 `git revert --no-edit`，再增量同步、按 `auto_push` 推送；工作副本必须干净且在发布分支上（`requireCleanBranch`）。
 - **控制台 `#/wiki`** 管：库的增删改与默认库、页面读者标记（常驻/按需）、目录写策略面板、按页 CAS 的提议列表与审批、最近提交变动流与一键 `Revert`（`POST /api/wiki/vaults/:id/revert`）、lint/巡检/同步/推送，以及项目授权（`can_propose` 加路径前缀、可选 `pinned_commit`）。
+- **本机 `tycho wiki`**（`cli/wiki.ts`）办同一批事里的 `list` / `policy` / `proposals` / `approve` / `reject` / `push`：命令自己不碰账本与 Git——一个库是一份工作副本加一个 SQLite 索引、一条推送排期，第二个写者会让三者错位——它经 `127.0.0.1` 用 `service.json` 的令牌（`0600`）调 `service/http.ts` 里那五条路由，路由用 `ifShown` 把没有令牌的请求留给控制台那一行，于是两个入口共用同一个 handler、不可能各写一套门禁；两者只差"谁"：令牌行以 `actor: 'cli'` 记账，控制台行以 `console`。令牌行不带 `outside`，所以门牌与公网都到不了（`requireLocal` 只认回环地址），`external` 入站回合与四个 MCP 工具的授权不受影响。服务没在跑就直说，不绕过它另开一个进程。
 
 ## 4. 出口
 

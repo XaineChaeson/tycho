@@ -450,9 +450,10 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.ok(unfiltered.resident.some(({ path }) => path === `projects/${f.projectId}/note.md`));
   assert.ok(unfiltered.resident.some(({ path }) => path === 'env/shared.md'), '共用路径上本项目该看的常驻页照列');
 
-  // `path_prefix` is asked for and answered: inside the project's own directories it narrows the
-  // resident index and the count; another project's room is answered on demand for a trusted turn
-  // and refused for an external inbound one.
+  // `path_prefix` is asked for and answered like a read: naming a directory is the explicit ask, so
+  // the answer is every page it matches — the default listing's own narrowing is what a `resident`
+  // subset and the vault's count stay at, while another project's room is refused to an external
+  // inbound turn and answered to a trusted one.
   const onDemandPrefix = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: `projects/${other}/` }))) as
     { pages?: { path: string }[]; resident: { path: string }[] };
   assert.deepEqual(onDemandPrefix.pages?.map(({ path }) => path), [`projects/${other}/secret.md`], '按需列出别人房间');
@@ -462,14 +463,26 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   const refusedPrefix = await callLibrary(tools, 'list_wiki', { vault_id: vault.id, path_prefix: `projects/${other}/` }, external, ['read']);
   assert.equal(refusedPrefix.isError, true);
   assert.match(text(refusedPrefix), /外部入站/);
+  // A shared directory inside the project's own grant is answered with every page under it, the
+  // on-demand one and the page whose frontmatter names only the other project included — exactly
+  // the pages `read_wiki` opens by name on the same turn — while `resident` holds only the pages
+  // still in force, and the count is the pages this ask matched.
   const scopedList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'env/' }))) as
-    { vaults: { page_count: number }[]; resident: { path: string }[] };
-  assert.deepEqual(scopedList.resident.map(({ path }) => path), ['env/shared.md'], '只给这个前缀下的常驻页');
+    { pages?: { path: string }[]; vaults: { page_count: number }[]; resident: { path: string }[] };
+  assert.deepEqual(scopedList.pages?.map(({ path }) => path), ['env/oncall.md', 'env/shared.md', 'env/theirs.md'],
+    '显式问 env/ 就返回它匹配到的全部页面');
+  assert.deepEqual(scopedList.resident.map(({ path }) => path), ['env/shared.md', 'env/theirs.md'], '常驻子集只按 loading 算，页面自己的 projects 白名单在显式提问下不管读');
   assert.ok(scopedList.vaults[0]!.page_count < unfiltered.vaults[0]!.page_count, '页数也按前缀收窄');
-  assert.equal(scopedList.vaults[0]!.page_count, 2, 'env/ 下本项目该看的页面：oncall 与 shared');
+  assert.equal(scopedList.vaults[0]!.page_count, 3, 'env/ 下的页面：oncall、shared 与被点名的 theirs');
+  // The external turn is answered the same prefix, filtered by the page's own `projects` scope: it
+  // may read its own directories by name, and only those.
+  const externalEnv = JSON.parse(text(await callLibrary(tools, 'list_wiki', { vault_id: vault.id, path_prefix: 'env/' }, external, ['read']))) as
+    { pages?: { path: string }[] };
+  assert.deepEqual(externalEnv.pages?.map(({ path }) => path), ['env/oncall.md', 'env/shared.md'],
+    '外部入站回合的显式前缀仍按页面自己的 projects 收窄');
   const noMatch = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'global/' }))) as
-    { vaults: { page_count: number }[]; resident: unknown[] };
-  assert.deepEqual([noMatch.resident, noMatch.vaults[0]!.page_count], [[], 0], '没有对应页就是空列表与 0');
+    { pages?: unknown[]; vaults: { page_count: number }[]; resident: unknown[] };
+  assert.deepEqual([noMatch.pages, noMatch.resident, noMatch.vaults[0]!.page_count], [[], [], 0], '没有对应页就是空列表与 0');
 
   const searched = text(await callLibrary(tools, 'search_wiki', { query: '别人的房间' }, caller, ['read']));
   assert.doesNotMatch(searched, new RegExp(`projects/${other}/`));
@@ -503,6 +516,17 @@ test('frontmatter distinguishes YAML blanks from quoted text and edits metadata 
   assert.equal(parseWikiMarkdown('page.md', '---\nowner: "Team #1" # note\n---\n# Page').owner, 'Team #1');
   assert.deepEqual(parseWikiMarkdown('page.md', '---\nprojects: # note\n - p1\n - p2 # note\n---\n# Page').projects, ['p1', 'p2']);
   assert.equal(parseWikiMarkdown('page.md', '---\n---\n# Page').body, '# Page');
+  // Every phrase the frontmatter holds is parsed, however many there are: this is the metadata
+  // every read and every index is built from, not a display, so nothing is cut here. A silent
+  // three-item cap lost the rest of a page's own search words (read_wiki echoed three of four).
+  assert.deepEqual(
+    parseWikiMarkdown('page.md', '---\nsearch_phrases: [alerts, incidents, oncall, rollback, release]\n---\n# Page').search_phrases,
+    ['alerts', 'incidents', 'oncall', 'rollback', 'release'],
+  );
+  assert.deepEqual(
+    parseWikiMarkdown('page.md', '---\nsearch_phrases:\n  - one\n  - two\n  - three\n  - four\n  - five\n  - six\n---\n# Page').search_phrases,
+    ['one', 'two', 'three', 'four', 'five', 'six'],
+  );
 });
 
 test('MCP writes and legacy approvals share the frontmatter rules without relaxing write gates', async t => {
@@ -587,7 +611,7 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
   const fields = [
     'id: guide-v2', 'title: Guide', 'owner: team # maintainers', 'scope: operations',
     `projects: [${f.projectId}]`, 'machines:', '- host-a',
-    'search_phrases: [alerts, incidents]', 'review_after: 2031-06-30',
+    'search_phrases: [alerts, incidents, oncall, rollback]', 'review_after: 2031-06-30',
     'superseded_by: next-guide', 'migrated_from: old-guide@2', 'sources: [handbook]',
     '"extension.details":', '  enabled: true', '  notes: |-', '    keep these bytes',
   ];
@@ -603,10 +627,13 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
     review_after: initial.review_after, superseded_by: initial.superseded_by, migrated_from: initial.migrated_from,
     sources: initial.sources, raw_frontmatter: initial.raw_frontmatter,
   }, {
-    id: 'guide-v2', projects: [f.projectId], machines: ['host-a'], search_phrases: ['alerts', 'incidents'],
+    id: 'guide-v2', projects: [f.projectId], machines: ['host-a'], search_phrases: ['alerts', 'incidents', 'oncall', 'rollback'],
     review_after: '2031-06-30', superseded_by: 'next-guide', migrated_from: 'old-guide@2',
     sources: ['handbook'], raw_frontmatter: header,
   });
+  // The phrases reach the index, not only the answer: a search for the fourth one finds the page.
+  const found = await result('search_wiki', { query: 'rollback' });
+  assert.equal((found.items as { page_id: string }[])[0]?.page_id, 'guide-v2', '第四个检索短语也进了索引');
 
   const bodyOnly = await write({ content: '# New body' + notes, base_content_sha256: initial.content_sha256 });
   assert.equal(bodyOnly.mode, 'committed');

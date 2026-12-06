@@ -55,6 +55,9 @@ tycho：个人工作流编排服务
                               Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
 
+  tycho wiki <list|policy|proposals|approve|reject|push>
+                              查看与运维本机的 Wiki 知识库（服务在跑时经本机令牌办）；
+                              子命令的说明见 tycho wiki help
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）

@@ -40,10 +40,13 @@ function put(dir: string, path: string, content: string): void {
   writeFileSync(file, content);
 }
 
-// A page's id is its path without the suffix, exactly as a citation names it.
-function pageMarkdown(path: string, fields: { title: string; loading?: 'resident'; projects?: string[]; body: string }): string {
+// A page's id is its path without the suffix, exactly as a citation names it. `status` tells a
+// page still in force from one the project has retired: a deprecated page may still be resident,
+// which is exactly the page a listing must not hand over as context.
+function pageMarkdown(path: string, fields: { title: string; loading?: 'resident'; projects?: string[]; status?: 'deprecated'; body: string }): string {
   return ['---', `id: ${path.replace(/\.md$/, '')}`, `title: ${fields.title}`,
     ...(fields.loading === undefined ? [] : [`loading: ${fields.loading}`]),
+    ...(fields.status === undefined ? [] : [`status: ${fields.status}`]),
     ...(fields.projects === undefined ? [] : [`projects: ${JSON.stringify(fields.projects)}`]),
     '---', '', fields.body, ''].join('\n');
 }
@@ -58,7 +61,9 @@ interface Seeded {
 // One vault whose shared page is linked from this project's own resident room page and from
 // another project's private room page: the shape a backlinks filter and an on-demand read are told
 // apart by. Plus a shared resident page that names only the other project, which the default
-// context must leave out while an explicit read may still open it.
+// context must leave out while an explicit read may still open it. The shared `env/` directory also
+// holds an on-demand page and a resident page the project has retired, so an explicit
+// `path_prefix` for it can be told apart from the default resident index.
 async function seedWiki(t: TestContext, ledger: Ledger, dir: string, projectId: string): Promise<Seeded> {
   const other = ledger.createProject({ name: '另一个项目' }, USER);
   const repo = join(dir, 'rooms-wiki');
@@ -66,6 +71,8 @@ async function seedWiki(t: TestContext, ledger: Ledger, dir: string, projectId: 
   git(repo, 'init', '-b', 'main');
   put(repo, 'global/facts.md', pageMarkdown('global/facts.md', { title: '共用事实', loading: 'resident', body: '共同遵守的事实。' }));
   put(repo, 'env/shared.md', pageMarkdown('env/shared.md', { title: '共用方法', loading: 'resident', body: '共用的常驻方法。' }));
+  put(repo, 'env/oncall.md', pageMarkdown('env/oncall.md', { title: '共用值班', body: '值班时看告警。' }));
+  put(repo, 'env/legacy.md', pageMarkdown('env/legacy.md', { title: '废弃的老办法', loading: 'resident', status: 'deprecated', body: '已经不用了。' }));
   put(repo, 'env/theirs.md', pageMarkdown('env/theirs.md', { title: '只给别人的共用页', loading: 'resident', projects: [other], body: '别人的常驻页。' }));
   put(repo, `projects/${projectId}/ours.md`, pageMarkdown(`projects/${projectId}/ours.md`,
     { title: '自己的房间', loading: 'resident', body: '见 [[facts]] 与 [[secret]]。' }));
@@ -218,6 +225,63 @@ test('a trusted turn reads, lists and searches the whole mounted vault on demand
   }, USER);
   const revoked = await reading;
   assert.notEqual(revoked.isError, true, '授权还在，按需读整库本就放行');
+});
+
+test('an explicit path_prefix answers like a read: the pages under it, on-demand ones and other projects\u2019 named pages included', async (t) => {
+  const f = fixture(t);
+  const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
+  const { other, vaultId, mine } = seeded;
+  await f.ledger.wiki.grantProject(vaultId, {
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+  }, USER);
+  const { tools, caller, text } = toolsOf(f.ledger, mine);
+  const list = (args: Record<string, unknown>) => callLibrary(tools, 'list_wiki', args, caller, ['read']);
+  type Listed = { pages?: { path: string; loading: string; status: string }[]; resident: { path: string }[]; vaults: { page_count: number }[] };
+  const asJson = (raw: string): Listed => JSON.parse(raw) as Listed;
+
+  // The shared directory is inside the project's own grant, and naming it is still the explicit ask
+  // a trusted turn makes: every page it matches comes back, on-demand pages and pages whose own
+  // frontmatter names only another project alike — exactly what `read_wiki` opens for the same
+  // place. Asking for it never narrows the answer back to the project's own resident index.
+  const env = asJson(text(await list({ vault_id: vaultId, path_prefix: 'env/' })));
+  assert.deepEqual(env.pages?.map((page) => page.path).sort(),
+    ['env/legacy.md', 'env/oncall.md', 'env/shared.md', 'env/theirs.md'], 'on_demand 页与点名别人的页都在清单里');
+  assert.deepEqual(env.pages?.filter((page) => page.loading === 'on_demand').map((page) => page.path), ['env/oncall.md']);
+  assert.equal(env.vaults[0]!.page_count, 4);
+
+  // A retired resident page is listed as itself — `pages` says what its status is — while the
+  // resident index holds only pages still in force: a deprecated page never poses as context.
+  assert.equal(env.pages?.find((page) => page.path === 'env/legacy.md')?.status, 'deprecated');
+  assert.deepEqual(env.resident.map((page) => page.path).sort(), ['env/shared.md', 'env/theirs.md'], '废弃的常驻页不进 resident');
+
+  // The same page the listing names is one `read_wiki` reads on the same turn: the two agree.
+  const readBack = await callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/env/theirs` }, caller, ['read']);
+  assert.notEqual(readBack.isError, true, text(readBack));
+
+  // No prefix is the default, and the default keeps its own shape: the project's own resident
+  // index, no page list, and neither another project's named page nor a retired one in it.
+  const plain = asJson(text(await list({ vault_id: vaultId })));
+  assert.equal('pages' in plain, false, '不传前缀不返回页面清单');
+  assert.deepEqual(plain.resident.map((page) => page.path).sort(), ['env/shared.md', 'global/facts.md', `projects/${mine}/ours.md`]);
+  assert.equal(JSON.stringify(plain).includes(`projects/${other}/`), false);
+  assert.equal(JSON.stringify(plain).includes('env/legacy.md'), false, '默认的常驻索引里没有废弃页');
+
+  // The other project's room stays its own: listing it is the explicit cross-room ask a trusted
+  // turn gets, and its resident page is the resident subset of what was asked for.
+  const room = asJson(text(await list({ vault_id: vaultId, path_prefix: `projects/${other}/` })));
+  assert.deepEqual(room.pages?.map((page) => page.path), [`projects/${other}/private.md`, `projects/${other}/secret.md`]);
+  assert.deepEqual(room.resident, [], '别人房间的常驻页不冒充本项目的常驻页');
+
+  // An external inbound turn keeps the strict half: its own directories only, named as a refusal,
+  // and what it is allowed to list is still filtered by the page's own `projects` scope.
+  const external = toolsOf(f.ledger, mine, 'project');
+  const refused = await callLibrary(external.tools, 'list_wiki', { vault_id: vaultId, path_prefix: `projects/${other}/` }, external.caller, ['read']);
+  assert.equal(refused.isError, true);
+  assert.match(external.text(refused), /外部入站/);
+  const own = asJson(external.text(await callLibrary(external.tools, 'list_wiki', { vault_id: vaultId, path_prefix: 'env/' }, external.caller, ['read'])));
+  assert.deepEqual(own.pages?.map((page) => page.path).sort(), ['env/legacy.md', 'env/oncall.md', 'env/shared.md'],
+    '外部回合只在本项目授权目录里放行，点名别人的共用页不在其中');
+  assert.equal(JSON.stringify(own).includes(`projects/${other}/`), false);
 });
 
 test('a second vault this project is not mounted on stays unreadable, unsarchable, unlistable and unwritable', async (t) => {

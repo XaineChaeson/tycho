@@ -14,7 +14,7 @@ import { doctor } from './doctor.ts';
 import { observeServices } from './service-observation.ts';
 import { serviceObservationText } from '../shared/service-manager.ts';
 import { installedSpec, installSelf, rememberAutostart, serviceSpec, terminalPath, uninstall, update, within, withPrefixLock } from './install.ts';
-import { nodeCommand, readClientHolder } from '../node/cli.ts';
+import { nodeCommand, NODE_HELP, readClientHolder } from '../node/cli.ts';
 import { busyRuns, identityOf, readToken, requestClientStop } from '../node/client.ts';
 import type { NodeIdentity } from '../node/client.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
@@ -24,9 +24,10 @@ import type { Running, ServiceState } from './service-client.ts';
 import { consoleUrl, loginLink, requestStop, serviceState, stopService, waitRunning } from './service-client.ts';
 import type { Cli } from './system.ts';
 import { wikiMcpMain } from '../service/knowledge-mcp.ts';
-import { projectHomeCommand } from './project-home.ts';
-import { projectDirectoryCommand } from './project-directory.ts';
-import { configCommand } from './config.ts';
+import { HELP as PROJECT_HOME_HELP, projectHomeCommand } from './project-home.ts';
+import { HELP as PROJECT_DIRECTORY_HELP, projectDirectoryCommand } from './project-directory.ts';
+import { HELP as CONFIG_HELP, configCommand } from './config.ts';
+import { wikiCommand, WIKI_HELP } from './wiki.ts';
 import { realSystem } from './system.ts';
 
 // One file is kept beside the live one.
@@ -60,6 +61,9 @@ const HELP = `tycho：个人工作流编排服务
                               Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
                              TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连
 
+  tycho wiki <list|policy|proposals|approve|reject|push>
+                              查看与运维本机的 Wiki 知识库（服务在跑时经本机令牌办）；
+                              子命令的说明见 tycho wiki help
   tycho project-home help    查看环境身份与离线项目移交命令
   tycho project-directory help  管理可直接访问的其他 Tycho 环境
   tycho config help          查看、覆写与重置配置表（含 internal 参数）
@@ -68,6 +72,56 @@ const HELP = `tycho：个人工作流编排服务
   tycho help                 这段说明
 
 数据目录：环境变量 TYCHO_DATA；没设就是主目录下的 .tycho/host。`;
+
+// One manual per top-level command: the one place `tycho <command> --help` and `-h` are answered
+// from, before anything of that command runs. A command's own usage belongs where the command is,
+// so the four whose manual already lives in their own module hand it over rather than a second
+// copy of the same options living here; `tycho help` above stays the compact index of all of them.
+const USAGE: Record<string, string> = {
+  run: `tycho run [--open] [--port <端口>] [--log <文件>]
+  前台运行服务（不带子命令也是它）。--open 顺便在浏览器里打开控制台；
+  --port 只对这一次运行换一个端口；--log 把输出写进这个文件（开机自启的定义就是这样启动它）。`,
+  open: `tycho open [--print]
+  给运行中的服务取一条登录链接，并在浏览器里打开；--print 只打印链接。`,
+  stop: `tycho stop
+  停止运行中的服务（同 tycho service stop）。`,
+  status: `tycho status
+  服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装。`,
+  service: `tycho service <install|uninstall|start|stop|status>
+  install      装成开机自启：你登录后自动运行
+  uninstall    卸掉开机自启（不停正在跑的那个服务）
+  start        让开机自启的那个服务现在就启动
+  stop         停止服务（同 tycho stop）
+  status       开机自启与系统服务运行状态；--json 只读结构化输出`,
+  doctor: `tycho doctor [--fix]
+  自检；--fix 修掉安装器自己写的、已经过期的东西（自启定义、路径与安装记录）。`,
+  update: `tycho update [--to <版本> | --from <发布包或解开的目录>]
+             [--expect-version <版本>] [--expect-sha256 <摘要>] [--automatic]
+             [--allow-ledger-migration]
+  默认用本机 gh 登录取稳定发行版；--to 可选预发行版。
+  --from 装一份已经拿到的发布包或解开的目录，不联网取。
+  --expect-version 与 --expect-sha256 核对这就是要装的那一份，不一致就什么都不解、不装。
+  --automatic 是安装脚本与自动升级走的路径：不等人确认，失败会自己退回。
+  --allow-ledger-migration 允许这次切换把账本迁到新版本（默认拒绝任何需要迁移的包）。`,
+  restore: `tycho restore --from <备份文件或目录>
+  用备份恢复账本（先停服务）。`,
+  node: NODE_HELP,
+  config: CONFIG_HELP,
+  wiki: WIKI_HELP,
+  'project-home': PROJECT_HOME_HELP,
+  'project-directory': PROJECT_DIRECTORY_HELP,
+  uninstall: `tycho uninstall
+  卸载程序，不删数据：账本、备份与项目文件都留下。`,
+  'wiki-mcp': `tycho wiki-mcp [--node] [--url <地址>]
+  Wiki MCP（stdio），给 Claude Code、Codex、dsh、Gemini（agy）挂上；令牌放环境变量
+  TYCHO_KNOWLEDGE_TOKEN。--node 经这台机器接入主机的通道去连。`,
+  version: `tycho version
+  打印这一份 tycho 的版本号。`,
+  'install-self': `tycho install-self --prefix <程序目录> --node <Node 可执行文件>
+                [--expect-version <版本>] [--automatic] [--only-upgrade]
+                [--allow-ledger-migration]
+  安装脚本与 tycho update 解包之后交给它：把这一份装进前缀并接管（不由人手直接运行）。`,
+};
 
 class UsageError extends Error {}
 
@@ -727,6 +781,16 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
     cli.out(HELP);
     return 0;
   }
+  // `<command> --help` and `-h` are answered here, before a command does anything of its own — the
+  // one place every top-level command has this in common. A command unknown here is not one this
+  // program has, and falls through to the usage error it already is.
+  if (args.includes('--help') || args.includes('-h')) {
+    const usage = USAGE[command];
+    if (usage !== undefined) {
+      cli.out(usage);
+      return 0;
+    }
+  }
   if (['version', '--version', '-v'].includes(command)) {
     parse(args);
     cli.out(`tycho ${shownVersion(cli.appRoot)}`);
@@ -776,6 +840,8 @@ async function dispatch(argv: string[], cli: Cli): Promise<number> {
       return projectDirectoryCommand(cli, args);
     case 'config':
       return configCommand(cli, args);
+    case 'wiki':
+      return wikiCommand(cli, args);
     case 'node':
       return node(cli, args);
     // A stdio server for as long as its session lives: nothing else may write to stdout.

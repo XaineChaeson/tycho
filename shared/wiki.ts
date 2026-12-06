@@ -771,7 +771,10 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     status,
     review_after: reviewAfter,
     superseded_by: supersededBy,
-    search_phrases: listOf('search_phrases').slice(0, 3),
+    // As many phrases as the page's own frontmatter holds: this is the metadata the index, the
+    // read and the write round-trip are all built from, so any limit here would be a loss every
+    // one of them inherits (a display that needs one sets its own, in the display).
+    search_phrases: listOf('search_phrases'),
     sources: listOf('sources'),
     links: extractWikiLinks(body),
     locked_sections: extractHumanLockedSections(rawContent),
