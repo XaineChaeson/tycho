@@ -6037,12 +6037,72 @@ export function createHttp(options: HttpOptions) {
       total: { bytes, tokens: estimateContextTokens(bytes), over_limit: bytes > limitBytes } };
   };
 
+  // The Wiki's own administration, shared by the two entrances that perform it: a signed-in
+  // browser (the console's Knowledge page) and this machine's own `tycho wiki` command
+  // (cli/wiki.ts). They differ only in who they are — a console session, or the local token in
+  // `service.json` — so each names its own `actor`, the party the ledger records as having decided,
+  // and both rows call this one implementation. Nothing here is a second way to write a Wiki.
+  const wikiPage = async ({ response }: Asked) => {
+    await ledger.wiki.ensureDefaultVault();
+    sendJson(response, 200, {
+      vaults: ledger.wiki.listVaults(),
+      proposals: ledger.wiki.listProposals(),
+      projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
+      patrol: {
+        interval_ms: options.settings.get('wiki.patrolIntervalMs'),
+        sync_remote: options.settings.get('wiki.patrolSyncRemote'),
+      },
+    });
+  };
+  const wikiVaultPatch = (actor: string) => async ({ request, response, params: [id] }: Asked) => {
+    const body = await readJson(request);
+    sendJson(response, 200, {
+      vault: await ledger.wiki.updateVault(id!, {
+        defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
+        ...(Object.hasOwn(body, 'is_default') ? { is_default: body.is_default } : {}),
+        ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
+        ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
+        ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
+        ...(Object.hasOwn(body, 'remote_url') ? { remote_url: body.remote_url } : {}),
+        ...(Object.hasOwn(body, 'default_access') ? { default_access: body.default_access } : {}),
+        ...(Object.hasOwn(body, 'default_path_prefixes') ? { default_path_prefixes: body.default_path_prefixes } : {}),
+      }, { actor }),
+    });
+  };
+  const wikiDecide = (actor: string) => async ({ request, response, params: [id] }: Asked) => {
+    const body = await readJson(request);
+    const action = body.action === 'approve' || body.action === 'reject' ? body.action : null;
+    if (!action) throw new InputError('action 只能是 approve 或 reject');
+    sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor }));
+  };
+  const wikiPushVault = (actor: string) => async ({ response, params: [id] }: Asked) => {
+    sendJson(response, 200, await ledger.wiki.pushVault(id!, { actor }));
+  };
+  // Approving a whole queue in one request: the console asks for the pending proposals it is
+  // showing, and each answer says which one landed and which one was left behind. One request,
+  // one pass, one notice — not a waterfall of N approvals that the owner watches arrive.
+  const wikiApprove = (actor: string) => async ({ request, response, params: [id] }: Asked) => {
+    const body = await readJson(request);
+    const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.trim() !== '') : [];
+    if (ids.length === 0) throw new InputError('请给出要通过的修订提案编号');
+    sendJson(response, 200, await ledger.wiki.approveProposals(id!, ids, { actor }));
+  };
+
   // Every route there is. The first match from the top answers.
   const routes: Route[] = [
     // For this machine's own processes, each showing the token it was given.
     { method: 'POST', path: '/tools/list', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => listTools(request, response) },
     { method: 'POST', path: '/tools/call', token: () => session.toolTokens(), handle: ({ request, response }: Asked) => callTool(request, response) },
     { method: 'POST', path: '/api/login-links', token: () => loginToken, handle: createLoginLink },
+    // The Wiki, for the command on this machine (cli/wiki.ts). Each of these sits above the
+    // browser row for the same path — `ifShown` leaves a request without a token to it — so the
+    // command and the console's Knowledge page run the one implementation and cannot drift apart.
+    // The token route carries no `outside`: the gateway cannot reach it at all.
+    { method: 'GET', path: '/api/wiki', token: () => shutdownToken, ifShown: true, handle: wikiPage },
+    { method: 'PATCH', path: '/api/wiki/vaults/:id', token: () => shutdownToken, ifShown: true, handle: wikiVaultPatch('cli') },
+    { method: 'POST', path: '/api/wiki/proposals/:id/decide', token: () => shutdownToken, ifShown: true, handle: wikiDecide('cli') },
+    { method: 'POST', path: '/api/wiki/vaults/:id/proposals/approve', token: () => shutdownToken, ifShown: true, handle: wikiApprove('cli') },
+    { method: 'POST', path: '/api/wiki/vaults/:id/push', token: () => shutdownToken, ifShown: true, handle: wikiPushVault('cli') },
     { method: 'POST', path: '/api/shutdown', token: () => shutdownToken, handle: shutdown },
     { method: 'GET', path: '/api/instance', token: () => shutdownToken, handle: ({ response }: Asked) => sendJson(response, 200, options.instance()) },
     // What only this service knows about the release it is running: a command putting a
@@ -6556,22 +6616,9 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { deleted: true });
       },
     },
-    // Git-backed LLM Wiki endpoints
-    {
-      method: 'GET', path: '/api/wiki', outside: true,
-      handle: async ({ response }) => {
-        await ledger.wiki.ensureDefaultVault();
-        sendJson(response, 200, {
-          vaults: ledger.wiki.listVaults(),
-          proposals: ledger.wiki.listProposals(),
-          projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-          patrol: {
-            interval_ms: options.settings.get('wiki.patrolIntervalMs'),
-            sync_remote: options.settings.get('wiki.patrolSyncRemote'),
-          },
-        });
-      },
-    },
+    // Git-backed LLM Wiki endpoints. The five the command on this machine also performs call the
+    // same handlers the token rows above do (service/http.ts, cli/wiki.ts).
+    { method: 'GET', path: '/api/wiki', outside: true, handle: wikiPage },
     {
       method: 'POST', path: '/api/wiki/patrol', outside: true,
       handle: async ({ request, response }) => {
@@ -6607,24 +6654,7 @@ export function createHttp(options: HttpOptions) {
         }, { actor: CONSOLE_ACTOR }));
       },
     },
-    {
-      method: 'PATCH', path: '/api/wiki/vaults/:id', outside: true,
-      handle: async ({ request, response, params: [id] }) => {
-        const body = await readJson(request);
-        sendJson(response, 200, {
-          vault: await ledger.wiki.updateVault(id!, {
-            defaultWritePolicy: body.defaultWritePolicy, writeRules: body.writeRules,
-            ...(Object.hasOwn(body, 'is_default') ? { is_default: body.is_default } : {}),
-            ...(Object.hasOwn(body, 'auto_push') ? { auto_push: body.auto_push } : {}),
-            ...(Object.hasOwn(body, 'branch') ? { branch: body.branch } : {}),
-            ...(Object.hasOwn(body, 'description') ? { description: body.description } : {}),
-            ...(Object.hasOwn(body, 'remote_url') ? { remote_url: body.remote_url } : {}),
-            ...(Object.hasOwn(body, 'default_access') ? { default_access: body.default_access } : {}),
-            ...(Object.hasOwn(body, 'default_path_prefixes') ? { default_path_prefixes: body.default_path_prefixes } : {}),
-          }, { actor: CONSOLE_ACTOR }),
-        });
-      },
-    },
+    { method: 'PATCH', path: '/api/wiki/vaults/:id', outside: true, handle: wikiVaultPatch(CONSOLE_ACTOR) },
     {
       method: 'POST', path: '/api/wiki/vaults/:id/revert', outside: true,
       handle: async ({ request, response, params: [id] }) => {
@@ -6632,12 +6662,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await ledger.wiki.revertCommit(id!, String(body.commit ?? ''), { actor: CONSOLE_ACTOR }));
       },
     },
-    {
-      method: 'POST', path: '/api/wiki/vaults/:id/push', outside: true,
-      handle: async ({ response, params: [id] }) => {
-        sendJson(response, 200, await ledger.wiki.pushVault(id!, { actor: CONSOLE_ACTOR }));
-      },
-    },
+    { method: 'POST', path: '/api/wiki/vaults/:id/push', outside: true, handle: wikiPushVault(CONSOLE_ACTOR) },
     {
       method: 'DELETE', path: '/api/wiki/vaults/:id', outside: true,
       handle: async ({ response, params: [id] }) => {
@@ -6719,27 +6744,8 @@ export function createHttp(options: HttpOptions) {
         });
       },
     },
-    {
-      method: 'POST', path: '/api/wiki/proposals/:id/decide', outside: true,
-      handle: async ({ request, response, params: [id] }) => {
-        const body = await readJson(request);
-        const action = body.action === 'approve' || body.action === 'reject' ? body.action : null;
-        if (!action) throw new InputError('action 只能是 approve 或 reject');
-        sendJson(response, 200, await ledger.wiki.reviewProposal(id!, { action, ...(typeof body.reason === 'string' ? { reason: body.reason } : {}) }, { actor: CONSOLE_ACTOR }));
-      },
-    },
-    // Approving a whole queue in one request: the console asks for the pending proposals it is
-    // showing, and each answer says which one landed and which one was left behind. One request,
-    // one pass, one notice — not a waterfall of N approvals that the owner watches arrive.
-    {
-      method: 'POST', path: '/api/wiki/vaults/:id/proposals/approve', outside: true,
-      handle: async ({ request, response, params: [id] }) => {
-        const body = await readJson(request);
-        const ids = Array.isArray(body.ids) ? body.ids.filter((value): value is string => typeof value === 'string' && value.trim() !== '') : [];
-        if (ids.length === 0) throw new InputError('请给出要通过的修订提案编号');
-        sendJson(response, 200, await ledger.wiki.approveProposals(id!, ids, { actor: CONSOLE_ACTOR }));
-      },
-    },
+    { method: 'POST', path: '/api/wiki/proposals/:id/decide', outside: true, handle: wikiDecide(CONSOLE_ACTOR) },
+    { method: 'POST', path: '/api/wiki/vaults/:id/proposals/approve', outside: true, handle: wikiApprove(CONSOLE_ACTOR) },
     // A project's context: the Wiki and skills its grants and machines make effective.
     {
       method: 'GET', path: '/api/projects/:id/collaboration', outside: true,

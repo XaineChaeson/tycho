@@ -42,7 +42,28 @@ tycho node service install
 
 ---
 
-## 二、自动备份与灾难恢复
+## 二、Wiki 知识库的日常运维（`tycho wiki`）
+
+看库、改写策略、批提议、推远端都可以在命令行里做完，不必打开控制台。命令走**本机受信通道**：经 `127.0.0.1` 用主机 `service.json` 里的本机令牌（该文件权限 `0600`，只有本机进程读得到）调同一批路由，和 `tycho config` 是同一条；服务没在跑它会直接说明，先 `tycho run`（或 `tycho service start`）。它绝不经门牌或公网，也绝不自己开第二个进程去写同一份 Git 工作副本与索引。每个子命令都支持 `--json`，也支持 `tycho wiki <子命令> --help` 看用法。
+
+```bash
+tycho wiki list                        # 各库的编号、名称、默认写策略、自动推送、发布提交与同步/推送错误
+tycho wiki policy <库编号或名称>        # 只看这个库当前的默认写策略
+tycho wiki policy <库编号或名称> --default auto_commit    # 改成即时提交（对新写入生效）
+tycho wiki policy <库编号或名称> --default propose         # 改成等主人审批
+tycho wiki proposals <库编号或名称>                        # 待审提案（默认只看 pending）
+tycho wiki proposals <库编号或名称> --state stale          # 也可以看 stale / applied / rejected / all
+tycho wiki approve <库编号或名称> --all                    # 把待审的整批一次过掉
+tycho wiki approve <库编号或名称> <提案编号> <提案编号>     # 指定哪几条
+tycho wiki reject <提案编号> --reason "证据不够"           # 驳回一条待审提案
+tycho wiki push <库编号或名称>                             # 推这个库到它的远端仓库
+```
+
+批准走的是与控制台、MCP 完全同一套门禁（目录写策略、凭据扫描、`## My Notes` 与 `<!-- tycho:human-locked -->` 锁定区、页级 CAS）：命中即时提交的页面会产生一次 Git 提交，控制台仍可一键 `Revert`。一批里任何一条报 `stale` 或 `failed` 都不会被静默掩盖——命令逐条说出结果与原因，并以退出码 `1` 结束；`stale` 说明的是页面在待审期间被别人改过。库名要写精确名称（重名时用编号）；命令只改写策略，不动页面正文。
+
+---
+
+## 三、自动备份与灾难恢复
 
 ### 开启自动备份
 打开控制台 **「设置 › 备份」**，填入一个**已经存在的目录**（建议在另一块磁盘或网盘同步目录），保存后立即备份一次，之后每天按设定时刻（默认 `03:30`）自动备份并默认保留 14 天。
@@ -55,7 +76,7 @@ tycho node service install
 
 ### 从 v60 账本离线导出知识与技能
 
-这一步是可选的。升级到 v61 时，迁移自己会把离线导出没带走的活跃条目兜底落盘（见「三、安全升级与回退」）；先离线导出的用处是在升级前逐页核对去向，把技能登记先落定在迁移分支上。两条路径合出来的结果是一样的：分管原来的读范围（旧的 `knowledge_prefixes_json`，写的是知识标题或编号）在升级时按「条目 → 页面路径」映射成 `wiki_prefixes_json`，映射表同时取自已有页面 `migrated_from` 的 frontmatter 和本次兜底导出的审计，所以先离线导出和直接升级给出的页面路径一致。
+这一步是可选的。升级到 v61 时，迁移自己会把离线导出没带走的活跃条目兜底落盘（见「四、安全升级与回退」）；先离线导出的用处是在升级前逐页核对去向，把技能登记先落定在迁移分支上。两条路径合出来的结果是一样的：分管原来的读范围（旧的 `knowledge_prefixes_json`，写的是知识标题或编号）在升级时按「条目 → 页面路径」映射成 `wiki_prefixes_json`，映射表同时取自已有页面 `migrated_from` 的 frontmatter 和本次兜底导出的审计，所以先离线导出和直接升级给出的页面路径一致。
 
 在**装了 Git** 的机器上，以**运行 Tycho 的用户**身份，从 Tycho 源码检出目录运行脚本。输入是 v60 账本（源连接只读）、一个**工作区干净的 Wiki 仓库副本**（有未提交文件会被拒绝）和一个单独的技能目录。
 
@@ -95,7 +116,7 @@ tycho service start   # 或 tycho run --open
 
 ---
 
-## 三、安全升级与回退
+## 四、安全升级与回退
 
 ### v59 升到 v60
 
@@ -231,7 +252,7 @@ Worker 轮次在启动窗口内遇到同样的断连且零产出时，会自动�
 
 打开跨项目回执卡查看答复。`processed` 表示目标项目已正常答复，`unverified` 表示该回合未正常结束或重试耗尽。历史回执仍会显示当时的答复或拒绝原因。遇到截断，可点「查看该项目」查找原回复。
 
-## 四、同机多实例隔离（如办公 + 家庭两套环境）
+## 五、同机多实例隔离（如办公 + 家庭两套环境）
 
 同一系统用户可通过指定不同的 `TYCHO_PREFIX` 与 `TYCHO_DATA` 并行运行多套互不干扰的 Tycho 实例：
 
@@ -245,7 +266,7 @@ TYCHO_DATA="$HOME/.tycho/home/host" "$HOME/.tycho/home/app/bin/tycho" service in
 
 ---
 
-## 五、卸载
+## 六、卸载
 
 ```bash
 tycho uninstall

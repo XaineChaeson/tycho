@@ -154,7 +154,7 @@ Host 内置后台周期巡检，**不绑定具体项目、也不消耗任何模�
 
 | 工具名 | 用途 | 所需权限 |
 | --- | --- | --- |
-| `list_wiki` | 列出本项目可读的 Wiki 库（固定提交、页数、默认目录范围与写策略）与各库常驻页索引；不传 `path_prefix` 只看本项目默认范围内的常驻页，显式传（含别的项目房间 `projects/<项目>/` 或本库其他目录）时常规回合直接返回匹配的页面清单（含按需页），外部入站回合只在本项目授权目录与本项目房间内放行 | `read` |
+| `list_wiki` | 列出本项目可读的 Wiki 库（固定提交、页数、默认目录范围与写策略）与各库常驻页索引；不传 `path_prefix` 只看本项目默认范围内的常驻页（已废弃的不算），显式传（含别的项目房间 `projects/<项目>/` 或本库其他目录）时始终返回该前缀匹配到的 `pages` 清单（按需页与已废弃页都在，各自照实标 `loading` 与 `status`），常规回合直接放行，外部入站回合只在本项目授权目录与本项目房间内放行 | `read` |
 | `search_wiki` | 在授权范围内按文字检索（FTS5 词法检索与直接命中融合），只给摘要与引用；默认只查本项目默认范围，显式传 `include_other_rooms` 或本库其他目录的 `path_prefix` 时常规回合按需放行、外部入站回合明确拒绝 | `read` |
 | `read_wiki` | 按 `wiki:<vault_id>/<页面编号或路径>[@commit]` 读正文、元数据、人类锁定区块、链接与生效写策略。`raw_frontmatter` 给出该版本分隔线之间的完整 YAML，含自定义字段。常规回合可按需读本库任意页面，外部入站回合只限本项目授权目录与本项目房间 | `read` |
 | `write_wiki` | 按 `upsert` / `deprecate` 提交页面，返回 `mode: committed` 或 `mode: proposed`。更新继承省略的 frontmatter 字段。共享页缺少维护者或适用范围时附带 `warnings`，跨项目房间的写入一律拒绝 | `write` |
@@ -196,3 +196,19 @@ env = { TYCHO_KNOWLEDGE_TOKEN = "<你的令牌>" }
 > **Windows 提示**：Windows 上的 `tycho` 为 `.cmd` 启动器，手动配置 Stdio MCP 时需经 `cmd /c` 启动，例如 `command = "cmd"`、`args = ["/c", "tycho", "wiki-mcp"]`。
 
 **成功标志**：在外部会话中调用 `list_wiki` 或 `search_wiki`，能返回目标项目可读 Wiki 的冻结提交与页面引用。
+
+### 4. 本机运维命令（`tycho wiki`）
+
+单主人在命令行里也能把 Wiki 的日常运维做完，不必打开控制台。命令走**本机受信通道**：经 `127.0.0.1` 用主机 `service.json` 里的本机令牌（权限 `0600`，只有本机进程读得到）调同一批路由，与 `tycho config` 是同一条；服务没在跑它会明确报错，先 `tycho run`（或 `tycho service start`）。它自己不开进程去碰账本或 Git——同一份工作副本与索引始终只有一个写者——也不经门牌与公网。
+
+```bash
+tycho wiki list                                            # 各库的编号、名称、默认写策略、自动推送、发布提交与同步/推送错误
+tycho wiki policy <库编号或名称>                            # 只看当前默认写策略（省略 --default）
+tycho wiki policy <库编号或名称> --default auto_commit|propose   # 改这个库的默认写策略，对新写入生效
+tycho wiki proposals <库编号或名称> [--state pending|stale|applied|rejected|all]   # 列修订提案，默认待审
+tycho wiki approve <库编号或名称> --all                    # 或写具体提案编号；逐条报 approved|stale|failed
+tycho wiki reject <提案编号> [--reason <文字>]             # 驳回一条待审提案
+tycho wiki push <库编号或名称>                             # 推送到远端仓库
+```
+
+这些子命令都支持 `--json`，也支持 `tycho wiki <子命令> --help` 查看用法。批准或驳回与 MCP、控制台共用同一套写入门禁（目录写策略、凭据扫描、`## My Notes` 与 `<!-- tycho:human-locked -->` 锁定区、页级 CAS、Git 提交），命中即时提交的页面仍可在控制台一键 `Revert`。一批里任何一条报 `stale` 或 `failed` 都不会被静默掩盖：命令逐条说出结果与原因并退出码 `1`。

@@ -70,6 +70,79 @@ test('version 和 help 不需要服务', async (t) => {
   }
 });
 
+test('每个子命令都认得 --help 与 -h：打印自己的用法、退出码 0、什么都不做', async (t) => {
+  // The failure this guards: `tycho update --help` answered "不认识的选项：--help" with exit 2 and
+  // an empty stdout, so the options a command takes were nowhere to be found from the command
+  // itself. Every top-level command now answers both spellings with its own manual, exits 0, and
+  // does nothing else: no program run, no data directory made, nothing on stderr.
+  const expected: [string, RegExp[]][] = [
+    ['update', [/--to/, /--from/, /--expect-version/, /--expect-sha256/, /--automatic/, /--allow-ledger-migration/]],
+    ['run', [/--open/, /--port/, /--log/]],
+    ['open', [/--print/]],
+    ['stop', []],
+    ['status', []],
+    ['service', [/install/, /uninstall/, /start/, /stop/, /status/, /--json/]],
+    ['doctor', [/--fix/]],
+    ['restore', [/--from/]],
+    ['node', [/join/, /bridge/, /status/, /leave/, /service/]],
+    ['config', [/list/, /get/, /set/, /reset/, /--json/]],
+    ['wiki', [/list/, /policy/, /proposals/, /approve/, /reject/, /push/, /--json/]],
+    ['project-home', [/init/, /identity/, /export/, /stage/, /freeze/, /import/]],
+    ['project-directory', [/issue/, /revoke/, /add/, /remove/, /list/]],
+    ['uninstall', []],
+    ['wiki-mcp', [/--node/, /--url/]],
+    ['version', []],
+    ['install-self', [/--prefix/, /--node/, /--expect-version/, /--only-upgrade/, /--allow-ledger-migration/]],
+  ];
+  for (const [command, parts] of expected) {
+    for (const flag of ['--help', '-h']) {
+      const s = stage(t);
+      assert.equal(await runCli([command, flag], s.cli), 0, `${command} ${flag}`);
+      const said = s.out.join('\n');
+      assert.match(said, new RegExp(`tycho ${command}`), `${command} ${flag} 的用法里没有命令名`);
+      for (const part of parts) assert.match(said, part, `${command} ${flag} 的用法里没有 ${part}`);
+      assert.deepEqual(s.err, [], `${command} ${flag} 不该写错误`);
+      assert.deepEqual(s.calls, [], `${command} ${flag} 什么都不该运行`);
+      assert.equal(existsSync(s.dataDir), false, `${command} ${flag} 不该建数据目录`);
+    }
+  }
+});
+
+test('子命令的 --help 与 `tycho <命令> help`、`tycho node help` 是同一份用法', async (t) => {
+  // The manual lives where the command is (cli/config.ts, cli/project-home.ts,
+  // cli/project-directory.ts, cli/wiki.ts, node/cli.ts), so both entrances have to answer it as the
+  // one text rather than as two copies that drift.
+  for (const [flagArgv, wordArgv] of [
+    [['config', '--help'], ['config', 'help']],
+    [['project-home', '--help'], ['project-home', 'help']],
+    [['project-directory', '--help'], ['project-directory', 'help']],
+    [['wiki', '--help'], ['wiki', 'help']],
+    [['node', '--help'], ['node', 'help']],
+  ] as [string[], string[]][]) {
+    const flag = stage(t);
+    const word = stage(t);
+    assert.equal(await runCli(flagArgv, flag.cli), 0, flagArgv.join(' '));
+    assert.equal(await runCli(wordArgv, word.cli), 0, wordArgv.join(' '));
+    assert.equal(flag.out.join('\n'), word.out.join('\n'), `${flagArgv.join(' ')} 的两处用法不是同一份`);
+  }
+});
+
+test('不认识的子命令仍然是用法的错：退出码 2，并指向用法', async (t) => {
+  // The unified `--help` handling must not turn a mistyped command into a success.
+  for (const [argv, pointer] of [
+    [['bogus', '--help'], /tycho help/],
+    [['bogus', '-h'], /tycho help/],
+    [['config', 'bogus'], /tycho config help/],
+    [['wiki', 'bogus'], /tycho wiki help/],
+    [['wiki', 'approve'], /tycho wiki help/],
+  ] as [string[], RegExp][]) {
+    const s = stage(t);
+    assert.equal(await runCli(argv, s.cli), 2, argv.join(' '));
+    assert.equal(s.out.join('\n'), '', `${argv.join(' ')} 不该有正常输出`);
+    assert.match(s.err.join('\n'), pointer, argv.join(' '));
+  }
+});
+
 test('真实入口：退出码传到进程', () => {
   const version = spawnSync(process.execPath, [MAIN, 'version'], { encoding: 'utf8' });
   assert.equal(version.status, 0, version.stderr);

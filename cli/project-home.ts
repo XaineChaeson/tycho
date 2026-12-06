@@ -8,7 +8,9 @@ import { exportProjectHandoff, freezeProjectHandoff, importProjectHandoff, stage
 import { writeOwnerOnly } from '../service/secrets.ts';
 import type { Cli } from './system.ts';
 
-const HELP = 'tycho project-home\n'
+// The command's own manual, exported so `tycho project-home --help` and `tycho project-home help`
+// are the one text (cli/main.ts answers the former from here).
+export const HELP = 'tycho project-home\n'
   + '  init                            给新的 TYCHO_DATA 创建环境身份\n'
   + '  identity                        读取环境 ID 及公钥\n'
   + '  export <项目 ID> <移交包路径>     导出已暂停的项目\n'
