@@ -33,7 +33,7 @@ import { isPackageName, type ReleaseFile } from './releases.ts';
 import { GRANT_IDS, GRANTS } from '../shared/grants.ts';
 import { loginStatus } from './accounts.ts';
 import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
-import type { Ctx, Ledger, RunRow, TaskRow, TaskState } from './ledger.ts';
+import type { Ctx, Ledger, RunMetaRow, RunRow, TaskRow, TaskState } from './ledger.ts';
 import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
 import { TRIGGER_SOURCES } from '../shared/triggers.ts';
@@ -349,15 +349,11 @@ function reviewFields(ledger: Pick<Ledger, 'reviewsOf' | 'reviewGate'>, task: Ta
   return reviews.length === 0 && gate === null ? {} : { reviews, ...(gate === null ? {} : { accept_blocked: gate }) };
 }
 
-// The snapshot is the whole brief and the skills: too much for a status answer. The narrow
-// metadata parsed from that snapshot is storage for the hot read paths, not a second report of
-// it, so it stays out of the answer as well: what a status answer says must not change because
-// the ledger learned to read a round without its snapshot (schema v65).
-function runView({ snapshot_json, receipt_json, error_json, role_id, role_name, tier, executor, ...run }: RunRow, currentName: (id: string) => string | undefined) {
+function runView({ receipt_json, error_json, ...run }: RunMetaRow, currentName: (id: string) => string | undefined) {
   return { ...run, receipt: parsed(receipt_json), error: runErrorView({ ...run, error_json }, currentName) };
 }
 
-function latestSettlement(runs: RunRow[]) {
+function latestSettlement(runs: RunMetaRow[]) {
   const last = runs.findLast((run) => run.state === 'ended');
   return last
     ? { run_id: last.id, exit_kind: last.exit_kind, exit_code: last.exit_code, receipt: parsed(last.receipt_json), ended_at: last.ended_at }
@@ -1243,7 +1239,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({ task_id: STRING }, ['task_id']),
       run({ task_id }, _ctx, here) {
         const task = ownTask(here, task_id);
-        const runs = ledger.listRuns(task_id);
+        const runs = ledger.listRunsMeta(task_id);
         const { prefer_json: _preference, ...shownTask } = task;
         const deliverables = task.project_id
           ? ledger

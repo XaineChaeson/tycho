@@ -5,6 +5,7 @@
 import {
   copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -1330,7 +1331,9 @@ async function uninstallLocked(cli: Cli, layout: Layout): Promise<number> {
       continue;
     }
     try {
-      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      // On Windows rmSync can abort while reporting a locked file on a Unicode path.
+      // The asynchronous API reports the error so the existing deferred cleanup can run.
+      await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       removed.push(path);
     } catch {
       busy.push(path);

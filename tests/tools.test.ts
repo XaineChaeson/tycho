@@ -29,6 +29,8 @@
 // And against the Router creating or changing a Task without a role, overriding the role's
 // tier without a reason, being given a tool to change a role, or reading a Task without
 // its role, the tier it runs on and where that tier came from (roles-and-tiers.md).
+// The get_task run summaries must keep projecting the same fields from historical runs
+// when the frozen inputs are left out of the query.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -360,6 +362,37 @@ test('list_tasks filters and get_task carries runs, inputs, questions and the la
   assert.deepEqual(detail.runs[0].receipt, DONE);
   assert.equal(detail.latest_settlement.exit_kind, 'completed');
   assert.match((await call('get_task', { task_id: 'none' })).text, /任务不存在/);
+});
+
+test('get_task run summaries match the historical wide projection row for row', async (t) => {
+  const { call, f, newTask } = setup(t);
+  const taskId = await newTask();
+  const historical = [
+    { tier: 'decide', role: { id: 'lead', name: 'Lead' }, login: { executor: 'codex' } },
+    { tier: 'operate', role: { id: 'operator', name: 'Operator' }, executor: null, login: { executor: 'claude' } },
+    { tier: 'execute', executor: 'gemini', login: { executor: 'codex' } },
+  ];
+  for (const [i, snapshot] of historical.entries()) {
+    const id = `legacy-${i}`;
+    const at = `2026-01-01T00:00:0${i}.000Z`;
+    f.force(`INSERT INTO run (id, created_at, task_id, task_revision, host, state, marker,
+      started_at, ended_at, exit_kind, receipt_json, snapshot_json)
+      VALUES (?, ?, ?, 1, 'historical', 'ended', ?, ?, ?, 'completed', ?, '{}')`,
+    id, at, taskId, id, at, at, JSON.stringify(DONE));
+    f.setRunSnapshot(id, { ...snapshot, brief: 'x'.repeat(128 * 1024) });
+  }
+
+  const wide = f.ledger.listRuns(taskId);
+  assert.deepEqual(wide.map(run => run.executor), ['codex', 'claude', 'gemini']);
+  const expected = wide.map(({ snapshot_json, role_id, role_name, tier, executor, receipt_json, error_json, ...run }) => ({
+    ...run, receipt: DONE, error: null, report_files: [{ ref: 'report.md', name: 'report.md' }], placed_by: null,
+  }));
+  const detail = JSON.parse((await call('get_task', { task_id: taskId })).text);
+  assert.deepEqual(detail.runs, expected);
+  assert.equal(detail.latest_settlement.run_id, wide.at(-1)!.id);
+  assert.deepEqual(JSON.parse(f.ledger.getRun(wide[0]!.id).snapshot_json), {
+    ...historical[0], brief: 'x'.repeat(128 * 1024),
+  });
 });
 
 test('create_task and update_task take a code source, and get_project shows the list and what runs where', async (t) => {
