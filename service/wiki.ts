@@ -1900,6 +1900,30 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     syncVault(vaultId: string, ctx: Ctx, targetCommit?: string) {
       return serialized(vaultId, () => syncVault(vaultId, ctx, targetCommit));
     },
+    // A push a caller performed and verified itself. The offline `migrate-v66` step commits and
+    // pushes before the ledger is opened (`service/migrate-v66.ts`), so its receipt cannot come from
+    // `pushVault` — and the receipt is what tells the next startup the remote already holds this
+    // commit, so nothing pushes it again (`hasUnpushedPublication`). Nothing here talks to a remote;
+    // a vault without one is refused rather than given a receipt it never earned.
+    recordVerifiedPush(vaultId: string, commit: string, ctx: Ctx) {
+      return serialized(vaultId, async () => {
+        const vault = requireVault(vaultId);
+        if (!COMMIT_HEX.test(commit)) throw new InputError('Wiki 提交号不合法');
+        if (!vault.remote_url) throw new InputError('这个 Wiki 知识库没有配置远端，不能记推送回执');
+        write(() => {
+          db.run(
+            'UPDATE wiki_vault SET last_pushed_commit = ?, push_error = NULL, updated_at = ? WHERE id = ? AND remote_url = ? AND branch = ?',
+            commit, nowIso(), vault.id, vault.remote_url, vault.branch,
+          );
+          writeChange(db, 'wiki.push', ctx, {}, { vault_id: vault.id, branch: vault.branch, commit });
+        });
+        const current = requireVault(vault.id);
+        if (current.remote_url === vault.remote_url && current.branch === vault.branch) {
+          await advanceOriginTrackingRef(vault, commit);
+        }
+        return { vault: vaultOf(current), commit, remote_ref: `refs/heads/${vault.branch}`, verified: true };
+      });
+    },
     pushVault,
     // The manual lint entrance (`GET /api/wiki/vaults/:id/lint` and the console button): the same
     // worker-backed walk `syncVault` uses, mapped to the service's own report shape. A walk whose

@@ -163,6 +163,10 @@ v66 退役 Wiki 的 propose 审批流：删掉 `wiki_proposal` 表及其索引�
 
 **大账本先做离线预检。** `tycho wiki migrate-v66 --dry-run` 直接读数据目录里的账本与 Git，按 `(vault_id, path, created_at, id)` 枚举全部旧提案并打印脱敏清单，不碰账本也不碰 Git；确认后再跑 `tycho wiki migrate-v66` 执行同一套迁移并输出 JSON 报告。授权按 v65 模型逐条回填：原本只读的写 `[]`（绝不扩成可写），有显式前缀的保留非跨项目前缀并加上本项目房间，跨项目房间永远不授予。
 
+**执行完会自己收尾：** 迁移在 Git 里提交并核验了远端之后，还会把每个受影响知识库的页面索引与发布指针收敛到这次的新提交（复用服务自己的索引同步，只面向已核验的本地 HEAD，不再 fetch / push）。所以升级完不用等下一次巡检（默认 6 小时）——直接读就已是新页面。收尾被中断（例如进程在索引写回前退出）时，重跑 `tycho wiki migrate-v66` 会幂等补齐；确实全部收敛了，重跑返回 `already_migrated` 且账本一个字节都不动。收尾失败（例如仓库读不到）会写进报告的 `convergence` 与注意项，修好现场重跑即可。
+
+**成功回执里的版本是落库版本：** `done` 的 JSON 报 `schema_version: 66`，并带上 `from_schema_version: 65`；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `65`（账本当时还是 v65），`already_migrated` 报 `66`。这些值与重开账本读到的 `setting.schema_version` 一致。
+
 **回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v66 账本，升级过的账本不是回退路径。
 
 ### 控制台自动检测与安全一键升级（推荐）

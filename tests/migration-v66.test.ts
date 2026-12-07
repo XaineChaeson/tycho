@@ -15,7 +15,14 @@
 //     made;
 //   - an empty ledger failing to upgrade silently, and a migrated ledger laying its tables out
 //     differently from a fresh one;
-//   - a journal or archive readable by anyone but the owner.
+//   - a journal or archive readable by anyone but the owner;
+//   - a run that reports `done` while a vault's page index and `published_commit` still answer the
+//     pre-migration tree (the default read has to see the migration's own commits without waiting
+//     for a patrol), and a rerun that cannot finish a convergence the process died in — or that
+//     writes anything when there is nothing left to converge;
+//   - a claimed commit whose `wiki_commit.parent_sha` stayed null, so history cannot be placed;
+//   - an `all_projects` vault refusing a project with no grant row its own room, which v65 allowed,
+//     or widening that right into a shared directory or another project's room.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -133,8 +140,12 @@ interface ProposalSeed {
   proposed_by?: string;
 }
 
-function addProposal(w: World, seed: ProposalSeed): void {
+function addProposal(w: World, seed: ProposalSeed, options: { unguarded?: boolean } = {}): void {
   using db = new DatabaseSync(w.ledger);
+  // The fixture's `wiki_proposal.project_id` is `ON DELETE SET NULL`, so a row naming a project that
+  // does not exist can only have been written with enforcement off — which is one of the shapes the
+  // migration has to answer for rather than assume away.
+  if (options.unguarded === true) db.exec('PRAGMA foreign_keys = OFF');
   db.prepare(`INSERT INTO wiki_proposal
       (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit, base_mutation_version, branch_name, title, summary, new_content, rationale, status, applied_commit)
     VALUES (?, ?, 'v', ?, ?, ?, ?, 'worker', ?, 1, NULL, ?, ?, ?, '', ?, ?)`)
@@ -158,6 +169,16 @@ const tableLayout = (file: string, table: string): string =>
   JSON.stringify(read(file, `SELECT name,type,"notnull",dflt_value,pk,cid FROM pragma_table_info('${table}')`));
 
 const migrationRoot = (w: World): string => join(w.dir, 'wiki-migration-v66');
+
+// The ledger as the bytes on disk, WAL and shared-memory file included when SQLite left one behind:
+// what "this rerun wrote nothing" has to be true about, rather than one file of a half-written set.
+function ledgerBytes(path: string): string {
+  const hash = createHash('sha256');
+  for (const suffix of ['', '-wal', '-shm'] as const) {
+    if (existsSync(path + suffix)) hash.update(suffix).update(readFileSync(path + suffix));
+  }
+  return hash.digest('hex');
+}
 
 const fileMode = (path: string): number => statSync(path).mode & 0o777;
 
@@ -262,6 +283,11 @@ test('--dry-run enumerates every proposal in the mandated order and touches neit
   assert.equal(existsSync(migrationRoot(w)), false);
   assert.equal(git(w.repo, ['rev-parse', 'HEAD']), w.head);
   assert.equal(git(w.repo, ['status', '--porcelain', '--untracked-files=all']), '');
+  // A plan describes the ledger that is still there: the version it reports is v65, not the one it
+  // would install, and it converged nothing.
+  assert.equal(report.schema_version, '65');
+  assert.equal(report.from_schema_version, '65');
+  assert.deepEqual(report.convergence, []);
 });
 
 test('the run carries authorized pending proposals into Git, refuses the rest, and the accounting closes', async (t) => {
@@ -470,6 +496,12 @@ test('a refused push aborts, and a crash before the ledger commit is claimed by 
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.commit_sha, headAfterCrash);
   assert.equal(rows[0]!.operation_key.startsWith('v65-proposal:'), true);
+  // A claimed commit still has to say which commit it extends: the audit row is how a commit is
+  // placed in history, and this run read the parent back from the object rather than from the
+  // journal write the crash lost.
+  const realParent = git(w.repo, ['rev-parse', '--verify', '--quiet', `${headAfterCrash}^1`]);
+  assert.match(realParent, /^[0-9a-f]{40}$/, '这个提交不是根提交');
+  assert.equal(rows[0]!.parent_sha, realParent, '认领已有提交也要记下它真实的父提交');
 });
 
 test('a crash on the ledger transaction leaves a ledger the next open finishes, and a v64 fixture reaches v66', (t) => {
@@ -495,4 +527,117 @@ test('a crash on the ledger transaction leaves a ledger the next open finishes, 
   assert.equal(hasColumn(path, 'wiki_grant', 'write_path_prefixes_json'), true);
   assert.equal(hasColumn(path, 'wiki_vault', 'auto_push'), false);
   assert.equal(hasColumn(path, 'run', 'role_id'), true);
+});
+
+test('the run converges the page index and the published pointers before it reports done', async (t) => {
+  // The failure this guards: the ledger step drops `wiki_proposal` and the migration's own commits
+  // land in Git, but a vault's page index and its `published_commit` are the service's own state
+  // (`service/wiki.ts`), so a run that returned `done` without converging would leave the default
+  // read — and search, which is built from the same index — answering the pre-migration tree until
+  // a patrol happened to run, six hours by default (`service/settings.ts`).
+  const w = makeWorld(t);
+  addProposal(w, { id: 'conv-1', path: 'env/a.md', content: '# A\n\n收敛后的正文\n' });
+  const report = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+
+  assert.equal(report.status, 'done');
+  // A success reports the version that is on disk, and says which one it started from.
+  assert.equal(report.schema_version, '66');
+  assert.equal(report.from_schema_version, '65');
+  assert.equal(report.schema_version, verifySnapshot(w.ledger).get('schema_version'), '回执的版本必须就是账本里的版本');
+  const head = git(w.repo, ['rev-parse', 'HEAD']);
+  assert.notEqual(head, w.head, '提案已经提交');
+  assert.deepEqual(report.convergence, [{
+    vault_id: 'v', repo_path: w.repo, commit: head, index_pages: PAGES.length,
+    published_before: w.head, push_recorded: true, action: 'converged', detail: null,
+  }]);
+  const vault = read<{ published_commit: string; last_pushed_commit: string; sync_error: string | null }>(w.ledger,
+    'SELECT published_commit, last_pushed_commit, sync_error FROM wiki_vault WHERE id = ?', 'v')[0]!;
+  assert.equal(vault.published_commit, head, '发布指针收敛到这次核验过的提交');
+  assert.equal(vault.last_pushed_commit, head, '有远端且推送核验过，推送回执也写下来');
+  assert.equal(vault.sync_error, null);
+
+  // No `syncVault`, no patrol: the default read path a project actually uses has to answer the new
+  // tree, and the search the tools run has to find its text.
+  const { openLedger } = await import('../service/ledger.ts');
+  const ledger = openLedger(w.ledger, { log: () => {} });
+  try {
+    const page = await ledger.wiki.readPage('v', 'env/a');
+    assert.match(page.body, /收敛后的正文/);
+    assert.equal(page.commit_sha, head);
+    assert.equal(ledger.wiki.getVault('v').published_commit, head);
+    assert.equal(ledger.wiki.searchPages({ query: '收敛后的正文' }).length > 0, true, '索引收敛了，检索才找得到');
+  } finally {
+    ledger.close();
+  }
+});
+
+test('an interrupted convergence is finished by a rerun, and a settled rerun writes nothing', async (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'tail-1', path: 'env/a.md', content: '# A\n\n收尾\n' });
+  await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  const head = git(w.repo, ['rev-parse', 'HEAD']);
+
+  // The window the rerun has to cover: the ledger is at v66, the commit is made and pushed, and the
+  // process died before the index and the pointers caught up — which is exactly the state the ledger
+  // step alone leaves behind.
+  {
+    using conn = new DatabaseSync(w.ledger);
+    conn.prepare("UPDATE wiki_vault SET published_commit = ?, last_pushed_commit = NULL WHERE id = 'v'").run(w.head);
+    const original = PAGES.find((page) => page.path === 'env/a.md')!;
+    conn.prepare("UPDATE wiki_page SET body = ?, content_sha256 = ?, commit_sha = ? WHERE vault_id = 'v' AND path = 'env/a.md'")
+      .run(original.content, createHash('sha256').update(original.content, 'utf8').digest('hex'), w.head);
+  }
+  const interrupted = ledgerBytes(w.ledger);
+  const rerun = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(rerun.status, 'done', '收尾没做完的重跑要补齐，而不是报 already_migrated');
+  assert.equal(rerun.schema_version, '66');
+  assert.deepEqual(rerun.convergence.map((entry) => entry.action), ['converged']);
+  const tail = read<{ published_commit: string; last_pushed_commit: string }>(w.ledger,
+    'SELECT published_commit, last_pushed_commit FROM wiki_vault WHERE id = ?', 'v')[0]!;
+  assert.deepEqual([tail.published_commit, tail.last_pushed_commit], [head, head]);
+  assert.equal(read<{ commit_sha: string }>(w.ledger, "SELECT commit_sha FROM wiki_page WHERE path = 'env/a.md'")[0]!.commit_sha, head, '页面索引也补到新提交');
+  assert.equal(git(w.repo, ['rev-list', '--count', 'HEAD']), '2', '补齐收尾不再产生提交');
+  assert.notEqual(ledgerBytes(w.ledger), interrupted, '补齐收尾确实写了该写的');
+
+  // Everything agrees now: a rerun writes nothing at all and says so.
+  const settled = ledgerBytes(w.ledger);
+  const again = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(again.status, 'already_migrated');
+  assert.equal(again.schema_version, '66');
+  assert.deepEqual(again.convergence.map((entry) => entry.action), ['already_converged']);
+  assert.equal(ledgerBytes(w.ledger), settled, '已收敛时的重跑零写入：账本一个字节都不动');
+});
+
+test('a vault mounted on every project lets a project without a grant write its own room, and nothing else', async (t) => {
+  // The failure this guards: the migration takes a project's identity only from a `wiki_grant` row
+  // and refuses without one, while v65 let an `all_projects` vault's own-room rule authorize that
+  // project's own room without a grant. Widening it the other way is the failure too: a shared
+  // directory, another project's room and a project that no longer exists all stay refused.
+  const w = makeWorld(t);
+  addProposal(w, { id: 'own-1', path: 'projects/s/own.md', project_id: 's', content: '# 自有房间\n\n新的正文\n' });
+  addProposal(w, { id: 'shared-1', path: 'env/a.md', project_id: 's', content: '# A\n\n无授权改共享\n' });
+  addProposal(w, { id: 'cross-1', path: 'projects/q/other.md', project_id: 's', content: '# Q\n\n别人的房间\n' });
+  addProposal(w, { id: 'ghost-1', path: 'projects/ghost/place.md', project_id: 'ghost' }, { unguarded: true });
+  const report = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+
+  assert.equal(report.status, 'done');
+  const byPath = new Map(report.listing.map((row) => [row.path, row]));
+  const own = byPath.get('projects/s/own.md')!;
+  assert.equal(own.outcome, 'commit', '默认挂载下自有房间不需要显式 grant');
+  assert.equal(own.pushed, true);
+  assert.equal(own.authorized, true);
+  assert.equal(git(w.repo, ['show', 'HEAD:projects/s/own.md']), '# 自有房间\n\n新的正文');
+  const shared = byPath.get('env/a.md')!;
+  assert.equal(shared.outcome, 'unknown_authorization', '共享目录仍要显式授权');
+  assert.equal(shared.authorized, false);
+  const cross = byPath.get('projects/q/other.md')!;
+  assert.equal(cross.outcome, 'unknown_authorization', '别人的房间永远不可写');
+  assert.match(cross.detail!, /跨项目房间/);
+  const ghost = byPath.get('projects/ghost/place.md')!;
+  assert.equal(ghost.outcome, 'unknown_authorization', '项目不存在就不能写');
+  assert.match(ghost.detail!, /项目已不存在/);
+  // Every refusal is sealed as redacted evidence, and the one that passed is not.
+  assert.deepEqual([report.accounting.pushed, report.accounting.handled, report.accounting.redacted], [1, 0, 3]);
+  assert.equal(readdirSync(join(migrationRoot(w), 'archive')).length, 3);
+  assert.equal(git(w.repo, ['rev-list', '--count', 'HEAD']), '2', '只有一条授权通过的提交');
 });

@@ -43,8 +43,9 @@ export const WIKI_HELP = `tycho wiki：查看与运维本机的 Wiki 知识库
                              把这个库推送到远端并核验远端 ref 确实持有该提交；
                              没有配置远端仓库时明确报告，退出码为 1
   tycho wiki migrate-v66 [--dry-run] [--json]
-                             离线把账本从 v65 升到 v66（先停服务）；--dry-run 只列脱敏清单，
-                             不碰账本也不碰 Git
+                             离线把账本从 v65 升到 v66（先停服务）：待提交提案按 v65 授权载入
+                             Git 或脱敏留证，收尾把页面索引与发布指针收敛到本次核验过的新提交；
+                             --dry-run 只列脱敏清单，不碰账本也不碰 Git
   tycho wiki help            这段说明
 
 除 migrate-v66 外都要求主机在跑：Wiki 归它保管，第二个进程同时写同一份工作副本与索引会让

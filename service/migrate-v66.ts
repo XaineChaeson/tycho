@@ -29,7 +29,7 @@ import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectHome } from './project-home.ts';
 import { ulid } from './ids.ts';
-import { findViolatedHumanLockedSection, parseWikiMarkdown, wikiPathRoom, wikiProjectMatches } from '../shared/wiki.ts';
+import { findViolatedHumanLockedSection, parseWikiMarkdown, wikiPathMatchesPrefixes, wikiPathRoom, wikiProjectMatches } from '../shared/wiki.ts';
 
 // The one DDL text for the v66 addition: `service/db.ts` splices it into the new-ledger schema, so a
 // fresh v66 ledger and a migrated one have exactly the same table and indexes.
@@ -53,6 +53,16 @@ const MIGRATION_DIR = 'wiki-migration-v66';
 const JOURNAL_DIR = 'journal';
 const ARCHIVE_DIR = 'archive';
 const BLOCKED_FILE = 'blocked.json';
+
+// The two versions this tool stands between. A report has to say which one it is describing — an
+// input version read before the step and a result version installed by it are different facts — and
+// `service/db.ts`'s own `SCHEMA_VERSION` is on the other side of a module cycle (it imports this
+// file), so the step names its target the way it names v65's retired columns: in its own words.
+const SOURCE_SCHEMA_VERSION = '65';
+const TARGET_SCHEMA_VERSION = '66';
+// The origin every commit this step makes carries in `wiki_commit`, and what the convergence below
+// looks for when a run is picked up again.
+const MIGRATION_ORIGIN = 'migrate-v66';
 
 // The columns v66 retires, named here in the words of v65 (a step is written in the words of the
 // version it leads to and never reads the running schema). `service/db.ts`'s new-ledger DDL removes
@@ -115,6 +125,9 @@ interface VaultRow {
   branch: string;
   remote_url: string | null;
   published_commit: string | null;
+  // The ledger's receipt for the last push it verified (v61 and later): read here so a run can tell
+  // "the index is behind" from "the push receipt is missing" (`convergeVaults`).
+  last_pushed_commit: string | null;
   default_access: string;
   default_path_prefixes_json: string;
   default_write_policy: string;
@@ -228,6 +241,24 @@ export interface V66VaultCheck {
   error: string | null;
 }
 
+// One vault's page index and published pointers, brought up to the commit this migration made and
+// verified — the last step of an offline run, because the ledger's own transaction drops
+// `wiki_proposal` but does not touch a vault's Git state (`service/wiki.ts` owns both).
+export interface V66Convergence {
+  vault_id: string;
+  repo_path: string;
+  // The `migrate-v66` commit this vault was converged to; the local branch HEAD by construction.
+  commit: string;
+  // Pages in the vault's index after the sync, and what the pointer held before it.
+  index_pages: number;
+  published_before: string | null;
+  // Whether this run also recorded the push receipt (`last_pushed_commit`): only a vault with a
+  // remote whose push was verified gets one, and a local-only vault never has a fake one.
+  push_recorded: boolean;
+  action: 'converged' | 'already_converged' | 'unavailable';
+  detail: string | null;
+}
+
 export interface V66MigrationReport {
   tool: 'tycho wiki migrate-v66';
   version: { from: 65; to: 66 };
@@ -237,11 +268,18 @@ export interface V66MigrationReport {
   dry_run: boolean;
   started_at: string;
   ended_at: string;
+  // The version the ledger is at when the report is read: the input version for a plan or an abort
+  // (65), and the installed one for a finished run (`done` / `already_migrated`, 66). An operator
+  // reading a success must see the version that is on disk, not the one the run started from.
   schema_version: string | null;
+  from_schema_version: string | null;
   ledger: { proposal_rows: number; vaults: number; grants: number; projects: number };
   listing: V66ProposalPlan[];
   grants: GrantPlan[];
   vaults: V66VaultCheck[];
+  // What an executed run had to do after the ledger step, one row per vault that carries a
+  // `migrate-v66` commit. Empty for a plan (`--dry-run`), which writes nothing.
+  convergence: V66Convergence[];
   // `pushed` in a plan is the projection of what the execute run would publish.
   accounting: { original: number; pushed: number; handled: number; redacted: number; local: number };
   blocked: { reason: string; at: string } | null;
@@ -460,55 +498,65 @@ function sealProposal(root: string, row: ProposalRow, extra: Partial<JournalEntr
 // here and here only.
 
 interface V65Access {
+  source: 'grant' | 'default_all';
   can_propose: boolean;
   path_prefixes: string[];
   own_room_prefix: string | null;
 }
 
-// Resolved exactly as `service/wiki.ts` resolved it before v66: the grant's own prefixes expanded
-// over `{project_slug}`, an `all_projects` vault's default prefixes unioned in, the project's own
-// room added when the vault's write rules name `projects/{project_slug}/`, and a grant with an
-// empty prefix list meaning "the whole vault". An empty list is what the retired whole-vault
+// Resolved exactly as `service/wiki.ts` resolved it before v66 (`effectiveProjectAccess`): the grant's
+// own prefixes expanded over `{project_slug}`, an `all_projects` vault's default prefixes unioned in, the project's own room added when the vault's write rules name `projects/{project_slug}/`, and a grant
+// with an empty prefix list meaning "the whole vault". An empty list is what the retired whole-vault
 // proposal right looked like — and it is why the backfill below cannot copy it into the new
 // `write_path_prefixes_json`, where empty means "no write grant at all".
-function v65Access(vault: VaultRow, grant: GrantRow | undefined): V65Access {
-  const projectId = grant ? String(grant.project_id) : '';
-  const expand = (list: readonly string[]): string[] => list.map((prefix) => prefix.replaceAll('{project_slug}', projectId));
+//
+// A vault mounted on every project (`all_projects`) answers for a project that has no grant row of
+// its own as `default_all`: the shared directories it may read, and its own room — the one place v65
+// let it write without a grant, because the room rule was the vault's and not the grant's. A write
+// judge that stopped at "no grant row" would refuse a write v65 accepted, which is why this returns
+// an access rather than null for that case. `null` is the honest "this project was never mounted".
+function v65Access(vault: VaultRow, grant: GrantRow | undefined, projectId: string): V65Access | null {
   const defaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
+  const expand = (list: readonly string[]): string[] => list.map((prefix) => prefix.replaceAll('{project_slug}', projectId));
   const defaultPrefixes = expand(parsePrefixJson(vault.default_path_prefixes_json));
-  const ownRoom = projectId !== '' && defaultAccess === 'all_projects'
+  const ownRoom = defaultAccess === 'all_projects'
       && parseWriteRules(vault.write_rules_json).some((rule) => rule.prefix === 'projects/{project_slug}/')
     ? `projects/${projectId}/`
     : null;
-  const grantPrefixes = grant ? expand(parsePrefixJson(grant.path_prefixes_json)) : [];
-  let effective: string[];
-  if (grantPrefixes.length === 0) effective = [];
-  else if (defaultAccess === 'all_projects') effective = defaultPrefixes.length === 0
-    ? []
-    : [...new Set([...defaultPrefixes, ...grantPrefixes])].sort();
-  else effective = grantPrefixes;
-  const withOwn = ownRoom !== null && effective.length !== 0 && !effective.includes(ownRoom)
-    ? [...effective, ownRoom].sort()
-    : effective;
-  return { can_propose: grant?.can_propose === 1, path_prefixes: withOwn, own_room_prefix: ownRoom };
+  // An empty prefix list means every path (`wikiPathMatchesPrefixes`), so naming a room there would
+  // narrow the scope instead of widening it.
+  const withOwnRoom = (prefixes: string[]): string[] =>
+    ownRoom === null || prefixes.length === 0 || prefixes.includes(ownRoom) ? prefixes : [...prefixes, ownRoom].sort();
+  if (grant) {
+    const grantPrefixes = expand(parsePrefixJson(grant.path_prefixes_json));
+    const effective = grantPrefixes.length === 0
+      ? []
+      : defaultAccess === 'all_projects'
+        ? (defaultPrefixes.length === 0 ? [] : [...new Set([...defaultPrefixes, ...grantPrefixes])].sort())
+        : grantPrefixes;
+    return { source: 'grant', can_propose: grant.can_propose === 1, path_prefixes: withOwnRoom(effective), own_room_prefix: ownRoom };
+  }
+  if (defaultAccess === 'all_projects') {
+    return { source: 'default_all', can_propose: false, path_prefixes: withOwnRoom(defaultPrefixes), own_room_prefix: ownRoom };
+  }
+  return null;
 }
 
 // The v65 `writeAccess`: a proposal with no project was an owner/console write and was authorized;
-// one with a project needed the grant's write right for that path, and no grant ever reached another
-// project's room.
+// one with a project needed the write right v65's own `writablePrefixes` granted it — the grant's
+// prefixes when `can_propose` was set, and its own room otherwise — and no path ever reached another
+// project's room. Every refusal that is not one of those two keeps its own reason, so a report says
+// which question was answered no.
 function mayWriteV65(vault: VaultRow, grant: GrantRow | undefined, projectId: string | null, path: string, projectExists: boolean): { ok: boolean; reason: string } {
   if (projectId === null || projectId === '') return { ok: true, reason: '' };
   if (!projectExists) return { ok: false, reason: '项目已不存在' };
-  if (!grant) return { ok: false, reason: '没有这个项目的授权' };
-  const access = v65Access(vault, grant);
+  const access = v65Access(vault, grant, projectId);
+  if (!access) return { ok: false, reason: '没有这个项目的授权' };
   const prefixes = access.can_propose ? access.path_prefixes : (access.own_room_prefix === null ? null : [access.own_room_prefix]);
   if (prefixes === null) return { ok: false, reason: '这个项目的授权不含写权' };
   const room = wikiPathRoom(path);
   if (room !== null && room !== projectId) return { ok: false, reason: '跨项目房间永远不可写' };
-  if (prefixes.length === 0) return { ok: true, reason: '' };
-  const norm = path.replace(/\\/g, '/').replace(/^\/+/, '');
-  const matches = prefixes.some((prefix) => (prefix.endsWith('/') ? norm.startsWith(prefix) : norm === prefix));
-  return matches ? { ok: true, reason: '' } : { ok: false, reason: '授权前缀未覆盖这个路径' };
+  return wikiPathMatchesPrefixes(path, prefixes) ? { ok: true, reason: '' } : { ok: false, reason: '授权前缀未覆盖这个路径' };
 }
 
 // The new value of `write_path_prefixes_json` for one grant. Two rules never bend: a read-only grant
@@ -525,7 +573,10 @@ function planGrant(vault: VaultRow | undefined, grant: GrantRow, projectExists: 
     read_prefixes: read, write_path_prefixes: [], outcome: 'read_only', corrections: [],
   };
   if (!vault || !projectExists || grant.can_propose !== 1) return base;
-  const access = v65Access(vault, grant);
+  // A grant row always resolves an access (only "no grant and not mounted on every project" answers
+  // null), so this is the shape's own guarantee rather than a case to report.
+  const access = v65Access(vault, grant, String(grant.project_id));
+  if (access === null) return { ...base, outcome: 'no_writable_prefix' };
   if (read.length === 0) return { ...base, outcome: 'whole_vault_right_retired' };
   const kept: string[] = [];
   for (const prefix of access.path_prefixes) {
@@ -681,13 +732,18 @@ CREATE INDEX IF NOT EXISTS wiki_page_by_path ON wiki_page(vault_id, path);`);
       commit.operation_key, commit.reverts_sha, commit.summary, JSON.stringify(commit.paths));
   }
   conn.exec('DROP TABLE v66_page_stage;\nDROP TABLE v66_vault_stage;');
-  if (conn.prepare('PRAGMA foreign_key_check').all().length !== brokenBefore) throw new Error('重建 Wiki 表后有引用对不上了，升级没有提交');
+  // The invariant is "this rebuild broke nothing": a violation that was already there — a row whose
+  // `project_id` names a project that is gone, written by a program with enforcement off — is not
+  // this step's to fix, and dropping `wiki_proposal` can only remove one. An *increase* is the
+  // failure this guards, which is why the comparison is one-sided.
+  const brokenAfter = conn.prepare('PRAGMA foreign_key_check').all().length;
+  if (brokenAfter > brokenBefore) throw new Error('重建 Wiki 表后有引用对不上了，升级没有提交');
 }
 
 function journalToCommit(entry: JournalEntry): CommitBackfill {
   return {
     vault_id: entry.vault_id, commit_sha: String(entry.commit), parent_sha: entry.parent_sha, at: entry.sealed_at,
-    actor_ref: entry.project_id ?? entry.marker, origin: 'migrate-v66', operation_key: entry.operation_key,
+    actor_ref: entry.project_id ?? entry.marker, origin: MIGRATION_ORIGIN, operation_key: entry.operation_key,
     reverts_sha: null, summary: entry.summary, paths: [entry.path],
   };
 }
@@ -798,6 +854,15 @@ function git(repo: string | null, args: readonly string[]): GitResult {
 
 function resolveCommit(repo: string, ref: string): string | null {
   if (!COMMIT_HEX.test(ref)) return null;
+  const out = git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  const sha = out.ok ? out.out.trim() : '';
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+// A ref — a branch name, `HEAD` — resolved to a commit: `resolveCommit` above deliberately answers
+// only for a hex commit (it is used on `base_commit`), so a branch the ledger names needs its own
+// step.
+function resolveRef(repo: string, ref: string): string | null {
   const out = git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const sha = out.ok ? out.out.trim() : '';
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
@@ -1032,6 +1097,15 @@ function claimCommit(repo: string, marker: string, knownCommit: string | null, h
   return null;
 }
 
+// The first parent of a commit already in the repository, or null when it is a root commit. A claim
+// reads it from the object rather than from the journal, because the journal write is exactly the
+// step the crash lost (`claimCommit` above finds the commit by its trailer for the same reason).
+function commitParent(repo: string, commit: string): string | null {
+  const out = git(repo, ['rev-parse', '--verify', '--quiet', `${commit}^1`]);
+  const sha = out.ok ? out.out.trim() : '';
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
 function writePageFile(repo: string, path: string, content: string): void {
   let target = repo;
   for (const segment of path.split('/')) {
@@ -1098,12 +1172,23 @@ function pushAndVerify(repo: string, remoteUrl: string, branch: string, commit: 
 
 // ---- the offline pre-flight and execute ------------------------------------
 
+// What an earlier run of this step already committed, so a run that finds the ledger at v66 can
+// still finish the convergence it was interrupted in: read from `wiki_commit` (written when the
+// table exists) rather than from the journal, which is the record a crash may have lost.
+interface MigrationCommit {
+  vault_id: string;
+  commit_sha: string;
+  at: string;
+  operation_key: string | null;
+}
+
 interface ReadLedger {
   schemaVersion: string | null;
   proposals: ProposalRow[];
   grants: GrantRow[];
   vaults: VaultRow[];
   projects: Set<string>;
+  migrationCommits: MigrationCommit[];
 }
 
 async function readStoppedLedger(dbPath: string): Promise<ReadLedger> {
@@ -1111,14 +1196,125 @@ async function readStoppedLedger(dbPath: string): Promise<ReadLedger> {
   using conn = openStoppedLedger(dbPath);
   const version = conn.prepare(`SELECT value_json FROM setting WHERE key = 'schema_version'`).get() as unknown as { value_json: string } | undefined;
   const has = (name: string): boolean => conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
-  const plain = <T>(sql: string): T[] => (conn.prepare(sql).all() as unknown as Record<string, unknown>[]).map((row) => ({ ...row }) as T);
+  const plain = <T>(sql: string, ...params: readonly string[]): T[] =>
+    (conn.prepare(sql).all(...params) as unknown as Record<string, unknown>[]).map((row) => ({ ...row }) as T);
   return {
     schemaVersion: version ? String(version.value_json) : null,
     proposals: has('wiki_proposal') ? plain<ProposalRow>('SELECT * FROM wiki_proposal ORDER BY vault_id, path, created_at, id') : [],
     grants: has('wiki_grant') ? plain<GrantRow>('SELECT * FROM wiki_grant ORDER BY vault_id, project_id') : [],
     vaults: has('wiki_vault') ? plain<VaultRow>('SELECT * FROM wiki_vault ORDER BY id') : [],
     projects: new Set((has('project') ? plain<{ id: string }>('SELECT id FROM project') : []).map((row) => String(row.id))),
+    migrationCommits: has('wiki_commit')
+      ? plain<MigrationCommit>('SELECT vault_id, commit_sha, at, operation_key FROM wiki_commit WHERE origin = ? ORDER BY vault_id, at, commit_sha', MIGRATION_ORIGIN)
+      : [],
   };
+}
+
+// Who the migration is, in the ledger's own words: the audit rows it writes name this actor.
+const MIGRATION_CTX = { actor: 'migration' };
+
+// The proof that a remote held a commit is the journal entry `pushAndVerify` wrote before the ledger
+// step could run; a receipt is recorded only where that proof exists, and a vault with no remote
+// never gets one (`service/wiki.ts` records `last_pushed_commit` only for a verified push).
+function journalPushed(root: string | null, operationKey: string | null): boolean {
+  if (root === null || operationKey === null || !operationKey.startsWith('v65-proposal:')) return false;
+  return readJournalEntry(root, opaqueFromMarker(operationKey))?.pushed === true;
+}
+
+// The last step of an executed run: the page index and the published pointers of every vault this
+// migration committed to are brought up to the commit it made and verified.
+//
+// Leaving them at the pre-migration snapshot would make the default read answer the old tree —
+// `service/wiki.ts` reads a vault at `published_commit` through the `wiki_page` index — until a
+// patrol happened to run, six hours by default (`service/settings.ts`), which is why the step has to
+// finish the job it started rather than hand it to the next patrol.
+//
+// The sync is the service's own (`syncVault`, aimed at a commit, which skips the fetch it would do
+// without one): no remote traffic, no push, and idempotent — a vault that already agrees is not
+// touched at all, so a rerun of a finished migration writes nothing.
+async function convergeVaults(
+  options: V66MigrationOptions,
+  commits: readonly MigrationCommit[],
+  vaults: readonly VaultRow[],
+  root: string | null,
+): Promise<V66Convergence[]> {
+  if (commits.length === 0) return [];
+  const byVault = new Map(vaults.map((vault) => [String(vault.id), vault]));
+  // The newest commit this migration made in each vault: its own commits are consecutive, so the
+  // last one is the tree its branch holds.
+  const targets = new Map<string, MigrationCommit>();
+  for (const commit of commits) {
+    const held = targets.get(commit.vault_id);
+    if (held === undefined || String(commit.at) >= String(held.at)) targets.set(commit.vault_id, commit);
+  }
+  const entries = new Map<string, V66Convergence>();
+  const owed: Omit<V66Convergence, 'action' | 'detail'>[] = [];
+  for (const [vaultId, target] of targets) {
+    const vault = byVault.get(vaultId);
+    const repoPath = vault === undefined ? '' : String(vault.repo_path);
+    const base = {
+      vault_id: vaultId,
+      repo_path: repoPath,
+      commit: String(target.commit_sha),
+      index_pages: 0,
+      published_before: vault === undefined ? null : vault.published_commit,
+      push_recorded: false,
+    };
+    if (vault === undefined || !existsSync(repoPath)) {
+      entries.set(vaultId, { ...base, action: 'unavailable', detail: '账本里找不到这个知识库的仓库' });
+      continue;
+    }
+    // The commit has to sit on the branch this vault publishes, or converging would index a tree
+    // the vault's own branch does not hold.
+    const head = resolveRef(repoPath, String(vault.branch) || 'HEAD');
+    const onBranch = head !== null
+      && (String(target.commit_sha) === head || git(repoPath, ['merge-base', '--is-ancestor', String(target.commit_sha), head]).ok);
+    if (!onBranch) {
+      entries.set(vaultId, { ...base, action: 'unavailable', detail: `这条迁移提交不在发布分支上（分支 HEAD ${head === null ? '读不到' : head.slice(0, 8)}）` });
+      continue;
+    }
+    const push = vault.remote_url !== null && journalPushed(root, target.operation_key);
+    const agrees = String(target.commit_sha) === (vault.published_commit ?? '')
+      && (!push || String(target.commit_sha) === (vault.last_pushed_commit ?? ''));
+    if (agrees) {
+      entries.set(vaultId, { ...base, action: 'already_converged', detail: null });
+      continue;
+    }
+    owed.push({ ...base, push_recorded: push });
+  }
+  if (owed.length === 0) return [...entries.values()];
+  const { openLedger } = await import('./ledger.ts');
+  const ledger = openLedger(options.dbPath, {
+    ...(options.projectHome === undefined ? {} : { projectHome: options.projectHome }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  });
+  try {
+    for (const item of owed) {
+      try {
+        // An index already at this commit means only the push receipt was lost with the crash.
+        const indexPages = item.published_before === item.commit
+          ? ledger.wiki.listPageRefs(item.vault_id, { readScope: 'vault', includeDeprecated: true }).length
+          : (await ledger.wiki.syncVault(item.vault_id, MIGRATION_CTX, item.commit)).indexed;
+        if (item.push_recorded) await ledger.wiki.recordVerifiedPush(item.vault_id, item.commit, MIGRATION_CTX);
+        entries.set(item.vault_id, { ...item, index_pages: indexPages, action: 'converged', detail: null });
+      } catch (error) {
+        entries.set(item.vault_id, { ...item, action: 'unavailable', detail: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  } finally {
+    ledger.close();
+  }
+  return [...entries.values()];
+}
+
+// A run converges only once the ledger is at v66: the pointers it converges live in the v66 shape,
+// and the commits it looks for are the ones this step wrote to `wiki_commit`. Read after the step,
+// so an earlier run's commits are found too — which is what lets a rerun finish a convergence the
+// process was interrupted in.
+async function convergeAfterStep(options: V66MigrationOptions, root: string | null): Promise<V66Convergence[]> {
+  const after = await readStoppedLedger(options.dbPath);
+  if (after.schemaVersion !== TARGET_SCHEMA_VERSION) return [];
+  return convergeVaults(options, after.migrationCommits, after.vaults, root);
 }
 
 // The scan the four guardrails use, taken from the one place that owns it (`service/wiki.ts`).
@@ -1207,10 +1403,12 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
     started_at: startedAt,
     ended_at: startedAt,
     schema_version: null,
+    from_schema_version: null,
     ledger: { proposal_rows: 0, vaults: 0, grants: 0, projects: 0 },
     listing: [],
     grants: [],
     vaults: [],
+    convergence: [],
     accounting: { original: 0, pushed: 0, handled: 0, redacted: 0, local: 0 },
     blocked: null,
     warnings: [],
@@ -1228,16 +1426,32 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
   const stale = readBlocked(root);
   if (stale) report.blocked = { reason: stale.reason, at: stale.at };
   report.schema_version = ledger.schemaVersion;
+  report.from_schema_version = ledger.schemaVersion;
   report.ledger = {
     proposal_rows: ledger.proposals.length, vaults: ledger.vaults.length, grants: ledger.grants.length, projects: ledger.projects.size,
   };
   report.accounting.original = ledger.proposals.length;
-  if (ledger.schemaVersion === '66') {
-    report.status = 'already_migrated';
-    report.warnings.push('账本已经是 v66，没有可迁移的提案流程');
+  if (ledger.schemaVersion === TARGET_SCHEMA_VERSION) {
+    // Already at v66: the only work left is a convergence an earlier run was interrupted in. It
+    // writes nothing when everything agrees, and the ledger's version is the fact the operator reads
+    // either way — which is why the status names what was left to do, not what happened to the
+    // schema.
+    report.schema_version = TARGET_SCHEMA_VERSION;
+    const converged = execute ? await convergeVaults(options, ledger.migrationCommits, ledger.vaults, root) : [];
+    report.convergence = converged;
+    const owed = converged.filter((entry) => entry.action === 'converged').length;
+    if (execute && owed > 0) {
+      report.status = 'done';
+      report.warnings.push(`账本已经是 v66：这次只补齐了 ${owed} 个知识库的页面索引与发布指针（上一次收尾被打断过）`);
+    } else {
+      report.status = 'already_migrated';
+      report.warnings.push('账本已经是 v66，没有可迁移的提案流程');
+    }
+    if (execute) report.convergence.filter((entry) => entry.action === 'unavailable')
+      .forEach((entry) => report.warnings.push(`知识库 ${entry.vault_id} 的索引没能收敛：${entry.detail ?? ''}`));
     return finish();
   }
-  if (ledger.schemaVersion !== '65') {
+  if (ledger.schemaVersion !== SOURCE_SCHEMA_VERSION) {
     report.status = 'unsupported';
     report.warnings.push(`这个账本版本是 ${ledger.schemaVersion ?? '未知'}：v66 迁移只接 v65，先让服务或升级流程把它带到 v65`);
     return finish();
@@ -1323,7 +1537,12 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
         // The tree this row's successors are judged against has moved.
         check.head = made.sha;
       } else {
+        // A rerun claims the commit an earlier run already made and verified. It still has to record
+        // which commit that one extends: the audit row is what makes a commit readable in history, and
+        // a claimed commit whose parent was lost with the journal would be a root nobody can place.
+        // Read from Git — the object is the authority, not the journal whose write is what crashed.
         entry.commit = claimed;
+        entry.parent_sha = commitParent(vault.repo_path, claimed);
       }
       writeJournalEntry(root, entry);
       plan.commit = entry.commit;
@@ -1380,9 +1599,19 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
     ? { projectHome: options.projectHome, log: options.log }
     : { log: options.log });
   db.close();
+  // The schema switch is done and the commits are made and verified; what is left is the state the
+  // service derives from them — a vault's page index and its published pointers (`convergeVaults`).
+  report.schema_version = TARGET_SCHEMA_VERSION;
+  report.convergence = await convergeAfterStep(options, root);
   report.status = 'done';
   report.blocked = null;
   report.warnings.push('账本已在一笔事务里安装 v66：wiki_proposal 与旧列已删除，wiki_commit 已回填');
+  const converged = report.convergence.filter((entry) => entry.action === 'converged');
+  if (converged.length > 0) {
+    report.warnings.push(`${converged.length} 个知识库的页面索引与发布指针已收敛到这次核验过的新提交；默认读路径无需先跑巡检`);
+  }
+  report.convergence.filter((entry) => entry.action === 'unavailable')
+    .forEach((entry) => report.warnings.push(`知识库 ${entry.vault_id} 的索引没能收敛：${entry.detail ?? ''}；修好后重跑 tycho wiki migrate-v66 补齐`));
   (options.log ?? (() => {}))(`v65 → v66 迁移完成：原 ${report.accounting.original} 条提案，推送 ${report.accounting.pushed}、已处理 ${report.accounting.handled}、脱敏留证 ${report.accounting.redacted}`);
   return finish();
 }
@@ -1414,15 +1643,24 @@ export function formatV66MigrationReport(report: V66MigrationReport): string[] {
     already_migrated: '账本已是 v66',
     unsupported: '这个账本不能这样迁移',
   };
+  const from = report.from_schema_version ?? '未知';
+  const at = report.schema_version ?? '未知';
+  const versions = from === at ? `版本 ${at}` : `版本 ${from} → ${at}`;
   const lines: string[] = [
     `tycho wiki migrate-v66：${status[report.status]}`,
-    `账本 ${report.db_path}（版本 ${report.schema_version ?? '未知'}）；原 wiki_proposal ${report.accounting.original} 条，知识库 ${report.ledger.vaults} 个，授权 ${report.ledger.grants} 条`,
+    `账本 ${report.db_path}（${versions}）；原 wiki_proposal ${report.accounting.original} 条，知识库 ${report.ledger.vaults} 个，授权 ${report.ledger.grants} 条`,
     `对账：已推送 ${report.accounting.pushed} + 已处理 ${report.accounting.handled} + 脱敏留证 ${report.accounting.redacted} = ${report.accounting.original}`,
     `迁移日志：${report.journal_dir ?? '（不可用）'}`,
   ];
   if (report.blocked) lines.push(`中止原因：${report.blocked.reason}`);
   for (const check of report.vaults) {
     lines.push(`知识库 ${check.vault_id}：${check.usable ? '工作副本干净、分支与远端都可快进' : `不可用——${check.error}`}（${check.repo_path}，远端 ${check.remote_url ?? '无'}）`);
+  }
+  for (const entry of report.convergence) {
+    const what = entry.action === 'converged'
+      ? `已收敛到 ${entry.commit.slice(0, 8)}（索引 ${entry.index_pages} 页${entry.push_recorded ? '，已记推送回执' : ''}${entry.published_before === null ? '' : `，原发布提交 ${entry.published_before.slice(0, 8)}`}）`
+      : entry.action === 'already_converged' ? '索引与发布指针已经是这次的新提交，不用动' : `没能收敛：${entry.detail ?? ''}`;
+    lines.push(`  ${entry.action} 知识库 ${entry.vault_id}${what}`);
   }
   for (const grant of report.grants) {
     lines.push(`授权 ${grant.vault_id}/${grant.project_id}：可写前缀 ${JSON.stringify(grant.write_path_prefixes)}（${grant.outcome}${grant.corrections.length ? '；' + grant.corrections.join('；') : ''}）`);
