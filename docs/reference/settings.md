@@ -158,7 +158,7 @@ Tycho 的全部运行配置均保存在主机账本中，通过控制台 **「�
 | `policy.breakerAgentOriginLimit` | 同作用域同来源速率熔断上限 | integer | `120` | 即时 / 下次生效 | 同一作用域与同一来源在速率窗口内触发熔断的接纳条数上限（默认 60 秒内 120 条）。 |
 | `policy.breakerFailureWindowMs` | 硬熔断技术失败统计窗口 | duration (minutes) | `10m` (600000 ms) | 即时 / 下次生效 | 双路硬熔断统计连续已结算技术失败的滑动窗口时长（默认 10 分钟）。 |
 | `policy.breakerFailureLimit` | 连续技术失败熔断上限 | integer | `5` | 即时 / 下次生效 | 同一作用域在技术失败窗口内累计多少次已结算技术失败后触发熔断（默认 5 次）。 |
-| `policy.breakerProbeTimeoutMs` | 半开试探租约超时 | duration (minutes) | `5m` (300000 ms) | 即时 / 下次生效 | 硬熔断进入半开态后，单次试探租约超过该时长仍未结算时自动重新熔断并升级冷却阶梯。 |
+| `policy.breakerProbeTimeoutMs` | 半开试探租约超时 | duration (minutes) | `15m` (900000 ms) | 即时 / 下次生效 | 硬熔断进入半开态后，单次试探租约超过该时长仍未结算时自动重新熔断并升级冷却阶梯。 |
 
 ## 知识
 

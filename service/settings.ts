@@ -904,7 +904,7 @@ export const SETTINGS = {
   'policy.breakerProbeTimeoutMs': {
     group: RUNS, title: '半开试探租约超时', type: 'duration', unit: 'minutes', visibility: 'internal',
     help: '硬熔断进入半开态后，单次试探租约超过该时长仍未结算时自动重新熔断并升级冷却阶梯。',
-    default: 5 * MINUTE_MS, min: 10 * SECOND_MS, max: HOUR_MS,
+    default: 15 * MINUTE_MS, min: 10 * SECOND_MS, max: HOUR_MS,
   },
 } as const satisfies Record<string, Definition>;
 

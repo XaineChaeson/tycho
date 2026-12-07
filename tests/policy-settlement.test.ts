@@ -695,6 +695,9 @@ test('dual hard circuit breaker: 60s rate ceiling commits open + single interrup
   // (7) lost not_started — operational cancellation, not crash!
   r = makeRun(failTask.id);
   f.ledger.settleRun(r.id, null, null, { kind: 'lost', lost: { basis: 'not_started' } });
+  // (8) lost seen — expected machine/network loss governed by `run.maxLostContinuations`, not crash!
+  r = makeRun(failTask.id);
+  f.ledger.settleRun(r.id, null, null, { kind: 'lost', lost: { basis: 'seen' } });
 
   const failScope = { agentId: agentIdFor(failProj), origin: 'owner' as EventOrigin, budgetKey: budgetKeyForScope(failProj) };
   const snapAfterNonTech = f.ledger.policy.breakerStateOf(failScope, () => clockMs);

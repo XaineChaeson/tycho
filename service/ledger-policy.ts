@@ -277,12 +277,13 @@ export function classifyRunEnd(input: RunEndClassificationInput): RunEnd {
   }
   if (exitKind === 'lost') {
     const basis = opts.lost?.basis ?? 'seen';
-    if (basis === 'seen' || basis === 'presumed') {
-      return { kind: 'technical_failure', reason: 'executor_crash' };
-    }
-    // `not_started` (e.g. pause epoch or upload backoff), `removed`, `abandoned`, `superseded`
-    // are operational/lifecycle cancellations rather than executor technical failures.
-    return { kind: 'non_technical_end', reason: 'owner_cancel' };
+    // Machine/network disappearance (`seen` / `presumed`) is expected infrastructure loss bounded
+    // by `run.maxLostContinuations`; `not_started`, `removed`, `abandoned`, and `superseded` are
+    // operational lifecycle cancellations. None is an observed executor technical failure.
+    return {
+      kind: 'non_technical_end',
+      reason: basis === 'seen' || basis === 'presumed' ? 'network_recovery_retry' : 'owner_cancel',
+    };
   }
   if (exitKind === 'failed') {
     if (opts.workerNotStartedPhase === 'executor' || opts.workerNotStartedPhase === 'launch') {
@@ -316,11 +317,43 @@ export function classifyRunEnd(input: RunEndClassificationInput): RunEnd {
 
 export function createLedgerPolicy(db: Db, options: LedgerPolicyOptions = {}) {
   const defaultClock: Clock = options.clock ?? Date.now;
-  const eventStore: LedgerEventStore = createLedgerEventStore(db.sqlite, { clock: defaultClock });
-  const breakerStore: LedgerBreakerStore = createLedgerBreakerStore(db.sqlite);
-  // Keep a direct handle wired through `createLedgerCircuitBreaker` for standard transactional calls
-  // while reading live breaker tunables on each operation so runtime setting changes apply immediately.
-  const defaultBreaker = createLedgerCircuitBreaker(db.sqlite, DEFAULT_BREAKER_CONFIG, defaultClock);
+  // `Db` replaces `db.sqlite` on `reopen()` (degraded recovery / restore). Rebind stores lazily
+  // whenever the underlying handle swaps so no caller ever touches a closed `DatabaseSync`.
+  let boundSqlite = db.sqlite;
+  let rawEventStore: LedgerEventStore = createLedgerEventStore(boundSqlite, { clock: defaultClock });
+  let rawBreakerStore: LedgerBreakerStore = createLedgerBreakerStore(boundSqlite);
+  let rawDefaultBreaker = createLedgerCircuitBreaker(boundSqlite, DEFAULT_BREAKER_CONFIG, defaultClock);
+
+  const ensureBound = () => {
+    const live = db.sqlite;
+    if (boundSqlite !== live) {
+      boundSqlite = live;
+      rawEventStore = createLedgerEventStore(live, { clock: defaultClock });
+      rawBreakerStore = createLedgerBreakerStore(live);
+      rawDefaultBreaker = createLedgerCircuitBreaker(live, DEFAULT_BREAKER_CONFIG, defaultClock);
+    }
+    return {
+      sqlite: boundSqlite,
+      eventStore: rawEventStore,
+      breakerStore: rawBreakerStore,
+      defaultBreaker: rawDefaultBreaker,
+    };
+  };
+
+  const eventStore: LedgerEventStore = new Proxy({} as LedgerEventStore, {
+    get(_target, prop) {
+      const store = ensureBound().eventStore;
+      const value = Reflect.get(store, prop, store);
+      return typeof value === 'function' ? value.bind(store) : value;
+    },
+  });
+  const breakerStore: LedgerBreakerStore = new Proxy({} as LedgerBreakerStore, {
+    get(_target, prop) {
+      const store = ensureBound().breakerStore;
+      const value = Reflect.get(store, prop, store);
+      return typeof value === 'function' ? value.bind(store) : value;
+    },
+  });
 
   const breakerConfigNow = (): Partial<BreakerConfig> => ({
     ...DEFAULT_BREAKER_CONFIG,
@@ -329,7 +362,7 @@ export function createLedgerPolicy(db: Db, options: LedgerPolicyOptions = {}) {
 
   const breakerFor = (clock: Clock = defaultClock) => {
     const cfg = options.breakerConfig?.();
-    if (cfg === undefined && clock === defaultClock) return defaultBreaker;
+    if (cfg === undefined && clock === defaultClock) return ensureBound().defaultBreaker;
     const inner = createCircuitBreaker(breakerStore, breakerConfigNow(), clock);
     return {
       beginEffect: (req: Parameters<typeof inner.beginEffect>[0]) => withWriteTransaction(db.sqlite, () => inner.beginEffect(req)),
