@@ -251,13 +251,13 @@ export function parseProjectDispatchConfig(raw: string | null | undefined, tiers
 //   3. Legacy executor-wide logical key (`executor:<executor>`)
 // Unmentioned logical keys default to slot 2 (safe fallback) so newly added accounts work
 // immediately without unexpectedly hijacking P1.
-export function slotForLogin(
+export function slotMatch(
   login: SlotLoginLike,
   tierSlots: TierDispatchSlots | undefined,
   extraKeys: readonly string[] = [],
   tier?: TierId | null,
-): 1 | 2 | 'off' | undefined {
-  if (!tierSlots) return undefined;
+): { slot: 1 | 2 | 'off' | undefined; key: string | null } {
+  if (!tierSlots) return { slot: undefined, key: null };
   const candidates: string[] = [login.id];
   for (const key of extraKeys) {
     if (key && !candidates.includes(key)) candidates.push(key);
@@ -269,11 +269,27 @@ export function slotForLogin(
     if (!candidates.includes(broad)) candidates.push(broad);
   }
   for (const key of candidates) {
-    if (tierSlots.off.includes(key)) return 'off';
-    if (tierSlots.p1.includes(key)) return 1;
-    if (tierSlots.p2.includes(key)) return 2;
+    if (tierSlots.off.includes(key)) return { slot: 'off', key };
+    if (tierSlots.p1.includes(key)) return { slot: 1, key };
+    if (tierSlots.p2.includes(key)) return { slot: 2, key };
   }
-  return 2;
+  return { slot: 2, key: null };
+}
+
+// Resolve the effective tier content first, including light's fallback to standard.
+export function dispatchSlotIdentity(login: SlotLoginLike, identity: SlotIdentityLike | undefined, tier: TierId | null, tierValue?: { text?: string }) {
+  const route = effectiveRouteOfLogin({ routeLabel: identity?.routeLabel, tiers: tier ? { [tier]: tierValue } : login.tiers }, tier);
+  return { ...login, route };
+}
+
+export function matchDispatchSlot(login: SlotLoginLike, slots: TierDispatchSlots | undefined, all: readonly SlotLoginLike[],
+  identityOf: (id: string) => SlotIdentityLike | undefined, tier: TierId | null, tierValue?: { text?: string }) {
+  const scoped = dispatchSlotIdentity(login, identityOf(login.id), tier, tierValue);
+  return slotMatch(scoped, slots, slots ? equivalentSlotKeys(login, all, identityOf, tier) : [], tier);
+}
+
+export function slotForLogin(login: SlotLoginLike, slots: TierDispatchSlots | undefined, extraKeys: readonly string[] = [], tier?: TierId | null) {
+  return slotMatch(login, slots, extraKeys, tier).slot;
 }
 
 // Derive a clean default P1/P2 slot view from configured slots (with smooth inheritance from

@@ -2,13 +2,61 @@
 // reverse proxies and LLM gateways use: an ordered list of fallbacks, a member that
 // failed sits out for a while and is then let one request through to try, and among
 // those that can take work the order is kept without letting the first one queue alone.
-// Everything here is decided from facts handed in: nothing is read, nothing is asked.
-import { resolveTaskTier } from '../shared/tiers.ts';
+// Candidate facts come from the local ledger and login store. Picking never probes or writes.
+import { resolveTaskTier, resolveTier, type TierId } from '../shared/tiers.ts';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { Wait } from '../shared/labels.ts';
 import { parseReviewOf } from './review.ts';
 import type { OutReason } from '../shared/review.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
+import type { Ledger, TaskRow } from './ledger.ts';
+import { loginRefused } from './ledger.ts';
+import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
+import { matchDispatchSlot, quotaPressureOf, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+
+// One read of occupancy and subscription facts for a set of logins. Peer readings may
+// contribute to a verified subscription without exposing the peer to the caller.
+export function loginStandings(ledger: Ledger, store: LoginStore, candidates: readonly Login[], projectId: string | null,
+  at: number, tier: TierId | null = null, slots?: TierDispatchSlots, except?: string) {
+  const all = store.list();
+  const states = ledger.loginStates();
+  const counts = ledger.loginOccupancy(candidates.map(login => login.id), projectId, except);
+  const peers = quotaPeersOf(all.map(login => {
+    const state = states.get(login.id);
+    return { executor: login.executor, state, route: quotaRouteOf(login, state, tier) };
+  }), at);
+  return candidates.map(login => {
+    const state = states.get(login.id);
+    const quota = peers.of(login.executor, state, quotaRouteOf(login, state, tier));
+    const q = quotaPressureOf(quota.windows, at);
+    const match = matchDispatchSlot(login, slots, all, id => states.get(id)?.identity, tier, tier ? resolveTier(tier, login)?.value : undefined);
+    const count = counts.get(login.id);
+    return {
+      id: login.id, executor: login.executor, login, match, quota, quota_kind: q.kind,
+      active: count?.active_runs_global ?? 0, active_runs_project: count?.active_runs_project ?? 0,
+      maxRuns: login.maxRuns, restUntil: quota.restUntil, pressure: q.pressure, usage: q.peakUsage,
+      slot: match.slot === 'off' ? undefined : match.slot,
+      credentialMissing: login.credential === 'missing',
+      credentialRejected: loginRefused(state, ledger.accountCredentialRef(login.id)),
+    };
+  });
+}
+
+// Match the stored matrix against all verified identities. Only authorized candidates
+// are returned; a pin bypasses slot priority, as it does at Run creation.
+export function taskCandidates(ledger: Ledger, store: LoginStore, task: TaskRow) {
+  const failover = ledger.earlyFailoverPlacement(task);
+  const allowed = failover?.loginIds ?? ledger.loginPool(task).ids;
+  if (task.login_id !== null && !allowed.includes(task.login_id)) return [];
+  const raw = candidateLogins(task, allowed, store, ledger.loginOrder(task.tier, task.project_id));
+  if (task.login_id !== null || !task.tier) return raw;
+  const slots = ledger.taskDispatchPolicy(task.tier, task.project_id).slots;
+  if (!slots) return raw;
+  const all = store.list();
+  const states = ledger.loginStates();
+  return raw.filter(login => matchDispatchSlot(login, slots, all, id => states.get(id)?.identity, task.tier,
+    resolveTaskTier(task, login)?.value).slot !== 'off');
+}
 
 export type { Wait } from '../shared/labels.ts';
 
@@ -64,8 +112,20 @@ const preferred = (pool: readonly Candidate[], prefer: string | undefined): read
   return matching.length > 0 ? matching : pool;
 };
 
+export const nearQuotaLimit = (candidate: Candidate, warnAt: number): boolean =>
+  candidate.usage !== undefined && candidate.usage >= warnAt;
+
 // Whether a login could be given a Run at all right now.
-export const usable = (candidate: Candidate, now: number): boolean => !candidate.credentialRejected && !candidate.credentialMissing && !resting(candidate, now) && !full(candidate) && !candidate.noMachine;
+export function blockedBy(candidate: Candidate, now: number) {
+  if (candidate.credentialMissing) return 'missing_credential';
+  if (candidate.credentialRejected) return 'rejected';
+  if (resting(candidate, now)) return 'resting';
+  if (full(candidate)) return 'full';
+  if (candidate.noMachine) return 'no_machine';
+  return null;
+}
+
+export const usable = (candidate: Candidate, now: number): boolean => blockedBy(candidate, now) === null;
 
 // `candidates` are in the order to try them in — the tier's global order, or a group of it
 // (roles-and-tiers.md). The answer is the login to try, or what the Task is waiting for
@@ -106,7 +166,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt,
       }
       return best;
     };
-    const isFresh = (candidate: Candidate): boolean => !(candidate.usage !== undefined && candidate.usage >= warnAt);
+    const isFresh = (candidate: Candidate): boolean => !nearQuotaLimit(candidate, warnAt);
     // The slot that wins is decided first and unchanged: the preference only picks inside it,
     // so a Task that asks for an executor which has fallen to P2 still waits for P1's turn.
     for (const targetSlot of [1, 2, undefined] as const) {
@@ -121,7 +181,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt,
   // Legacy linear order:
   // A login close to using its quota up would likely lose the Run halfway: it is kept
   // for when nothing else can take the Task.
-  const fresh = open.filter((candidate) => !(candidate.usage !== undefined && candidate.usage >= warnAt));
+  const fresh = open.filter((candidate) => !nearQuotaLimit(candidate, warnAt));
   const group = preferred(fresh.length > 0 ? fresh : open, preferExecutor);
   // The first login that would not, with this Run, hold more than `lead` Runs above any
   // login after it. The last one always qualifies.

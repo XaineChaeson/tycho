@@ -46,7 +46,7 @@ import {
 import { machineEnds } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
-import { candidateLogins } from './pick.ts';
+import { blockedBy, candidateLogins, loginStandings } from './pick.ts';
 import type { Reported } from './executor-status.ts';
 import { WIKI_TOOL_NAMES, type WikiTokenGrant, type WikiToolName } from '../shared/wiki.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
@@ -60,8 +60,7 @@ import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
-import { quotaPressureOf } from '../shared/dispatch-slots.ts';
-import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
+import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
 import { EXECUTOR_IDS } from '../adapters/all.ts';
 import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
@@ -243,8 +242,8 @@ interface ToolOptions {
     warn_percent: number;
     max_runs_per_machine: number;
     agent_auto_apply: boolean;
-    global_slots: unknown;
-    project_slots: unknown;
+    global_slots: DispatchSlotsConfig | null;
+    project_slots: DispatchSlotsConfig | null;
     project_router: { account: string | null; tier: string | null };
   };
   openRequestsPage?: () => number;
@@ -388,17 +387,29 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
   const presetsNow = (): DispatchPresets => dispatchPresets?.() ?? {};
-  // The quota one login is judged and shown by: its own report merged with every peer of the
-  // subscriptions it shares (service/quota-group.ts), so a stale report on one machine's login
-  // cannot hide a fresh one on another login of the same subscription. Every tool that reports
-  // a login's usage reads it here, and the dispatcher reads the same implementation.
-  const quotaPeersNow = (at: number) => {
-    const states = ledger.loginStates();
-    return quotaPeersOf(logins.list().map((each) => {
-      const state = states.get(each.id);
-      return { executor: each.executor, state, route: quotaRouteOf(each, state) };
-    }), at);
-  };
+  function projectStandings(projectId: string, at: number) {
+    const mine = ledger.loginPool({ project_id: projectId }, true).ids.flatMap(id => {
+      const login = logins.get(id);
+      return login ? [login] : [];
+    });
+    return loginStandings(ledger, logins, mine, projectId, at);
+  }
+
+  // Raw slot keys are identifiers too. Publish only keys this project's own logins
+  // can name, even when a hidden subscription peer contributed a quota reading.
+  function visibleSlots(config: DispatchSlotsConfig | null, mine: readonly Login[]) {
+    if (!config) return null;
+    return Object.fromEntries(Object.entries(config).map(([tier, slots]) => {
+      const keys = new Set(mine.flatMap(login => {
+        if (!login.machine && !login.poolId) return [login.id];
+        const identity = ledger.loginState(login.id).identity;
+        const scoped = dispatchSlotIdentity(login, identity, tier as TierId, resolveTier(tier, login)?.value);
+        return [login.id, `executor:${login.executor}`, logicalAccountKey(scoped, tier as TierId)];
+      }));
+      return [tier, Object.fromEntries(Object.entries(slots).map(([slot, ids]) => [slot, ids.filter((id: string) => keys.has(id))]))];
+    }));
+  }
+
   // The two placement fields a Task is created with (roles-and-tiers.md): what the call named
   // itself, and what the preset it named expands to underneath. A preset is a name the owner
   // registered (settings `dispatch.presets`), so one that is not there is refused loudly, with
@@ -748,21 +759,21 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({}),
       run: (args, _ctx, here) => {
         const at = Date.now();
-        const peers = quotaPeersNow(at);
-        const mine = poolOf(here).flatMap((id) => { const login = logins.get(id); return login ? [login] : []; });
+        const standings = projectStandings(here.projectId, at);
+        const counts = new Map(standings.map(row => [row.id, row.active]));
+        const orders = new Map(TIER_IDS.map(tier => [tier, ledger.loginOrder(tier, here.projectId)]));
         return json(
-          mine.map((login: Login) => {
+          standings.map(({ login, quota, active_runs_project }) => {
             const own = login.machine !== undefined;
             const status = own && login.machine !== undefined ? reported?.(login.machine, login.executor) ?? null : null;
             // The figures are the subscription's, not this login's last report alone: two logins
             // of one quota owner must not tell the Router different stories.
-            const state = ledger.loginState(login.id);
-            const learned = loginStatus(ledger, login, at, undefined, peers.of(login.executor, state, quotaRouteOf(login, state)));
+            const learned = loginStatus(ledger, login, at, counts, quota);
             // A light round may use standard content while keeping its own queue position.
             const takes = TIER_IDS.flatMap((tier) => {
               const held = resolveTier(tier, login);
               if (held === undefined) return [];
-              const position = ledger.loginOrder(tier, here.projectId).indexOf(login.id);
+              const position = orders.get(tier)?.indexOf(login.id) ?? -1;
               return position < 0 ? [] : [{ tier, from: held.from, order: position + 1 }];
             });
             const substitutes = takes.filter(({ tier, from }) => tier !== from);
@@ -775,7 +786,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               tiers: takes.map(({ tier }) => tier),
               ...(substitutes.length === 0 ? {} : { tier_from: Object.fromEntries(substitutes.map(({ tier, from }) => [tier, from] as const)) }),
               order: Object.fromEntries(takes.map(({ tier, order }) => [tier, order] as const)),
-              active_runs: learned.active_runs,
+              active_runs: learned.active_runs, active_runs_global: learned.active_runs, active_runs_project,
               max_runs: learned.max_runs,
               ...(learned.usage.length === 0 ? {} : { usage: learned.usage }),
               status: loginStatusLine(learned, at),
@@ -1926,27 +1937,21 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             tier: project.router_tier,
           },
         };
-        const peers = quotaPeersNow(at);
-        const activeRuns = ledger.listActiveRuns();
-        const loginSummary = logins.list().map((login) => {
-          // The subscription's figures, not this login's last report alone: the same merge
-          // the dispatcher picks by (service/quota-group.ts).
-          const state = ledger.loginState(login.id);
-          const q = quotaPressureOf(peers.of(login.executor, state, quotaRouteOf(login, state)).windows, at);
+        const rows = projectStandings(here.projectId, at);
+        const mine = rows.map(row => row.login);
+        const loginSummary = rows.map(row => {
+          const { login, active, active_runs_project, usage, pressure, quota_kind } = row;
           return {
-            id: login.id,
-            name: login.name,
-            executor: login.executor,
-            machine: login.machine ?? null,
-            max_runs: login.maxRuns ?? null,
-            active_runs: activeRuns.filter((r) => r.login_id === login.id).length,
-            quota_kind: q.kind,
-            peak_used_pct: q.peakUsage === undefined ? null : Math.round(q.peakUsage * 100),
-            burn_pressure: q.pressure,
+            id: login.id, name: login.name, executor: login.executor, machine: login.machine ?? null,
+            max_runs: login.maxRuns ?? null, active_runs: active, active_runs_global: active, active_runs_project,
+            blocked_by: blockedBy(row, at), quota_kind,
+            peak_used_pct: usage === undefined ? null : Math.round(usage * 100), burn_pressure: pressure,
           };
         });
         return json({
           ...policy,
+          global_slots: visibleSlots(policy.global_slots, mine),
+          project_slots: visibleSlots(policy.project_slots, mine),
           tunable_settings: [...AGENT_TUNABLE_SETTINGS],
           logins: loginSummary,
           presets: presetsNow(),

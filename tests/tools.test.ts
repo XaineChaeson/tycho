@@ -532,10 +532,10 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   const ownId = f.ledger.getMachineLogin('h1', 'claude')!.id;
   f.ledger.setProjectLogins(projectId, ['t1', 't2', ownId], USER);
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
-    { id: 't1', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, max_runs: null, status: '可用' },
-    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 2, standard: 2 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 't1', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
+    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 2, standard: 2 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
     // The fixture's own: h1's Claude Code, which h1 has not reported on yet.
-    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], order: { light: 3, standard: 3 }, active_runs: 0, max_runs: null, status: '可用' },
+    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], order: { light: 3, standard: 3 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
   ]);
   reports['h1/claude'] = { executor: 'claude', installed: true, version: 'v', logged_in: false };
   assert.equal((JSON.parse((await call('list_logins')).text) as { signed_in?: boolean | null }[])[2]!.signed_in, false);
@@ -561,12 +561,12 @@ test('list_logins reports when a light task will use standard content', async (t
     {
       id: 't2', kind: 'account', executor: 'claude',
       tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 2, standard: 2 },
-      active_runs: 0, max_runs: null, status: '可用',
+      active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用',
     },
     {
       id: 't3', kind: 'account', executor: 'claude',
       tiers: ['light', 'standard'], order: { light: 3, standard: 3 },
-      active_runs: 0, max_runs: null, status: '可用',
+      active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用',
     },
   ]);
 });
@@ -1345,5 +1345,40 @@ test('router pins are scoped, bounded and atomic, and a router cannot take over 
     assert.equal((await call('update_task', { task_id: id, pin_thread: false })).isError, true);
     assert.equal(f.task(id).thread_pinned, 1);
     assert.equal(f.ledger.setTaskThreadState(id, { pinned: false }, { actor: 'console' }).thread_pinned, 0);
+  }
+});
+
+test('project login reads hide foreign invite keys and count shared capacity globally', async t => {
+  const { f, call, projectId } = setup(t);
+  const { task, run } = f.runningRun();
+  const scope = f.ledger.createProject({ name: '测试', loginMode: 'all' }, USER);
+  const login = f.ledger.getMachineLogin('h1', 'claude')!;
+  f.ledger.putMachineLogin({ ...login, maxRuns: 1 }, USER);
+  for (const name of ['list_logins', 'get_dispatch_policy']) {
+    const { text } = await call(name, {}, { projectId: scope });
+    const data = JSON.parse(text);
+    const row = (data.logins ?? data).find((r: { machine?: string }) => r.machine === 'h1');
+    assert.deepEqual([row.active_runs, row.active_runs_global, row.active_runs_project, row.max_runs], [1, 1, 0, 1]);
+    if (name === 'get_dispatch_policy') assert.equal(row.blocked_by, 'full');
+    else assert.match(row.status, /已到并发上限/);
+    assert.ok(!text.includes(task.id) && !text.includes(run.id));
+  }
+  f.ledger.joinMachine({ id: 'elsewhere', host: 'other', nodeId: 'other', tokenHash: 'hash', platform: 'linux', source: null, ephemeral: false }, USER);
+  f.ledger.setProjectMachines(scope, [f.ledger.getMachine('elsewhere')!.uid], USER);
+  assert.ok(f.ledger.loginPool({ project_id: scope }).ids.includes(login.id), '现有任务仍可等原机器');
+  assert.ok(!(await call('list_logins', {}, { projectId: scope })).text.includes('h1/claude'));
+  f.ledger.setProjectMachines(scope, [], USER);
+  const owner = f.ledger.createProject({ name: '邀请项目', loginMode: 'all', spawnMachines: true }, USER);
+  const mine = f.ledger.createTask({ projectId: owner, title: '测试', goal: '测试' }, USER);
+  const invite = f.ledger.createInvite({ taskId: mine.id, executors: null, ttlMs: 60_000, maxMachines: 1 }, USER);
+  f.force('UPDATE machine SET invite_id = ? WHERE id = ?', invite.id, 'h1');
+  f.ledger.setTierDispatchSlots('standard', { p1: [login.id], p2: [], off: [] });
+  assert.ok(f.ledger.loginPool({ project_id: owner }).ids.includes(login.id));
+  assert.ok(!f.ledger.loginPool({ project_id: scope }).ids.includes(login.id));
+  for (const id of [scope, projectId]) {
+    for (const name of ['get_dispatch_policy', 'list_logins']) {
+      const { text } = await call(name, {}, { projectId: id });
+      assert.ok(!text.includes(login.id) && !text.includes('h1/claude'), text);
+    }
   }
 });
