@@ -354,6 +354,7 @@
   "sh.triggers.refusal.rate_trigger": "这个来源或触发器的接收速率到了上限",
   "sh.triggers.refusal.rate_global": "全部来源和触发器的接收速率到了上限",
   "sh.triggers.refusal.queue_full": "项目里待处理的触发消息满了",
+  "sh.triggers.refusal.breaker_open": "当前作用域熔断已开路，暂不接收新的触发或入站事件",
   "sh.triggers.refusal.project_paused": "项目已暂停，到点的不投递",
   "sh.triggers.refusal.project_archived": "项目已归档，到点的不投递",
   "sh.triggers.refusal.unsigned": "请求缺事件编号、签名时间或签名，或者格式不对",

@@ -227,7 +227,9 @@ sequenceDiagram
 | 成立/唤醒/提议退役分管 (`ensure_lead`, `propose_lead_retire`) | ✅（常规自主成立报备；扩权/超软上限须拍板；退役须拍板） | ❌ | 防泛滥软上限 + 优先唤醒休眠分管 + 决策看板一键撤回归并 |
 | 派发与管理叶子任务 (`create_task` / `continue_task` / `conclude_thread` 等) | ✅（本项目全范围） | ✅（仅限自身 `lead_id` 名下） | 写操作自动打 `lead_id`，不可越界改其他分管任务 |
 | 独立决策自治 (`ask_user` 三档 + `answer_approval`) | ✅ | ✅（本方向 Worker 提问） | 统一进决策看板；审阅二次打回升级仍硬锁仅限主人 |
-| 项目动作授权 (`accept` / `integrate` / `release`) | 按项目 `grants` | 继承项目 `grants`，支持分管级覆写收窄 | 例如 `告警值守` 可关闭 `release` |
+| 项目动作授权 (`accept` / `integrate` / `release`) | 按项目 `grants` | 与项目 `grants` 取交集（`effectiveAgentGrants`），`internal` 回合再与冻结事件约束取交集 | 分管级只能收窄不能越过项目授权，例如 `告警值守` 可关闭 `release` |
+| 分管暂停与代次 (`paused_at` / `pause_epoch`) | 项目暂停覆盖全部分管 | `setLeadPaused` 在同事务写入 `paused_at` 并单调递增 `pause_epoch` | 已暂停分管自动从取活、插话与派发排除，旧暂停代次令牌在 `createRun` / `rehostRun` / `Runner.launch` 前失效 |
+| 权限域隔离与插话 | 同权限域内可插话 | 整批来源按 `external > owner > internal` 合并，跨权限域插话拒绝并另建隔离上下文 | 避免外部来件污染主人或内部活跃上下文 |
 | Wiki 与文件读写 (`list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`) | 全项目范围 | 与本项目同一个 Wiki 授权；`wiki_prefixes_json` 的路径前缀只把这些页面排在前面，不缩小可读范围 | 让本方向的页面先排、先占预算，避免无关条线撑爆上下文 |
 | 跨分管直接互发消息 | ❌（由总控统筹） | ❌（严格禁止） | 防止无中心化网状互调引发 `17.2×` 错误放大；跨线依赖经总控协调 |
 

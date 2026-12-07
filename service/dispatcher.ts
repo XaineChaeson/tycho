@@ -16,6 +16,8 @@ import {
 } from '../runner/snapshot.ts';
 import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
+import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
+import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
 import type { Wait } from './pick.ts';
@@ -52,6 +54,7 @@ const DISPATCH_ACTIONS = new Set([
   'task.schedule_wake', 'task.update', 'task.accept', 'task.abandon', 'task.early_failover', 'task.source_machine',
   'run.settle', 'dispatch.capacity_released', 'run.unknown', 'approval.answer', 'approval.auto_proceed',
   'project.update', 'project.resume', 'project.pause', 'project.delete', 'project.archive', 'project.unarchive', 'project.force_stop',
+  'lead.pause', 'lead.resume', 'breaker.clear',
   'setting.update', 'dispatch.configuration', 'pause.set', 'ledger.restore_confirm', 'input.add', 'input.update', 'input.delete', 'input.void',
   'account.create', 'account.update', 'account.delete', 'account.credential_set',
   'machine_login.create', 'machine_login.update', 'machine_login.delete', 'pool_login.update',
@@ -918,9 +921,9 @@ export function createDispatcher(options: DispatcherOptions) {
       // not counting the one being judged, with a machine that answers now. Asked for
       // each candidate afresh: the judgment is final, and so is what it is made on.
       const task = ledger.getTask(run.task_id);
-      // A paused project starts nothing new (project-sessions §5): the old round is left as it
-      // is, judged and continued once the project resumes.
-      if (ledger.projectPaused(task.project_id)) continue;
+      // A paused project or paused lead starts nothing new (project-sessions §5): the old round is
+      // left as it is, judged and continued once resumed.
+      if (ledger.scopePaused(task.project_id, task.lead_id ?? null)) continue;
       if (!(await placeTask(task, candidatesOf(task), new Set(), true, run.id))) continue;
       if (!sending()) return;
       try {
@@ -956,17 +959,20 @@ export function createDispatcher(options: DispatcherOptions) {
   async function createAndLaunch(
     task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined,
     placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
+    expectedPauseEpoch: PauseEpochToken,
   ): Promise<DispatchStep> {
     let run: RunRow;
     try {
       run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
-        failoverOf, placedBy, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+        failoverOf, placedBy, expectedPauseEpoch, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
-      // Pause, a new revision, a move out of queued or a change to the login arrived
+      // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
-      if (!(err instanceof InputError)) throw err;
+      if (!(err instanceof InputError || err instanceof PolicyError)) throw err;
       log(`任务 ${task.id} 本轮未派发：${err.message}`);
-      return 'raced';
+      return err instanceof PolicyError && (err.code === 'BREAKER_OPEN' || err.code === 'BREAKER_HALF_OPEN_BUSY')
+        ? 'blocked'
+        : 'raced';
     }
     try {
       await runner.launch(run);
@@ -1025,6 +1031,7 @@ export function createDispatcher(options: DispatcherOptions) {
       }
     }
     const dispatchVersion = ledger.dispatchConfigVersion(task.project_id);
+    const pauseEpoch = ledger.policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null);
     const loginVersions = new Map(readers.map((login) => [login.id, ledger.loginConfigVersion(login.id)]));
     const place = await placeTask(task, candidates, without);
     // The probes took as long as the machines liked.
@@ -1049,7 +1056,7 @@ export function createDispatcher(options: DispatcherOptions) {
     } catch (err) {
       return hold(`派发失败：${(err as Error).message}`);
     }
-    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId);
+    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch);
   }
 
   // Also repairs a watcher that died on a failed write. A Run whose login was removed
@@ -1196,9 +1203,18 @@ export function createDispatcher(options: DispatcherOptions) {
       });
       const range = ledger.machineRange(task);
       const conditions = ledger.dispatchConditions();
+      const taskPolicy = ledger.policy.resolveTaskPolicy(task.id);
+      const scopeAgent = agentIdFor(task.project_id, task.lead_id ?? null);
+      const breakerPeek = ledger.policy.peekBreakerState({
+        agentId: scopeAgent,
+        origin: taskPolicy.origin,
+        budgetKey: budgetKeyForScope(task.project_id, task.lead_id ?? null),
+      }, at);
+      const breakerOpen = breakerPeek?.state === 'open';
       const blocked = task.state !== 'queued' ? task.state
         : conditions.degraded ? 'degraded' : conditions.recovering ? 'recovering'
-        : conditions.paused || ledger.projectPaused(task.project_id) ? 'paused'
+        : conditions.paused || ledger.scopePaused(task.project_id, task.lead_id ?? null) ? 'paused'
+        : breakerOpen ? 'breaker_open'
         : task.wake_at && Date.parse(task.wake_at) > at ? 'wake_at'
         : ('conflict' in range ? range.conflict : undefined)
           ?? (task.login_id ? ledger.loginRefusal(task, task.login_id) : undefined)
@@ -1233,8 +1249,8 @@ export function createDispatcher(options: DispatcherOptions) {
     // none of its logins can take it now; null when one can, and the next rounds take it up.
     waitOf(task: TaskRow): Wait | null {
       if (task.state !== 'queued' && task.state !== 'needs_verification') return null;
-      // A paused project's Task waits for the resume, not for a login: no login's state is its reason.
-      if (ledger.projectPaused(task.project_id)) return null;
+      // A paused project's or paused lead's Task waits for the resume, not for a login.
+      if (ledger.scopePaused(task.project_id, task.lead_id ?? null)) return null;
       const held = task.state === 'queued' ? undefined : ledger.listRunsMeta(task.id).find(run => run.state !== 'ended')?.id;
       const without = starvedFor(task);
       const pool = poolOf(task, without, held);

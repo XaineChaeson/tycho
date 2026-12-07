@@ -56,6 +56,8 @@ export interface ProjectLeadRow {
   dormant_at: string | null;
   retired_at: string | null;
   retire_reason: string | null;
+  paused_at: string | null;
+  pause_epoch: number;
 }
 
 export interface ProjectLeadView {
@@ -85,6 +87,8 @@ export interface ProjectLeadView {
   dormant_at: string | null;
   retired_at: string | null;
   retire_reason: string | null;
+  paused_at: string | null;
+  pause_epoch: number;
   // Live runtime counters for UI badges & router summaries.
   active_tasks: number;
   running_tasks: number;
@@ -355,6 +359,8 @@ export function createLeads(
       dormant_at: row.dormant_at,
       retired_at: row.retired_at,
       retire_reason: row.retire_reason,
+      paused_at: row.paused_at ?? null,
+      pause_epoch: row.pause_epoch ?? 0,
       active_tasks: load.active_tasks,
       running_tasks: load.running_tasks,
       queued_tasks: load.queued_tasks,
@@ -831,6 +837,33 @@ export function createLeads(
           unbound_triggers: unboundTriggers,
           unbound_inbound: unboundInbound,
         };
+      });
+    },
+
+    // Pauses or resumes one domain lead (Wave 2E-5). A repeated pause/resume leaves `paused_at`
+    // and `pause_epoch` unchanged; an actual change bumps `pause_epoch` atomically in the same
+    // transaction so any in-flight admission token fails `verifyPauseEpoch`.
+    setLeadPaused(leadId: string, paused: boolean, ctx: Ctx): ProjectLeadView {
+      return write(() => {
+        const existing = loadLeadRow(leadId);
+        if (existing.state === 'retired') throw new InputError(`分管负责人“${existing.name}”已退役，不能暂停或恢复`);
+        if ((existing.paused_at !== null) === paused) return toView(existing);
+        const at = nowIso();
+        const nextEpoch = (existing.pause_epoch ?? 0) + 1;
+        const pausedAt = paused ? at : null;
+        db.run(
+          'UPDATE project_lead SET paused_at = ?, pause_epoch = ?, updated_at = ? WHERE id = ?',
+          pausedAt,
+          nextEpoch,
+          at,
+          leadId,
+        );
+        writeChange(db, paused ? 'lead.pause' : 'lead.resume', ctx, {}, {
+          project_id: existing.project_id,
+          lead_id: leadId,
+          pause_epoch: nextEpoch,
+        });
+        return toView(loadLeadRow(leadId));
       });
     },
   };

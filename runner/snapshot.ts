@@ -380,6 +380,8 @@ function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
 // Record<string, unknown>.
 export type Snapshot = {
   output_capture?: import('../shared/node-output.ts').CaptureSpec;
+  // Frozen Wave 2C/2E execution policy metadata captured at `createRun` (absent on legacy v66 runs).
+  policy?: import('../service/ledger-policy.ts').SnapshotPolicyMeta;
   brief: string;
   executor?: string;
   // The number of the token file this Run was created with, added by createRun from the

@@ -6,6 +6,7 @@
 //   immediate revocation on turn end or interrupt. A disconnect or degraded mode
 //   suspends authentication while the original turn may still recover.
 import { createHash, randomBytes } from 'node:crypto';
+import type { PauseEpochToken } from './execution-policy.ts';
 import { scopeKey } from './leads.ts';
 
 export interface LeadTurnSession {
@@ -17,6 +18,7 @@ export interface LeadTurnSession {
   readonly messageId: string;
   readonly messageIds: readonly string[];
   readonly contextId: string;
+  readonly pauseEpoch?: PauseEpochToken | null;
   readonly expiresAt: number;
 }
 
@@ -85,6 +87,7 @@ export function createLeadTurnAuth(options: {
         messageId: input.messageId,
         messageIds: [...input.messageIds],
         contextId: input.contextId,
+        pauseEpoch: input.pauseEpoch ?? null,
         expiresAt: now() + ttl,
         hash,
         scope,
@@ -118,6 +121,7 @@ export function createLeadTurnAuth(options: {
         messageId: grant.messageId,
         messageIds: grant.messageIds,
         contextId: grant.contextId,
+        pauseEpoch: grant.pauseEpoch ?? null,
         expiresAt: grant.expiresAt,
       };
     },

@@ -2,6 +2,8 @@ import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, TASK_SELECT, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
+import { PolicyError } from './execution-policy.ts';
+import type { LedgerPolicy } from './ledger-policy.ts';
 import { serializeMessagePayload } from '../shared/composer-references.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
 import type { TierId } from '../shared/tiers.ts';
@@ -132,6 +134,8 @@ export interface ProjectRow {
   login_mode: LoginMode;
   // When the owner paused it (§5): nothing of it is dispatched and its Router takes no message.
   paused_at: string | null;
+  // Monotonic pause epoch incremented on every pause/resume/archive transition (Wave 2C/2E).
+  pause_epoch: number;
   // When the owner archived it: the same hold, until it is restored.
   archived_at: string | null;
   // What its Router may do without asking, as shared/grants.ts names it.
@@ -205,6 +209,8 @@ export interface ApprovalRow {
   review_task_id?: string | null;
   lead_id?: string | null;
   action_json?: string | null;
+  origin_event_id?: string | null;
+  answer_revision?: number;
 }
 
 export interface TaskRunSpan {
@@ -266,6 +272,7 @@ export function createMessages(
     taken?: (message: MessageRow) => void;
     internalEventsPerTurnMax?: () => number;
     touchLead?: (leadId: string, at: string, ctx: Ctx) => void;
+    policy?: LedgerPolicy;
   } = {},
 ) {
   function loadMessage(id: string): MessageRow {
@@ -353,8 +360,8 @@ export function createMessages(
     return write(() => {
       if (!db.mayWriteProject(projectId)) return undefined;
       if (leadId !== null) {
-        const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
-        if (!lead || lead.state === 'retired') return undefined;
+        const lead = db.get<{ state: string; paused_at: string | null }>('SELECT state, paused_at FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+        if (!lead || lead.state === 'retired' || lead.paused_at !== null) return undefined;
       }
       const leadMatch = leadId ?? '';
       if (db.get(`SELECT 1 FROM message WHERE state = 'processing' AND project_id = ? AND COALESCE(lead_id, '') = ?`, projectId, leadMatch)) return undefined;
@@ -365,6 +372,9 @@ export function createMessages(
       if (!next) return undefined;
       const segment = currentSegment(projectId, leadId) ?? newSegment(projectId, HOST, leadId);
       if (segmentId !== undefined && segment.id !== segmentId) return undefined;
+      // Materialize honest accepted_event for legacy v66 queued rows on first take (0 rate quota).
+      options.policy?.ensureLegacyAcceptedEvents([next]);
+      const headDomain = options.policy?.resolveMessagePolicy(next).privilegeDomain;
       if (leadId !== null) options.touchLead?.(leadId, nowIso(), HOST);
       const take = (row: QueuedMessage, firstId?: string): MessageRow => {
         db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segment.id, row.id);
@@ -380,7 +390,8 @@ export function createMessages(
       const message = take(next);
       const attached: MessageRow[] = [];
       // Only internal events ride along, consecutively: the owner's words, a trigger and another
-      // project's message (`project_message`) each keep a turn of their own.
+      // project's message (`project_message`) each keep a turn of their own. Also never batch
+      // across privilege domains (e.g., an external-tainted reply stays isolated from trusted events).
       if (next.channel === 'internal') {
         const extraLimit = Math.max(0, (options.internalEventsPerTurnMax?.() ?? DEFAULT_INTERNAL_PER_TURN_MAX) - 1);
         const followers = extraLimit === 0 ? [] : db.all<QueuedMessage>(
@@ -393,6 +404,10 @@ export function createMessages(
         for (const row of followers) {
           // The run is consecutive: whatever waits after another kind belongs to a later turn.
           if (row.channel !== 'internal') break;
+          if (options.policy) {
+            if (options.policy.resolveMessagePolicy(row).privilegeDomain !== headDomain) break;
+            options.policy.ensureLegacyAcceptedEvents([row]);
+          }
           attached.push(take(row, message.id));
         }
       }
@@ -510,14 +525,90 @@ export function createMessages(
     // attachments column with the file ids — a string is a file, an object is one of these — so
     // that the ledger needs no new field and every reader that only wants files keeps working
     // (shared/composer-references.ts).
-    receiveMessage(fields: { channel: string; externalId: string; actor: string; text: string; thread?: string; projectId?: string; leadId?: string | null; attachmentIds?: readonly string[]; references?: readonly ComposerReference[]; replyToExternalId?: string | null }) {
+    receiveMessage(fields: {
+      channel: string;
+      externalId: string;
+      actor: string;
+      text: string;
+      thread?: string;
+      projectId?: string;
+      leadId?: string | null;
+      attachmentIds?: readonly string[];
+      references?: readonly ComposerReference[];
+      replyToExternalId?: string | null;
+      taskIntent?: unknown;
+      // Trusted internal causal `accepted_event.id` ONLY; never populated from untrusted body text.
+      causationId?: string | null;
+    }) {
       return write(() => {
-        const known = db.get<{ id: string; state: MessageState; fresh?: boolean }>(
-          'SELECT id, state FROM message WHERE channel = ? AND external_id = ?',
+        const canonicalPayload = {
+          channel: fields.channel,
+          actor: fields.actor,
+          text: fields.text,
+          thread: fields.thread ?? null,
+          projectId: fields.projectId ?? null,
+          leadId: fields.leadId ?? null,
+          attachmentIds: fields.attachmentIds ?? [],
+          references: fields.references ?? [],
+          replyToExternalId: fields.replyToExternalId ?? null,
+          taskIntent: fields.taskIntent ?? null,
+        };
+        const known = db.get<{
+          id: string;
+          state: MessageState;
+          actor: string | null;
+          text: string;
+          thread: string | null;
+          project_id: string | null;
+          lead_id: string | null;
+          reply_to_external_id: string | null;
+        }>(
+          'SELECT id, state, actor, text, thread, project_id, lead_id, reply_to_external_id FROM message WHERE channel = ? AND external_id = ?',
           fields.channel,
           fields.externalId,
         );
-        if (known) return known;
+        if (known) {
+          if (known.state !== 'ignored' && fields.projectId !== undefined && fields.projectId !== known.project_id) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他项目使用`, {
+              channel: fields.channel,
+              externalId: fields.externalId,
+            });
+          }
+          if (known.state !== 'ignored' && fields.leadId !== undefined && (fields.leadId ?? null) !== (known.lead_id ?? null)) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已被其他分管使用`, {
+              channel: fields.channel,
+              externalId: fields.externalId,
+            });
+          }
+          const acceptedRows = options.policy ? options.policy.listAcceptedByMessageId(known.id) : [];
+          const matchedAccepted = acceptedRows.find((rec) => rec.event.externalId === fields.externalId);
+          if (options.policy && known.project_id !== null && matchedAccepted !== undefined) {
+            // Re-run `acceptEvent` idempotency check: identical payload returns duplicate with 0 writes;
+            // different payload throws PolicyError('EVENT_ID_CONFLICT').
+            options.policy.acceptEvent({
+              projectId: known.project_id,
+              leadId: known.lead_id ?? null,
+              kind: matchedAccepted.event.kind,
+              origin: matchedAccepted.event.origin,
+              sourceBinding: matchedAccepted.event.sourceBinding,
+              externalId: fields.externalId,
+              payload: canonicalPayload,
+              messageId: known.id,
+            });
+            return { id: known.id, state: known.state };
+          }
+          const sameFields = known.actor === fields.actor
+            && known.text === fields.text
+            && (known.thread ?? null) === (fields.thread ?? null)
+            && (known.reply_to_external_id ?? null) === (fields.replyToExternalId ?? null);
+          if (!sameFields) {
+            throw new PolicyError('EVENT_ID_CONFLICT', `消息编号 ${fields.externalId} 已用于不同内容`, {
+              channel: fields.channel,
+              externalId: fields.externalId,
+            });
+          }
+          return { id: known.id, state: known.state };
+        }
         if (fields.projectId !== undefined) requireProject(fields.projectId);
         const leadId = fields.leadId ?? null;
         if (leadId !== null) {
@@ -548,6 +639,29 @@ export function createMessages(
           fields.replyToExternalId ?? null,
           allowed ? leadId : null,
         );
+        if (allowed && fields.projectId !== undefined && options.policy) {
+          const origin = options.policy.inferLegacyOrigin({
+            channel: fields.channel,
+            actor: fields.actor,
+            text: fields.text,
+          });
+          const kind = fields.channel === 'internal'
+            ? 'internal_event'
+            : origin === 'owner'
+              ? 'owner_message'
+              : 'inbound';
+          options.policy.acceptEvent({
+            projectId: fields.projectId,
+            leadId,
+            kind,
+            origin,
+            sourceBinding: `channel:${fields.channel}`,
+            externalId: fields.externalId,
+            payload: canonicalPayload,
+            causationId: fields.causationId ?? null,
+            messageId: id,
+          });
+        }
         if (allowed && leadId !== null) options.touchLead?.(leadId, at, { actor: fields.actor });
         lifecycle('message.receive', { actor: fields.actor }, id, {
           channel: fields.channel, state,
@@ -573,6 +687,19 @@ export function createMessages(
         }
         for (const row of rows) {
           db.run(`UPDATE message SET project_id = ?, basis = 'owner', state = 'received', segment_id = NULL WHERE id = ?`, projectId, row.id);
+          if (options.policy && options.policy.listAcceptedByMessageId(row.id).length === 0) {
+            const origin = options.policy.inferLegacyOrigin(row);
+            options.policy.acceptEvent({
+              projectId,
+              leadId: row.lead_id ?? null,
+              kind: origin === 'owner' ? 'owner_message' : origin === 'internal' ? 'internal_event' : 'inbound',
+              origin,
+              sourceBinding: `channel:${row.channel}`,
+              externalId: null,
+              payload: { message_id: row.id, channel: row.channel, external_id: row.external_id, text: row.text },
+              messageId: row.id,
+            });
+          }
           lifecycle('message.assign', ctx, row.id, { project_id: projectId, from: row.project_id });
         }
         return rows.map(({ id }) => loadMessage(id));
@@ -595,19 +722,48 @@ export function createMessages(
          LEFT JOIN project_lead l ON l.id = m.lead_id
          WHERE m.state = 'received' AND m.project_id IS NOT NULL
            AND ${RUNNING_PROJECT('m.project_id')}
-           AND (m.lead_id IS NULL OR (l.id IS NOT NULL AND l.state != 'retired'))
+           AND (m.lead_id IS NULL OR (l.id IS NOT NULL AND l.state != 'retired' AND l.paused_at IS NULL))
          GROUP BY m.project_id, m.lead_id
          ORDER BY min(m.rowid)`,
       )
         .filter(({ project_id }) => db.mayWriteProject(project_id))
         .map(({ project_id, lead_id }) => ({ projectId: project_id, leadId: lead_id })),
 
-    // A message its Router or Domain Lead may take now: none while the project is paused.
-    hasReceivedMessage: (projectId: string, leadId: string | null = null): boolean =>
-      db.mayWriteProject(projectId) && db.get(
+    // A message its Router or Domain Lead may take now: none while the project or lead is paused.
+    hasReceivedMessage(projectId: string, leadId: string | null = null): boolean {
+      if (!db.mayWriteProject(projectId)) return false;
+      if (leadId !== null) {
+        const lead = db.get<{ state: string; paused_at: string | null }>(
+          'SELECT state, paused_at FROM project_lead WHERE id = ? AND project_id = ?',
+          leadId,
+          projectId,
+        );
+        if (!lead || lead.state === 'retired' || lead.paused_at !== null) return false;
+      }
+      return db.get(
         `SELECT 1 FROM message WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')} LIMIT 1`,
         projectId, leadId ?? '',
-      ) !== undefined,
+      ) !== undefined;
+    },
+
+    // Peeks the next waiting message in `(projectId, leadId)` without taking it, so SessionHost
+    // can rotate the context when the next message crosses privilege domains (trusted <-> external).
+    peekNextMessage(projectId: string, leadId: string | null = null): MessageRow | undefined {
+      if (!db.mayWriteProject(projectId)) return undefined;
+      if (leadId !== null) {
+        const lead = db.get<{ state: string; paused_at: string | null }>(
+          'SELECT state, paused_at FROM project_lead WHERE id = ? AND project_id = ?',
+          leadId,
+          projectId,
+        );
+        if (!lead || lead.state === 'retired' || lead.paused_at !== null) return undefined;
+      }
+      return db.get<MessageRow>(
+        `SELECT * FROM message WHERE state = 'received' AND project_id = ? AND COALESCE(lead_id, '') = ? AND ${RUNNING_PROJECT('project_id')} ORDER BY rowid LIMIT 1`,
+        projectId,
+        leadId ?? '',
+      );
+    },
 
     // Zero for a message that is not waiting. Only its own scope's queue is ahead of it.
     queuedAhead(id: string): number {
@@ -633,8 +789,8 @@ export function createMessages(
     ): MessageRow[] {
       if (!db.mayWriteProject(projectId)) return [];
       if (leadId !== null) {
-        const lead = db.get<{ state: string }>('SELECT state FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
-        if (!lead || lead.state === 'retired') return [];
+        const lead = db.get<{ state: string; paused_at: string | null }>('SELECT state, paused_at FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+        if (!lead || lead.state === 'retired' || lead.paused_at !== null) return [];
       }
       if (opts.segmentId) {
         const cur = currentSegment(projectId, leadId);
@@ -675,6 +831,10 @@ export function createMessages(
       if (ids.length === 0) return [];
       return write(() => {
         if (!db.mayWriteProject(projectId) || projectStoppedIn(db, projectId)) return [];
+        if (leadId !== null) {
+          const lead = db.get<{ state: string; paused_at: string | null }>('SELECT state, paused_at FROM project_lead WHERE id = ? AND project_id = ?', leadId, projectId);
+          if (!lead || lead.state === 'retired' || lead.paused_at !== null) return [];
+        }
         const attached: MessageRow[] = [];
         const leadMatch = leadId ?? '';
         for (const id of ids) {
@@ -685,6 +845,7 @@ export function createMessages(
             leadMatch,
           );
           if (!row) continue;
+          options.policy?.ensureLegacyAcceptedEvents([row]);
           db.run(`UPDATE message SET state = 'processing', segment_id = ? WHERE id = ?`, segmentId, id);
           lifecycle('message.take', HOST, id, {
             project_id: projectId,
@@ -1183,10 +1344,16 @@ export function createMessages(
     },
 
     // In dispatch order. All of them: the first may be waiting for a machine. None of a paused
-    // project's (§5): they stay queued and come back with the resume.
+    // project's or paused lead's (§5): they stay queued and come back with the resume.
     queuedTasks(): TaskRow[] {
-      return db.all<TaskRow>(`${TASK_SELECT} WHERE task.state = 'queued' AND ${RUNNING_PROJECT('task.project_id')} ORDER BY task.priority DESC, task.created_at, task.rowid`)
-        .filter(({ project_id }) => db.mayWriteProject(project_id));
+      return db.all<TaskRow>(
+        `${TASK_SELECT}
+         LEFT JOIN project_lead pl ON pl.id = task.lead_id
+         WHERE task.state = 'queued'
+           AND ${RUNNING_PROJECT('task.project_id')}
+           AND (task.lead_id IS NULL OR pl.paused_at IS NULL)
+         ORDER BY task.priority DESC, task.created_at, task.rowid`,
+      ).filter(({ project_id }) => db.mayWriteProject(project_id));
     },
 
     listRuns: (taskId: string): RunRow[] => db.all<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid', taskId),
@@ -1328,9 +1495,10 @@ export function createMessages(
         if (!project) throw new InputError(`项目不存在：${id}`);
         if ((project.paused_at !== null) === paused) return project;
         const at = paused ? nowIso() : null;
-        db.run('UPDATE project SET paused_at = ? WHERE id = ?', at, id);
-        writeChange(db, paused ? 'project.pause' : 'project.resume', ctx, {}, { project_id: id });
-        return { ...project, paused_at: at };
+        const nextEpoch = (typeof project.pause_epoch === 'number' ? project.pause_epoch : 0) + 1;
+        db.run('UPDATE project SET paused_at = ?, pause_epoch = ? WHERE id = ?', at, nextEpoch, id);
+        writeChange(db, paused ? 'project.pause' : 'project.resume', ctx, {}, { project_id: id, pause_epoch: nextEpoch });
+        return { ...project, paused_at: at, pause_epoch: nextEpoch };
       });
     },
 
@@ -1343,9 +1511,10 @@ export function createMessages(
         if (!project) throw new InputError(`项目不存在：${id}`);
         if ((project.archived_at !== null) === archived) return project;
         const at = archived ? nowIso() : null;
-        db.run('UPDATE project SET archived_at = ? WHERE id = ?', at, id);
-        writeChange(db, archived ? 'project.archive' : 'project.unarchive', ctx, {}, { project_id: id });
-        return { ...project, archived_at: at };
+        const nextEpoch = (typeof project.pause_epoch === 'number' ? project.pause_epoch : 0) + 1;
+        db.run('UPDATE project SET archived_at = ?, pause_epoch = ? WHERE id = ?', at, nextEpoch, id);
+        writeChange(db, archived ? 'project.archive' : 'project.unarchive', ctx, {}, { project_id: id, pause_epoch: nextEpoch });
+        return { ...project, archived_at: at, pause_epoch: nextEpoch };
       });
     },
   };

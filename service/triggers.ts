@@ -12,6 +12,8 @@ import type { Ctx, Db } from './db.ts';
 import { writeChange } from './db.ts';
 import { projectStoppedIn } from './messages.ts';
 import { DegradedError, InputError } from './errors.ts';
+import { mergeOrigins, type EventKind, type EventOrigin } from './execution-policy.ts';
+import { agentIdFor, type LedgerPolicy } from './ledger-policy.ts';
 import { ulid } from './ids.ts';
 import { describeSchedule, hostZone, lastMoment, localTime, minGap, momentsBetween, nextMoment, parseInstant, parseSchedule, type Schedule } from './schedule.ts';
 import { SETTINGS } from './settings.ts';
@@ -418,7 +420,12 @@ const zoneOf = (schedule: Schedule): string => (schedule.kind === 'cron' ? sched
 export function createTriggers(
   db: Db,
   write: <T>(fn: () => T) => T,
-  options: { policy: () => TriggerPolicy; notify?: (kind: string, payload: object) => void; touchLead?: (leadId: string, at: string, ctx: Ctx) => void },
+  options: {
+    policy: () => TriggerPolicy;
+    ledgerPolicy?: LedgerPolicy;
+    notify?: (kind: string, payload: object) => void;
+    touchLead?: (leadId: string, at: string, ctx: Ctx) => void;
+  },
 ) {
   function parametersOf(row: RuleRow): { rule: Schedule | EventFilter; intent: TaskCreationIntent } {
     const { task_intent, ...rule } = JSON.parse(row.params_json);
@@ -918,13 +925,25 @@ export function createTriggers(
     }
     const policy = options.policy();
     const digest = sha256(occurrence.content);
+    const effectiveLeadId = activeLeadOrNull(target.projectId, target.leadId);
+    const sourceBinding = rule !== undefined ? `trigger:${target.id}` : `inbound:${target.id}`;
     const known = rule !== undefined
       ? db.get<FireRow>('SELECT * FROM trigger_fire WHERE trigger_id = ? AND event_id = ? AND released_at IS NULL', target.id, occurrence.eventId)
       : db.get<FireRow>('SELECT * FROM trigger_fire WHERE source_id = ? AND project_id = ? AND event_id = ? AND released_at IS NULL', target.id, target.projectId, occurrence.eventId);
     if (known) {
       // Kept from the first acceptance; a retry never extends it (§4).
-      if (Date.parse(known.keep_until) <= now.getTime()) db.run('UPDATE trigger_fire SET released_at = ? WHERE id = ?', iso(now), known.id);
-      else if (known.digest === digest) return receipt(known, true);
+      if (Date.parse(known.keep_until) <= now.getTime()) {
+        db.run('UPDATE trigger_fire SET released_at = ? WHERE id = ?', iso(now), known.id);
+        if (options.ledgerPolicy && target.projectId !== null) {
+          options.ledgerPolicy.releaseAcceptedDedupKey(agentIdFor(target.projectId, effectiveLeadId), sourceBinding, occurrence.eventId);
+          if (known.message_id !== null) {
+            const msgLead = db.get<{ lead_id: string | null }>('SELECT lead_id FROM message WHERE id = ?', known.message_id)?.lead_id ?? null;
+            if (msgLead !== effectiveLeadId) {
+              options.ledgerPolicy.releaseAcceptedDedupKey(agentIdFor(target.projectId, msgLead), sourceBinding, occurrence.eventId);
+            }
+          }
+        }
+      } else if (known.digest === digest) return receipt(known, true);
       else return refuse(target, 'conflict', now);
     }
     if (occurrence.dedupeBody) {
@@ -973,6 +992,74 @@ export function createTriggers(
       return receipt({ id: fireId, outcome: 'missed', message_id: null }, false);
     }
     const late = occurrence.data.late === true;
+    if (!periodic && occurrence.attachTo === undefined) {
+      // Independent facts wait in a bounded queue of the project's trigger messages; the owner's
+      // and the service's own messages, those a trigger's part rides on included, are not
+      // counted in it (§4). Check queue limit before admitting breaker quota.
+      if (queuedIn(target.projectId!) >= policy.queueMax) return refuse(target, 'queue_full', now);
+    }
+
+    // Wave 2E-5: Hard circuit breaker admission + trusted provenance derivation before any delivery.
+    // Never read `root` from incoming event data; causal ancestry comes solely from `attachTo`.
+    const parentAccepted = occurrence.attachTo !== undefined && options.ledgerPolicy
+      ? options.ledgerPolicy.listAcceptedByMessageId(occurrence.attachTo)
+      : [];
+    const parentRecord = parentAccepted.find((rec) => rec.event.origin === 'external') ?? parentAccepted[0] ?? null;
+    const attachedOrigin = occurrence.attachTo !== undefined && options.ledgerPolicy
+      ? options.ledgerPolicy.resolveBatchPolicy([occurrence.attachTo]).origin
+      : null;
+    const baseOrigin: EventOrigin = source !== undefined ? 'external' : 'internal';
+    const eventOrigin: EventOrigin = attachedOrigin !== null
+      ? mergeOrigins([baseOrigin, attachedOrigin])
+      : parentRecord !== null
+        ? mergeOrigins([baseOrigin, parentRecord.event.origin])
+        : baseOrigin;
+    const eventKind: EventKind = source !== undefined
+      ? 'inbound'
+      : rule?.source === 'schedule'
+        ? 'timer'
+        : 'internal_event';
+    const eventId = ulid();
+    const causationId = parentRecord?.event.eventId ?? null;
+    const rootEventId = parentRecord?.event.rootEventId ?? eventId;
+
+    if (options.ledgerPolicy && target.projectId !== null) {
+      const decision = options.ledgerPolicy.beginEffect(
+        {
+          projectId: target.projectId,
+          leadId: effectiveLeadId,
+          origin: eventOrigin,
+          kind: eventKind,
+          rootEventId,
+        },
+        () => now.getTime(),
+      );
+      if (!decision.allowed) {
+        // Return refusal without throwing so the breaker open state and its single interrupt
+        // notification commit while no trigger_fire/message/accepted_event is written.
+        return refuse(target, 'breaker_open', now);
+      }
+    }
+
+    const recordAccepted = (deliveredMessageId: string): void => {
+      if (!options.ledgerPolicy || target.projectId === null) return;
+      options.ledgerPolicy.acceptEvent(
+        {
+          eventId,
+          projectId: target.projectId,
+          leadId: effectiveLeadId,
+          kind: eventKind,
+          origin: eventOrigin,
+          sourceBinding,
+          externalId: occurrence.eventId,
+          payload: { digest },
+          causationId,
+          messageId: deliveredMessageId,
+        },
+        () => now.getTime(),
+      );
+    };
+
     if (periodic) {
       // One taken and one waiting at most (§4). Merging and taking are each one transaction, so a
       // message the Router has taken is never merged into: its input is fixed from then on.
@@ -994,6 +1081,7 @@ export function createTriggers(
         const missed = each.reduce((sum, data) => sum + (typeof data.missed === 'number' ? data.missed : 0), 0);
         const merged = { ...occurrence.data, moments: total, ...(capped ? { moments_at_least: true } : {}), late: anyLate, missed };
         db.run('UPDATE message SET text = ? WHERE id = ?', render(rule!, merged, total, capped, anyLate), waiting.message_id);
+        if (waiting.message_id !== null) recordAccepted(waiting.message_id);
         return receipt({ id: fireId, outcome: 'merged', message_id: waiting.message_id }, false);
       }
       if (waiting) {
@@ -1009,17 +1097,14 @@ export function createTriggers(
       if (!body) throw new Error(`附带触发器的消息不存在：${occurrence.attachTo}`);
       db.run('UPDATE message SET text = ? WHERE id = ?', `${body.text}\n\n${render(rule!, occurrence.data, moments, atLeast, late)}`, occurrence.attachTo);
       insert({ outcome: 'delivered', messageId: occurrence.attachTo });
+      recordAccepted(occurrence.attachTo);
       freezeTaskIntent(rule, occurrence.attachTo);
       return receipt({ id: fireId, outcome: 'delivered', message_id: occurrence.attachTo }, false);
-    } else {
-      // Independent facts wait in a bounded queue of the project's trigger messages; the owner's
-      // and the service's own messages, those a trigger's part rides on included, are not
-      // counted in it (§4).
-      if (queuedIn(target.projectId!) >= policy.queueMax) return refuse(target, 'queue_full', now);
     }
     const body = rule !== undefined ? render(rule, occurrence.data, moments, atLeast, late) : renderInbound(source!, occurrence.eventId, occurrence.data);
     const messageId = deliverMessage(target, fireId, body, now);
     insert({ outcome: 'delivered', messageId });
+    recordAccepted(messageId);
     freezeTaskIntent(rule, messageId);
     if (source?.result_reply === 1 && source.kind === 'tycho-v1') db.run('INSERT INTO inbound_receipt_reply (fire_id) VALUES (?)', fireId);
     return receipt({ id: fireId, outcome: 'delivered', message_id: messageId }, false);

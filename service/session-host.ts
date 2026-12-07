@@ -21,6 +21,8 @@ import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../share
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import type { RouterMaterial } from './router-material.ts';
 import type { Ledger } from './ledger.ts';
+import type { ActionKind, PauseEpochToken } from './execution-policy.ts';
+import type { BatchPolicy } from './ledger-policy.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
 import type { Notify } from './notify.ts';
 import type { Processes } from './processes.ts';
@@ -34,7 +36,6 @@ import { restingUntil, scopeKey } from './ledger.ts';
 import {
   fromOwner,
   PROJECT_MESSAGE_CHANNEL,
-  projectMessageOriginOf,
   TRIGGER_CHANNEL,
   type ProjectMessageOrigin,
 } from '../shared/triggers.ts';
@@ -316,7 +317,21 @@ export interface SessionHostOptions {
 }
 
 type ToolAdmission =
-  | { messageId: string; messageIds: string[]; projectId: string; leadId?: string | null; contextId?: string; origin: ProjectMessageOrigin; crossProject?: CrossProjectTurn; redact?: (text: string) => string; recheck(): string | undefined; done(): void }
+  | {
+    messageId: string;
+    messageIds: string[];
+    projectId: string;
+    leadId?: string | null;
+    contextId?: string;
+    origin: ProjectMessageOrigin;
+    eventConstraints?: readonly ActionKind[];
+    rootEventId?: string | null;
+    pauseEpoch?: PauseEpochToken | null;
+    crossProject?: CrossProjectTurn;
+    redact?: (text: string) => string;
+    recheck(): string | undefined;
+    done(): void;
+  }
   | { refused: string };
 
 interface Control {
@@ -332,6 +347,7 @@ interface RemoteTurnState {
   segmentId: string;
   contextId: string;
   startedAt: string;
+  pauseEpoch?: PauseEpochToken | null;
   steeredIds: Set<string>;
   // Timed-out or ambiguous remote steers awaiting settlement via `lead_turn_status.steer_outcomes`.
   unknownSteers: Map<string, { ids: readonly string[]; segmentId: string | null }>;
@@ -466,6 +482,8 @@ interface Turn {
   attached: MessageRow[];
   // When the turn began (ISO), surfaced for live presence elapsed display.
   startedAt: string;
+  // Pause epoch captured at turn admission so mid-turn pause changes block subsequent gated writes.
+  pauseEpoch?: PauseEpochToken | null;
   // Message IDs already eagerly steered into this turn (prevents duplicate steering).
   steeredIds: Set<string>;
   // Steered message IDs whose delivery outcome timed out or became ambiguous (never auto-resent).
@@ -843,7 +861,7 @@ export function createSessionHost(options: SessionHostOptions) {
   }
   // The CLI keeps a conversation under the directory it ran in. A context from before the Router
   // had one of its own holds neither, and is left to the CLI: a resume it refuses is put back.
-  const heldDir = (context: ContextRow): { cwd?: unknown; code_dir?: unknown; executor?: unknown; login_generation?: unknown } => {
+  const heldDir = (context: ContextRow): { cwd?: unknown; code_dir?: unknown; executor?: unknown; login_generation?: unknown; privilege_domain?: unknown } => {
     try {
       const held: unknown = JSON.parse(context.launch_json ?? '{}');
       if (held !== null && typeof held === 'object' && !Array.isArray(held)) return held;
@@ -852,6 +870,17 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     // No directory held: the CLI's own resume decides.
     return {};
+  };
+  const nextMessageDomain = (projectId: string, leadId: string | null): string | undefined => {
+    const next = ledger.peekNextMessage(projectId, leadId);
+    return next ? ledger.policy.resolveMessagePolicy(next).privilegeDomain : undefined;
+  };
+  const privilegeDomainChanged = (context: ContextRow, projectId: string, leadId: string | null): boolean => {
+    const nextDomain = nextMessageDomain(projectId, leadId);
+    if (nextDomain === undefined) return false;
+    const held = heldDir(context).privilege_domain;
+    const currentDomain = typeof held === 'string' && held.length > 0 ? held : 'trusted';
+    return currentDomain !== nextDomain;
   };
   // Per message: the project's setting against the one the context was started under.
   const codeDirChanged = (context: ContextRow, projectId: string): boolean => {
@@ -1418,6 +1447,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (now.host_machine_uid !== null && now.host_machine_uid !== undefined) return '上下文所属运行位置变更';
     if (tooLong(now) && !startsLarge(now, current.opening)) return TOO_LONG;
     if (codeDirChanged(now, current.driver.projectId)) return WORKDIR_CHANGED;
+    if (privilegeDomainChanged(now, current.driver.projectId, current.driver.leadId)) return '权限域切换，另建隔离上下文';
     const resident = residentCitationsOf(current.driver.projectId, current.driver.leadId);
     if ('failed' in resident) return undefined;
     const held = JSON.parse(current.context.knowledge_json ?? '[]') as string[];
@@ -1528,6 +1558,10 @@ export function createSessionHost(options: SessionHostOptions) {
       closeContext(context, '适用知识的正文变了');
       context = undefined;
     }
+    if (context && privilegeDomainChanged(context, d.projectId, d.leadId)) {
+      closeContext(context, '权限域切换，另建隔离上下文');
+      context = undefined;
+    }
     if (context) {
       d.sentCatalog = undefined;
       await launch(d, context, true, spec, workDir.dir);
@@ -1538,10 +1572,11 @@ export function createSessionHost(options: SessionHostOptions) {
     const marker = randomUUID();
     const { credentialRef } = spec;
     const executor = routerExecutorOf(spec.executor);
+    const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
     const opened = ledger.openContext({
       projectId: d.projectId, segmentId: segment.id, marker, leadId: d.leadId,
       loginId: loginOf(spec), loginName: spec.accountName ?? (spec.account ? undefined : `${hostname()}/${executor}`), ...(credentialRef ? { credentialRef } : {}),
-      launch: { executor, claude: spec.claude, ...(spec.tier ? { tier: { kind: 'content' } } : {}), machine_inputs: routerInputs(spec.tier, executor), cwd: workDir.dir, code_dir: workDir.codeDir, login_generation: spec.loginGeneration },
+      launch: { executor, claude: spec.claude, ...(spec.tier ? { tier: { kind: 'content' } } : {}), machine_inputs: routerInputs(spec.tier, executor), cwd: workDir.dir, code_dir: workDir.codeDir, login_generation: spec.loginGeneration, privilege_domain: privilegeDomain },
       knowledge: resident,
     });
     await launch(d, opened, false, spec, workDir.dir);
@@ -1947,6 +1982,7 @@ export function createSessionHost(options: SessionHostOptions) {
       message,
       attached,
       startedAt: new Date().toISOString(),
+      pauseEpoch: ledger.policy.pauseEpochTokenFor(d.projectId, d.leadId),
       steeredIds: new Set(),
       unknownSteerIds: new Set(),
       pendingSteers: new Set(),
@@ -2230,6 +2266,7 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (remoteLoginChanged) closeReason = '换了登录';
             else if (tooLong(context) && !startsLarge(context)) closeReason = TOO_LONG;
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
+            else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
             if (closeReason) {
               closeContext(context, closeReason);
               context = undefined;
@@ -2240,6 +2277,7 @@ export function createSessionHost(options: SessionHostOptions) {
             needsMaterial = true;
             d.sentCatalog = undefined;
             const marker = randomUUID();
+            const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
             context = ledger.openContext({
               projectId: d.projectId,
               segmentId: segment.id,
@@ -2255,6 +2293,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 machine_id: placement.machineId,
                 local_access: placement.localAccess,
                 login_generation: spec.loginGeneration ?? null,
+                privilege_domain: privilegeDomain,
               },
               knowledge: resident,
             });
@@ -2288,6 +2327,7 @@ export function createSessionHost(options: SessionHostOptions) {
             segmentId: segment.id,
             contextId: context.id,
             startedAt: new Date().toISOString(),
+            pauseEpoch: ledger.policy.pauseEpochTokenFor(d.projectId, d.leadId),
             steeredIds: new Set(),
             unknownSteers: new Map(),
             steerOutcomesSeen: new Map(),
@@ -2715,11 +2755,20 @@ export function createSessionHost(options: SessionHostOptions) {
 
     const segmentId = activeRemote ? activeRemote.segmentId : (d.proc?.context.segment_id ?? null);
     const steeredIds = activeRemote ? activeRemote.steeredIds : localTurn!.steeredIds;
-    const candidates = ledger.peekSteerableMessages(d.projectId, d.leadId, {
+    const rawCandidates = ledger.peekSteerableMessages(d.projectId, d.leadId, {
       segmentId,
       excludeIds: [...steeredIds],
       limit: 4,
     });
+    if (rawCandidates.length === 0) return Promise.resolve();
+    // Never steer across privilege domains (e.g., external into trusted or trusted into external):
+    // leave cross-domain arrivals queued so `staleContext` opens a fresh isolated context next.
+    const activeBatch = turnBatchPolicyOf(activeRemote ?? localTurn!);
+    const candidates: MessageRow[] = [];
+    for (const candidate of rawCandidates) {
+      if (ledger.policy.resolveMessagePolicy(candidate).privilegeDomain !== activeBatch.privilegeDomain) break;
+      candidates.push(candidate);
+    }
     if (candidates.length === 0) return Promise.resolve();
 
     let run!: Promise<void>;
@@ -2962,17 +3011,15 @@ export function createSessionHost(options: SessionHostOptions) {
     return now === 'degraded' ? '账本写不进去，服务处于降级模式，工具不执行' : now === 'recovering' ? '服务正在恢复清点，工具不执行' : undefined;
   }
 
-  function crossProjectTurnOf(message: MessageRow): CrossProjectTurn | undefined {
-    if (message.channel !== PROJECT_MESSAGE_CHANNEL) return undefined;
-    return { origin: projectMessageOriginOf([message]) };
+  function turnBatchPolicyOf(turn: { message: MessageRow; attached: MessageRow[] }): BatchPolicy {
+    const rows = [turn.message, ...turn.attached];
+    return ledger.policy.resolveBatchPolicy(rows.map(({ id }) => id), rows);
   }
 
-  // Who really set this turn going, from the ledger's own inbound rows of the whole batch, never
-  // from what a model says (`shared/triggers.ts`): anything from the internet outranks the owner's
-  // words, which outrank the service's own. Reads that reach beyond a project's own scope ask this
-  // and nothing else.
-  function turnOriginOf(turn: { message: MessageRow; attached: MessageRow[] }): ProjectMessageOrigin {
-    return projectMessageOriginOf([turn.message, ...turn.attached]);
+  function crossProjectTurnOf(turn: { message: MessageRow; attached: MessageRow[] }, batch: BatchPolicy): CrossProjectTurn | undefined {
+    if (batch.crossProject !== undefined) return batch.crossProject;
+    if (turn.message.channel !== PROJECT_MESSAGE_CHANNEL) return undefined;
+    return { origin: batch.origin };
   }
 
   function admitTool(token: string | undefined): ToolAdmission {
@@ -2987,7 +3034,8 @@ export function createSessionHost(options: SessionHostOptions) {
     const { promise, resolve } = Promise.withResolvers<void>();
     current.calls.add(promise);
     current.admitted += 1;
-    const crossProject = crossProjectTurnOf(current.message);
+    const batch = turnBatchPolicyOf(current);
+    const crossProject = crossProjectTurnOf(current, batch);
     return {
       messageId: current.message.id,
       // What the turn is about, in the order it was sent: a merged turn's trigger source may sit
@@ -2995,7 +3043,10 @@ export function createSessionHost(options: SessionHostOptions) {
       messageIds: [current.message.id, ...current.attached.map(({ id }) => id)],
       projectId: d.projectId,
       leadId: d.leadId,
-      origin: turnOriginOf(current),
+      origin: batch.origin,
+      eventConstraints: batch.eventConstraints,
+      rootEventId: batch.rootEventId,
+      pauseEpoch: current.pauseEpoch ?? null,
       contextId: owner.context.id,
       ...(crossProject === undefined ? {} : { crossProject }),
       redact: (text) => hider([owner.secret, owner.token], REDACTED)(text),
@@ -3118,16 +3169,27 @@ export function createSessionHost(options: SessionHostOptions) {
     // the turn really came from (`origin`, which the Wiki reads are scoped by).
     projectOfToken: (token: string | undefined): string | undefined =>
       token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
-    scopeOfToken: (token: string | undefined): { projectId: string; leadId: string | null; origin: ProjectMessageOrigin; crossProject?: CrossProjectTurn } | undefined => {
+    scopeOfToken: (token: string | undefined): {
+      projectId: string;
+      leadId: string | null;
+      origin: ProjectMessageOrigin;
+      eventConstraints?: readonly ActionKind[];
+      rootEventId?: string | null;
+      pauseEpoch?: PauseEpochToken | null;
+      crossProject?: CrossProjectTurn;
+    } | undefined => {
       if (token === undefined) return undefined;
       const proc = procs().find((each) => each.token === token);
       if (!proc) return undefined;
       const turn = proc.driver.turn ?? proc.driver.remoteTurn;
-      const crossProject = turn === undefined ? undefined : crossProjectTurnOf(turn.message);
+      const batch = turn === undefined ? undefined : turnBatchPolicyOf(turn);
+      const crossProject = turn === undefined || batch === undefined ? undefined : crossProjectTurnOf(turn, batch);
       return {
         projectId: proc.driver.projectId,
         leadId: proc.driver.leadId,
-        origin: turn === undefined ? 'internal' : turnOriginOf(turn),
+        origin: batch === undefined ? 'internal' : batch.origin,
+        ...(batch === undefined ? {} : { eventConstraints: batch.eventConstraints, rootEventId: batch.rootEventId }),
+        ...(turn?.pauseEpoch ? { pauseEpoch: turn.pauseEpoch } : {}),
         ...(crossProject === undefined ? {} : { crossProject }),
       };
     },
