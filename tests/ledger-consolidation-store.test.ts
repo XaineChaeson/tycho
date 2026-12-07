@@ -18,6 +18,7 @@
 //     active outer transaction instead of rolling back only its inner `SAVEPOINT`;
 //   - `createLedgerConsolidationSourceReader` leaking records across projects, domain leads
 //     (`project_lead`), threads (`pre_compact` / `pre_archive`), or past the `request.at` cutoff;
+//   - A small nightly page materializing the entire ledger or losing tied sources at page boundaries;
 //   - Single evidence or repeated citations of one `(kind, sourceId)` satisfying the automatic
 //     double-evidence gate, or two independent non-external ledger sources failing to pass;
 //   - External provenance (`trigger_fire.source_id`, `accepted_event.origin = 'external'`,
@@ -999,7 +1000,7 @@ for (const mode of FIXTURE_MODES) {
       vaultId: 'v1',
       threadId: 'task:t-multi-rev',
       cursor: null,
-      limit: 20,
+      limit: 1, // The winning approval is outside this page but still corroborates its run.
       at: T0 + 10 * MINUTE,
     });
     const extRunItem = pageMr.items.find((i) => i.sourceKind === 'run' && i.sourceRef.sourceId === 'run-ext-mr');
@@ -1258,6 +1259,125 @@ test('Cross-vault isolation, project/lead scope isolation, pagination determinis
 
   assert.equal(store.getCursor('project:p2', 'vault-sp'), 'cur-survived');
   assert.equal(store.findSubmission('vault-fail', failDigest), null);
+});
+
+test('Event-thread pages skip unrelated sources and count a message bound to two events once', () => {
+  using fixture = createV67StoreFixture();
+  const { db } = fixture;
+  seedProject(db, 'p1');
+  for (const id of ['unrelated-1', 'unrelated-2', 'unrelated-3', 'linked']) {
+    seedMessage(db, { id, projectId: 'p1', channel: 'console', text: id, at: iso(id === 'linked' ? T0 : T0 - 1) });
+  }
+  for (const seq of [1, 2]) {
+    seedAcceptedEvent(db, {
+      id: `ev-${seq}`, recipientKey: 'project:p1', seq, threadKey: 'discussion',
+      origin: 'owner', messageId: 'linked',
+    });
+  }
+  seedApproval(db, {
+    id: 'answered', projectId: 'p1', originEventId: 'ev-1',
+    decidedAt: null, reviewedAt: null, createdAt: iso(T0),
+  });
+  seedApproval(db, {
+    id: 'later-correction', projectId: 'p1', originEventId: 'ev-2',
+    decidedAt: iso(T0 - 1), reviewedAt: iso(T0 + 1), answerRevision: 2,
+  });
+  const reader = createLedgerConsolidationSourceReader(db);
+  const request: ConsolidationReadRequest = {
+    mode: 'pre_compact', agentId: 'project:p1', vaultId: 'v1', threadId: 'discussion',
+    cursor: null, limit: 1, at: T0,
+  };
+  const first = reader.readSourcePage(request);
+  assert.deepEqual(first.items.map((item) => item.sourceRef.sourceId), ['answered']);
+  const second = reader.readSourcePage({ ...request, cursor: first.nextCursor });
+  assert.deepEqual(second.items.map((item) => item.sourceRef.sourceId), ['linked']);
+  const end = reader.readSourcePage({ ...request, cursor: second.nextCursor });
+  assert.deepEqual(end.items, []);
+  assert.equal(end.nextCursor, null);
+});
+
+test('Legacy timestamps, revisions and UTF-16 source order survive one-item cursor pages', () => {
+  using fixture = createV67StoreFixture();
+  const { db } = fixture;
+  seedProject(db, 'p1');
+  seedApproval(db, {
+    id: 'decision', projectId: 'p1', answerRevision: 1.5,
+    decidedAt: '2026-12-07T09:00:00.121+01:00', reviewedAt: '2026-12-07T07:00:00.1239-01:00',
+  });
+  // The supplementary character sorts before U+E000 in JavaScript's UTF-16 order.
+  for (const id of ['\uE000', '\u{10000}']) {
+    seedMessage(db, { id, projectId: 'p1', channel: 'console', text: id, at: '2026-12-07T08:00:00.1239Z' });
+  }
+  seedMessage(db, { id: 'later', projectId: 'p1', channel: 'console', text: 'Later', at: iso(T0 + 1) });
+  const reader = createLedgerConsolidationSourceReader(db);
+  function walk(at: number, expected: readonly string[]) {
+    let cursor: string | null = null;
+    for (const id of expected) {
+      const page = reader.readSourcePage({ mode: 'nightly', agentId: 'p1', vaultId: 'v1', threadId: null, at, limit: 1, cursor });
+      const time = id === 'later' ? T0 + 1 : T0;
+      assert.deepEqual(page.items.map((item) => [item.sourceRef.sourceId, item.at, item.atIso, item.revision]), [[id, time, iso(time), 0]]);
+      assert.notEqual(page.nextCursor, null);
+      cursor = page.nextCursor;
+    }
+    const end = reader.readSourcePage({ mode: 'nightly', agentId: 'p1', vaultId: 'v1', threadId: null, at, limit: 1, cursor });
+    assert.deepEqual(end.items, []);
+    assert.equal(end.nextCursor, null);
+  }
+  walk(-8_640_000_000_000_000, []);
+  walk(T0, ['decision', '\u{10000}', '\uE000']);
+  walk(8_640_000_000_000_000, ['decision', '\u{10000}', '\uE000', 'later']);
+});
+
+test('A nightly page of 20 stays bounded on a wide ledger and walks every tied source', (t) => {
+  using fixture = createV67StoreFixture({ mode: 'file' });
+  const { db } = fixture;
+  const taskCount = 416;
+  const snapshot = { brief: 'x'.repeat(104 * 1024) };
+  seedProject(db, 'p1');
+  db.exec('BEGIN');
+  for (let i = taskCount - 1; i >= 0; i--) {
+    const id = String(i).padStart(3, '0');
+    const taskId = `t-${id}`;
+    const at = iso(T0 + Math.floor(i / 4));
+    seedTask(db, { id: taskId, projectId: 'p1' });
+    seedRun(db, {
+      id: `r-${id}`, taskId, taskRevision: 1, endedAt: at, snapshot,
+      receiptSummary: `Summary ${id}`, reportText: `Report ${id}`,
+    });
+    seedMessage(db, { id: `m-${id}`, projectId: 'p1', taskId, channel: 'console', text: `Message ${id}`, at });
+    seedApproval(db, { id: `a-${id}`, taskId, answerRevision: 1, decidedAt: at });
+  }
+  db.exec('COMMIT');
+
+  const reader = createLedgerConsolidationSourceReader(db);
+  const request: ConsolidationReadRequest = {
+    mode: 'nightly', agentId: 'project:p1', vaultId: 'vault-1', threadId: null,
+    cursor: null, limit: 20, at: T0 + taskCount,
+  };
+  const start = performance.now();
+  let page = reader.readSourcePage(request);
+  const pageMs = performance.now() - start;
+  const fullStart = performance.now();
+  const all = reader.readSourcePage({ ...request, limit: taskCount * 3 + 1 });
+  const fullMs = performance.now() - fullStart;
+  t.diagnostic(`nightly limit=20: ${pageMs.toFixed(2)} ms, all ${all.items.length}: ${fullMs.toFixed(2)} ms`);
+  assert.ok(pageMs < fullMs / 3, `first page took ${pageMs.toFixed(2)} ms, full read took ${fullMs.toFixed(2)} ms`);
+
+  // Each timestamp has four messages at revision 0, then four approvals and four runs at revision 1.
+  const expectedIds: string[] = [];
+  for (let first = 0; first < taskCount; first += 4) {
+    for (const prefix of ['m', 'a', 'r']) {
+      for (let i = first; i < first + 4; i++) expectedIds.push(`${prefix}-${String(i).padStart(3, '0')}`);
+    }
+  }
+  assert.deepEqual(all.items.map((item) => item.sourceRef.sourceId), expectedIds);
+  for (let offset = 0; offset < expectedIds.length; offset += request.limit) {
+    assert.deepEqual(page.items, all.items.slice(offset, offset + request.limit));
+    assert.notEqual(page.nextCursor, null);
+    page = reader.readSourcePage({ ...request, cursor: page.nextCursor });
+  }
+  assert.deepEqual(page.items, []);
+  assert.equal(page.nextCursor, null);
 });
 
 test('File-mode DB close & reopen preserves cursors, attempts, and reverts for idempotent resumption', async () => {
