@@ -1,0 +1,662 @@
+// On-Demand Task Inspector for Agent Worklines (`#/v1/agents/:id/work`) & Chat Companion Rail.
+// Provides three clean tabs on pure `--surface-subtle` planes:
+// 1. Live Stream (`实时流`): streaming tool steps via `useRunStreams` + `SiteRows`, run switcher,
+//    receipt summary, and inline follow-up instruction composer.
+// 2. Dispatch Diagnostics (`派发诊断`): live `GET /api/tasks/:id/dispatch-diagnostics` candidate
+//    scoring, next placement prediction, and registered runs (zero bare ULIDs).
+// 3. Changes Diff (`变更 Diff`): mounts the Orca-style `V1DiffPanel` with collapsible 256px
+//    file tree, continuous patch body, per-run/revision isolated annotations, and Checkpoint rollback.
+// All state-mutating actions go through native `<dialog>` `V1ConfirmDialog` with Cancel focused first.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  Check,
+  ExternalLink,
+  FileDiff,
+  Gauge,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  Send,
+  Square,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
+import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { canContinueTaskState, isTaskInReview } from '@shared/task-semantics.ts';
+import { Markdown } from '@/components/markdown';
+import { SiteRows } from '@/components/run-site';
+import { useRunStreams } from '@/hooks/use-run-streams';
+import { messageOf, post } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { invalidateDomains } from '@/lib/query-bus';
+import { PAGE, taskQuery, tasksQuery } from '@/lib/queries';
+import { diagnosticsSummary, projectSite } from '@/lib/timeline';
+import type { AccountsAndMachines, Run, Task } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import { V1DiffPanel, type V1CheckpointCommit } from '../diff/index.tsx';
+import {
+  isBareUlid,
+  V1Badge,
+  V1Button,
+  V1ConfirmDialog,
+  V1SectionLabel,
+  V1StatusGlyph,
+} from '../primitives.tsx';
+import { dispatchDiagnosticsQuery } from '../queries.ts';
+import type { DispatchDiagnosticCandidate } from '../types.ts';
+
+export type WorkInspectorTab = 'live' | 'diag' | 'diff';
+type InspectorAction = 'interrupt' | 'resume' | 'accept' | 'hold';
+
+const BLOCKED_REASON_KEYS: Record<string, string> = {
+  pinned_elsewhere: 'v1.dispatch.blocked.pinned_elsewhere',
+  review_author: 'v1.dispatch.blocked.review_author',
+  off: 'v1.dispatch.blocked.off',
+  missing_tier: 'v1.dispatch.blocked.missing_tier',
+  placement_scope: 'v1.dispatch.blocked.placement_scope',
+  no_machine: 'v1.dispatch.blocked.no_machine',
+  resting: 'v1.dispatch.blocked.resting',
+  rejected: 'v1.dispatch.blocked.rejected',
+  busy: 'v1.dispatch.blocked.busy',
+  no_candidate: 'v1.dispatch.blocked.no_candidate',
+  paused: 'v1.dispatch.blocked.paused',
+  degraded: 'v1.dispatch.blocked.degraded',
+  recovering: 'v1.dispatch.blocked.recovering',
+  wake_at: 'v1.dispatch.blocked.wake_at',
+};
+
+const SLOT_REASON_KEYS: Record<DispatchDiagnosticCandidate['slot_reason'], string> = {
+  configured: 'v1.dispatch.slotReason.configured',
+  default_p2: 'v1.dispatch.slotReason.default_p2',
+  linear_order: 'v1.dispatch.slotReason.linear_order',
+};
+
+const POLICY_SOURCE_KEYS: Record<string, string> = {
+  dispatch_slots: 'v1.dispatch.policySource.dispatch_slots',
+  project_order: 'v1.dispatch.policySource.project_order',
+  global_order: 'v1.dispatch.policySource.global_order',
+  pinned: 'v1.dispatch.policySource.pinned',
+};
+
+function translateBlocked(
+  code: string | null | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  locale: string,
+): string | null {
+  if (!code) return null;
+  if (BLOCKED_REASON_KEYS[code]) return t(BLOCKED_REASON_KEYS[code]!);
+  const label = taskStateLabel(code, locale);
+  return label && label !== code ? label : code;
+}
+
+function extractCheckpointCommits(runs: readonly Run[]): V1CheckpointCommit[] {
+  const out: V1CheckpointCommit[] = [];
+  const seen = new Set<string>();
+  runs.forEach((run, index) => {
+    for (const art of run.receipt?.artifacts ?? []) {
+      if (art.kind === 'commit' && typeof art.ref === 'string') {
+        const sha = art.ref.trim();
+        if (sha && !seen.has(sha)) {
+          seen.add(sha);
+          out.push({ commit: sha, label: `R${index + 1}` });
+        }
+      }
+    }
+  });
+  return out;
+}
+
+export interface V1WorkInspectorProps {
+  taskId: string;
+  taskSummary: Task | undefined;
+  accountsPage: AccountsAndMachines | undefined;
+  width: number;
+  maximized: boolean;
+  activeTab: WorkInspectorTab;
+  onTabChange: (tab: WorkInspectorTab) => void;
+  onToggleMaximize: () => void;
+  onClose: () => void;
+}
+
+export function V1WorkInspector({
+  taskId,
+  taskSummary,
+  accountsPage,
+  width,
+  maximized,
+  activeTab,
+  onTabChange,
+  onToggleMaximize,
+  onClose,
+}: V1WorkInspectorProps) {
+  const { locale, t } = useI18n();
+  const client = useQueryClient();
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<InspectorAction | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [followUp, setFollowUp] = useState('');
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedRunId(null);
+    setFollowUp('');
+    setFollowUpError(null);
+  }, [taskId]);
+
+  const taskDetail = useQuery({
+    ...taskQuery(taskId),
+    enabled: Boolean(taskId),
+  });
+
+  const diagQuery = useQuery({
+    ...dispatchDiagnosticsQuery(taskId),
+    enabled: Boolean(taskId) && activeTab === 'diag',
+    retry: false,
+  });
+
+  const runs = taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  const activeRun = useMemo(() => {
+    if (selectedRunId) {
+      const exact = runs.find((r) => r.id === selectedRunId);
+      if (exact) return exact;
+    }
+    return runs.at(-1) ?? null;
+  }, [runs, selectedRunId]);
+
+  const streams = useRunStreams(runs, activeRun?.id ?? null);
+  const events = activeRun ? streams.events(activeRun.id) : [];
+  const site = useMemo(() => projectSite(events, activeRun?.state === 'ended'), [events, activeRun?.state]);
+  const diagSummary = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
+  const checkpointCommits = useMemo(() => extractCheckpointCommits(runs), [runs]);
+
+  const loginNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of diagQuery.data?.candidates ?? []) map.set(c.id, c.name);
+    for (const acc of accountsPage?.accounts ?? []) map.set(acc.id, acc.name);
+    for (const m of accountsPage?.machines ?? []) {
+      for (const login of m.logins ?? []) {
+        if (login.id) map.set(login.id, login.display_name || login.account_label || `${m.id} / ${login.executor}`);
+      }
+    }
+    for (const pl of accountsPage?.pool_logins ?? []) map.set(pl.id, pl.name);
+    for (const run of runs) {
+      if (run.login_id && run.login_name) map.set(run.login_id, run.login_name);
+    }
+    return map;
+  }, [diagQuery.data?.candidates, accountsPage, runs]);
+
+  function resolveLoginLabel(loginId: string | null | undefined): string {
+    if (!loginId) return t('v1.dispatch.unassignedMachine');
+    const known = loginNameById.get(loginId);
+    if (known && !isBareUlid(known)) return known;
+    return isBareUlid(loginId) ? t('v1.dispatch.deletedLogin') : loginId;
+  }
+
+  const task = taskDetail.data?.task ?? taskSummary;
+
+  async function runAction(): Promise<void> {
+    if (!task || !pendingAction || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, {});
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: task.id });
+      await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
+      setPendingAction(null);
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function submitFollowUp(): Promise<void> {
+    const text = followUp.trim();
+    if (!task || !text || sendingFollowUp) return;
+    setSendingFollowUp(true);
+    setFollowUpError(null);
+    try {
+      if (canContinueTaskState(task.state)) {
+        await post(`/api/tasks/${encodeURIComponent(task.id)}/continue`, { note: text });
+      } else {
+        await post(`/api/tasks/${encodeURIComponent(task.id)}/inputs`, { text });
+      }
+      setFollowUp('');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey }),
+        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
+        client.invalidateQueries({ queryKey: [PAGE] }),
+      ]);
+    } catch (err) {
+      setFollowUpError(messageOf(err));
+    } finally {
+      setSendingFollowUp(false);
+    }
+  }
+
+  const dialogSpec = (() => {
+    if (!task || !pendingAction) return null;
+    if (pendingAction === 'interrupt') {
+      return {
+        title: t('v1.dispatch.confirmInterruptTitle'),
+        description: t('v1.dispatch.confirmInterruptDesc', { title: task.title }),
+        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
+        destructive: true,
+      };
+    }
+    if (pendingAction === 'resume') {
+      return {
+        title: t('v1.dispatch.confirmResumeTitle'),
+        description: t('v1.dispatch.confirmResumeDesc', { title: task.title }),
+        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
+        destructive: false,
+      };
+    }
+    if (pendingAction === 'hold') {
+      return {
+        title: t('v1.dispatch.confirmHoldTitle'),
+        description: t('v1.dispatch.confirmHoldDesc', { title: task.title }),
+        confirmLabel: t('v1.dispatch.confirmHoldBtn'),
+        destructive: false,
+      };
+    }
+    return {
+      title: t('v1.dispatch.confirmAcceptTitle'),
+      description: t('v1.dispatch.confirmAcceptDesc', { title: task.title }),
+      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
+      destructive: false,
+    };
+  })();
+
+  const isRunning = task?.state === 'running';
+  const canResume = task?.state === 'held' || task?.state === 'waiting_person';
+  const canHold = task?.state === 'queued' || task?.state === 'waiting_timer';
+  const canAccept = task?.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+  const diag = diagQuery.data;
+
+  return (
+    <>
+      <aside
+        data-slot="v1-work-inspector"
+        aria-label={t('v1.work.inspectorTabsAria')}
+        style={{ width: `${width}px` }}
+        className="v1-inspector-enter flex h-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+      >
+        {/* Top 40px Inspector Header aligned with Work secondary bar */}
+        <header className="flex h-10 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
+            <h2 className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={task?.title}>
+              {task?.title ?? t('common.loading')}
+            </h2>
+          </div>
+
+          <div className="flex flex-none items-center gap-0.5">
+            {task ? (
+              <Link
+                to={`/task/${encodeURIComponent(task.id)}`}
+                title={t('v1.dispatch.actionOpenFull')}
+                aria-label={t('v1.dispatch.actionOpenFull')}
+                className="inline-flex size-6 items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              >
+                <ExternalLink className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+              </Link>
+            ) : null}
+            <V1Button
+              size="icon"
+              variant="ghost"
+              className="size-6"
+              aria-label={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
+              title={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
+              onClick={onToggleMaximize}
+            >
+              {maximized ? (
+                <Minimize2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+              ) : (
+                <Maximize2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+              )}
+            </V1Button>
+            <V1Button
+              size="icon"
+              variant="ghost"
+              className="size-6"
+              aria-label={t('v1.dispatch.inspectorClose')}
+              title={t('v1.dispatch.inspectorClose')}
+              onClick={onClose}
+            >
+              <X className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            </V1Button>
+          </div>
+        </header>
+
+        {/* Tabs + Run switcher + Write Actions */}
+        <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5">
+          <div
+            role="tablist"
+            aria-label={t('v1.work.inspectorTabsAria')}
+            className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
+          >
+            {([
+              { id: 'live' as const, label: t('v1.work.inspectorTabLive'), icon: Activity },
+              { id: 'diag' as const, label: t('v1.work.inspectorTabDiag'), icon: Gauge },
+              { id: 'diff' as const, label: t('v1.work.inspectorTabDiff'), icon: FileDiff },
+            ]).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === id}
+                onClick={() => onTabChange(id)}
+                className={cn(
+                  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+                  activeTab === id
+                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                <Icon className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {runs.length > 1 ? (
+              <select
+                aria-label={t('v1.work.inspectorRunSelect')}
+                value={activeRun?.id ?? ''}
+                onChange={(event) => setSelectedRunId(event.target.value || null)}
+                className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 font-mono text-[11px] text-[var(--fg-primary)]"
+              >
+                {runs.map((run, idx) => (
+                  <option key={run.id} value={run.id}>
+                    {t('v1.dispatch.roundBadge', { count: idx + 1 })} · {run.executor ?? 'run'}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {canAccept ? (
+              <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
+                <Check className="size-3" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionAccept')}</span>
+              </V1Button>
+            ) : null}
+            {canResume ? (
+              <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('resume'); }}>
+                <Play className="size-3" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionResume')}</span>
+              </V1Button>
+            ) : null}
+            {canHold ? (
+              <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setPendingAction('hold'); }}>
+                <Pause className="size-3" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionHold')}</span>
+              </V1Button>
+            ) : null}
+            {isRunning ? (
+              <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setPendingAction('interrupt'); }}>
+                <Square className="size-3" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionInterrupt')}</span>
+              </V1Button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Tab Body */}
+        {activeTab === 'diff' ? (
+          <V1DiffPanel
+            taskId={taskId}
+            taskState={task?.state ?? 'done'}
+            taskRevision={task?.revision ?? null}
+            selectedRunId={activeRun?.id ?? null}
+            fallbackChanges={site.changes}
+            checkpointCommits={checkpointCommits}
+            defaultMode={width >= 760 || maximized ? 'split' : 'unified'}
+            defaultTreeOpen={width >= 560 || maximized}
+          />
+        ) : activeTab === 'diag' ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
+            {diagQuery.isPending ? (
+              <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
+            ) : diagQuery.error ? (
+              <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
+                {t('v1.dispatch.inspectorDiagError', { reason: diagQuery.error.message })}
+              </p>
+            ) : diag ? (
+              <>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
+                  {diag.policy_source ? (
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">
+                      {t('v1.dispatch.inspectorPolicy')}:{' '}
+                      {POLICY_SOURCE_KEYS[diag.policy_source] ? t(POLICY_SOURCE_KEYS[diag.policy_source]!) : diag.policy_source}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorPrediction')}</span>
+                    {diag.prediction ? (
+                      <>
+                        <span className="truncate text-xs font-medium text-[var(--fg-primary)]">
+                          {resolveLoginLabel(diag.prediction.login_id)}
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {diag.prediction.affinity ? (
+                            <V1Badge tone="running">{t('v1.dispatch.inspectorAffinity')}</V1Badge>
+                          ) : null}
+                          {diag.prediction.preference === 'matched' ? (
+                            <V1Badge tone="success">{t('v1.dispatch.inspectorPreferMatch')}</V1Badge>
+                          ) : diag.prediction.preference === 'fallback' ? (
+                            <V1Badge tone="waiting">{t('v1.dispatch.inspectorPreferFallback')}</V1Badge>
+                          ) : null}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-col gap-0.5 text-xs">
+                        <span className="text-[var(--fg-secondary)]">{t('v1.dispatch.inspectorNoPrediction')}</span>
+                        {diag.blocked_by ? (
+                          <span className="text-[11px] text-[var(--state-waiting)]">
+                            {translateBlocked(diag.blocked_by, t, locale)}
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">
+                      {t('v1.dispatch.inspectorRegisteredRuns')} ({diag.registered_runs.length})
+                    </span>
+                    {diag.registered_runs.length === 0 ? (
+                      <span className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorNoRuns')}</span>
+                    ) : (
+                      <ul className="flex flex-col gap-1">
+                        {diag.registered_runs.slice(-4).reverse().map((run, idx) => (
+                          <li key={run.id} className="flex items-center gap-1.5 text-xs">
+                            <V1StatusGlyph state={run.state} className="size-3.5" />
+                            <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                              {t('v1.dispatch.roundBadge', { count: diag.registered_runs.length - idx })}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[var(--fg-primary)]">
+                              {resolveLoginLabel(run.login_id)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-4">
+                  <span className="mb-2 block text-[11px] text-[var(--fg-tertiary)]">
+                    {t('v1.dispatch.inspectorCandidates')} ({diag.candidates.length})
+                  </span>
+                  {diag.candidates.length === 0 ? (
+                    <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorNoCandidates')}</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--fg-tertiary)]">
+                            <th className="py-1.5 pr-2 font-medium">{t('v1.dispatch.inspectorColLogin')}</th>
+                            <th className="px-2 py-1.5 font-medium">{t('v1.dispatch.inspectorColSlot')}</th>
+                            <th className="px-2 py-1.5 font-medium">{t('v1.dispatch.inspectorColStatus')}</th>
+                            <th className="py-1.5 pl-2 text-right font-medium">{t('v1.dispatch.inspectorColQuota')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {diag.candidates.map((cand) => (
+                            <tr key={cand.id}>
+                              <td className="max-w-[140px] py-2 pr-2">
+                                <div className="truncate font-medium text-[var(--fg-primary)]">
+                                  {isBareUlid(cand.name) ? cand.executor : cand.name}
+                                </div>
+                                <div className="font-mono text-[10px] text-[var(--fg-tertiary)]">{cand.executor}</div>
+                              </td>
+                              <td className="px-2 py-2 whitespace-nowrap">
+                                <span className="inline-flex h-4 items-center rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1 font-mono text-[10px] font-semibold text-[var(--fg-primary)]">
+                                  {cand.slot ? cand.slot.toUpperCase() : '—'}
+                                </span>
+                                <div className="mt-0.5 text-[10px] text-[var(--fg-faint)]">
+                                  {t(SLOT_REASON_KEYS[cand.slot_reason])}
+                                </div>
+                              </td>
+                              <td className="px-2 py-2">
+                                {cand.eligible ? (
+                                  <span className="text-[11px] font-medium text-[var(--state-success)]">
+                                    {t('v1.dispatch.inspectorEligible')}
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] text-[var(--state-waiting)]">
+                                    {translateBlocked(cand.blocked_by, t, locale) ?? t('v1.dispatch.inspectorBlockedCol')}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 pl-2 text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+                                {cand.peak_used_pct !== null ? `${Math.round(cand.peak_used_pct)}%` : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : null}
+          </div>
+        ) : (
+          /* Live Stream Tab */
+          <div className="flex min-h-0 flex-1 flex-col overflow-clip">
+            <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
+              {task ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
+                  <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
+                    {taskStateLabel(task.state, locale)}
+                  </V1Badge>
+                  {task.tier ? <span>· {tierDisplayLabel(task.tier)}</span> : null}
+                  {task.revision ? (
+                    <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                      rev {task.revision}
+                    </span>
+                  ) : null}
+                  {activeRun?.executor ? (
+                    <span className="font-mono text-[11px] text-[var(--fg-tertiary)]">
+                      · {activeRun.executor}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {activeRun?.receipt?.summary ? (
+                <section className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-4">
+                  <V1SectionLabel>{t('v1.work.inspectorReceiptTitle')}</V1SectionLabel>
+                  <div className="text-xs leading-relaxed text-[var(--fg-primary)]">
+                    <Markdown text={activeRun.receipt.summary} projectId={task?.project_id ?? undefined} />
+                  </div>
+                </section>
+              ) : null}
+
+              <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                    <span>{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
+                    {site.failures > 0 ? (
+                      <span className="text-[var(--state-failed)]">
+                        · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
+                      </span>
+                    ) : null}
+                    {diagSummary ? <span>· {diagSummary}</span> : null}
+                  </div>
+                </div>
+
+                {taskDetail.isPending && events.length === 0 ? (
+                  <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
+                ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
+                  <div className="min-w-0 text-xs">
+                    <SiteRows site={site} id={`v1-work-insp:${taskId}:${activeRun?.id ?? 'none'}`} />
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
+                )}
+              </section>
+            </div>
+
+            {/* Follow-up / rework note footer */}
+            {task ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitFollowUp();
+                }}
+                className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
+              >
+                {followUpError ? (
+                  <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
+                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={followUp}
+                    disabled={sendingFollowUp}
+                    onChange={(event) => setFollowUp(event.target.value)}
+                    placeholder={t('v1.work.inspectorFollowUpPlaceholder')}
+                    aria-label={t('v1.work.inspectorFollowUpPlaceholder')}
+                    className="h-7 min-w-0 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                  />
+                  <V1Button size="xs" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
+                    <Send className="size-3" aria-hidden="true" />
+                    <span>{t('v1.work.inspectorFollowUpSend')}</span>
+                  </V1Button>
+                </div>
+              </form>
+            ) : null}
+          </div>
+        )}
+      </aside>
+
+      {dialogSpec ? (
+        <V1ConfirmDialog
+          open={pendingAction !== null}
+          title={dialogSpec.title}
+          description={dialogSpec.description}
+          confirmLabel={dialogSpec.confirmLabel}
+          destructive={dialogSpec.destructive}
+          busy={actionBusy}
+          error={actionError}
+          onConfirm={runAction}
+          onClose={() => { if (!actionBusy) setPendingAction(null); }}
+        />
+      ) : null}
+    </>
+  );
+}

@@ -8,7 +8,7 @@
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useQuery } from '@tanstack/react-query';
-import { Gauge, GitFork, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Clock, Gauge, GitFork, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
 import { useV1MobileNav } from '../shell.tsx';
+import { V1TimelinePanel } from '../timeline/index.tsx';
 import { DelegationTree } from './delegation-tree.tsx';
 import { DispatchInspector } from './inspector.tsx';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
@@ -28,7 +29,7 @@ import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
 import { useStableTasks } from './use-stable-tasks.ts';
 
-type DispatchViewMode = 'list' | 'tree';
+type DispatchViewMode = 'list' | 'tree' | 'timeline';
 
 const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
 const QUOTA_MATRIX_OPEN_KEY = 'tycho.v1.quotaMatrixOpen';
@@ -95,7 +96,8 @@ export default function V1DispatchPage() {
   const [quotaMatrixOpen, setQuotaMatrixOpen] = useState<boolean>(readQuotaMatrixOpen);
 
   const selectedTaskId = params.get('task') || null;
-  const viewMode: DispatchViewMode = params.get('view') === 'tree' ? 'tree' : 'list';
+  const rawView = params.get('view');
+  const viewMode: DispatchViewMode = rawView === 'tree' ? 'tree' : rawView === 'timeline' ? 'timeline' : 'list';
   const statusFilter = (params.get('status') as DispatchStatusFilter | null) ?? 'all';
   // Canonical `?agent=` with seamless fallback to legacy `?project=`.
   const agentFilter = params.get('agent') ?? params.get('project') ?? '';
@@ -389,6 +391,20 @@ export default function V1DispatchPage() {
                 <GitFork className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.dispatch.viewTree')}</span>
               </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'timeline'}
+                onClick={() => updateParam('view', 'timeline')}
+                className={cn(
+                  'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+                  viewMode === 'timeline'
+                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                <Clock className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.dispatch.viewTimeline')}</span>
+              </button>
             </div>
 
             <button
@@ -535,6 +551,15 @@ export default function V1DispatchPage() {
               onSelectTask={(id) => updateParam('task', id)}
             />
           </div>
+        ) : viewMode === 'timeline' ? (
+          <V1TimelinePanel
+            tasks={visibleTasks}
+            agentById={agentById}
+            agents={shownAgents}
+            scopedAgentId={agentFilter || null}
+            selectedTaskId={selectedTaskId}
+            onSelectTask={(id) => updateParam('task', id)}
+          />
         ) : (
           <DispatchTaskList
             tasks={visibleTasks}
