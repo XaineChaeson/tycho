@@ -342,7 +342,7 @@ export const SETTINGS = {
   },
   'quota.warnPercent': {
     group: RUNS, title: '低余量自动切流阈值', type: 'integer',
-    help: '订阅账号的活跃窗口剩余额度降至此阈值及以下时，调度器自动将其降权，优先把新任务切流到余量更充沛的同级或备用账号，避免半路撞墙。设为 0% 表示仅在彻底用完时才切流。',
+    help: '调度按活跃订阅窗口的已用百分比判断。默认值 85 表示已用 ≥85%，对应界面剩余 ≤15%，此时优先选择余量充足的登录。界面剩余 0% 对应内部值 100，仅在用完时切流。',
     default: 85, min: 1, max: 100,
   },
   'dispatch.maxRunsPerMachine': {

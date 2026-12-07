@@ -2006,6 +2006,7 @@ export async function startService(options: ServiceOptions) {
         return deploymentFacts({ dataDir, listening: { host, port }, claude: await inspectCli(false, launched), launched, saved: routerSaved() });
       },
       waitingLogins: dispatcher.waitingLogins,
+      dispatchDiagnostics: dispatcher.diagnostics,
       taskWait: dispatcher.waitOf,
       ...clock,
       lostGraceMs,

@@ -1,0 +1,34 @@
+// Guards the owner-only read against accepting a tool token, inventing a placement, or writing a Run.
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { signIn, stage, until } from './stage.ts';
+import { USER } from './helpers.ts';
+
+test('dispatch diagnostics uses Console auth and separates prediction from registered runs', async t => {
+  const service = await stage(t).start();
+  const client = await signIn(service);
+  const projectId = service.ledger.createProject({ name: '测试', loginMode: 'all' }, USER);
+  const task = service.ledger.createTask({ projectId, title: '测试', goal: '测试' }, USER);
+  const path = '/api/tasks/' + task.id + '/dispatch-diagnostics';
+  for (const headers of [{}, { Authorization: 'Bearer tool-token' }] as Record<string, string>[]) {
+    assert.equal((await fetch(client.base + path, { headers })).status, 401);
+  }
+  assert.equal((await client.get('/api/tasks/missing/dispatch-diagnostics')).status, 404);
+  const response = await client.get(path);
+  assert.equal(response.status, 200);
+  const view = await response.json() as ReturnType<ReturnType<typeof import('../service/dispatcher.ts').createDispatcher>['diagnostics']>;
+  assert.ok(Number.isFinite(Date.parse(view.as_of)));
+  assert.equal(view.revision, task.revision);
+  assert.equal(view.tier, task.tier);
+  assert.ok(Array.isArray(view.candidates));
+  assert.deepEqual(view.registered_runs, []);
+  assert.equal(view.prediction, null);
+  assert.deepEqual(service.ledger.listRunsMeta(task.id), []);
+  service.ledger.queueTask(task.id, USER);
+  const run = await until(() => service.ledger.listRunsMeta(task.id)[0], '已登记轮次');
+  const after = await (await client.get(path)).json() as typeof view;
+  assert.equal(after.registered_runs[0]?.login_id, run.login_id);
+  assert.equal(after.registered_runs[0]?.id, run.id);
+  assert.equal(after.prediction, null);
+});

@@ -18,16 +18,15 @@ import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
-import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
-import type { Candidate, Wait } from './pick.ts';
-import { candidateLogins, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
+import type { Wait } from './pick.ts';
+import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { fitWikiForRound } from './wiki-brief.ts';
 import { fitSkillsForRound, nativeSkillSlugs } from './skill-catalog.ts';
 import type { WikiLimits } from './wiki-limits.ts';
-import { effectiveRouteOfLogin, equivalentSlotKeys, quotaPressureOf, slotForLogin, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
-import { resolveTier, type TierId } from '../shared/tiers.ts';
+import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+import { resolveTier } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
@@ -302,12 +301,11 @@ export function createDispatcher(options: DispatcherOptions) {
     // What the previous round left is what the last round that ran left.
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
     const independent = task.review_of_json !== null;
-    const tier = task.tier;
     // The name a round's skill sections say the project by (§4.1). A Task of no project is given
     // only the global skills.
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const executorReport = reportOf(machine, login.executor);
-    const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, tierSlotsFor(task), undefined, tier) === 'off'
+    const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
       ? undefined
       : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
     const last = rounds.at(-1);
@@ -694,8 +692,8 @@ export function createDispatcher(options: DispatcherOptions) {
   // machine: a stop, a pause, degraded mode or an inventory may have begun meanwhile.
   const sending = (): boolean => !stopping.signal.aborted && ledger.dispatchConditions().canDispatch;
 
-  const picking = (preferExecutor?: string) => ({
-    now: now(),
+  const picking = (preferExecutor?: string, at = now()) => ({
+    now: at,
     lead: options.frontLead(),
     warnAt: options.usageWarnAt(),
     ...(preferExecutor === undefined ? {} : { preferExecutor }),
@@ -713,22 +711,12 @@ export function createDispatcher(options: DispatcherOptions) {
     return tier === null ? undefined : ledger.taskDispatchPolicy(tier, task.project_id).slots;
   }
 
-  function slotOf(
-    login: Login,
-    tierSlots: TierDispatchSlots | undefined,
-    states?: ReadonlyMap<string, { identity?: { routeLabel?: string | null; organizationId?: string | null; quotaOwner?: string | null; accountLabel?: string | null } }>,
-    tier?: TierId | null,
-  ): 1 | 2 | 'off' | undefined {
-    if (!tierSlots) return undefined;
-    const isScoped = Boolean(login.machine || login.poolId);
-    const routeLabel = isScoped
-      ? (states?.get(login.id)?.identity?.routeLabel ?? (typeof ledger.loginState === 'function' ? ledger.loginState(login.id)?.identity?.routeLabel : null))
-      : null;
-    const route = isScoped ? effectiveRouteOfLogin({ routeLabel, tiers: tier ? { [tier]: resolveTier(tier, login)?.value } : login.tiers }, tier) : null;
-    const covering = states
-      ? equivalentSlotKeys(login, logins.list(), (id) => states.get(id)?.identity, tier)
-      : [];
-    return slotForLogin({ id: login.id, executor: login.executor, machine: login.machine, poolId: login.poolId, route }, tierSlots, covering, tier);
+  function slotOf(login: Login, task: TaskRow) {
+    const slots = tierSlotsFor(task);
+    if (!slots) return undefined;
+    const states = ledger.loginStates();
+    return matchDispatchSlot(login, slots, logins.list(), id => states.get(id)?.identity, task.tier,
+      task.tier ? resolveTier(task.tier, login)?.value : undefined).slot;
   }
 
   // The logins a Task may run as, in the tier's order (project override -> global default).
@@ -754,14 +742,7 @@ export function createDispatcher(options: DispatcherOptions) {
       && (login.poolId === undefined || login.poolId === fix.machine.poolId));
   }
   function candidatesOf(task: TaskRow): Login[] {
-    const failover = ledger.earlyFailoverPlacement(task);
-    const raw = compatibleWithFix(task, candidateLogins(task, failover?.loginIds ?? allowedOf(task), logins, ledger.loginOrder(task.tier, task.project_id)));
-    if (task.login_id !== null) return raw;
-    const slots = tierSlotsFor(task);
-    if (!slots) return raw;
-    const tier = task.tier;
-    const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
-    return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
+    return compatibleWithFix(task, taskCandidates(ledger, logins, task));
   }
   // A review's fallback: logins of the executors that wrote its product (including a pinned
   // writer login when explicitly requested).
@@ -776,51 +757,15 @@ export function createDispatcher(options: DispatcherOptions) {
       return [];
     }
     const raw = compatibleWithFix(task, sameExecutorReviewers(task, allowedOf(task), logins, ledger.loginOrder(task.tier, task.project_id)));
-    const slots = tierSlotsFor(task);
-    if (!slots) return raw;
-    const tier = task.tier;
-    const states = typeof ledger.loginStates === 'function' ? ledger.loginStates() : undefined;
-    return raw.filter((login) => slotOf(login, slots, states, tier) !== 'off');
+    return raw.filter(login => slotOf(login, task) !== 'off');
   }
 
   // Those logins as they stand now: what runs on each, whether it rests, how much of
   // its quota is used. `without` are logins known to have no machine that answers;
   // `except` is a Run not to count, for the Task that waits to go on in its place.
-  function standing(candidates: readonly Login[], without: ReadonlySet<string>, except?: string, tierSlots?: TierDispatchSlots, tier?: TierId | null): Candidate[] {
-    const at = now();
-    const active = ledger.listActiveRunsMeta().filter((run) => run.id !== except);
-    const states = ledger.loginStates();
-    // Verified subscription-level rest/usage is shared across logins of the same
-    // `(executor, quotaOwner|organizationId)`, so exhausting a centralized or machine login
-    // immediately triggers quota failover on pool logins sharing that subscription (and vice
-    // versa). The merge itself lives in `service/quota-group.ts`, where the tools read it too.
-    const peers = quotaPeersOf(
-      logins.list().map((each) => {
-        const state = states.get(each.id);
-        return { executor: each.executor, state, route: quotaRouteOf(each, state, tier) };
-      }),
-      at,
-    );
-    return candidates.map((login) => {
-      const state = states.get(login.id);
-      const { windows, restUntil } = peers.of(login.executor, state, quotaRouteOf(login, state, tier));
-      const rest = restUntil;
-      const q = quotaPressureOf(windows, at);
-      const slot = slotOf(login, tierSlots, states, tier);
-      return {
-        id: login.id,
-        executor: login.executor,
-        active: active.filter((run) => run.login_id === login.id).length,
-        ...(login.maxRuns === undefined ? {} : { maxRuns: login.maxRuns }),
-        ...(rest === undefined ? {} : { restUntil: rest }),
-        ...(q.peakUsage === undefined ? {} : { usage: q.peakUsage }),
-        pressure: q.pressure,
-        noMachine: slot === 'off' || without.has(login.id),
-        credentialMissing: logins.get(login.id)?.credential === 'missing',
-        credentialRejected: loginRefused(state, ledger.accountCredentialRef(login.id)),
-        ...(slot === 1 || slot === 2 ? { slot } : {}),
-      };
-    });
+  function standing(task: TaskRow, candidates: readonly Login[], without: ReadonlySet<string>, except?: string, at = now()) {
+    return loginStandings(ledger, logins, candidates, task.project_id, at, task.tier, tierSlotsFor(task), except)
+      .map(row => ({ ...row, noMachine: without.has(row.id) || (task.login_id === null && row.match.slot === 'off') }));
   }
 
   // The groups a Task's next Run is tried in, in order (roles-and-tiers.md). A review's
@@ -866,88 +811,62 @@ export function createDispatcher(options: DispatcherOptions) {
     return ref ? { login, machine } : undefined;
   }
 
-  // The login and machine a Task's next Run goes to, or nothing when it has to wait:
-  // every login of its is resting, at its ceiling or without a machine. For continuations
-  // with a resumable session, first-try affinity goes to the previous round's (login, machine)
-  // when usable so session context is preserved. Otherwise groups are tried in order.
+  // Both the prediction and the probe loop ask this read-only question. A probe can
+  // invalidate its answer; only createRun records a placement.
+  function nextChoice(task: TaskRow, candidates: readonly Login[], statuses: ReturnType<typeof standing>,
+    at: number, tryAffinity = true, grouped = true) {
+    const pick = picking(preferredExecutorOf(task), at);
+    const groups = grouped ? groupsOf(task, candidates) : [{ logins: candidates, placedBy: 'order' as const }];
+    const byId = new Map(statuses.map(row => [row.id, row]));
+    for (const group of groups) {
+      const pool = group.logins.map(login => byId.get(login.id)!);
+      const choice = pickLogin(pool, pick);
+      if ('wait' in choice) continue;
+      const winner = byId.get(choice.pick)!;
+      const affinity = tryAffinity && grouped ? resumableAffinity(task, group.logins) : undefined;
+      if (affinity) {
+        const previous = byId.get(affinity.login.id)!;
+        const preferredWins = pick.preferExecutor !== undefined && winner.executor === pick.preferExecutor && previous.executor !== pick.preferExecutor;
+        const priorityWins = task.login_id === null && !nearQuotaLimit(winner, pick.warnAt) && (nearQuotaLimit(previous, pick.warnAt) || (winner.slot === 1 && previous.slot !== 1));
+        if (previous.match.slot !== 'off' && usable(previous, at) && !preferredWins && !priorityWins) {
+          const machine = fittingMachines(affinity.login, task).find(m => m.id === affinity.machine.id && m.uid === affinity.machine.uid);
+          if (machine) return { login: affinity.login, placedBy: group.placedBy, affinity: machine };
+        }
+      }
+      return { login: winner.login, placedBy: group.placedBy, affinity: undefined };
+    }
+    return undefined;
+  }
+
   async function placeFor(
     task: TaskRow, candidates: readonly Login[], without: Set<string>, forContinuation = false, except?: string, grouped = true,
   ): Promise<{ login: Login; machine: Machine; placedBy: PlacedBy } | undefined> {
-    const slots = task.login_id === null ? tierSlotsFor(task) : undefined;
-    const tier = task.tier;
-    // Read before affinity, because it decides whether affinity applies at all (roles-and-tiers.md):
-    // pickLogin's preference only narrows the slot that already won, so a login of the preferred
-    // executor standing in that same or a higher slot is what the regular pick would choose.
-    const preferExecutor = preferredExecutorOf(task);
-    // Whether the regular pick below would take a login of the executor the Task asked for. If it
-    // would, continuing the previous session instead would quietly ignore the preference the owner
-    // stored; if it would not (the preferred login is resting, capped, off, machine-less, past the
-    // low-quota threshold, or only stands in a lower slot), the preference is dropped in silence
-    // and the session is kept. Asking `pickLogin` itself keeps every rule in one place.
-    const preferredBeatsAffinity = (affinity: { login: Login }): boolean => {
-      if (preferExecutor === undefined || affinity.login.executor === preferExecutor) return false;
-      const choice = pickLogin(standing(candidates, without, except, slots, tier), picking(preferExecutor));
-      if ('wait' in choice) return false;
-      return candidates.find((candidate) => candidate.id === choice.pick)?.executor === preferExecutor;
-    };
-    if (grouped) {
-      const affinity = resumableAffinity(task, candidates);
-      if (affinity) {
-        const currentStanding = standing([affinity.login], without, except, tierSlotsFor(task), tier)[0]!;
-        const warnAt = options.usageWarnAt();
-        const priorityWins = slots !== undefined && currentStanding.slot !== 1
-          && standing(candidates, without, except, slots, tier).some((candidate) => candidate.slot === 1 && usable(candidate, now())
-            && (candidate.usage === undefined || candidate.usage < warnAt));
-        const affinityNearLimit = currentStanding.usage !== undefined && currentStanding.usage >= warnAt;
-        const hasFreshAlternative = affinityNearLimit && standing(candidates, without, except).some((c) =>
-          c.id !== affinity.login.id && usable(c, now()) && !(c.usage !== undefined && c.usage >= warnAt),
-        );
-        if (usable(currentStanding, now()) && !hasFreshAlternative && !priorityWins && !preferredBeatsAffinity(affinity)) {
-          const fitting = fittingMachines(affinity.login, task);
-          const matchingMachine = fitting.find((each) => each.id === affinity.machine.id && each.uid === affinity.machine.uid);
-          if (matchingMachine) {
-            const probed = await runner.findMachine(
-              affinity.login,
-              [matchingMachine],
-              forContinuation,
-              undefined,
-              undefined,
-              true,
-            );
-            if (probed) {
-              const after = standing([affinity.login], without, except, tierSlotsFor(task), tier)[0]!;
-              if (usable(after, now()) && resumableAffinity(task, candidates)?.machine.uid === probed.uid) {
-                return { login: affinity.login, machine: probed, placedBy: task.login_id !== null ? 'pinned' : 'order' };
-              }
-            }
-          }
-        }
+    let tryAffinity = true;
+    for (;;) {
+      const at = now();
+      const choice = nextChoice(task, candidates, standing(task, candidates, without, except, at), at, tryAffinity, grouped);
+      if (!choice) return undefined;
+      const { login, affinity, placedBy } = choice;
+      const machine = affinity
+        ? await runner.findMachine(login, [affinity], forContinuation, undefined, undefined, true)
+        : await machineFor(login, task, forContinuation);
+      if (affinity) tryAffinity = false;
+      if (!machine) {
+        if (!affinity) without.add(login.id);
+        continue;
       }
+      if (affinity && resumableAffinity(task, candidates)?.machine.uid !== machine.uid) continue;
+      const [after] = standing(task, [login], without, except);
+      if (usable(after!, now())) return { login, machine, placedBy };
     }
-    const groups: PlacementGroup[] = grouped ? groupsOf(task, candidates) : [{ logins: [...candidates], placedBy: 'order' }];
-    for (const { logins: group, placedBy } of groups) {
-      for (;;) {
-        const choice = pickLogin(standing(group, without, except, slots, tier), picking(preferExecutor));
-        if ('wait' in choice) break;
-        const login = group.find(({ id }) => id === choice.pick)!;
-        const machine = await machineFor(login, task, forContinuation);
-        if (!machine) {
-          without.add(login.id);
-          continue;
-        }
-        const after = standing([login], without, except)[0]!;
-        if (usable(after, now())) return { login, machine, placedBy };
-      }
-    }
-    return undefined;
   }
 
   // Every non-writer reviewer must be genuinely unavailable (offline/resting/missing_credential/rejected)
   // before falling back to sameExecutorReviewers. If any non-writer reviewer is merely busy
   // (outReason === undefined), return undefined so the review waits for an independent reviewer.
-  function othersOut(candidates: readonly Login[], without: ReadonlySet<string>, except?: string): string[] | undefined {
+  function othersOut(task: TaskRow, candidates: readonly Login[], without: ReadonlySet<string>, except?: string): string[] | undefined {
     const at = now();
-    const statuses = standing(candidates, without, except);
+    const statuses = standing(task, candidates, without, except);
     const reasons: string[] = [];
     for (const candidate of statuses) {
       const reason = outReason(candidate, at);
@@ -966,7 +885,7 @@ export function createDispatcher(options: DispatcherOptions) {
   function poolOf(task: TaskRow, without: ReadonlySet<string>, except?: string): Login[] {
     const candidates = candidatesOf(task);
     const fallback = fallbackOf(task);
-    return fallback.length > 0 && othersOut(candidates, without, except) !== undefined ? [...candidates, ...fallback] : candidates;
+    return fallback.length > 0 && othersOut(task, candidates, without, except) !== undefined ? [...candidates, ...fallback] : candidates;
   }
 
   // Where a Task's next Run goes. Prefers non-writer logins; falls back to same-executor reviewers
@@ -978,7 +897,7 @@ export function createDispatcher(options: DispatcherOptions) {
     if (place) return place;
     const fallback = fallbackOf(task);
     if (fallback.length === 0) return undefined;
-    const out = othersOut(candidates, without, except);
+    const out = othersOut(task, candidates, without, except);
     if (out === undefined) return undefined;
     const second = await placeFor(task, fallback, without, forContinuation, except, false);
     if (!second) return undefined;
@@ -1243,6 +1162,60 @@ export function createDispatcher(options: DispatcherOptions) {
   let unlisten: (() => void) | undefined;
 
   return {
+    diagnostics(task: TaskRow) {
+      const at = now();
+      const runs = ledger.listRunsMeta(task.id);
+      const policy = task.tier ? ledger.taskDispatchPolicy(task.tier, task.project_id) : undefined;
+      const pool = candidatesOf(task);
+      const eligible = new Set(pool.map(login => login.id));
+      const visible = allowedOf(task).flatMap(id => { const login = logins.get(id); return login ? [login] : []; });
+      const statuses = standing(task, visible, new Set(), undefined, at);
+      const writers = excludedExecutors(task);
+      const preferred = preferredExecutorOf(task);
+      const candidates = statuses.map(row => {
+        // Probes are an execution step. Only already reported machine facts are available here.
+        const excluded = task.login_id !== null && task.login_id !== row.id ? 'pinned_elsewhere'
+          : writers.includes(row.executor) ? 'review_author'
+          : task.login_id === null && row.match.slot === 'off' ? 'off'
+          : task.tier && !resolveTier(task.tier, row.login) ? 'missing_tier'
+          : !eligible.has(row.id) ? 'placement_scope' : null;
+        if (!excluded) row.noMachine = fittingMachines(row.login, task).length === 0;
+        const blocked = excluded ?? blockedBy(row, at);
+        return {
+          id: row.id, name: row.login.name, executor: row.executor,
+          slot: row.match.slot === 1 ? 'p1' : row.match.slot === 2 ? 'p2' : row.match.slot ?? null,
+          matched_key: row.match.key, slot_reason: row.match.key ? 'configured' : policy?.slots ? 'default_p2' : 'linear_order',
+          eligible: blocked === null, blocked_by: blocked, active_runs_global: row.active, active_runs_project: row.active_runs_project,
+          max_runs: row.maxRuns ?? null, rest_until: row.restUntil === undefined ? null : new Date(row.restUntil).toISOString(),
+          quota_kind: row.quota_kind, peak_used_pct: row.usage === undefined ? null : row.usage * 100,
+          quota_windows: row.quota.windows.map(window => ({
+            ...window, age_ms: Math.max(0, at - Date.parse(window.at)),
+          })), burn_pressure: row.pressure,
+          quota_band: row.usage === undefined ? 'unknown' : nearQuotaLimit(row, options.usageWarnAt()) ? 'near_limit' : 'fresh',
+        };
+      });
+      const range = ledger.machineRange(task);
+      const conditions = ledger.dispatchConditions();
+      const blocked = task.state !== 'queued' ? task.state
+        : conditions.degraded ? 'degraded' : conditions.recovering ? 'recovering'
+        : conditions.paused || ledger.projectPaused(task.project_id) ? 'paused'
+        : task.wake_at && Date.parse(task.wake_at) > at ? 'wake_at'
+        : ('conflict' in range ? range.conflict : undefined)
+          ?? (task.login_id ? ledger.loginRefusal(task, task.login_id) : undefined)
+          ?? sourceStop(task, pinOf(task), range) ?? null;
+      const choice = blocked ? undefined : nextChoice(task, pool, statuses, at);
+      return {
+        as_of: new Date(at).toISOString(), revision: task.revision, tier: task.tier,
+        policy_source: policy ? `${policy.source}_${policy.slots ? 'slots' : 'order'}` : null,
+        candidates, blocked_by: blocked ?? (choice ? null : 'no_candidate'),
+        prediction: choice ? {
+          login_id: choice.login.id, placed_by: choice.placedBy, affinity: Boolean(choice.affinity),
+          prefer_executor: preferred ?? null,
+          preference: !preferred ? 'none' : choice.login.executor === preferred ? 'matched' : 'fallback',
+        } : null,
+        registered_runs: runs.map(({ id, task_revision, login_id, machine_id, state }) => ({ id, task_revision, login_id, machine_id, state })),
+      };
+    },
     tick: loop.tick,
     sourceFailoverAvailable,
     wake: loop.wake,
@@ -1262,7 +1235,7 @@ export function createDispatcher(options: DispatcherOptions) {
       if (task.state !== 'queued' && task.state !== 'needs_verification') return null;
       // A paused project's Task waits for the resume, not for a login: no login's state is its reason.
       if (ledger.projectPaused(task.project_id)) return null;
-      const held = task.state === 'queued' ? undefined : ledger.listActiveRunsMeta().find((run) => run.task_id === task.id)?.id;
+      const held = task.state === 'queued' ? undefined : ledger.listRunsMeta(task.id).find(run => run.state !== 'ended')?.id;
       const without = starvedFor(task);
       const pool = poolOf(task, without, held);
       if (pool.length === 0) return { rest: null, full: [], no_machine: [], no_candidate: true };
@@ -1273,8 +1246,8 @@ export function createDispatcher(options: DispatcherOptions) {
       const offline = fix.kind === 'machine' && options.connected !== undefined && !options.connected(fix.machine.id) ? fix.machine.id : undefined;
       const outdated = [...new Set(pool.flatMap((login) => offeredMachines(login, task)
         .filter((machine) => options.refusedProtocol?.(machine.id) ?? false).map((machine) => machine.id)))];
-      const statuses = standing(pool, without, held);
-      const pick = picking();
+      const statuses = standing(task, pool, without, held);
+      const pick = picking(preferredExecutorOf(task));
       // A remembered machine shortage may itself be output admission. Keep every other
       // login restriction when comparing paths; choice still keeps its no_machine reason.
       const open = new Set(statuses.filter(candidate => usable({ ...candidate, noMachine: false }, pick.now)).map(candidate => candidate.id));

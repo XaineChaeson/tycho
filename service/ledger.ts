@@ -56,7 +56,7 @@ import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
 import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
-import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
+import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, matchDispatchSlot, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
@@ -2398,8 +2398,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const slots = taskDispatchPolicy(tier, task.project_id).slots;
     const routes = (id: string) => api.loginState(id).identity;
     const logins = everyLogin().map(currentLogin).filter((entry): entry is Login => entry !== undefined);
-    const route = effectiveRouteOfLogin({ routeLabel: routes(login.id)?.routeLabel, tiers: { [tier]: effective.value } }, tier);
-    return slotForLogin({ ...login, route }, slots, equivalentSlotKeys(login, logins, routes, tier), tier);
+    return matchDispatchSlot(login, slots, logins, routes, tier, effective.value).slot;
   }
 
   function pendingEarlyFailover(task: TaskRow): FailoverOrigin | undefined {
@@ -2520,10 +2519,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // Every login the owner has, accounts first, each in the order it was added. This is the
   // order without a preference in force, and the order every unlisted login keeps after
   // those the owner did list for a tier.
-  const everyNonPoolLogin = (): string[] => [
-    ...db.all<{ id: string }>('SELECT id FROM account ORDER BY rowid').map(({ id }) => id),
-    ...db.all<{ id: string }>('SELECT id FROM machine_login ORDER BY rowid').map(({ id }) => id),
-  ];
+  function everyNonPoolLogin(projectId?: string): string[] {
+    const visible = projectId === undefined ? undefined : new Set(api.composerMachines(projectId).map(m => m.uid));
+    return [
+      ...db.all<{ id: string }>('SELECT id FROM account ORDER BY rowid').map(row => row.id),
+      ...db.all<{ id: string; machine_uid: string }>('SELECT id, machine_uid FROM machine_login ORDER BY rowid')
+        .filter(row => !visible || visible.has(row.machine_uid)).map(row => row.id),
+    ];
+  }
   const everyLogin = (): string[] => [
     ...everyNonPoolLogin(),
     ...poolLocalLogins().map(({ id }) => id),
@@ -2679,13 +2682,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return pool !== undefined && poolAllowedForProject(pool, task.project_id);
       })
       .map(({ id }) => id);
+    const visible = [...everyNonPoolLogin(task.project_id), ...allowedPoolLoginIds];
     if (project.login_mode === 'all') {
       return {
-        ids: [...everyNonPoolLogin(), ...allowedPoolLoginIds],
+        ids: visible,
         where: `项目 ${project.name} 能用的登录（全部登录）`,
       };
     }
-    const selected = (JSON.parse(project.logins_json) as string[]).filter(loginExists);
+    const selected = (JSON.parse(project.logins_json) as string[]).filter(id => visible.includes(id));
     const targetPoolLogins = task.pool_id
       ? allowedPoolLoginIds.filter((id) => parsePoolLoginId(id)?.poolId === task.pool_id)
       : [];
@@ -4943,6 +4947,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     listActiveRunsMeta(): RunMetaRow[] {
       return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' ORDER BY rowid`);
+    },
+
+    loginOccupancy(ids: readonly string[], projectId: string | null, except?: string) {
+      const rows = db.all<{ login_id: string; active_runs_global: number; active_runs_project: number }>(
+        `SELECT r.login_id, count(*) AS active_runs_global, count(*) FILTER (WHERE t.project_id IS ?) AS active_runs_project
+         FROM run r JOIN task t ON t.id = r.task_id
+         WHERE r.state != 'ended' AND r.login_id IN (SELECT value FROM json_each(?)) AND r.id IS NOT ?
+         GROUP BY r.login_id`, projectId, JSON.stringify(ids), except ?? null);
+      return new Map(rows.map(row => [row.login_id, row]));
     },
 
     activeRunsOnLogin(loginId: string): number {

@@ -55,7 +55,7 @@ import type { Logins } from './logins.ts';
 import type { LoginSettingsInput } from './accounts.ts';
 import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typedLoginRefusal, type AccountLoginOffer } from '../shared/logins.ts';
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
-import { effectiveRouteOfLogin, equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, slotForLogin, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
+import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
@@ -98,7 +98,7 @@ import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type Unfinished
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
-import { candidateLogins } from './pick.ts';
+import { taskCandidates } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
 import type { LoginLimitPolicy } from './login-limit.ts';
 import type { ReleaseIntent, ReleaseResult } from './releases.ts';
@@ -613,6 +613,7 @@ export interface HttpOptions {
   waitingLogins?: () => WaitingLogin[];
   // What a Task is waiting for when none of its logins can take it now, as the
   // dispatcher would find; null when one can.
+  dispatchDiagnostics?: (task: TaskRow) => unknown;
   taskWait?: (task: TaskRow) => Wait | null;
   // The grace period the Runner judges by, for saying from when a lost Run may be continued.
   lostGraceMs: () => number;
@@ -2622,20 +2623,14 @@ export function createHttp(options: HttpOptions) {
 
   // The queued Tasks a login may be given: those pinned to it and those that name no
   // login and could run as it (respecting project overrides and disabled priority slots).
-  function queuedFor(loginId: string, queuedTasks?: readonly TaskRow[]): number {
-    const tasks = queuedTasks ?? ledger.listTasks({ states: ['queued'] });
-    if (tasks.length === 0) return 0;
-    return tasks.filter((task) => {
-      if (task.login_id !== null && ledger.loginRefusal(task, task.login_id) !== undefined) return false;
-      const candidates = candidateLogins(task, ledger.loginPool(task).ids, options.logins, ledger.loginOrder(task.tier, task.project_id));
-      const matched = candidates.find(({ id }) => id === loginId);
-      if (!matched) return false;
-      const tier = task.tier;
-      if (task.login_id !== null || tier === null) return true;
-      const slots = ledger.taskDispatchPolicy(tier, task.project_id).slots;
-      const route = effectiveRouteOfLogin({ ...matched, routeLabel: ledger.loginState(matched.id).identity.routeLabel }, tier);
-      return slotForLogin({ ...matched, route }, slots, [], tier) !== "off";
-    }).length;
+  function queuedByLogin(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const task of ledger.listTasks({ states: ['queued'] })) {
+      for (const login of taskCandidates(ledger, options.logins, task)) {
+        counts.set(login.id, (counts.get(login.id) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   // Every tier goes out as the value the ledger holds, kind and all: a page that cannot
@@ -2649,7 +2644,7 @@ export function createHttp(options: HttpOptions) {
 
   function accountView(
     account: AccountRecord,
-    batch?: { activeRunsByLogin?: ReadonlyMap<string, number>; queuedTasks?: readonly TaskRow[] },
+    batch?: { activeRunsByLogin?: ReadonlyMap<string, number>; queued?: ReadonlyMap<string, number> },
   ) {
     const now = (options.now ?? Date.now)();
     // When the token this account holds came in, and when it is expected to run out: the
@@ -2684,7 +2679,7 @@ export function createHttp(options: HttpOptions) {
       status: loginStatus(ledger, account, now, batch?.activeRunsByLogin),
       created_at: account.created_at,
       updated_at: account.updated_at,
-      queued_tasks: queuedFor(account.id, batch?.queuedTasks),
+      queued_tasks: (batch?.queued ?? queuedByLogin()).get(account.id) ?? 0,
     };
   }
 
@@ -2721,7 +2716,7 @@ export function createHttp(options: HttpOptions) {
 
   function poolLoginView(
     login: Login,
-    batch?: { allMachines?: readonly MachineRecord[]; activeRunsByLogin?: ReadonlyMap<string, number>; queuedTasks?: readonly TaskRow[] },
+    batch?: { allMachines?: readonly MachineRecord[]; activeRunsByLogin?: ReadonlyMap<string, number>; queued?: ReadonlyMap<string, number> },
   ) {
     const now = (options.now ?? Date.now)();
     const poolId = login.poolId ?? parsePoolLoginId(login.id)?.poolId ?? '';
@@ -2748,7 +2743,7 @@ export function createHttp(options: HttpOptions) {
       online_members: stats.online_members,
       signed_in_members: stats.signed_in_members,
       status: loginStatus(ledger, login, now, batch?.activeRunsByLogin),
-      queued_tasks: queuedFor(login.id, batch?.queuedTasks),
+      queued_tasks: (batch?.queued ?? queuedByLogin()).get(login.id) ?? 0,
     };
   }
 
@@ -3178,8 +3173,7 @@ export function createHttp(options: HttpOptions) {
     const allAccounts = options.accounts.list();
     const allMachineLogins = options.logins.machineLogins();
     const activeRunsByLogin = typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined;
-    const queuedTasks = ledger.listTasks({ states: ['queued'] });
-    const viewBatch = { allMachines, activeRunsByLogin, queuedTasks };
+    const viewBatch = { allMachines, activeRunsByLogin, queued: queuedByLogin() };
     const poolLogins = typeof ledger.listPoolLocalLogins === 'function' ? ledger.listPoolLocalLogins() : [];
     const poolViews = poolLogins.map((login) => poolLoginView(login, viewBatch));
     const activePoolLogins = poolLogins.filter((login, idx) => {
@@ -4610,7 +4604,7 @@ export function createHttp(options: HttpOptions) {
     unfinishedTasksByMachine?: ReadonlyMap<string, UnfinishedTaskRef[]>;
     retainedByUid?: ReadonlyMap<string, MachineRetainedFact>;
     activeRunsByLogin?: ReadonlyMap<string, number>;
-    queuedTasks?: readonly TaskRow[];
+    queued?: ReadonlyMap<string, number>;
     allMachineLogins?: readonly Login[];
     loginAliases?: Readonly<Record<string, string>>;
   }
@@ -4623,7 +4617,7 @@ export function createHttp(options: HttpOptions) {
       unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
       retainedByUid: typeof ledger.retainedMachinesByUid === 'function' ? ledger.retainedMachinesByUid() : undefined,
       activeRunsByLogin: typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined,
-      queuedTasks: ledger.listTasks({ states: ['queued'] }),
+      queued: queuedByLogin(),
       allMachineLogins: options.logins.machineLogins(),
       loginAliases: typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {},
     };
@@ -4665,7 +4659,7 @@ export function createHttp(options: HttpOptions) {
       max_runs: held?.maxRuns ?? null,
       status: held === undefined ? { active_runs: 0, max_runs: null, rest: null, usage: [] } : loginStatus(ledger, held, now, batch?.activeRunsByLogin),
       models: machineModels(machine, reported, at),
-      queued_tasks: held === undefined ? 0 : queuedFor(held.id, batch?.queuedTasks),
+      queued_tasks: held === undefined ? 0 : (batch?.queued ?? queuedByLogin()).get(held.id) ?? 0,
       // The two facts dispatch goes by, from the one place each is judged: whether its
       // executor refused it under a round, and whether its machine's word lets it work there.
       refused: loginRefused(state, null),
@@ -7202,6 +7196,11 @@ export function createHttp(options: HttpOptions) {
           sendJson(response, 200, { retried: true });
       },
     },
+    { method: 'GET', path: '/api/tasks/:id/dispatch-diagnostics', handle: ({ response, params: [id] }) => {
+      if (!ledger.hasTask(id!)) return sendJson(response, 404, { error: '任务不存在' });
+      if (!options.dispatchDiagnostics) return sendJson(response, 503, { error: '派发诊断暂不可用' });
+      sendJson(response, 200, options.dispatchDiagnostics(ledger.getTask(id!)));
+    } },
     { method: 'GET', path: '/api/tasks/:id/facts', outside: true, handle: taskFacts },
     { method: 'GET', path: '/api/tasks/:id/diff', outside: true, handle: async ({ response, params, url }) => {
       const task = ledger.getTask(params[0]!);

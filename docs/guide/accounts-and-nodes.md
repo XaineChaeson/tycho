@@ -6,6 +6,8 @@ Tycho 将 **「在哪里跑（机器）」**、**「用谁的额度跑（账号�
   <img src="../assets/preview-accounts.png" alt="Tycho 统一账号池" width="100%" />
 </p>
 
+要查共享登录为何排队，在项目中调用 `list_logins` 或 `get_dispatch_policy`。用 `active_runs_global` 与 `max_runs` 比较；`active_runs_project` 是其中属于本项目的轮数，旧字段 `active_runs` 仍返回全局占用。其他项目用满共享登录时，本项目占用可以是零。项目只能看到自己允许的登录及其槽键。
+
 ## 一、接入执行机器（Nodes）
 
 机器永远通过**主动外连**接入主机，不需要在控制台填 IP 或配置入站 SSH。

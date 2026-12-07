@@ -53,7 +53,7 @@ function setup(t: TestContext) {
   t.after(() => dispatcher.stop());
   const order = (tier: string, ids: string[]): unknown =>
     f.ledger.writeTunable(`dispatch.order.${tier}`, { from: null, to: ids, override: true }, USER);
-  const make = (fields: { loginId?: string; tier?: 'light' | 'standard'; tierReason?: string; prefer?: { loginIds: string[]; reason: string } } = {}) => {
+  const make = (fields: { loginId?: string; tier?: 'light' | 'standard'; tierReason?: string; prefer?: { loginIds?: string[]; reason?: string; executor?: string } } = {}) => {
     const task = f.ledger.createTask({
       projectId: f.projectId, title: '任务', goal: '目标', acceptance: '测试通过', ...fields,
     }, USER);
@@ -168,8 +168,11 @@ test('a second review of one product goes to an executor that has not seen it, a
   const s = setup(t);
   const reviewed = await reviewedByDsh(s);
   const first = queueReview(s, reviewed);
+  const reviewPrediction = s.dispatcher.diagnostics(s.f.task(first));
+  assert.equal(reviewPrediction.candidates.find(c => c.id === DSH.id)?.blocked_by, 'review_author');
   await s.dispatcher.tick();
   const firstRun = s.f.ledger.listRuns(first)[0]!;
+  assert.equal(reviewPrediction.prediction?.login_id, firstRun.login_id);
   assert.equal(firstRun.login_id, A.id, '第一个审阅按全局顺序');
   assert.equal(s.f.ledger.placementOf(firstRun.id), 'order');
   const second = queueReview(s, reviewed);
@@ -267,4 +270,67 @@ test('the spread group knows which executors already reviewed this product', (t)
   f.force('UPDATE task SET review_of_json = ? WHERE id = ?', binding, current.id);
   assert.deepEqual(f.ledger.spreadExecutorsOf(f.ledger.getTask(current.id)), ['claude']);
   assert.deepEqual(f.ledger.spreadExecutorsOf(f.ledger.getTask(prior.id)), [], '自己的轮次不算“别人审过”');
+});
+
+for (const [label, usedA, usedB, pin, expected] of [
+  ['unknown P1 before preferred P2', null, null, false, 'a'],
+  ['P2 fresh at P1 threshold', 0.85, 0.84, false, 'b'],
+  ['all near limit', 0.9, 0.85, false, 'a'],
+  ['explicit pin overrides matrix', 0.9, 0.1, true, 'a'],
+] as const) {
+  test(label, async t => {
+    const { f, dispatcher, make, launched } = setup(t);
+    f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER);
+    f.ledger.setTierDispatchSlots('standard', { p1: pin ? [] : ['a'], p2: ['b'], off: pin ? ['a'] : [] });
+    for (const [id, used] of [['a', usedA], ['b', usedB]] as const) {
+      if (used !== null) f.ledger.noteQuota(id, [{ window: 'seven_day', used, resetsAt: null }], new Date().toISOString());
+    }
+    const task = make({ prefer: { executor: 'codex' }, ...(pin ? { loginId: A.id } : {}) });
+    const before = dispatcher.diagnostics(task);
+    assert.equal(before.policy_source, 'global_slots');
+    assert.equal(before.prediction?.login_id, expected);
+    if (usedA === null) assert.equal(before.candidates.find(c => c.id === 'a')?.peak_used_pct, null);
+    assert.deepEqual(before.registered_runs, []);
+    assert.deepEqual(launched, []);
+    await dispatcher.tick();
+    const [run] = f.ledger.listRunsMeta(task.id);
+    assert.equal(run!.login_id, before.prediction?.login_id);
+    const after = dispatcher.diagnostics(f.task(task.id));
+    assert.equal(after.registered_runs[0]?.id, run!.id);
+    assert.equal(after.prediction, null);
+  });
+}
+
+test('tier route and equivalent off key agree with dispatch', async t => {
+  const { f, dispatcher, make } = setup(t);
+  f.ledger.putMachineLogin({
+    machine: 'h1', executor: 'dsh', tiers: {
+      standard: { kind: 'content', text: '- id: main\n  config:\n    provider: office\n    model: standard\n' },
+      light: { kind: 'content', text: '- id: main\n  config:\n    provider: metered\n    model: light\n' },
+    },
+  }, USER);
+  const machine = f.ledger.getMachineLogin('h1', 'dsh')!;
+  f.ledger.setProjectLogins(f.projectId, [A.id, machine.id], USER);
+  const slots = { p1: ['executor:dsh:office'], p2: ['a'], off: ['executor:dsh:metered'] };
+  f.ledger.setProjectDispatchSlots(f.projectId, { standard: slots, light: slots }, USER);
+  for (const tier of ['standard', 'light'] as const) {
+    const task = make({ tier });
+    const view = dispatcher.diagnostics(task);
+    assert.equal(view.policy_source, 'project_slots');
+    assert.equal(view.prediction?.login_id, tier === 'standard' ? machine.id : 'a');
+    assert.equal(view.candidates.find(c => c.id === machine.id)?.matched_key, slots[tier === 'standard' ? 'p1' : 'off'][0]);
+    await dispatcher.tick();
+    assert.equal(f.ledger.listRunsMeta(task.id)[0]?.login_id, view.prediction?.login_id);
+  }
+  f.ledger.putAccount(DSH, USER, 'ref-d');
+  f.ledger.noteIdentity(DSH.id, { quotaOwner: 'same-owner' });
+  f.ledger.noteMachineIdentity(machine.id, { quotaOwner: 'same-owner' });
+  f.ledger.setProjectDispatchSlots(f.projectId, { standard: { ...slots, off: [DSH.id] } }, USER);
+  const task = make();
+  const view = dispatcher.diagnostics(task);
+  assert.equal(view.candidates.find(c => c.id === machine.id)?.blocked_by, 'off');
+  assert.equal(view.candidates.find(c => c.id === machine.id)?.matched_key, DSH.id);
+  await dispatcher.tick();
+  assert.equal(f.ledger.listRunsMeta(task.id)[0]?.login_id, 'a');
+  assert.equal(view.prediction?.login_id, 'a');
 });
