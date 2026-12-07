@@ -1,0 +1,184 @@
+// Outbox failure detail inspector inside Global Inbox (`#/v1/inbox`).
+// Supports confirm received, confirm all, retry (normal failure), and force-resend via native `<dialog>` (uncertain delivery).
+import { useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, ArrowUpRight, Check, RefreshCw, Send } from 'lucide-react';
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { formatTime, fullTime } from '@shared/time.ts';
+import { messageOf, post } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { invalidateDomains } from '@/lib/query-bus';
+import type { OutboxFailure } from '@/lib/types';
+import {
+  humanizeDisplayPath,
+  V1Badge,
+  V1Button,
+  V1ConfirmDialog,
+  V1SectionLabel,
+} from '../primitives.tsx';
+import { isUncertainDelivery, parseOutboxPayload } from './inbox-model.ts';
+
+export function InboxOutboxDetail({
+  failure,
+  totalFailures,
+}: {
+  failure: OutboxFailure;
+  totalFailures: number;
+}) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmResendOpen, setConfirmResendOpen] = useState(false);
+  const [confirmAllOpen, setConfirmAllOpen] = useState(false);
+
+  const uncertain = isUncertainDelivery(failure.error);
+  const parsed = parseOutboxPayload(failure, t('v1b3.inbox.outboxFailedBadge'));
+
+  async function refresh(): Promise<void> {
+    await invalidateDomains(client, ['overview', 'state']);
+  }
+
+  async function runAction(url: string): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await post(url, {});
+      setConfirmResendOpen(false);
+      setConfirmAllOpen(false);
+      await refresh();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div data-slot="v1-inbox-outbox-detail" className="mx-auto flex w-full max-w-[74ch] flex-col gap-6 px-6 py-7 shell:px-10">
+      <header className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <V1Badge tone={uncertain ? 'waiting' : 'failed'}>
+            {uncertain ? t('v1b3.inbox.outboxUncertainBadge') : t('v1b3.inbox.outboxFailedBadge')}
+          </V1Badge>
+          <time
+            dateTime={failure.first_failed_at ?? failure.created_at}
+            title={fullTime(failure.first_failed_at ?? failure.created_at)}
+            className="ml-auto font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums"
+          >
+            {formatTime(failure.first_failed_at ?? failure.created_at)}
+          </time>
+        </div>
+
+        <h2 className="text-base leading-snug font-semibold tracking-[-0.015em] text-[var(--fg-primary)] text-balance">
+          {parsed.label}
+        </h2>
+
+        {parsed.taskId ? (
+          <Link
+            to={`/v1/dispatch?task=${encodeURIComponent(parsed.taskId)}`}
+            className="inline-flex w-fit items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
+          >
+            <span>{t('v1b3.inbox.openTaskLink')}</span>
+            <ArrowUpRight className="size-3" aria-hidden="true" />
+          </Link>
+        ) : null}
+      </header>
+
+      {uncertain ? (
+        <div role="status" className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2.5 text-xs text-[var(--state-waiting)]">
+          <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+          <span>{t('v1b3.inbox.outboxUncertainHint')}</span>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+          {error}
+        </p>
+      ) : null}
+
+      <dl className="grid grid-cols-1 gap-3 border-b border-[var(--border-subtle)] pb-5 text-xs sm:grid-cols-[120px_1fr]">
+        <dt className="text-[var(--fg-tertiary)]">{t('v1b3.inbox.outboxTargetLabel')}</dt>
+        <dd className="text-[var(--fg-primary)] wrap-anywhere">{parsed.label}</dd>
+
+        <dt className="text-[var(--fg-tertiary)]">{t('v1b3.inbox.outboxTimeLabel')}</dt>
+        <dd className="font-mono text-[var(--fg-secondary)] tabular-nums">
+          {fullTime(failure.first_failed_at ?? failure.created_at)}
+        </dd>
+
+        <dt className="text-[var(--fg-tertiary)]">{t('v1b3.inbox.outboxErrorLabel')}</dt>
+        <dd className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-subtle)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--state-failed)] wrap-anywhere">
+          {humanizeDisplayPath(failure.error ?? '—')}
+        </dd>
+      </dl>
+
+      <footer className="flex flex-wrap items-center gap-2">
+        <V1Button
+          variant="primary"
+          size="sm"
+          disabled={busy}
+          onClick={() => void runAction(`/api/outbox/${encodeURIComponent(failure.id)}/confirm`)}
+        >
+          <Check className="size-3.5" aria-hidden="true" />
+          <span>{t('v1b3.inbox.outboxConfirmBtn')}</span>
+        </V1Button>
+
+        {uncertain ? (
+          <V1Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfirmResendOpen(true)}
+          >
+            <Send className="size-3.5" aria-hidden="true" />
+            <span>{t('v1b3.inbox.outboxForceResendBtn')}</span>
+          </V1Button>
+        ) : (
+          <V1Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void runAction(`/api/outbox/${encodeURIComponent(failure.id)}/retry`)}
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            <span>{t('v1b3.inbox.outboxRetryBtn')}</span>
+          </V1Button>
+        )}
+
+        {totalFailures > 1 ? (
+          <V1Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfirmAllOpen(true)}
+          >
+            {t('v1b3.inbox.outboxConfirmAllBtn', { count: totalFailures })}
+          </V1Button>
+        ) : null}
+      </footer>
+
+      <V1ConfirmDialog
+        open={confirmResendOpen}
+        title={t('v1b3.inbox.outboxForceResendTitle')}
+        description={t('v1b3.inbox.outboxForceResendDesc')}
+        confirmLabel={t('v1b3.inbox.outboxForceResendConfirm')}
+        destructive
+        busy={busy}
+        onConfirm={() => runAction(`/api/outbox/${encodeURIComponent(failure.id)}/force-resend`)}
+        onClose={() => setConfirmResendOpen(false)}
+      />
+
+      <V1ConfirmDialog
+        open={confirmAllOpen}
+        title={t('v1b3.inbox.outboxConfirmAllTitle', { count: totalFailures })}
+        description={t('v1b3.inbox.outboxConfirmAllDesc')}
+        confirmLabel={t('v1b3.inbox.outboxConfirmAllConfirm')}
+        busy={busy}
+        onConfirm={() => runAction('/api/outbox/confirm-all')}
+        onClose={() => setConfirmAllOpen(false)}
+      />
+    </div>
+  );
+}

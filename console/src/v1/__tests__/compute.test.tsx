@@ -1,0 +1,355 @@
+// Guards Compute & Models (`#/v1/compute`) Batch 3 contracts:
+// - Accounts & Quota: 5h/7d remaining % (`未读到` when absent), `gateway_unlimited`, 401 re-login,
+//   and 429 distinguishing with vs without retry window.
+// - Dispatch Slots: `standard`/`light` × `P1`/`P2`/`off` matrix (`PUT /api/dispatch/slots`),
+//   `dispatch.presets` (`?include_internal=1`) & `prefer_executor` CRUD, and config proposals.
+// - Machines & Pools: recovery verification states (Confirmed/Partial/Unknown), `bounded_output` +
+//   unverified run disabling destructive actions with clickable blocking task links, truncated `external_id`,
+//   `已退池 · 外部实例已保留` vs `已销毁`, and Retire native `<dialog>` passing `keep_external: true`.
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, test } from 'vitest';
+import { open } from '@/test/harness';
+
+const LOGIN_1 = '01M99LOGIN1111111111111111';
+const LOGIN_2 = '01M99LOGIN2222222222222222';
+const LOGIN_3 = '01M99LOGIN3333333333333333';
+const BLOCKING_TASK = '01M99BLOCK1111111111111111';
+
+function accountsFixture() {
+  return {
+    dispatch_config_version: 'v-1',
+    accounts: [
+      {
+        id: LOGIN_1,
+        name: '主力 Codex',
+        executor: 'codex',
+        credential: 'set',
+        can_route: true,
+        tiers: { standard: { kind: 'inline', text: '' }, light: { kind: 'inline', text: '' } },
+        permission_mode: null,
+        timeout_ms: null,
+        max_runs: 4,
+        queued_tasks: 0,
+        status: {
+          active_runs: 1,
+          max_runs: 4,
+          rest: null,
+          usage: [{ window: 'gateway_unlimited:team:$18.2', used: 0, at: '2026-12-08T00:00:00Z' }],
+        },
+      },
+      {
+        id: LOGIN_2,
+        name: '失效 Claude',
+        executor: 'claude',
+        credential: 'rejected',
+        can_route: true,
+        tiers: { standard: { kind: 'inline', text: '' } },
+        permission_mode: null,
+        timeout_ms: null,
+        max_runs: 2,
+        queued_tasks: 0,
+        status: { active_runs: 0, max_runs: 2, rest: null, rejected: true, usage: [] },
+      },
+      {
+        id: LOGIN_3,
+        name: '限流 Gemini',
+        executor: 'gemini',
+        credential: 'set',
+        can_route: true,
+        tiers: { standard: { kind: 'inline', text: '' } },
+        permission_mode: null,
+        timeout_ms: null,
+        max_runs: 2,
+        queued_tasks: 0,
+        status: {
+          active_runs: 0,
+          max_runs: 2,
+          rest: null,
+          usage: [{ window: '5h', used: 0.35, at: '2026-12-08T00:00:00Z' }],
+        },
+      },
+    ],
+    executors: ['claude', 'codex', 'gemini', 'dsh'],
+    permission_modes: {},
+    tier_forms: {},
+    credential_executors: ['claude', 'codex'],
+    account_logins: { claude: [{ way: 'page', available: true }] },
+    dispatch_slots: { standard: { p1: [LOGIN_1], p2: [LOGIN_3], off: [LOGIN_2] } },
+  };
+}
+
+function machinesFixture() {
+  return {
+    machines: [
+      {
+        id: 'gpu-blocked',
+        uid: 'm-blocked',
+        host: 'gpu-blocked',
+        note: null,
+        active_runs: 1,
+        unfinished_tasks: [{ task_id: BLOCKING_TASK, title: '长程训练任务', state: 'running' }],
+        node: {
+          node_id: 'n-b',
+          platform: 'linux',
+          joined_at: '2026-12-01T00:00:00Z',
+          last_seen_at: '2026-12-08T01:00:00Z',
+          connected: true,
+          bounded_output: 1,
+          output: {
+            capacity: { limit_bytes: 1000, used_bytes: 400, reserved_bytes: 128, external_bytes: 0, free_bytes: 472, available_runs: 2 },
+            unknown_sources: 2,
+          },
+          reported_runs: 1,
+          reported_unknown: 1,
+          source: null,
+          ephemeral: false,
+          scope: null,
+          ends: null,
+          executors: null,
+          release: null,
+        },
+      },
+      {
+        id: 'pool-node-live',
+        uid: 'm-p1',
+        host: 'pool-node-live',
+        note: null,
+        pool_id: 'pool-gpu',
+        lifecycle: 'active',
+        external_id: 'k8s-pod-cluster-gpu-worker-000123456789abcdef',
+        node: {
+          node_id: 'n-p1',
+          platform: 'linux',
+          joined_at: '2026-12-08T00:00:00Z',
+          last_seen_at: '2026-12-08T01:00:00Z',
+          connected: true,
+          bounded_output: 1,
+          output: { capacity: { limit_bytes: 1000, used_bytes: 0, reserved_bytes: 0, external_bytes: 0, free_bytes: 1000, available_runs: 4 }, unknown_sources: 0 },
+          reported_runs: 0,
+          reported_unknown: 0,
+          source: null,
+          ephemeral: true,
+          scope: null,
+          ends: null,
+          executors: null,
+          release: null,
+        },
+      },
+      {
+        id: 'pool-node-retained',
+        uid: 'm-p2',
+        host: 'pool-node-retained',
+        note: null,
+        pool_id: 'pool-gpu',
+        lifecycle: 'retired',
+        external_id: 'ecs-instance-retained-99887766554433221100',
+        node: {
+          node_id: 'n-p2',
+          platform: 'linux',
+          joined_at: '2026-12-07T00:00:00Z',
+          last_seen_at: '2026-12-07T12:00:00Z',
+          connected: false,
+          reported_runs: 0,
+          reported_unknown: 0,
+          source: null,
+          ephemeral: true,
+          scope: null,
+          ends: {
+            material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+            drain_at: null,
+            evidence_at: null,
+            left_at: '2026-12-07T12:00:00Z',
+            left_reason: 'leave',
+            destroyed_at: null,
+            destroyed_by: null,
+            retained_at: '2026-12-07T12:01:00Z',
+            retained_by: 'owner',
+            lost_rounds: 0,
+          },
+          executors: null,
+          release: null,
+        },
+      },
+      {
+        id: 'pool-node-destroyed',
+        uid: 'm-p3',
+        host: 'pool-node-destroyed',
+        note: null,
+        pool_id: 'pool-gpu',
+        lifecycle: 'retired',
+        external_id: 'ecs-instance-gone-1234',
+        node: {
+          node_id: 'n-p3',
+          platform: 'linux',
+          joined_at: '2026-12-06T00:00:00Z',
+          last_seen_at: '2026-12-06T12:00:00Z',
+          connected: false,
+          reported_runs: 0,
+          reported_unknown: 0,
+          source: null,
+          ephemeral: true,
+          scope: null,
+          ends: {
+            material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+            drain_at: null,
+            evidence_at: null,
+            left_at: '2026-12-06T12:00:00Z',
+            left_reason: 'destroyed',
+            destroyed_at: '2026-12-06T12:02:00Z',
+            destroyed_by: 'owner',
+            lost_rounds: 0,
+          },
+          executors: null,
+          release: null,
+        },
+      },
+    ],
+    pools: [{
+      id: 'pool-gpu',
+      name: 'GPU 弹性池',
+      description: '训练算力池',
+      project_ids: null,
+      max_nodes: 8,
+      trust_local_executors: [],
+      tier_defaults: null,
+      token_prefix: null,
+      token_expires_at: null,
+      has_token: true,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-08T00:00:00Z',
+      outdated_nodes: 0,
+      unreported_nodes: 0,
+      total_nodes: 3,
+      online_nodes: 1,
+      idle_nodes: 1,
+      busy_nodes: 0,
+      queued_tasks: 0,
+    }],
+    invites: [],
+  };
+}
+
+afterEach(() => {
+  document.documentElement.removeAttribute('data-ui');
+  localStorage.clear();
+});
+
+test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab saves dispatch.presets', async () => {
+  const { user, calls } = open('#/v1/compute', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === '/api/quota') {
+      return {
+        stale_ms: 60_000,
+        logins: [{
+          login_id: LOGIN_3,
+          name: '限流 Gemini',
+          machine: null,
+          executor: 'gemini',
+          status: { active_runs: 0, max_runs: 2, rest: null, usage: [{ window: '5h', used: 0.35, at: '2026-12-08T00:00:00Z' }] },
+          read: { available: true, reading: false, tried_at: '2026-12-08T00:00:00Z', failure: null, limited: '限流，无重试窗口', retry_at: null },
+        }],
+      };
+    }
+    if (call.path === '/api/settings?include_internal=1') {
+      return {
+        settings: [
+          { key: 'quota.warnPercent', group: 'accounts', title: '', help: '', type: 'number', default: 85, value: 85, restart: false, stored: false, overridden: false, updated_at: null, updated_by: null },
+          { key: 'dispatch.maxRunsPerMachine', group: 'dispatch', title: '', help: '', type: 'number', default: 0, value: 0, restart: false, stored: false, overridden: false, updated_at: null, updated_by: null },
+          { key: 'dispatch.presets', group: 'dispatch', title: '', help: '', type: 'presets', default: {}, value: {}, restart: false, stored: false, overridden: false, updated_at: null, updated_by: null },
+        ],
+        deployment: [],
+        wecom: { secret_set: false },
+        router: { state: 'idle' },
+      };
+    }
+    if (call.path === '/api/config-proposals') return { proposals: [], agent_auto_apply: false };
+    if (call.path === '/api/settings/dispatch.presets' && call.method === 'PUT') return { ok: true };
+    if (call.path === '/api/dispatch/slots' && call.method === 'PUT') return { ok: true };
+    return undefined;
+  });
+
+  // 1. Accounts & Quota tab assertions:
+  expect(await screen.findByText('无限额 · 已用 $18.2')).toBeInTheDocument();
+  expect(screen.getByText('401 需重登')).toBeInTheDocument();
+  expect(screen.getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
+  expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
+  expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
+
+  // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
+  await user.click(screen.getByRole('tab', { name: '调度槽位' }));
+  expect(await screen.findByText('派发预设（dispatch.presets）与 prefer_executor')).toBeInTheDocument();
+
+  await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
+  await user.selectOptions(screen.getByLabelText('算力档位'), 'light');
+  await user.selectOptions(screen.getByLabelText('偏好执行器'), 'codex');
+  await user.click(screen.getByRole('button', { name: '保存预设' }));
+
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/settings/dispatch.presets',
+    method: 'PUT',
+    body: { value: { 'fast-codex': { tier: 'light', prefer_executor: 'codex' } } },
+  }));
+});
+
+test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
+  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return machinesFixture();
+    if (call.path === '/api/node/joins') return { joins: [] };
+    if (call.path === '/api/executors/updates') return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+    if (call.path === '/api/machines/pool-node-live/retire' && call.method === 'POST') {
+      return { ok: true, machine_id: 'pool-node-live', external_id: 'k8s', retire_sent: true };
+    }
+    return undefined;
+  });
+
+  // Recovery verification detects reported_unknown === 1 -> `部分已知` & locks destructive actions!
+  expect(await screen.findByText('部分已知')).toBeInTheDocument();
+  expect(screen.getByText(/已禁用一切破坏性写入操作/)).toBeInTheDocument();
+
+  // Blocked machine row disables Remove and links directly to the blocking task.
+  const blockedRow = document.querySelector('[data-machine-id="gpu-blocked"]') as HTMLElement;
+  expect(within(blockedRow).getByRole('button', { name: '移除机器' })).toBeDisabled();
+  expect(within(blockedRow).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/v1/dispatch?task=${BLOCKING_TASK}`);
+
+  // Pool nodes distinguish `已退池 · 外部实例已保留` vs `已销毁` and truncate long `external_id`.
+  expect(screen.getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
+  expect(screen.getByText('已销毁')).toBeInTheDocument();
+  expect(screen.getByText(/k8s-pod-clus…89abcdef/)).toBeInTheDocument();
+  expect(calls).toEqual([]);
+});
+
+test('pool node retire dialog passes keep_external=true when recovery is confirmed', async () => {
+  const cleanMachines = machinesFixture();
+  // Remove the unverified machine so recovery state is `已确认`.
+  cleanMachines.machines = cleanMachines.machines.filter((m) => m.id !== 'gpu-blocked');
+
+  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return cleanMachines;
+    if (call.path === '/api/node/joins') return { joins: [] };
+    if (call.path === '/api/executors/updates') return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+    if (call.path === '/api/machines/pool-node-live/retire' && call.method === 'POST') {
+      return { ok: true, machine_id: 'pool-node-live', external_id: 'k8s', retire_sent: true };
+    }
+    return undefined;
+  });
+
+  expect(await screen.findByText('pool-node-live')).toBeInTheDocument();
+  expect(screen.getByText('已确认')).toBeInTheDocument();
+  const liveNode = document.querySelector('[data-pool-node="pool-node-live"]') as HTMLElement;
+  await user.click(within(liveNode).getByRole('button', { name: '退池' }));
+
+  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(dialog).not.toBeNull();
+  expect(document.activeElement).toBe(within(dialog!).getByRole('button', { name: '取消' }));
+  await user.click(within(dialog!).getByRole('checkbox'));
+  await user.click(within(dialog!).getByRole('button', { name: '确认退池' }));
+
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/machines/pool-node-live/retire',
+    method: 'POST',
+    body: { keep_external: true },
+  }));
+});

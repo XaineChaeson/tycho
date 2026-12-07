@@ -1,29 +1,48 @@
-// Batch 3 exclusive slot (`console/src/v1/compute/**`): mounts real AccountsPage & MachinesPage
-// behind a crisp v1 sub-bar until Batch 3 redesigns Compute & Models natively.
+// Compute & Models Workspace (`#/v1/compute`):
+// Canonical 48px (`h-12`) top bar with 3 crisp `border-block-end` 1.5px ink Tabs:
+// Accounts & Quota | Dispatch Slots (with presets & prefer_executor) | Machines & Pools.
+import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
-import { AccountsPage } from '@/pages/accounts';
-import { MachinesPage } from '@/pages/machines';
-import { V1Button } from '../primitives.tsx';
+import { accountsQuery } from '@/lib/queries';
+import { cn } from '@/lib/utils';
 import { useV1MobileNav } from '../shell.tsx';
+import { ComputeAccountsTab } from './accounts-tab.tsx';
+import { ComputeMachinesTab } from './machines-tab.tsx';
+import { ComputeSlotsTab } from './slots-tab.tsx';
+
+type ComputeTabId = 'accounts' | 'slots' | 'machines';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'machines' ? 'machines' : 'accounts';
+  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
 
-  function selectTab(next: 'accounts' | 'machines'): void {
+  const rawTab = params.get('tab');
+  const activeTab: ComputeTabId = rawTab === 'slots' || rawTab === 'machines' ? rawTab : 'accounts';
+
+  function selectTab(next: ComputeTabId): void {
     const copy = new URLSearchParams(params);
     if (next === 'accounts') copy.delete('tab');
     else copy.set('tab', next);
     setParams(copy, { replace: true });
   }
 
+  const tabs: readonly { id: ComputeTabId; label: string }[] = [
+    { id: 'accounts', label: t('v1b3.compute.tabAccounts') },
+    { id: 'slots', label: t('v1b3.compute.tabSlots') },
+    { id: 'machines', label: t('v1b3.compute.tabMachines') },
+  ];
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-      <header className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4">
+    <div data-slot="v1-compute-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
+      {/* Canonical 48px single-row header bar aligned flush with left rail */}
+      <header
+        data-slot="v1-topbar"
+        className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+      >
         <button
           type="button"
           onClick={mobileNav.openDrawer}
@@ -32,20 +51,48 @@ export default function V1ComputePage() {
         >
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
-        <h1 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1.shell.navCompute')}</h1>
-        <span aria-hidden="true" className="h-4 w-px bg-[var(--border-section)]" />
-        <div className="flex items-center gap-1">
-          <V1Button size="xs" variant={tab === 'accounts' ? 'primary' : 'ghost'} onClick={() => selectTab('accounts')}>
-            {t('v1.compute.tabAccounts')}
-          </V1Button>
-          <V1Button size="xs" variant={tab === 'machines' ? 'primary' : 'ghost'} onClick={() => selectTab('machines')}>
-            {t('v1.compute.tabMachines')}
-          </V1Button>
+
+        <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+          {t('v1.shell.navCompute')}
+        </h1>
+
+        <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-section)]" />
+
+        <div
+          role="tablist"
+          aria-label={t('v1b3.compute.tabsAria')}
+          className="flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectTab(tab.id)}
+                className={cn(
+                  'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
+                  active
+                    ? 'font-medium text-[var(--fg-primary)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[1.5px] after:border-[var(--fg-primary)]'
+                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </header>
-      <div data-v1-embed="project-body" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-        {tab === 'machines' ? <MachinesPage /> : <AccountsPage />}
-      </div>
+
+      {activeTab === 'accounts' ? (
+        <ComputeAccountsTab accountsPage={accountsPage} />
+      ) : activeTab === 'slots' ? (
+        <ComputeSlotsTab accountsPage={accountsPage} />
+      ) : (
+        <ComputeMachinesTab accountsPage={accountsPage} />
+      )}
     </div>
   );
 }
