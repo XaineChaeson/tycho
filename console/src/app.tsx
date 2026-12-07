@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Component, useEffect, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { HashRouter, Navigate, Route, Routes, useParams } from 'react-router';
 import { Shell } from '@/components/shell';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,17 @@ import { UsagePage } from '@/pages/usage';
 import { WikiPage } from '@/pages/wiki';
 import { WorkPage } from '@/pages/work';
 import { WorkListPage } from '@/pages/work-list';
+
+// Independent async chunk for the Console v1 bypass shell (`#/v1/*`) so classic `/` stays untouched.
+const V1Routes = lazy(() => import('@/v1/routes'));
+
+function V1RouteFallback() {
+  return (
+    <div role="status" aria-busy="true" className="flex h-dvh items-center justify-center bg-canvas text-sm text-muted-foreground">
+      {translate('v1.nav.loadingRoute', undefined, getActiveLocale())}
+    </div>
+  );
+}
 
 // A page of another project, work or task starts from nothing: its drafts, its selected Run
 // and its place on the page belong to the one it was opened for.
@@ -95,6 +106,7 @@ export function App() {
           <ErrorBoundary>
             <HashRouter>
               <Routes>
+                <Route path="/v1/*" element={<Suspense fallback={<V1RouteFallback />}><V1Routes /></Suspense>} />
                 <Route element={<Shell />}>
                   <Route path="/work" element={<WorkListPage />} />
                   <Route path="/work/:id" element={<Keyed page={WorkPage} />} />

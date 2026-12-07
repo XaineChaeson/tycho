@@ -2,7 +2,7 @@
 // the banners that say the service is not in its normal state, and one place for an
 // action's failure.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, GripVertical, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, GripVertical, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { bannerNotes, PROJECT_PAUSED_LABEL, restoreHeadline, WORK_GROUPS, workGroup, type BannerNote } from '@shared/labels.ts';
@@ -950,6 +950,18 @@ export function Shell() {
             <Health className="min-w-0 flex-1 truncate" />
             <LastHeard at={lastUpdate} className="flex-none leading-[18px] whitespace-nowrap" />
           </div>
+          <Link
+            to="/v1/dispatch"
+            onClick={shut}
+            title={t('v1.brand.tryV1Title')}
+            className="flex min-h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-raised/70 px-2 text-xs text-muted-foreground no-underline transition-colors duration-100 hover:border-border-strong hover:bg-hover hover:text-foreground"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <span className="truncate font-medium">{t('v1.brand.tryV1')}</span>
+              <span translate="no" className="rounded-xs bg-muted px-1 py-px font-mono text-2xs text-faint">v1</span>
+            </span>
+            <ArrowUpRight className="size-3.5 flex-none text-faint" strokeWidth={1.5} aria-hidden="true" />
+          </Link>
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <div className="flex max-w-full flex-wrap items-center gap-0.5">
               <div className="relative inline-flex flex-none items-center">

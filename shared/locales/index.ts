@@ -9,6 +9,7 @@ import zhAccounts from './zh-CN/accounts.json' with { type: 'json' };
 import zhMachines from './zh-CN/machines.json' with { type: 'json' };
 import zhKnowledge from './zh-CN/knowledge.json' with { type: 'json' };
 import zhSettings from './zh-CN/settings.json' with { type: 'json' };
+import zhV1 from './zh-CN/v1.json' with { type: 'json' };
 
 import enCore from './en/core.json' with { type: 'json' };
 import enShared from './en/shared.json' with { type: 'json' };
@@ -18,6 +19,7 @@ import enAccounts from './en/accounts.json' with { type: 'json' };
 import enMachines from './en/machines.json' with { type: 'json' };
 import enKnowledge from './en/knowledge.json' with { type: 'json' };
 import enSettings from './en/settings.json' with { type: 'json' };
+import enV1 from './en/v1.json' with { type: 'json' };
 
 export const BUILTIN_ZH_CN_MESSAGES = {
   ...zhCore,
@@ -28,6 +30,7 @@ export const BUILTIN_ZH_CN_MESSAGES = {
   ...zhMachines,
   ...zhKnowledge,
   ...zhSettings,
+  ...zhV1,
 } as const;
 
 export type MessageKey = keyof typeof BUILTIN_ZH_CN_MESSAGES;
@@ -41,6 +44,7 @@ export const BUILTIN_EN_MESSAGES: Record<string, string> = {
   ...enMachines,
   ...enKnowledge,
   ...enSettings,
+  ...enV1,
 };
 
 export const CANONICAL_LOCALE_KEYS: readonly string[] = Object.keys(BUILTIN_ZH_CN_MESSAGES);
