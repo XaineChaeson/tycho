@@ -102,7 +102,7 @@ import { taskCandidates } from './pick.ts';
 import { createLoginLimit } from './login-limit.ts';
 import type { LoginLimitPolicy } from './login-limit.ts';
 import type { ReleaseIntent, ReleaseResult } from './releases.ts';
-import { artifactNameIsUsable, nameIsSafe, registrationDir, releasesOf } from './releases.ts';
+import { artifactNameIsUsable, artifactSubpathIsUsable, containedArtifactPath, nameIsSafe, registrationDir, releasesOf } from './releases.ts';
 import { readBoundArtifact } from './artifact-file.ts';
 import type { NodeReleases } from './node-release.ts';
 import type { Acceptor } from './accept.ts';
@@ -248,7 +248,12 @@ interface Asked {
 // lets a route be reached through the gateway: a row without it is served on the inside
 // listener only. A route for this machine's own processes, which shows the token that
 // process was given, cannot carry the mark at all.
-export type Route = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string } & (
+export type Route = {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  // Reading the file catalog must not touch the ledger, including session timestamps.
+  skipSessionWrite?: true;
+} & (
   // `ifShown`: taken only by a request that shows a token. One without is left to the
   // row for browsers further down.
   | { token: () => string | readonly string[] | undefined; ifShown?: true; anonymous?: never; node?: never; nodeRelease?: never; wiki?: never; inbound?: never; outside?: never; handle(asked: Asked): unknown }
@@ -2550,16 +2555,17 @@ export function createHttp(options: HttpOptions) {
 
   function downloadRunArtifact({ response, params: [runId], url }: Asked): void {
     const name = url.searchParams.get('name');
-    if (!runId || !nameIsSafe(runId) || name === null || !artifactNameIsUsable(name)) throw new HttpError(400, '产物文件名或轮次编号无效');
+    if (!runId || !nameIsSafe(runId) || name === null || !artifactSubpathIsUsable(name)) throw new HttpError(400, '产物文件名或轮次编号无效');
     const held = ledger.artifactsOfRun(runId);
     const registration = held?.registration;
     if (held?.releases_dropped_at !== null || !registration || !nameIsSafe(registration.id)) throw new HttpError(404, '找不到这轮已登记的产物');
     const file = registration.files.find((entry) => entry.name === name);
-    const body = file && readBoundArtifact(join(registrationDir(options.releases.dataDir, runId, registration.id), name), file);
+    const path = file && containedArtifactPath(registrationDir(options.releases.dataDir, runId, registration.id), name);
+    const body = path && readBoundArtifact(path, file);
     if (!body) throw new HttpError(404, '产物已清理或内容与登记摘要不符');
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
-      'Content-Disposition': attachmentDisposition(name),
+      'Content-Disposition': attachmentDisposition(name.split('/').at(-1)!),
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
     });
@@ -5578,7 +5584,13 @@ export function createHttp(options: HttpOptions) {
 
   // A request names a file only by being equal to one the listing holds; its path is
   // never made into a file name. Whatever it spells that is not in the build is not there.
-  async function serveConsole(response: ServerResponse, pathname: string): Promise<boolean> {
+  async function serveConsole(response: ServerResponse, { pathname, search }: URL): Promise<boolean> {
+    if (pathname === '/v1' || pathname.startsWith('/v1/')) {
+      const location = '/#' + pathname.replace(/\/{2,}/g, '/') + search;
+      response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
+      response.end();
+      return true;
+    }
     const files = await consoleFiles();
     let file: string;
     try {
@@ -6422,13 +6434,17 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, params }) => {
         const id = accountId(params[0]!);
         const body = await readJson(request).catch(() => ({} as Record<string, unknown>));
-        const force = body.force === true;
-        if (!force) {
+        const retireOptions = {
+          ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+          force: body.force === true,
+          keepExternal: body.keep_external === true,
+        };
+        if (!retireOptions.force) {
           const rounds = ledger.roundsOn(id);
           const unfinished = ledger.nodePools.unfinishedTasksOnMachine(id);
           if (rounds.active > 0 || unfinished.length > 0) {
             try {
-              ledger.retirePoolNode(id, { force: false }, { actor: CONSOLE_ACTOR });
+              ledger.retirePoolNode(id, retireOptions, { actor: CONSOLE_ACTOR });
             } catch (err) {
               sendJson(response, 409, {
                 error: (err as Error).message,
@@ -6442,7 +6458,7 @@ export function createHttp(options: HttpOptions) {
         }
         const { machine, externalId } = ledger.retirePoolNode(
           id,
-          { ...(typeof body.reason === 'string' ? { reason: body.reason } : {}), force },
+          retireOptions,
           { actor: CONSOLE_ACTOR },
         );
         let signaled = false;
@@ -6931,6 +6947,13 @@ export function createHttp(options: HttpOptions) {
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/activate', outside: true, handle: ({ response, params }) => activateProjectLead(response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/retire', outside: true, handle: ({ request, response, params }) => retireProjectLead(request, response, params[0]!, params[1]!) },
     { method: 'POST', path: '/api/projects/:id/leads/:leadId/revoke-merge', outside: true, handle: ({ response, params }) => revokeMergeProjectLead(response, params[0]!, params[1]!) },
+    { method: 'GET', path: '/api/projects/:id/file-catalog', outside: true, skipSessionWrite: true, handle: ({ response, params: [id], url }) => {
+      sendJson(response, 200, ledger.listProjectFileCatalog(id!, requireDataDir(), options.releases.dataDir, {
+        kind: url.searchParams.get('kind'),
+        cursor: url.searchParams.get('cursor'),
+        limit: pageSize(url.searchParams.get('limit')),
+      }));
+    } },
     { method: 'GET', path: '/api/projects/:id/files', outside: true, handle: ({ response, params }) => listProjectFiles(response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/files', outside: true, handle: ({ request, response, params }) => uploadProjectFile(request, response, params[0]!) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/raw', outside: true, handle: ({ request, response, params, url }) => getProjectFileRaw(request, response, params[0]!, params[1]!, url) },
@@ -7196,7 +7219,7 @@ export function createHttp(options: HttpOptions) {
           sendJson(response, 200, { retried: true });
       },
     },
-    { method: 'GET', path: '/api/tasks/:id/dispatch-diagnostics', handle: ({ response, params: [id] }) => {
+    { method: 'GET', path: '/api/tasks/:id/dispatch-diagnostics', outside: true, handle: ({ response, params: [id] }) => {
       if (!ledger.hasTask(id!)) return sendJson(response, 404, { error: '任务不存在' });
       if (!options.dispatchDiagnostics) return sendJson(response, 503, { error: '派发诊断暂不可用' });
       sendJson(response, 200, options.dispatchDiagnostics(ledger.getTask(id!)));
@@ -7375,7 +7398,7 @@ export function createHttp(options: HttpOptions) {
     }
 
     if (request.method === 'GET' && PUBLIC_PWA_ASSET.test(url.pathname)) {
-      if (await serveConsole(response, url.pathname)) return;
+      if (await serveConsole(response, url)) return;
       throw new HttpError(404, '没有这个资源');
     }
 
@@ -7388,7 +7411,7 @@ export function createHttp(options: HttpOptions) {
       requireSameOrigin(request, outside);
       if (visitor.fromMemory) throw new DegradedError('账本不可用，服务处于降级模式');
     }
-    if (!visitor.fromMemory) {
+    if (!visitor.fromMemory && !found?.route.skipSessionWrite) {
       try {
         auth.used(visitor.id);
       } catch (err) {
@@ -7410,7 +7433,7 @@ export function createHttp(options: HttpOptions) {
     }
     // Reachable from outside: past the table there are only the pages, which both
     // listeners serve to a browser that is signed in. Anything else goes in the table.
-    if (request.method === 'GET' && !url.pathname.startsWith('/api/') && (await serveConsole(response, url.pathname))) return;
+    if (request.method === 'GET' && !url.pathname.startsWith('/api/') && (await serveConsole(response, url))) return;
     throw new HttpError(404, '没有这个接口');
   }
 

@@ -7,7 +7,10 @@
 // other way round; a cookie from outside without Secure; a write taken from another site,
 // or with no public address to compare with; failed exchange replies going on without
 // limit, or that limit blocking a valid credential, another source, or the inside
-// listener; a login credential leaking through Referer; and pages missing outside.
+// listener; a login credential leaking through Referer; pages missing outside; or a
+// file catalog read extending a session or writing any other state on the host.
+import './guard.ts';
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { networkInterfaces } from 'node:os';
 import { test } from 'node:test';
@@ -116,6 +119,21 @@ test('no route reaches the outside listener unless it is marked for it: every ro
   assert.equal(app.state.shutdowns, 0);
 });
 
+test('reading a project file catalog through the gateway requires its cookie and writes nothing', async t => {
+  let now = Date.now();
+  const { app, out } = await setup(t, { now: () => now });
+  const headers = { Cookie: await out.signIn() };
+  now += 2 * 24 * 60 * MINUTE;
+  const before = app.f.dump();
+  const path = `/api/projects/${app.f.projectId}/file-catalog`;
+  assert.equal((await out.ask('GET', path)).status, 401);
+  assert.equal((await out.ask('GET', '/api/projects/missing/file-catalog', headers)).status, 404);
+  const catalog = await out.ask('GET', path, headers);
+  assert.equal(catalog.status, 200);
+  assert.equal(catalog.headers.get('set-cookie'), null);
+  assert.deepEqual(app.f.dump(), before);
+});
+
 test('what the internet can reach is this list: a route joins it by a decision, not by being added', async (t) => {
   const { app } = await setup(t);
   assert.deepEqual(app.http.routes.filter((route) => route.outside).map(({ method, path }) => `${method} ${path}`).sort(), [
@@ -150,6 +168,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'GET /api/tasks/ended',
     'GET /api/tasks/:id',
     'GET /api/tasks/:id/diff',
+    'GET /api/tasks/:id/dispatch-diagnostics',
     'GET /api/tasks/:id/facts',
     'GET /api/tasks/:id/feedback',
     'POST /api/tasks/:id/feedback',
@@ -233,6 +252,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/projects/:id/leads/:leadId/retire',
     'POST /api/projects/:id/leads/:leadId/revoke-merge',
     'GET /api/projects/:id/files',
+    'GET /api/projects/:id/file-catalog',
     'POST /api/projects/:id/files',
     'GET /api/projects/:id/files/:fileId/raw',
     'GET /api/projects/:id/files/:fileId/preview',
