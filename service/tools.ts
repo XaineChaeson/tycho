@@ -388,7 +388,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
   const presetsNow = (): DispatchPresets => dispatchPresets?.() ?? {};
   function projectStandings(projectId: string, at: number) {
-    const mine = ledger.loginPool({ project_id: projectId }).ids.flatMap(id => {
+    const mine = ledger.loginPool({ project_id: projectId }, true).ids.flatMap(id => {
       const login = logins.get(id);
       return login ? [login] : [];
     });

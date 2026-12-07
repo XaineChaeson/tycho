@@ -2519,8 +2519,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // Every login the owner has, accounts first, each in the order it was added. This is the
   // order without a preference in force, and the order every unlisted login keeps after
   // those the owner did list for a tier.
-  function everyNonPoolLogin(projectId?: string): string[] {
-    const visible = projectId === undefined ? undefined : new Set(api.composerMachines(projectId).map(m => m.uid));
+  function everyNonPoolLogin(range?: MachineRange): string[] {
+    const visible = range && new Set(api.listMachines()
+      .filter(machine => machineAllowedInRange(range, machine)).map(machine => machine.uid));
     return [
       ...db.all<{ id: string }>('SELECT id FROM account ORDER BY rowid').map(row => row.id),
       ...db.all<{ id: string; machine_uid: string }>('SELECT id, machine_uid FROM machine_login ORDER BY rowid')
@@ -2669,7 +2670,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // project's every login or only those it lists, a knowledge Task's knowledge logins (knowledge
   // §3) — less any login that no longer exists. Picking, a pin, a spawned machine's accounts and
   // createRun all read this.
-  function loginPool(task: Pick<TaskRow, 'project_id'> & { pool_id?: string | null }): { ids: string[]; where: string; how?: string } {
+  function loginPool(task: Pick<TaskRow, 'project_id'> & { pool_id?: string | null }, withinMachineRange = false): { ids: string[]; where: string; how?: string } {
     if (task.project_id === null) {
       const named = options.knowledgeLogins?.() ?? [];
       const ids = named.length > 0 ? named.filter(loginExists) : everyNonPoolLogin();
@@ -2682,7 +2683,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return pool !== undefined && poolAllowedForProject(pool, task.project_id);
       })
       .map(({ id }) => id);
-    const visible = [...everyNonPoolLogin(task.project_id), ...allowedPoolLoginIds];
+    // A project's invitation bounds ownership. Its machine allow-list bounds placement:
+    // narrowing it can make a task wait, while its pin and its login authorization survive.
+    const range = withinMachineRange ? machineRange(task) : { projectId: task.project_id, allowed: [] };
+    const visible = [...everyNonPoolLogin(range), ...allowedPoolLoginIds];
     if (project.login_mode === 'all') {
       return {
         ids: visible,

@@ -1363,7 +1363,12 @@ test('project login reads hide foreign invite keys and count shared capacity glo
     else assert.match(row.status, /已到并发上限/);
     assert.ok(!text.includes(task.id) && !text.includes(run.id));
   }
-  const owner = f.ledger.createProject({ name: '测试', loginMode: 'all', spawnMachines: true }, USER);
+  f.ledger.joinMachine({ id: 'elsewhere', host: 'other', nodeId: 'other', tokenHash: 'hash', platform: 'linux', source: null, ephemeral: false }, USER);
+  f.ledger.setProjectMachines(scope, [f.ledger.getMachine('elsewhere')!.uid], USER);
+  assert.ok(f.ledger.loginPool({ project_id: scope }).ids.includes(login.id), '现有任务仍可等原机器');
+  assert.ok(!(await call('list_logins', {}, { projectId: scope })).text.includes('h1/claude'));
+  f.ledger.setProjectMachines(scope, [], USER);
+  const owner = f.ledger.createProject({ name: '邀请项目', loginMode: 'all', spawnMachines: true }, USER);
   const mine = f.ledger.createTask({ projectId: owner, title: '测试', goal: '测试' }, USER);
   const invite = f.ledger.createInvite({ taskId: mine.id, executors: null, ttlMs: 60_000, maxMachines: 1 }, USER);
   f.force('UPDATE machine SET invite_id = ? WHERE id = ?', invite.id, 'h1');
