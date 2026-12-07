@@ -69,12 +69,6 @@ const OWNER_CHANNEL_SET: ReadonlySet<string> = new Set(OWNER_CHANNELS);
 const INTERNAL_APPROVAL_VIAS: ReadonlySet<string> = new Set(['router', 'timeout', 'advisory']);
 const NON_OWNER_ACTORS: ReadonlySet<string> = new Set(['router', 'auto', 'service', 'runner', 'system']);
 
-const SOURCE_KIND_RANK: Readonly<Record<LedgerSourceKind, number>> = {
-  approval: 0,
-  message: 1,
-  run: 2,
-};
-
 function invalidInput(message: string, details: Readonly<Record<string, unknown>> = {}): ConsolidationError {
   return new ConsolidationError('INVALID_INPUT', message, details);
 }
@@ -625,15 +619,6 @@ function decodeCursor(raw: string, expectedScopeKey: string | null): CursorPosit
   return { atIso, revision: obj.rev, sourceKind: obj.kind, sourceId };
 }
 
-function comparePositions(left: CursorPosition, right: CursorPosition): number {
-  if (left.atIso !== right.atIso) return left.atIso < right.atIso ? -1 : 1;
-  if (left.revision !== right.revision) return left.revision - right.revision;
-  const kindDiff = SOURCE_KIND_RANK[left.sourceKind] - SOURCE_KIND_RANK[right.sourceKind];
-  if (kindDiff !== 0) return kindDiff;
-  if (left.sourceId !== right.sourceId) return left.sourceId < right.sourceId ? -1 : 1;
-  return 0;
-}
-
 function resolveAgentScope(sql: SqlRunner, agentId: string): LedgerAgentScope | null {
   if (agentId.startsWith('project:')) {
     const rest = agentId.slice('project:'.length);
@@ -717,6 +702,136 @@ function resolveThreadFilter(sql: SqlRunner, scope: LedgerAgentScope, threadId: 
   return { kind: 'event_thread', threadKeys: [threadId] };
 }
 
+// The same event may point to a message more than once. Membership predicates keep one
+// candidate per ledger primary key before the global keyset limit is applied.
+function sourceThreadPredicates(filter: ThreadFilter | null) {
+  if (!filter) return { run: '', approval: '', message: '' };
+  const eventApproval = 'a.origin_event_id IN (SELECT id FROM thread_events)';
+  const eventMessage = 'm.id IN (SELECT message_id FROM thread_events)';
+  if (filter.kind === 'event_thread') {
+    return {
+      run: "AND (r.task_id IN thread_keys OR ('task:' || r.task_id) IN thread_keys)",
+      approval: `AND ${eventApproval}`,
+      message: `AND ${eventMessage}`,
+    };
+  }
+  const byTask = filter.kind === 'task' ? '= s.thread_id' : 'IN segment_tasks';
+  const messageThread = filter.kind === 'task' ? 'm.task_id' : 'm.segment_id';
+  return {
+    run: `AND r.task_id ${byTask}`,
+    approval: `AND (a.task_id ${byTask} OR ${eventApproval})`,
+    message: `AND (${messageThread} = s.thread_id OR ${eventMessage})`,
+  };
+}
+
+function comparePositions(left: CursorPosition, right: CursorPosition): number {
+  if (left.atIso !== right.atIso) return left.atIso < right.atIso ? -1 : 1;
+  if (left.revision !== right.revision) return left.revision - right.revision;
+  if (left.sourceKind !== right.sourceKind) return left.sourceKind < right.sourceKind ? -1 : 1;
+  return left.sourceId < right.sourceId ? -1 : left.sourceId > right.sourceId ? 1 : 0;
+}
+
+// SQLite can compare the ledger writer's four-digit UTC timestamps as text.
+// Imported timestamps still go through the original millisecond conversion.
+function isLedgerIso(column: string): string {
+  return `(length(${column}) = 24 AND ${column} GLOB '[0-9]*'
+    AND strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') IS ${column})`;
+}
+
+function ledgerIsoUpper(iso: string): string {
+  if (iso.startsWith('+')) return '9999-12-31T23:59:59.999Z';
+  if (iso.startsWith('-')) return '';
+  return iso;
+}
+
+function mayPrecedeCutoff(column: string): string {
+  return `(${column} <= ? OR NOT ${isLedgerIso(column)})`;
+}
+
+function readSourcePositions(
+  sql: SqlRunner,
+  scope: LedgerAgentScope,
+  filter: ThreadFilter | null,
+  cursor: CursorPosition | null,
+  cutoffIso: string,
+  limit: number,
+): CursorPosition[] {
+  const thread = sourceThreadPredicates(filter);
+  const threadId = filter?.kind === 'segment' ? filter.segmentId : filter?.kind === 'task' ? filter.taskId : null;
+  const after = cursor ? 'AND (atIso, revision, sourceKind, sourceId) > (?, ?, ?, ?)' : '';
+  const lowerBound = cursor ? [cursor.atIso, cursor.revision, cursor.sourceKind, cursor.sourceId] : [];
+  // Ledger writers use UTC ISO milliseconds. Only narrow ordering columns participate in
+  // the compound sort; receipt, snapshot, report and message bodies stay in the ledger.
+  const scopedKeys = `WITH scope(project_id, lead_id, thread_id) AS (VALUES (?, ?, ?)),
+          thread_keys(key) AS (SELECT value FROM json_each(?)),
+          thread_events AS (SELECT id, message_id FROM accepted_event WHERE thread_key IN thread_keys),
+          segment_tasks AS (
+            SELECT m.task_id FROM scope s JOIN message m
+              ON m.project_id = s.project_id AND m.lead_id IS s.lead_id
+             WHERE m.segment_id = s.thread_id AND m.task_id IS NOT NULL
+          ),
+          raw(stamp, reviewed, rev, sourceKind, sourceId) AS (
+            SELECT r.ended_at, NULL, r.task_revision, 'run', r.id
+              FROM scope s JOIN task t ON t.project_id = s.project_id AND t.lead_id IS s.lead_id
+              JOIN run r ON r.task_id = t.id
+             WHERE r.state = 'ended' AND r.ended_at IS NOT NULL ${thread.run}
+            UNION ALL
+            SELECT COALESCE(a.decided_at, a.reviewed_at, a.created_at), a.reviewed_at,
+                   a.answer_revision, 'approval', a.id
+              FROM approval a LEFT JOIN task t ON t.id = a.task_id
+              JOIN scope s ON COALESCE(a.project_id, t.project_id) = s.project_id
+                          AND COALESCE(a.lead_id, t.lead_id) IS s.lead_id
+             WHERE a.state = 'answered' AND a.answers_json IS NOT NULL ${thread.approval}
+            UNION ALL
+            SELECT m.at, NULL, 0, 'message', m.id
+              FROM scope s JOIN message m ON m.project_id = s.project_id AND m.lead_id IS s.lead_id
+             WHERE ((m.direction = 'in' AND COALESCE(m.state, '') != 'ignored')
+                 OR (m.direction = 'out' AND m.final = 1)) ${thread.message}
+          ),
+          positions AS (
+            SELECT *, COALESCE(MAX(stamp, reviewed), stamp) AS atIso,
+                   CASE WHEN typeof(rev) = 'integer' AND rev >= 0 THEN rev ELSE 0 END AS revision,
+                   (${isLedgerIso('stamp')} AND (reviewed IS NULL OR ${isLedgerIso('reviewed')})
+                    AND sourceId NOT GLOB '*[^ -~]*') AS nativeOrder
+              FROM raw
+          )`;
+  const scopeParams = [scope.projectId, scope.leadId, threadId, JSON.stringify(filter?.threadKeys ?? [])];
+  const batchSize = Math.min(limit + 1, Number.MAX_SAFE_INTEGER);
+  let page = sql.all<CursorPosition>(
+    `${scopedKeys} SELECT atIso, revision, sourceKind, sourceId FROM positions
+      WHERE nativeOrder AND atIso <= ? ${after}
+      ORDER BY atIso, revision, sourceKind, sourceId LIMIT ?`,
+    ...scopeParams, ledgerIsoUpper(cutoffIso), ...lowerBound, batchSize,
+  );
+
+  // An imported ledger can carry offsets, extended years or non-ASCII identifiers.
+  // SQLite's text order on those originals is not the public UTC/UTF-16 cursor order.
+  // Merge only narrow legacy keys in bounded batches, using their original conversion.
+  type LegacyKey = Omit<CursorPosition, 'atIso'> & { stamp: string; reviewed: string | null };
+  const cutoffMs = isoToEpochMs(cutoffIso);
+  let scanned: LegacyKey | undefined;
+  for (;;) {
+    const seek = scanned ? 'AND (sourceKind, sourceId) > (?, ?)' : '';
+    const bound = scanned ? [scanned.sourceKind, scanned.sourceId] : [];
+    const legacy: LegacyKey[] = sql.all<LegacyKey>(
+      `${scopedKeys} SELECT stamp, reviewed, revision, sourceKind, sourceId FROM positions
+        WHERE NOT nativeOrder ${seek} ORDER BY sourceKind, sourceId LIMIT ?`,
+      ...scopeParams, ...bound, batchSize,
+    );
+    if (legacy.length === 0) break;
+    for (const row of legacy) {
+      const instant = Math.max(isoToEpochMs(row.stamp), isoToEpochMs(row.reviewed ?? row.stamp));
+      if (instant > cutoffMs) continue;
+      const position = { atIso: epochMsToIso(instant), revision: row.revision, sourceKind: row.sourceKind, sourceId: row.sourceId };
+      if (!cursor || comparePositions(position, cursor) > 0) page.push(position);
+    }
+    page = page.sort(comparePositions).slice(0, batchSize);
+    if (legacy.length < batchSize) break;
+    scanned = legacy.at(-1);
+  }
+  return page;
+}
+
 function parseJsonObject(raw: string | null): Record<string, unknown> | null {
   if (raw === null) return null;
   try {
@@ -779,13 +894,9 @@ interface RawRunRow {
   exit_kind: string | null;
   ended_at: string;
   receipt_json: string | null;
-  snapshot_json: string;
   project_id: string;
   lead_id: string | null;
   task_title: string;
-  task_created_by: string;
-  task_trigger_fire_id: string | null;
-  fire_source_id: string | null;
 }
 
 interface RawApprovalRow {
@@ -835,14 +946,6 @@ interface RawMessageRow {
   reply_to_external_id: string | null;
 }
 
-interface AcceptedEventRow {
-  id: string;
-  origin: string;
-  thread_key: string;
-  message_id: string | null;
-  created_at: string;
-}
-
 interface TriggerFireOriginRow {
   trigger_id: string | null;
   source_id: string | null;
@@ -853,12 +956,9 @@ interface RawReportChangeRow extends ChangeRow {
 }
 
 const RAW_RUN_SELECT = `SELECT r.id, r.task_id, r.task_revision, r.state, r.exit_kind, r.ended_at,
-  r.receipt_json, r.snapshot_json, t.project_id, t.lead_id,
-  t.title AS task_title, t.created_by AS task_created_by,
-  t.trigger_fire_id AS task_trigger_fire_id, tf.source_id AS fire_source_id
+  r.receipt_json, t.project_id, t.lead_id, t.title AS task_title
 FROM run AS r
-JOIN task AS t ON t.id = r.task_id
-LEFT JOIN trigger_fire AS tf ON tf.id = t.trigger_fire_id`;
+JOIN task AS t ON t.id = r.task_id`;
 
 const RAW_APPROVAL_SELECT = `SELECT
   a.id, a.created_at, a.task_id,
@@ -878,19 +978,6 @@ LEFT JOIN accepted_event AS ae ON ae.id = a.origin_event_id`;
 const RAW_MESSAGE_SELECT = `SELECT id, created_at, channel, external_id, thread, direction, actor, text, state, final,
   at, project_id, segment_id, task_id, lead_id, reply_to_external_id
 FROM message`;
-
-function isRunExternallyTainted(
-  sql: SqlRunner,
-  run: RawRunRow,
-  at: number,
-  taintCache: Map<string, boolean>,
-): boolean {
-  return run.fire_source_id !== null
-    || run.task_created_by.startsWith('inbound:')
-    || run.task_created_by === 'external'
-    || readRunSnapshotExternalTaint(sql, run.snapshot_json)
-    || isTaskExternallyTainted(sql, run.task_id, at, taintCache);
-}
 
 function readMessageOrigin(sql: SqlRunner, row: RawMessageRow, visited: Set<string> = new Set()): Origin {
   const origins: Origin[] = [];
@@ -1002,14 +1089,51 @@ function readRunSnapshotExternalTaint(sql: SqlRunner, snapshotJson: string): boo
   return false;
 }
 
+// A task can have many ended rounds. Keep the narrow, time-ordered history for this
+// read only, and inspect each necessary snapshot once, up to the evidence instant.
+interface TaskRunHistory {
+  runs: { id: string; at: number }[];
+  checked: number;
+  externalFrom: number;
+}
+class TaintCache {
+  tasks = new Map<string, boolean>();
+  histories = new Map<string, TaskRunHistory>();
+}
+
+function hasExternalRun(sql: SqlRunner, taskId: string, cutoffMs: number, cache: TaintCache): boolean {
+  let history = cache.histories.get(taskId);
+  if (!history) {
+    const rows = sql.all<{ id: string; ended_at: string }>(
+      "SELECT id, ended_at FROM run WHERE task_id = ? AND state = 'ended' AND ended_at IS NOT NULL",
+      taskId,
+    );
+    history = {
+      runs: rows.map(row => ({ id: row.id, at: isoToEpochMs(row.ended_at, 'run.ended_at') }))
+        .sort((a, b) => a.at - b.at),
+      checked: 0,
+      externalFrom: Infinity,
+    };
+    cache.histories.set(taskId, history);
+  }
+  while (history.checked < history.runs.length && history.externalFrom === Infinity) {
+    const run = history.runs[history.checked]!;
+    if (run.at > cutoffMs) break;
+    const row = sql.get<{ snapshot_json: string }>('SELECT snapshot_json FROM run WHERE id = ?', run.id)!;
+    if (readRunSnapshotExternalTaint(sql, row.snapshot_json)) history.externalFrom = run.at;
+    history.checked++;
+  }
+  return history.externalFrom <= cutoffMs;
+}
+
 function isTaskExternallyTainted(
   sql: SqlRunner,
   taskId: string,
   cutoffMs: number,
-  cache: Map<string, boolean>,
+  cache: TaintCache,
 ): boolean {
   const cacheKey = `${taskId}|${cutoffMs}`;
-  const cached = cache.get(cacheKey);
+  const cached = cache.tasks.get(cacheKey);
   if (cached !== undefined) return cached;
 
   let tainted = false;
@@ -1042,27 +1166,14 @@ function isTaskExternallyTainted(
     }
   }
 
-  if (!tainted) {
-    const taskRuns = sql.all<{ ended_at: string | null; snapshot_json: string }>(
-      `SELECT ended_at, snapshot_json FROM run
-        WHERE task_id = ? AND state = 'ended' AND ended_at IS NOT NULL`,
-      taskId,
-    );
-    for (const run of taskRuns) {
-      if (run.ended_at !== null && isoToEpochMs(run.ended_at, 'run.ended_at') <= cutoffMs) {
-        if (readRunSnapshotExternalTaint(sql, run.snapshot_json)) {
-          tainted = true;
-          break;
-        }
-      }
-    }
-  }
+  if (!tainted) tainted = hasExternalRun(sql, taskId, cutoffMs, cache);
 
   if (!tainted) {
     const taskMessages = sql.all<RawMessageRow>(
       `${RAW_MESSAGE_SELECT}
-        WHERE task_id = ? AND direction = 'in' AND COALESCE(state, '') != 'ignored'`,
-      taskId,
+        WHERE task_id = ? AND direction = 'in' AND COALESCE(state, '') != 'ignored'
+          AND ${mayPrecedeCutoff('at')}`,
+      taskId, ledgerIsoUpper(epochMsToIso(cutoffMs)),
     );
     for (const msg of taskMessages) {
       if (isoToEpochMs(msg.at, 'message.at') <= cutoffMs && readMessageOrigin(sql, msg) === 'external') {
@@ -1088,7 +1199,7 @@ function isTaskExternallyTainted(
     }
   }
 
-  cache.set(cacheKey, tainted);
+  cache.tasks.set(cacheKey, tainted);
   return tainted;
 }
 
@@ -1138,7 +1249,7 @@ function readApprovalOrigin(
   sql: SqlRunner,
   row: RawApprovalRow,
   effectiveMs: number,
-  taintCache: Map<string, boolean>,
+  taintCache: TaintCache,
 ): { readonly origin: Origin; readonly ownerConfirmed: boolean; readonly linkedExternal: EvidenceRef | null } {
   const ownerConfirmed = isApprovalOwnerConfirmed(sql, row);
   const originEventOrigin = isOrigin(row.origin_event_origin) ? row.origin_event_origin : null;
@@ -1214,19 +1325,22 @@ function findAuthoritativeTaskOwnerConfirmation(
   leadId: string | null,
   taskId: string,
   cutoffMs: number,
-  taintCache: Map<string, boolean>,
 ): AuthoritativeConfirmation | null {
+  const upper = ledgerIsoUpper(epochMsToIso(cutoffMs));
   const approvalRows = sql.all<RawApprovalRow>(
     `${RAW_APPROVAL_SELECT}
      WHERE a.task_id = ?
        AND COALESCE(a.project_id, t.project_id) = ?
        AND ((? IS NULL AND COALESCE(a.lead_id, t.lead_id) IS NULL) OR COALESCE(a.lead_id, t.lead_id) = ?)
        AND a.state = 'answered'
-       AND a.answers_json IS NOT NULL`,
+       AND a.answers_json IS NOT NULL
+       AND ${mayPrecedeCutoff('COALESCE(a.decided_at, a.reviewed_at, a.created_at)')}
+       AND (a.reviewed_at IS NULL OR ${mayPrecedeCutoff('a.reviewed_at')})`,
     taskId,
     projectId,
     leadId,
     leadId,
+    upper, upper,
   );
 
   interface RankedApproval {
@@ -1241,8 +1355,7 @@ function findAuthoritativeTaskOwnerConfirmation(
   for (const row of approvalRows) {
     const effectiveMs = readApprovalEffectiveMs(row);
     if (effectiveMs > cutoffMs) continue;
-    const { ownerConfirmed } = readApprovalOrigin(sql, row, effectiveMs, taintCache);
-    if (!ownerConfirmed) continue;
+    if (!isApprovalOwnerConfirmed(sql, row)) continue;
     ownerApprovals.push({
       id: row.id,
       answerRevision: Number.isInteger(row.answer_revision) && row.answer_revision >= 0 ? row.answer_revision : 0,
@@ -1278,11 +1391,12 @@ function findAuthoritativeTaskOwnerConfirmation(
     `${RAW_MESSAGE_SELECT}
       WHERE task_id = ? AND project_id = ?
         AND ((? IS NULL AND lead_id IS NULL) OR lead_id = ?)
-        AND direction = 'in' AND COALESCE(state, '') != 'ignored'`,
+        AND direction = 'in' AND COALESCE(state, '') != 'ignored' AND ${mayPrecedeCutoff('at')}`,
     taskId,
     projectId,
     leadId,
     leadId,
+    upper,
   );
   const ownerMessages: { id: string; at: number; atIso: string }[] = [];
   for (const msg of msgRows) {
@@ -1317,19 +1431,21 @@ function collectTaskCorroboratingEvidence(
   scope: LedgerAgentScope,
   taskId: string,
   cutoffMs: number,
-  taintCache: Map<string, boolean>,
+  taintCache: TaintCache,
 ): { readonly evidence: readonly EvidenceRef[]; readonly ownerConfirmation: AuthoritativeConfirmation | null } {
   const entries: EvidenceRef[] = [];
 
+  const upper = ledgerIsoUpper(epochMsToIso(cutoffMs));
   const runs = sql.all<RawRunRow>(
     `${RAW_RUN_SELECT}
       WHERE r.task_id = ? AND t.project_id = ?
         AND ((? IS NULL AND t.lead_id IS NULL) OR t.lead_id = ?)
-        AND r.state = 'ended' AND r.ended_at IS NOT NULL`,
+        AND r.state = 'ended' AND r.ended_at IS NOT NULL AND ${mayPrecedeCutoff('r.ended_at')}`,
     taskId,
     scope.projectId,
     scope.leadId,
     scope.leadId,
+    upper,
   );
   for (const run of runs) {
     const at = isoToEpochMs(run.ended_at, 'run.ended_at');
@@ -1337,7 +1453,7 @@ function collectTaskCorroboratingEvidence(
     const { report } = readRunReportForRun(sql, run.id);
     const summary = parseReceiptSummary(run.receipt_json);
     if (report === null && summary === null) continue;
-    const tainted = isRunExternallyTainted(sql, run, at, taintCache);
+    const tainted = isTaskExternallyTainted(sql, run.task_id, at, taintCache);
     entries.push({ kind: 'run', sourceId: run.id, origin: tainted ? 'external' : 'internal' });
   }
 
@@ -1345,11 +1461,13 @@ function collectTaskCorroboratingEvidence(
     `${RAW_MESSAGE_SELECT}
       WHERE task_id = ? AND project_id = ?
         AND ((? IS NULL AND lead_id IS NULL) OR lead_id = ?)
-        AND ((direction = 'in' AND COALESCE(state, '') != 'ignored') OR (direction = 'out' AND final = 1))`,
+        AND ((direction = 'in' AND COALESCE(state, '') != 'ignored') OR (direction = 'out' AND final = 1))
+        AND ${mayPrecedeCutoff('at')}`,
     taskId,
     scope.projectId,
     scope.leadId,
     scope.leadId,
+    upper,
   );
   for (const msg of messages) {
     const at = isoToEpochMs(msg.at, 'message.at');
@@ -1368,7 +1486,6 @@ function collectTaskCorroboratingEvidence(
     scope.leadId,
     taskId,
     cutoffMs,
-    taintCache,
   );
   if (ownerConfirmation !== null) {
     entries.push(ownerConfirmation.evidenceRef);
@@ -1462,7 +1579,7 @@ function resolveCitedEvidence(
   vaultId: string,
   cutoffMs: number,
   ref: SourceRef,
-  taintCache: Map<string, boolean>,
+  taintCache: TaintCache,
 ): { readonly evidenceRef: EvidenceRef; readonly at: number } | null {
   if (!ref || typeof ref !== 'object' || !isEvidenceKind(ref.kind)) {
     throw invalidInput('invalid SourceRef in distiller draft', { field: 'evidenceRefs', value: ref });
@@ -1483,7 +1600,7 @@ function resolveCitedEvidence(
     if (!run) return null;
     const at = isoToEpochMs(run.ended_at, 'run.ended_at');
     if (at > cutoffMs) return null;
-    const tainted = isRunExternallyTainted(sql, run, at, taintCache);
+    const tainted = isTaskExternallyTainted(sql, run.task_id, at, taintCache);
     return { evidenceRef: { kind: 'run', sourceId: run.id, origin: tainted ? 'external' : 'internal' }, at };
   }
 
@@ -1546,7 +1663,7 @@ function resolveCitedOwnerConfirmation(
   vaultId: string,
   cutoffMs: number,
   ref: SourceRef | null | undefined,
-  taintCache: Map<string, boolean>,
+  taintCache: TaintCache,
 ): OwnerConfirmationRef | null {
   if (ref === null || ref === undefined) return null;
   const resolved = resolveCitedEvidence(sql, scope, vaultId, cutoffMs, ref, taintCache);
@@ -1568,7 +1685,7 @@ export function createLedgerConsolidationSourceReader(
 ): LedgerConsolidationSourceReader {
   const sql = createSqlRunner(db);
 
-  function readSourcePage(request: ConsolidationReadRequest): LedgerSourcePage {
+  function readSnapshotPage(request: ConsolidationReadRequest): LedgerSourcePage {
     if (!request || typeof request !== 'object') {
       throw invalidInput('read requires a ConsolidationReadRequest object', { field: 'request' });
     }
@@ -1600,7 +1717,7 @@ export function createLedgerConsolidationSourceReader(
     }
 
     const threadFilter = nightly ? null : resolveThreadFilter(sql, scope, request.threadId!);
-    const taintCache = new Map<string, boolean>();
+    const taintCache = new TaintCache();
     const taskCorroborationCache = new Map<
       string,
       { readonly evidence: readonly EvidenceRef[]; readonly ownerConfirmation: AuthoritativeConfirmation | null }
@@ -1614,197 +1731,96 @@ export function createLedgerConsolidationSourceReader(
       return cached;
     };
 
-    // Precompute segment/event thread matching sets when filtering by segment or event thread.
-    const matchingSegmentTaskIds = new Set<string>();
-    const matchingEventMessageIds = new Set<string>();
-    if (threadFilter !== null) {
-      if (threadFilter.kind === 'segment') {
-        const segTasks = sql.all<{ task_id: string }>(
-          `SELECT DISTINCT task_id FROM message
-            WHERE segment_id = ? AND project_id = ?
-              AND ((? IS NULL AND lead_id IS NULL) OR lead_id = ?)
-              AND task_id IS NOT NULL`,
-          threadFilter.segmentId,
-          scope.projectId,
-          scope.leadId,
-          scope.leadId,
-        );
-        for (const row of segTasks) matchingSegmentTaskIds.add(row.task_id);
+    const positions = readSourcePositions(sql, scope, threadFilter, cursorPos, epochMsToIso(cutoffMs), request.limit)
+      .slice(0, request.limit);
+    const items = positions.map((position): LedgerSourceItem => {
+      const { atIso, revision, sourceId } = position;
+      const at = isoToEpochMs(atIso);
+      if (position.sourceKind === 'run') {
+        const run = sql.get<RawRunRow>(`${RAW_RUN_SELECT} WHERE r.id = ?`, sourceId)!;
+        const { report, changeId } = readRunReportForRun(sql, run.id);
+        const summary = parseReceiptSummary(run.receipt_json);
+        const tainted = isTaskExternallyTainted(sql, run.task_id, at, taintCache);
+        const sourceRef: SourceRef = { kind: 'run', sourceId: run.id };
+        const evidenceRef: EvidenceRef = { kind: 'run', sourceId: run.id, origin: tainted ? 'external' : 'internal' };
+        const taskCorr = getTaskCorroboration(run.task_id);
+
+        return {
+          sourceKind: 'run',
+          sourceRef,
+          evidenceRef,
+          at,
+          atIso,
+          revision,
+          projectId: run.project_id,
+          leadId: run.lead_id,
+          taskId: run.task_id,
+          taskRevision: revision,
+          taskTitle: run.task_title,
+          exitKind: run.exit_kind,
+          summary,
+          report,
+          reportChangeId: changeId,
+          corroboratingEvidence: taskCorr.evidence,
+          ownerConfirmationRef: taskCorr.ownerConfirmation?.confirmationRef ?? null,
+        };
       }
-      if (threadFilter.threadKeys.length > 0) {
-        const placeholders = threadFilter.threadKeys.map(() => '?').join(', ');
-        const threadEvents = sql.all<AcceptedEventRow>(
-          `SELECT id, origin, thread_key, message_id, created_at
-             FROM accepted_event
-            WHERE thread_key IN (${placeholders})`,
-          ...threadFilter.threadKeys,
-        );
-        for (const ev of threadEvents) {
-          if (ev.message_id !== null) matchingEventMessageIds.add(ev.message_id);
+
+      if (position.sourceKind === 'approval') {
+        const approval = sql.get<RawApprovalRow>(`${RAW_APPROVAL_SELECT} WHERE a.id = ?`, sourceId)!;
+        const answerRevision = revision;
+        const { origin, ownerConfirmed, linkedExternal } = readApprovalOrigin(sql, approval, at, taintCache);
+        const sourceRef: SourceRef = { kind: 'approval', sourceId: approval.id };
+        const evidenceRef: EvidenceRef = { kind: 'approval', sourceId: approval.id, origin };
+        const ownerConfirmationRef: OwnerConfirmationRef | null = ownerConfirmed
+          ? { ref: sourceRefKey(sourceRef), origin: 'owner', confirmed: true, at }
+          : null;
+        const priorAnswers = approval.prior_answers_json === null ? null : parseApprovalStrings(approval.prior_answers_json);
+        const isCorrection = priorAnswers !== null || (ownerConfirmed && answerRevision > 1);
+
+        const corroborating: EvidenceRef[] = [];
+        if (approval.run_id !== null) {
+          const linkedRun = resolveCitedEvidence(
+            sql,
+            scope,
+            request.vaultId,
+            cutoffMs,
+            { kind: 'run', sourceId: approval.run_id },
+            taintCache,
+          );
+          if (linkedRun !== null) corroborating.push(linkedRun.evidenceRef);
         }
-      }
-    }
 
-    const allItems: LedgerSourceItem[] = [];
-
-    // 1. Ended runs (+ formal `run.report` from `change`).
-    const rawRuns = sql.all<RawRunRow>(
-      `${RAW_RUN_SELECT}
-        WHERE t.project_id = ?
-          AND ((? IS NULL AND t.lead_id IS NULL) OR t.lead_id = ?)
-          AND r.state = 'ended'
-          AND r.ended_at IS NOT NULL`,
-      scope.projectId,
-      scope.leadId,
-      scope.leadId,
-    );
-    for (const run of rawRuns) {
-      if (threadFilter !== null) {
-        if (threadFilter.kind === 'task' && run.task_id !== threadFilter.taskId) continue;
-        if (threadFilter.kind === 'segment' && !matchingSegmentTaskIds.has(run.task_id)) continue;
-        if (threadFilter.kind === 'event_thread' && !threadFilter.threadKeys.includes(run.task_id) && !threadFilter.threadKeys.includes(`task:${run.task_id}`)) {
-          continue;
-        }
-      }
-      const at = isoToEpochMs(run.ended_at, 'run.ended_at');
-      if (at > cutoffMs) continue;
-      const atIso = epochMsToIso(at);
-      const revision = Number.isInteger(run.task_revision) && run.task_revision >= 0 ? run.task_revision : 0;
-      const pos: CursorPosition = { atIso, revision, sourceKind: 'run', sourceId: run.id };
-      if (cursorPos !== null && comparePositions(pos, cursorPos) <= 0) continue;
-
-      const { report, changeId } = readRunReportForRun(sql, run.id);
-      const summary = parseReceiptSummary(run.receipt_json);
-      const tainted = isRunExternallyTainted(sql, run, at, taintCache);
-      const sourceRef: SourceRef = { kind: 'run', sourceId: run.id };
-      const evidenceRef: EvidenceRef = { kind: 'run', sourceId: run.id, origin: tainted ? 'external' : 'internal' };
-      const taskCorr = getTaskCorroboration(run.task_id);
-
-      allItems.push({
-        sourceKind: 'run',
-        sourceRef,
-        evidenceRef,
-        at,
-        atIso,
-        revision,
-        projectId: run.project_id,
-        leadId: run.lead_id,
-        taskId: run.task_id,
-        taskRevision: revision,
-        taskTitle: run.task_title,
-        exitKind: run.exit_kind,
-        summary,
-        report,
-        reportChangeId: changeId,
-        corroboratingEvidence: taskCorr.evidence,
-        ownerConfirmationRef: taskCorr.ownerConfirmation?.confirmationRef ?? null,
-      });
-    }
-
-    // 2. Answered approvals (preserving owner corrections & `answer_revision`).
-    const rawApprovals = sql.all<RawApprovalRow>(
-      `${RAW_APPROVAL_SELECT}
-       WHERE COALESCE(a.project_id, t.project_id) = ?
-         AND ((? IS NULL AND COALESCE(a.lead_id, t.lead_id) IS NULL) OR COALESCE(a.lead_id, t.lead_id) = ?)
-         AND a.state = 'answered'
-         AND a.answers_json IS NOT NULL`,
-      scope.projectId,
-      scope.leadId,
-      scope.leadId,
-    );
-    for (const approval of rawApprovals) {
-      if (threadFilter !== null) {
-        const evMatch = approval.origin_event_thread_key !== null
-          && threadFilter.threadKeys.includes(approval.origin_event_thread_key);
-        if (threadFilter.kind === 'task' && approval.task_id !== threadFilter.taskId && !evMatch) continue;
-        if (threadFilter.kind === 'segment' && !evMatch && (approval.task_id === null || !matchingSegmentTaskIds.has(approval.task_id))) {
-          continue;
-        }
-        if (threadFilter.kind === 'event_thread' && !evMatch) continue;
-      }
-      const at = readApprovalEffectiveMs(approval);
-      if (at > cutoffMs) continue;
-      const atIso = epochMsToIso(at);
-      const answerRevision = Number.isInteger(approval.answer_revision) && approval.answer_revision >= 0
-        ? approval.answer_revision
-        : 0;
-      const pos: CursorPosition = { atIso, revision: answerRevision, sourceKind: 'approval', sourceId: approval.id };
-      if (cursorPos !== null && comparePositions(pos, cursorPos) <= 0) continue;
-
-      const { origin, ownerConfirmed, linkedExternal } = readApprovalOrigin(sql, approval, at, taintCache);
-      const sourceRef: SourceRef = { kind: 'approval', sourceId: approval.id };
-      const evidenceRef: EvidenceRef = { kind: 'approval', sourceId: approval.id, origin };
-      const ownerConfirmationRef: OwnerConfirmationRef | null = ownerConfirmed
-        ? { ref: sourceRefKey(sourceRef), origin: 'owner', confirmed: true, at }
-        : null;
-      const priorAnswers = approval.prior_answers_json === null ? null : parseApprovalStrings(approval.prior_answers_json);
-      const isCorrection = priorAnswers !== null || (ownerConfirmed && answerRevision > 1);
-
-      const corroborating: EvidenceRef[] = [];
-      if (approval.run_id !== null) {
-        const linkedRun = resolveCitedEvidence(
-          sql,
-          scope,
-          request.vaultId,
-          cutoffMs,
-          { kind: 'run', sourceId: approval.run_id },
-          taintCache,
-        );
-        if (linkedRun !== null) corroborating.push(linkedRun.evidenceRef);
+        return {
+          sourceKind: 'approval',
+          sourceRef,
+          evidenceRef,
+          at,
+          atIso,
+          revision: answerRevision,
+          projectId: approval.eff_project_id,
+          leadId: approval.eff_lead_id,
+          taskId: approval.task_id,
+          runId: approval.run_id,
+          taskRevision: Number.isInteger(approval.task_revision) && approval.task_revision >= 0 ? approval.task_revision : 0,
+          answerRevision,
+          isCorrection,
+          title: approval.title,
+          questions: parseApprovalStrings(approval.questions_json, true),
+          answers: parseApprovalStrings(approval.answers_json, false),
+          priorAnswers,
+          answeredBy: approval.answered_by,
+          answeredVia: approval.answered_via,
+          reviewedBy: approval.reviewed_by,
+          reviewedAt: approval.reviewed_at,
+          originEventId: approval.origin_event_id,
+          linkedExternalEvidence: linkedExternal,
+          corroboratingEvidence: dedupeEvidence(corroborating),
+          ownerConfirmationRef,
+        };
       }
 
-      allItems.push({
-        sourceKind: 'approval',
-        sourceRef,
-        evidenceRef,
-        at,
-        atIso,
-        revision: answerRevision,
-        projectId: approval.eff_project_id,
-        leadId: approval.eff_lead_id,
-        taskId: approval.task_id,
-        runId: approval.run_id,
-        taskRevision: Number.isInteger(approval.task_revision) && approval.task_revision >= 0 ? approval.task_revision : 0,
-        answerRevision,
-        isCorrection,
-        title: approval.title,
-        questions: parseApprovalStrings(approval.questions_json, true),
-        answers: parseApprovalStrings(approval.answers_json, false),
-        priorAnswers,
-        answeredBy: approval.answered_by,
-        answeredVia: approval.answered_via,
-        reviewedBy: approval.reviewed_by,
-        reviewedAt: approval.reviewed_at,
-        originEventId: approval.origin_event_id,
-        linkedExternalEvidence: linkedExternal,
-        corroboratingEvidence: dedupeEvidence(corroborating),
-        ownerConfirmationRef,
-      });
-    }
-
-    // 3. Non-ignored inbound messages and finalized outbound replies.
-    const rawMessages = sql.all<RawMessageRow>(
-      `${RAW_MESSAGE_SELECT}
-        WHERE project_id = ?
-          AND ((? IS NULL AND lead_id IS NULL) OR lead_id = ?)
-          AND ((direction = 'in' AND COALESCE(state, '') != 'ignored') OR (direction = 'out' AND final = 1))`,
-      scope.projectId,
-      scope.leadId,
-      scope.leadId,
-    );
-    for (const msg of rawMessages) {
-      if (threadFilter !== null) {
-        const evMatch = matchingEventMessageIds.has(msg.id);
-        if (threadFilter.kind === 'task' && msg.task_id !== threadFilter.taskId && !evMatch) continue;
-        if (threadFilter.kind === 'segment' && msg.segment_id !== threadFilter.segmentId && !evMatch) continue;
-        if (threadFilter.kind === 'event_thread' && !evMatch) continue;
-      }
-      const at = isoToEpochMs(msg.at, 'message.at');
-      if (at > cutoffMs) continue;
-      const atIso = epochMsToIso(at);
-      const pos: CursorPosition = { atIso, revision: 0, sourceKind: 'message', sourceId: msg.id };
-      if (cursorPos !== null && comparePositions(pos, cursorPos) <= 0) continue;
-
+      const msg = sql.get<RawMessageRow>(`${RAW_MESSAGE_SELECT} WHERE id = ?`, sourceId)!;
       let origin = readMessageOrigin(sql, msg);
       if (origin !== 'owner' && msg.task_id !== null && isTaskExternallyTainted(sql, msg.task_id, at, taintCache)) {
         origin = 'external';
@@ -1816,7 +1832,7 @@ export function createLedgerConsolidationSourceReader(
           ? { ref: sourceRefKey(sourceRef), origin: 'owner', confirmed: true, at }
           : null;
 
-      allItems.push({
+      return {
         sourceKind: 'message',
         sourceRef,
         evidenceRef,
@@ -1833,27 +1849,25 @@ export function createLedgerConsolidationSourceReader(
         text: readMessageDisplayText(msg),
         corroboratingEvidence: [],
         ownerConfirmationRef,
-      });
+      };
+    });
+    // The last nonempty page is also a durable resume checkpoint.
+    const last = positions.at(-1);
+    return { scope, items, nextCursor: last ? encodeCursor(scope.scopeKey, last) : null };
+  }
+
+  function withReadSnapshot<T>(read: () => T): T {
+    // A deferred savepoint also nests in caller transactions and works on read-only handles.
+    sql.run('SAVEPOINT consolidation_source_page');
+    try {
+      return read();
+    } finally {
+      sql.run('RELEASE consolidation_source_page');
     }
+  }
 
-    // Strict deterministic total order: (atIso, revision, sourceKind, sourceId).
-    allItems.sort((left, right) => comparePositions(
-      { atIso: left.atIso, revision: left.revision, sourceKind: left.sourceKind, sourceId: left.sourceRef.sourceId },
-      { atIso: right.atIso, revision: right.revision, sourceKind: right.sourceKind, sourceId: right.sourceRef.sourceId },
-    ));
-
-    const pageItems = allItems.slice(0, request.limit);
-    const last = pageItems.at(-1);
-    const nextCursor = last === undefined
-      ? null
-      : encodeCursor(scope.scopeKey, {
-          atIso: last.atIso,
-          revision: last.revision,
-          sourceKind: last.sourceKind,
-          sourceId: last.sourceRef.sourceId,
-        });
-
-    return { scope, items: pageItems, nextCursor };
+  function readSourcePage(request: ConsolidationReadRequest): LedgerSourcePage {
+    return withReadSnapshot(() => readSnapshotPage(request));
   }
 
   return {
@@ -1868,15 +1882,13 @@ export function createLedgerConsolidationSourceReader(
       const normalizedProject = requireNonEmptyString(projectId, 'projectId');
       const normalizedTask = requireNonEmptyString(taskId, 'taskId');
       const cutoffMs = isoToEpochMs(epochMsToIso(at, 'at'), 'at');
-      const taintCache = new Map<string, boolean>();
-      return findAuthoritativeTaskOwnerConfirmation(
+      return withReadSnapshot(() => findAuthoritativeTaskOwnerConfirmation(
         sql,
         normalizedProject,
         leadId,
         normalizedTask,
         cutoffMs,
-        taintCache,
-      )?.confirmationRef ?? null;
+      )?.confirmationRef ?? null);
     },
 
     async read(request: ConsolidationReadRequest): Promise<ConsolidationReadPage> {
@@ -1899,8 +1911,8 @@ export function createLedgerConsolidationSourceReader(
         if (!Array.isArray(drafts)) {
           throw invalidInput('distill must return an array of drafts', { field: 'distill' });
         }
-        const taintCache = new Map<string, boolean>();
-        const candidates: DistilledCandidate[] = drafts.map((draft) => {
+        const taintCache = new TaintCache();
+        const candidates: DistilledCandidate[] = withReadSnapshot(() => drafts.map((draft) => {
           if (!draft || typeof draft !== 'object') {
             throw invalidInput('every distiller draft must be an object', { field: 'distill' });
           }
@@ -1948,7 +1960,7 @@ export function createLedgerConsolidationSourceReader(
             ownerConfirmationRef,
             ownerOverride,
           };
-        });
+        }));
         return { items: candidates, nextCursor: sourcePage.nextCursor };
       }
 
