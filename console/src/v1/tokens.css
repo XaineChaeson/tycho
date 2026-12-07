@@ -1,10 +1,13 @@
-/* Tycho Console v1.0 Design Language — twenty × orca achromatic surface discipline + paperclip Tailwind v4 contract.
+/* Tycho Console v1.5 Design Language — twenty × dub × orca achromatic craft + paperclip Tailwind v4 contract.
  * Strictly scoped to `:root[data-ui="v1"]` so classic `#/` remains 100% isolated and unpolluted.
  * Returning to `#/` removes `data-ui` from `<html>` and restores classic theme/skin cleanly.
  */
 
 :root[data-ui="v1"] {
   color-scheme: light dark;
+
+  /* 0. Site-wide shared horizontal baseline (twenty AppHeaderHeight = 48px). */
+  --v1-topbar-height: 48px;
 
   /* 1. Pure achromatic surfaces (C === 0, R === G === B): zero blue tint, zero dead black. */
   --surface-chrome-light: #F7F7F7;
@@ -24,12 +27,12 @@
   --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
   --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
 
-  /* 2. Translucent hover/active fills & crisp hairlines (zero wireframe grid noise). */
-  --bg-hover: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
-  --bg-active: light-dark(rgb(0 0 0 / 7.5%), rgb(255 255 255 / 10%));
-  --border-subtle: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 8%));
+  /* 2. Translucent hover/active fills & single ultra-fine 7% hairlines (zero box-in-box noise). */
+  --bg-hover: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5.5%));
+  --bg-active: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 9.5%));
+  --border-subtle: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 7%));
   --border-section: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 14%));
-  --border-input: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 15%));
+  --border-input: light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 14%));
   --border-strong: light-dark(rgb(0 0 0 / 22%), rgb(255 255 255 / 24%));
 
   /* 3. Four-tier anti-glare foreground scale (never #FFFFFF on dark or #000000 on light). */
@@ -75,7 +78,7 @@
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
-  --v1-scrollbar-thumb: light-dark(#9A9A9A, #525252);
+  --v1-scrollbar-thumb: light-dark(#8C8C8C, #5C5C5C);
   --v1-scrollbar-track: transparent;
 
   /* Bridge classic semantic tokens inside data-ui="v1" so reused shared components (Markdown,
@@ -242,18 +245,217 @@
   content: "";
   position: absolute;
   inset: auto 0 0;
-  border-block-end: 1px solid var(--fg-primary);
+  border-block-end: 1.5px solid var(--fg-primary);
 }
 
-/* Markdown prose inside v1 uses 14px / 1.6 reading rhythm. */
+/* Container queries for Dispatch center & task list rows so top-bar anomalies and list
+   metadata columns step down gracefully when the right inspector opens, keeping titles airy. */
+[data-slot="v1-dispatch-center"] {
+  container: dispatch-center / inline-size;
+}
+
+@container dispatch-center (inline-size < 920px) {
+  [data-dispatch-metric="anomaly"] {
+    display: none;
+  }
+}
+
+[data-slot="v1-dispatch-list"] {
+  container: dispatch-list / inline-size;
+}
+
+@container dispatch-list (inline-size < 960px) {
+  [data-dispatch-col="machine"] {
+    display: none;
+  }
+}
+
+@container dispatch-list (inline-size < 840px) {
+  [data-dispatch-col="executor"] {
+    display: none;
+  }
+}
+
+@container dispatch-list (inline-size < 540px) {
+  [data-dispatch-col="agent"] {
+    display: none;
+  }
+}
+
+/* Base prose inside v1 (inline live streams, inspector) removes heavy wireframe borders. */
 :root[data-ui="v1"] .prose {
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.65;
   color: var(--fg-primary);
 }
 
+:root[data-ui="v1"] .prose code {
+  border: 0;
+  background: var(--surface-muted);
+  padding: 0.1em 0.38em;
+  border-radius: var(--radius-v1-xs);
+  font-size: 0.86em;
+}
+
+:root[data-ui="v1"] .prose pre {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-v1-md);
+}
+
+:root[data-ui="v1"] .prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+:root[data-ui="v1"] .prose-table {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-ui="v1"] .prose-table th {
+  background: transparent;
+  color: var(--fg-tertiary);
+  font-weight: 500;
+  border-bottom: 1px solid var(--border-section);
+}
+
+:root[data-ui="v1"] .prose-table td {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Editorial-grade typography for the Files & Artifacts document reading stage (`74ch` measure). */
+:root[data-ui="v1"] .v1-doc-prose {
+  font-size: 14.5px;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose {
+  font-size: 14.5px;
+  line-height: 1.78;
+  color: var(--fg-primary);
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose h1 {
+  margin: 0 0 1rem;
+  font-size: 1.375rem;
+  line-height: 1.32;
+  font-weight: 600;
+  letter-spacing: -0.024em;
+  color: var(--fg-primary);
+  text-wrap: balance;
+  scroll-margin-top: 1.5rem;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose h2 {
+  margin: 2.15rem 0 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 1.0625rem;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--fg-primary);
+  text-wrap: balance;
+  scroll-margin-top: 1.5rem;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose h3 {
+  margin: 1.6rem 0 0.5rem;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg-primary);
+  text-wrap: balance;
+  scroll-margin-top: 1.5rem;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose h4 {
+  margin: 1.25rem 0 0.4rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  scroll-margin-top: 1.5rem;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose p {
+  margin: 0 0 1.05rem;
+  color: var(--fg-primary);
+  text-wrap: pretty;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose ul,
+:root[data-ui="v1"] .v1-doc-prose .prose ol {
+  margin: 0 0 1.1rem;
+  padding-left: 1.4rem;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose li {
+  margin: 0.35rem 0;
+  text-wrap: pretty;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose .prose-table {
+  margin: 1.4rem 0;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose .prose-table th,
+:root[data-ui="v1"] .v1-doc-prose .prose .prose-table td {
+  padding: 0.65rem 0.85rem;
+  font-size: 13px;
+  line-height: 1.55;
+  vertical-align: top;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose .prose-table th {
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose .prose-table td:first-child {
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose pre {
+  margin: 1.35rem 0;
+  padding: 1rem 1.25rem;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+:root[data-ui="v1"] .v1-doc-prose .prose blockquote {
+  margin: 1.25rem 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 2px solid var(--border-strong);
+  background: transparent;
+  color: var(--fg-secondary);
+}
+
+/* Smooth slide-in for on-demand right inspector (transform/opacity only, reduced-motion safe). */
+@keyframes v1-inspector-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v1-inspector-enter {
+    animation: v1-inspector-in var(--dur-fast) var(--ease-out-expo);
+  }
+}
+
 /* Embedded Batch 2/3 classic project subviews suppress duplicate top PageBar because
-   V1ProjectWorkspace already provides the canonical 48px single-row project top bar. */
+   V1AgentWorkspace already provides the canonical 48px single-row agent top bar. */
 [data-v1-embed="project-body"] > [data-slot="page-bar"] {
   display: none;
 }

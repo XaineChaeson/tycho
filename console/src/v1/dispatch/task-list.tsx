@@ -1,5 +1,6 @@
-// Virtualized Live Dispatch Task List with inline streaming tool-call expansion,
-// fixed 16px state glyph slot, PR indicator, failover badge, and native `<dialog>` write gates.
+// Virtualized Live Dispatch Task List with container-query adaptive columns,
+// clean left-aligned title + right-aligned metadata (Agent, Executor/Login, Machine, Status/Duration),
+// inline streaming tool-call expansion, and native `<dialog>` write gates.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -56,7 +57,7 @@ function displayLoginOf(task: Task, fallbackLabel: string): string | null {
   return isBareUlid(raw) ? fallbackLabel : raw;
 }
 
-// Inline expanded streaming execution site for a single task row.
+// Inline expanded streaming execution site for a single task row (collapsed by default).
 function InlineRunStream({ task }: { task: Task }) {
   const { t } = useI18n();
   const { data: detail, isPending } = useQuery(taskQuery(task.id));
@@ -73,9 +74,9 @@ function InlineRunStream({ task }: { task: Task }) {
   return (
     <div
       data-slot="v1-inline-stream"
-      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 pl-10 text-xs"
+      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs"
     >
-      <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
         <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
         {site.failures > 0 ? (
           <span className="font-mono text-[var(--state-failed)] tabular-nums">
@@ -101,12 +102,12 @@ function InlineRunStream({ task }: { task: Task }) {
 
 export function DispatchTaskList({
   tasks,
-  projectById,
+  agentById,
   selectedTaskId,
   onSelectTask,
 }: {
   tasks: readonly Task[];
-  projectById: ReadonlyMap<string, Project>;
+  agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
 }) {
@@ -130,9 +131,9 @@ export function DispatchTaskList({
   const virtualizer = useVirtualizer({
     count: useVirtual ? tasks.length : 0,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => (expandedIds.has(tasks[index]?.id ?? '') ? 220 : 38),
+    estimateSize: (index) => (expandedIds.has(tasks[index]?.id ?? '') ? 220 : 42),
     overscan: 8,
-    initialRect: { width: 840, height: 640 },
+    initialRect: { width: 960, height: 680 },
   });
 
   function toggleExpand(taskId: string): void {
@@ -201,7 +202,7 @@ export function DispatchTaskList({
   function renderTaskRow(task: Task) {
     const selected = selectedTaskId === task.id;
     const expanded = expandedIds.has(task.id);
-    const project = task.project_id ? projectById.get(task.project_id) : undefined;
+    const agent = task.project_id ? agentById.get(task.project_id) : undefined;
     const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
     const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
     const loginLabel = displayLoginOf(task, t('v1.dispatch.deletedLogin'));
@@ -224,7 +225,7 @@ export function DispatchTaskList({
           data-slot="v1-dispatch-row"
           data-selected={selected ? 'true' : undefined}
           className={cn(
-            'group/row flex min-h-[38px] items-center gap-2 px-3 py-1 text-[13px]',
+            'group/row flex min-h-[42px] items-center gap-3 px-4 py-1.5 text-[13px]',
             'transition-[background-color] duration-[75ms]',
             selected
               ? 'bg-[var(--bg-active)]'
@@ -237,7 +238,7 @@ export function DispatchTaskList({
             aria-expanded={expanded}
             aria-label={expanded ? t('v1.dispatch.collapseStreamAria') : t('v1.dispatch.expandStreamAria')}
             onClick={() => toggleExpand(task.id)}
-            className="inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            className="-ml-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-faint)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
             {expanded ? (
               <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -249,7 +250,7 @@ export function DispatchTaskList({
           {/* Fixed 16px state glyph slot */}
           <V1StatusGlyph state={task.summary?.dot ?? task.state} />
 
-          {/* Main clickable title + badges */}
+          {/* Main clickable title + restrained inline badges */}
           <button
             type="button"
             onClick={() => onSelectTask(task.id)}
@@ -261,7 +262,7 @@ export function DispatchTaskList({
             </span>
 
             {roundCount > 0 ? (
-              <span className="flex-none rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-[10px] leading-none text-[var(--fg-secondary)] tabular-nums">
+              <span className="flex-none font-mono text-[10.5px] leading-none text-[var(--fg-tertiary)] tabular-nums">
                 {t('v1.dispatch.roundBadge', { count: roundCount })}
               </span>
             ) : null}
@@ -269,7 +270,7 @@ export function DispatchTaskList({
             {task.thread_pinned ? (
               <span
                 title={t('v1.dispatch.pinnedBadge')}
-                className="inline-flex flex-none items-center gap-0.5 text-[11px] text-[var(--fg-tertiary)]"
+                className="inline-flex flex-none items-center text-[var(--fg-tertiary)]"
               >
                 <Pin className="size-3" strokeWidth={1.65} aria-hidden="true" />
               </span>
@@ -288,21 +289,34 @@ export function DispatchTaskList({
                 <span>{t('v1.dispatch.failoverBadge')}</span>
               </V1Badge>
             ) : null}
+
+            {pr && 'url' in pr ? (
+              <span className="inline-flex flex-none items-center gap-0.5 font-mono text-[10.5px] font-medium text-[var(--state-success)]">
+                <GitPullRequest className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('v1.dispatch.prLinked')}</span>
+              </span>
+            ) : pr && 'problem' in pr ? (
+              <span
+                title={pr.problem}
+                className="inline-flex flex-none items-center text-[var(--state-failed)]"
+              >
+                <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              </span>
+            ) : null}
           </button>
 
-          {/* Project mark & name */}
-          <div className="hidden w-28 flex-none items-center gap-1.5 sm:flex">
+          {/* Right-aligned clean metadata columns (container-query adaptive) */}
+          <div data-dispatch-col="agent" className="flex w-28 flex-none items-center justify-end gap-1.5">
             <ProjectMark
-              name={project?.name ?? t('v1.dispatch.unassignedProject')}
+              name={agent?.name ?? t('v1.dispatch.unassignedProject')}
               className="size-3.5 rounded-[3px] text-[9px]"
             />
             <span className="min-w-0 truncate text-xs text-[var(--fg-secondary)]">
-              {project?.name ?? t('v1.dispatch.unassignedProject')}
+              {agent?.name ?? t('v1.dispatch.unassignedProject')}
             </span>
           </div>
 
-          {/* Executor & login hit */}
-          <div className="hidden w-36 flex-none items-center gap-1 wide:flex">
+          <div data-dispatch-col="executor" className="flex w-40 flex-none items-center justify-end gap-1 overflow-hidden">
             {executor ? (
               <span className="flex-none font-mono text-[11px] text-[var(--fg-primary)]">{executor}</span>
             ) : null}
@@ -313,8 +327,7 @@ export function DispatchTaskList({
             ) : null}
           </div>
 
-          {/* Machine & tier */}
-          <div className="hidden w-28 flex-none items-center justify-end gap-1.5 xwide:flex">
+          <div data-dispatch-col="machine" className="flex w-28 flex-none items-center justify-end gap-1.5 overflow-hidden">
             {machine ? (
               <span className="min-w-0 truncate font-mono text-[11px] text-[var(--fg-secondary)]" title={machine}>
                 {machine}
@@ -325,47 +338,24 @@ export function DispatchTaskList({
               </span>
             )}
             {tier ? (
-              <span className="flex-none rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] px-1 text-[10px] leading-4 text-[var(--fg-tertiary)]">
+              <span className="flex-none text-[10.5px] text-[var(--fg-tertiary)]">
                 {tierDisplayLabel(tier)}
               </span>
             ) : null}
           </div>
 
-          {/* PR indicator */}
-          <div className="hidden w-12 flex-none items-center justify-center sm:flex">
-            {pr && 'url' in pr ? (
-              <a
-                href={pr.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={pr.url}
-                className="inline-flex h-5 items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-success-soft)] px-1.5 font-mono text-[10px] font-medium text-[var(--state-success)] no-underline hover:opacity-85"
-              >
-                <GitPullRequest className="size-3" strokeWidth={1.75} aria-hidden="true" />
-                <span>{t('v1.dispatch.prLinked')}</span>
-              </a>
-            ) : pr && 'problem' in pr ? (
-              <span
-                title={pr.problem}
-                className="inline-flex h-5 items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-1 text-[10px] text-[var(--state-failed)]"
-              >
-                <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
-              </span>
-            ) : null}
-          </div>
-
           {/* State label + tabular-nums duration */}
-          <div className="flex flex-none items-center gap-2">
-            <span className="hidden w-16 truncate text-right text-[11px] text-[var(--fg-tertiary)] sm:inline">
+          <div className="flex w-28 flex-none items-center justify-end gap-2.5">
+            <span className="truncate text-right text-[11.5px] text-[var(--fg-tertiary)]">
               {taskStateLabel(task.state, locale)}
             </span>
-            <span className="w-11 text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+            <span className="w-10 flex-none text-right font-mono text-[11.5px] text-[var(--fg-secondary)] tabular-nums">
               {elapsed}
             </span>
           </div>
 
           {/* Hover / focus quick actions (all routed through native `<dialog>` write gate) */}
-          <div className="flex w-16 flex-none items-center justify-end gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+          <div className="flex w-14 flex-none items-center justify-end opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
             {isRunning ? (
               <V1Button
                 size="xs"
@@ -409,6 +399,21 @@ export function DispatchTaskList({
         data-slot="v1-dispatch-list"
         className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
       >
+        {/* Minimal 26px column header aligning right-hand metadata cleanly */}
+        <div
+          aria-hidden="true"
+          className="sticky top-0 z-10 flex h-[26px] items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 text-[11px] font-medium text-[var(--fg-tertiary)] select-none"
+        >
+          <span className="-ml-1 w-5 flex-none" />
+          <span className="w-4 flex-none" />
+          <span className="min-w-0 flex-1">{t('v1.dispatch.colTask')}</span>
+          <span data-dispatch-col="agent" className="w-28 flex-none text-right">{t('v1.dispatch.colAgent')}</span>
+          <span data-dispatch-col="executor" className="w-40 flex-none text-right">{t('v1.dispatch.colExecutor')}</span>
+          <span data-dispatch-col="machine" className="w-28 flex-none text-right">{t('v1.dispatch.colMachine')}</span>
+          <span className="w-28 flex-none text-right">{t('v1.dispatch.colStatusDuration')}</span>
+          <span className="w-14 flex-none" />
+        </div>
+
         {renderVirtualized ? (
           <div
             style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}

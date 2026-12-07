@@ -1,12 +1,14 @@
 // Console v1 route tree (mounted lazily at `/v1/*` from `console/src/app.tsx`).
-// Exclusive feature directories allow Batch 2/3 PRs to replace each view without editing this file.
+// Canonical Personal Agent routes live at `/v1/agents/:id/{chat,work,files,wiki,settings}`.
+// Legacy `/v1/projects/:id/*` URLs redirect transparently via `<Navigate replace>` while preserving
+// sub-paths and query parameters so old bookmarks and deep links never break.
 import './tokens.css';
 import { lazy, Suspense, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
+import { V1AgentWorkspace } from './agent-workspace.tsx';
 import V1DispatchPage from './dispatch/index.tsx';
 import V1ProjectFilesPage from './files/index.tsx';
-import { V1ProjectWorkspace } from './project-workspace.tsx';
 import { V1Shell } from './shell.tsx';
 
 const V1ChatPage = lazy(() => import('./chat/index.tsx'));
@@ -20,6 +22,8 @@ const V1ProjectWikiRoomPage = lazy(async () => {
 const V1ComputePage = lazy(() => import('./compute/index.tsx'));
 const V1SystemPage = lazy(() => import('./system/index.tsx'));
 const V1ProjectSettingsPage = lazy(() => import('./project-settings/index.tsx'));
+
+const VALID_AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
 
 function LazySlot({ children }: { children: ReactNode }) {
   const { t } = useI18n();
@@ -36,6 +40,16 @@ function LazySlot({ children }: { children: ReactNode }) {
   );
 }
 
+// Seamless legacy alias: `#/v1/projects/:id/*?query` -> `#/v1/agents/:id/*?query`.
+function LegacyProjectRedirect() {
+  const { id = '', '*': splat = '' } = useParams();
+  const location = useLocation();
+  const firstSegment = splat.split('/').filter(Boolean)[0] ?? '';
+  const targetTab = VALID_AGENT_TABS.has(firstSegment) ? firstSegment : 'chat';
+  const target = `/v1/agents/${encodeURIComponent(id)}/${targetTab}${location.search}`;
+  return <Navigate replace to={target} />;
+}
+
 export default function V1Routes() {
   return (
     <Routes>
@@ -47,7 +61,7 @@ export default function V1Routes() {
         <Route path="compute" element={<LazySlot><V1ComputePage /></LazySlot>} />
         <Route path="system/:tab?" element={<LazySlot><V1SystemPage /></LazySlot>} />
 
-        <Route path="projects/:id" element={<V1ProjectWorkspace />}>
+        <Route path="agents/:id" element={<V1AgentWorkspace />}>
           <Route index element={<Navigate replace to="chat" />} />
           <Route path="chat" element={<LazySlot><V1ChatPage /></LazySlot>} />
           <Route path="work" element={<LazySlot><V1WorkPage /></LazySlot>} />
@@ -56,6 +70,10 @@ export default function V1Routes() {
           <Route path="settings" element={<LazySlot><V1ProjectSettingsPage /></LazySlot>} />
           <Route path="*" element={<Navigate replace to="chat" />} />
         </Route>
+
+        {/* Legacy `/v1/projects/:id/*` compatibility aliases */}
+        <Route path="projects/:id" element={<LegacyProjectRedirect />} />
+        <Route path="projects/:id/*" element={<LegacyProjectRedirect />} />
 
         <Route path="*" element={<Navigate replace to="/v1/dispatch" />} />
       </Route>

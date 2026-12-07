@@ -1,6 +1,7 @@
-// Left Catalog Pane (`260px`, draggable `220–360px`, `--surface-subtle`).
-// Always-visible `h-7` instant search box, category/workline grouping toggle, separate ephemeral count,
-// middle-truncated extension-preserving filenames, pagination load-more, and multi-file drag-drop upload.
+// Left Catalog Pane (`256px`, draggable `220–360px`, `--surface-subtle`).
+// Top 40px (`h-10`) search & grouping header aligns pixel-for-pixel with the center preview
+// toolbar and right properties header. Uses featherweight borderless filter tabs, muted icons,
+// separate persistent vs ephemeral counts, and a sleek bottom upload bar (zero heavy boxes).
 import {
   AppWindow,
   Clock,
@@ -12,6 +13,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Loader2,
   Search,
   Upload,
@@ -41,15 +43,15 @@ import {
 
 export type CatalogGroupMode = 'category' | 'workline';
 
-function CatalogRowIcon({ item }: { item: ProjectFileCatalogItem }) {
+function CatalogRowIcon({ item, selected }: { item: ProjectFileCatalogItem; selected: boolean }) {
   if (isCatalogImage(item) && item.availability === 'local' && item.raw_url) {
     return (
-      <span className="size-6 flex-none overflow-hidden rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-muted)]">
+      <span className="size-5 flex-none overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--surface-muted)]">
         <img
           src={item.raw_url}
           alt=""
-          width={24}
-          height={24}
+          width={20}
+          height={20}
           loading="lazy"
           className="size-full object-cover"
         />
@@ -71,7 +73,10 @@ function CatalogRowIcon({ item }: { item: ProjectFileCatalogItem }) {
   return (
     <span
       aria-hidden="true"
-      className="inline-flex size-6 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] text-[var(--fg-secondary)]"
+      className={cn(
+        'inline-flex size-5 flex-none items-center justify-center',
+        selected ? 'text-[var(--fg-primary)]' : 'text-[var(--fg-tertiary)]',
+      )}
     >
       <Icon className="size-3.5" strokeWidth={1.65} />
     </span>
@@ -231,17 +236,17 @@ export function FilesCatalogSidebar({
         onClick={() => onSelectFile(item)}
         title={rawName}
         className={cn(
-          'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 py-1.5 text-left',
+          'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 py-1.5 text-left',
           'transition-[background-color,color] duration-[75ms]',
           selected
             ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-            : 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]',
+            : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
         )}
       >
-        <CatalogRowIcon item={item} />
+        <CatalogRowIcon item={item} selected={selected} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className={cn('min-w-0 flex-1 truncate text-xs', selected ? 'font-medium' : 'font-normal')}>
+            <span className={cn('min-w-0 flex-1 truncate text-[12.5px] leading-4', selected ? 'font-medium text-[var(--fg-primary)]' : 'font-normal text-[var(--fg-primary)]')}>
               {displayName}
             </span>
             {unavailable ? (
@@ -253,7 +258,7 @@ export function FilesCatalogSidebar({
               </span>
             ) : null}
           </div>
-          <div className="flex items-center gap-1.5 font-mono text-[10px] leading-3.5 text-[var(--fg-tertiary)] tabular-nums">
+          <div className="flex items-center gap-1.5 font-mono text-[10.5px] leading-3.5 text-[var(--fg-tertiary)] tabular-nums">
             {typeof item.size === 'number' ? <span>{formatFileSize(item.size)}</span> : null}
             {item.source === 'run_report' ? <span>{t('v1.files.sourceRunReport')}</span> : null}
             {item.is_ephemeral ? (
@@ -287,11 +292,14 @@ export function FilesCatalogSidebar({
         dragging && 'ring-1 ring-inset ring-[var(--accent-focus)]',
       )}
     >
-      {/* Always-visible h-7 instant search + group mode toggle */}
-      <div className="flex flex-none flex-col gap-2 border-b border-[var(--border-subtle)] p-2.5">
-        <div className="relative">
+      {/* Top 40px (`h-10`) search & mode header: pixel-aligned with center toolbar & right properties header */}
+      <div
+        data-slot="v1-catalog-toolbar"
+        className="flex h-10 flex-none items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5"
+      >
+        <div className="relative flex min-w-0 flex-1 items-center">
           <Search
-            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+            className="pointer-events-none absolute left-1 size-3.5 text-[var(--fg-tertiary)]"
             strokeWidth={1.65}
             aria-hidden="true"
           />
@@ -302,72 +310,93 @@ export function FilesCatalogSidebar({
             placeholder={t('v1.files.searchPlaceholder')}
             aria-label={t('v1.files.searchAria')}
             autoComplete="off"
-            className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--accent-focus)]"
+            className="h-7 w-full rounded-[var(--radius-v1-xs)] bg-transparent pr-1.5 pl-6 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--accent-focus)]"
           />
         </div>
 
-        {/* Mode toggle: By Type vs By Workline */}
-        <div className="grid grid-cols-2 gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-0.5">
+        {/* Compact borderless grouping switcher: By Type vs By Workline */}
+        <div
+          role="group"
+          aria-label={t('v1.files.groupModeCategory')}
+          className="inline-flex flex-none items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] p-0.5"
+        >
           <button
             type="button"
             aria-pressed={groupMode === 'category'}
+            aria-label={t('v1.files.groupModeCategory')}
+            title={t('v1.files.groupModeCategory')}
             onClick={() => onSelectGroupMode('category')}
             className={cn(
-              'h-5.5 cursor-pointer rounded-[var(--radius-v1-xs)] text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
+              'inline-flex size-5.5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] transition-[background-color,color] duration-[75ms]',
               groupMode === 'category'
-                ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                : 'text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]',
             )}
           >
-            {t('v1.files.groupModeCategory')}
+            <LayoutGrid className="size-3" strokeWidth={1.7} aria-hidden="true" />
           </button>
           <button
             type="button"
             aria-pressed={groupMode === 'workline'}
+            aria-label={t('v1.files.groupModeWorkline')}
+            title={t('v1.files.groupModeWorkline')}
             onClick={() => onSelectGroupMode('workline')}
             className={cn(
-              'inline-flex h-5.5 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-v1-xs)] text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
+              'inline-flex size-5.5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] transition-[background-color,color] duration-[75ms]',
               groupMode === 'workline'
-                ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                : 'text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]',
             )}
           >
-            <Layers className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.files.groupModeWorkline')}</span>
+            <Layers className="size-3" strokeWidth={1.7} aria-hidden="true" />
           </button>
         </div>
-
-        {/* Category filter pills (ephemeral counted separately, never added to persistent total) */}
-        {groupMode === 'category' ? (
-          <div className="flex flex-wrap gap-1" role="group" aria-label={t('v1.files.groupModeCategory')}>
-            {categories.map((cat) => {
-              const active = category === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onSelectCategory(cat.id)}
-                  className={cn(
-                    'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] transition-[background-color,color] duration-[75ms]',
-                    active
-                      ? 'bg-[var(--cta-bg)] font-medium text-[var(--cta-fg)]'
-                      : cat.id === 'ephemeral'
-                        ? 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)] hover:opacity-90'
-                        : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-                  )}
-                >
-                  <span>{cat.label}</span>
-                  <span className="font-mono text-[10px] opacity-80 tabular-nums">{cat.count}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
       </div>
 
+      {/* Featherweight category filter row (separate persistent vs ephemeral counts, no harsh CTA blocks) */}
+      {groupMode === 'category' ? (
+        <div
+          role="group"
+          aria-label={t('v1.files.groupModeCategory')}
+          className="flex flex-none flex-wrap items-center gap-x-1 gap-y-1 border-b border-[var(--border-subtle)] px-2.5 py-2"
+        >
+          {categories.map((cat) => {
+            const active = category === cat.id;
+            const isHotEphemeral = cat.id === 'ephemeral' && cat.count > 0;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onSelectCategory(cat.id)}
+                className={cn(
+                  'inline-flex h-5.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] transition-[background-color,color] duration-[75ms]',
+                  active
+                    ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+                    : 'bg-transparent text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                <span>{cat.label}</span>
+                <span
+                  className={cn(
+                    'font-mono text-[10px] tabular-nums',
+                    isHotEphemeral
+                      ? 'text-[var(--state-waiting)]'
+                      : active
+                        ? 'text-[var(--fg-secondary)]'
+                        : 'text-[var(--fg-faint)]',
+                  )}
+                >
+                  {cat.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {/* Scrollable catalog items */}
-      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5">
+      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2">
         {isPending ? (
           <div className="flex flex-col gap-1.5 p-2 text-xs text-[var(--fg-tertiary)]">
             {t('common.loading')}
@@ -383,7 +412,7 @@ export function FilesCatalogSidebar({
           <div className="flex flex-col gap-3">
             {worklineGroups.map((group) => (
               <div key={group.key} className="flex flex-col gap-0.5">
-                <div className="flex items-center justify-between px-2 py-1">
+                <div className="flex items-center justify-between px-2.5 py-1">
                   <V1SectionLabel className="truncate">{group.label}</V1SectionLabel>
                   <span className="font-mono text-[10px] text-[var(--fg-faint)] tabular-nums">
                     {group.items.length}
@@ -403,7 +432,7 @@ export function FilesCatalogSidebar({
           <div className="p-2">
             <V1Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
               disabled={loadingMore}
               onClick={onLoadMore}
               className="w-full justify-center"
@@ -415,8 +444,8 @@ export function FilesCatalogSidebar({
         ) : null}
       </div>
 
-      {/* Bottom multi-file drag-and-drop & click upload bar */}
-      <div className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] p-2.5">
+      {/* Sleek flush bottom upload bar (replaces bulky dashed box) */}
+      <div className="flex flex-none flex-col gap-1 border-t border-[var(--border-subtle)] px-2.5 py-2">
         {uploadError ? (
           <p role="alert" className="text-[11px] text-[var(--state-failed)] wrap-anywhere">{uploadError}</p>
         ) : null}
@@ -433,10 +462,10 @@ export function FilesCatalogSidebar({
           disabled={uploading}
           onClick={() => fileInputRef.current?.click()}
           className={cn(
-            'flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-dashed text-xs transition-[background-color,border-color,color] duration-[75ms]',
+            'flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-v1-sm)] text-xs font-medium transition-[background-color,color] duration-[75ms]',
             dragging
-              ? 'border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--fg-primary)]'
-              : 'border-[var(--border-input)] bg-[var(--surface-primary)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+              ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+              : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
           )}
         >
           {uploading ? (

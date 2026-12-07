@@ -1,9 +1,11 @@
-// Collapsible Account Quota & P1/P2 Slot Heatmap bar.
+// 32px Single-Row Collapsible Quota Summary Ribbon + Borderless Expanded P1/P2 Slot Matrix.
+// Defaults to COLLAPSED (`open = false`) so Global Dispatch stays sleek (<= 80px total header)
+// and hands 85%+ of viewport height directly to the live task stream.
 // Connects directly to `/api/accounts`, `/api/quota`, `/api/settings` (`quota.warnPercent`),
 // and `/api/dispatch/slots`, reusing `resolveLogicalAccounts` & `effectiveSlotsByTier`.
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Infinity as InfinityIcon, RefreshCw, ShieldAlert } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Infinity as InfinityIcon, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Fragment, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
 import type { LoginStatus } from '@shared/labels.ts';
@@ -14,38 +16,61 @@ import { formatResetCountdown, formatSpecialQuotaLabel, remainingPct } from '@/c
 import { buildLogicalAccountEntries, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts } from '@/lib/logical-accounts';
+import { resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { V1Badge, V1Button, V1SectionLabel } from '../primitives.tsx';
+import { V1Badge } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
 
 type UsageFigure = LoginStatus['usage'][number];
-
-const HEATMAP_OPEN_KEY = 'tycho.v1.quotaHeatmapOpen';
-
-function readOpenPref(): boolean {
-  try {
-    return localStorage.getItem(HEATMAP_OPEN_KEY) !== '0';
-  } catch {
-    return true;
-  }
-}
-
-function writeOpenPref(open: boolean): void {
-  try {
-    localStorage.setItem(HEATMAP_OPEN_KEY, open ? '1' : '0');
-  } catch {
-    // Ignore storage refusal.
-  }
-}
 
 function barFillClass(remaining: number): string {
   const tone = quotaSeverityTone(remaining);
   if (tone === 'failed') return 'bg-[var(--state-failed)]';
   if (tone === 'waiting') return 'bg-[var(--state-waiting)]';
   return 'bg-[var(--state-success)]';
+}
+
+function summarizeAccountQuota(
+  acct: ResolvedLogicalAccount,
+  reservePct: number,
+  activeCount: number,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): { value: string | null; tone: 'failed' | 'waiting' | 'success' | 'neutral' } {
+  if (acct.needsRelogin) {
+    return { value: t('v1.dispatch.quotaRelogin'), tone: 'failed' };
+  }
+  if (acct.resting) {
+    const cd = acct.restUntil ? formatResetCountdown(acct.restUntil) : null;
+    return { value: cd ? `${t('v1.dispatch.quotaResting')} ${cd}` : t('v1.dispatch.quotaResting'), tone: 'waiting' };
+  }
+  const isUnlimited = acct.usage.some((u) => u.window.startsWith('gateway_unlimited:'));
+  if (isUnlimited) {
+    return { value: t('v1.dispatch.quotaUnlimited'), tone: 'success' };
+  }
+  const fiveHour = acct.usage.find((u) => u.window === 'five_hour') ?? null;
+  const sevenDay = acct.usage.find((u) => u.window === 'seven_day')
+    ?? acct.usage.find((u) => u.window.startsWith('seven_day_'))
+    ?? null;
+  const primary = fiveHour ?? sevenDay;
+  if (primary) {
+    const rem = remainingPct(primary.used);
+    const tone = rem <= 10 ? 'failed' : rem <= Math.max(20, reservePct) ? 'waiting' : 'neutral';
+    return { value: `${rem}%`, tone };
+  }
+  for (const u of acct.usage) {
+    const parsed = formatSpecialQuotaLabel(u.window);
+    if (parsed) return { value: parsed.value, tone: 'neutral' };
+  }
+  if (activeCount > 0) {
+    return { value: t('v1.dispatch.quotaActiveOnly', { active: activeCount }), tone: 'neutral' };
+  }
+  // Never duplicate provider name when `slotTitle` already carries it (e.g. "h1 · Claude").
+  if (acct.slotTitle.toLowerCase().includes(acct.providerLabel.toLowerCase())) {
+    return { value: null, tone: 'neutral' };
+  }
+  return { value: acct.providerLabel, tone: 'neutral' };
 }
 
 function MicroQuotaBar({
@@ -107,15 +132,18 @@ export function QuotaSlotHeatmap({
   quotaPage,
   warnPercent,
   activeRunsByLogin,
+  open,
+  onToggleOpen,
 }: {
   accountsPage: AccountsAndMachines | undefined;
   quotaPage: QuotaPage | undefined;
   warnPercent: number;
   activeRunsByLogin: ReadonlyMap<string, number>;
+  open: boolean;
+  onToggleOpen: () => void;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const [open, setOpen] = useState<boolean>(readOpenPref);
   const [tier, setTier] = useState<TierId>('standard');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -156,14 +184,6 @@ export function QuotaSlotHeatmap({
     return 'p2';
   }
 
-  function toggleOpen(): void {
-    setOpen((prev) => {
-      const next = !prev;
-      writeOpenPref(next);
-      return next;
-    });
-  }
-
   async function handleRefreshAll(): Promise<void> {
     if (refreshing) return;
     setRefreshing(true);
@@ -190,79 +210,148 @@ export function QuotaSlotHeatmap({
     [resolvedAccounts, slotsByTier, tier],
   );
 
+  const summaryAccounts = sortedAccounts.filter((acct) => slotOf(acct.slotKey) !== 'off').slice(0, 4);
+  const hiddenSummaryCount = Math.max(0, sortedAccounts.length - summaryAccounts.length);
+
   return (
     <section
       data-slot="v1-quota-heatmap"
+      data-open={open ? 'true' : 'false'}
       aria-label={t('v1.dispatch.quotaTitle')}
-      className="flex-none border-b border-[var(--border-subtle)] bg-[var(--surface-primary)]"
+      className="flex-none border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
-      {/* Compact bar header */}
-      <div className="flex h-8 items-center justify-between gap-2 px-4">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={toggleOpen}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-left transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]"
-        >
-          {open ? (
-            <ChevronDown className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
-          )}
-          <V1SectionLabel>{t('v1.dispatch.quotaTitle')}</V1SectionLabel>
-          <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
-            ({sortedAccounts.length})
-          </span>
-        </button>
-
-        <div className="flex items-center gap-1.5">
-          {/* Standard / Light tier switch */}
-          <div
-            role="group"
-            aria-label={t('v1.dispatch.quotaTitle')}
-            className="inline-flex items-center rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5"
+      {/* Layer 2: Crisp exact-32px (31px body + 1px hairline) single-row quota summary strip */}
+      <div className="flex h-[31px] min-w-0 items-center justify-between gap-3 px-4 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => setTier((prev) => (prev === 'standard' ? 'light' : 'standard'))}
+            title={t('v1.dispatch.tierSwitchAria')}
+            aria-label={t('v1.dispatch.tierSwitchAria')}
+            className="inline-flex h-5 flex-none cursor-pointer items-center rounded-[var(--radius-v1-xs)] px-1.5 font-mono text-[11px] font-medium text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
-            {(['standard', 'light'] as const).map((tierId) => (
-              <button
-                key={tierId}
-                type="button"
-                aria-pressed={tier === tierId}
-                onClick={() => setTier(tierId)}
-                className={cn(
-                  'h-5 cursor-pointer rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
-                  tier === tierId
-                    ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                {tierId === 'standard' ? t('v1.dispatch.tierStandard') : t('v1.dispatch.tierLight')}
-              </button>
-            ))}
-          </div>
+            {tier === 'standard' ? t('v1.dispatch.tierStandard') : t('v1.dispatch.tierLight')}
+          </button>
 
-          <V1Button
-            size="xs"
-            variant="ghost"
+          {summaryAccounts.length === 0 ? (
+            <span className="truncate text-[11px] text-[var(--fg-tertiary)]">
+              {t('v1.dispatch.quotaNoData')}
+            </span>
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 overflow-hidden text-[11.5px]">
+              {summaryAccounts.map((acct) => {
+                const activeCount = acct.memberLoginIds.reduce((sum, id) => sum + (activeRunsByLogin.get(id) ?? 0), 0);
+                const summary = summarizeAccountQuota(acct, reservePct, activeCount, t);
+                return (
+                  <Fragment key={acct.key}>
+                    <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span className="max-w-[140px] truncate text-[var(--fg-secondary)]" title={acct.name}>
+                        {acct.slotTitle}
+                      </span>
+                      {summary.value ? (
+                        <span
+                          className={cn(
+                            'flex-none font-mono text-[11px] font-medium tabular-nums',
+                            summary.tone === 'failed'
+                              ? 'text-[var(--state-failed)]'
+                              : summary.tone === 'waiting'
+                                ? 'text-[var(--state-waiting)]'
+                                : summary.tone === 'success'
+                                  ? 'text-[var(--state-success)]'
+                                  : 'text-[var(--fg-primary)]',
+                          )}
+                        >
+                          {summary.value}
+                        </span>
+                      ) : null}
+                    </span>
+                  </Fragment>
+                );
+              })}
+              {hiddenSummaryCount > 0 ? (
+                <span className="flex-none font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                  {t('v1.dispatch.quotaMoreCount', { count: hiddenSummaryCount })}
+                </span>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        {/* Right controls: subtle refresh + expand/collapse slot matrix */}
+        <div className="flex flex-none items-center gap-1">
+          <button
+            type="button"
             disabled={refreshing}
             onClick={() => void handleRefreshAll()}
-            title={t('v1.dispatch.quotaRefresh')}
+            aria-label={t('v1.dispatch.quotaRefresh')}
+            title={refreshing ? t('v1.dispatch.quotaRefreshing') : t('v1.dispatch.quotaRefresh')}
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] disabled:pointer-events-none disabled:opacity-45"
           >
             <RefreshCw className={cn('size-3', refreshing && 'motion-safe:animate-turn')} strokeWidth={1.75} aria-hidden="true" />
-            <span>{refreshing ? t('v1.dispatch.quotaRefreshing') : t('v1.dispatch.quotaRefresh')}</span>
-          </V1Button>
+          </button>
+
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggleOpen}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] font-medium text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+          >
+            <span>{open ? t('v1.dispatch.quotaCollapse') : t('v1.dispatch.quotaExpand')}</span>
+            {open ? (
+              <ChevronUp className="size-3 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronDown className="size-3 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
         </div>
       </div>
 
       {refreshError ? (
-        <p role="alert" className="px-4 pb-2 text-xs text-[var(--state-failed)]">{refreshError}</p>
+        <p role="alert" className="border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5 text-xs text-[var(--state-failed)]">
+          {refreshError}
+        </p>
       ) : null}
 
+      {/* Expanded P1/P2 Slot Matrix: borderless surface grid separated by single ultra-fine hairlines (zero nested cards) */}
       {open ? (
-        <div className="px-4 pb-2.5">
+        <div
+          data-slot="v1-quota-matrix"
+          className="border-t border-[var(--border-subtle)] bg-[var(--surface-primary)]"
+        >
+          {/* Tier segmented toggle inside expanded matrix */}
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-1.5">
+            <span className="text-[11px] font-medium text-[var(--fg-tertiary)]">
+              {t('v1.dispatch.quotaTitle')}
+            </span>
+            <div
+              role="group"
+              aria-label={t('v1.dispatch.tierSwitchAria')}
+              className="inline-flex items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] p-0.5"
+            >
+              {(['standard', 'light'] as const).map((tierId) => (
+                <button
+                  key={tierId}
+                  type="button"
+                  aria-pressed={tier === tierId}
+                  onClick={() => setTier(tierId)}
+                  className={cn(
+                    'h-5 cursor-pointer rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
+                    tier === tierId
+                      ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                      : 'text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  {tierId === 'standard' ? t('v1.dispatch.tierStandard') : t('v1.dispatch.tierLight')}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {sortedAccounts.length === 0 ? (
-            <p className="py-2 text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.quotaNoData')}</p>
+            <p className="px-4 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.quotaNoData')}</p>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 wide:grid-cols-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] divide-y divide-[var(--border-subtle)] sm:divide-x sm:divide-y-0">
               {sortedAccounts.map((acct) => {
                 const slot = slotOf(acct.slotKey);
                 const activeCount = acct.memberLoginIds.reduce((sum, id) => sum + (activeRunsByLogin.get(id) ?? 0), 0);
@@ -278,13 +367,13 @@ export function QuotaSlotHeatmap({
                 return (
                   <div
                     key={acct.key}
-                    data-slot="v1-quota-card"
+                    data-slot="v1-quota-slot"
                     className={cn(
-                      'flex min-w-0 flex-col gap-1.5 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2',
-                      slot === 'off' && 'opacity-60',
+                      'flex min-w-0 flex-col gap-2 px-4 py-3',
+                      slot === 'off' && 'opacity-55',
                     )}
                   >
-                    <div className="flex min-w-0 items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span
                           className={cn(
@@ -312,7 +401,6 @@ export function QuotaSlotHeatmap({
                       </span>
                     </div>
 
-                    {/* Alert states: 401 relogin / resting / unlimited */}
                     {acct.needsRelogin ? (
                       <Link
                         to="/v1/compute"
@@ -330,19 +418,18 @@ export function QuotaSlotHeatmap({
                       </div>
                     ) : null}
 
-                    {/* Quota bars or gateway_unlimited / special balances */}
                     {fiveHour || sevenDay ? (
-                      <div className={cn('grid gap-1.5', fiveHour && sevenDay && 'grid-cols-2 gap-2')}>
+                      <div className={cn('grid gap-2', fiveHour && sevenDay && 'grid-cols-2')}>
                         {fiveHour ? <MicroQuotaBar label="5h" figure={fiveHour} reservePct={reservePct} /> : null}
                         {sevenDay ? <MicroQuotaBar label="7d" figure={sevenDay} reservePct={reservePct} /> : null}
                       </div>
                     ) : specials.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {isGatewayUnlimited ? (
-                          <V1Badge tone="success">
+                          <span className="inline-flex items-center gap-1 font-medium text-[var(--state-success)]">
                             <InfinityIcon className="size-3" strokeWidth={1.75} aria-hidden="true" />
                             <span>{t('v1.dispatch.quotaUnlimited')}</span>
-                          </V1Badge>
+                          </span>
                         ) : null}
                         {specials.map(({ figure, parsed }) => (
                           <span key={figure.window} className="truncate font-mono text-[var(--fg-secondary)] tabular-nums" title={parsed.label}>

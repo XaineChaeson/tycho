@@ -1,16 +1,18 @@
-// Guards Console v1 shell isolation and IA v2.1 navigation contracts:
+// Guards Console v1 shell isolation, Personal Agent mental model, and IA v2.1 navigation contracts:
 // - Entering `#/v1/*` sets `:root[data-ui="v1"]` and strips classic `data-skin`, while returning to `#/`
 //   completely clears `data-ui` and restores the classic skin.
-// - Global Command renders strictly 5 links with real badges; Projects lists all active projects without
-//   nested task-list duplication.
-// - 1-click smart project switch preserves the active project sub-tab (`chat|work|files|wiki|settings`)
-//   and strips stale `?lead=`/`?file=` query params; from global views it lands on `chat`.
+// - Global Command renders strictly 5 links with real badges; Agents lists all active agents without
+//   nested task-list duplication and uses `#/v1/agents/:id/*` canonical routes.
+// - Legacy `#/v1/projects/:id/*` routes transparently `<Navigate replace>` to `#/v1/agents/:id/*`
+//   while preserving sub-tabs and query strings (`?file=`, `?lead=`).
+// - Direct personal agents (`leads=[]`, `sources=[]`) vs orchestrated multi-lead agents adapt their
+//   workspace context cleanly without leaking engineering/delegation chrome onto direct agents.
 // - Three-state theme toggle updates `data-theme`, `<meta name="color-scheme">`, and localStorage.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open, type Handler } from '@/test/harness';
 
-const project = (id: string, name: string, more: object = {}) => ({
+const agent = (id: string, name: string, more: object = {}) => ({
   id,
   name,
   sources: [],
@@ -86,21 +88,21 @@ test('entering v1 sets data-ui="v1" without classic skin bleed and switching bac
   expect(tryNew).toHaveAttribute('href', '#/v1/dispatch');
 });
 
-test('v1 sidebar renders strictly 5 Global Command links with live badges and all active projects without nested tasks', async () => {
+test('v1 sidebar renders strictly 5 Global Command links and all active Agents under canonical /v1/agents routes', async () => {
   open('#/v1/dispatch', baseHandler((call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [
-          project('p1', '核心平台', { moving: 2, waiting: 1 }),
-          project('p2', '量化研究', { moving: 0, waiting: 0 }),
-          project('p3', '运维值守', { moving: 1, waiting: 0 }),
+          agent('a1', '核心平台', { moving: 2, waiting: 1 }),
+          agent('a2', '养生小天才', { moving: 0, waiting: 0 }),
+          agent('a3', '运维值守', { moving: 1, waiting: 0 }),
         ],
       };
     }
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [
-          { id: 't1', project_id: 'p1', title: '不应该出现在左栏的任务', state: 'running', summary: { dot: 'running', text: '', counts: {}, leaf: true } },
+          { id: 't1', project_id: 'a1', title: '不应该出现在左栏的任务', state: 'running', summary: { dot: 'running', text: '', counts: {}, leaf: true } },
         ],
         children: [],
       };
@@ -123,43 +125,94 @@ test('v1 sidebar renders strictly 5 Global Command links with live badges and al
     '#/v1/system',
   ]);
 
-  // Compute badge reflects rejected account; System badge reflects doctor warning.
   expect(within(globalNav).getByTitle('1 项算力异常')).toHaveTextContent('1');
   expect(within(globalNav).getByTitle('1 项系统检查告警')).toHaveTextContent('1');
 
-  const projectNav = screen.getByRole('navigation', { name: '项目' });
-  const projectLinks = within(projectNav).getAllByRole('link');
-  expect(projectLinks).toHaveLength(3);
-  expect(projectLinks.map((a) => a.getAttribute('href'))).toEqual([
-    '#/v1/projects/p1/chat',
-    '#/v1/projects/p2/chat',
-    '#/v1/projects/p3/chat',
+  const agentNav = screen.getByRole('navigation', { name: '智能体' });
+  expect(within(agentNav).getByRole('button', { name: '新建智能体' })).toBeInTheDocument();
+  const agentLinks = within(agentNav).getAllByRole('link');
+  expect(agentLinks).toHaveLength(3);
+  expect(agentLinks.map((a) => a.getAttribute('href'))).toEqual([
+    '#/v1/agents/a1/chat',
+    '#/v1/agents/a2/chat',
+    '#/v1/agents/a3/chat',
   ]);
-  // Zero nested task duplication in left sidebar.
-  expect(within(projectNav).queryByText('不应该出现在左栏的任务')).toBeNull();
+  expect(within(agentNav).queryByText('不应该出现在左栏的任务')).toBeNull();
 });
 
-test('1-click smart project switch preserves active project sub-tab and clears stale lead/file params', async () => {
-  const { user } = open('#/v1/projects/p1/files?lead=lead-9&file=f-1', baseHandler((call) => {
+test('legacy /v1/projects/:id/* routes redirect transparently to /v1/agents/:id/* preserving sub-tab and query params', async () => {
+  const { user } = open('#/v1/projects/a1/files?lead=lead-9&file=f-1', baseHandler((call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [
-          project('p1', '试跑甲'),
-          project('p2', '试跑乙'),
+          agent('a1', '试跑甲'),
+          agent('a2', '试跑乙'),
         ],
       };
     }
     return undefined;
   }));
 
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/a1/files?lead=lead-9&file=f-1'));
   await screen.findByRole('heading', { level: 1, name: '试跑甲' });
-  const projectNav = screen.getByRole('navigation', { name: '项目' });
-  const second = within(projectNav).getByRole('link', { name: /试跑乙/ });
-  expect(second).toHaveAttribute('href', '#/v1/projects/p2/files');
+
+  // Verify streamlined 5 agent tabs without redundant "项目" prefix.
+  const tabNav = screen.getByRole('navigation', { name: '智能体工作区导航' });
+  expect(within(tabNav).getAllByRole('link').map((l) => l.textContent?.trim())).toEqual([
+    '对话',
+    '工作线',
+    '文件与产物',
+    '记忆',
+    '设置',
+  ]);
+
+  // 1-click smart switch preserves active sub-tab and drops stale lead/file params.
+  const agentNav = screen.getByRole('navigation', { name: '智能体' });
+  const second = within(agentNav).getByRole('link', { name: /试跑乙/ });
+  expect(second).toHaveAttribute('href', '#/v1/agents/a2/files');
 
   await user.click(second);
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/projects/p2/files'));
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/a2/files'));
   expect(await screen.findByRole('heading', { level: 1, name: '试跑乙' })).toBeInTheDocument();
+});
+
+test('agent workspace distinguishes direct personal agents from orchestrated multi-lead team agents', async () => {
+  const { user } = open('#/v1/agents/direct-1/files', baseHandler((call) => {
+    if (call.path === '/api/projects') {
+      return {
+        projects: [
+          agent('direct-1', '养生小天才', { sources: [], leads: [], active_leads: 0 }),
+          agent('team-1', 'ty', {
+            sources: [{ id: 'src-1', kind: 'git', url: 'git@github.com:org/ty.git' }],
+            active_leads: 2,
+            leads: [
+              { id: 'l1', name: '前端架构', state: 'active', active_tasks: 1, open_decisions: 0 },
+              { id: 'l2', name: '引擎核心', state: 'active', active_tasks: 0, open_decisions: 0 },
+            ],
+          }),
+        ],
+      };
+    }
+    return undefined;
+  }));
+
+  await screen.findByRole('heading', { level: 1, name: '养生小天才' });
+  const directWs = document.querySelector('[data-slot="v1-agent-workspace"]');
+  expect(directWs).toHaveAttribute('data-agent-mode', 'direct');
+  expect(directWs).toHaveAttribute('data-has-leads', 'false');
+  expect(directWs).toHaveAttribute('data-has-sources', 'false');
+  expect(screen.queryByText(/位分管/)).toBeNull();
+
+  // Switch to orchestrated multi-lead agent.
+  const agentNav = screen.getByRole('navigation', { name: '智能体' });
+  await user.click(within(agentNav).getByRole('link', { name: /ty/ }));
+  await screen.findByRole('heading', { level: 1, name: 'ty' });
+
+  const teamWs = document.querySelector('[data-slot="v1-agent-workspace"]');
+  expect(teamWs).toHaveAttribute('data-agent-mode', 'orchestrated');
+  expect(teamWs).toHaveAttribute('data-has-leads', 'true');
+  expect(teamWs).toHaveAttribute('data-has-sources', 'true');
+  expect(screen.getByText('2 位分管')).toBeInTheDocument();
 });
 
 test('three-state theme switch updates data-theme, color-scheme meta, and localStorage', async () => {

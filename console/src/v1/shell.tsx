@@ -1,6 +1,7 @@
-// Console v1 Shell (IA v2.1 + twenty × orca pure achromatic craft).
-// Physically divides Global Command (5 items) and Projects (all active projects, zero task-list duplication)
-// with a 14% translucent hairline, manages `:root[data-ui="v1"]` cleanly without polluting classic `#/`.
+// Console v1 Shell (IA v2.1 + twenty × dub × orca pure achromatic craft).
+// Physically divides Global Command (5 items) and Agents (all active agents, zero task-list duplication)
+// with a 14% translucent hairline, locks the left header strictly to the site-wide 48px baseline,
+// and manages `:root[data-ui="v1"]` cleanly without polluting classic `#/`.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -8,7 +9,6 @@ import {
   BookOpen,
   Cpu,
   Inbox,
-  Languages,
   Monitor,
   Moon,
   Pause,
@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
@@ -42,7 +42,7 @@ const SIDEBAR_WIDTH_KEY = 'tycho.v1.sidebarWidth';
 const DEFAULT_SIDEBAR_WIDTH = 224;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 320;
-const PROJECT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
+const AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
 
 function readSidebarWidth(): number {
   try {
@@ -101,13 +101,15 @@ function V1BrandMark({ className }: { className?: string }) {
   );
 }
 
-// Compute smart target URL when clicking a project in the left sidebar:
-// preserves current project sub-tab (`chat|work|files|wiki|settings`) and drops `?lead=`/`?file=`.
-export function smartProjectHref(pathname: string, targetProjectId: string): string {
-  const match = /^\/v1\/projects\/[^/]+\/([^/]+)/.exec(pathname);
-  const currentTab = match?.[1] && PROJECT_TABS.has(match[1]) ? match[1] : 'chat';
-  return `/v1/projects/${encodeURIComponent(targetProjectId)}/${currentTab}`;
+// Compute smart target URL when clicking an agent in the left sidebar:
+// preserves current agent sub-tab (`chat|work|files|wiki|settings`) and drops `?lead=`/`?file=`.
+export function smartAgentHref(pathname: string, targetAgentId: string): string {
+  const match = /^\/v1\/(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
+  const currentTab = match?.[1] && AGENT_TABS.has(match[1]) ? match[1] : 'chat';
+  return `/v1/agents/${encodeURIComponent(targetAgentId)}/${currentTab}`;
 }
+
+export const smartProjectHref = smartAgentHref;
 
 function V1Banner({
   notes,
@@ -164,7 +166,7 @@ function V1Banner({
 }
 
 const NAV_ROW = [
-  'group/v1nav flex h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-[13px] leading-5',
+  'group/v1nav flex h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-5',
   'text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms]',
   'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
   'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
@@ -179,6 +181,7 @@ const THEME_OPTIONS: readonly { value: ThemeChoice; icon: typeof Monitor; labelK
 export function V1Shell() {
   const { locale, pack, setLocale, t } = useI18n();
   const location = useLocation();
+  const navigate = useNavigate();
   const live = useLive();
   const { connected, lastUpdate, error } = useLiveState();
   const client = useQueryClient();
@@ -186,7 +189,7 @@ export function V1Shell() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [creatingProject, setCreatingProject] = useState(false);
+  const [creatingAgent, setCreatingAgent] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const drawerRef = useRef<HTMLDialogElement | null>(null);
   const closeDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -281,7 +284,7 @@ export function V1Shell() {
     }
   }, [service?.locale, locale, setLocale]);
 
-  const shownProjects = useMemo(() => activeProjects(projects ?? []), [projects]);
+  const shownAgents = useMemo(() => activeProjects(projects ?? []), [projects]);
   const archivedIds = useMemo(() => archivedProjectIds(projects ?? []), [projects]);
 
   // Real badge counts for the 5 Global Command items.
@@ -341,8 +344,8 @@ export function V1Shell() {
     }) : []),
   ], [connected, lastUpdate, service, t]);
 
-  const activeProjectId = useMemo(() => {
-    const match = /^\/v1\/projects\/([^/]+)/.exec(location.pathname);
+  const activeAgentId = useMemo(() => {
+    const match = /^\/v1\/(?:agents|projects)\/([^/]+)/.exec(location.pathname);
     return match?.[1] ? decodeURIComponent(match[1]) : null;
   }, [location.pathname]);
 
@@ -419,17 +422,20 @@ export function V1Shell() {
 
   const renderSidebarBody = (inDrawer: boolean) => (
     <div className="flex h-full min-h-0 flex-col bg-[var(--surface-chrome)] text-[var(--fg-primary)]">
-      {/* Top chrome: Tycho brand + Live SSE status dot + Cmd+K trigger */}
-      <div className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
+      {/* Top chrome: strictly locked to site-wide 48px baseline (`h-12`) */}
+      <div
+        data-slot="v1-sidebar-topbar"
+        className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3"
+      >
         <div className="flex min-w-0 items-center gap-2">
-          <V1BrandMark className="size-4.5 flex-none" />
-          <span translate="no" className="text-sm font-semibold tracking-[-0.02em] text-[var(--fg-primary)]">
+          <V1BrandMark className="size-4 flex-none" />
+          <span translate="no" className="text-[13.5px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)]">
             tycho
           </span>
           <span
             title={connected ? t('v1.shell.liveConnected') : t('v1.shell.liveReconnecting')}
             aria-label={connected ? t('v1.shell.liveConnected') : t('v1.shell.liveReconnecting')}
-            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] leading-3 font-medium text-[var(--fg-secondary)]"
+            className="inline-flex items-center gap-1 text-[10.5px] leading-none text-[var(--fg-tertiary)]"
           >
             <span
               aria-hidden="true"
@@ -438,16 +444,16 @@ export function V1Shell() {
                 connected ? 'bg-[var(--state-success)]' : 'bg-[var(--state-waiting)] motion-safe:animate-breathe',
               )}
             />
-            <span translate="no">Live</span>
           </span>
         </div>
+
         <div className="flex flex-none items-center gap-1">
           <button
             type="button"
             onClick={() => { setDrawerOpen(false); setPaletteOpen(true); }}
             aria-label={t('v1.shell.commandTrigger')}
             title={t('v1.shell.commandTrigger')}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--fg-tertiary)] transition-[background-color,border-color,color] duration-[75ms] hover:border-[var(--border-input)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
             <Search className="size-3" strokeWidth={1.65} aria-hidden="true" />
             <kbd className="font-mono text-[10px]">{MAC ? '⌘K' : 'Ctrl K'}</kbd>
@@ -467,10 +473,10 @@ export function V1Shell() {
       </div>
 
       {/* Scrollable nav region */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-2.5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-3">
         {/* Upper zone: Global Command (strictly 5 items, 28px rows) */}
         <nav aria-label={t('v1.shell.sectionGlobal')} className="flex flex-col gap-0.5">
-          <div className="px-2 pb-1">
+          <div className="px-2.5 pb-1">
             <V1SectionLabel>{t('v1.shell.sectionGlobal')}</V1SectionLabel>
           </div>
           {globalItems.map(({ to, label, icon: Icon, badge }) => (
@@ -481,13 +487,13 @@ export function V1Shell() {
               onClick={() => setDrawerOpen(false)}
               className={NAV_ROW}
             >
-              <Icon className="size-4 flex-none opacity-80 group-aria-[current=page]/v1nav:opacity-100" strokeWidth={1.65} aria-hidden="true" />
+              <Icon className="size-[15px] flex-none opacity-75 group-aria-[current=page]/v1nav:opacity-100" strokeWidth={1.65} aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{label}</span>
               {badge ? (
                 <span
                   title={badge.title}
                   className={cn(
-                    'inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[11px] leading-none font-medium tabular-nums',
+                    'inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10.5px] leading-none font-medium tabular-nums',
                     badge.tone === 'running'
                       ? 'bg-[var(--state-running-soft)] text-[var(--state-running)]'
                       : badge.tone === 'failed'
@@ -502,54 +508,54 @@ export function V1Shell() {
           ))}
         </nav>
 
-        {/* Physical 14% translucent divider between Global Command and Projects */}
-        <div role="separator" className="my-3 border-t border-[var(--border-section)]" />
+        {/* Physical 14% translucent divider between Global Command and Agents */}
+        <div role="separator" className="my-3.5 mx-1 border-t border-[var(--border-section)]" />
 
-        {/* Lower zone: All active projects (zero truncation, zero nested task rows) */}
-        <nav aria-label={t('v1.shell.sectionProjects')} className="group/projsec flex flex-col gap-0.5">
-          <div className="flex h-6 items-center justify-between px-2 pb-0.5">
+        {/* Lower zone: All active Personal Agents (zero truncation, zero nested task rows) */}
+        <nav aria-label={t('v1.shell.sectionProjects')} className="group/agentsec flex flex-col gap-0.5">
+          <div className="flex h-6 items-center justify-between px-2.5 pb-0.5">
             <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
             <button
               type="button"
-              onClick={() => { setDrawerOpen(false); setCreatingProject(true); }}
-              aria-label={t('nav.newProject')}
-              title={t('nav.newProject')}
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/projsec:opacity-100 group-focus-within/projsec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
+              aria-label={t('v1.shell.newAgent')}
+              title={t('v1.shell.newAgent')}
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
             >
               <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
-          {shownProjects.length > 0 ? (
-            shownProjects.map((project: Project) => {
-              const target = smartProjectHref(location.pathname, project.id);
-              const isCurrent = activeProjectId === project.id;
-              const paused = project.paused_at != null;
+          {shownAgents.length > 0 ? (
+            shownAgents.map((agent: Project) => {
+              const target = smartAgentHref(location.pathname, agent.id);
+              const isCurrent = activeAgentId === agent.id;
+              const paused = agent.paused_at != null;
               return (
                 <Link
-                  key={project.id}
+                  key={agent.id}
                   to={target}
-                  data-v1-nav-row="project"
+                  data-v1-nav-row="agent"
                   aria-current={isCurrent ? 'page' : undefined}
                   onClick={() => setDrawerOpen(false)}
-                  title={project.name}
+                  title={agent.name}
                   className={NAV_ROW}
                 >
-                  <ProjectMark name={project.name} className="size-4 rounded-[3px] text-[10px]" />
+                  <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
                   <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
-                    {project.name}
+                    {agent.name}
                   </span>
                   {paused ? (
                     <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
                   ) : null}
-                  {project.moving > 0 ? (
+                  {agent.moving > 0 ? (
                     <span
                       aria-hidden="true"
                       className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
                     />
                   ) : null}
-                  {project.waiting > 0 ? (
-                    <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[11px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
-                      {project.waiting}
+                  {agent.waiting > 0 ? (
+                    <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+                      {agent.waiting}
                     </span>
                   ) : null}
                 </Link>
@@ -558,8 +564,8 @@ export function V1Shell() {
           ) : projects ? (
             <button
               type="button"
-              onClick={() => { setDrawerOpen(false); setCreatingProject(true); }}
-              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
+              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2.5 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
             >
               <Plus className="size-3.5" aria-hidden="true" />
               <span>{t('v1.shell.createFirstProject')}</span>
@@ -568,12 +574,12 @@ export function V1Shell() {
         </nav>
       </div>
 
-      {/* Footer: 3-state theme switch, language switch, and Classic UI switch */}
-      <div className="flex flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2 py-2">
+      {/* Streamlined chrome footer: borderless theme switcher, compact locale toggle, restrained Classic link */}
+      <div className="flex h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
         <div
           role="radiogroup"
           aria-label={t('v1.shell.themeAria')}
-          className="inline-flex items-center rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5"
+          className="inline-flex items-center gap-0.5"
         >
           {THEME_OPTIONS.map(({ value, icon: Icon, labelKey }) => {
             const active = theme === value;
@@ -588,13 +594,13 @@ export function V1Shell() {
                 title={label}
                 onClick={() => handleThemeChange(value)}
                 className={cn(
-                  'inline-flex size-5.5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] transition-[background-color,color] duration-[75ms]',
+                  'inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] transition-[background-color,color] duration-[75ms]',
                   active
                     ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]',
+                    : 'text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
                 )}
               >
-                <Icon className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <Icon className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
               </button>
             );
           })}
@@ -606,15 +612,15 @@ export function V1Shell() {
             onClick={toggleLocale}
             aria-label={t('common.switchLanguage')}
             title={t('common.switchLanguage')}
-            className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 font-mono text-[11px] text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            className="inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-v1-xs)] px-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
-            <Languages className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{pack?.shortLabel ?? locale}</span>
+            {pack?.shortLabel ?? locale}
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
           <Link
             to="/"
             title={t('v1.shell.backClassicTitle')}
-            className="inline-flex h-6.5 items-center gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] text-[var(--fg-tertiary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
             <ArrowLeft className="size-3" strokeWidth={1.65} aria-hidden="true" />
             <span>{t('v1.shell.backClassic')}</span>
@@ -685,8 +691,16 @@ export function V1Shell() {
           ) : null}
         </main>
 
-        <Palette open={paletteOpen} onOpenChange={setPaletteOpen} onNewProject={() => setCreatingProject(true)} />
-        <NewProjectDialog open={creatingProject} onOpenChange={setCreatingProject} />
+        <Palette open={paletteOpen} onOpenChange={setPaletteOpen} onNewProject={() => setCreatingAgent(true)} />
+        <NewProjectDialog
+          open={creatingAgent}
+          onOpenChange={setCreatingAgent}
+          title={t('v1.shell.newAgent')}
+          description={t('v1.project.newAgentDesc')}
+          onCreated={(created) => {
+            void navigate(`/v1/agents/${encodeURIComponent(created.id)}/chat`);
+          }}
+        />
       </div>
     </V1MobileNavContext>
   );

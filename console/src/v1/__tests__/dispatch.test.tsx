@@ -1,19 +1,19 @@
-// Guards Global Dispatch Command Center (`#/v1/dispatch`) contracts:
-// - Live Status Strip clickable filters & conditional anomaly pills (hidden when 0, shown when > 0).
-// - Trigger.dev non-jumping live refresh: existing rows update in place; newly arriving tasks buffer into
-//   a top merge pill instead of jumping rows or stealing focus.
-// - Right Inspector consumes `GET /api/tasks/:id/dispatch-diagnostics`, strictly separates Prediction vs
-//   Registered Runs vs Candidate Logins, and never prints bare 26-char ULIDs in visible text.
+// Guards Global Dispatch Command Center (`#/v1/dispatch`) Batch 1.5 contracts:
+// - Compact <= 80px header architecture: Quota Slot Matrix starts COLLAPSED as a 32px single-row
+//   summary ribbon and expands cleanly on click; Filter bar toggles on demand with Agent wording.
+// - Right Inspector starts CLOSED until a task is explicitly selected (never slices 1440px by default),
+//   consumes `GET /api/tasks/:id/dispatch-diagnostics`, hides bare 26-char ULIDs, and dismisses cleanly.
+// - Trigger.dev non-jumping live refresh updates seen rows in place and buffers new arrivals into a pill.
 // - Destructive/stateful quick actions go through native `<dialog>` confirmation with Cancel focused first.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { IDLE_STATE, open, shellStream, type Handler } from '@/test/harness';
+import { IDLE_STATE, open, shellStream } from '@/test/harness';
 
 const ULID_TASK = '01M98V18XR91F17M8NTRYQVMK0';
 const ULID_RUN = '01M98V1939Z2SFN8YBVDJV0785';
 const ULID_LOGIN = '01M98LOGIN1111111111111111';
 
-const project = (id: string, name: string) => ({
+const agent = (id: string, name: string) => ({
   id,
   name,
   sources: [],
@@ -53,14 +53,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test('Trigger.dev non-jumping live refresh updates seen rows in place and buffers new arrivals into a top pill', async () => {
+test('quota matrix starts collapsed as a single-row ribbon, inspector starts closed, and live refresh never jumps rows', async () => {
   let tasks = [
     makeTask('t-1', '重构派发主界面', 'running'),
     makeTask('t-2', '核对文件分页接口', 'queued'),
   ];
 
   const { user } = open('#/v1/dispatch', (call) => {
-    if (call.path === '/api/projects') return { projects: [project('p1', '控制台升级')] };
+    if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
     if (call.path === '/api/accounts') {
       return {
@@ -112,8 +112,25 @@ test('Trigger.dev non-jumping live refresh updates seen rows in place and buffer
 
   expect(await screen.findByText('重构派发主界面')).toBeInTheDocument();
   expect(screen.getByText('核对文件分页接口')).toBeInTheDocument();
-  // Gateway unlimited badge renders in quota heatmap.
-  expect(screen.getByText('无限额')).toBeInTheDocument();
+
+  // Right Inspector is NOT mounted when no task is selected.
+  expect(document.querySelector('[data-slot="v1-dispatch-inspector"]')).toBeNull();
+
+  // Quota slot matrix starts collapsed (`data-open="false"`), showing inline unlimited summary.
+  const quotaSection = document.querySelector('[data-slot="v1-quota-heatmap"]');
+  expect(quotaSection).toHaveAttribute('data-open', 'false');
+  expect(document.querySelector('[data-slot="v1-quota-matrix"]')).toBeNull();
+  expect(screen.getByText('无限')).toBeInTheDocument();
+
+  // Clicking "展开槽位矩阵" reveals the full P1/P2 matrix cleanly.
+  await user.click(within(quotaSection as HTMLElement).getByRole('button', { name: '展开槽位矩阵' }));
+  expect(document.querySelector('[data-slot="v1-quota-matrix"]')).not.toBeNull();
+  expect(quotaSection).toHaveAttribute('data-open', 'true');
+
+  // Filter bar starts collapsed and uses Agent wording ("全部智能体") when toggled open.
+  expect(document.querySelector('[data-slot="v1-dispatch-filters"]')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '展开或收起筛选栏' }));
+  expect(screen.getByRole('combobox', { name: '全部智能体' })).toBeInTheDocument();
 
   // Simulate SSE `changed`: existing task t-2 transitions to running, and a brand-new task t-3 arrives.
   tasks = [
@@ -135,9 +152,9 @@ test('Trigger.dev non-jumping live refresh updates seen rows in place and buffer
   expect(screen.queryByRole('button', { name: /新增 .* 条任务/ })).toBeNull();
 });
 
-test('selecting a task consumes dispatch-diagnostics cleanly, hides bare ULIDs, and gates actions behind native <dialog>', async () => {
+test('selecting a task opens on-demand inspector with dispatch-diagnostics, hides ULIDs, and gates actions behind native <dialog>', async () => {
   const { user, calls, reads } = open('#/v1/dispatch', (call) => {
-    if (call.path === '/api/projects') return { projects: [project('p1', '控制台升级')] };
+    if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [makeTask(ULID_TASK, '执行真实诊断测试', 'running', { latest_run: { id: ULID_RUN, task_id: ULID_TASK, task_revision: 2, login_id: ULID_LOGIN, login_name: '主力 Codex', host: 'kr-gpu-01', session_ref: null, state: 'running', exit_kind: null, executor: 'codex', receipt: null, error: null, created_at: '2026-12-08T00:00:00Z', started_at: '2026-12-08T00:00:02Z', ended_at: null } })],
@@ -245,6 +262,9 @@ test('selecting a task consumes dispatch-diagnostics cleanly, hides bare ULIDs, 
     return undefined;
   });
 
+  // Inspector stays closed until clicked.
+  expect(screen.queryByRole('complementary', { name: '派发诊断' })).toBeNull();
+
   const taskRowBtn = await screen.findByRole('button', { name: /执行真实诊断测试/ });
   await user.click(taskRowBtn);
 
@@ -256,6 +276,8 @@ test('selecting a task consumes dispatch-diagnostics cleanly, hides bare ULIDs, 
   expect(within(inspector).getByText('已配置槽位')).toBeInTheDocument();
   expect(within(inspector).getByText('账号冷却中')).toBeInTheDocument();
   expect(within(inspector).getByText('32%')).toBeInTheDocument();
+  // Attribution links cleanly to `/v1/agents/:id/chat`.
+  expect(within(inspector).getByRole('link', { name: /控制台升级/ })).toHaveAttribute('href', '#/v1/agents/p1/chat');
 
   // Strictly zero bare 26-char ULIDs anywhere in visible DOM text.
   expect(inspector.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
@@ -276,11 +298,15 @@ test('selecting a task consumes dispatch-diagnostics cleanly, hides bare ULIDs, 
     method: 'POST',
     body: {},
   }));
+
+  // Closing the inspector unmounts it cleanly and restores full-width list.
+  await user.click(within(inspector).getByRole('button', { name: '关闭检视器' }));
+  await waitFor(() => expect(screen.queryByRole('complementary', { name: '派发诊断' })).toBeNull());
 });
 
-test('switching to delegation tree groups project hierarchy cleanly', async () => {
+test('switching to delegation tree groups agent hierarchy with Agent terminology', async () => {
   const { user } = open('#/v1/dispatch', (call) => {
-    if (call.path === '/api/projects') return { projects: [project('p1', '控制台升级')] };
+    if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [makeTask('w-1', '主工作流', 'running')],
@@ -295,8 +321,8 @@ test('switching to delegation tree groups project hierarchy cleanly', async () =
   });
 
   await screen.findByText('主工作流');
-  await user.click(screen.getByRole('button', { name: '委派层级树' }));
+  await user.click(screen.getByRole('button', { name: '委派树' }));
 
-  expect(await screen.findByText('项目总控')).toBeInTheDocument();
+  expect(await screen.findByText('总控')).toBeInTheDocument();
   expect(screen.getByText('子任务拆解')).toBeInTheDocument();
 });
