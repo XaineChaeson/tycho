@@ -1,0 +1,107 @@
+// Trigger.dev `useRunsLiveReload` non-jumping live list contract:
+// - Already-visible tasks update in place (status, elapsed, latest step, assignment) without moving rows.
+// - Newly arriving tasks while the user is reading/selecting buffer into `pendingNewIds` and surface
+//   a subtle top pill ("N new tasks · Merge into list") instead of jumping rows or stealing focus.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Task } from '@/lib/types';
+
+export interface StableTasksResult {
+  visibleTasks: Task[];
+  pendingNewCount: number;
+  mergePendingNew: () => void;
+}
+
+export function useStableTasks(
+  incoming: readonly Task[],
+  filterKey: string,
+  selectedTaskId: string | null,
+  holdNewRows = true,
+): StableTasksResult {
+  const [orderedIds, setOrderedIds] = useState<string[] | null>(null);
+  const [pendingNewIds, setPendingNewIds] = useState<string[]>([]);
+  const lastFilterKeyRef = useRef(filterKey);
+
+  // Reset frozen order whenever the user explicitly changes filter/search/view scope.
+  useEffect(() => {
+    if (lastFilterKeyRef.current !== filterKey) {
+      lastFilterKeyRef.current = filterKey;
+      setOrderedIds(incoming.map((task) => task.id));
+      setPendingNewIds([]);
+    }
+  }, [filterKey, incoming]);
+
+  // Reconcile incoming SSE/poll refreshes without jumping rows.
+  useEffect(() => {
+    const incomingIds = incoming.map((task) => task.id);
+    if (orderedIds === null) {
+      if (incomingIds.length > 0) {
+        setOrderedIds(incomingIds);
+      }
+      return;
+    }
+
+    const incomingSet = new Set(incomingIds);
+    const knownSet = new Set(orderedIds);
+
+    // If list was empty before, show incoming immediately without making the user click merge.
+    if (orderedIds.length === 0) {
+      if (incomingIds.length > 0) {
+        setOrderedIds(incomingIds);
+        setPendingNewIds([]);
+      }
+      return;
+    }
+
+    const brandNew = incomingIds.filter((id) => !knownSet.has(id));
+    if (!holdNewRows && brandNew.length > 0) {
+      setOrderedIds((prev) => {
+        const base = (prev ?? []).filter((id) => incomingSet.has(id) || id === selectedTaskId);
+        return [...brandNew, ...base];
+      });
+      setPendingNewIds([]);
+      return;
+    }
+
+    // Keep existing order for already-seen rows (removing disappeared ones unless selected).
+    const pruned = orderedIds.filter((id) => incomingSet.has(id) || id === selectedTaskId);
+    if (pruned.length !== orderedIds.length) {
+      setOrderedIds(pruned);
+    }
+
+    setPendingNewIds((prev) => {
+      const next = incomingIds.filter((id) => !knownSet.has(id));
+      if (next.length === prev.length && next.every((id, idx) => id === prev[idx])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [incoming, orderedIds, selectedTaskId, holdNewRows]);
+
+  const mergePendingNew = useCallback(() => {
+    setOrderedIds((prev) => {
+      const incomingIds = incoming.map((task) => task.id);
+      const existing = new Set(prev ?? []);
+      const fresh = incomingIds.filter((id) => !existing.has(id));
+      const kept = (prev ?? []).filter((id) => incoming.some((t) => t.id === id) || id === selectedTaskId);
+      return [...fresh, ...kept];
+    });
+    setPendingNewIds([]);
+  }, [incoming, selectedTaskId]);
+
+  const visibleTasks = useMemo(() => {
+    if (orderedIds === null) return [...incoming];
+    const byId = new Map(incoming.map((task) => [task.id, task]));
+    const out: Task[] = [];
+    for (const id of orderedIds) {
+      const task = byId.get(id);
+      if (task) out.push(task);
+    }
+    return out;
+  }, [incoming, orderedIds]);
+
+  return {
+    visibleTasks,
+    pendingNewCount: pendingNewIds.length,
+    mergePendingNew,
+  };
+}

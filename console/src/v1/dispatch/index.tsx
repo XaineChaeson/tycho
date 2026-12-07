@@ -1,0 +1,461 @@
+// Complete Screen #1 — Global Dispatch Command Center (`#/v1/dispatch`).
+// Integrates Live Status Strip, Collapsible Account Quota & P1/P2 Slot Heatmap,
+// Trigger.dev non-jumping live list / orthogonal delegation tree, shared filters,
+// and resizable Right Inspector enforcing hard center minimum >= 420px.
+import { useQuery } from '@tanstack/react-query';
+import { GitFork, List, Menu as MenuIcon, Search, Sparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
+import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { useI18n } from '@/lib/i18n';
+import { isActiveMachine } from '@/lib/machines';
+import { activeProjects, archivedProjectIds } from '@/lib/projects';
+import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import type { Project, Task } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import { V1Button, V1ResizeHandle } from '../primitives.tsx';
+import { quotaQuery } from '../queries.ts';
+import { useV1MobileNav } from '../shell.tsx';
+import { DelegationTree } from './delegation-tree.tsx';
+import { DispatchInspector } from './inspector.tsx';
+import { LiveStatusStrip, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
+import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
+import { DispatchTaskList } from './task-list.tsx';
+import { useStableTasks } from './use-stable-tasks.ts';
+
+type DispatchViewMode = 'list' | 'tree';
+
+const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
+const DEFAULT_INSPECTOR_WIDTH = 400;
+const MIN_INSPECTOR_WIDTH = 320;
+const MAX_INSPECTOR_WIDTH = 560;
+const MAXIMIZED_INSPECTOR_WIDTH = 840;
+const MIN_CENTER_WIDTH = 420;
+
+function readInspectorWidth(): number {
+  try {
+    const raw = localStorage.getItem(INSPECTOR_WIDTH_KEY);
+    if (!raw) return DEFAULT_INSPECTOR_WIDTH;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_INSPECTOR_WIDTH;
+    return Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.round(n)));
+  } catch {
+    return DEFAULT_INSPECTOR_WIDTH;
+  }
+}
+
+function writeInspectorWidth(width: number): void {
+  try {
+    localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width));
+  } catch {
+    // Ignore storage refusal.
+  }
+}
+
+function taskPriorityRank(task: Task): number {
+  if (task.state === 'running' || task.state === 'stopping') return 0;
+  if (taskNeedsOwnerAttention(task)) return 1;
+  if (task.state === 'queued') return 2;
+  if (task.state === 'waiting_timer') return 3;
+  if (task.state === 'done') return 4;
+  return 5;
+}
+
+export default function V1DispatchPage() {
+  const { t } = useI18n();
+  const mobileNav = useV1MobileNav();
+  const [params, setParams] = useSearchParams();
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(1200);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
+  const [maximized, setMaximized] = useState(false);
+
+  const selectedTaskId = params.get('task') || null;
+  const viewMode: DispatchViewMode = params.get('view') === 'tree' ? 'tree' : 'list';
+  const statusFilter = (params.get('status') as DispatchStatusFilter | null) ?? 'all';
+  const projectFilter = params.get('project') ?? '';
+  const executorFilter = params.get('executor') ?? '';
+  const machineFilter = params.get('machine') ?? '';
+  const [searchText, setSearchText] = useState(() => params.get('q') ?? '');
+
+  // Track workspace container width so right inspector NEVER compresses center pane below 420px.
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width && width > 0) setWorkspaceWidth(Math.round(width));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const { data: listing } = useQuery(tasksQuery);
+  const { data: overview } = useQuery(overviewQuery);
+  const { data: projects } = useQuery(projectsQuery);
+  const { data: service } = useQuery(stateQuery);
+  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
+  const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
+  const { data: settingsPage } = useQuery({ ...settingsQuery, retry: false });
+
+  const shownProjects = useMemo(() => activeProjects(projects ?? []), [projects]);
+  const archivedIds = useMemo(() => archivedProjectIds(projects ?? []), [projects]);
+  const projectById = useMemo(
+    () => new Map<string, Project>((projects ?? []).map((p) => [p.id, p])),
+    [projects],
+  );
+
+  // Combine top-level and child tasks into one deduplicated canonical list (excluding archived projects).
+  const allTasks = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? [])]) {
+      if (item.project_id && archivedIds.has(item.project_id)) continue;
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return [...map.values()].sort((a, b) => {
+      const diff = taskPriorityRank(a) - taskPriorityRank(b);
+      if (diff !== 0) return diff;
+      return taskRecencyMs(b) - taskRecencyMs(a);
+    });
+  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, archivedIds]);
+
+  // Active concurrency map by login_id for QuotaSlotHeatmap.
+  const activeRunsByLogin = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const task of allTasks) {
+      if (task.state !== 'running') continue;
+      const lid = task.latest_run?.login_id ?? task.login_id;
+      if (lid) counts.set(lid, (counts.get(lid) ?? 0) + 1);
+    }
+    return counts;
+  }, [allTasks]);
+
+  const warnPercent = useMemo(() => {
+    const raw = settingsPage?.settings?.find((s) => s.key === 'quota.warnPercent')?.value;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 85;
+  }, [settingsPage?.settings]);
+
+  // Compute live strip metrics from real service data.
+  const metrics = useMemo<LiveStripMetrics>(() => {
+    const activeMachines = (accountsPage?.machines ?? []).filter(isActiveMachine);
+    const onlineMachines = activeMachines.filter((m) => Boolean(m.node?.connected)).length;
+    const offlineMachines = Math.max(0, activeMachines.length - onlineMachines);
+    const running = allTasks.filter((task) => task.state === 'running').length;
+    const queued = allTasks.filter((task) => task.state === 'queued').length;
+    const attention = allTasks.filter((task) => taskNeedsOwnerAttention(task)).length;
+    const scheduled = allTasks.filter((task) => task.state === 'waiting_timer').length;
+    const needsVerification = allTasks.filter((task) => task.state === 'needs_verification').length;
+    const reloginAcc = (accountsPage?.accounts ?? []).filter(
+      (a) => a.credential === 'missing' || a.credential === 'rejected' || a.status?.rejected === true,
+    ).length;
+    const reloginQuota = (quotaPage?.logins ?? []).filter((l) => l.status?.rejected === true).length;
+
+    return {
+      running,
+      queued,
+      attention,
+      scheduled,
+      onlineMachines,
+      totalMachines: activeMachines.length,
+      activeRuns: running,
+      reloginAccounts: Math.max(reloginAcc, reloginQuota),
+      paused: Boolean(service?.dispatch?.paused),
+      degraded: Boolean(service?.dispatch?.degraded),
+      needsVerification,
+      offlineMachines,
+      launchingRuns: service?.launching_runs?.length ?? 0,
+    };
+  }, [accountsPage, allTasks, quotaPage?.logins, service]);
+
+  // Distinct filter options derived from live tasks & machines.
+  const executorOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const ex of accountsPage?.executors ?? []) set.add(ex);
+    for (const task of allTasks) {
+      const ex = task.assignment?.executor ?? task.latest_run?.executor;
+      if (ex) set.add(ex);
+    }
+    return [...set].sort();
+  }, [accountsPage?.executors, allTasks]);
+
+  const machineOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of (accountsPage?.machines ?? []).filter(isActiveMachine)) set.add(m.id);
+    for (const task of allTasks) {
+      const m = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host;
+      if (m) set.add(m);
+    }
+    return [...set].sort();
+  }, [accountsPage?.machines, allTasks]);
+
+  // Apply shared filters across both List and Tree views.
+  const filteredTasks = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    return allTasks.filter((task) => {
+      if (statusFilter === 'running' && task.state !== 'running') return false;
+      if (statusFilter === 'queued' && task.state !== 'queued') return false;
+      if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
+      if (statusFilter === 'scheduled' && task.state !== 'waiting_timer') return false;
+      if (statusFilter === 'verify' && task.state !== 'needs_verification') return false;
+      if (projectFilter && task.project_id !== projectFilter) return false;
+      const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
+      if (executorFilter && ex !== executorFilter) return false;
+      const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? '';
+      if (machineFilter && mach !== machineFilter) return false;
+      if (kw) {
+        const projName = task.project_id ? (projectById.get(task.project_id)?.name ?? '') : '';
+        const haystack = `${task.title} ${projName} ${ex} ${mach} ${task.assignment?.login_name ?? ''}`.toLowerCase();
+        if (!haystack.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [allTasks, statusFilter, projectFilter, executorFilter, machineFilter, searchText, projectById]);
+
+  const filterKey = `${statusFilter}|${projectFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
+
+  // URL param helper.
+  function updateParam(key: string, value: string | null): void {
+    const next = new URLSearchParams(params);
+    if (!value || value === 'all') next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
+  }
+
+  const hasActiveFilters = statusFilter !== 'all' || Boolean(projectFilter || executorFilter || machineFilter || searchText.trim());
+
+  function clearFilters(): void {
+    const next = new URLSearchParams(params);
+    next.delete('status');
+    next.delete('project');
+    next.delete('executor');
+    next.delete('machine');
+    next.delete('q');
+    setSearchText('');
+    setParams(next, { replace: true });
+  }
+
+  // Clamp effective right inspector width so center column strictly satisfies >= 420px.
+  const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, workspaceWidth - MIN_CENTER_WIDTH);
+  const effectiveInspectorWidth = Math.min(
+    maximized ? MAXIMIZED_INSPECTOR_WIDTH : inspectorWidth,
+    maxAllowedInspector,
+  );
+  const canShowInspectorInline = workspaceWidth >= MIN_CENTER_WIDTH + MIN_INSPECTOR_WIDTH;
+
+  const selectedTaskSummary = useMemo(
+    () => allTasks.find((task) => task.id === selectedTaskId),
+    [allTasks, selectedTaskId],
+  );
+
+  return (
+    <div data-slot="v1-dispatch-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+      {/* Single-row 48px Global Dispatch top bar */}
+      <header className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={mobileNav.openDrawer}
+            aria-label={t('v1.shell.openNav')}
+            className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
+          >
+            <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
+          </button>
+          <h1 className="text-sm font-semibold tracking-[-0.01em] text-[var(--fg-primary)]">
+            {t('v1.dispatch.title')}
+          </h1>
+          <span className="font-mono text-xs text-[var(--fg-tertiary)] tabular-nums">
+            {t('v1.dispatch.countShown', { count: visibleTasks.length })}
+          </span>
+        </div>
+
+        {/* View switcher: Live List (default) / Delegation Tree */}
+        <div
+          role="group"
+          aria-label={t('v1.dispatch.viewSwitchAria')}
+          className="inline-flex items-center rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={viewMode === 'list'}
+            onClick={() => updateParam('view', null)}
+            className={cn(
+              'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2.5 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+              viewMode === 'list'
+                ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+            )}
+          >
+            <List className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            <span>{t('v1.dispatch.viewList')}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'tree'}
+            onClick={() => updateParam('view', 'tree')}
+            className={cn(
+              'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2.5 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+              viewMode === 'tree'
+                ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+            )}
+          >
+            <GitFork className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            <span>{t('v1.dispatch.viewTree')}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Live Status Strip */}
+      <LiveStatusStrip
+        metrics={metrics}
+        activeFilter={statusFilter}
+        onSelectFilter={(next) => updateParam('status', next)}
+      />
+
+      {/* Collapsible Account Quota & P1/P2 Slot Heatmap */}
+      <QuotaSlotHeatmap
+        accountsPage={accountsPage}
+        quotaPage={quotaPage}
+        warnPercent={warnPercent}
+        activeRunsByLogin={activeRunsByLogin}
+      />
+
+      {/* Shared filter bar */}
+      <div className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-2">
+        <div className="relative min-w-[180px] flex-1 max-w-xs">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            placeholder={t('v1.dispatch.filterSearchPlaceholder')}
+            aria-label={t('v1.dispatch.filterSearchAria')}
+            autoComplete="off"
+            className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] pr-2.5 pl-8 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--accent-focus)]"
+          />
+        </div>
+
+        <select
+          aria-label={t('v1.dispatch.filterProjectAll')}
+          value={projectFilter}
+          onChange={(event) => updateParam('project', event.target.value || null)}
+          className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+        >
+          <option value="">{t('v1.dispatch.filterProjectAll')}</option>
+          {shownProjects.map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+
+        <select
+          aria-label={t('v1.dispatch.filterExecutorAll')}
+          value={executorFilter}
+          onChange={(event) => updateParam('executor', event.target.value || null)}
+          className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+        >
+          <option value="">{t('v1.dispatch.filterExecutorAll')}</option>
+          {executorOptions.map((ex) => (
+            <option key={ex} value={ex}>{ex}</option>
+          ))}
+        </select>
+
+        <select
+          aria-label={t('v1.dispatch.filterMachineAll')}
+          value={machineFilter}
+          onChange={(event) => updateParam('machine', event.target.value || null)}
+          className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+        >
+          <option value="">{t('v1.dispatch.filterMachineAll')}</option>
+          {machineOptions.map((mach) => (
+            <option key={mach} value={mach}>{mach}</option>
+          ))}
+        </select>
+
+        {hasActiveFilters ? (
+          <V1Button size="xs" variant="ghost" onClick={clearFilters}>
+            <X className="size-3" aria-hidden="true" />
+            <span>{t('v1.dispatch.filterClear')}</span>
+          </V1Button>
+        ) : null}
+      </div>
+
+      {/* Main split workspace: Center (min 420px) + Right Inspector */}
+      <div ref={workspaceRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-clip">
+        {/* Center pane */}
+        <div
+          data-slot="v1-dispatch-center"
+          className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
+        >
+          {/* Trigger.dev non-jumping live arrival pill */}
+          {pendingNewCount > 0 ? (
+            <div className="pointer-events-none sticky top-2 z-20 flex justify-center px-4 pt-2">
+              <button
+                type="button"
+                onClick={mergePendingNew}
+                className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--cta-bg)] px-3 text-xs font-medium text-[var(--cta-fg)] shadow-[var(--shadow-popover)] transition-[background-color] duration-[75ms] hover:bg-[var(--cta-hover)]"
+              >
+                <Sparkles className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('v1.dispatch.pendingNewBanner', { count: pendingNewCount })}</span>
+              </button>
+            </div>
+          ) : null}
+
+          {viewMode === 'tree' ? (
+            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+              <DelegationTree
+                tasks={visibleTasks}
+                projectById={projectById}
+                selectedTaskId={selectedTaskId}
+                onSelectTask={(id) => updateParam('task', id)}
+              />
+            </div>
+          ) : (
+            <DispatchTaskList
+              tasks={visibleTasks}
+              projectById={projectById}
+              selectedTaskId={selectedTaskId}
+              onSelectTask={(id) => updateParam('task', id)}
+            />
+          )}
+        </div>
+
+        {/* Right Inspector + 8px invisible drag handle */}
+        {canShowInspectorInline && (selectedTaskId || workspaceWidth >= 1040) ? (
+          <>
+            <V1ResizeHandle
+              side="left"
+              value={effectiveInspectorWidth}
+              min={MIN_INSPECTOR_WIDTH}
+              max={Math.min(MAX_INSPECTOR_WIDTH, maxAllowedInspector)}
+              label={t('v1.dispatch.inspectorResize')}
+              onResize={(next) => {
+                setMaximized(false);
+                setInspectorWidth(next);
+                writeInspectorWidth(next);
+              }}
+              onReset={() => {
+                setMaximized(false);
+                setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
+                writeInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
+              }}
+            />
+            <DispatchInspector
+              taskId={selectedTaskId}
+              taskSummary={selectedTaskSummary}
+              accountsPage={accountsPage}
+              width={effectiveInspectorWidth}
+              maximized={maximized}
+              onToggleMaximize={() => setMaximized((prev) => !prev)}
+              onClose={() => updateParam('task', null)}
+            />
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}

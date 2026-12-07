@@ -2,7 +2,7 @@
 // the banners that say the service is not in its normal state, and one place for an
 // action's failure.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, GripVertical, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, Ellipsis, FolderInput, FolderPlus, GripVertical, Languages, Monitor, Moon, Pause, Pin, PinOff, Plus, Search, Settings2, Sun, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { bannerNotes, PROJECT_PAUSED_LABEL, restoreHeadline, WORK_GROUPS, workGroup, type BannerNote } from '@shared/labels.ts';
@@ -972,6 +972,15 @@ export function Shell() {
               <ThemeSwitch />
             </div>
           </div>
+          <Link
+            to="/v1/dispatch"
+            onClick={shut}
+            title={t('v1.entry.tryNewTitle')}
+            className="flex min-h-7 items-center justify-between gap-2 rounded-sm border border-border/80 bg-raised/60 px-2 text-xs text-muted-foreground no-underline transition-colors duration-100 hover:bg-hover hover:text-foreground"
+          >
+            <span>{t('v1.entry.tryNew')}</span>
+            <ArrowUpRight className="size-3.5 flex-none text-faint" aria-hidden="true" />
+          </Link>
         </div>
       </aside>
 

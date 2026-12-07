@@ -1,0 +1,776 @@
+// Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
+// Fixed 40px toolbar + rich inline rendering for ArtifactFrame (sandbox="allow-scripts"),
+// Markdown/KaTeX/Mermaid, Images (with Lightbox & Dual-Image Compare side-by-side / slider),
+// CSV/TSV tables, JSON (with 3,333-line lazy threshold), PDF, and on-demand fetch for unretrieved runs.
+import { useMutation } from '@tanstack/react-query';
+import {
+  Check,
+  CloudDownload,
+  Code2,
+  Columns2,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  Maximize2,
+  PanelRight,
+  Paperclip,
+  Pin,
+  SlidersHorizontal,
+  Trash2,
+  WrapText,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
+import { FINAL_MESSAGE_REF } from '@shared/report.ts';
+import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
+import { CopyButton } from '@/components/bits';
+import { Markdown } from '@/components/markdown';
+import { del, messageOf, post } from '@/lib/api';
+import { isTsvFile, parseDelimitedRows } from '@/lib/file-preview';
+import { useI18n } from '@/lib/i18n';
+import type { ReportContent } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import {
+  humanizeDisplayPath,
+  V1Badge,
+  V1Button,
+  V1ConfirmDialog,
+  V1Empty,
+} from '../primitives.tsx';
+import type { ProjectFileCatalogItem } from '../types.ts';
+import { catalogPreviewKind, inferMimeFromName, isCatalogImage } from './use-file-catalog.ts';
+
+export interface OutlineHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+const MAX_TEXT_BYTES = 1_500_000;
+const MAX_TEXT_CHARS = 300_000;
+const LARGE_JSON_LINE_THRESHOLD = 3_333;
+const MAX_CSV_ROWS = 500;
+
+export function extractMarkdownOutline(markdown: string): OutlineHeading[] {
+  const headings: OutlineHeading[] = [];
+  let inFence = false;
+  const lines = markdown.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line);
+    if (!match) continue;
+    headings.push({
+      id: `heading-${i}`,
+      level: match[1]!.length,
+      text: match[2]!.trim(),
+    });
+  }
+  return headings;
+}
+
+function DualImageCompare({
+  primary,
+  candidates,
+  onExit,
+}: {
+  primary: ProjectFileCatalogItem;
+  candidates: readonly ProjectFileCatalogItem[];
+  onExit: () => void;
+}) {
+  const { t } = useI18n();
+  const others = useMemo(
+    () => candidates.filter((c) => c.id !== primary.id && c.raw_url),
+    [candidates, primary.id],
+  );
+  const [secondaryId, setSecondaryId] = useState<string>(() => others[0]?.id ?? '');
+  const [mode, setMode] = useState<'side' | 'slider'>('side');
+  const [splitPct, setSplitPct] = useState(50);
+
+  useEffect(() => {
+    if (!others.some((o) => o.id === secondaryId)) {
+      setSecondaryId(others[0]?.id ?? '');
+    }
+  }, [others, secondaryId]);
+
+  const secondary = others.find((o) => o.id === secondaryId) ?? others[0] ?? null;
+
+  if (!secondary || !primary.raw_url || !secondary.raw_url) {
+    return (
+      <V1Empty
+        title={t('v1.files.compareNoOtherImages')}
+        action={<V1Button size="sm" variant="secondary" onClick={onExit}>{t('v1.files.actionExitCompare')}</V1Button>}
+      />
+    );
+  }
+
+  return (
+    <div data-slot="v1-dual-compare" className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="v1-compare-select" className="text-[var(--fg-secondary)]">
+            {t('v1.files.compareSelectLabel')}
+          </label>
+          <select
+            id="v1-compare-select"
+            value={secondary.id}
+            onChange={(event) => setSecondaryId(event.target.value)}
+            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+          >
+            {others.map((img) => (
+              <option key={img.id} value={img.id}>{humanizeDisplayPath(img.name)}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <V1Button size="xs" variant={mode === 'side' ? 'primary' : 'secondary'} onClick={() => setMode('side')}>
+            <Columns2 className="size-3" aria-hidden="true" />
+            <span>{t('v1.files.compareModeSide')}</span>
+          </V1Button>
+          <V1Button size="xs" variant={mode === 'slider' ? 'primary' : 'secondary'} onClick={() => setMode('slider')}>
+            <SlidersHorizontal className="size-3" aria-hidden="true" />
+            <span>{t('v1.files.compareModeSlider')}</span>
+          </V1Button>
+          <V1Button size="xs" variant="ghost" onClick={onExit}>
+            {t('v1.files.actionExitCompare')}
+          </V1Button>
+        </div>
+      </div>
+
+      {mode === 'side' ? (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 wide:grid-cols-2">
+          {[primary, secondary].map((img) => (
+            <figure
+              key={img.id}
+              className="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+            >
+              <figcaption className="flex h-8 flex-none items-center justify-between border-b border-[var(--border-subtle)] px-3 text-xs font-medium text-[var(--fg-primary)]">
+                <span className="truncate">{humanizeDisplayPath(img.name)}</span>
+              </figcaption>
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
+                <img
+                  src={img.raw_url!}
+                  alt={humanizeDisplayPath(img.name)}
+                  className="max-h-[68vh] max-w-full object-contain"
+                />
+              </div>
+            </figure>
+          ))}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
+          <div className="relative flex max-h-[68vh] w-full max-w-4xl items-center justify-center overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+            <img
+              src={secondary.raw_url}
+              alt={humanizeDisplayPath(secondary.name)}
+              className="block max-h-[66vh] w-full object-contain"
+            />
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+            >
+              <img
+                src={primary.raw_url}
+                alt={humanizeDisplayPath(primary.name)}
+                className="block h-full w-full object-contain"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              style={{ left: `${splitPct}%` }}
+              className="pointer-events-none absolute inset-y-0 w-px bg-[var(--cta-bg)]"
+            />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={splitPct}
+            aria-label={t('v1.files.compareModeSlider')}
+            onChange={(event) => setSplitPct(Number(event.target.value))}
+            className="w-64"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function FilesPreviewStage({
+  projectId,
+  item,
+  allImages,
+  propertiesOpen,
+  onToggleProperties,
+  onOutlineChange,
+  onDeleted,
+  onMutated,
+}: {
+  projectId: string;
+  item: ProjectFileCatalogItem | null;
+  allImages: readonly ProjectFileCatalogItem[];
+  propertiesOpen: boolean;
+  onToggleProperties: () => void;
+  onOutlineChange: (headings: OutlineHeading[]) => void;
+  onDeleted: () => Promise<void>;
+  onMutated: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [viewMode, setViewMode] = useState<'rich' | 'raw'>('rich');
+  const [wrapLines, setWrapLines] = useState(true);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [quotedToast, setQuotedToast] = useState(false);
+  const [expandLargeJson, setExpandLargeJson] = useState(false);
+
+  // Content loading state for text/markdown/csv/json/pdf/run_report items.
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [textBody, setTextBody] = useState<string | null>(null);
+  const [reportSource, setReportSource] = useState<string | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+
+  const previewKind = item ? catalogPreviewKind(item) : null;
+  const displayName = item
+    ? (item.source === 'run_report' && item.ref === FINAL_MESSAGE_REF
+      ? t('v1.files.finalReplyName')
+      : humanizeDisplayPath(item.name))
+    : '';
+
+  const pinMutation = useMutation({
+    mutationFn: (fileId: string) => post(`/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/pin`),
+    onSuccess: async () => {
+      await onMutated();
+    },
+  });
+
+  const fetchArtifactMutation = useMutation({
+    mutationFn: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/releases/fetch`, {}),
+    onSuccess: async () => {
+      await onMutated();
+    },
+  });
+
+  // Reset per-file toggles on item change.
+  useEffect(() => {
+    setViewMode('rich');
+    setCompareOpen(false);
+    setLightboxOpen(false);
+    setExpandLargeJson(false);
+    setDeleteError(null);
+  }, [item?.id]);
+
+  // Fetch file or report content on demand when item changes.
+  useEffect(() => {
+    const controller = new AbortController();
+    let blobUrl: string | null = null;
+    setLoading(false);
+    setLoadError(null);
+    setTextBody(null);
+    setReportSource(null);
+    setPdfUrl(null);
+    onOutlineChange([]);
+
+    if (!item || !previewKind) return () => controller.abort();
+    if (previewKind === 'artifact' || previewKind === 'image') return () => controller.abort();
+
+    // Run reports fetch via `report_url` (returns JSON `ReportContent`).
+    if (item.source === 'run_report') {
+      if (!item.report_url || item.availability === 'cleared' || item.availability === 'invalid') {
+        return () => controller.abort();
+      }
+      setLoading(true);
+      void (async () => {
+        try {
+          const res = await fetch(item.report_url!, { signal: controller.signal, credentials: 'same-origin' });
+          if (controller.signal.aborted) return;
+          if (!res.ok) throw new Error(`${res.status}`);
+          const payload = (await res.json()) as ReportContent;
+          if (controller.signal.aborted) return;
+          setTextBody(payload.text);
+          setReportSource(payload.source);
+          onOutlineChange(extractMarkdownOutline(payload.text));
+        } catch (err) {
+          if (!controller.signal.aborted) setLoadError(messageOf(err));
+        } finally {
+          if (!controller.signal.aborted) setLoading(false);
+        }
+      })();
+      return () => controller.abort();
+    }
+
+    // Local raw file fetch for markdown / csv / json / text / pdf.
+    if (item.availability !== 'local' || !item.raw_url) {
+      return () => controller.abort();
+    }
+    if (previewKind !== 'pdf' && typeof item.size === 'number' && item.size > MAX_TEXT_BYTES) {
+      return () => controller.abort();
+    }
+
+    setLoading(true);
+    void (async () => {
+      try {
+        const res = await fetch(item.raw_url!, { signal: controller.signal, credentials: 'same-origin' });
+        if (controller.signal.aborted) return;
+        if (!res.ok) throw new Error(`${res.status}`);
+        if (previewKind === 'pdf') {
+          const buf = await res.arrayBuffer();
+          if (controller.signal.aborted) return;
+          blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
+          setPdfUrl(blobUrl);
+        } else {
+          const full = await res.text();
+          if (controller.signal.aborted) return;
+          const sliced = full.length > MAX_TEXT_CHARS ? full.slice(0, MAX_TEXT_CHARS) : full;
+          setTextBody(sliced);
+          if (previewKind === 'markdown') {
+            onOutlineChange(extractMarkdownOutline(sliced));
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) setLoadError(messageOf(err));
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [item, previewKind, onOutlineChange]);
+
+  const jsonFormatted = useMemo(() => {
+    if (previewKind !== 'json' || textBody === null) return null;
+    try {
+      const pretty = JSON.stringify(JSON.parse(textBody), null, 2);
+      const lines = pretty.split('\n');
+      return {
+        text: pretty,
+        lineCount: lines.length,
+        previewText: lines.length > LARGE_JSON_LINE_THRESHOLD ? lines.slice(0, LARGE_JSON_LINE_THRESHOLD).join('\n') : pretty,
+        prettyOk: true,
+      };
+    } catch {
+      const lines = textBody.split('\n');
+      return {
+        text: textBody,
+        lineCount: lines.length,
+        previewText: lines.length > LARGE_JSON_LINE_THRESHOLD ? lines.slice(0, LARGE_JSON_LINE_THRESHOLD).join('\n') : textBody,
+        prettyOk: false,
+      };
+    }
+  }, [previewKind, textBody]);
+
+  const csvParsed = useMemo(() => {
+    if (previewKind !== 'csv' || textBody === null || !item) return null;
+    const mime = item.mime ?? inferMimeFromName(item.name);
+    return parseDelimitedRows(textBody, isTsvFile({ name: item.name, mime }) ? '\t' : ',', MAX_CSV_ROWS);
+  }, [previewKind, textBody, item]);
+
+  async function handleConfirmDelete(): Promise<void> {
+    if (!item?.file_id || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await del(`/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(item.file_id)}`);
+      setConfirmDeleteOpen(false);
+      await onDeleted();
+    } catch (err) {
+      setDeleteError(messageOf(err));
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  async function handleQuoteToChat(): Promise<void> {
+    if (!item) return;
+    const token = item.file_id ? `@file ${displayName}` : displayName;
+    try {
+      await navigator.clipboard?.writeText(token);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts; still give visual feedback.
+    }
+    setQuotedToast(true);
+    window.setTimeout(() => setQuotedToast(false), 1600);
+  }
+
+  if (!item) {
+    return (
+      <section
+        data-slot="v1-files-preview"
+        className="flex min-h-0 min-w-[420px] flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]"
+      >
+        <V1Empty
+          icon={<FileText className="size-7" strokeWidth={1.4} />}
+          title={t('v1.files.emptyPreviewTitle')}
+          description={t('v1.files.emptyPreviewDesc')}
+        />
+      </section>
+    );
+  }
+
+  const canToggleRenderedSource =
+    (previewKind === 'markdown' || previewKind === 'csv' || (previewKind === 'json' && Boolean(jsonFormatted?.prettyOk)))
+    && !loading && !loadError && textBody !== null;
+  const isImage = isCatalogImage(item);
+  const canCompare = isImage && item.availability === 'local' && allImages.length >= 2;
+  const downloadUrl = item.raw_url
+    ? (item.raw_url.includes('?') ? `${item.raw_url}&download=1` : `${item.raw_url}?download=1`)
+    : null;
+
+  return (
+    <>
+      <section
+        data-slot="v1-files-preview"
+        aria-label={displayName}
+        className="flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
+      >
+        {/* Fixed 40px Preview Toolbar */}
+        <div
+          data-slot="v1-preview-toolbar"
+          className="flex h-10 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3.5"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={displayName}>
+              {displayName}
+            </span>
+            {item.is_ephemeral ? (
+              <V1Badge tone="waiting">{t('v1.files.retentionTemporary')}</V1Badge>
+            ) : null}
+            {reportSource ? (
+              <span className="hidden text-[11px] text-[var(--fg-tertiary)] wide:inline">
+                {t('v1.files.reportSourceLabel', { source: reportSource })}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-none items-center gap-1">
+            {canToggleRenderedSource ? (
+              <div className="inline-flex items-center rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'rich'}
+                  onClick={() => setViewMode('rich')}
+                  className={cn(
+                    'inline-flex h-5.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
+                    viewMode === 'rich'
+                      ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                      : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  <Eye className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                  <span>{t('v1.files.modeRendered')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'raw'}
+                  onClick={() => setViewMode('raw')}
+                  className={cn(
+                    'inline-flex h-5.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
+                    viewMode === 'raw'
+                      ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                      : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  <Code2 className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                  <span>{t('v1.files.modeSource')}</span>
+                </button>
+              </div>
+            ) : null}
+
+            {canCompare ? (
+              <V1Button
+                size="xs"
+                variant={compareOpen ? 'primary' : 'secondary'}
+                onClick={() => setCompareOpen((prev) => !prev)}
+              >
+                <Columns2 className="size-3" aria-hidden="true" />
+                <span>{compareOpen ? t('v1.files.actionExitCompare') : t('v1.files.actionCompare')}</span>
+              </V1Button>
+            ) : null}
+
+            {isImage && item.availability === 'local' && item.raw_url && !compareOpen ? (
+              <V1Button size="xs" variant="ghost" onClick={() => setLightboxOpen(true)}>
+                <Maximize2 className="size-3" aria-hidden="true" />
+                <span>{t('v1.files.actionLightbox')}</span>
+              </V1Button>
+            ) : null}
+
+            {textBody !== null && (viewMode === 'raw' || previewKind === 'text' || previewKind === 'json') ? (
+              <V1Button size="xs" variant="ghost" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
+                <WrapText className="size-3" aria-hidden="true" />
+                <span>{t('v1.files.actionWrap')}</span>
+              </V1Button>
+            ) : null}
+
+            {textBody !== null ? <CopyButton value={textBody} label={t('common.copy')} /> : null}
+
+            <V1Button size="xs" variant="ghost" onClick={() => void handleQuoteToChat()}>
+              {quotedToast ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
+              <span>{quotedToast ? t('v1.files.actionQuoted') : t('v1.files.actionQuote')}</span>
+            </V1Button>
+
+            {item.is_ephemeral && item.file_id ? (
+              <V1Button
+                size="xs"
+                variant="secondary"
+                disabled={pinMutation.isPending}
+                onClick={() => pinMutation.mutate(item.file_id!)}
+              >
+                <Pin className="size-3" aria-hidden="true" />
+                <span>{pinMutation.isPending ? t('v1.files.actionPinning') : t('v1.files.actionPin')}</span>
+              </V1Button>
+            ) : null}
+
+            {item.task_id ? (
+              <Link
+                to={`/v1/dispatch?task=${encodeURIComponent(item.task_id)}`}
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-2xs font-medium text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
+              >
+                <ExternalLink className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.files.actionJumpRun')}</span>
+              </Link>
+            ) : null}
+
+            {downloadUrl ? (
+              <a
+                href={downloadUrl}
+                download={displayName}
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-2xs font-medium text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.files.actionDownload')}</span>
+              </a>
+            ) : null}
+
+            {item.source === 'project_file' && item.file_id ? (
+              <V1Button
+                size="icon"
+                variant="ghost"
+                className="size-6 text-[var(--fg-tertiary)] hover:text-[var(--state-failed)]"
+                aria-label={t('v1.files.actionDelete')}
+                title={t('v1.files.actionDelete')}
+                onClick={() => { setDeleteError(null); setConfirmDeleteOpen(true); }}
+              >
+                <Trash2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+              </V1Button>
+            ) : null}
+
+            <V1Button
+              size="icon"
+              variant={propertiesOpen ? 'secondary' : 'ghost'}
+              className="size-6"
+              aria-pressed={propertiesOpen}
+              aria-label={t('v1.files.actionProperties')}
+              title={t('v1.files.actionProperties')}
+              onClick={onToggleProperties}
+            >
+              <PanelRight className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            </V1Button>
+          </div>
+        </div>
+
+        {/* Main preview body */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
+          {/* Unavailable states (not_retrieved / cleared / missing) */}
+          {item.availability === 'not_retrieved' && item.source !== 'run_report' ? (
+            <V1Empty
+              icon={<CloudDownload className="size-7" strokeWidth={1.4} />}
+              title={t('v1.files.notRetrievedTitle')}
+              description={t('v1.files.notRetrievedDesc')}
+              action={item.task_id ? (
+                <V1Button
+                  variant="primary"
+                  size="sm"
+                  disabled={fetchArtifactMutation.isPending}
+                  onClick={() => fetchArtifactMutation.mutate(item.task_id!)}
+                >
+                  <CloudDownload className="size-3.5" aria-hidden="true" />
+                  <span>{fetchArtifactMutation.isPending ? t('v1.files.fetchingArtifact') : t('v1.files.fetchArtifactBtn')}</span>
+                </V1Button>
+              ) : undefined}
+              className="my-auto"
+            />
+          ) : item.availability === 'cleared' ? (
+            <V1Empty
+              title={t('v1.files.clearedTitle')}
+              description={t('v1.files.clearedDesc')}
+              className="my-auto"
+            />
+          ) : item.availability === 'missing' || item.availability === 'invalid' ? (
+            <V1Empty
+              title={t('v1.files.missingTitle')}
+              description={t('v1.files.missingDesc')}
+              className="my-auto"
+            />
+          ) : previewKind === 'artifact' && item.file_id ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Reuses ArtifactFrame with strict sandbox="allow-scripts" (zero allow-same-origin) */}
+              <ArtifactFrame
+                projectId={projectId}
+                fileId={item.file_id}
+                title={displayName}
+                mime={item.mime ?? inferMimeFromName(item.name)}
+                mode="sheet"
+              />
+            </div>
+          ) : previewKind === 'image' && item.raw_url ? (
+            compareOpen ? (
+              <DualImageCompare primary={item} candidates={allImages} onExit={() => setCompareOpen(false)} />
+            ) : (
+              <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  aria-label={t('v1.files.actionLightbox')}
+                  className="cursor-zoom-in rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2"
+                >
+                  <img
+                    src={item.raw_url}
+                    alt={displayName}
+                    className="max-h-[72vh] max-w-full object-contain"
+                  />
+                </button>
+              </div>
+            )
+          ) : loading ? (
+            <div role="status" className="p-6 text-xs text-[var(--fg-tertiary)]">
+              {t('common.loading')}
+            </div>
+          ) : loadError ? (
+            <div className="p-6">
+              <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
+                {loadError}
+              </p>
+            </div>
+          ) : previewKind === 'pdf' && pdfUrl ? (
+            <iframe
+              src={pdfUrl}
+              title={displayName}
+              className="min-h-full w-full flex-1 border-0 bg-[var(--surface-subtle)]"
+            />
+          ) : previewKind === 'markdown' && viewMode === 'rich' && textBody !== null ? (
+            <article className="mx-auto w-full max-w-[78ch] px-8 py-6">
+              <Markdown text={textBody} projectId={projectId} />
+            </article>
+          ) : previewKind === 'csv' && viewMode === 'rich' && csvParsed ? (
+            <div className="p-4">
+              {csvParsed.rows.length > 0 ? (
+                <div className="overflow-x-auto rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="sticky top-0 bg-[var(--surface-subtle)]">
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className="w-10 border-r border-[var(--border-subtle)] px-2 py-1.5 text-right font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">#</th>
+                        {csvParsed.rows[0]!.map((header, idx) => (
+                          <th key={idx} className="border-r border-[var(--border-subtle)] px-2.5 py-1.5 font-semibold text-[var(--fg-primary)] last:border-r-0">
+                            {header || `Col ${idx + 1}`}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {csvParsed.rows.slice(1).map((cells, rowIdx) => (
+                        <tr key={rowIdx} className="hover:bg-[var(--bg-hover)]">
+                          <td className="border-r border-[var(--border-subtle)] px-2 py-1 text-right font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                            {rowIdx + 1}
+                          </td>
+                          {csvParsed.rows[0]!.map((_, colIdx) => (
+                            <td key={colIdx} className="max-w-[300px] truncate border-r border-[var(--border-subtle)] px-2.5 py-1 text-[var(--fg-primary)] last:border-r-0">
+                              {cells[colIdx] ?? ''}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <V1Empty title={t('proj.preview.emptyFile')} />
+              )}
+            </div>
+          ) : previewKind === 'json' && jsonFormatted ? (
+            <div className="flex flex-col gap-2.5 p-5">
+              {!expandLargeJson && jsonFormatted.lineCount > LARGE_JSON_LINE_THRESHOLD ? (
+                <div className="flex items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--fg-secondary)]">
+                  <span>{t('v1.files.largeJsonNotice', { lines: LARGE_JSON_LINE_THRESHOLD })}</span>
+                  <V1Button size="xs" variant="secondary" onClick={() => setExpandLargeJson(true)}>
+                    {t('v1.files.loadFullJson')}
+                  </V1Button>
+                </div>
+              ) : null}
+              <pre
+                className={cn(
+                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
+                  wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'overflow-x-auto whitespace-pre',
+                )}
+              >
+                {viewMode === 'raw'
+                  ? textBody
+                  : expandLargeJson
+                    ? jsonFormatted.text
+                    : jsonFormatted.previewText}
+              </pre>
+            </div>
+          ) : textBody !== null ? (
+            <div className="p-5">
+              <pre
+                className={cn(
+                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
+                  wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'overflow-x-auto whitespace-pre',
+                )}
+              >
+                {textBody}
+              </pre>
+            </div>
+          ) : (
+            <V1Empty
+              title={t('v1.files.binaryNoPreview')}
+              action={downloadUrl ? (
+                <a
+                  href={downloadUrl}
+                  download={displayName}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-v1-sm)] bg-[var(--cta-bg)] px-3 text-xs font-medium text-[var(--cta-fg)] no-underline hover:bg-[var(--cta-hover)]"
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                  <span>{t('v1.files.actionDownload')}</span>
+                </a>
+              ) : undefined}
+              className="my-auto"
+            />
+          )}
+        </div>
+      </section>
+
+      {isImage && item.raw_url ? (
+        <ImageLightbox
+          src={item.raw_url}
+          alt={displayName}
+          open={lightboxOpen}
+          onOpenChange={setLightboxOpen}
+        />
+      ) : null}
+
+      <V1ConfirmDialog
+        open={confirmDeleteOpen}
+        title={t('v1.files.confirmDeleteTitle')}
+        description={t('v1.files.confirmDeleteDesc', { name: displayName })}
+        confirmLabel={t('v1.files.confirmDeleteBtn')}
+        destructive
+        busy={deleteBusy}
+        error={deleteError}
+        onConfirm={handleConfirmDelete}
+        onClose={() => { if (!deleteBusy) setConfirmDeleteOpen(false); }}
+      />
+    </>
+  );
+}

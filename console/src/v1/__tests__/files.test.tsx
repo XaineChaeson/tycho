@@ -1,0 +1,228 @@
+// Guards Project Three-Pane Files & Artifacts Workbench (`#/v1/projects/:id/files`) contracts:
+// - Consumes `GET /api/projects/:id/file-catalog` with cursor pagination and zero side effects on browse.
+// - Separates ephemeral temporary files from persistent project library counts.
+// - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown, CSV,
+//   strictly sandboxed HTML ArtifactFrame without `allow-same-origin`), and NEVER occludes the left catalog.
+// - Unretrieved artifacts trigger `POST /api/tasks/:taskId/releases/fetch` only on explicit click.
+// - Deleting a project file requires native `<dialog>` confirmation with initial focus on Cancel.
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, test } from 'vitest';
+import { open } from '@/test/harness';
+import type { ProjectFileCatalogItem } from '../types.ts';
+
+const project = {
+  id: 'p1',
+  name: '控制台研究',
+  sources: [],
+  logins: [],
+  login_mode: 'all',
+  machines: [],
+  spawn_machines: false,
+  moving: 0,
+  waiting: 0,
+};
+
+const PAGE1_ITEMS: ProjectFileCatalogItem[] = [
+  {
+    id: 'p:f-md',
+    file_id: 'f-md',
+    project_id: 'p1',
+    source: 'project_file',
+    kind: 'doc',
+    name: 'architecture-notes.md',
+    mime: 'text/markdown',
+    size: 2048,
+    origin: 'owner',
+    summary: '架构总览',
+    created_at: '2026-12-08T00:00:00Z',
+    updated_at: '2026-12-08T00:00:00Z',
+    previewable: false,
+    is_image: false,
+    is_ephemeral: false,
+    retention: 'project',
+    expires_at: null,
+    availability: 'local',
+    raw_url: '/api/projects/p1/files/f-md/raw',
+    preview_url: null,
+  },
+  {
+    id: 'p:f-html',
+    file_id: 'f-html',
+    project_id: 'p1',
+    source: 'project_file',
+    kind: 'artifact',
+    name: 'metrics-chart.html',
+    mime: 'text/html',
+    size: 4096,
+    origin: 'router',
+    summary: '交互图表',
+    created_at: '2026-12-08T00:01:00Z',
+    updated_at: '2026-12-08T00:01:00Z',
+    previewable: true,
+    is_image: false,
+    is_ephemeral: false,
+    retention: 'project',
+    expires_at: null,
+    availability: 'local',
+    raw_url: '/api/projects/p1/files/f-html/raw',
+    preview_url: '/api/projects/p1/files/f-html/preview',
+  },
+  {
+    id: 'a:run-1:remote-bundle.txt',
+    source: 'run_artifact',
+    kind: 'artifact',
+    name: 'remote-bundle.txt',
+    task_id: 'task-9',
+    task_title: '远端节点编译产物',
+    task_revision: 1,
+    run_id: 'run-1',
+    ref: 'remote-bundle.txt',
+    created_at: '2026-12-08T00:02:00Z',
+    is_ephemeral: false,
+    availability: 'not_retrieved',
+    raw_url: null,
+  },
+];
+
+const PAGE2_ITEMS: ProjectFileCatalogItem[] = [
+  {
+    id: 'p:f-csv',
+    file_id: 'f-csv',
+    project_id: 'p1',
+    source: 'project_file',
+    kind: 'doc',
+    name: 'benchmarks.csv',
+    mime: 'text/csv',
+    size: 512,
+    origin: 'worker',
+    summary: '基准数据',
+    created_at: '2026-12-07T12:00:00Z',
+    updated_at: '2026-12-07T12:00:00Z',
+    previewable: false,
+    is_image: false,
+    is_ephemeral: false,
+    retention: 'project',
+    expires_at: null,
+    availability: 'local',
+    raw_url: '/api/projects/p1/files/f-csv/raw',
+    preview_url: null,
+  },
+];
+
+const EPHEMERAL_ITEMS: ProjectFileCatalogItem[] = [
+  {
+    id: 'p:f-tmp',
+    file_id: 'f-tmp',
+    project_id: 'p1',
+    source: 'project_file',
+    kind: 'upload',
+    name: 'draft-shot.png',
+    mime: 'image/png',
+    size: 1200,
+    origin: 'worker',
+    summary: '临时截图',
+    created_at: '2026-12-08T00:03:00Z',
+    updated_at: '2026-12-08T00:03:00Z',
+    previewable: false,
+    is_image: true,
+    is_ephemeral: true,
+    retention: 'temporary',
+    expires_at: '2026-12-11T00:03:00Z',
+    availability: 'local',
+    raw_url: '/api/projects/p1/files/f-tmp/raw',
+    preview_url: null,
+  },
+];
+
+afterEach(() => {
+  document.documentElement.removeAttribute('data-ui');
+  localStorage.clear();
+});
+
+test('file catalog paginates with cursor, isolates ephemeral counts, and selects 3 files without occluding catalog', async () => {
+  const { user, calls, reads } = open('#/v1/projects/p1/files', (call) => {
+    if (call.path === '/api/projects') return { projects: [project] };
+    if (call.path === '/api/projects/p1/file-catalog?limit=50') {
+      return { items: PAGE1_ITEMS, next_cursor: 'cursor-page-2' };
+    }
+    if (call.path === '/api/projects/p1/file-catalog?cursor=cursor-page-2&limit=50') {
+      return { items: PAGE2_ITEMS, next_cursor: null };
+    }
+    if (call.path === '/api/projects/p1/file-catalog?kind=ephemeral&limit=100') {
+      return { items: EPHEMERAL_ITEMS, next_cursor: null };
+    }
+    if (call.path === '/api/projects/p1/files/f-md/raw') {
+      return { text: async () => '# 设计标题\n\n正文内容可读。' };
+    }
+    if (call.path === '/api/tasks/task-9/releases/fetch' && call.method === 'POST') {
+      return { ok: true };
+    }
+    if (call.path === '/api/projects/p1/files/f-md' && call.method === 'DELETE') {
+      return { deleted: true };
+    }
+    if (call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
+    if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
+    if (call.path === '/api/quota') return { stale_ms: 60_000, logins: [] };
+    return undefined;
+  });
+
+  const catalog = await screen.findByRole('complementary', { name: '文件与产物' });
+  expect(await within(catalog).findByRole('button', { name: /architecture-notes\.md/ })).toBeInTheDocument();
+
+  // Always-visible search box even with < 5 files.
+  expect(within(catalog).getByRole('searchbox', { name: '搜索项目文件与产物' })).toBeInTheDocument();
+
+  // Persistent count excludes ephemeral; ephemeral has its own separate count pill.
+  expect(within(catalog).getByRole('button', { name: /全部持久\s*3/ })).toBeInTheDocument();
+  expect(within(catalog).getByRole('button', { name: /临时待清理\s*1/ })).toBeInTheDocument();
+
+  // Zero side-effect writes during catalog browse.
+  expect(calls).toEqual([]);
+
+  // Load page 2 via cursor pagination.
+  await user.click(within(catalog).getByRole('button', { name: '加载更多' }));
+  await waitFor(() => expect(reads).toContain('/api/projects/p1/file-catalog?cursor=cursor-page-2&limit=50'));
+  expect(await within(catalog).findByRole('button', { name: /benchmarks\.csv/ })).toBeInTheDocument();
+
+  // Click file #1 (Markdown) -> catalog stays visible, URL syncs `?file=`.
+  await user.click(within(catalog).getByRole('button', { name: /architecture-notes\.md/ }));
+  await waitFor(() => expect(window.location.hash).toContain('file=p%3Af-md'));
+  expect(screen.getByRole('complementary', { name: '文件与产物' })).toBeVisible();
+
+  // Click file #2 (HTML Artifact) -> renders strictly sandboxed iframe (`allow-scripts`, NO `allow-same-origin`).
+  await user.click(within(catalog).getByRole('button', { name: /metrics-chart\.html/ }));
+  await waitFor(() => expect(window.location.hash).toContain('file=p%3Af-html'));
+  const preview = await screen.findByRole('region', { name: 'metrics-chart.html' });
+  const iframe = preview.querySelector('iframe');
+  expect(iframe).not.toBeNull();
+  expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
+  expect(iframe!.getAttribute('sandbox')).not.toContain('allow-same-origin');
+  expect(screen.getByRole('complementary', { name: '文件与产物' })).toBeVisible();
+
+  // Click file #3 (not_retrieved run artifact) -> honest placeholder + explicit on-demand fetch button.
+  await user.click(within(catalog).getByRole('button', { name: /remote-bundle\.txt/ }));
+  await waitFor(() => expect(window.location.hash).toContain('file=a%3Arun-1%3Aremote-bundle.txt'));
+  expect(await screen.findByText('该产物尚未从执行节点取回到主机')).toBeInTheDocument();
+  expect(screen.getByRole('complementary', { name: '文件与产物' })).toBeVisible();
+
+  await user.click(screen.getByRole('button', { name: '按需取回产物' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/tasks/task-9/releases/fetch',
+    method: 'POST',
+    body: {},
+  }));
+
+  // Switch back to project file #1 and verify delete requires native `<dialog>` confirmation with Cancel focused.
+  await user.click(within(catalog).getByRole('button', { name: /architecture-notes\.md/ }));
+  await user.click(await screen.findByRole('button', { name: '删除' }));
+  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(dialog).not.toBeNull();
+  expect(document.activeElement).toBe(within(dialog!).getByRole('button', { name: '取消' }));
+
+  await user.click(within(dialog!).getByRole('button', { name: '确认删除' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/projects/p1/files/f-md',
+    method: 'DELETE',
+    body: undefined,
+  }));
+});
