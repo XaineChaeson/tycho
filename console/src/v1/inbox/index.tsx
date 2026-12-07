@@ -1,10 +1,664 @@
-// Batch 3 exclusive slot (`console/src/v1/inbox/**`): mounts real DecisionsPage inside v1 shell.
-import { DecisionsPage } from '@/pages/decisions';
+// Global Inbox (`#/v1/inbox`): Master-Detail triage workspace (left queue 340-400px + centered 74ch detail).
+// Covers Decision cards (default_timeout, attribution, inline answer/override/close, run-lock),
+// Waiting deliveries (artifact previews, accept/rework), Outbox failures (confirm/resend),
+// and conditional Unassigned inbound messages (vanishes at 0, preserves selection on failure).
+import { useQuery } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Inbox,
+  MailWarning,
+  Menu as MenuIcon,
+  MessageSquarePlus,
+  Search,
+  Sparkles,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
+import {
+  decisionAttribution,
+  isTaskReadyForOwner,
+  isTaskReviewHeld,
+  isUnreviewedAiDecision,
+} from '@shared/task-semantics.ts';
+import { formatTime } from '@shared/time.ts';
+import { api } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { activeProjects, archivedProjectIds } from '@/lib/projects';
+import { approvalsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
+import type { Approval, Message, OutboxFailure, Project, Task } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import {
+  humanizeDisplayPath,
+  V1Badge,
+  V1Empty,
+  V1ResizeHandle,
+  V1SectionLabel,
+  V1StatusGlyph,
+} from '../primitives.tsx';
+import { useV1MobileNav } from '../shell.tsx';
+import { InboxDecisionDetail } from './decision-detail.tsx';
+import { InboxDeliveryDetail } from './delivery-detail.tsx';
+import {
+  attributionBadgeOf,
+  formatCountdownLabel,
+  isUncertainDelivery,
+  parseOutboxPayload,
+  parseSelectionParam,
+  selectionParamKey,
+  type InboxFilterKind,
+  type InboxSelection,
+} from './inbox-model.ts';
+import { InboxOutboxDetail } from './outbox-detail.tsx';
+import { InboxUnassignedDetail } from './unassigned-detail.tsx';
+
+const QUEUE_WIDTH_KEY = 'tycho.v1.inboxQueueWidth';
+const DEFAULT_QUEUE_WIDTH = 368;
+const MIN_QUEUE_WIDTH = 340;
+const MAX_QUEUE_WIDTH = 400;
+
+function readQueueWidth(): number {
+  try {
+    const raw = localStorage.getItem(QUEUE_WIDTH_KEY);
+    if (!raw) return DEFAULT_QUEUE_WIDTH;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_QUEUE_WIDTH;
+    return Math.max(MIN_QUEUE_WIDTH, Math.min(MAX_QUEUE_WIDTH, Math.round(n)));
+  } catch {
+    return DEFAULT_QUEUE_WIDTH;
+  }
+}
+
+function writeQueueWidth(width: number): void {
+  try {
+    localStorage.setItem(QUEUE_WIDTH_KEY, String(width));
+  } catch {
+    // Ignore storage refusal.
+  }
+}
+
+const unassignedQuery = {
+  queryKey: [PAGE, 'unassigned'] as const,
+  queryFn: async ({ signal }: { signal: AbortSignal }) =>
+    (await api<{ messages: Message[] }>('/api/messages/unassigned', { signal })).messages,
+};
+
+function decisionSortRank(card: Approval): number {
+  if (card.state === 'open') return 0;
+  if (isUnreviewedAiDecision(card)) return 1;
+  return 2;
+}
 
 export default function V1InboxPage() {
+  const { t } = useI18n();
+  const mobileNav = useV1MobileNav();
+  const [params, setParams] = useSearchParams();
+
+  const [queueWidth, setQueueWidth] = useState<number>(readQueueWidth);
+  const [search, setSearch] = useState('');
+  const [chosenByMsg, setChosenByMsg] = useState<Record<string, string>>({});
+  const [bulkAgentId, setBulkAgentId] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const filterKind = (params.get('filter') as InboxFilterKind | null) ?? 'all';
+  const agentFilter = params.get('agent') ?? '';
+  const selectedParam = parseSelectionParam(params.get('item'));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const { data: approvals = [] } = useQuery(approvalsQuery);
+  const { data: overview } = useQuery(overviewQuery);
+  const { data: tasksPage } = useQuery(tasksQuery);
+  const { data: projects = [] } = useQuery(projectsQuery);
+  const { data: unassigned = [] } = useQuery({ ...unassignedQuery, retry: false });
+
+  const shownAgents = useMemo(() => activeProjects(projects), [projects]);
+  const archivedIds = useMemo(() => archivedProjectIds(projects), [projects]);
+  const agentById = useMemo(() => new Map<string, Project>(projects.map((p) => [p.id, p])), [projects]);
+
+  const kw = search.trim().toLowerCase();
+
+  // Merge approvals from `/api/approvals` and `/api/overview` (dedup by id).
+  const allApprovals = useMemo(() => {
+    const map = new Map<string, Approval>();
+    for (const card of [...approvals, ...(overview?.approvals ?? []), ...(overview?.recent_decisions ?? [])]) {
+      if (!map.has(card.id)) map.set(card.id, card);
+    }
+    return [...map.values()]
+      .filter((card) => {
+        if (!agentFilter && card.project_id && archivedIds.has(card.project_id)) return false;
+        if (agentFilter && card.project_id !== agentFilter) return false;
+        if (kw) {
+          const hay = `${card.task_title} ${card.project_name ?? ''} ${card.questions.map((q) => q.question).join(' ')}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const rank = decisionSortRank(a) - decisionSortRank(b);
+        if (rank !== 0) return rank;
+        return (b.decided_at ?? b.created_at ?? b.id).localeCompare(a.decided_at ?? a.created_at ?? a.id);
+      });
+  }, [approvals, overview?.approvals, overview?.recent_decisions, agentFilter, archivedIds, kw]);
+
+  const activeDecisions = useMemo(
+    () => allApprovals.filter((card) => card.state === 'open' || isUnreviewedAiDecision(card)),
+    [allApprovals],
+  );
+  const historyDecisions = useMemo(
+    () => allApprovals.filter((card) => card.state !== 'open' && !isUnreviewedAiDecision(card)),
+    [allApprovals],
+  );
+
+  // Ready deliveries and held tasks waiting for owner attention (matches shell inboxCount SSOT).
+  const deliveries = useMemo(() => {
+    const allTasks = [...(tasksPage?.tasks ?? []), ...(tasksPage?.children ?? []), ...(overview?.held ?? [])];
+    const heldReviewIds = new Set(
+      allTasks
+        .map((task) => (task.review_gate?.kind === 'review_held' ? task.review_gate.review_task_id : null))
+        .filter((id): id is string => Boolean(id)),
+    );
+    const map = new Map<string, Task>();
+    for (const task of allTasks) {
+      if (map.has(task.id)) continue;
+      if (task.summary?.leaf === false) continue;
+      if (heldReviewIds.has(task.id)) continue;
+      if (!agentFilter && task.project_id && archivedIds.has(task.project_id)) continue;
+      if (agentFilter && task.project_id !== agentFilter) continue;
+      const isHeld = task.state === 'held';
+      if (!isHeld && task.state !== 'ready' && !isTaskReviewHeld(task)) continue;
+      if (!isHeld && !isTaskReadyForOwner(task) && !isTaskReviewHeld(task)) continue;
+      if (kw) {
+        const agentName = task.project_id ? (agentById.get(task.project_id)?.name ?? '') : '';
+        if (!`${task.title} ${agentName}`.toLowerCase().includes(kw)) continue;
+      }
+      map.set(task.id, task);
+    }
+    return [...map.values()].sort((a, b) => (b.updated_at ?? b.id).localeCompare(a.updated_at ?? a.id));
+  }, [tasksPage?.tasks, tasksPage?.children, overview?.held, agentFilter, archivedIds, kw, agentById]);
+
+  const outboxFailures = useMemo<OutboxFailure[]>(() => {
+    const raw = overview?.outbox?.failures ?? overview?.state?.outbox?.failures ?? [];
+    if (!kw) return raw;
+    return raw.filter((item) => `${item.task_title ?? ''} ${item.error ?? ''}`.toLowerCase().includes(kw));
+  }, [overview?.outbox?.failures, overview?.state?.outbox?.failures, kw]);
+
+  const filteredUnassigned = useMemo(() => {
+    if (agentFilter) return [];
+    if (!kw) return unassigned;
+    return unassigned.filter((msg) => `${msg.text} ${msg.channel ?? ''} ${msg.external_id}`.toLowerCase().includes(kw));
+  }, [unassigned, agentFilter, kw]);
+
+  const visibleDecisions = filterKind === 'all' || filterKind === 'decisions' ? activeDecisions : [];
+  const visibleDeliveries = filterKind === 'all' || filterKind === 'delivery' ? deliveries : [];
+  const visibleOutbox = filterKind === 'all' || filterKind === 'outbox' ? outboxFailures : [];
+  const visibleUnassigned = filterKind === 'all' || filterKind === 'unassigned' ? filteredUnassigned : [];
+  const visibleHistory = filterKind === 'history' ? historyDecisions : [];
+
+  // Build flat ordered list for default selection.
+  const orderedItems = useMemo<InboxSelection[]>(() => {
+    const list: InboxSelection[] = [];
+    for (const card of visibleDecisions) list.push({ kind: 'decision', id: card.id, card });
+    for (const task of visibleDeliveries) list.push({ kind: 'delivery', id: task.id, task });
+    for (const failure of visibleOutbox) list.push({ kind: 'outbox', id: failure.id, failure });
+    for (const message of visibleUnassigned) list.push({ kind: 'unassigned', id: message.id, message });
+    for (const card of visibleHistory) list.push({ kind: 'decision', id: card.id, card });
+    return list;
+  }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleHistory]);
+
+  const selectedItem = useMemo<InboxSelection | null>(() => {
+    if (selectedParam) {
+      const exact = orderedItems.find((item) => item.kind === selectedParam.kind && item.id === selectedParam.id);
+      if (exact) return exact;
+      // Fallback search across all records in case filter changed after selecting.
+      if (selectedParam.kind === 'decision') {
+        const card = allApprovals.find((c) => c.id === selectedParam.id);
+        if (card) return { kind: 'decision', id: card.id, card };
+      }
+    }
+    return orderedItems[0] ?? null;
+  }, [selectedParam, orderedItems, allApprovals]);
+
+  function updateParam(key: string, value: string | null): void {
+    const next = new URLSearchParams(params);
+    if (!value || value === 'all') next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
+  }
+
+  function selectItem(item: InboxSelection): void {
+    const next = new URLSearchParams(params);
+    next.set('item', selectionParamKey(item.kind, item.id));
+    setParams(next, { replace: true });
+  }
+
+  const totalPending = activeDecisions.length + deliveries.length + outboxFailures.length + unassigned.length;
+
+  const filterChips: readonly { id: InboxFilterKind; label: string; count?: number }[] = [
+    { id: 'all', label: t('v1b3.inbox.filterAll'), count: totalPending || undefined },
+    { id: 'decisions', label: t('v1b3.inbox.filterDecisions'), count: activeDecisions.length || undefined },
+    { id: 'delivery', label: t('v1b3.inbox.filterDelivery'), count: deliveries.length || undefined },
+    ...(outboxFailures.length > 0 ? [{ id: 'outbox' as const, label: t('v1b3.inbox.filterOutbox'), count: outboxFailures.length }] : []),
+    ...(unassigned.length > 0 ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: unassigned.length }] : []),
+    { id: 'history', label: t('v1b3.inbox.filterHistory'), count: historyDecisions.length || undefined },
+  ];
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-      <DecisionsPage />
+    <div data-slot="v1-inbox-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
+      {/* Canonical 48px single-row top bar */}
+      <header
+        data-slot="v1-topbar"
+        className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={mobileNav.openDrawer}
+            aria-label={t('v1.shell.openNav')}
+            className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
+          >
+            <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
+          </button>
+
+          <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+            {t('v1b3.inbox.title')}
+          </h1>
+
+          {totalPending > 0 ? (
+            <V1Badge tone="waiting" className="font-mono tabular-nums">
+              {t('v1b3.inbox.countPending', { count: totalPending })}
+            </V1Badge>
+          ) : null}
+
+          <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-section)] sm:inline-block" />
+
+          <div
+            role="tablist"
+            aria-label={t('v1b3.inbox.title')}
+            className="flex h-12 min-w-0 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+          >
+            {filterChips.map((chip) => {
+              const active = filterKind === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => updateParam('filter', chip.id)}
+                  className={cn(
+                    'relative inline-flex h-full flex-none cursor-pointer items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
+                    active
+                      ? 'font-medium text-[var(--fg-primary)] after:absolute after:inset-x-0 after:bottom-0 after:border-b-[1.5px] after:border-[var(--fg-primary)]'
+                      : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  <span>{chip.label}</span>
+                  {chip.count ? (
+                    <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                      {chip.count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="hidden flex-none items-center gap-2 wide:flex">
+          <select
+            aria-label={t('v1b3.inbox.agentFilterAria')}
+            value={agentFilter}
+            onChange={(event) => updateParam('agent', event.target.value || null)}
+            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+          >
+            <option value="">{t('v1b3.inbox.allAgents')}</option>
+            {shownAgents.map((agent) => (
+              <option key={agent.id} value={agent.id}>{agent.name}</option>
+            ))}
+          </select>
+        </div>
+      </header>
+
+      {/* Master-Detail Split: Left Queue (340-400px) + Right Editorial Detail (`max-w-[74ch]`) */}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-clip">
+        <aside
+          data-slot="v1-inbox-queue"
+          aria-label={t('v1b3.inbox.queueAria')}
+          style={{ width: `${queueWidth}px` }}
+          className="flex min-h-0 flex-none flex-col overflow-clip bg-[var(--surface-subtle)]"
+        >
+          {/* Search bar aligned 40px */}
+          <div className="flex h-10 flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-3">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+                strokeWidth={1.65}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={t('v1b3.inbox.searchPlaceholder')}
+                aria-label={t('v1b3.inbox.searchAria')}
+                autoComplete="off"
+                className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+              />
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
+            {orderedItems.length === 0 ? (
+              <V1Empty
+                icon={<Inbox className="size-6" strokeWidth={1.4} />}
+                title={t('v1b3.inbox.emptyTitle')}
+                description={t('v1b3.inbox.emptyDesc')}
+                className="my-auto"
+              />
+            ) : (
+              <>
+                {/* Group 1: Decisions & Unreviewed AI */}
+                {visibleDecisions.length > 0 ? (
+                  <section data-inbox-group="decisions" className="flex flex-col">
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2">
+                      <V1SectionLabel>{t('v1b3.inbox.groupDecisions')}</V1SectionLabel>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{visibleDecisions.length}</span>
+                    </div>
+                    {visibleDecisions.map((card) => {
+                      const active = selectedItem?.kind === 'decision' && selectedItem.id === card.id;
+                      const agentName = (card.project_id ? agentById.get(card.project_id)?.name : null)
+                        ?? card.project_name
+                        ?? t('v1b3.inbox.agentFallback');
+                      const attr = card.state === 'answered' ? decisionAttribution(card) : null;
+                      const attrBadge = attr ? attributionBadgeOf(attr, t) : null;
+                      const countdown = card.state === 'open' && card.mode === 'default_timeout'
+                        ? formatCountdownLabel(card.auto_proceed_at, nowMs, t)
+                        : null;
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => selectItem({ kind: 'decision', id: card.id, card })}
+                          className={cn(
+                            'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <span className="mt-0.5 inline-flex size-4 flex-none items-center justify-center text-[var(--state-waiting)]" aria-hidden="true">
+                            {card.state === 'open' ? (
+                              <V1StatusGlyph state="waiting_person" />
+                            ) : (
+                              <Sparkles className="size-3.5 text-[var(--state-running)]" strokeWidth={1.7} />
+                            )}
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                                {humanizeDisplayPath(card.task_title || card.questions[0]?.question || agentName)}
+                              </span>
+                              {(card.decided_at ?? card.created_at) ? (
+                                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                                  {formatTime((card.decided_at ?? card.created_at)!)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
+                              <span className="truncate">{agentName}</span>
+                              {attrBadge ? <V1Badge tone={attrBadge.tone}>{attrBadge.label}</V1Badge> : null}
+                              {countdown ? (
+                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--state-waiting)] tabular-nums">
+                                  <Clock className="size-2.5" aria-hidden="true" />
+                                  {countdown}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                ) : null}
+
+                {/* Group 2: Ready Deliveries */}
+                {visibleDeliveries.length > 0 ? (
+                  <section data-inbox-group="delivery" className="flex flex-col">
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2">
+                      <V1SectionLabel>{t('v1b3.inbox.groupDelivery')}</V1SectionLabel>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{visibleDeliveries.length}</span>
+                    </div>
+                    {visibleDeliveries.map((task) => {
+                      const active = selectedItem?.kind === 'delivery' && selectedItem.id === task.id;
+                      const agentName = (task.project_id ? agentById.get(task.project_id)?.name : null)
+                        ?? t('v1b3.inbox.agentFallback');
+                      return (
+                        <button
+                          key={task.id}
+                          type="button"
+                          onClick={() => selectItem({ kind: 'delivery', id: task.id, task })}
+                          className={cn(
+                            'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <V1StatusGlyph state={task.state} className="mt-0.5" />
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                                {humanizeDisplayPath(task.title)}
+                              </span>
+                              {task.updated_at ? (
+                                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                                  {formatTime(task.updated_at)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
+                              <span className="truncate">{agentName}</span>
+                              {isTaskReviewHeld(task) ? (
+                                <V1Badge tone="failed">{t('v1.dispatch.reviewBadge')}</V1Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                ) : null}
+
+                {/* Group 3: Outbox Failures */}
+                {visibleOutbox.length > 0 ? (
+                  <section data-inbox-group="outbox" className="flex flex-col">
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2">
+                      <V1SectionLabel>{t('v1b3.inbox.groupOutbox')}</V1SectionLabel>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{visibleOutbox.length}</span>
+                    </div>
+                    {visibleOutbox.map((failure) => {
+                      const active = selectedItem?.kind === 'outbox' && selectedItem.id === failure.id;
+                      const uncertain = isUncertainDelivery(failure.error);
+                      const parsed = parseOutboxPayload(failure, t('v1b3.inbox.outboxFailedBadge'));
+                      return (
+                        <button
+                          key={failure.id}
+                          type="button"
+                          onClick={() => selectItem({ kind: 'outbox', id: failure.id, failure })}
+                          className={cn(
+                            'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <span className="mt-0.5 inline-flex size-4 flex-none items-center justify-center" aria-hidden="true">
+                            {uncertain ? (
+                              <AlertTriangle className="size-3.5 text-[var(--state-waiting)]" strokeWidth={1.7} />
+                            ) : (
+                              <MailWarning className="size-3.5 text-[var(--state-failed)]" strokeWidth={1.7} />
+                            )}
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                                {parsed.label}
+                              </span>
+                              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                                {formatTime(failure.first_failed_at ?? failure.created_at)}
+                              </span>
+                            </div>
+                            <p className="truncate text-[11px] text-[var(--fg-secondary)]">
+                              {humanizeDisplayPath(failure.error ?? '')}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                ) : null}
+
+                {/* Group 4: Conditional Unassigned Inbound (strictly hidden when count === 0) */}
+                {visibleUnassigned.length > 0 ? (
+                  <section data-inbox-group="unassigned" className="flex flex-col">
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2">
+                      <V1SectionLabel>{t('v1b3.inbox.groupUnassigned')}</V1SectionLabel>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{visibleUnassigned.length}</span>
+                    </div>
+                    {visibleUnassigned.map((msg) => {
+                      const active = selectedItem?.kind === 'unassigned' && selectedItem.id === msg.id;
+                      return (
+                        <button
+                          key={msg.id}
+                          type="button"
+                          onClick={() => selectItem({ kind: 'unassigned', id: msg.id, message: msg })}
+                          className={cn(
+                            'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <span className="mt-0.5 inline-flex size-4 flex-none items-center justify-center text-[var(--state-waiting)]" aria-hidden="true">
+                            <MessageSquarePlus className="size-3.5" strokeWidth={1.7} />
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                                {humanizeDisplayPath(msg.text)}
+                              </span>
+                              {msg.created_at ? (
+                                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                                  {formatTime(msg.created_at)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <span className="truncate font-mono text-[11px] text-[var(--fg-tertiary)]">
+                              {msg.channel ?? 'inbound'}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                ) : null}
+
+                {/* Group 5: Recent Decision History */}
+                {visibleHistory.length > 0 ? (
+                  <section data-inbox-group="history" className="flex flex-col">
+                    <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2">
+                      <V1SectionLabel>{t('v1b3.inbox.groupHistory')}</V1SectionLabel>
+                      <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{visibleHistory.length}</span>
+                    </div>
+                    {visibleHistory.map((card) => {
+                      const active = selectedItem?.kind === 'decision' && selectedItem.id === card.id;
+                      const attr = card.state === 'answered' ? decisionAttribution(card) : null;
+                      const attrBadge = attr ? attributionBadgeOf(attr, t) : null;
+                      const agentName = (card.project_id ? agentById.get(card.project_id)?.name : null)
+                        ?? card.project_name
+                        ?? t('v1b3.inbox.agentFallback');
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => selectItem({ kind: 'decision', id: card.id, card })}
+                          className={cn(
+                            'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
+                            active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <span className="mt-0.5 inline-flex size-4 flex-none items-center justify-center text-[var(--fg-tertiary)]" aria-hidden="true">
+                            <CheckCircle2 className="size-3.5" strokeWidth={1.65} />
+                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                                {humanizeDisplayPath(card.task_title || card.questions[0]?.question || agentName)}
+                              </span>
+                              {(card.decided_at ?? card.created_at) ? (
+                                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                                  {formatTime((card.decided_at ?? card.created_at)!)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
+                              <span className="truncate">{agentName}</span>
+                              {attrBadge ? <V1Badge tone={attrBadge.tone}>{attrBadge.label}</V1Badge> : null}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </section>
+                ) : null}
+              </>
+            )}
+          </div>
+        </aside>
+
+        <V1ResizeHandle
+          side="right"
+          value={queueWidth}
+          min={MIN_QUEUE_WIDTH}
+          max={MAX_QUEUE_WIDTH}
+          label={t('v1b3.inbox.resizeQueue')}
+          onResize={(next) => {
+            setQueueWidth(next);
+            writeQueueWidth(next);
+          }}
+          onReset={() => {
+            setQueueWidth(DEFAULT_QUEUE_WIDTH);
+            writeQueueWidth(DEFAULT_QUEUE_WIDTH);
+          }}
+        />
+
+        {/* Right Detail Canvas (`flex-1`, centered `max-w-[74ch]`) */}
+        <section
+          data-slot="v1-inbox-detail"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
+        >
+          {selectedItem?.kind === 'decision' ? (
+            <InboxDecisionDetail card={selectedItem.card} agentById={agentById} />
+          ) : selectedItem?.kind === 'delivery' ? (
+            <InboxDeliveryDetail task={selectedItem.task} agentById={agentById} />
+          ) : selectedItem?.kind === 'outbox' ? (
+            <InboxOutboxDetail failure={selectedItem.failure} totalFailures={outboxFailures.length} />
+          ) : selectedItem?.kind === 'unassigned' ? (
+            <InboxUnassignedDetail
+              message={selectedItem.message}
+              allUnassigned={unassigned}
+              agents={shownAgents}
+              chosenByMsg={chosenByMsg}
+              onChooseForMsg={(msgId, agentId) => setChosenByMsg((prev) => ({ ...prev, [msgId]: agentId }))}
+              bulkAgentId={bulkAgentId}
+              onChooseBulk={setBulkAgentId}
+            />
+          ) : (
+            <V1Empty
+              icon={<Inbox className="size-7" strokeWidth={1.4} />}
+              title={t('v1b3.inbox.selectPrompt')}
+              className="my-auto"
+            />
+          )}
+        </section>
+      </div>
     </div>
   );
 }

@@ -1,0 +1,550 @@
+// Document Reading tab for Console v1 Wiki:
+// Left 256px tree (active pages grouped cleanly, deprecated pages folded at tree bottom in `<details>`),
+// Right `max-w-[74ch]` centered Markdown/KaTeX/Mermaid reading stage with deprecated & overdue headers.
+import { useQuery } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Archive,
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Copy,
+  FileText,
+  Lock,
+  Search,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  stripDuplicateLeadingH1,
+  wikiCitation,
+  type WikiPage,
+} from '@shared/wiki.ts';
+import { Markdown, type WikiLinkResolver } from '@/components/markdown';
+import { api } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { PAGE } from '@/lib/queries';
+import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import {
+  humanizeDisplayPath,
+  V1Badge,
+  V1Button,
+  V1Empty,
+  V1ResizeHandle,
+  V1SectionLabel,
+} from '../primitives.tsx';
+import { formatWikiPathForUi, groupWikiPages } from './wiki-helpers.ts';
+
+const TREE_WIDTH_KEY = 'tycho.v1.wikiTreeWidth';
+const DEFAULT_TREE_WIDTH = 256;
+const MIN_TREE_WIDTH = 220;
+const MAX_TREE_WIDTH = 340;
+
+function readTreeWidth(): number {
+  try {
+    const raw = localStorage.getItem(TREE_WIDTH_KEY);
+    if (!raw) return DEFAULT_TREE_WIDTH;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_TREE_WIDTH;
+    return Math.max(MIN_TREE_WIDTH, Math.min(MAX_TREE_WIDTH, Math.round(n)));
+  } catch {
+    return DEFAULT_TREE_WIDTH;
+  }
+}
+
+function writeTreeWidth(width: number): void {
+  try {
+    localStorage.setItem(TREE_WIDTH_KEY, String(width));
+  } catch {
+    // Ignore storage refusal.
+  }
+}
+
+export function WikiDocsPane({
+  vault,
+  pages,
+  selectedPageId,
+  agentId,
+  agentNames,
+  onSelectPage,
+}: {
+  vault: WikiVaultSummary;
+  pages: readonly WikiPage[];
+  selectedPageId: string | null;
+  agentId?: string | null;
+  agentNames: ReadonlyMap<string, string>;
+  onSelectPage: (pageId: string) => void;
+}) {
+  const { t } = useI18n();
+  const [treeWidth, setTreeWidth] = useState<number>(readTreeWidth);
+  const [searchInput, setSearchInput] = useState('');
+  const [copiedCite, setCopiedCite] = useState(false);
+
+  const trimmedQuery = searchInput.trim();
+  const searchQuery = useQuery({
+    queryKey: [PAGE, 'v1-wiki-search', vault.id, agentId ?? '', trimmedQuery],
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({ q: trimmedQuery, vault_id: vault.id });
+      if (agentId) qs.set('project_id', agentId);
+      const res = await api<{ hits: WikiSearchHit[] }>(`/api/wiki/search?${qs.toString()}`, { signal });
+      return res.hits;
+    },
+    enabled: trimmedQuery.length > 0,
+    retry: false,
+  });
+
+  const activePages = useMemo(() => pages.filter((p) => p.status !== 'deprecated'), [pages]);
+  const deprecatedPages = useMemo(() => pages.filter((p) => p.status === 'deprecated'), [pages]);
+
+  const pageById = useMemo(() => {
+    const map = new Map<string, WikiPage>();
+    for (const p of pages) {
+      map.set(p.page_id, p);
+      map.set(p.path, p);
+    }
+    return map;
+  }, [pages]);
+
+  const groups = useMemo(
+    () => groupWikiPages(activePages, agentNames, t, agentId),
+    [activePages, agentNames, t, agentId],
+  );
+
+  const effectivePageId = useMemo(() => {
+    if (selectedPageId && pageById.has(selectedPageId)) return pageById.get(selectedPageId)!.page_id;
+    // In agent mode, prefer first page in agent's own private room if available.
+    const ownGroup = groups.find((g) => g.isCurrentRoom);
+    if (ownGroup?.pages[0]) return ownGroup.pages[0].page_id;
+    return activePages[0]?.page_id ?? deprecatedPages[0]?.page_id ?? null;
+  }, [selectedPageId, pageById, groups, activePages, deprecatedPages]);
+
+  const selectedIsDeprecated = Boolean(
+    effectivePageId && deprecatedPages.some((p) => p.page_id === effectivePageId),
+  );
+
+  const [deprecatedOpen, setDeprecatedOpen] = useState(selectedIsDeprecated);
+  useEffect(() => {
+    if (selectedIsDeprecated) setDeprecatedOpen(true);
+  }, [selectedIsDeprecated]);
+
+  const pageDetailQuery = useQuery({
+    queryKey: [PAGE, 'v1-wiki-page', vault.id, effectivePageId ?? ''],
+    queryFn: ({ signal }) =>
+      api<WikiPageDetail>(
+        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}`,
+        { signal },
+      ),
+    enabled: Boolean(effectivePageId),
+    retry: false,
+  });
+
+  const detail = pageDetailQuery.data;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const isOverdue = Boolean(
+    detail && detail.status !== 'deprecated' && detail.review_after && detail.review_after < todayIso,
+  );
+  const replacementPage = detail?.superseded_by ? (pageById.get(detail.superseded_by) ?? null) : null;
+  const citation = detail ? wikiCitation(vault.id, detail.page_id, detail.commit_sha) : '';
+
+  const resolveWikiLink: WikiLinkResolver = useMemo(() => {
+    return ({ target, label }) => {
+      const found = pageById.get(target) ?? pages.find((p) => p.title === target || p.page_id === target || p.path === target);
+      if (!found) {
+        return { label: label || target, tone: 'missing' };
+      }
+      const base = agentId
+        ? `/v1/agents/${encodeURIComponent(agentId)}/wiki`
+        : '/v1/wiki';
+      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found.page_id)}`;
+      const rep = found.superseded_by ? pageById.get(found.superseded_by) : null;
+      return {
+        label: label || found.title,
+        to,
+        tone: found.status === 'deprecated' ? 'deprecated' : undefined,
+        hint: found.status === 'deprecated'
+          ? (rep
+            ? t('v1b3.wiki.deprecatedBanner', { target: rep.title })
+            : t('v1b3.wiki.deprecatedNoReplacement'))
+          : undefined,
+      };
+    };
+  }, [pageById, pages, agentId, vault.id, t]);
+
+  async function handleCopyCite(): Promise<void> {
+    if (!citation) return;
+    try {
+      await navigator.clipboard?.writeText(citation);
+    } catch {
+      // Ignore clipboard refusal.
+    }
+    setCopiedCite(true);
+    window.setTimeout(() => setCopiedCite(false), 1600);
+  }
+
+  function ownerDisplayLabel(rawOwner: string): string {
+    if (rawOwner === 'human' || rawOwner === 'owner') return t('v1b3.wiki.ownerHuman');
+    if (rawOwner === 'system') return t('v1b3.wiki.ownerSystem');
+    if (rawOwner === 'lead' || rawOwner === 'router') return t('v1b3.wiki.ownerLead');
+    return humanizeDisplayPath(rawOwner);
+  }
+
+  function scopeDisplayLabel(rawScope: string): string {
+    if (rawScope === 'global' || rawScope === 'shared') return t('v1b3.wiki.scopeGlobal');
+    const named = agentNames.get(rawScope);
+    return named ?? humanizeDisplayPath(rawScope);
+  }
+
+  return (
+    <div data-slot="v1-wiki-docs" className="flex min-h-0 min-w-0 flex-1 overflow-clip">
+      {/* Left 256px Directory Tree */}
+      <aside
+        data-slot="v1-wiki-tree"
+        style={{ width: `${treeWidth}px` }}
+        className="flex min-h-0 flex-none flex-col overflow-clip bg-[var(--surface-subtle)]"
+      >
+        <div className="flex h-10 flex-none items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+              strokeWidth={1.65}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder={t('v1b3.wiki.searchPlaceholder')}
+              aria-label={t('v1b3.wiki.searchAria')}
+              autoComplete="off"
+              className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-6 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+            />
+            {trimmedQuery ? (
+              <button
+                type="button"
+                aria-label={t('common.cancel')}
+                onClick={() => setSearchInput('')}
+                className="absolute top-1/2 right-1.5 inline-flex size-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-2.5">
+          {trimmedQuery ? (
+            <div className="flex flex-col gap-1">
+              <div className="px-2 pb-1">
+                <V1SectionLabel>
+                  {searchQuery.isPending
+                    ? t('common.loading')
+                    : t('v1b3.wiki.searchHits', { count: searchQuery.data?.length ?? 0 })}
+                </V1SectionLabel>
+              </div>
+              {searchQuery.data && searchQuery.data.length === 0 ? (
+                <p className="px-2 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1b3.wiki.searchEmpty')}</p>
+              ) : null}
+              {(searchQuery.data ?? []).map((hit) => {
+                const active = hit.page_id === effectivePageId;
+                return (
+                  <button
+                    key={hit.page_id}
+                    type="button"
+                    onClick={() => onSelectPage(hit.page_id)}
+                    className={cn(
+                      'flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-v1-sm)] px-2 py-1.5 text-left transition-[background-color] duration-[75ms]',
+                      active ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]' : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+                    )}
+                  >
+                    <span className="truncate text-xs font-medium">{hit.title}</span>
+                    {hit.summary ? (
+                      <span className="truncate text-[11px] text-[var(--fg-tertiary)]">{hit.summary}</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col gap-3">
+              {groups.map((group) => (
+                <section key={group.key} className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between px-2 pb-0.5">
+                    <V1SectionLabel>{group.label}</V1SectionLabel>
+                    <span className="font-mono text-[10px] text-[var(--fg-faint)] tabular-nums">
+                      {group.pages.length}
+                    </span>
+                  </div>
+                  {group.pages.map((page) => {
+                    const active = page.page_id === effectivePageId;
+                    const resident = page.loading === 'resident' && page.status === 'active';
+                    const pageOverdue = Boolean(page.review_after && page.review_after < todayIso);
+                    return (
+                      <button
+                        key={page.page_id}
+                        type="button"
+                        onClick={() => onSelectPage(page.page_id)}
+                        title={page.title}
+                        className={cn(
+                          'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-[12.5px] transition-[background-color,color] duration-[75ms]',
+                          active
+                            ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+                            : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+                        )}
+                      >
+                        <FileText className="size-3.5 flex-none opacity-65" strokeWidth={1.6} aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">{page.title}</span>
+                        {resident ? (
+                          <span className="flex-none rounded-[3px] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--fg-tertiary)]">
+                            {t('v1b3.wiki.residentBadge')}
+                          </span>
+                        ) : null}
+                        {pageOverdue ? (
+                          <span
+                            aria-label={t('v1b3.wiki.overdueBanner', { date: page.review_after ?? '' })}
+                            className="size-1.5 flex-none rounded-full bg-[var(--state-waiting)]"
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </section>
+              ))}
+
+              {/* Deprecated pages folded cleanly at bottom of tree via native <details> */}
+              {deprecatedPages.length > 0 ? (
+                <details
+                  data-slot="v1-wiki-deprecated-group"
+                  open={deprecatedOpen}
+                  onToggle={(event) => setDeprecatedOpen(event.currentTarget.open)}
+                  className="mt-auto border-t border-[var(--border-subtle)] pt-2"
+                >
+                  <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 py-1 text-[11px] font-medium text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      className={cn('size-3 flex-none transition-transform duration-150', deprecatedOpen && 'rotate-90')}
+                      aria-hidden="true"
+                    />
+                    <Archive className="size-3 flex-none" aria-hidden="true" />
+                    <span className="truncate">{t('v1b3.wiki.deprecatedGroup', { count: deprecatedPages.length })}</span>
+                  </summary>
+                  <div className="mt-1 flex flex-col gap-0.5 pl-2">
+                    {deprecatedPages.map((page) => {
+                      const active = page.page_id === effectivePageId;
+                      return (
+                        <button
+                          key={page.page_id}
+                          type="button"
+                          onClick={() => onSelectPage(page.page_id)}
+                          className={cn(
+                            'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-xs transition-[background-color,color] duration-[75ms]',
+                            active
+                              ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                              : 'text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]',
+                          )}
+                        >
+                          <span className="min-w-0 flex-1 truncate line-through">{page.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <V1ResizeHandle
+        side="right"
+        value={treeWidth}
+        min={MIN_TREE_WIDTH}
+        max={MAX_TREE_WIDTH}
+        label={t('v1b3.wiki.resizeTree')}
+        onResize={(next) => {
+          setTreeWidth(next);
+          writeTreeWidth(next);
+        }}
+        onReset={() => {
+          setTreeWidth(DEFAULT_TREE_WIDTH);
+          writeTreeWidth(DEFAULT_TREE_WIDTH);
+        }}
+      />
+
+      {/* Right Editorial Reading Stage (`max-w-[74ch]` centered) */}
+      <section
+        data-slot="v1-wiki-reader"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
+      >
+        {!effectivePageId ? (
+          <V1Empty
+            icon={<BookOpen className="size-7" strokeWidth={1.4} />}
+            title={t('v1b3.wiki.readerEmptyTitle')}
+            description={t('v1b3.wiki.readerEmptyDesc')}
+            className="my-auto"
+          />
+        ) : pageDetailQuery.isPending ? (
+          <div role="status" className="mx-auto w-full max-w-[74ch] px-10 py-8 text-xs text-[var(--fg-tertiary)]">
+            {t('common.loading')}
+          </div>
+        ) : detail ? (
+          <article className="mx-auto flex w-full max-w-[74ch] flex-col gap-5 px-6 py-7 shell:px-10 shell:py-8">
+            {/* Deprecated banner (`已废弃 · 替代`) */}
+            {detail.status === 'deprecated' ? (
+              <div
+                role="status"
+                data-slot="v1-wiki-deprecated-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3.5 py-2.5 text-xs text-[var(--state-waiting)]"
+              >
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <Archive className="size-3.5 flex-none" aria-hidden="true" />
+                  <span>
+                    {detail.superseded_by
+                      ? t('v1b3.wiki.deprecatedBanner', {
+                        target: replacementPage ? replacementPage.title : humanizeDisplayPath(detail.superseded_by),
+                      })
+                      : t('v1b3.wiki.deprecatedNoReplacement')}
+                  </span>
+                </span>
+                {replacementPage ? (
+                  <V1Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => onSelectPage(replacementPage.page_id)}
+                  >
+                    <span>{t('v1b3.wiki.jumpReplacement')}</span>
+                    <ArrowRight className="size-3" aria-hidden="true" />
+                  </V1Button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Overdue review banner */}
+            {isOverdue && detail.review_after ? (
+              <div
+                role="status"
+                data-slot="v1-wiki-overdue-banner"
+                className="flex items-center gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3.5 py-2 text-xs text-[var(--state-waiting)]"
+              >
+                <AlertTriangle className="size-3.5 flex-none" aria-hidden="true" />
+                <span className="tabular-nums">{t('v1b3.wiki.overdueBanner', { date: detail.review_after })}</span>
+              </div>
+            ) : null}
+
+            {/* Clean editorial header */}
+            <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <h2 className="text-[20px] leading-snug font-semibold tracking-[-0.02em] text-[var(--fg-primary)] text-balance">
+                    {detail.title}
+                  </h2>
+                  <p className="font-mono text-[11.5px] text-[var(--fg-tertiary)] truncate">
+                    {formatWikiPathForUi(detail.path, agentNames, agentId, t('v1b3.wiki.groupCurrentRoom'))}
+                  </p>
+                </div>
+
+                <V1Button size="xs" variant="secondary" onClick={() => void handleCopyCite()}>
+                  {copiedCite ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+                  <span>{copiedCite ? t('v1b3.wiki.copiedCite') : t('v1b3.wiki.copyCite')}</span>
+                </V1Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
+                {detail.loading === 'resident' && detail.status === 'active' ? (
+                  <V1Badge tone="success">{t('v1b3.wiki.residentBadge')}</V1Badge>
+                ) : null}
+                {detail.owner ? (
+                  <span>
+                    <span className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.metaOwner')} </span>
+                    {ownerDisplayLabel(detail.owner)}
+                  </span>
+                ) : null}
+                {detail.scope ? (
+                  <span>
+                    <span className="text-[var(--fg-tertiary)]">· {t('v1b3.wiki.metaScope')} </span>
+                    {scopeDisplayLabel(detail.scope)}
+                  </span>
+                ) : null}
+                {detail.review_after ? (
+                  <span className="tabular-nums">
+                    <span className="text-[var(--fg-tertiary)]">· {t('v1b3.wiki.metaReview')} </span>
+                    {detail.review_after}
+                  </span>
+                ) : null}
+                {detail.locked_sections.length > 0 ? (
+                  <V1Badge tone="neutral">
+                    <Lock className="size-2.5" aria-hidden="true" />
+                    <span>{t('v1b3.wiki.metaLocked', { count: detail.locked_sections.length })}</span>
+                  </V1Badge>
+                ) : null}
+              </div>
+            </header>
+
+            {/* Editorial Markdown / KaTeX / Mermaid body */}
+            <div className="v1-doc-prose">
+              <Markdown
+                text={stripDuplicateLeadingH1(detail.title, detail.body)}
+                projectId={agentId ?? undefined}
+                wikiLink={resolveWikiLink}
+              />
+            </div>
+
+            {/* Backlinks & Outbound Links */}
+            {(detail.backlinks.length > 0 || detail.links.length > 0) ? (
+              <footer className="mt-4 flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5 text-xs">
+                {detail.backlinks.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detail.backlinks.map((refId) => {
+                        const target = pageById.get(refId);
+                        return (
+                          <button
+                            key={refId}
+                            type="button"
+                            onClick={() => onSelectPage(target?.page_id ?? refId)}
+                            className="cursor-pointer rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                          >
+                            {target?.title ?? humanizeDisplayPath(refId)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {detail.links.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: detail.links.length })}</V1SectionLabel>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detail.links.map((refId) => {
+                        const target = pageById.get(refId);
+                        return target ? (
+                          <button
+                            key={refId}
+                            type="button"
+                            onClick={() => onSelectPage(target.page_id)}
+                            className="cursor-pointer rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                          >
+                            {target.title}
+                          </button>
+                        ) : (
+                          <span
+                            key={refId}
+                            className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-2 py-1 text-xs text-[var(--fg-tertiary)]"
+                          >
+                            {humanizeDisplayPath(refId)}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </footer>
+            ) : null}
+          </article>
+        ) : null}
+      </section>
+    </div>
+  );
+}

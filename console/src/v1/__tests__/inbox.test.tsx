@@ -1,0 +1,295 @@
+// Guards Global Inbox (`#/v1/inbox`) Batch 3 contracts:
+// - Decision cards: `default_timeout` countdown, `owner`/`ai`/`timeout`/`overridden` attribution,
+//   inline answer/override/close via native `<dialog>` (Cancel focused first), and run-lock write gate.
+// - Waiting deliveries: direct artifact preview links, accept via `<dialog>`, and rework with optimistic `revision`.
+// - Outbox failures: uncertain delivery gates force-resend behind native `<dialog>` while normal failures retry.
+// - Conditional Unassigned inbound group: vanishes at 0, preserves selected Agent when assignment fails,
+//   and exposes zero `项目` wording or bare 26-char ULIDs.
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, test } from 'vitest';
+import { open } from '@/test/harness';
+
+const ULID_AGENT = '01M99AGENT1111111111111111';
+const ULID_TASK = '01M99TASK11111111111111111';
+const ULID_RUN = '01M99RUN111111111111111111';
+
+const makeAgent = (id: string, name: string) => ({
+  id,
+  name,
+  sources: [],
+  logins: [],
+  login_mode: 'all',
+  machines: [],
+  spawn_machines: false,
+  moving: 0,
+  waiting: 1,
+});
+
+afterEach(() => {
+  document.documentElement.removeAttribute('data-ui');
+  localStorage.clear();
+});
+
+test('decision cards render countdown, attribution, run-lock write gate, and native <dialog> close', async () => {
+  const futureIso = new Date(Date.now() + 18 * 60_000).toISOString();
+  const { user, calls } = open('#/v1/inbox', (call) => {
+    if (call.path === '/api/projects') return { projects: [makeAgent(ULID_AGENT, '研究总控')] };
+    if (call.path === '/api/approvals') {
+      return {
+        approvals: [
+          {
+            id: 'ap-open-timeout',
+            task_id: null,
+            task_title: '是否开启夜间自动巡检？',
+            project_id: ULID_AGENT,
+            project_name: '研究总控',
+            state: 'open',
+            mode: 'default_timeout',
+            auto_proceed_at: futureIso,
+            default_answers: ['开启'],
+            questions: [{ question: '是否开启夜间自动巡检？', options: ['开启', '暂不'], recommend: 0 }],
+            answers: null,
+            answered_via: null,
+            created_at: '2026-12-08T01:00:00Z',
+          },
+          {
+            id: 'ap-locked-task',
+            task_id: ULID_TASK,
+            task_title: '正在执行中的任务提问',
+            project_id: ULID_AGENT,
+            project_name: '研究总控',
+            state: 'open',
+            mode: 'blocking',
+            questions: [{ question: '是否保留日志？', options: ['保留', '清理'], recommend: 0 }],
+            answers: null,
+            answered_via: null,
+            created_at: '2026-12-08T00:50:00Z',
+          },
+          {
+            id: 'ap-ai-unreviewed',
+            task_id: null,
+            task_title: '已自动代答的超时决策',
+            project_id: ULID_AGENT,
+            project_name: '研究总控',
+            state: 'answered',
+            mode: 'default_timeout',
+            questions: [{ question: '缓存保留几天？', options: ['7 天', '14 天'] }],
+            answers: ['7 天'],
+            answered_by: 'auto',
+            answered_via: 'timeout',
+            reviewed_at: null,
+            decided_at: '2026-12-08T00:40:00Z',
+          },
+        ],
+      };
+    }
+    if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    if (call.path === '/api/messages/unassigned') return { messages: [] };
+    if (call.path === `/api/tasks/${ULID_TASK}`) {
+      return {
+        task: { id: ULID_TASK, project_id: ULID_AGENT, title: '正在执行中的任务提问', state: 'running', goal: 'g', revision: 2, created_at: '2026-12-08T00:00:00Z' },
+        work: { id: ULID_TASK, title: '正在执行中的任务提问', state: 'running' },
+        children: [],
+        runs: [{ id: ULID_RUN, task_id: ULID_TASK, task_revision: 2, login_id: null, host: 'h1', session_ref: null, state: 'running', exit_kind: null, executor: 'codex', receipt: null, error: null, created_at: '2026-12-08T00:00:00Z', started_at: '2026-12-08T00:01:00Z', ended_at: null }],
+        inputs: [],
+        approvals: [],
+        releases: { version: '0.2', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+      };
+    }
+    if (call.path === '/api/approvals/ap-open-timeout/close' && call.method === 'POST') return { status: 'closed' };
+    if (call.path === '/api/approvals/ap-ai-unreviewed/review' && call.method === 'POST') return { status: 'reviewed' };
+    return undefined;
+  });
+
+  // First card selected automatically: shows default_timeout countdown and zero Unassigned group.
+  const detail = await screen.findByRole('heading', { name: '是否开启夜间自动巡检？' });
+  expect(detail).toBeInTheDocument();
+  expect(screen.getAllByText(/分钟后按推荐推进/).length).toBeGreaterThan(0);
+  expect(document.querySelector('[data-inbox-group="unassigned"]')).toBeNull();
+
+  // Zero bare 26-char ULIDs and zero `项目` wording anywhere in the Inbox canvas.
+  const inboxRoot = document.querySelector('[data-slot="v1-inbox-page"]')!;
+  expect(inboxRoot.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+  expect(inboxRoot.textContent).not.toContain('项目');
+
+  // Closing an agent-level decision goes through native `<dialog>` with Cancel focused first.
+  await user.click(screen.getByRole('button', { name: '关闭决策' }));
+  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(dialog).not.toBeNull();
+  const cancelBtn = within(dialog!).getByRole('button', { name: '取消' });
+  expect(document.activeElement).toBe(cancelBtn);
+  await user.click(within(dialog!).getByRole('button', { name: '确认关闭' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/approvals/ap-open-timeout/close',
+    method: 'POST',
+    body: {},
+  }));
+
+  // Selecting the task card with an active run activates the run-lock write gate.
+  await user.click(screen.getByRole('button', { name: /正在执行中的任务提问/ }));
+  expect(await screen.findByText(/写操作已锁定/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '提交决定' })).toBeDisabled();
+
+  // Selecting the timeout-answered decision shows `超时自动推进` attribution and supports Confirm Reviewed.
+  await user.click(screen.getByRole('button', { name: /已自动代答的超时决策/ }));
+  expect(await screen.findByText('待复核')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '确认无误' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/approvals/ap-ai-unreviewed/review',
+    method: 'POST',
+    body: {},
+  }));
+});
+
+test('unassigned triage preserves selected agent on failure and disappears when emptied; outbox gates uncertain resend', async () => {
+  let unassignedList = [
+    { id: 'msg-1', direction: 'in', channel: 'wecom', external_id: 'ext-1', text: '请帮我核对日报指标', state: 'unassigned', created_at: '2026-12-08T01:00:00Z' },
+  ];
+  let failOnce = true;
+
+  const { user, calls } = open('#/v1/inbox', (call) => {
+    if (call.path === '/api/projects') {
+      return { projects: [makeAgent('a-1', '养生小天才'), makeAgent('a-2', '研究总控')] };
+    }
+    if (call.path === '/api/approvals') return { approvals: [] };
+    if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    if (call.path === '/api/messages/unassigned') return { messages: unassignedList };
+    if (call.path === '/api/overview') {
+      return {
+        counts: { waiting: 0, moving: 0, ready: 0 },
+        approvals: [],
+        moving: [],
+        recent: [],
+        outbox: {
+          pending: 0,
+          given_up: 1,
+          failures: [{
+            id: 'ob-1',
+            payload_json: JSON.stringify({ task_title: '推送日报失败' }),
+            error: '网关响应超时，送达结果未知',
+            created_at: '2026-12-08T01:05:00Z',
+          }],
+        },
+        state: { dispatch: {}, router: { state: 'idle' } },
+      };
+    }
+    if (call.path === '/api/messages/assign' && call.method === 'POST') {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('网络抖动，请重试');
+      }
+      unassignedList = [];
+      return { messages: [] };
+    }
+    if (call.path === '/api/outbox/ob-1/force-resend' && call.method === 'POST') {
+      return { resent: true, force_resend_seq: 1 };
+    }
+    return undefined;
+  });
+
+  // Outbox uncertain failure is selected first and requires native `<dialog>` confirmation to force-resend.
+  expect(await screen.findByText('送达结果未知')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '二次强制补发' }));
+  const resendDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(resendDialog).not.toBeNull();
+  expect(document.activeElement).toBe(within(resendDialog!).getByRole('button', { name: '取消' }));
+  await user.click(within(resendDialog!).getByRole('button', { name: '确认强制补发' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/outbox/ob-1/force-resend',
+    method: 'POST',
+    body: {},
+  }));
+
+  // Switch to Unassigned message, pick second agent (`研究总控`), fail once, assert selection is preserved!
+  expect(document.querySelector('[data-inbox-group="unassigned"]')).not.toBeNull();
+  await user.click(screen.getByRole('button', { name: /请帮我核对日报指标/ }));
+  const select = await screen.findByRole('combobox', { name: '指派给智能体' });
+  await user.selectOptions(select, 'a-2');
+  expect((select as HTMLSelectElement).value).toBe('a-2');
+
+  await user.click(screen.getByRole('button', { name: '指派给此智能体' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('网络抖动，请重试');
+  // Selection MUST remain `a-2` after error!
+  expect((screen.getByRole('combobox', { name: '指派给智能体' }) as HTMLSelectElement).value).toBe('a-2');
+
+  // Retry succeeds and conditional Unassigned group vanishes cleanly at 0.
+  await user.click(screen.getByRole('button', { name: '指派给此智能体' }));
+  await waitFor(() => expect(document.querySelector('[data-inbox-group="unassigned"]')).toBeNull());
+});
+
+test('delivery detail exposes artifact preview link and supports rework with optimistic revision', async () => {
+  const { user, calls } = open('#/v1/inbox', (call) => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a-1', '研究总控')] };
+    if (call.path === '/api/approvals') return { approvals: [] };
+    if (call.path === '/api/messages/unassigned') return { messages: [] };
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [{
+          id: 't-ready',
+          project_id: 'a-1',
+          title: '输出周度研究报告',
+          state: 'ready',
+          revision: 3,
+          attention_owner: 'owner',
+          updated_at: '2026-12-08T01:00:00Z',
+        }],
+        children: [],
+      };
+    }
+    if (call.path === '/api/tasks/t-ready') {
+      return {
+        task: { id: 't-ready', project_id: 'a-1', title: '输出周度研究报告', state: 'ready', goal: '生成报告', revision: 3, created_at: '2026-12-08T00:00:00Z' },
+        work: { id: 't-ready', title: '输出周度研究报告', state: 'ready' },
+        children: [],
+        runs: [{
+          id: 'r-1',
+          task_id: 't-ready',
+          task_revision: 3,
+          login_id: null,
+          host: 'h1',
+          session_ref: null,
+          state: 'ended',
+          exit_kind: 'done',
+          executor: 'claude',
+          receipt: { status: 'done', summary: '已完成周报初稿。' },
+          error: null,
+          created_at: '2026-12-08T00:00:00Z',
+          started_at: '2026-12-08T00:01:00Z',
+          ended_at: '2026-12-08T00:10:00Z',
+        }],
+        inputs: [],
+        approvals: [],
+        deliverables: [{
+          id: 'f-report',
+          project_id: 'a-1',
+          name: 'weekly-summary.md',
+          mime: 'text/markdown',
+          size: 1024,
+          kind: 'artifact',
+          origin: 'worker',
+          summary: null,
+          message_id: null,
+          created_at: '2026-12-08T00:09:00Z',
+          updated_at: '2026-12-08T00:09:00Z',
+          previewable: true,
+          is_image: false,
+          is_ephemeral: false,
+        }],
+        releases: { version: '0.2', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+      };
+    }
+    if (call.path === '/api/tasks/t-ready/rework' && call.method === 'POST') return { id: 'in-1' };
+    return undefined;
+  });
+
+  expect(await screen.findByText('weekly-summary.md')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /在文件工作台预览/ })).toHaveAttribute('href', '#/v1/agents/a-1/files?file=f-report');
+
+  await user.type(screen.getByLabelText('返工说明'), '补充第 3 节图表来源');
+  await user.click(screen.getByRole('button', { name: '打回返工' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/tasks/t-ready/rework',
+    method: 'POST',
+    body: { note: '补充第 3 节图表来源', revision: 3 },
+  }));
+});
