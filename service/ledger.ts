@@ -66,6 +66,7 @@ export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, ty
 import { createRouterCalls } from './router-calls.ts';
 import { createHistoryEvidence } from './history-evidence.ts';
 import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportBinding } from '../shared/report.ts';
+import { projectFileCatalog, type CatalogQuery } from './project-file-catalog.ts';
 import { finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
 import { createTaskFeedback } from './task-feedback.ts';
@@ -5801,6 +5802,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     getProjectFile(projectId: string, fileId: string): ProjectFileRow | null {
       return db.get<ProjectFileRow>('SELECT * FROM project_file WHERE project_id = ? AND id = ?', projectId, fileId) ?? null;
+    },
+
+    listProjectFileCatalog(projectId: string, dataDir: string, releasesDir: string, query: CatalogQuery) {
+      if (!db.get('SELECT 1 FROM project WHERE id = ?', projectId)) throw new NotFoundError('没有这个项目');
+      return projectFileCatalog(db, heldOf, projectId, dataDir, releasesDir, query, tuned('retention.ephemeralFileDays') * DAY_MS);
     },
 
     listProjectFiles(projectId: string): ProjectFileRow[] {
