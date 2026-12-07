@@ -34,7 +34,11 @@ test('客户端不在时开新轮次：旧轮次被叫停，新轮次在另一�
     return {pool,spec,box,page};
   }
   const firstCapture=await capture(0,first);
-  await b.host.runner.tail(first);const beforeHistory=await b.host.runner.eventSnapshot(first);assert.ok(beforeHistory.events.length>0,'Host已保留实际诊断历史');
+  // The raw INIT can be committed before the first displayable Worker event reaches the Host.
+  const beforeEvents = await until(async () => {
+    const { events } = await b.host.runner.eventSnapshot(first);
+    return events.some((event) => event.kind === 'text' && event.text === '在做') ? [...events] : undefined;
+  }, 'Host 已保留第一轮的 Worker 文本事件');
 
   // The second machine arrives, and the first one's client is killed: the round it was
   // watching goes out of contact, is judged lost after the grace period, and is continued
@@ -72,7 +76,7 @@ test('客户端不在时开新轮次：旧轮次被叫停，新轮次在另一�
   writeFileSync(release, '');
   await until(() => !isAlive(worker.pid!), 'Worker 自己退出');
   assert.equal(sameProcesses(old),true,'旧轮次退出前没有另起watch或Worker，pid和启动时刻都未变');
-  const oldHistory=await b.host.runner.eventSnapshot(b.host.ledger.getRun(first.id));for(const event of beforeHistory.events)assert.ok(oldHistory.events.some(kept=>JSON.stringify(kept)===JSON.stringify(event)),'旧source授权释放后仍保留Host已收到的诊断历史');
+  const oldHistory=await b.host.runner.eventSnapshot(b.host.ledger.getRun(first.id));for(const event of beforeEvents)assert.ok(oldHistory.events.some(kept=>JSON.stringify(kept)===JSON.stringify(event)),'旧source授权释放后仍保留Host已收到的诊断历史');
   assert.match(oldHistory.reason??'',/失联|释放|缺口|原始|已收到/,'不假装已释放旧raw仍然完整可读');
 
   // The Task goes on where it can: the second round is still the one to follow.
