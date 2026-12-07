@@ -44,8 +44,12 @@ export const WIKI_HELP = `tycho wiki：查看与运维本机的 Wiki 知识库
                              没有配置远端仓库时明确报告，退出码为 1
   tycho wiki migrate-v66 [--dry-run] [--json]
                              离线把账本从 v65 升到 v66（先停服务）：待提交提案按 v65 授权载入
-                             Git 或脱敏留证，收尾把页面索引与发布指针收敛到本次核验过的新提交；
-                             --dry-run 只列脱敏清单，不碰账本也不碰 Git
+                             Git 或脱敏留证，收尾把页面索引与发布指针收敛到本次核验过的新提交
+                             （只往前走，绝不回拨已发布的后续提交）；--dry-run 只列脱敏清单，
+                             不碰账本也不碰 Git
+                             退出码：0 表示预检完成、迁移完成或账本本就没有欠账；1 表示账本停在
+                             v65、这个账本不能迁移，或账本已是 v66 但收尾没做完（还没收敛的知识库
+                             写进报告的 convergence 与注意项）
   tycho wiki help            这段说明
 
 除 migrate-v66 外都要求主机在跑：Wiki 归它保管，第二个进程同时写同一份工作副本与索引会让
@@ -201,9 +205,14 @@ async function v66(cli: Cli, dryRun: boolean, json: boolean): Promise<number> {
       });
     if (json) cli.out(JSON.stringify(report, null, 2));
     else for (const line of migrate.formatV66MigrationReport(report)) cli.out(line);
-    // A pre-flight or a finished migration is a success; an abort (a remote that could not be
-    // verified keeps the ledger at v65) or a ledger this tool cannot migrate is not.
-    return report.status === 'planned' || report.status === 'done' || report.status === 'already_migrated' ? 0 : 1;
+    // A pre-flight or a completely finished migration is a success. An abort (a remote that could not
+    // be verified keeps the ledger at v65), a ledger this tool cannot migrate, and a run whose own
+    // convergence could not finish (`needs_convergence`: the schema is installed but a vault's index
+    // and published pointers still answer the old tree) are all not: an operator who scripts this
+    // must not read "the upgrade is done" from a zero.
+    const settled = report.status === 'planned' || report.status === 'done' || report.status === 'already_migrated';
+    if (!settled) cli.err('迁移没有完全收尾：修好上面说的问题后重跑 tycho wiki migrate-v66。');
+    return settled ? 0 : 1;
   } finally {
     ownership?.close();
   }

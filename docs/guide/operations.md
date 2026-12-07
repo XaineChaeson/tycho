@@ -163,9 +163,11 @@ v66 退役 Wiki 的 propose 审批流：删掉 `wiki_proposal` 表及其索引�
 
 **大账本先做离线预检。** `tycho wiki migrate-v66 --dry-run` 直接读数据目录里的账本与 Git，按 `(vault_id, path, created_at, id)` 枚举全部旧提案并打印脱敏清单，不碰账本也不碰 Git；确认后再跑 `tycho wiki migrate-v66` 执行同一套迁移并输出 JSON 报告。授权按 v65 模型逐条回填：原本只读的写 `[]`（绝不扩成可写），有显式前缀的保留非跨项目前缀并加上本项目房间，跨项目房间永远不授予。
 
-**执行完会自己收尾：** 迁移在 Git 里提交并核验了远端之后，还会把每个受影响知识库的页面索引与发布指针收敛到这次的新提交（复用服务自己的索引同步，只面向已核验的本地 HEAD，不再 fetch / push）。所以升级完不用等下一次巡检（默认 6 小时）——直接读就已是新页面。收尾被中断（例如进程在索引写回前退出）时，重跑 `tycho wiki migrate-v66` 会幂等补齐；确实全部收敛了，重跑返回 `already_migrated` 且账本一个字节都不动。收尾失败（例如仓库读不到）会写进报告的 `convergence` 与注意项，修好现场重跑即可。
+**执行完会自己收尾，而且只往前走：** 迁移在 Git 里提交并核验了远端之后，还会把每个受影响知识库的页面索引与发布指针收敛到这次的新提交（复用服务自己的索引同步，只面向已核验的本地 HEAD，不再 fetch / push）。所以升级完不用等下一次巡检（默认 6 小时）——直接读就已是新页面。收尾**绝不回拨**：升级之后照常写作发布的库，指针已经指在比迁移提交更新的提交上，重跑只会把它认成「已到位」，不会把索引和指针退回迁移当天（回拨会让新发布的页面从默认读和搜索里消失）。收尾被中断（例如进程在索引写回前退出）时，重跑 `tycho wiki migrate-v66` 会幂等补齐；确实没有欠账时，重跑返回 `already_migrated` 且账本一个字节都不动。
 
-**成功回执里的版本是落库版本：** `done` 的 JSON 报 `schema_version: 66`，并带上 `from_schema_version: 65`；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `65`（账本当时还是 v65），`already_migrated` 报 `66`。这些值与重开账本读到的 `setting.schema_version` 一致。
+**收尾没做完就不算成功：** 只要有知识库的索引或发布指针没能收敛（工作副本不在主机上、指针与迁移提交分叉、对象读不到），报告 `status` 是 `needs_convergence`，`tycho wiki migrate-v66` 退出码为 **1**，账本版本仍如实报 `"66"`；该库的细节写在 `convergence` 与注意项里。修好现场（例如把工作副本放回、修好仓库）后重跑即补齐。`status` 为 `planned` / `done` / `already_migrated` 时退出码为 0。
+
+**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报 `schema_version: 66`（`needs_convergence` 时 `from_schema_version` 首次为 `65`、重跑为 `66`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `65`（账本当时还是 v65），`already_migrated` 报 `66`。这些值与重开账本读到的 `setting.schema_version` 一致。
 
 **回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v66 账本，升级过的账本不是回退路径。
 

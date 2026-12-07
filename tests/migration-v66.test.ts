@@ -22,12 +22,18 @@
 //     writes anything when there is nothing left to converge;
 //   - a claimed commit whose `wiki_commit.parent_sha` stayed null, so history cannot be placed;
 //   - an `all_projects` vault refusing a project with no grant row its own room, which v65 allowed,
-//     or widening that right into a shared directory or another project's room.
+//     or widening that right into a shared directory or another project's room;
+//   - a convergence that rolls a vault backwards: a vault which published normally after the
+//     migration must keep its pointers, its index and its push receipt, and a run whose convergence
+//     cannot be finished must not report success to the operator who scripts it;
+//   - a push receipt carried to a remote the journal never verified it against;
+//   - a proposal with no project authorized though v65's approval entrance refused every one the
+//     console did not submit.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -37,6 +43,8 @@ import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import {
   WIKI_COMMIT_DDL, formatV66MigrationReport, planV66Migration, runV66Migration, type V66MigrationReport,
 } from '../service/migrate-v66.ts';
+import { runCli } from '../cli/main.ts';
+import { stage } from './cli-helpers.ts';
 
 const AT = '2026-12-20T00:00:00.000Z';
 const GIT_AUTHOR = ['-c', 'user.name=T', '-c', 'user.email=t@t'];
@@ -138,6 +146,8 @@ interface ProposalSeed {
   status?: 'pending' | 'applied' | 'rejected' | 'stale';
   applied_commit?: string | null;
   proposed_by?: string;
+  // Who submitted the proposal: v65 authorized a proposal with no project only when the console did.
+  source?: string;
 }
 
 function addProposal(w: World, seed: ProposalSeed, options: { unguarded?: boolean } = {}): void {
@@ -148,10 +158,11 @@ function addProposal(w: World, seed: ProposalSeed, options: { unguarded?: boolea
   if (options.unguarded === true) db.exec('PRAGMA foreign_keys = OFF');
   db.prepare(`INSERT INTO wiki_proposal
       (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit, base_mutation_version, branch_name, title, summary, new_content, rationale, status, applied_commit)
-    VALUES (?, ?, 'v', ?, ?, ?, ?, 'worker', ?, 1, NULL, ?, ?, ?, '', ?, ?)`)
+    VALUES (?, ?, 'v', ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, '', ?, ?)`)
     .run(
       seed.id, seed.created_at ?? AT, seed.project_id === undefined ? 'p' : seed.project_id,
-      seed.path.replace(/\.md$/i, ''), seed.path, seed.proposed_by ?? 'worker', seed.base_commit ?? w.head,
+      seed.path.replace(/\.md$/i, ''), seed.path, seed.proposed_by ?? 'worker', seed.source ?? 'worker',
+      seed.base_commit ?? w.head,
       seed.title ?? '标题 ' + seed.path, '', seed.content ?? `# 新 ${seed.path}\n\n改过的正文\n`,
       seed.status ?? 'pending', seed.applied_commit ?? null,
     );
@@ -640,4 +651,218 @@ test('a vault mounted on every project lets a project without a grant write its 
   assert.deepEqual([report.accounting.pushed, report.accounting.handled, report.accounting.redacted], [1, 0, 3]);
   assert.equal(readdirSync(join(migrationRoot(w), 'archive')).length, 3);
   assert.equal(git(w.repo, ['rev-list', '--count', 'HEAD']), '2', '只有一条授权通过的提交');
+});
+
+test('a proposal with no project is authorized only when the console submitted it', async (t) => {
+  // The failure this guards: v65's approval entrance refused a proposal with no project unless the
+  // console had submitted it ("该提议没有可核实的项目写权限"), because a row with no project has no
+  // write right to check it against — and the migration authorized every one of them. The
+  // `ON DELETE SET NULL` foreign key is how such a row appears: deleting a project blanked its
+  // pending proposals' `project_id` and left `source` alone.
+  const w = makeWorld(t);
+  addProposal(w, { id: 'no-project-1', path: 'env/a.md', project_id: null, source: 'worker', content: '# A\n\n没有项目\n' });
+  addProposal(w, { id: 'console-1', path: 'playbooks/b.md', project_id: null, source: 'console', content: '# B\n\n控制台写的\n' });
+  const report = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+
+  assert.equal(report.status, 'done');
+  const byPath = new Map(report.listing.map((row) => [row.path, row]));
+  const refused = byPath.get('env/a.md')!;
+  assert.equal(refused.outcome, 'unknown_authorization', '没有项目的非控制台提案不给写');
+  assert.equal(refused.authorized, false);
+  assert.match(refused.detail!, /没有可核实的写权限/);
+  const allowed = byPath.get('playbooks/b.md')!;
+  assert.equal(allowed.outcome, 'commit', '控制台提的没有项目的提案按 v65 规则通过');
+  assert.equal(allowed.pushed, true);
+  assert.equal(git(w.repo, ['show', 'HEAD:playbooks/b.md']), '# B\n\n控制台写的');
+  assert.equal(readdirSync(join(migrationRoot(w), 'archive')).length, 1, '只有被拒的那条脱敏留证');
+});
+
+test('a rerun never rolls back a vault that has published past the migration', async (t) => {
+  // The failure this guards: the convergence took its target from the migration's own record and read
+  // "the pointer is not my commit" as "the pointer is behind", so a vault that had published normally
+  // after the migration had its `published_commit`, its push receipt and its page index rolled back to
+  // the migration's commit — and the pages published since left the default read and the search.
+  const w = makeWorld(t);
+  addProposal(w, { id: 'roll-1', path: 'env/a.md', content: '# A\n\n迁移时的正文\n' });
+  const migrated = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(migrated.status, 'done');
+  const target = migrated.convergence[0]!.commit;
+  assert.equal(git(w.repo, ['rev-parse', 'HEAD']), target);
+
+  // The ordinary life of a vault afterwards: the owner writes another page through the service, and
+  // it is pushed.
+  const published = await (async (): Promise<string> => {
+    const { openLedger } = await import('../service/ledger.ts');
+    const ledger = openLedger(w.ledger, { log: () => {} });
+    try {
+      const written = await ledger.wiki.submitUpdate({
+        vault_id: 'v', path: 'projects/p/later.md', project_id: 'p',
+        new_content: '# 后来的页面\n\n迁移之后写的\n', proposed_by: 'owner', source: 'console',
+      }, { actor: 'owner' });
+      await ledger.wiki.pushVault('v', { actor: 'owner' });
+      return written.commit;
+    } finally {
+      ledger.close();
+    }
+  })();
+  assert.notEqual(published, target);
+  assert.equal(git(w.repo, ['rev-parse', 'HEAD']), published, '两步都落在新提交上');
+  const pointers = () => read<{ published_commit: string; last_pushed_commit: string | null }>(w.ledger,
+    'SELECT published_commit, last_pushed_commit FROM wiki_vault WHERE id = ?', 'v')[0]!;
+  assert.deepEqual([pointers().published_commit, pointers().last_pushed_commit], [published, published]);
+
+  // A rerun has nothing left to do: this vault is past the migration's commit, not behind it. The
+  // ledger is compared before anything else opens it: a read-only connection to a WAL database
+  // creates its `-shm`, which is the reader's own side effect and not the run's.
+  const settled = ledgerBytes(w.ledger);
+  const again = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(ledgerBytes(w.ledger), settled, '没有欠账的重跑一个字节都不写');
+  assert.equal(again.status, 'already_migrated');
+  assert.deepEqual(again.convergence.map((entry) => entry.action), ['already_converged']);
+  assert.equal(again.convergence[0]!.index_pages, PAGES.length + 1, '已收敛的报告也要给真实页数');
+  assert.deepEqual([pointers().published_commit, pointers().last_pushed_commit], [published, published], '绝不回拨');
+
+  // And the default read and the search still answer the later page.
+  const { openLedger } = await import('../service/ledger.ts');
+  const reading = openLedger(w.ledger, { log: () => {} });
+  try {
+    const page = await reading.wiki.readPage('v', 'projects/p/later');
+    assert.match(page.body, /迁移之后写的/);
+    assert.equal(page.commit_sha, published);
+    assert.equal(reading.wiki.searchPages({ query: '迁移之后写的' }).length > 0, true);
+  } finally {
+    reading.close();
+  }
+
+  // A receipt rolled back on its own — the receipt behind while the publication is ahead — is not an
+  // excuse to move anything else either.
+  {
+    using conn = new DatabaseSync(w.ledger);
+    conn.prepare('UPDATE wiki_vault SET last_pushed_commit = ? WHERE id = ?').run(target, 'v');
+  }
+  const receiptBehind = ledgerBytes(w.ledger);
+  const afterReceipt = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(ledgerBytes(w.ledger), receiptBehind, '不欠账就一个字节都不写');
+  assert.equal(afterReceipt.status, 'already_migrated');
+  assert.deepEqual(afterReceipt.convergence.map((entry) => entry.action), ['already_converged']);
+  assert.equal(pointers().published_commit, published, '发布指针不因为回执落后而倒退');
+  assert.equal(read<{ commit_sha: string }>(w.ledger, "SELECT commit_sha FROM wiki_page WHERE path = 'projects/p/later.md'")[0]!.commit_sha,
+    published, '页面索引也不倒退');
+});
+
+test('a push receipt is only restored for the destination the journal verified', async (t) => {
+  // The failure this guards: the journal said "pushed", and the convergence carried that receipt to
+  // whatever remote the vault names today — so a vault rebound to another remote would claim a push
+  // nobody verified against it.
+  const w = makeWorld(t);
+  addProposal(w, { id: 'scope-1', path: 'env/a.md', content: '# A\n\n作用域\n' });
+  const migrated = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  const target = migrated.convergence[0]!.commit;
+  const vault = () => read<{ last_pushed_commit: string | null }>(w.ledger,
+    'SELECT last_pushed_commit FROM wiki_vault WHERE id = ?', 'v')[0]!;
+
+  // The control: the vault still names the destination the push was verified against, so the receipt
+  // the ledger lost is restored from the journal's proof.
+  {
+    using conn = new DatabaseSync(w.ledger);
+    conn.prepare("UPDATE wiki_vault SET last_pushed_commit = NULL WHERE id = 'v'").run();
+  }
+  const restored = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(restored.status, 'done');
+  assert.deepEqual(restored.convergence.map((entry) => [entry.action, entry.push_recorded]), [['converged', true]]);
+  assert.equal(vault().last_pushed_commit, target);
+
+  // The same state after a rebind: the old proof says nothing about the new destination, so no
+  // receipt is invented for it.
+  const elsewhere = join(w.dir, 'elsewhere.git');
+  git(w.dir, ['init', '--bare', '-q', elsewhere]);
+  {
+    using conn = new DatabaseSync(w.ledger);
+    conn.prepare("UPDATE wiki_vault SET last_pushed_commit = NULL, remote_url = ? WHERE id = 'v'").run(pathToFileURL(elsewhere).href);
+  }
+  const rebound = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(rebound.status, 'already_migrated', '换远端不改索引，也没有回执可写');
+  assert.deepEqual(rebound.convergence.map((entry) => [entry.action, entry.push_recorded]), [['already_converged', false]]);
+  assert.equal(vault().last_pushed_commit, null, '换了远端就不认旧 journal 的回执');
+});
+
+test('an unfinished convergence is not a success, and the CLI exits non-zero for it', async (t) => {
+  // The failure this guards: a v66 ledger whose vault cannot be converged — its working copy is gone,
+  // or its pointers cannot be resolved — was reported as `already_migrated` with exit code 0, so an
+  // operator scripting the upgrade read success while a project's default read still answered the
+  // pre-migration tree.
+  const w = makeWorld(t);
+  addProposal(w, { id: 'late-1', path: 'env/a.md', content: '# A\n\n还没收尾\n' });
+  const migrated = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(migrated.status, 'done');
+  const target = migrated.convergence[0]!.commit;
+  // An owed convergence: the pointers are back at the commit the migration started from.
+  {
+    using conn = new DatabaseSync(w.ledger);
+    conn.prepare("UPDATE wiki_vault SET published_commit = ?, last_pushed_commit = NULL WHERE id = 'v'").run(w.head);
+  }
+
+  // The real CLI an operator runs, against a copy of this ledger: the same report, and its exit code.
+  // Everything below reads and writes that copy — the CLI converges the ledger in the data directory
+  // it was pointed at, which is the whole point of the command.
+  const s = stage(t);
+  mkdirSync(s.dataDir, { recursive: true });
+  const live = join(s.dataDir, 'ledger.db');
+  copyFileSync(w.ledger, live);
+  const run = async (): Promise<{ code: number; report: V66MigrationReport }> => {
+    const from = s.out.length;
+    const code = await runCli(['wiki', 'migrate-v66', '--json'], s.cli);
+    return { code, report: JSON.parse(s.out.slice(from).join('\n')) as V66MigrationReport };
+  };
+  const pointer = (): string | null => read<{ published_commit: string }>(live, 'SELECT published_commit FROM wiki_vault WHERE id = ?', 'v')[0]!.published_commit;
+
+  const moved = w.repo + '.away';
+  renameSync(w.repo, moved);
+  try {
+    const frozen = await run();
+    assert.equal(frozen.code, 1, '收尾没做完就不是成功，退出码不能是 0');
+    assert.equal(frozen.report.status, 'needs_convergence');
+    assert.equal(frozen.report.schema_version, '66', '账本版本仍如实报');
+    assert.equal(frozen.report.from_schema_version, '66');
+    assert.deepEqual(frozen.report.convergence.map((entry) => entry.action), ['unavailable']);
+    assert.match(frozen.report.warnings.join('\n'), /没能收敛/);
+  } finally {
+    renameSync(moved, w.repo);
+  }
+
+  // The working copy back: the owed convergence is finished and the command is a success again.
+  const finished = await run();
+  assert.equal(finished.code, 0, finished.report.warnings.join('\n'));
+  assert.equal(finished.report.status, 'done');
+  assert.deepEqual(finished.report.convergence.map((entry) => entry.action), ['converged']);
+  assert.equal(pointer(), target);
+
+  // A pointer that is *ahead* still needs Git to prove it, so a missing working copy is still owed
+  // work rather than a silent success — and the ledger alone settles only the exact state.
+  const published = await (async (): Promise<string> => {
+    const { openLedger } = await import('../service/ledger.ts');
+    const ledger = openLedger(live, { log: () => {} });
+    try {
+      return (await ledger.wiki.submitUpdate({
+        vault_id: 'v', path: 'projects/p/later.md', project_id: 'p',
+        new_content: '# 后来的页面\n\n再写一段\n', proposed_by: 'owner', source: 'console',
+      }, { actor: 'owner' })).commit;
+    } finally {
+      ledger.close();
+    }
+  })();
+  renameSync(w.repo, moved);
+  try {
+    const ahead = await run();
+    assert.equal(ahead.code, 1, '指针领先也要 Git 验祖先，工作副本不在就仍是欠账');
+    assert.equal(ahead.report.status, 'needs_convergence');
+    assert.deepEqual(ahead.report.convergence.map((entry) => entry.action), ['unavailable']);
+  } finally {
+    renameSync(moved, w.repo);
+  }
+  const settled = await run();
+  assert.equal(settled.code, 0);
+  assert.equal(settled.report.status, 'already_migrated', '追认已经领先的发布，不回拨');
+  assert.deepEqual(settled.report.convergence.map((entry) => entry.action), ['already_converged']);
+  assert.equal(pointer(), published);
 });
