@@ -1,6 +1,6 @@
 // Orthogonal Indented Delegation Hierarchy Tree:
-// Project Root Controller -> Domain Leads -> Parent Works -> Child Tasks / Independent Reviews.
-// Synchronized with the same Right Inspector (`selectedTaskId` / `?task=`).
+// Agent Lead -> Sub-leads -> Parent Works -> Child Tasks / Independent Reviews.
+// Flat borderless surfaces with single ultra-fine 1px hairlines (zero nested card chrome).
 import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { taskStateLabel } from '@shared/labels.ts';
@@ -23,19 +23,19 @@ interface LeadBranch {
   nodes: TreeNode[];
 }
 
-interface ProjectBranch {
-  projectId: string;
-  projectName: string;
+interface AgentBranch {
+  agentId: string;
+  agentName: string;
   leads: LeadBranch[];
   totalCount: number;
 }
 
 function buildHierarchy(
   tasks: readonly Task[],
-  projectById: ReadonlyMap<string, Project>,
+  agentById: ReadonlyMap<string, Project>,
   rootLabel: string,
   unassignedLabel: string,
-): ProjectBranch[] {
+): AgentBranch[] {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const childrenByParent = new Map<string, Task[]>();
 
@@ -77,20 +77,20 @@ function buildHierarchy(
   };
 
   const roots = tasks.filter((task) => !attachedIds.has(task.id));
-  const byProject = new Map<string, Task[]>();
+  const byAgent = new Map<string, Task[]>();
   for (const root of roots) {
-    const pid = root.project_id ?? '__global__';
-    const bucket = byProject.get(pid);
+    const aid = root.project_id ?? '__global__';
+    const bucket = byAgent.get(aid);
     if (bucket) bucket.push(root);
-    else byProject.set(pid, [root]);
+    else byAgent.set(aid, [root]);
   }
 
-  const out: ProjectBranch[] = [];
-  for (const [pid, projRoots] of byProject) {
-    const project = projectById.get(pid);
-    const projectName = project?.name ?? unassignedLabel;
+  const out: AgentBranch[] = [];
+  for (const [aid, agentRoots] of byAgent) {
+    const agent = agentById.get(aid);
+    const agentName = agent?.name ?? unassignedLabel;
     const byLead = new Map<string, { label: string; isRoot: boolean; tasks: Task[] }>();
-    for (const root of projRoots) {
+    for (const root of agentRoots) {
       const lid = root.lead_id ?? '__root__';
       const label = root.lead_name || rootLabel;
       const entry = byLead.get(lid);
@@ -111,8 +111,8 @@ function buildHierarchy(
       list.reduce((sum, n) => sum + 1 + countNodes(n.children), 0);
 
     out.push({
-      projectId: pid,
-      projectName,
+      agentId: aid,
+      agentName,
       leads,
       totalCount: leads.reduce((sum, l) => sum + countNodes(l.nodes), 0),
     });
@@ -178,7 +178,7 @@ function TreeTaskRow({
       </div>
 
       {children.length > 0 ? (
-        <div className="ml-4 flex flex-col gap-0.5 border-l border-[var(--border-subtle)] pl-2.5 pt-0.5">
+        <div className="ml-4 flex flex-col gap-0.5 border-l border-[var(--border-subtle)] pt-0.5 pl-2.5">
           {children.map((child) => (
             <TreeTaskRow
               key={child.task.id}
@@ -196,12 +196,12 @@ function TreeTaskRow({
 
 export function DelegationTree({
   tasks,
-  projectById,
+  agentById,
   selectedTaskId,
   onSelectTask,
 }: {
   tasks: readonly Task[];
-  projectById: ReadonlyMap<string, Project>;
+  agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
 }) {
@@ -209,8 +209,8 @@ export function DelegationTree({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   const branches = useMemo(
-    () => buildHierarchy(tasks, projectById, t('v1.dispatch.treeRootLead'), t('v1.dispatch.unassignedProject')),
-    [tasks, projectById, t],
+    () => buildHierarchy(tasks, agentById, t('v1.dispatch.treeRootLead'), t('v1.dispatch.unassignedProject')),
+    [tasks, agentById, t],
   );
 
   function toggleGroup(key: string): void {
@@ -233,28 +233,25 @@ export function DelegationTree({
   }
 
   return (
-    <div data-slot="v1-delegation-tree" className="flex flex-col gap-3 p-4">
+    <div data-slot="v1-delegation-tree" className="divide-y divide-[var(--border-subtle)]">
       {branches.map((branch) => {
-        const isClosed = collapsed.has(branch.projectId);
+        const isClosed = collapsed.has(branch.agentId);
         return (
-          <section
-            key={branch.projectId}
-            className="rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
-          >
+          <section key={branch.agentId} className="px-4 py-3">
             <button
               type="button"
               aria-expanded={!isClosed}
-              onClick={() => toggleGroup(branch.projectId)}
-              className="flex h-9 w-full cursor-pointer items-center gap-2 px-3 text-left transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]"
+              onClick={() => toggleGroup(branch.agentId)}
+              className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-v1-sm)] px-1.5 text-left transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]"
             >
               {isClosed ? (
                 <ChevronRight className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
               ) : (
                 <ChevronDown className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
               )}
-              <ProjectMark name={branch.projectName} className="size-4 rounded-[3px] text-[10px]" />
+              <ProjectMark name={branch.agentName} className="size-4 rounded-[3px] text-[10px]" />
               <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--fg-primary)]">
-                {branch.projectName}
+                {branch.agentName}
               </span>
               <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                 {branch.totalCount}
@@ -262,7 +259,7 @@ export function DelegationTree({
             </button>
 
             {!isClosed ? (
-              <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] px-3 py-2.5">
+              <div className="mt-2 flex flex-col gap-3 pl-3">
                 {branch.leads.map((lead) => (
                   <div key={lead.id} className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5 pl-1 text-[11px] font-medium text-[var(--fg-tertiary)]">

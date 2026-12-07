@@ -77,7 +77,7 @@ export default function V1ProjectWorkPage() {
           </V1Button>
         </div>
         <Link
-          to={`/v1/dispatch?project=${encodeURIComponent(projectId)}`}
+          to={`/v1/dispatch?agent=${encodeURIComponent(projectId)}`}
           className="text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           {t('v1.dispatch.title')}
@@ -86,7 +86,7 @@ export default function V1ProjectWorkPage() {
 
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-4">
         {subview === 'triggers' ? (
-          <ProjectTriggers projectId={projectId} projectName={project?.name ?? t('project.defaultTitle')} />
+          <ProjectTriggers projectId={projectId} projectName={project?.name ?? t('v1.project.defaultTitle')} />
         ) : subview === 'graph' ? (
           <ProjectDispatchGraph
             project={project}

@@ -1,14 +1,16 @@
 // Right Properties & Outline Pane (`280px`).
 // Auto-expanded at >= 1920px, auto-collapsed at 1280–1919px with toolbar toggle button.
-// Displays Markdown document outline, file metadata, retention policy, and task/diff provenance.
+// Features a 40px header aligned flush with the catalog and preview toolbars, an editorial
+// left-rail guide for the document outline, and crisp borderless key-value typography.
 import { ExternalLink, FileDiff, ListTree } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { formatResetCountdown } from '@/components/account-quota-popover';
 import { formatFileSize } from '@/components/project-files';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { V1Badge, V1SectionLabel } from '../primitives.tsx';
+import { V1SectionLabel } from '../primitives.tsx';
 import type { ProjectFileCatalogItem } from '../types.ts';
 import type { OutlineHeading } from './preview-stage.tsx';
 import { inferMimeFromName } from './use-file-catalog.ts';
@@ -16,11 +18,14 @@ import { inferMimeFromName } from './use-file-catalog.ts';
 export function FilesPropertiesPane({
   item,
   outline,
+  hasCodeSources = false,
 }: {
   item: ProjectFileCatalogItem | null;
   outline: readonly OutlineHeading[];
+  hasCodeSources?: boolean;
 }) {
   const { locale, t } = useI18n();
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
 
   if (!item) return null;
 
@@ -40,21 +45,22 @@ export function FilesPropertiesPane({
           ? t('v1.files.statusInvalid')
           : t('v1.files.statusMissing');
 
-  const availabilityTone = item.availability === 'local'
-    ? 'success'
+  const availabilityDotClass = item.availability === 'local'
+    ? 'bg-[var(--state-success)]'
     : item.availability === 'not_retrieved'
-      ? 'waiting'
-      : 'failed';
+      ? 'bg-[var(--state-waiting)]'
+      : 'bg-[var(--state-failed)]';
 
   const expiry = item.is_ephemeral && item.expires_at ? formatResetCountdown(item.expires_at) : null;
   const mime = item.mime ?? inferMimeFromName(item.name);
 
-  function scrollToHeading(text: string): void {
+  function scrollToHeading(heading: OutlineHeading): void {
+    setActiveHeadingId(heading.id);
     const stage = document.querySelector('[data-slot="v1-files-preview"]');
     if (!stage) return;
     const nodes = stage.querySelectorAll('h1, h2, h3, h4');
     for (const node of nodes) {
-      if (node.textContent?.trim() === text) {
+      if (node.textContent?.trim() === heading.text) {
         node.scrollIntoView({ behavior: 'smooth', block: 'start' });
         break;
       }
@@ -67,40 +73,55 @@ export function FilesPropertiesPane({
       aria-label={t('v1.files.propsTitle')}
       className="flex h-full w-[280px] min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
-      <div className="flex h-10 flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-3.5">
+      {/* Fixed 40px (`h-10`) header aligned pixel-for-pixel with left search header & center toolbar */}
+      <div
+        data-slot="v1-properties-toolbar"
+        className="flex h-10 flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-5"
+      >
         <ListTree className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
-        <h2 className="text-xs font-semibold text-[var(--fg-primary)]">{t('v1.files.propsTitle')}</h2>
+        <h2 className="text-xs font-medium text-[var(--fg-primary)]">{t('v1.files.propsTitle')}</h2>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-3.5 text-xs">
-        {/* Document Outline */}
-        <section className="flex flex-col gap-1.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto [scrollbar-gutter:stable] p-5 text-xs">
+        {/* Document Outline with subtle vertical left indicator line */}
+        <section className="flex flex-col gap-2.5">
           <V1SectionLabel>{t('v1.files.propsOutline')}</V1SectionLabel>
           {outline.length > 0 ? (
-            <ul className="flex flex-col gap-0.5">
-              {outline.map((heading) => (
-                <li key={heading.id}>
-                  <button
-                    type="button"
-                    onClick={() => scrollToHeading(heading.text)}
-                    style={{ paddingLeft: `${Math.max(0, heading.level - 1) * 10 + 6}px` }}
-                    className="w-full cursor-pointer truncate rounded-[var(--radius-v1-xs)] py-1 pr-2 text-left text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                    title={heading.text}
-                  >
-                    {heading.text}
-                  </button>
-                </li>
-              ))}
+            <ul className="flex flex-col border-l border-[var(--border-subtle)]">
+              {outline.map((heading, idx) => {
+                const isActive = activeHeadingId ? activeHeadingId === heading.id : idx === 0;
+                const indentPx = Math.max(0, heading.level - 1) * 10 + 12;
+                return (
+                  <li key={heading.id}>
+                    <button
+                      type="button"
+                      onClick={() => scrollToHeading(heading)}
+                      style={{ paddingLeft: `${indentPx}px` }}
+                      className={cn(
+                        '-ml-px block w-full cursor-pointer truncate border-l py-1 pr-2 text-left text-xs transition-[border-color,color] duration-[75ms]',
+                        isActive
+                          ? 'border-[var(--fg-primary)] font-medium text-[var(--fg-primary)]'
+                          : heading.level <= 2
+                            ? 'border-transparent text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]'
+                            : 'border-transparent text-[var(--fg-tertiary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-secondary)]',
+                      )}
+                      title={heading.text}
+                    >
+                      {heading.text}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.files.propsNoOutline')}</p>
           )}
         </section>
 
-        {/* File Properties */}
-        <section className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-4">
+        {/* Clean Key-Value File Properties (borderless typography) */}
+        <section className="flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5">
           <V1SectionLabel>{t('v1.files.propsMeta')}</V1SectionLabel>
-          <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-y-2 text-xs">
+          <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 gap-y-2.5 text-xs">
             <dt className="text-[var(--fg-tertiary)]">{t('v1.files.propsKind')}</dt>
             <dd className="truncate text-[var(--fg-primary)]">{sourceLabel}</dd>
 
@@ -115,20 +136,21 @@ export function FilesPropertiesPane({
             ) : null}
 
             <dt className="text-[var(--fg-tertiary)]">{t('v1.files.propsRetention')}</dt>
-            <dd className="flex flex-wrap items-center gap-1">
-              <V1Badge tone={item.is_ephemeral ? 'waiting' : 'neutral'}>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              <span className={cn(item.is_ephemeral ? 'text-[var(--state-waiting)]' : 'text-[var(--fg-primary)]')}>
                 {item.is_ephemeral ? t('v1.files.retentionTemporary') : t('v1.files.retentionProject')}
-              </V1Badge>
+              </span>
               {expiry ? (
-                <span className="font-mono text-[10px] text-[var(--state-waiting)] tabular-nums">
-                  {t('v1.files.expiresIn', { time: expiry })}
+                <span className="font-mono text-[10.5px] text-[var(--state-waiting)] tabular-nums">
+                  · {t('v1.files.expiresIn', { time: expiry })}
                 </span>
               ) : null}
             </dd>
 
             <dt className="text-[var(--fg-tertiary)]">{t('v1.files.propsAvailability')}</dt>
-            <dd>
-              <V1Badge tone={availabilityTone}>{availabilityLabel}</V1Badge>
+            <dd className="flex items-center gap-1.5 text-[var(--fg-primary)]">
+              <span aria-hidden="true" className={cn('size-1.5 flex-none rounded-full', availabilityDotClass)} />
+              <span>{availabilityLabel}</span>
             </dd>
 
             <dt className="text-[var(--fg-tertiary)]">{t('v1.files.propsCreated')}</dt>
@@ -140,17 +162,17 @@ export function FilesPropertiesPane({
             </dd>
           </dl>
           {item.summary ? (
-            <p className="mt-1 rounded-[var(--radius-v1-sm)] bg-[var(--surface-primary)] p-2 text-xs text-[var(--fg-secondary)] wrap-anywhere">
+            <p className="mt-1 border-l-2 border-[var(--border-subtle)] pl-3 text-xs leading-5 text-[var(--fg-secondary)] wrap-anywhere">
               {item.summary}
             </p>
           ) : null}
         </section>
 
-        {/* Provenance & Direct Links */}
+        {/* Provenance & Direct Links (adapts to direct vs repo-backed agents) */}
         {item.task_id ? (
-          <section className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-4">
+          <section className="flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5">
             <V1SectionLabel>{t('v1.files.propsSource')}</V1SectionLabel>
-            <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-y-2 text-xs">
+            <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 gap-y-2 text-xs">
               {item.task_title ? (
                 <>
                   <dt className="text-[var(--fg-tertiary)]">{t('v1.files.propsTask')}</dt>
@@ -168,27 +190,23 @@ export function FilesPropertiesPane({
                 </>
               ) : null}
             </dl>
-            <div className="mt-1 flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1">
               <Link
                 to={`/v1/dispatch?task=${encodeURIComponent(item.task_id)}`}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline',
-                  'transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]',
-                )}
+                className="inline-flex h-7 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.files.propsOpenInspector')}</span>
               </Link>
-              <Link
-                to={`/task/${encodeURIComponent(item.task_id)}`}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline',
-                  'transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]',
-                )}
-              >
-                <FileDiff className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.files.propsOpenDiff')}</span>
-              </Link>
+              {hasCodeSources ? (
+                <Link
+                  to={`/task/${encodeURIComponent(item.task_id)}`}
+                  className="inline-flex h-7 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                >
+                  <FileDiff className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
+                  <span>{t('v1.files.propsOpenDiff')}</span>
+                </Link>
+              ) : null}
             </div>
           </section>
         ) : null}

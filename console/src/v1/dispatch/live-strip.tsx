@@ -1,6 +1,7 @@
-// Single-row Live Status Strip for Global Dispatch Command Center.
-// Clickable metric filters (`tabular-nums`) + conditional anomaly pills (shown ONLY when genuinely > 0).
-import { AlertTriangle, Clock, PauseCircle, Play, Server, ShieldAlert } from 'lucide-react';
+// Inline live status metrics + single highest-priority anomaly pill for the unified 48px
+// Global Dispatch top bar. Eliminates the dedicated 40px status bar from Batch 1 so the top
+// chrome stays strictly <= 80px total (`48px` top bar + `32px` collapsed quota summary strip).
+import { AlertTriangle, PauseCircle, ShieldAlert } from 'lucide-react';
 import { Link } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -23,7 +24,15 @@ export interface LiveStripMetrics {
   launchingRuns: number;
 }
 
-export function LiveStatusStrip({
+interface AnomalyItem {
+  key: string;
+  label: string;
+  tone: 'failed' | 'waiting' | 'running' | 'neutral';
+  to?: string;
+  filter?: DispatchStatusFilter;
+}
+
+export function DispatchInlineMetrics({
   metrics,
   activeFilter,
   onSelectFilter,
@@ -38,134 +47,189 @@ export function LiveStatusStrip({
     onSelectFilter(activeFilter === target ? 'all' : target);
   };
 
-  const pillClass = (active: boolean) => cn(
-    'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] border px-2 text-xs whitespace-nowrap',
-    'transition-[background-color,border-color,color] duration-[75ms]',
+  const metricBtnClass = (active: boolean) => cn(
+    'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-xs whitespace-nowrap',
+    'transition-[background-color,color] duration-[75ms]',
     active
-      ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
-      : 'border-transparent bg-transparent text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+      ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+      : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+  );
+
+  // Collect genuine active anomalies in strict priority order and surface AT MOST ONE restrained pill.
+  const anomalies: AnomalyItem[] = [];
+  if (metrics.reloginAccounts > 0) {
+    anomalies.push({
+      key: 'relogin',
+      label: t('v1.dispatch.anomalyRelogin', { count: metrics.reloginAccounts }),
+      tone: 'failed',
+      to: '/v1/compute',
+    });
+  }
+  if (metrics.degraded) {
+    anomalies.push({
+      key: 'degraded',
+      label: t('v1.dispatch.anomalyDegraded'),
+      tone: 'failed',
+    });
+  }
+  if (metrics.paused) {
+    anomalies.push({
+      key: 'paused',
+      label: t('v1.dispatch.anomalyPaused'),
+      tone: 'waiting',
+      to: '/v1/system',
+    });
+  }
+  if (metrics.needsVerification > 0) {
+    anomalies.push({
+      key: 'verify',
+      label: t('v1.dispatch.anomalyVerify', { count: metrics.needsVerification }),
+      tone: 'waiting',
+      filter: 'verify',
+    });
+  }
+  if (metrics.offlineMachines > 0) {
+    anomalies.push({
+      key: 'offline',
+      label: t('v1.dispatch.anomalyOffline', { count: metrics.offlineMachines }),
+      tone: 'neutral',
+      to: '/v1/compute?tab=machines',
+    });
+  }
+  if (metrics.launchingRuns > 0) {
+    anomalies.push({
+      key: 'launching',
+      label: t('v1.dispatch.anomalyLaunching', { count: metrics.launchingRuns }),
+      tone: 'running',
+    });
+  }
+
+  const primaryAnomaly = anomalies[0] ?? null;
+  const anomalyTooltip = anomalies.length > 1
+    ? anomalies.map((a) => a.label).join(' · ')
+    : primaryAnomaly?.label;
+
+  const anomalyToneClass = (tone: AnomalyItem['tone']) => cn(
+    'inline-flex h-5 items-center gap-1 rounded-full px-2 text-[11px] font-medium whitespace-nowrap tabular-nums transition-opacity duration-[75ms] hover:opacity-85',
+    tone === 'failed'
+      ? 'bg-[var(--state-failed-soft)] text-[var(--state-failed)]'
+      : tone === 'waiting'
+        ? 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]'
+        : tone === 'running'
+          ? 'bg-[var(--state-running-soft)] text-[var(--state-running)]'
+          : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)]',
   );
 
   return (
     <div
-      data-slot="v1-live-strip"
-      className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5"
+      data-slot="v1-inline-metrics"
+      className="hidden min-w-0 items-center gap-0.5 overflow-hidden text-xs shell:flex"
     >
-      {/* Left: Clickable core live status counters */}
-      <div className="flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          aria-pressed={activeFilter === 'running'}
-          onClick={() => toggle('running')}
-          className={pillClass(activeFilter === 'running')}
-        >
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--state-running)]" />
-          <span>{t('v1.dispatch.stripRunning')}</span>
-          <span className="font-mono font-semibold text-[var(--fg-primary)] tabular-nums">{metrics.running}</span>
-        </button>
+      <button
+        type="button"
+        aria-pressed={activeFilter === 'running'}
+        onClick={() => toggle('running')}
+        className={metricBtnClass(activeFilter === 'running')}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            'size-1.5 flex-none rounded-full',
+            metrics.running > 0 ? 'bg-[var(--state-running)]' : 'bg-[var(--fg-faint)]',
+          )}
+        />
+        <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">{metrics.running}</span>
+        <span>{t('v1.dispatch.stripRunning')}</span>
+      </button>
 
-        <button
-          type="button"
-          aria-pressed={activeFilter === 'queued'}
-          onClick={() => toggle('queued')}
-          className={pillClass(activeFilter === 'queued')}
-        >
-          <Play className="size-3 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
-          <span>{t('v1.dispatch.stripQueued')}</span>
-          <span className="font-mono font-semibold text-[var(--fg-primary)] tabular-nums">{metrics.queued}</span>
-        </button>
+      <span aria-hidden="true" className="text-[var(--fg-faint)]">·</span>
 
-        <button
-          type="button"
-          aria-pressed={activeFilter === 'attention'}
-          onClick={() => toggle('attention')}
-          className={pillClass(activeFilter === 'attention')}
-        >
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--state-waiting)]" />
-          <span>{t('v1.dispatch.stripAttention')}</span>
-          <span className="font-mono font-semibold text-[var(--fg-primary)] tabular-nums">{metrics.attention}</span>
-        </button>
+      <button
+        type="button"
+        aria-pressed={activeFilter === 'attention'}
+        onClick={() => toggle('attention')}
+        className={metricBtnClass(activeFilter === 'attention')}
+      >
+        <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">{metrics.attention}</span>
+        <span>{t('v1.dispatch.stripAttention')}</span>
+      </button>
 
-        <button
-          type="button"
-          aria-pressed={activeFilter === 'scheduled'}
-          onClick={() => toggle('scheduled')}
-          className={pillClass(activeFilter === 'scheduled')}
-        >
-          <Clock className="size-3 text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-hidden="true" />
-          <span>{t('v1.dispatch.stripScheduled')}</span>
-          <span className="font-mono font-semibold text-[var(--fg-primary)] tabular-nums">{metrics.scheduled}</span>
-        </button>
-
-        <span aria-hidden="true" className="mx-1 h-3.5 w-px bg-[var(--border-subtle)]" />
-
-        <Link
-          to="/v1/compute?tab=machines"
-          className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-        >
-          <Server className="size-3 text-[var(--state-success)]" strokeWidth={1.75} aria-hidden="true" />
-          <span>{t('v1.dispatch.stripMachines')}</span>
-          <span className="font-mono font-semibold text-[var(--fg-primary)] tabular-nums">
-            {metrics.onlineMachines}/{metrics.totalMachines}
-          </span>
-        </Link>
-      </div>
-
-      {/* Right: Conditional anomaly pills — strictly omitted when count === 0 */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {metrics.reloginAccounts > 0 ? (
-          <Link
-            to="/v1/compute"
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2 text-[11px] font-medium text-[var(--state-failed)] no-underline hover:opacity-85 tabular-nums"
-          >
-            <ShieldAlert className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('v1.dispatch.anomalyRelogin', { count: metrics.reloginAccounts })}</span>
-          </Link>
-        ) : null}
-
-        {metrics.degraded ? (
-          <span className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2 text-[11px] font-medium text-[var(--state-failed)]">
-            <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('v1.dispatch.anomalyDegraded')}</span>
-          </span>
-        ) : null}
-
-        {metrics.paused ? (
-          <Link
-            to="/v1/system"
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-2 text-[11px] font-medium text-[var(--state-waiting)] no-underline hover:opacity-85"
-          >
-            <PauseCircle className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('v1.dispatch.anomalyPaused')}</span>
-          </Link>
-        ) : null}
-
-        {metrics.needsVerification > 0 ? (
+      {metrics.queued > 0 ? (
+        <>
+          <span aria-hidden="true" className="text-[var(--fg-faint)]">·</span>
           <button
             type="button"
-            onClick={() => toggle('verify')}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-2 text-[11px] font-medium text-[var(--state-waiting)] hover:opacity-85 tabular-nums"
+            aria-pressed={activeFilter === 'queued'}
+            onClick={() => toggle('queued')}
+            className={metricBtnClass(activeFilter === 'queued')}
           >
-            <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>{t('v1.dispatch.anomalyVerify', { count: metrics.needsVerification })}</span>
+            <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">{metrics.queued}</span>
+            <span>{t('v1.dispatch.stripQueued')}</span>
           </button>
-        ) : null}
+        </>
+      ) : null}
 
-        {metrics.offlineMachines > 0 ? (
-          <Link
-            to="/v1/compute?tab=machines"
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-2 text-[11px] font-medium text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)] tabular-nums"
+      {metrics.scheduled > 0 ? (
+        <>
+          <span aria-hidden="true" className="hidden text-[var(--fg-faint)] wide:inline">·</span>
+          <button
+            type="button"
+            aria-pressed={activeFilter === 'scheduled'}
+            onClick={() => toggle('scheduled')}
+            className={cn(metricBtnClass(activeFilter === 'scheduled'), 'hidden wide:inline-flex')}
           >
-            <span>{t('v1.dispatch.anomalyOffline', { count: metrics.offlineMachines })}</span>
-          </Link>
-        ) : null}
+            <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">{metrics.scheduled}</span>
+            <span>{t('v1.dispatch.stripScheduled')}</span>
+          </button>
+        </>
+      ) : null}
 
-        {metrics.launchingRuns > 0 ? (
-          <span className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-running-soft)] px-2 text-[11px] font-medium text-[var(--state-running)] tabular-nums">
-            <span>{t('v1.dispatch.anomalyLaunching', { count: metrics.launchingRuns })}</span>
-          </span>
-        ) : null}
-      </div>
+      <span aria-hidden="true" className="text-[var(--fg-faint)]">·</span>
+
+      <Link
+        to="/v1/compute?tab=machines"
+        className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-xs text-[var(--fg-secondary)] no-underline whitespace-nowrap transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+      >
+        <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">
+          {metrics.onlineMachines}/{metrics.totalMachines}
+        </span>
+        <span>{t('v1.dispatch.stripMachines')}</span>
+      </Link>
+
+      {/* At most ONE restrained anomaly pill, strictly omitted when healthy */}
+      {primaryAnomaly ? (
+        <span data-dispatch-metric="anomaly" className="ml-1.5 hidden wide:inline-flex">
+          {primaryAnomaly.to ? (
+            <Link
+              to={primaryAnomaly.to}
+              title={anomalyTooltip}
+              className={cn(anomalyToneClass(primaryAnomaly.tone), 'no-underline')}
+            >
+              {primaryAnomaly.key === 'relogin' ? (
+                <ShieldAlert className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              ) : primaryAnomaly.key === 'paused' ? (
+                <PauseCircle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              ) : null}
+              <span>{primaryAnomaly.label}</span>
+            </Link>
+          ) : primaryAnomaly.filter ? (
+            <button
+              type="button"
+              title={anomalyTooltip}
+              onClick={() => toggle(primaryAnomaly.filter!)}
+              className={cn(anomalyToneClass(primaryAnomaly.tone), 'cursor-pointer')}
+            >
+              <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              <span>{primaryAnomaly.label}</span>
+            </button>
+          ) : (
+            <span title={anomalyTooltip} className={anomalyToneClass(primaryAnomaly.tone)}>
+              <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              <span>{primaryAnomaly.label}</span>
+            </span>
+          )}
+        </span>
+      ) : null}
     </div>
   );
 }

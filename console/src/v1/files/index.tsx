@@ -1,13 +1,13 @@
-// Complete Screen #2 — Project Three-Pane Files & Artifacts Workbench (`#/v1/projects/:id/files`).
+// Complete Screen #2 — Agent Three-Pane Files & Artifacts Workbench (`#/v1/agents/:id/files`).
 // Solves classic preview-over-list occlusion completely:
-// - Left Catalog (260px, draggable 220–360px, always visible alongside preview)
-// - Center Full-Width Preview Stage (flex-1, >= 65% width at 1440px, hard min 420px, URL `?file=` synced)
+// - Left Catalog (256px default, draggable 220–360px, aligned 40px top search header)
+// - Center Full-Width Preview Stage (flex-1, >= 65% width at 1440px, 74ch editorial typography)
 // - Right Properties & Outline Pane (280px, auto-expanded at >= 1920px, auto-collapsed at 1280–1919px)
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
+import { useV1Agent } from '../agent-workspace.tsx';
 import { V1ResizeHandle } from '../primitives.tsx';
-import { useV1Project } from '../project-workspace.tsx';
 import type { ProjectFileCatalogItem } from '../types.ts';
 import { FilesCatalogSidebar, type CatalogGroupMode } from './catalog-sidebar.tsx';
 import { FilesPreviewStage, type OutlineHeading } from './preview-stage.tsx';
@@ -20,7 +20,7 @@ import {
 } from './use-file-catalog.ts';
 
 const CATALOG_WIDTH_KEY = 'tycho.v1.filesCatalogWidth';
-const DEFAULT_CATALOG_WIDTH = 260;
+const DEFAULT_CATALOG_WIDTH = 256;
 const MIN_CATALOG_WIDTH = 220;
 const MAX_CATALOG_WIDTH = 360;
 const ULTRAWIDE_MEDIA = '(min-width: 1920px)';
@@ -51,7 +51,7 @@ function isUltrawideViewport(): boolean {
 }
 
 export default function V1ProjectFilesPage() {
-  const { projectId } = useV1Project();
+  const { agentId, hasCodeSources } = useV1Agent();
   const { t } = useI18n();
   const [params, setParams] = useSearchParams();
 
@@ -72,7 +72,7 @@ export default function V1ProjectFilesPage() {
     return () => media.removeEventListener('change', onChange);
   }, []);
 
-  const catalog = useProjectFileCatalog(projectId, category);
+  const catalog = useProjectFileCatalog(agentId, category);
 
   const visibleItems = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -118,9 +118,9 @@ export default function V1ProjectFilesPage() {
       data-slot="v1-files-workbench"
       className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
-      {/* Pane 1: Left Catalog (260px default, 220–360px draggable) */}
+      {/* Pane 1: Left Catalog (256px default, 220–360px draggable) */}
       <FilesCatalogSidebar
-        projectId={projectId}
+        projectId={agentId}
         width={catalogWidth}
         items={visibleItems}
         allLoadedItems={catalog.rawItems}
@@ -158,7 +158,7 @@ export default function V1ProjectFilesPage() {
 
       {/* Pane 2: Center Full-Width Preview Stage (flex-1, >= 65% at 1440px, min 420px) */}
       <FilesPreviewStage
-        projectId={projectId}
+        projectId={agentId}
         item={selectedItem}
         allImages={allImages}
         propertiesOpen={propertiesOpen}
@@ -170,7 +170,7 @@ export default function V1ProjectFilesPage() {
 
       {/* Pane 3: Right Properties & Outline Pane (280px, auto-open >= 1920px, collapsible at 1280–1919px) */}
       {propertiesOpen && selectedItem ? (
-        <FilesPropertiesPane item={selectedItem} outline={outline} />
+        <FilesPropertiesPane item={selectedItem} outline={outline} hasCodeSources={hasCodeSources} />
       ) : null}
     </div>
   );

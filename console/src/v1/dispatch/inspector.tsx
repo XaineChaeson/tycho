@@ -1,6 +1,7 @@
-// Right Inspector Pane for Global Dispatch Command Center.
-// Renders live streaming tool calls (`useRunStreams`), real `GET /api/tasks/:id/dispatch-diagnostics`
-// (strictly separating Prediction vs Registered Runs vs Candidate Logins), and native `<dialog>` write gates.
+// On-Demand Right Inspector Pane for Global Dispatch Command Center.
+// Shares the exact site-wide 48px (`h-12`) horizontal top baseline with the left rail and
+// center top bar. Uses pure `--surface-subtle` planes, generous 20px padding (`p-5`), 24px
+// section spacing (`gap-6`), and single ultra-fine 1px hairlines — zero nested box-in-box cards.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
@@ -16,6 +17,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { isTaskInReview } from '@shared/task-semantics.ts';
+import { ProjectMark } from '@/components/bits';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
@@ -23,14 +25,13 @@ import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
-import type { AccountsAndMachines, Task } from '@/lib/types';
+import type { AccountsAndMachines, Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
   isBareUlid,
   V1Badge,
   V1Button,
   V1ConfirmDialog,
-  V1Empty,
   V1SectionLabel,
   V1StatusGlyph,
 } from '../primitives.tsx';
@@ -84,14 +85,16 @@ function translateBlockedReason(
 export function DispatchInspector({
   taskId,
   taskSummary,
+  agentById,
   accountsPage,
   width,
   maximized,
   onToggleMaximize,
   onClose,
 }: {
-  taskId: string | null;
+  taskId: string;
   taskSummary: Task | undefined;
+  agentById: ReadonlyMap<string, Project>;
   accountsPage: AccountsAndMachines | undefined;
   width: number;
   maximized: boolean;
@@ -105,19 +108,19 @@ export function DispatchInspector({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const taskDetail = useQuery({
-    ...taskQuery(taskId ?? ''),
+    ...taskQuery(taskId),
     enabled: Boolean(taskId),
   });
 
   const diagQuery = useQuery({
-    ...dispatchDiagnosticsQuery(taskId ?? ''),
+    ...dispatchDiagnosticsQuery(taskId),
     enabled: Boolean(taskId),
     retry: false,
   });
 
   const runs = taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
   const latestRun = runs.at(-1) ?? null;
-  const streams = useRunStreams(taskId ? runs : undefined, latestRun?.id ?? null);
+  const streams = useRunStreams(runs, latestRun?.id ?? null);
   const events = latestRun ? streams.events(latestRun.id) : [];
   const site = useMemo(() => projectSite(events, latestRun?.state === 'ended'), [events, latestRun?.state]);
   const diagSummary = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
@@ -153,6 +156,7 @@ export function DispatchInspector({
   }
 
   const task = taskDetail.data?.task ?? taskSummary;
+  const agent = task?.project_id ? agentById.get(task.project_id) : undefined;
 
   async function runAction(): Promise<void> {
     if (!task || !pendingAction || busy) return;
@@ -204,22 +208,6 @@ export function DispatchInspector({
     };
   })();
 
-  if (!taskId) {
-    return (
-      <aside
-        data-slot="v1-dispatch-inspector"
-        style={{ width: `${width}px` }}
-        className="hidden h-full flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)] wide:flex"
-      >
-        <V1Empty
-          title={t('v1.dispatch.inspectorEmptyTitle')}
-          description={t('v1.dispatch.inspectorEmptyDesc')}
-          className="my-auto"
-        />
-      </aside>
-    );
-  }
-
   const isRunning = task?.state === 'running';
   const canResume = task?.state === 'held' || task?.state === 'waiting_person';
   const canHold = task?.state === 'queued' || task?.state === 'waiting_timer';
@@ -232,13 +220,16 @@ export function DispatchInspector({
         data-slot="v1-dispatch-inspector"
         aria-label={t('v1.dispatch.inspectorDiagSection')}
         style={{ width: `${width}px` }}
-        className="flex h-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+        className="v1-inspector-enter flex h-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
       >
-        {/* Inspector header */}
-        <div className="flex h-11 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5">
+        {/* Strictly 48px (`h-12`) Inspector Top Bar aligned pixel-for-pixel with left & center topbars */}
+        <header
+          data-slot="v1-inspector-topbar"
+          className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5"
+        >
           <div className="flex min-w-0 items-center gap-2">
             {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
-            <h2 className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={task?.title}>
+            <h2 className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--fg-primary)]" title={task?.title}>
               {task?.title ?? t('common.loading')}
             </h2>
           </div>
@@ -249,7 +240,7 @@ export function DispatchInspector({
                 to={`/task/${encodeURIComponent(task.id)}`}
                 title={t('v1.dispatch.actionOpenFull')}
                 aria-label={t('v1.dispatch.actionOpenFull')}
-                className="inline-flex size-6 items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] no-underline hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                className="inline-flex size-6 items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
               </Link>
@@ -279,58 +270,70 @@ export function DispatchInspector({
               <X className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
             </V1Button>
           </div>
-        </div>
+        </header>
 
-        {/* Action & summary strip */}
-        {task ? (
-          <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
-              <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
-                {taskStateLabel(task.state, locale)}
-              </V1Badge>
-              {task.tier ? (
-                <span className="rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px]">
-                  {tierDisplayLabel(task.tier)}
-                </span>
-              ) : null}
-              {task.revision ? (
-                <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">rev {task.revision}</span>
-              ) : null}
+        {/* Independent vertical scroll body with generous 20px padding & 24px section rhythm (zero nested boxes) */}
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto [scrollbar-gutter:stable] p-5">
+          {/* Status, Agent attribution & write gates */}
+          {task ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
+                <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
+                  {taskStateLabel(task.state, locale)}
+                </V1Badge>
+                {agent ? (
+                  <Link
+                    to={`/v1/agents/${encodeURIComponent(agent.id)}/chat`}
+                    title={t('v1.dispatch.inspectorAgentLabel')}
+                    className="inline-flex min-w-0 items-center gap-1.5 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
+                  >
+                    <ProjectMark name={agent.name} className="size-3.5 rounded-[3px] text-[9px]" />
+                    <span className="max-w-[120px] truncate">{agent.name}</span>
+                  </Link>
+                ) : null}
+                {task.tier ? (
+                  <span className="text-[11px] text-[var(--fg-tertiary)]">
+                    · {tierDisplayLabel(task.tier)}
+                  </span>
+                ) : null}
+                {task.revision ? (
+                  <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                    rev {task.revision}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canAccept ? (
+                  <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
+                    <Check className="size-3" aria-hidden="true" />
+                    <span>{t('v1.dispatch.actionAccept')}</span>
+                  </V1Button>
+                ) : null}
+                {canResume ? (
+                  <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('resume'); }}>
+                    <Play className="size-3" aria-hidden="true" />
+                    <span>{t('v1.dispatch.actionResume')}</span>
+                  </V1Button>
+                ) : null}
+                {canHold ? (
+                  <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setPendingAction('hold'); }}>
+                    <Pause className="size-3" aria-hidden="true" />
+                    <span>{t('v1.dispatch.actionHold')}</span>
+                  </V1Button>
+                ) : null}
+                {isRunning ? (
+                  <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setPendingAction('interrupt'); }}>
+                    <Square className="size-3" aria-hidden="true" />
+                    <span>{t('v1.dispatch.actionInterrupt')}</span>
+                  </V1Button>
+                ) : null}
+              </div>
             </div>
+          ) : null}
 
-            <div className="flex flex-wrap items-center gap-1">
-              {canAccept ? (
-                <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
-                  <Check className="size-3" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionAccept')}</span>
-                </V1Button>
-              ) : null}
-              {canResume ? (
-                <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('resume'); }}>
-                  <Play className="size-3" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionResume')}</span>
-                </V1Button>
-              ) : null}
-              {canHold ? (
-                <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setPendingAction('hold'); }}>
-                  <Pause className="size-3" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionHold')}</span>
-                </V1Button>
-              ) : null}
-              {isRunning ? (
-                <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setPendingAction('interrupt'); }}>
-                  <Square className="size-3" aria-hidden="true" />
-                  <span>{t('v1.dispatch.actionInterrupt')}</span>
-                </V1Button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Independent vertical scroll body */}
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [scrollbar-gutter:stable] p-3.5">
-          {/* 1. Live Streaming Execution Site */}
-          <section className="flex flex-col gap-2">
+          {/* 1. Live Streaming Execution Site — directly on plane, no inner rounded box */}
+          <section data-slot="v1-inspector-live" className="flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5">
             <div className="flex items-center justify-between gap-2">
               <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
               <div className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
@@ -344,7 +347,7 @@ export function DispatchInspector({
               </div>
             </div>
 
-            <div className="rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5 text-xs">
+            <div className="min-w-0 text-xs">
               {taskDetail.isPending && events.length === 0 ? (
                 <p className="text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
               ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
@@ -355,13 +358,13 @@ export function DispatchInspector({
                 <p className="text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
               )}
               {streams.status ? (
-                <p className="mt-1.5 text-[11px] text-[var(--state-waiting)]">{streams.status}</p>
+                <p className="mt-2 text-[11px] text-[var(--state-waiting)]">{streams.status}</p>
               ) : null}
             </div>
           </section>
 
-          {/* 2. Dispatch Diagnostics (GET /api/tasks/:id/dispatch-diagnostics) */}
-          <section className="flex flex-col gap-2.5">
+          {/* 2. Dispatch Diagnostics — clean flat grid separated by hairlines */}
+          <section className="flex flex-col gap-5 border-t border-[var(--border-subtle)] pt-5">
             <div className="flex items-center justify-between gap-2">
               <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
               {diag?.policy_source ? (
@@ -377,27 +380,23 @@ export function DispatchInspector({
             {diagQuery.isPending ? (
               <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
             ) : diagQuery.error ? (
-              <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-2.5 py-2 text-xs text-[var(--state-failed)]">
+              <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
                 {t('v1.dispatch.inspectorDiagError', { reason: diagQuery.error.message })}
               </p>
             ) : diag ? (
               <>
-                {/* Split 2A: Next Placement Prediction vs Registered Runs (explicitly separated) */}
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {/* Prediction card */}
-                  <div
-                    data-slot="v1-diag-prediction"
-                    className="flex flex-col gap-1.5 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5"
-                  >
-                    <V1SectionLabel>{t('v1.dispatch.inspectorPrediction')}</V1SectionLabel>
+                {/* Split 2A: Next Placement Prediction vs Registered Runs — flat two-column editorial layout */}
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                  <div data-slot="v1-diag-prediction" className="flex min-w-0 flex-col gap-1.5">
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorPrediction')}</span>
                     {diag.prediction ? (
-                      <div className="flex flex-col gap-1 text-xs">
+                      <div className="flex flex-col gap-1.5 text-xs">
                         <span className="truncate font-medium text-[var(--fg-primary)]">
                           {resolveLoginLabel(diag.prediction.login_id)}
                         </span>
-                        <div className="flex flex-wrap items-center gap-1 text-[11px] text-[var(--fg-secondary)]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
                           {diag.prediction.placed_by ? (
-                            <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1 font-mono text-[10px]">
+                            <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px]">
                               {diag.prediction.placed_by}
                             </span>
                           ) : null}
@@ -423,18 +422,14 @@ export function DispatchInspector({
                     )}
                   </div>
 
-                  {/* Registered Runs card */}
-                  <div
-                    data-slot="v1-diag-registered"
-                    className="flex flex-col gap-1.5 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5"
-                  >
-                    <V1SectionLabel>
+                  <div data-slot="v1-diag-registered" className="flex min-w-0 flex-col gap-1.5">
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">
                       {t('v1.dispatch.inspectorRegisteredRuns')} ({diag.registered_runs.length})
-                    </V1SectionLabel>
+                    </span>
                     {diag.registered_runs.length === 0 ? (
                       <span className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorNoRuns')}</span>
                     ) : (
-                      <ul className="flex flex-col gap-1">
+                      <ul className="flex flex-col gap-1.5">
                         {diag.registered_runs.slice(-4).reverse().map((run, idx) => {
                           const roundNum = diag.registered_runs.length - idx;
                           return (
@@ -447,7 +442,7 @@ export function DispatchInspector({
                                 {resolveLoginLabel(run.login_id)}
                               </span>
                               {run.machine_id ? (
-                                <span className="flex-none font-mono text-[10px] text-[var(--fg-tertiary)]">
+                                <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)]">
                                   {run.machine_id}
                                 </span>
                               ) : null}
@@ -459,23 +454,23 @@ export function DispatchInspector({
                   </div>
                 </div>
 
-                {/* Split 2B: Candidate Logins Scoring Table */}
-                <div className="flex flex-col gap-1.5">
-                  <V1SectionLabel>
+                {/* Split 2B: Borderless Candidate Logins Scoring Table */}
+                <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-4">
+                  <span className="text-[11px] text-[var(--fg-tertiary)]">
                     {t('v1.dispatch.inspectorCandidates')} ({diag.candidates.length})
-                  </V1SectionLabel>
+                  </span>
                   {diag.candidates.length === 0 ? (
                     <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorNoCandidates')}</p>
                   ) : (
-                    <div className="overflow-x-auto rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+                    <div className="overflow-x-auto">
                       <table className="w-full border-collapse text-left text-xs">
                         <thead>
                           <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--fg-tertiary)]">
-                            <th className="px-2.5 py-1.5 font-medium">{t('v1.dispatch.inspectorColLogin')}</th>
+                            <th className="py-1.5 pr-2 font-medium">{t('v1.dispatch.inspectorColLogin')}</th>
                             <th className="px-2 py-1.5 font-medium">{t('v1.dispatch.inspectorColSlot')}</th>
                             <th className="px-2 py-1.5 font-medium">{t('v1.dispatch.inspectorColStatus')}</th>
                             <th className="px-2 py-1.5 text-right font-medium">{t('v1.dispatch.inspectorColLoad')}</th>
-                            <th className="px-2.5 py-1.5 text-right font-medium">{t('v1.dispatch.inspectorColQuota')}</th>
+                            <th className="py-1.5 pl-2 text-right font-medium">{t('v1.dispatch.inspectorColQuota')}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -491,13 +486,13 @@ export function DispatchInspector({
                             const blockedText = translateBlockedReason(cand.blocked_by, t, locale);
                             return (
                               <tr key={cand.id} className={cn(!cand.eligible && 'opacity-70')}>
-                                <td className="max-w-[130px] px-2.5 py-1.5">
+                                <td className="max-w-[136px] py-2 pr-2">
                                   <div className="truncate font-medium text-[var(--fg-primary)]" title={cand.name}>
                                     {isBareUlid(cand.name) ? cand.executor : cand.name}
                                   </div>
                                   <div className="font-mono text-[10px] text-[var(--fg-tertiary)]">{cand.executor}</div>
                                 </td>
-                                <td className="px-2 py-1.5 whitespace-nowrap" title={slotReason}>
+                                <td className="px-2 py-2 whitespace-nowrap" title={slotReason}>
                                   <span
                                     className={cn(
                                       'inline-flex h-4 items-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10px] font-semibold',
@@ -508,23 +503,25 @@ export function DispatchInspector({
                                   >
                                     {slotLabel}
                                   </span>
-                                  <div className="text-[10px] text-[var(--fg-faint)]">{slotReason}</div>
+                                  <div className="mt-0.5 text-[10px] text-[var(--fg-faint)]">{slotReason}</div>
                                 </td>
-                                <td className="px-2 py-1.5">
+                                <td className="px-2 py-2">
                                   {cand.eligible ? (
-                                    <V1Badge tone="success">{t('v1.dispatch.inspectorEligible')}</V1Badge>
+                                    <span className="text-[11px] font-medium text-[var(--state-success)]">
+                                      {t('v1.dispatch.inspectorEligible')}
+                                    </span>
                                   ) : (
                                     <span className="text-[11px] text-[var(--state-waiting)]" title={blockedText ?? undefined}>
                                       {blockedText ?? t('v1.dispatch.inspectorBlockedCol')}
                                     </span>
                                   )}
                                 </td>
-                                <td className="px-2 py-1.5 text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+                                <td className="px-2 py-2 text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
                                   {cand.max_runs !== null
                                     ? `${cand.active_runs_global}/${cand.max_runs}`
                                     : String(cand.active_runs_global)}
                                 </td>
-                                <td className="px-2.5 py-1.5 text-right font-mono text-[11px] tabular-nums">
+                                <td className="py-2 pl-2 text-right font-mono text-[11px] tabular-nums">
                                   {cand.peak_used_pct !== null ? (
                                     <span
                                       className={cn(

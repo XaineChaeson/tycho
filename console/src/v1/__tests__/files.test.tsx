@@ -1,16 +1,17 @@
-// Guards Project Three-Pane Files & Artifacts Workbench (`#/v1/projects/:id/files`) contracts:
+// Guards Agent Three-Pane Files & Artifacts Workbench (`#/v1/agents/:id/files`) contracts:
 // - Consumes `GET /api/projects/:id/file-catalog` with cursor pagination and zero side effects on browse.
-// - Separates ephemeral temporary files from persistent project library counts.
-// - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown, CSV,
-//   strictly sandboxed HTML ArtifactFrame without `allow-same-origin`), and NEVER occludes the left catalog.
+// - Separates ephemeral temporary files from persistent agent library counts.
+// - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown in 74ch
+//   editorial stage, strictly sandboxed HTML ArtifactFrame without `allow-same-origin`, unretrieved
+//   artifact placeholder), and NEVER occludes the left catalog.
 // - Unretrieved artifacts trigger `POST /api/tasks/:taskId/releases/fetch` only on explicit click.
-// - Deleting a project file requires native `<dialog>` confirmation with initial focus on Cancel.
+// - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
 
-const project = {
+const agent = {
   id: 'p1',
   name: '控制台研究',
   sources: [],
@@ -140,8 +141,8 @@ afterEach(() => {
 });
 
 test('file catalog paginates with cursor, isolates ephemeral counts, and selects 3 files without occluding catalog', async () => {
-  const { user, calls, reads } = open('#/v1/projects/p1/files', (call) => {
-    if (call.path === '/api/projects') return { projects: [project] };
+  const { user, calls, reads } = open('#/v1/agents/p1/files', (call) => {
+    if (call.path === '/api/projects') return { projects: [agent] };
     if (call.path === '/api/projects/p1/file-catalog?limit=50') {
       return { items: PAGE1_ITEMS, next_cursor: 'cursor-page-2' };
     }
@@ -169,8 +170,8 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
   const catalog = await screen.findByRole('complementary', { name: '文件与产物' });
   expect(await within(catalog).findByRole('button', { name: /architecture-notes\.md/ })).toBeInTheDocument();
 
-  // Always-visible search box even with < 5 files.
-  expect(within(catalog).getByRole('searchbox', { name: '搜索项目文件与产物' })).toBeInTheDocument();
+  // Always-visible search box uses Agent terminology.
+  expect(within(catalog).getByRole('searchbox', { name: '搜索智能体文件与产物' })).toBeInTheDocument();
 
   // Persistent count excludes ephemeral; ephemeral has its own separate count pill.
   expect(within(catalog).getByRole('button', { name: /全部持久\s*3/ })).toBeInTheDocument();
@@ -188,6 +189,11 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
   await user.click(within(catalog).getByRole('button', { name: /architecture-notes\.md/ }));
   await waitFor(() => expect(window.location.hash).toContain('file=p%3Af-md'));
   expect(screen.getByRole('complementary', { name: '文件与产物' })).toBeVisible();
+
+  // Toggle Properties & Outline pane -> displays "智能体文件" without "项目".
+  await user.click(screen.getByRole('button', { name: '属性与大纲' }));
+  const propsPane = await screen.findByRole('complementary', { name: '属性与大纲' });
+  expect(within(propsPane).getByText('智能体文件')).toBeInTheDocument();
 
   // Click file #2 (HTML Artifact) -> renders strictly sandboxed iframe (`allow-scripts`, NO `allow-same-origin`).
   await user.click(within(catalog).getByRole('button', { name: /metrics-chart\.html/ }));
@@ -212,7 +218,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
     body: {},
   }));
 
-  // Switch back to project file #1 and verify delete requires native `<dialog>` confirmation with Cancel focused.
+  // Switch back to file #1 and verify delete requires native `<dialog>` confirmation with Cancel focused.
   await user.click(within(catalog).getByRole('button', { name: /architecture-notes\.md/ }));
   await user.click(await screen.findByRole('button', { name: '删除' }));
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;

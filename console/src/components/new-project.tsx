@@ -99,19 +99,32 @@ function NewProjectForm({ onMade }: { onMade: (project: Project) => void }) {
   );
 }
 
-export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function NewProjectDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title?: string;
+  description?: string;
+  onCreated?: (project: Project) => void;
+}) {
   const { t } = useI18n();
   const client = useQueryClient();
   const navigate = useNavigate();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open ? (
-        <DialogContent title={t('nav.newProject')} description={t('proj.new.description')}>
+        <DialogContent title={title ?? t('nav.newProject')} description={description ?? t('proj.new.description')}>
           <NewProjectForm
             onMade={(project) => {
               void client.invalidateQueries({ queryKey: projectsQuery.queryKey });
               onOpenChange(false);
-              void navigate(`/projects/${encodeURIComponent(project.id)}`);
+              if (onCreated) onCreated(project);
+              else void navigate(`/projects/${encodeURIComponent(project.id)}`);
             }}
           />
         </DialogContent>

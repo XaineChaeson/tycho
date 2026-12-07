@@ -1,7 +1,6 @@
 // Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
-// Fixed 40px toolbar + rich inline rendering for ArtifactFrame (sandbox="allow-scripts"),
-// Markdown/KaTeX/Mermaid, Images (with Lightbox & Dual-Image Compare side-by-side / slider),
-// CSV/TSV tables, JSON (with 3,333-line lazy threshold), PDF, and on-demand fetch for unretrieved runs.
+// Top 40px (`h-10`) toolbar aligns flush with the left catalog search bar and right properties
+// header. Markdown/report prose renders in an editorial `max-w-[74ch] mx-auto px-10 py-8` stage.
 import { useMutation } from '@tanstack/react-query';
 import {
   Check,
@@ -110,8 +109,8 @@ function DualImageCompare({
   }
 
   return (
-    <div data-slot="v1-dual-compare" className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
+    <div data-slot="v1-dual-compare" className="flex min-h-0 flex-1 flex-col gap-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="v1-compare-select" className="text-[var(--fg-secondary)]">
             {t('v1.files.compareSelectLabel')}
@@ -120,7 +119,7 @@ function DualImageCompare({
             id="v1-compare-select"
             value={secondary.id}
             onChange={(event) => setSecondaryId(event.target.value)}
-            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
           >
             {others.map((img) => (
               <option key={img.id} value={img.id}>{humanizeDisplayPath(img.name)}</option>
@@ -129,11 +128,11 @@ function DualImageCompare({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <V1Button size="xs" variant={mode === 'side' ? 'primary' : 'secondary'} onClick={() => setMode('side')}>
+          <V1Button size="xs" variant={mode === 'side' ? 'primary' : 'ghost'} onClick={() => setMode('side')}>
             <Columns2 className="size-3" aria-hidden="true" />
             <span>{t('v1.files.compareModeSide')}</span>
           </V1Button>
-          <V1Button size="xs" variant={mode === 'slider' ? 'primary' : 'secondary'} onClick={() => setMode('slider')}>
+          <V1Button size="xs" variant={mode === 'slider' ? 'primary' : 'ghost'} onClick={() => setMode('slider')}>
             <SlidersHorizontal className="size-3" aria-hidden="true" />
             <span>{t('v1.files.compareModeSlider')}</span>
           </V1Button>
@@ -144,16 +143,13 @@ function DualImageCompare({
       </div>
 
       {mode === 'side' ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 wide:grid-cols-2">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 wide:grid-cols-2">
           {[primary, secondary].map((img) => (
-            <figure
-              key={img.id}
-              className="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
-            >
-              <figcaption className="flex h-8 flex-none items-center justify-between border-b border-[var(--border-subtle)] px-3 text-xs font-medium text-[var(--fg-primary)]">
-                <span className="truncate">{humanizeDisplayPath(img.name)}</span>
+            <figure key={img.id} className="flex min-h-0 flex-col gap-2">
+              <figcaption className="truncate text-xs font-medium text-[var(--fg-secondary)]">
+                {humanizeDisplayPath(img.name)}
               </figcaption>
-              <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-[var(--radius-v1-md)] bg-[var(--surface-subtle)] p-4">
                 <img
                   src={img.raw_url!}
                   alt={humanizeDisplayPath(img.name)}
@@ -165,7 +161,7 @@ function DualImageCompare({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
-          <div className="relative flex max-h-[68vh] w-full max-w-4xl items-center justify-center overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+          <div className="relative flex max-h-[68vh] w-full max-w-4xl items-center justify-center overflow-hidden rounded-[var(--radius-v1-md)] bg-[var(--surface-subtle)]">
             <img
               src={secondary.raw_url}
               alt={humanizeDisplayPath(secondary.name)}
@@ -435,13 +431,13 @@ export function FilesPreviewStage({
         aria-label={displayName}
         className="flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
-        {/* Fixed 40px Preview Toolbar */}
+        {/* Fixed 40px (`h-10`) Preview Toolbar aligned flush with left search header & right properties header */}
         <div
           data-slot="v1-preview-toolbar"
-          className="flex h-10 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3.5"
+          className="flex h-10 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-5"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={displayName}>
+            <span className="min-w-0 truncate text-xs font-medium text-[var(--fg-primary)]" title={displayName}>
               {displayName}
             </span>
             {item.is_ephemeral ? (
@@ -449,14 +445,14 @@ export function FilesPreviewStage({
             ) : null}
             {reportSource ? (
               <span className="hidden text-[11px] text-[var(--fg-tertiary)] wide:inline">
-                {t('v1.files.reportSourceLabel', { source: reportSource })}
+                · {t('v1.files.reportSourceLabel', { source: reportSource })}
               </span>
             ) : null}
           </div>
 
           <div className="flex flex-none items-center gap-1">
             {canToggleRenderedSource ? (
-              <div className="inline-flex items-center rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5">
+              <div className="inline-flex items-center rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] p-0.5">
                 <button
                   type="button"
                   aria-pressed={viewMode === 'rich'}
@@ -464,7 +460,7 @@ export function FilesPreviewStage({
                   className={cn(
                     'inline-flex h-5.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
                     viewMode === 'rich'
-                      ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                      ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
                       : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                   )}
                 >
@@ -478,7 +474,7 @@ export function FilesPreviewStage({
                   className={cn(
                     'inline-flex h-5.5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
                     viewMode === 'raw'
-                      ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                      ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
                       : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                   )}
                 >
@@ -491,7 +487,7 @@ export function FilesPreviewStage({
             {canCompare ? (
               <V1Button
                 size="xs"
-                variant={compareOpen ? 'primary' : 'secondary'}
+                variant={compareOpen ? 'primary' : 'ghost'}
                 onClick={() => setCompareOpen((prev) => !prev)}
               >
                 <Columns2 className="size-3" aria-hidden="true" />
@@ -523,7 +519,7 @@ export function FilesPreviewStage({
             {item.is_ephemeral && item.file_id ? (
               <V1Button
                 size="xs"
-                variant="secondary"
+                variant="ghost"
                 disabled={pinMutation.isPending}
                 onClick={() => pinMutation.mutate(item.file_id!)}
               >
@@ -535,7 +531,7 @@ export function FilesPreviewStage({
             {item.task_id ? (
               <Link
                 to={`/v1/dispatch?task=${encodeURIComponent(item.task_id)}`}
-                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-2xs font-medium text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-2xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.files.actionJumpRun')}</span>
@@ -546,7 +542,7 @@ export function FilesPreviewStage({
               <a
                 href={downloadUrl}
                 download={displayName}
-                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-2xs font-medium text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-2xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <Download className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.files.actionDownload')}</span>
@@ -566,10 +562,12 @@ export function FilesPreviewStage({
               </V1Button>
             ) : null}
 
+            <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" />
+
             <V1Button
               size="icon"
-              variant={propertiesOpen ? 'secondary' : 'ghost'}
-              className="size-6"
+              variant="ghost"
+              className={cn('size-6', propertiesOpen && 'bg-[var(--bg-active)] text-[var(--fg-primary)]')}
               aria-pressed={propertiesOpen}
               aria-label={t('v1.files.actionProperties')}
               title={t('v1.files.actionProperties')}
@@ -628,12 +626,12 @@ export function FilesPreviewStage({
             compareOpen ? (
               <DualImageCompare primary={item} candidates={allImages} onExit={() => setCompareOpen(false)} />
             ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+              <div className="flex min-h-0 flex-1 items-center justify-center p-8">
                 <button
                   type="button"
                   onClick={() => setLightboxOpen(true)}
                   aria-label={t('v1.files.actionLightbox')}
-                  className="cursor-zoom-in rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2"
+                  className="cursor-zoom-in rounded-[var(--radius-v1-md)] bg-[var(--surface-subtle)] p-3"
                 >
                   <img
                     src={item.raw_url}
@@ -644,11 +642,11 @@ export function FilesPreviewStage({
               </div>
             )
           ) : loading ? (
-            <div role="status" className="p-6 text-xs text-[var(--fg-tertiary)]">
+            <div role="status" className="mx-auto w-full max-w-[74ch] px-10 py-8 text-xs text-[var(--fg-tertiary)]">
               {t('common.loading')}
             </div>
           ) : loadError ? (
-            <div className="p-6">
+            <div className="mx-auto w-full max-w-[74ch] px-10 py-8">
               <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
                 {loadError}
               </p>
@@ -660,19 +658,19 @@ export function FilesPreviewStage({
               className="min-h-full w-full flex-1 border-0 bg-[var(--surface-subtle)]"
             />
           ) : previewKind === 'markdown' && viewMode === 'rich' && textBody !== null ? (
-            <article className="mx-auto w-full max-w-[78ch] px-8 py-6">
+            <article className="v1-doc-prose mx-auto w-full max-w-[74ch] px-6 py-7 shell:px-10 shell:py-8">
               <Markdown text={textBody} projectId={projectId} />
             </article>
           ) : previewKind === 'csv' && viewMode === 'rich' && csvParsed ? (
-            <div className="p-4">
+            <div className="px-8 py-6">
               {csvParsed.rows.length > 0 ? (
-                <div className="overflow-x-auto rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)]">
+                <div className="overflow-x-auto border-y border-[var(--border-subtle)]">
                   <table className="w-full border-collapse text-left text-xs">
-                    <thead className="sticky top-0 bg-[var(--surface-subtle)]">
-                      <tr className="border-b border-[var(--border-subtle)]">
-                        <th className="w-10 border-r border-[var(--border-subtle)] px-2 py-1.5 text-right font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">#</th>
+                    <thead className="sticky top-0 bg-[var(--surface-primary)]">
+                      <tr className="border-b border-[var(--border-section)]">
+                        <th className="w-10 px-2.5 py-2 text-right font-mono text-[11px] font-medium text-[var(--fg-tertiary)] tabular-nums">#</th>
                         {csvParsed.rows[0]!.map((header, idx) => (
-                          <th key={idx} className="border-r border-[var(--border-subtle)] px-2.5 py-1.5 font-semibold text-[var(--fg-primary)] last:border-r-0">
+                          <th key={idx} className="px-3 py-2 font-medium text-[var(--fg-secondary)]">
                             {header || `Col ${idx + 1}`}
                           </th>
                         ))}
@@ -681,11 +679,11 @@ export function FilesPreviewStage({
                     <tbody className="divide-y divide-[var(--border-subtle)]">
                       {csvParsed.rows.slice(1).map((cells, rowIdx) => (
                         <tr key={rowIdx} className="hover:bg-[var(--bg-hover)]">
-                          <td className="border-r border-[var(--border-subtle)] px-2 py-1 text-right font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                          <td className="px-2.5 py-1.5 text-right font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                             {rowIdx + 1}
                           </td>
                           {csvParsed.rows[0]!.map((_, colIdx) => (
-                            <td key={colIdx} className="max-w-[300px] truncate border-r border-[var(--border-subtle)] px-2.5 py-1 text-[var(--fg-primary)] last:border-r-0">
+                            <td key={colIdx} className="max-w-[300px] truncate px-3 py-1.5 text-[var(--fg-primary)]">
                               {cells[colIdx] ?? ''}
                             </td>
                           ))}
@@ -699,9 +697,9 @@ export function FilesPreviewStage({
               )}
             </div>
           ) : previewKind === 'json' && jsonFormatted ? (
-            <div className="flex flex-col gap-2.5 p-5">
+            <div className="mx-auto flex w-full max-w-[92ch] flex-col gap-3 px-8 py-6">
               {!expandLargeJson && jsonFormatted.lineCount > LARGE_JSON_LINE_THRESHOLD ? (
-                <div className="flex items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--fg-secondary)]">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5 text-xs text-[var(--fg-secondary)]">
                   <span>{t('v1.files.largeJsonNotice', { lines: LARGE_JSON_LINE_THRESHOLD })}</span>
                   <V1Button size="xs" variant="secondary" onClick={() => setExpandLargeJson(true)}>
                     {t('v1.files.loadFullJson')}
@@ -710,7 +708,7 @@ export function FilesPreviewStage({
               ) : null}
               <pre
                 className={cn(
-                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
+                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-5 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
                   wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'overflow-x-auto whitespace-pre',
                 )}
               >
@@ -722,10 +720,10 @@ export function FilesPreviewStage({
               </pre>
             </div>
           ) : textBody !== null ? (
-            <div className="p-5">
+            <div className="mx-auto w-full max-w-[92ch] px-8 py-6">
               <pre
                 className={cn(
-                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
+                  'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-5 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',
                   wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'overflow-x-auto whitespace-pre',
                 )}
               >
