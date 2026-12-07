@@ -32,8 +32,13 @@ import {
   wikiCitation,
 } from '../shared/wiki.ts';
 
+// Every commit this file makes names its author explicitly: a repository under test (the default
+// vault is one) has no identity of its own, and a CI runner has none globally either — a commit
+// that relied on the machine's `git config --global` would pass here and fail there.
+const GIT_IDENTITY = ['-c', 'user.name=Wiki test', '-c', 'user.email=wiki@example.org'];
+
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return execFileSync('git', ['-C', cwd, ...GIT_IDENTITY, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
 function makeTempWikiRepo(t: import('node:test').TestContext): string {
