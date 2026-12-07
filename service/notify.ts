@@ -234,6 +234,24 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
   const triggerProblemPath = (payload: Record<string, any>): string =>
     payload.source_id ? '/inbound' : `/projects/${payload.project_id}`;
 
+  function breakerOpenText(payload: Record<string, any>, again: boolean): string {
+    const projectId = typeof payload.project_id === 'string' && payload.project_id !== '' ? payload.project_id : null;
+    const name = projectId ? projectName(projectId) : undefined;
+    const target = name ? `项目“${name}”` : '当前执行域';
+    const originLabel = payload.origin === 'external' ? '外部来源' : payload.origin === 'internal' ? '内部来源' : '主人来源';
+    const cause = payload.reason === 'root_chain_rate' || payload.reason === 'agent_origin_rate'
+      ? '短时间事件过多'
+      : '连续执行失败';
+    const until = typeof payload.open_until_at === 'string' && payload.open_until_at !== ''
+      ? `，预计冷却至 ${fullTime(payload.open_until_at)}`
+      : '';
+    return again
+      ? `${target}（${originLabel}）的熔断还没解除（${cause}${until}），请排查后再继续`
+      : `${target}（${originLabel}）已触发熔断暂停新执行（${cause}${until}），排查后会自动试探恢复或由你手动复位`;
+  }
+  const breakerOpenPath = (payload: Record<string, any>): string =>
+    typeof payload.project_id === 'string' && payload.project_id !== '' ? `/projects/${payload.project_id}` : '/overview';
+
   const resultPath = (kind: string, payload: Record<string, any>): string =>
     kind === 'work_ready' ? `/work/${payload.task_id}` : payload.task_id ? `/task/${payload.task_id}` : '/';
 
@@ -273,6 +291,8 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
         return { text: verifyText(payload.task_id), path: `/task/${payload.task_id}` };
       case 'trigger_problem':
         return { text: triggerProblemText(payload, true), path: triggerProblemPath(payload) };
+      case 'breaker_open':
+        return { text: breakerOpenText(payload, true), path: breakerOpenPath(payload) };
       default:
         return undefined;
     }
@@ -568,6 +588,8 @@ export function createNotify({ ledger, owner, publicUrl, direct, log = (line) =>
           return toOwner(markdown(taskProject(payload.task_id), verifyText(payload.task_id), `/task/${payload.task_id}`));
         case 'trigger_problem':
           return toOwner(markdown(payload.project_id, triggerProblemText(payload, false), triggerProblemPath(payload)));
+        case 'breaker_open':
+          return toOwner(markdown(payload.project_id ?? null, breakerOpenText(payload, false), breakerOpenPath(payload)));
         case 'held':
           return toOwner(markdown(taskProject(payload.task_id), `任务停住了，要你处理：${taskTitle(payload.task_id)}${payload.reason ? `（${payload.reason}）` : ''}`, `/task/${payload.task_id}`));
         case 'work_ready':

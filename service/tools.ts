@@ -30,9 +30,19 @@ import type { TaskOperation } from './router-calls.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { createLandingTask } from './land.ts';
 import { isPackageName, type ReleaseFile } from './releases.ts';
-import { GRANT_IDS, GRANTS } from '../shared/grants.ts';
+import { GRANT_IDS, GRANTS, notGrantedText } from '../shared/grants.ts';
 import { loginStatus } from './accounts.ts';
 import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
+import {
+  ACTION_KINDS,
+  PolicyError,
+  isGatedAction,
+  isGrantRequiredAction,
+  mergeOrigins,
+  type ActionKind,
+  type EventOrigin,
+  type PauseEpochToken,
+} from './execution-policy.ts';
 import type { Ctx, Ledger, RunMetaRow, RunRow, TaskRow, TaskState } from './ledger.ts';
 import type { TriggerView } from './triggers.ts';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, INTERNAL_EVENT_WHEN } from '../shared/internal-events.ts';
@@ -81,89 +91,109 @@ export interface Scope {
   leadId?: string | null;
   crossProject?: CrossProjectTurn;
   // Who set this turn going, as the Host stamped it from the ledger's own inbound batch
-  // (`projectMessageOriginOf`, never a model's claim). It is what decides how far a Wiki read may
-  // reach; the service's own default is the narrowest thing that is not the internet's.
+  // (`resolveBatchPolicy` / `projectMessageOriginOf`, never a model's claim). It is what decides
+  // both tool authorization and how far a Wiki read may reach.
   origin?: ProjectMessageOrigin;
+  // Frozen event-level ActionKind constraints for `internal` events (Wave 2C/2E).
+  eventConstraints?: readonly ActionKind[];
+  // Causal root `accepted_event.id` for the current turn batch.
+  rootEventId?: string | null;
+  // Pause epoch token captured when the turn began; gated write calls fail if pause state changed.
+  pauseEpoch?: PauseEpochToken | null;
 }
 
-const PROJECT_ROUTER_ONLY_TOOLS = new Set([
-  'list_leads',
-  'ensure_lead',
-  'update_lead',
-  'route_to_lead',
-  'propose_lead_retire',
-]);
-const LEAD_ONLY_TOOLS = new Set([
-  'report_to_project_router',
-]);
+export interface ToolDeclaration {
+  readonly actionKind: ActionKind;
+  readonly scope: 'both' | 'project_router' | 'lead';
+  readonly crossProjectReadOnly: boolean;
+}
 
-// What a read-only cross-project turn may still do (project-sessions §4): read, and ask the owner.
-// Everything else writes something, dispatches work or sends something out — on this project or on
-// the other side of the wire — and is refused at the call, not merely hidden from the listing.
-// `CROSS_PROJECT_WRITE_TOOLS` is the same list's complement, written out so a new tool has to be
-// put in one of them on purpose; `tests/project-message.test.ts` asserts the two are exactly the
-// tools this program offers.
-export const CROSS_PROJECT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
-  'ask_user',
-  'get_dispatch_policy',
-  'get_project',
-  'get_run_log',
-  'get_run_report',
-  'get_task',
-  'github_get_pr',
-  'github_list_prs',
-  'list_config_proposals',
-  'list_decisions',
-  'list_leads',
-  'list_logins',
-  'list_machines',
-  'list_open_requests',
-  'list_pools',
-  'list_project_files',
-  'list_tasks',
-  'list_triggers',
-  'list_unverified_requests',
-  'list_wiki',
-  'read_group_context',
-  'read_project_file',
-  'read_wiki',
-  'search_history_evidence',
-  'search_wiki',
-]);
-export const CROSS_PROJECT_WRITE_TOOLS: ReadonlySet<string> = new Set([
-  'abandon_task',
-  'accept_task',
-  'answer_approval',
-  'conclude_thread',
-  'confirm_machine_destroyed',
-  'confirm_machine_retained',
-  'continue_task',
-  'create_task',
-  'create_trigger',
-  'ensure_lead',
-  'hold_task',
-  'integrate_task',
-  'interrupt_task',
-  'invite_machine',
-  'message_project',
-  'post_group_update',
-  'propose_config_change',
-  'propose_lead_retire',
-  'release_task',
-  'reply_to_inbound_source',
-  'report_to_project_router',
-  'resume_task',
-  'retire_pool_node',
-  'rework_task',
-  'route_to_lead',
-  'schedule_wake',
-  'set_trigger_enabled',
-  'update_lead',
-  'update_task',
-  'update_trigger',
-  'write_project_file',
-  'write_wiki',
-]);
+// Single authoritative declaration table for every MCP tool offered to Project Routers and Domain
+// Leads (Wave 2E-5). `PROJECT_ROUTER_ONLY_TOOLS`, `LEAD_ONLY_TOOLS`, `CROSS_PROJECT_READ_ONLY_TOOLS`,
+// `CROSS_PROJECT_WRITE_TOOLS`, and `TOOL_ACTION_KINDS` are all derived from this one table so
+// adding a tool is one row and can never drift between discovery and execution.
+// Notice there is intentionally NO model-callable `settle_run` tool: settlement is Host-only.
+export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
+  // ---- Read & ask-user tools (allowed in cross-project external read-only mode) ----
+  ask_user: { actionKind: 'ask_user', scope: 'both', crossProjectReadOnly: true },
+  get_dispatch_policy: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  get_project: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  get_run_log: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  get_run_report: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  get_task: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  github_get_pr: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  github_list_prs: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_config_proposals: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_decisions: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_leads: { actionKind: 'read_query', scope: 'project_router', crossProjectReadOnly: true },
+  list_logins: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_machines: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_open_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_pools: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_project_files: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_tasks: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_triggers: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_unverified_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  read_group_context: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  read_project_file: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  read_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  search_history_evidence: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  search_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+
+  // ---- Write, dispatch, delegation, reply, and scheduling tools ----
+  abandon_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  accept_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  answer_approval: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  conclude_thread: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  confirm_machine_destroyed: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  confirm_machine_retained: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  continue_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
+  create_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
+  create_trigger: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
+  ensure_lead: { actionKind: 'delegate_write', scope: 'project_router', crossProjectReadOnly: false },
+  hold_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  integrate_task: { actionKind: 'merge', scope: 'both', crossProjectReadOnly: false },
+  interrupt_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  invite_machine: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  // Cross-project messaging is strictly `delegate_write` and never opens under read-only cross-agent auth.
+  message_project: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
+  post_group_update: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  propose_config_change: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  propose_lead_retire: { actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
+  release_task: { actionKind: 'release', scope: 'both', crossProjectReadOnly: false },
+  // Direct external inbound turns may post a single public receipt reply (`actionKind: 'reply'`),
+  // while cross-project external turns remain blocked (`crossProjectReadOnly: false`).
+  reply_to_inbound_source: { actionKind: 'reply', scope: 'both', crossProjectReadOnly: false },
+  report_to_project_router: { actionKind: 'delegate_write', scope: 'lead', crossProjectReadOnly: false },
+  resume_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  retire_pool_node: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  rework_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
+  route_to_lead: { actionKind: 'delegate_write', scope: 'project_router', crossProjectReadOnly: false },
+  schedule_wake: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
+  set_trigger_enabled: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
+  update_lead: { actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
+  update_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  update_trigger: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
+  write_project_file: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  write_wiki: { actionKind: 'wiki_write', scope: 'both', crossProjectReadOnly: false },
+};
+
+export const PROJECT_ROUTER_ONLY_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(TOOL_DECLARATIONS).filter(([, decl]) => decl.scope === 'project_router').map(([name]) => name),
+);
+export const LEAD_ONLY_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(TOOL_DECLARATIONS).filter(([, decl]) => decl.scope === 'lead').map(([name]) => name),
+);
+export const CROSS_PROJECT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(TOOL_DECLARATIONS).filter(([, decl]) => decl.crossProjectReadOnly).map(([name]) => name),
+);
+export const CROSS_PROJECT_WRITE_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(TOOL_DECLARATIONS).filter(([, decl]) => !decl.crossProjectReadOnly).map(([name]) => name),
+);
+export const TOOL_ACTION_KINDS: Readonly<Record<string, ActionKind>> = Object.fromEntries(
+  Object.entries(TOOL_DECLARATIONS).map(([name, decl]) => [name, decl.actionKind]),
+);
 
 // What a message says about itself, as its own MCP text block next to the structured result: the
 // answer arrives in this project's inbox by itself, so nothing in this turn waits for it.
@@ -1339,6 +1369,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       }, ['task_id']),
       async run({ task_id, pr }, ctx, here) {
         ownTask(here, task_id);
+        // Enforce strict project ∩ lead `merge` grant via Wave 2C `effectiveAgentGrants` before
+        // fine-grained task grant check, so a child lead can never widen a project's grants.
+        if (!ledger.policy.effectiveActionGrants(here.projectId, here.leadId ?? null, { allowSyntheticLead: true }).includes('merge')) {
+          throw new InputError(notGrantedText('integrate'));
+        }
         ledger.requireGrant(task_id, 'integrate', ctx);
         let warning: string | undefined;
         const { made, child, pr: targetPr, commit } = createLandingTask(ledger, task_id, ctx, {
@@ -1357,6 +1392,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       inputSchema: object({ task_id: STRING, name: described('可选：发布包文件名，仅一个时可不填') }, ['task_id']),
       run({ task_id, name }, ctx, here) {
         ownTask(here, task_id);
+        if (!ledger.policy.effectiveActionGrants(here.projectId, here.leadId ?? null, { allowSyntheticLead: true }).includes('release')) {
+          throw new InputError(notGrantedText('release'));
+        }
         ledger.requireGrant(task_id, 'release', ctx);
         const product = ledger.currentProduct(task_id);
         const packages = (product.files ?? []).filter((file) => isPackageName(file.name) && (name === undefined || file.name === name));
@@ -2297,19 +2335,68 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   ];
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  // Fail fast if any runtime tool diverges from the single `TOOL_DECLARATIONS` table.
+  for (const tool of tools) {
+    if (!Object.hasOwn(TOOL_DECLARATIONS, tool.name)) {
+      throw new Error(`MCP tool "${tool.name}" is missing from TOOL_DECLARATIONS`);
+    }
+  }
+  for (const name of Object.keys(TOOL_DECLARATIONS)) {
+    if (!byName.has(name)) {
+      throw new Error(`TOOL_DECLARATIONS contains unknown MCP tool "${name}"`);
+    }
+  }
+
   const refused = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
   const schemaOf = (tool: RouterTool, here: Scope): Schema => (typeof tool.inputSchema === 'function' ? tool.inputSchema(here) : tool.inputSchema);
   const crossProjectRefusal = (name: string, here: Scope): string | undefined => {
-    if (here.crossProject?.origin !== 'external' || CROSS_PROJECT_READ_ONLY_TOOLS.has(name)) return undefined;
+    const decl = TOOL_DECLARATIONS[name];
+    if (here.crossProject?.origin !== 'external' || decl?.crossProjectReadOnly) return undefined;
     return `本回合在只读模式下处理外部入站的跨项目消息，${name} 会写、派单或外发，被机械拒绝。`
       + '只做只读查询并如实答复。确实需要写操作时用 ask_user 请主人拍板。';
   };
+  const resolveScopePolicy = (here: Scope, ctx?: Ctx): {
+    origin: EventOrigin;
+    eventConstraints: readonly ActionKind[];
+    rootEventId: string | null;
+  } => {
+    const ctxIds = ctx
+      ? [...(ctx.messageIds ?? []), ...(ctx.messageId ? [ctx.messageId] : [])]
+      : [];
+    const batch = ctxIds.length > 0 ? ledger.policy.resolveBatchPolicy(ctxIds) : null;
+    const sources: EventOrigin[] = [];
+    if (here.crossProject?.origin) sources.push(here.crossProject.origin);
+    if (here.origin) sources.push(here.origin);
+    if (batch) sources.push(batch.origin);
+    const origin: EventOrigin = sources.length > 0 ? mergeOrigins(sources) : 'owner';
+    const eventConstraints = here.eventConstraints ?? batch?.eventConstraints ?? ACTION_KINDS;
+    const rootEventId = here.rootEventId ?? batch?.rootEventId ?? null;
+    return { origin, eventConstraints, rootEventId };
+  };
   const allowedInScope = (name: string, here: Scope): boolean => {
+    const decl = TOOL_DECLARATIONS[name];
+    if (!decl) return false;
     // Apply the same gate to tool discovery and to calls from a process holding an older list.
     if (crossProjectRefusal(name, here) !== undefined) return false;
     const isLead = Boolean(here.leadId);
-    if (isLead && PROJECT_ROUTER_ONLY_TOOLS.has(name)) return false;
-    if (!isLead && LEAD_ONLY_TOOLS.has(name)) return false;
+    if (isLead && decl.scope === 'project_router') return false;
+    if (!isLead && decl.scope === 'lead') return false;
+    const { origin, eventConstraints, rootEventId } = resolveScopePolicy(here);
+    if (origin === 'external') {
+      const auth = ledger.policy.authorizeActionFor({
+        projectId: here.projectId,
+        leadId: here.leadId ?? null,
+        origin,
+        action: decl.actionKind,
+        eventConstraints,
+        rootEventId,
+        checkBreaker: false,
+        allowSyntheticLead: true,
+      });
+      if (!auth.allowed) return false;
+    } else if (origin === 'internal' && here.eventConstraints !== undefined && isGrantRequiredAction(decl.actionKind)) {
+      if (!eventConstraints.includes(decl.actionKind)) return false;
+    }
     return true;
   };
 
@@ -2330,17 +2417,66 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       const crossRefusal = crossProjectRefusal(name, here);
       if (crossRefusal !== undefined) return refused(crossRefusal);
       const tool = byName.get(name);
-      if (!tool) return refused(`没有这个工具：${name}`);
-      if (!allowedInScope(name, here)) {
-        return refused(here.leadId
+      const decl = TOOL_DECLARATIONS[name];
+      if (!tool || !decl) return refused(`没有这个工具：${name}`);
+      const isLead = Boolean(here.leadId);
+      if ((isLead && decl.scope === 'project_router') || (!isLead && decl.scope === 'lead')) {
+        return refused(isLead
           ? `分管负责人不能调用 ${name}（系统硬性封顶 2 级，分管不能创建或路由下级分管）`
           : `项目总负责人不能调用仅限分管负责人使用的工具：${name}`);
       }
+
+      const { origin, eventConstraints, rootEventId } = resolveScopePolicy(here, ctx);
+      const auth = ledger.policy.authorizeActionFor({
+        projectId: here.projectId,
+        leadId: here.leadId ?? null,
+        origin,
+        action: decl.actionKind,
+        eventConstraints,
+        rootEventId,
+        allowSyntheticLead: true,
+      });
+      if (!auth.allowed) {
+        if (auth.code === 'EXTERNAL_READ_ONLY') {
+          return refused(
+            `本回合在只读模式下处理外部来源消息，${name} 属于受限写或派发操作，被机械拒绝。`
+            + '只做只读查询并如实答复；确实需要写操作时用 ask_user 请主人拍板。',
+          );
+        }
+        if (auth.code === 'PAUSED') {
+          return refused(`当前执行作用域已暂停，${name} 被拒绝（请先恢复暂停）。`);
+        }
+        if (auth.code === 'BREAKER_OPEN' || auth.code === 'BREAKER_HALF_OPEN_BUSY') {
+          return refused(`当前作用域已触发硬熔断，暂停新的写操作与派发（${name}）；待冷却试探或主人解除后再试。`);
+        }
+        if (auth.code === 'GRANT_MISSING') {
+          // For `integrate_task`/`release_task`, defer project-grant refusal until after `ownTask`
+          // when the event's frozen constraints themselves allow the action, so foreign task ids
+          // continue returning "任务不存在（只看得到本项目的任务）" and own tasks return `notGrantedText`.
+          const deferToTaskGrant = (name === 'integrate_task' || name === 'release_task')
+            && (origin !== 'internal' || eventConstraints.includes(decl.actionKind));
+          if (!deferToTaskGrant) {
+            return refused(origin === 'internal'
+              ? `当前内部事件的冻结约束未放行 ${name}（${decl.actionKind}），被机械拒绝。`
+              : `当前作用域未授予 ${name} 所需权限（${decl.actionKind}），被机械拒绝。`);
+          }
+        }
+      }
+
+      const effectiveHere: Scope = {
+        ...here,
+        origin,
+        eventConstraints,
+        rootEventId,
+      };
       try {
+        if (isGatedAction(decl.actionKind) && here.pauseEpoch) {
+          ledger.policy.verifyCurrentPauseEpoch(here.pauseEpoch, here.projectId, here.leadId ?? null);
+        }
         // An operation already committed under this project can be read even if its
         // original login, role or source is no longer offered by the current schema.
         const asyncHint = '[异步契约] Worker 异步执行，产出、提问或结案时系统会自动事件唤醒下一轮，本轮无需 sleep 或轮询等待。';
-        const held = tool.priorResult?.(args, ctx, here);
+        const held = tool.priorResult?.(args, ctx, effectiveHere);
         if (held !== undefined) {
           const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: held }];
           if (name === 'create_task' || name === 'continue_task') {
@@ -2348,9 +2484,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           }
           return { content: blocks };
         }
-        const invalid = problem(schemaOf(tool, here), args ?? {}, 'arguments');
+        const invalid = problem(schemaOf(tool, effectiveHere), args ?? {}, 'arguments');
         if (invalid) return refused(invalid);
-        const primary = await tool.run((args ?? {}) as Args, ctx, here);
+        const primary = await tool.run((args ?? {}) as Args, ctx, effectiveHere);
         const blocks: { type: 'text'; text: string }[] = [{ type: 'text', text: primary }];
         if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
@@ -2384,7 +2520,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
         return { content: blocks };
       } catch (err) {
-        if (err instanceof InputError || err instanceof DegradedError) return refused(err.message);
+        if (err instanceof InputError || err instanceof DegradedError || err instanceof PolicyError) return refused(err.message);
         // The ledger refused to do something the owner has not agreed to yet. The Router
         // reads what it would cost and asks; the same call with the consent goes through.
         if (err instanceof ConfirmationRequired) return refused(`${err.message}\n${json(err.detail)}`);

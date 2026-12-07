@@ -354,6 +354,7 @@
   "sh.triggers.refusal.rate_trigger": "Rate limit exceeded for this source or trigger",
   "sh.triggers.refusal.rate_global": "Global inbound rate limit exceeded",
   "sh.triggers.refusal.queue_full": "Project pending trigger queue is full",
+  "sh.triggers.refusal.breaker_open": "Circuit breaker is open for this scope; new triggers or inbound events are temporarily refused",
   "sh.triggers.refusal.project_paused": "Project is paused; scheduled delivery skipped",
   "sh.triggers.refusal.project_archived": "Project is archived; scheduled delivery skipped",
   "sh.triggers.refusal.unsigned": "Request is missing event ID, timestamp, or signature, or is malformed",

@@ -875,6 +875,37 @@ export const SETTINGS = {
     help: '任务列表默认快照在每个项目下附带的最近已结束工作条数。',
     default: 8, min: 1, max: 100,
   },
+  // ---- Dual hard circuit breaker tunables (Wave 2C/2E: runtime execution policy) ----
+  'policy.breakerAcceptanceWindowMs': {
+    group: RUNS, title: '硬熔断入站速率统计窗口', type: 'duration', unit: 'seconds', visibility: 'internal',
+    help: '双路硬熔断统计单条根事件链与同作用域同来源接纳速率的滑动窗口时长。',
+    default: 60 * SECOND_MS, min: 5 * SECOND_MS, max: HOUR_MS,
+  },
+  'policy.breakerRootChainLimit': {
+    group: RUNS, title: '单条根事件链速率熔断上限', type: 'integer', visibility: 'internal',
+    help: '单个根事件链在速率窗口内触发熔断的接纳条数上限（默认 60 秒内 30 条）。',
+    default: 30, min: 1, max: 10_000,
+  },
+  'policy.breakerAgentOriginLimit': {
+    group: RUNS, title: '同作用域同来源速率熔断上限', type: 'integer', visibility: 'internal',
+    help: '同一作用域与同一来源在速率窗口内触发熔断的接纳条数上限（默认 60 秒内 120 条）。',
+    default: 120, min: 1, max: 10_000,
+  },
+  'policy.breakerFailureWindowMs': {
+    group: RUNS, title: '硬熔断技术失败统计窗口', type: 'duration', unit: 'minutes', visibility: 'internal',
+    help: '双路硬熔断统计连续已结算技术失败的滑动窗口时长（默认 10 分钟）。',
+    default: 10 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
+  },
+  'policy.breakerFailureLimit': {
+    group: RUNS, title: '连续技术失败熔断上限', type: 'integer', visibility: 'internal',
+    help: '同一作用域在技术失败窗口内累计多少次已结算技术失败后触发熔断（默认 5 次）。',
+    default: 5, min: 1, max: 1000,
+  },
+  'policy.breakerProbeTimeoutMs': {
+    group: RUNS, title: '半开试探租约超时', type: 'duration', unit: 'minutes', visibility: 'internal',
+    help: '硬熔断进入半开态后，单次试探租约超过该时长仍未结算时自动重新熔断并升级冷却阶梯。',
+    default: 5 * MINUTE_MS, min: 10 * SECOND_MS, max: HOUR_MS,
+  },
 } as const satisfies Record<string, Definition>;
 
 export type SettingKey = keyof typeof SETTINGS;

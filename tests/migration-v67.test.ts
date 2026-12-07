@@ -969,7 +969,9 @@ test('project handoff and project-home guard handle all v67 tables and columns w
   }
   assert.equal(bundleBytes.toString('utf8').includes('src-host'), false, 'machine isolation trust must not leak');
   assert.equal(wire.rows.project_lead!.length, 1);
-  assert.equal(wire.rows.accepted_event!.length, 2);
+  // 1 runtime `accepted_event` created by `receiveMessage` + 2 manually seeded events for P (sibling Q excluded).
+  assert.equal(wire.rows.accepted_event!.length, 3);
+  assert.equal(wire.rows.accepted_event!.some((row) => row.id === 'sibling-ev-id'), false);
   assert.equal(wire.rows.breaker_scope!.length, 1);
   // 1 legacy closed approval reminder push + 4 v67 routed pushes (including project_id=NULL breaker row).
   assert.equal(wire.rows.push!.length, 5);

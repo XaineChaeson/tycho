@@ -90,7 +90,6 @@ import {
   PROJECT_MESSAGE_REPLY_PREFIX,
   PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
   projectMessageMetaOf,
-  projectMessageOriginOf,
   projectMessageReplyText,
   projectMessageText,
   type ProjectMessageMeta,
@@ -98,6 +97,22 @@ import {
   type ProjectMessageReplyMeta,
 } from '../shared/triggers.ts';
 export type { ProjectMessageOrigin, ProjectMessageMeta } from '../shared/triggers.ts';
+import {
+  PolicyError,
+  mergeOrigins,
+  type ActionKind,
+  type Clock,
+  type EventOrigin,
+  type PauseEpochToken,
+} from './execution-policy.ts';
+import {
+  agentIdFor,
+  budgetKeyForScope,
+  classifyRunEnd,
+  createLedgerPolicy,
+  parseSnapshotPolicy,
+  type SnapshotPolicyMeta,
+} from './ledger-policy.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
@@ -1090,6 +1105,8 @@ export interface LedgerOptions {
   // kept before an upgrade.
   copyBeforeUpgrade?: boolean;
   testHooks?: DbHooks & { afterSettleRunWrite?: () => void; beforeOutboxMarkSent?: (db: Db) => void };
+  // Optional virtual clock for policy breaker windows/cooldowns (defaults to `Date.now`).
+  clock?: Clock;
   // What each executor declares — here, whether it has a read-only way at all. The program's
   // own adapters unless a test stands in others.
   executors?: Executors;
@@ -1447,6 +1464,32 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function enqueueNoticeOutbox(channel: string, kind: string, payload: unknown): void {
     for (const destination of noticeDestinations(channel, payload)) outbox.enqueue(destination.channel, kind, destination.payload);
   }
+  const policy = createLedgerPolicy(db, {
+    clock: options.clock,
+    breakerConfig: () => ({
+      acceptanceWindowMs: tuned('policy.breakerAcceptanceWindowMs'),
+      rootChainLimit: tuned('policy.breakerRootChainLimit'),
+      agentOriginLimit: tuned('policy.breakerAgentOriginLimit'),
+      failureWindowMs: tuned('policy.breakerFailureWindowMs'),
+      failureLimit: tuned('policy.breakerFailureLimit'),
+      probeTimeoutMs: tuned('policy.breakerProbeTimeoutMs'),
+    }),
+    onBreakerOpen: (info) => {
+      enqueueNotification(NOTICE_CHANNEL, 'breaker_open', {
+        external_id: `breaker-open:${info.scopeKey}:${info.generation}`,
+        scope_key: info.scopeKey,
+        agent_id: info.scope.agentId,
+        origin: info.scope.origin,
+        budget_key: info.scope.budgetKey,
+        generation: info.generation,
+        reason: info.reason,
+        open_until_at: info.openUntilAt,
+        retry_after_ms: info.retryAfterMs,
+        project_id: info.projectId,
+        ...(info.leadId ? { lead_id: info.leadId } : {}),
+      });
+    },
+  });
   const pushes = createPushes(db, {
     enqueue: (kind, payload) => enqueueNoticeOutbox(NOTICE_CHANNEL, kind, payload),
     policy: options.pushPolicy ?? (() => DEFAULT_PUSH_POLICY),
@@ -1459,6 +1502,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // A login whose token is expected to run out still waits for the owner while it is the
     // token the account holds and the moment is inside the window (native-login.md §2).
     stillExpiring: expiryWaiting,
+    breakerOpen: (payload) => {
+      if (typeof payload.agent_id !== 'string' || typeof payload.origin !== 'string' || typeof payload.budget_key !== 'string') {
+        return false;
+      }
+      const peek = policy.peekBreakerState({
+        agentId: payload.agent_id,
+        origin: payload.origin as EventOrigin,
+        budgetKey: payload.budget_key,
+      });
+      return peek !== null && peek.state === 'open' && peek.generation === payload.generation;
+    },
   });
   function enqueueNotification(channel: string, kind: string, payload: unknown): void {
     if (noticeDestinations(channel, payload).length === 0) return;
@@ -1481,6 +1535,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     internalEventsPerTurnMax: () => tuned('router.internalEventsPerTurnMax'),
     touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
+    policy,
   });
   const leads = createLeads(db, write, {
     tuned,
@@ -1488,6 +1543,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const triggers = createTriggers(db, write, {
     policy: options.triggerPolicy ?? (() => DEFAULT_TRIGGER_POLICY),
+    ledgerPolicy: policy,
     notify: (kind, payload) => enqueueNotification(NOTICE_CHANNEL, kind, payload),
     touchLead: (leadId, at, ctx) => leads.touchLeadActivity(leadId, at, ctx),
   });
@@ -2091,6 +2147,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     questions: Question[],
     ctx: Ctx,
     decisionOpts: DecisionOptions = {},
+    runPolicy?: SnapshotPolicyMeta | null,
   ): string {
     const mode = parseDecisionMode(decisionOpts.mode, 'blocking');
     if (mode === 'advisory') {
@@ -2128,6 +2185,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       nextStep,
       task.lead_id ?? null,
     );
+    const ctxIds = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
+    const resolvedOrigin = runPolicy !== undefined && runPolicy !== null
+      ? { origin: runPolicy.origin, eventId: runPolicy.event_id }
+      : ctxIds.length > 0
+        ? (() => {
+            const batch = policy.resolveBatchPolicy(ctxIds);
+            return { origin: batch.origin, eventId: batch.eventId };
+          })()
+        : (() => {
+            const taskPol = policy.resolveTaskPolicy(task.id);
+            return { origin: taskPol.origin, eventId: taskPol.eventId };
+          })();
+    policy.registerApprovalQuestion({
+      approvalId: id,
+      revision: Math.max(1, task.revision),
+      threadOrigin: resolvedOrigin.origin,
+      originEventId: resolvedOrigin.eventId,
+      projectId: task.project_id,
+    });
     enqueueNotification(NOTICE_CHANNEL, 'approval', {
       external_id: `approval:${id}`,
       approval_id: id,
@@ -2981,10 +3057,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function turnOriginOf(ctx: Ctx): ProjectMessageOrigin {
     const ids = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
     if (ids.length === 0) return 'internal';
-    const rows = ids
-      .map((id) => db.get<{ channel: string; actor: string | null; text: string }>('SELECT channel, actor, text FROM message WHERE id = ?', id))
-      .filter((row): row is { channel: string; actor: string | null; text: string } => row !== undefined);
-    return projectMessageOriginOf(rows);
+    return policy.resolveBatchPolicy(ids).origin;
   }
 
   // Text cut to a byte budget, never in the middle of a code point; what is left out is named
@@ -3439,13 +3512,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // `quiet`: a fact the Router has nothing to do about. It is kept as a record but not queued,
   // like the row of a Task of no project; the caller decides that from what it already knows,
   // never from the summary's wording.
+  interface InternalMessagePolicy {
+    readonly origin: EventOrigin;
+    readonly causationId?: string | null;
+    readonly constraints?: readonly ActionKind[];
+    readonly sourceBinding?: string;
+  }
+
   function tellProjectRouter(
     projectId: string,
     externalId: string,
     actor: string,
     summary: string,
     detail: Record<string, unknown>,
-    options: { quiet?: boolean; leadId?: string | null } = {},
+    options: { quiet?: boolean; leadId?: string | null; policy?: InternalMessagePolicy } = {},
   ): string {
     const at = nowIso();
     const id = ulid();
@@ -3463,6 +3543,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       projectId,
       leadId,
     );
+    if (options.quiet !== true && options.policy !== undefined) {
+      policy.acceptEvent({
+        projectId,
+        leadId,
+        kind: 'internal_event',
+        origin: options.policy.origin,
+        sourceBinding: options.policy.sourceBinding ?? 'internal:project',
+        externalId: null,
+        payload: { message_id: id, external_id: externalId },
+        causationId: options.policy.causationId ?? null,
+        constraints: options.policy.constraints,
+        messageId: id,
+      });
+    }
     if (leadId !== null && options.quiet !== true) {
       leads.touchLeadActivity(leadId, at, { actor });
     }
@@ -3474,7 +3568,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     actor: string,
     summary: string,
     detail: { task_id: string; [key: string]: unknown },
-    options: { quiet?: boolean; leadId?: string | null } = {},
+    options: { quiet?: boolean; leadId?: string | null; policy?: InternalMessagePolicy } = {},
   ): string {
     const at = nowIso();
     const id = ulid();
@@ -3506,6 +3600,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       detail.task_id,
       leadId,
     );
+    if (projectId !== null && options.quiet !== true && options.policy !== undefined) {
+      policy.acceptEvent({
+        projectId,
+        leadId,
+        kind: 'internal_event',
+        origin: options.policy.origin,
+        sourceBinding: options.policy.sourceBinding ?? 'internal:run',
+        externalId: null,
+        payload: { message_id: id, external_id: externalId, task_id: detail.task_id },
+        causationId: options.policy.causationId ?? null,
+        constraints: options.policy.constraints,
+        messageId: id,
+      });
+    }
     if (projectId !== null && leadId !== null && options.quiet !== true) {
       leads.touchLeadActivity(leadId, at, { actor });
     }
@@ -3583,6 +3691,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       lost?: SettleOptions['lost'];
       quota?: unknown;
     },
+    runPolicy?: SnapshotPolicyMeta | null,
   ): string {
     const task = loadTask(run.task_id);
     const summary = result.late_reason
@@ -3602,6 +3711,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       || (task.state === 'queued' && (result.exit_kind === 'quota' || result.exit_kind === 'lost'
         || result.early_failover === true));
     const compressedReceipt = compressReceiptForWakeup(result.receipt, run.id, tuned('context.receiptSummaryMaxChars'));
+    // Propagate the Run's frozen provenance to follow-up wakeup messages: an `external` Run
+    // stays `external` after Host `internal` settlement, and legacy v66 Runs without `policy`
+    // stay `internal` (or `external` if their task was externally sourced), never elevated.
+    const wakeupPolicy: InternalMessagePolicy | undefined = task.project_id === null
+      ? undefined
+      : runPolicy !== undefined && runPolicy !== null
+        ? {
+            origin: runPolicy.origin,
+            causationId: runPolicy.event_id,
+            constraints: runPolicy.event_constraints,
+            sourceBinding: 'run:settle',
+          }
+        : (() => {
+            const taskPol = policy.resolveTaskPolicy(task.id);
+            return {
+              origin: taskPol.origin === 'external' ? 'external' : 'internal',
+              causationId: taskPol.eventId,
+              constraints: taskPol.origin === 'external' ? taskPol.eventConstraints : undefined,
+              sourceBinding: 'run:settle',
+            };
+          })();
     return tellRouter(externalId, RUNNER.actor, `${summary}${note}`, {
       task_id: task.id,
       run_id: run.id,
@@ -3609,7 +3739,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       task_reason: task.reason,
       ...result,
       receipt: compressedReceipt,
-    }, { quiet });
+    }, { quiet, policy: wakeupPolicy });
   }
 
   const { scanSchedules, originOf, ...triggerApi } = triggers;
@@ -3841,6 +3971,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
       if (contextIds.length > 0) db.run(`DELETE FROM router_context WHERE project_id = ?`, projectId);
       if (segmentIds.length > 0) db.run(`DELETE FROM router_segment WHERE project_id = ?`, projectId);
+      policy.deleteProjectPolicyRows(projectId, messageIds);
       db.run('DELETE FROM project_file WHERE project_id = ?', projectId);
       db.run('DELETE FROM project_file_cleanup WHERE project_id = ?', projectId);
       db.run(
@@ -4010,6 +4141,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     ...messages,
     ...leads,
+    policy,
+    scopePaused: (projectId: string | null, leadId: string | null = null): boolean => policy.isScopePaused(projectId, leadId),
     wiki,
     skillSources,
     nodePools,
@@ -4321,7 +4454,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       thread_id: string;
       verified_decision_id: string | null;
     } {
-      return write(() => {
+      let blocked: { code: PolicyError['code']; message: string; details: Record<string, unknown> } | undefined;
+      const delivered = write(() => {
         const caller = db.get<{ name: string }>('SELECT name FROM project WHERE id = ?', callerProjectId);
         if (!caller) throw new InputError(`项目不存在：${callerProjectId}`);
         const named = target.trim();
@@ -4358,7 +4492,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? undefined
           : db.get<{ channel: string; text: string }>('SELECT channel, text FROM message WHERE id = ?', ctx.messageId);
         const upstream = head?.channel === PROJECT_MESSAGE_CHANNEL ? projectMessageMetaOf(head.text) : null;
-        const origin = turnOriginOf(ctx);
+        const ctxIds = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
+        const callerBatch = ctxIds.length > 0 ? policy.resolveBatchPolicy(ctxIds) : null;
+        const origin: ProjectMessageOrigin = callerBatch ? callerBatch.origin : 'internal';
 
         let verifiedDecisionId: string | null = null;
         let decisionText: string | null = null;
@@ -4384,6 +4520,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ].join('\n');
         }
 
+        const deliveryEventId = ulid();
+        const causationId = callerBatch?.eventId ?? null;
+        const rootEventId = callerBatch?.rootEventId ?? deliveryEventId;
+        const decision = policy.beginEffect({
+          projectId: goal!.id,
+          leadId: null,
+          origin,
+          kind: 'cross_agent_message',
+          rootEventId,
+        });
+        if (!decision.allowed) {
+          // Return without throwing inside `write()` so the breaker open state and its single
+          // interrupt notification commit while the refused delivery is NOT written.
+          blocked = {
+            code: decision.code ?? 'BREAKER_OPEN',
+            message: `目标项目「${goal!.name}」已触发硬熔断，暂停接收跨项目消息（${decision.reason}）`,
+            details: { scopeKey: decision.scopeKey, generation: decision.generation, retryAfterMs: decision.retryAfterMs },
+          };
+          return null;
+        }
+
         const deliveryId = ulid();
         const meta: ProjectMessageMeta = {
           delivery_id: deliveryId,
@@ -4407,6 +4564,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           messageId, at, PROJECT_MESSAGE_CHANNEL, `${PROJECT_MESSAGE_CHANNEL}:${deliveryId}`, callerProjectId,
           projectMessageText(meta, asked, decisionText), at, goal!.id,
         );
+        policy.acceptEvent({
+          eventId: deliveryEventId,
+          projectId: goal!.id,
+          leadId: null,
+          kind: 'cross_agent_message',
+          origin,
+          sourceBinding: `project_message:${callerProjectId}`,
+          externalId: deliveryId,
+          payload: {
+            delivery_id: deliveryId,
+            from_project_id: callerProjectId,
+            target_project_id: goal!.id,
+            body: asked,
+            summary,
+          },
+          causationId,
+          constraints: callerBatch?.eventConstraints,
+          messageId,
+        });
         writeChange(db, 'project_message.send', ctx, {}, {
           delivery_id: deliveryId,
           message_id: messageId,
@@ -4424,6 +4600,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           verified_decision_id: verifiedDecisionId,
         };
       });
+      if (blocked !== undefined) {
+        throw new PolicyError(blocked.code, blocked.message, blocked.details);
+      }
+      return delivered!;
     },
 
     // The receiving turn and its reply settle together. The delivery ID makes retries idempotent.
@@ -4457,6 +4637,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const { text: kept, truncated } = cutUtf8Bytes(answer, PROJECT_MESSAGE_REPLY_MAX_BYTES, note);
         const body = truncated ? `${kept}${note}` : kept;
 
+        const deliveryAccepted = delivery.id ? policy.listAcceptedByMessageId(delivery.id) : [];
+        const deliveryRecord = deliveryAccepted.find((rec) => rec.event.origin === 'external') ?? deliveryAccepted[0] ?? null;
+        const replyOrigin: ProjectMessageOrigin = mergeOrigins([
+          meta.origin,
+          ...(deliveryRecord ? [deliveryRecord.event.origin] : []),
+        ]);
+        const replyRootEventId = deliveryRecord?.event.rootEventId ?? null;
         const replyMeta: ProjectMessageReplyMeta = {
           delivery_id: meta.delivery_id,
           status,
@@ -4465,6 +4652,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           reply_message_id: replyMessageId,
           truncated,
           reason: outcome.status === 'processed' ? null : outcome.reason,
+          origin: replyOrigin,
+          root_event_id: replyRootEventId,
         };
         const externalId = PROJECT_MESSAGE_REPLY_PREFIX + meta.delivery_id;
         const id = ulid();
@@ -4481,6 +4670,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // A row with some other id is one written before: the answer was already handed over,
         // and this settlement only ends the exchange.
         if (!db.get<{ id: string }>('SELECT id FROM message WHERE id = ?', id)) return null;
+        policy.acceptEvent({
+          projectId: meta.from_project_id,
+          leadId: null,
+          kind: 'reply',
+          origin: replyOrigin,
+          sourceBinding: `project_message_reply:${delivery.project_id}`,
+          externalId: meta.delivery_id,
+          payload: { delivery_id: meta.delivery_id, status, reply_message_id: replyMessageId },
+          causationId: deliveryRecord?.event.eventId ?? null,
+          constraints: deliveryRecord?.constraints,
+          messageId: id,
+        });
         writeChange(db, 'project_message.reply', { actor: 'service' }, {}, {
           delivery_id: meta.delivery_id,
           reply_id: id,
@@ -7020,10 +7221,23 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       // Set by the dispatcher on a review no login of another executor could take: the round runs
       // on an executor that wrote the product, and says so (roles-and-tiers.md). `placedBy`
       // is which group of logins picked it (§11): prefer, spread, order, pinned, or same_executor.
-      fields: { login: Login; machine: Machine; snapshot: Record<string, unknown>; expectedRevision: number; dispatchVersion?: string; dispatchNow?: number; loginVersion?: string; failoverOf?: string; sameExecutor?: SameExecutor; placedBy?: PlacedBy },
+      fields: {
+        login: Login;
+        machine: Machine;
+        snapshot: Record<string, unknown>;
+        expectedRevision: number;
+        expectedPauseEpoch?: PauseEpochToken;
+        dispatchVersion?: string;
+        dispatchNow?: number;
+        loginVersion?: string;
+        failoverOf?: string;
+        sameExecutor?: SameExecutor;
+        placedBy?: PlacedBy;
+      },
       ctx: Ctx,
     ): RunRow {
-      return write(() => {
+      let blocked: { code: PolicyError['code']; message: string; details: Record<string, unknown> } | undefined;
+      const created = write(() => {
         const task = loadTask(taskId);
         requireState(task, ['queued'], '派发');
         if (task.wake_at && Date.parse(task.wake_at) > (fields.dispatchNow ?? Date.now())) throw new InputError('节点未接下上一轮，尚未到自动重试时间');
@@ -7033,6 +7247,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         const stopped = messages.projectStopped(task.project_id);
         if (stopped !== null) throw new InputError(stopped === 'archived' ? '项目已归档，恢复后再派发' : '项目已暂停，恢复后再派发');
+        if (task.lead_id) {
+          const lead = db.get<{ paused_at: string | null }>('SELECT paused_at FROM project_lead WHERE id = ?', task.lead_id);
+          if (lead?.paused_at !== null && lead?.paused_at !== undefined) {
+            throw new InputError('分管负责人已暂停，恢复后再派发');
+          }
+        }
+        if (fields.expectedPauseEpoch !== undefined) {
+          policy.verifyCurrentPauseEpoch(fields.expectedPauseEpoch, task.project_id, task.lead_id ?? null);
+        }
         if (fields.expectedRevision !== task.revision) throw new InputError('快照按修订 ' + fields.expectedRevision + ' 准备，任务已是修订 ' + task.revision);
         const loginId = fields.login.id;
         const held = currentConfig(loginId);
@@ -7117,10 +7340,49 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             throw new InputError('该登录已退出当前档位的派发范围');
           }
         }
+        // Wave 2E-5: Hard circuit breaker admission + frozen policy snapshot metadata before
+        // creating the Run. On refusal, return null without throwing inside `write()` so the
+        // open state and its single interrupt commit cleanly while no run/task/input mutates.
+        const taskPolicy = policy.resolveTaskPolicy(task.id);
+        const currentPauseEpoch = policy.pauseEpochTokenFor(task.project_id, task.lead_id ?? null);
+        const agentId = agentIdFor(task.project_id, task.lead_id ?? null);
+        const budgetKey = budgetKeyForScope(task.project_id, task.lead_id ?? null);
+        const decision = policy.beginEffect({
+          projectId: task.project_id,
+          leadId: task.lead_id ?? null,
+          agentId,
+          origin: taskPolicy.origin,
+          budgetKey,
+          kind: 'continuation',
+          rootEventId: taskPolicy.rootEventId ?? task.id,
+        });
+        if (!decision.allowed) {
+          blocked = {
+            code: decision.code ?? 'BREAKER_OPEN',
+            message: `作用域 ${agentId} 已触发硬熔断，暂停派发新轮次（${decision.reason}）`,
+            details: { scopeKey: decision.scopeKey, generation: decision.generation, retryAfterMs: decision.retryAfterMs },
+          };
+          return null;
+        }
+        const snapshotPolicy: SnapshotPolicyMeta = {
+          version: 1,
+          agent_id: agentId,
+          origin: taskPolicy.origin,
+          event_id: taskPolicy.eventId,
+          root_event_id: taskPolicy.rootEventId,
+          event_constraints: [...taskPolicy.eventConstraints],
+          pause_epoch: currentPauseEpoch,
+          budget_key: budgetKey,
+          breaker_generation: decision.generation,
+          probe_lease_id: decision.probeLeaseId,
+          probe_run_id: decision.probeLeaseId !== null ? id : null,
+        };
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...fields.snapshot, review_of: review?.task_id ?? null, output_capture: (() => {
+          ...fields.snapshot,
+          policy: snapshotPolicy,
+          review_of: review?.task_id ?? null, output_capture: (() => {
             const publisher=hostInstanceId(dirname(path));
             if (!('id' in publisher)) throw new InputError(publisher.problem);
             return {version:1,source:outputSource(publisher.id,id,taskId,machine.uid!,machine.nodeId),raw_bytes:tuned('node.runOutputLimitMb')*1024*1024,result_bytes:tuned('node.resultLimitMb')*1024*1024};
@@ -7150,6 +7412,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         });
         return loadRun(id);
       });
+      if (blocked !== undefined) {
+        throw new PolicyError(blocked.code, blocked.message, blocked.details);
+      }
+      return created!;
     },
 
     // Uploads do not start work, so another allowed machine may take an untouched Run.
@@ -7159,6 +7425,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write(() => {
         const run = loadRun(runId);
         if (run.state !== 'launching') throw new InputError('Run ' + runId + ' 状态为 ' + runStateLabels[run.state] + '，不能换机器');
+        policy.verifyRunPauseEpoch(run);
         const { session_ref: _session, ...snapshot } = JSON.parse(run.snapshot_json) as Record<string, unknown>;
         const held = currentConfig(run.login_id);
         const recorded = snapshot.login as LoginConfig | undefined;
@@ -7337,6 +7604,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return write((): SettleResult => {
         const run = loadRun(runId);
         const task = loadTask(run.task_id);
+        // Host internal settlement authorization: always runs under Host `internal` `settle_run`
+        // (leaving `execution-policy.ts`'s `external` read-only whitelist untouched and requiring
+        // no model-callable `settle_run` tool), while preserving the Run's frozen `runPolicy`
+        // for breaker settlement and follow-up wakeup/approval provenance.
+        const settleAuth = policy.authorizeActionFor({
+          projectId: task.project_id,
+          leadId: task.lead_id ?? null,
+          origin: 'internal',
+          action: 'settle_run',
+          eventConstraints: ['settle_run'],
+          checkBreaker: false,
+        });
+        if (!settleAuth.allowed) {
+          throw new PolicyError(settleAuth.code ?? 'GRANT_MISSING', settleAuth.message, { runId, taskId: task.id });
+        }
+        const runPolicy = parseSnapshotPolicy(run.snapshot_json);
         const refs = { taskId: task.id, runId };
         const stopIntent = run.state === 'stopping' || task.state === 'stopping' || unknownFrom(run) === 'stopping';
         const late = lateReason(run, task);
@@ -7387,7 +7670,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             exit_kind: null,
             receipt,
             late_reason: 'run_ended',
-          });
+          }, runPolicy);
           return { late: true, reason: 'run_ended' };
         }
 
@@ -7597,7 +7880,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           // The Run has just ended, so a Task left in running would have no way out.
           if (late === 'revision') moveTask(task.id, 'held', { reason: STALE_REVISION_REASON });
           writeChange(db, 'run.settle_late', RUNNER, refs, { reason: late, exit_code: exitCode, exit_kind: outcome.exitKind });
-          reportSettlement(`run:${runId}`, run, { ...result, late_reason: late });
+          reportSettlement(`run:${runId}`, run, { ...result, late_reason: late }, runPolicy);
           return { late: true, reason: late };
         }
         // A sealed receipt is adopted only when it supplied the verdict. Failed receipts
@@ -7668,7 +7951,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             break;
           }
           case 'waiting_person':
-            askQuestions(task, runId, outcome.questions, RUNNER);
+            askQuestions(task, runId, outcome.questions, RUNNER, {}, runPolicy);
             break;
           case 'waiting_timer':
             moveTask(task.id, 'waiting_timer', { wakeAt: outcome.wakeAt, ...(outcome.reason ? { reason: outcome.reason } : {}) });
@@ -7731,13 +8014,38 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(opts.quota ? { login_id: run.login_id, rest_until: restUntil ?? null } : {}),
           ...(networkRestUntil ? { login_id: run.login_id, network_rest_until: networkRestUntil } : {}),
         });
+        // Settle the circuit breaker atomically in this same transaction using the Run's frozen
+        // `runPolicy` (preserving `external` origin and `(scope, generation, runId)` probe lease).
+        // Legacy v66 Runs without `snapshot_json.policy` settle cleanly without inventing a scope.
+        if (runPolicy !== null) {
+          const runEnd = classifyRunEnd({
+            exitCode,
+            exitKind: outcome.exitKind,
+            outcomeState: outcome.state,
+            stopIntent,
+            startupNetworkFailure,
+            opts,
+          });
+          policy.settleEffect({
+            scope: {
+              agentId: runPolicy.agent_id,
+              origin: runPolicy.origin,
+              budgetKey: runPolicy.budget_key,
+            },
+            end: runEnd,
+            runId: run.id,
+            probeLeaseId: runPolicy.probe_lease_id,
+            expectedGeneration: runPolicy.breaker_generation,
+            probeRunId: runPolicy.probe_run_id,
+          });
+        }
         // Into ready in this settlement; ready again after rework is a new round and a new time.
         const selfBecameReady = reviewWorkReady === null && !readyBefore && workReady(task);
         const readyWork = reviewWorkReady ?? (selfBecameReady ? { work: topWorkOf(task.id), from: task.id } : null);
         const becameReady = readyWork !== null;
         const direct = selfBecameReady && taskState === 'ready' && !opts.residue && !opts.quota && !opts.lost
           && mayNotifyReadyDirectly(task, effectiveReceipt);
-        const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady, accepted_work: reviewAcceptedWork, early_failover: earlyFailover !== undefined });
+        const told = reportSettlement(`run:${runId}`, run, { ...result, work_became_ready: becameReady, accepted_work: reviewAcceptedWork, early_failover: earlyFailover !== undefined }, runPolicy);
         // A result is the settlement's, in the service's words, whatever becomes of the
         // Router: the Router's sentence may only take their place later (project-sessions §2.1).
         if (readyWork !== null) {
@@ -7786,6 +8094,19 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const actionJson = input.action ? JSON.stringify(input.action) : null;
         const id = ulid();
         const at = nowIso();
+        const ctxIds = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
+        const isSystemActor = ctx.actor === 'router'
+          || ctx.actor === 'service'
+          || ctx.actor === 'runner'
+          || ctx.actor === 'timer'
+          || ctx.actor === 'auto'
+          || ctx.actor.startsWith('trigger:');
+        const decisionOrigin = ctxIds.length > 0
+          ? (() => {
+              const batch = policy.resolveBatchPolicy(ctxIds);
+              return { origin: batch.origin, eventId: batch.eventId };
+            })()
+          : { origin: (isSystemActor ? 'internal' : 'owner') as EventOrigin, eventId: null as string | null };
         if (mode === 'advisory') {
           if (!inferredDefaults) {
             throw new InputError('报备（advisory）模式必须为每题提供 default_answers 或标注 recommend 推荐项');
@@ -7796,8 +8117,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                id, created_at, task_id, project_id, title, run_id, task_revision,
                questions_json, state, mode, default_answers_json, auto_proceed_at, auto_proceeded_at,
                answers_json, answered_by, answered_via, decided_at, next_step, lead_id, action_json
-             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'answered', 'advisory', ?, NULL, NULL, ?, ?, 'advisory', ?, ?, ?, ?)`,
-            id, at, projectId, title, JSON.stringify(input.questions), answersJson, answersJson, ctx.actor || 'router', at, nextStep, leadId, actionJson,
+             ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', 'advisory', ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+            id, at, projectId, title, JSON.stringify(input.questions), answersJson, nextStep, leadId, actionJson,
+          );
+          policy.registerApprovalQuestion({
+            approvalId: id,
+            revision: 1,
+            threadOrigin: decisionOrigin.origin,
+            originEventId: decisionOrigin.eventId,
+            projectId,
+          });
+          policy.consumeApprovalAnswer(
+            {
+              approvalId: id,
+              expectedRevision: 1,
+              answerOrigin: decisionOrigin.origin === 'external' ? 'external' : 'internal',
+              fallbackThreadOrigin: decisionOrigin.origin,
+              fallbackOriginEventId: decisionOrigin.eventId,
+              projectId,
+            },
+            { answers: inferredDefaults, answeredBy: ctx.actor || 'router', answeredVia: 'advisory' },
+            () => Date.parse(at),
           );
           writeChange(db, 'approval.advisory', ctx, {}, {
             approval_id: id,
@@ -7827,6 +8167,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
            ) VALUES (?, ?, NULL, ?, ?, NULL, 0, ?, 'open', ?, ?, ?, ?, ?, ?)`,
           id, at, projectId, title, JSON.stringify(input.questions), mode, defaultAnswersJson, autoProceedAt, nextStep, leadId, actionJson,
         );
+        policy.registerApprovalQuestion({
+          approvalId: id,
+          revision: 1,
+          threadOrigin: decisionOrigin.origin,
+          originEventId: decisionOrigin.eventId,
+          projectId,
+        });
         enqueueNotification(NOTICE_CHANNEL, 'approval', {
           external_id: `approval:${id}`,
           approval_id: id,
@@ -7858,6 +8205,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       actor: string,
       via: string,
       messageId?: string,
+      opts?: { expectedRevision?: number; answerOrigin?: EventOrigin },
     ): AnswerResult {
       return write((): AnswerResult => {
         const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
@@ -7875,19 +8223,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           Array.isArray(answers) &&
           answers.length === questions.length &&
           answers.every((answer) => answer != null && String(answer).trim() !== '');
+        const answerOrigin: EventOrigin = opts?.answerOrigin ?? (isRouterDecidingWorker ? 'internal' : 'owner');
+        const projection = policy.readQuestionProjection(approvalId);
 
         if (approval.task_id === null) {
-          if (approval.state !== 'open') return { status: 'closed' };
+          if (opts?.expectedRevision === undefined && approval.state !== 'open') return { status: 'closed' };
           if (!complete) throw new InputError('答卷不完整');
-          const at = nowIso();
-          db.run(
-            `UPDATE approval SET state = 'answered', answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?
-             WHERE id = ?`,
-            JSON.stringify(answers),
-            actor,
-            via,
-            at,
-            approvalId,
+          const fallbackThreadOrigin: EventOrigin = projection?.record.threadOrigin
+            ?? (approval.origin_event_id ? (policy.readAcceptedRecord(approval.origin_event_id)?.event.origin ?? 'internal') : 'internal');
+          const expectedRev = opts?.expectedRevision ?? projection?.record.revision ?? Math.max(1, approval.answer_revision ?? 1);
+          const consumption = policy.consumeApprovalAnswer(
+            {
+              approvalId,
+              expectedRevision: expectedRev,
+              answerOrigin,
+              fallbackThreadOrigin,
+              fallbackOriginEventId: approval.origin_event_id ?? null,
+              projectId: approval.project_id,
+            },
+            { answers, answeredBy: actor, answeredVia: via },
           );
           if (approval.project_id !== null) {
             let actionOutcome: Record<string, unknown> | undefined;
@@ -7950,7 +8304,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 ...(actionOutcome ? { action_outcome: actionOutcome } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
-              { leadId: approval.lead_id ?? null },
+              {
+                leadId: approval.lead_id ?? null,
+                // Owner's answer never washes away `external` taint from the original question.
+                policy: {
+                  origin: consumption.origin,
+                  causationId: approval.origin_event_id ?? projection?.originEventId ?? null,
+                  sourceBinding: 'approval:answer',
+                },
+              },
             );
           }
           enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
@@ -7968,19 +8330,32 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const task = loadTask(approval.task_id);
-        if (approval.state !== 'open' || approval.task_revision !== task.revision) return { status: 'closed' };
+        if (opts?.expectedRevision === undefined) {
+          if (approval.state !== 'open' || approval.task_revision !== task.revision) return { status: 'closed' };
+        } else if (opts.expectedRevision !== task.revision) {
+          throw new PolicyError('INVALID_INPUT', `问题修订 ${opts.expectedRevision} 与任务当前修订 ${task.revision} 不一致`, {
+            approvalId,
+            expectedRevision: opts.expectedRevision,
+            taskRevision: task.revision,
+          });
+        }
         if (!complete) throw new InputError('答卷不完整');
 
         if (approval.review_task_id != null) throw new InputError('这张旧审阅卡仅供查阅，请在任务页操作');
         const at = nowIso();
-        db.run(
-          `UPDATE approval SET state = 'answered', answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?
-           WHERE id = ?`,
-          JSON.stringify(answers),
-          actor,
-          via,
-          at,
-          approvalId,
+        const fallbackTaskOrigin = projection?.record.threadOrigin ?? policy.resolveTaskPolicy(task.id).origin;
+        const expectedTaskRev = opts?.expectedRevision ?? projection?.record.revision ?? Math.max(1, approval.task_revision);
+        policy.consumeApprovalAnswer(
+          {
+            approvalId,
+            expectedRevision: expectedTaskRev,
+            answerOrigin,
+            fallbackThreadOrigin: fallbackTaskOrigin,
+            fallbackOriginEventId: approval.origin_event_id ?? null,
+            projectId: task.project_id,
+          },
+          { answers, answeredBy: actor, answeredVia: via },
+          () => Date.parse(at),
         );
         const inputId = ulid();
         db.run(
@@ -8030,30 +8405,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
         const at = nowIso();
         const previousAnswers = approval.answers_json === null ? [] : (JSON.parse(approval.answers_json) as unknown[]);
-        const priorAnswersJson = approval.prior_answers_json ?? approval.answers_json;
         const priorAnsweredBy = approval.prior_answered_by ?? approval.answered_by;
         const priorAnsweredVia = approval.prior_answered_via ?? approval.answered_via;
 
-        db.run(
-          `UPDATE approval
-             SET answers_json = ?, answered_by = ?, answered_via = ?, decided_at = ?,
-                 prior_answers_json = ?, prior_answered_by = ?, prior_answered_via = ?,
-                 reviewed_at = ?, reviewed_by = ?
-           WHERE id = ?`,
-          JSON.stringify(answers),
-          actor,
-          via,
-          at,
-          priorAnswersJson,
-          priorAnsweredBy,
-          priorAnsweredVia,
-          at,
-          actor,
-          approvalId,
-        );
-
         const task = approval.task_id === null ? null : db.get<TaskRow>('SELECT * FROM task WHERE id = ?', approval.task_id) ?? null;
         const projectId = approval.project_id ?? task?.project_id ?? null;
+        const projection = policy.readQuestionProjection(approvalId);
+        const fallbackThreadOrigin: EventOrigin = projection?.record.threadOrigin
+          ?? (task !== null ? policy.resolveTaskPolicy(task.id).origin : 'internal');
+        const consumption = policy.overrideApprovalAnswer(
+          {
+            approvalId,
+            fallbackRevision: Math.max(1, approval.answer_revision ?? approval.task_revision ?? 1),
+            fallbackThreadOrigin,
+            fallbackOriginEventId: approval.origin_event_id ?? null,
+            projectId,
+            answerOrigin: 'owner',
+          },
+          { answers, answeredBy: actor, answeredVia: via },
+          () => Date.parse(at),
+        );
+
         const title = task?.title ?? approval.title ?? questions[0]?.question ?? '项目决策';
         const diffLines = questions.map((q, i) => `Q${i + 1}: ${q.question}\n- 原结论：${String(previousAnswers[i] ?? '（无）')}\n- 主人改选：${String(answers[i] ?? '')}`).join('\n');
 
@@ -8095,7 +8467,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               prior_answered_via: priorAnsweredVia,
               via,
             },
-            { leadId: targetLeadId },
+            {
+              leadId: targetLeadId,
+              // Owner override advances `answer_revision` and preserves `external` taint.
+              policy: {
+                origin: consumption.origin,
+                causationId: approval.origin_event_id ?? projection?.originEventId ?? null,
+                sourceBinding: 'approval:override',
+              },
+            },
           );
         }
 
@@ -8179,19 +8559,28 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           const storedDefaults = approval.default_answers_json ? (JSON.parse(approval.default_answers_json) as unknown[]) : undefined;
           const answers = resolveDefaultAnswers(questions, storedDefaults);
           if (!answers) continue;
+          const projection = policy.readQuestionProjection(approval.id);
           if (approval.task_id !== null) {
             const task = db.get<TaskRow>('SELECT * FROM task WHERE id = ?', approval.task_id);
             if (!task || approval.task_revision !== task.revision) {
               db.run(`UPDATE approval SET state = 'closed', decided_at = ? WHERE id = ? AND state = 'open'`, at, approval.id);
               continue;
             }
-            db.run(
-              `UPDATE approval
-                 SET state = 'answered', answers_json = ?, answered_by = 'auto', answered_via = 'timeout',
-                     decided_at = ?, auto_proceeded_at = ?
-               WHERE id = ? AND state = 'open'`,
-              JSON.stringify(answers), at, at, approval.id,
+            const fallbackOrigin = projection?.record.threadOrigin ?? policy.resolveTaskPolicy(task.id).origin;
+            const expectedRev = projection?.record.revision ?? Math.max(1, approval.task_revision);
+            policy.consumeApprovalAnswer(
+              {
+                approvalId: approval.id,
+                expectedRevision: expectedRev,
+                answerOrigin: 'internal',
+                fallbackThreadOrigin: fallbackOrigin,
+                fallbackOriginEventId: approval.origin_event_id ?? null,
+                projectId: task.project_id,
+              },
+              { answers, answeredBy: 'auto', answeredVia: 'timeout' },
+              () => now.getTime(),
             );
+            db.run('UPDATE approval SET auto_proceeded_at = ? WHERE id = ?', at, approval.id);
             const inputId = ulid();
             db.run(
               `INSERT INTO input (id, created_at, task_id, text, actor, message_id, state) VALUES (?, ?, ?, ?, 'auto', NULL, 'queued')`,
@@ -8221,13 +8610,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             proceeded.push(approval.id);
             continue;
           }
-          db.run(
-            `UPDATE approval
-               SET state = 'answered', answers_json = ?, answered_by = 'auto', answered_via = 'timeout',
-                   decided_at = ?, auto_proceeded_at = ?
-             WHERE id = ? AND state = 'open'`,
-            JSON.stringify(answers), at, at, approval.id,
+          const fallbackDecisionOrigin: EventOrigin = projection?.record.threadOrigin
+            ?? (approval.origin_event_id ? (policy.readAcceptedRecord(approval.origin_event_id)?.event.origin ?? 'internal') : 'internal');
+          const expectedDecisionRev = projection?.record.revision ?? Math.max(1, approval.answer_revision ?? 1);
+          const consumption = policy.consumeApprovalAnswer(
+            {
+              approvalId: approval.id,
+              expectedRevision: expectedDecisionRev,
+              answerOrigin: 'internal',
+              fallbackThreadOrigin: fallbackDecisionOrigin,
+              fallbackOriginEventId: approval.origin_event_id ?? null,
+              projectId: approval.project_id,
+            },
+            { answers, answeredBy: 'auto', answeredVia: 'timeout' },
+            () => now.getTime(),
           );
+          db.run('UPDATE approval SET auto_proceeded_at = ? WHERE id = ?', at, approval.id);
           if (approval.project_id !== null) {
             const title = approval.title || questions[0]?.question || '项目决策';
             const qaText = formatDecisionQa(questions, answers);
@@ -8245,7 +8643,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
                 ...(approval.next_step ? { next_step: approval.next_step } : {}),
                 qa: questions.map((q, i) => ({ question: q.question, answer: answers[i] })),
               },
-              { leadId: approval.lead_id ?? null },
+              {
+                leadId: approval.lead_id ?? null,
+                policy: {
+                  origin: consumption.origin,
+                  causationId: approval.origin_event_id ?? projection?.originEventId ?? null,
+                  sourceBinding: 'approval:auto',
+                },
+              },
             );
           }
           enqueueNotification(NOTICE_CHANNEL, 'approval_answered', {
@@ -8412,8 +8817,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       refuseDuringInventory();
       write(() => {
         if (!paused && readSetting<RestoreMark | null>('restore', null)) throw new InputError('先确认清点完成，再恢复派发');
-        writeSetting('pause.user', paused);
-        writeChange(db, 'pause.set', ctx, {}, { paused });
+        const { state } = policy.applyGlobalPause(paused);
+        writeChange(db, 'pause.set', ctx, {}, { paused, pause_epoch: state.pauseEpoch });
       });
     },
 
@@ -8423,7 +8828,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     sealRestore(from: string): RestoreCounts {
       return write(() => {
         const backupAt = db.get<{ at: string }>('SELECT at FROM change ORDER BY seq DESC LIMIT 1')?.at ?? null;
-        writeSetting('pause.user', true);
+        policy.sealGlobalPause();
         const notifications = outbox.giveUpPending(RESTORE_GIVE_UP_REASON);
         const messageIds = messages.markOpenUnverified();
         const tasks = db.all<{ id: string }>(`SELECT id FROM task WHERE state IN ('queued', 'waiting_timer') ORDER BY rowid`);

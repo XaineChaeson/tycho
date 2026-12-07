@@ -35,6 +35,7 @@ import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
+import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess, skillNativeSync } from './project-knowledge.ts';
 import { routerKnowledgeMaterial, type RouterMaterial } from './router-material.ts';
@@ -316,6 +317,8 @@ const REFUSAL_STATUS: Record<RefusalReason, number> = {
   // Paused or archived by the owner: nothing runs now, and a retry after the restore is accepted.
   project_paused: 503,
   project_archived: 503,
+  // Hard circuit breaker tripped for this scope: refuse new admissions until cooldown or clear.
+  breaker_open: 503,
   // Well-formed and signed, but it names no project this source lets through.
   no_project: 422,
 };
@@ -1421,7 +1424,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { content: [{ type: 'text', text: late }], isError: true });
         return;
       }
-      const { messageId, messageIds, projectId, leadId, contextId, origin, crossProject, redact } = admission;
+      const { messageId, messageIds, projectId, leadId, contextId, origin, eventConstraints, rootEventId, pauseEpoch, crossProject, redact } = admission;
       const toolCallId = ulid();
       const knownTool = tools.names.includes(name);
       ledger.startRouterCall({
@@ -1437,7 +1440,20 @@ export function createHttp(options: HttpOptions) {
         }
       };
       try {
-        const result = await tools.call(name, args, { actor: 'router', messageId, messageIds, toolCallId }, { projectId, leadId, origin, ...(crossProject === undefined ? {} : { crossProject }) });
+        const result = await tools.call(
+          name,
+          args,
+          { actor: 'router', messageId, messageIds, toolCallId },
+          {
+            projectId,
+            leadId,
+            origin,
+            ...(eventConstraints === undefined ? {} : { eventConstraints }),
+            ...(rootEventId === undefined ? {} : { rootEventId }),
+            ...(pauseEpoch === undefined ? {} : { pauseEpoch }),
+            ...(crossProject === undefined ? {} : { crossProject }),
+          },
+        );
         const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
         const safeResult = result.isError ? null : routerCallText(result, redact);
         finish(state, safeResult);
@@ -1463,6 +1479,9 @@ export function createHttp(options: HttpOptions) {
         projectId,
         ...(scope?.leadId ? { leadId: scope.leadId } : {}),
         ...(scope?.origin === undefined ? {} : { origin: scope.origin }),
+        ...(scope?.eventConstraints === undefined ? {} : { eventConstraints: scope.eventConstraints }),
+        ...(scope?.rootEventId === undefined ? {} : { rootEventId: scope.rootEventId }),
+        ...(scope?.pauseEpoch === undefined ? {} : { pauseEpoch: scope.pauseEpoch }),
         ...(scope?.crossProject === undefined ? {} : { crossProject: scope.crossProject }),
       }),
     });
@@ -1829,14 +1848,19 @@ export function createHttp(options: HttpOptions) {
         ...(leadId === null ? {} : { leadId }),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         ...(resolvedReferences.length > 0 ? { references: resolvedReferences } : {}),
+        ...(Object.keys(taskIntent).length > 0 ? { taskIntent } : {}),
       });
-      if (!result.fresh) throw new HttpError(409, '发送请求编号已使用');
+      if (!result.fresh) return result;
       ledger.setMessageTaskIntent(result.id, taskIntent);
       if (projectId !== undefined && attachmentIds.length > 0) {
         ledger.linkProjectFilesToMessage(projectId, attachmentIds, result.id);
       }
       return result;
     });
+    if (!received.fresh) {
+      sendJson(response, 200, { ...received, duplicate: true });
+      return;
+    }
     stream.publish('message', hydrateMessages([ledger.getMessage(received.id)])[0]);
     session.kick();
     sendJson(response, 201, received);
@@ -5163,8 +5187,17 @@ export function createHttp(options: HttpOptions) {
   function nodeLeadToolsList({ request, response }: Asked): void {
     const turnSession = options.leadTurnAuth?.authenticate(shownToken(request));
     if (!turnSession) throw new HttpError(401, '分管托管回合令牌无效或已吊销');
+    const batch = ledger.policy.resolveBatchPolicy(turnSession.messageIds);
     sendJson(response, 200, {
-      tools: tools.list({ projectId: turnSession.projectId, leadId: turnSession.leadId }),
+      tools: tools.list({
+        projectId: turnSession.projectId,
+        leadId: turnSession.leadId,
+        origin: batch.origin,
+        eventConstraints: batch.eventConstraints,
+        rootEventId: batch.rootEventId,
+        ...(turnSession.pauseEpoch ? { pauseEpoch: turnSession.pauseEpoch } : {}),
+        ...(batch.crossProject === undefined ? {} : { crossProject: batch.crossProject }),
+      }),
     });
   }
 
@@ -5191,7 +5224,8 @@ export function createHttp(options: HttpOptions) {
       });
       return;
     }
-    const { projectId, leadId, messageId, messageIds, contextId } = stillValid;
+    const { projectId, leadId, messageId, messageIds, contextId, pauseEpoch } = stillValid;
+    const batch = ledger.policy.resolveBatchPolicy(messageIds);
     options.leadTurnAuth?.recordToolCall(stillValid.turnId);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);
@@ -5216,7 +5250,15 @@ export function createHttp(options: HttpOptions) {
         name,
         args,
         { actor: 'router', messageId, messageIds: [...messageIds], toolCallId },
-        { projectId, leadId },
+        {
+          projectId,
+          leadId,
+          origin: batch.origin,
+          eventConstraints: batch.eventConstraints,
+          rootEventId: batch.rootEventId,
+          ...(pauseEpoch ? { pauseEpoch } : {}),
+          ...(batch.crossProject === undefined ? {} : { crossProject: batch.crossProject }),
+        },
       );
       const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
       const safeResult = result.isError ? null : routerCallText(result);
@@ -7533,11 +7575,48 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
+  function policyErrorStatus(err: PolicyError): number {
+    switch (err.code) {
+      case 'EVENT_ID_CONFLICT':
+      case 'STALE_PAUSE_EPOCH':
+      case 'ANSWER_ALREADY_CONSUMED':
+        return 409;
+      case 'BREAKER_OPEN':
+      case 'BREAKER_HALF_OPEN_BUSY':
+      case 'PAUSED':
+        return 503;
+      case 'EXTERNAL_READ_ONLY':
+      case 'GRANT_MISSING':
+      case 'AGENT_TARGET_REFUSED':
+        return 403;
+      case 'NOT_FOUND':
+        return 404;
+      case 'INVALID_INPUT':
+      case 'AGENT_CYCLE_DETECTED':
+        return 400;
+    }
+  }
+
   function report(response: ServerResponse, err: unknown): void {
     const unavailable = err instanceof DegradedError || ledger.dispatchConditions().paused === null;
     const confirm = err instanceof ConfirmationRequired;
-    const expected = err instanceof HttpError || err instanceof NotFoundError || err instanceof InputError || confirm || unavailable;
-    const status = err instanceof HttpError ? err.status : err instanceof NotFoundError ? 404 : err instanceof RevisionConflict || err instanceof ConfigConflict ? 409 : err instanceof InputError ? 400 : confirm ? 409 : unavailable ? 503 : 500;
+    const policy = err instanceof PolicyError;
+    const expected = err instanceof HttpError || err instanceof NotFoundError || err instanceof InputError || confirm || unavailable || policy;
+    const status = err instanceof HttpError
+      ? err.status
+      : err instanceof NotFoundError
+        ? 404
+        : policy
+          ? policyErrorStatus(err)
+          : err instanceof RevisionConflict || err instanceof ConfigConflict
+            ? 409
+            : err instanceof InputError
+              ? 400
+              : confirm
+                ? 409
+                : unavailable
+                  ? 503
+                  : 500;
     if (!expected) {
       const requestId = randomBytes(6).toString('hex');
       const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
@@ -7548,7 +7627,7 @@ export function createHttp(options: HttpOptions) {
     }
     if (status === 500) log(`HTTP 处理失败：${String(err)}`);
     if (response.headersSent) response.end();
-    else sendJson(response, status, { error: (err as Error).message, ...(confirm ? { needs_confirm: true, ...err.detail } : {}) });
+    else sendJson(response, status, { error: (err as Error).message, ...(policy ? { code: err.code } : {}), ...(confirm ? { needs_confirm: true, ...err.detail } : {}) });
   }
 
   // Two listeners, one set of routes: what differs is which of them can be reached.

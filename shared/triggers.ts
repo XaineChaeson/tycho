@@ -72,6 +72,9 @@ export interface ProjectMessageReplyMeta {
   reply_message_id: string | null;
   truncated: boolean;
   reason: string | null;
+  // Preserves the originating provenance and causal root across cross-project reply settlements.
+  origin?: ProjectMessageOrigin;
+  root_event_id?: string | null;
 }
 
 // The banner guides the receiving Router. The Console shows the message and its own status UI.
@@ -150,6 +153,13 @@ export function projectMessageOriginOf(batch: readonly { channel: string; actor:
         continue;
       }
     }
+    if (row.channel === 'internal') {
+      const replyMeta = projectMessageReplyMetaOf(row.text);
+      if (replyMeta?.origin !== undefined && PROJECT_MESSAGE_ORIGINS.includes(replyMeta.origin)) {
+        seen.add(replyMeta.origin);
+        continue;
+      }
+    }
     seen.add(inboundOriginOf(row.channel, row.actor));
   }
   if (seen.has('external')) return 'external';
@@ -205,7 +215,7 @@ export const OUTCOME_LABELS: Readonly<Record<FireOutcome, string>> = localeMap({
 
 // Why an occurrence was not accepted. None of them writes a record; each is counted (§1, §4).
 export type RefusalReason =
-  | 'disabled' | 'source' | 'conflict' | 'too_large' | 'rate_trigger' | 'rate_global' | 'queue_full'
+  | 'disabled' | 'source' | 'conflict' | 'too_large' | 'rate_trigger' | 'rate_global' | 'queue_full' | 'breaker_open'
   // The owner paused or archived the trigger's project (project-sessions §5): none of its
   // triggers runs.
   | 'project_paused' | 'project_archived'
@@ -220,6 +230,7 @@ export const REFUSAL_LABELS: Readonly<Record<RefusalReason, string>> = localeMap
   rate_trigger: 'sh.triggers.refusal.rate_trigger',
   rate_global: 'sh.triggers.refusal.rate_global',
   queue_full: 'sh.triggers.refusal.queue_full',
+  breaker_open: 'sh.triggers.refusal.breaker_open',
   project_paused: 'sh.triggers.refusal.project_paused',
   project_archived: 'sh.triggers.refusal.project_archived',
   unsigned: 'sh.triggers.refusal.unsigned',

@@ -26,6 +26,8 @@ export const PUSH_LEVELS: Readonly<Record<string, PushLevel>> = {
   trigger_problem: 'wait',
   // A login's token expected to run out soon, or already (docs/design/native-login.md §2).
   account_expiry: 'wait',
+  // Hard circuit breaker opened for a scope (Wave 2C/2E): emitted once per open generation.
+  breaker_open: 'wait',
   // A piece of work done and waiting for acceptance; merged; integrated; released.
   work_ready: 'result',
   merged: 'result',
@@ -84,7 +86,7 @@ const BRIEF_TITLES = 3;
 // `triggerProblem`: whether a trigger's problem is still there, the triggers' own judgement.
 // `stillExpiring`: whether the account still holds the token the notice was about and it is
 // still inside the reminder window, the ledger's own judgement (native-login.md §2).
-export function createPushes(db: Db, deps: { enqueue(kind: string, payload: object): void; policy(): PushPolicy; triggerProblem?: (payload: Record<string, any>) => boolean; stillExpiring?: (payload: Record<string, any>) => boolean }) {
+export function createPushes(db: Db, deps: { enqueue(kind: string, payload: object): void; policy(): PushPolicy; triggerProblem?: (payload: Record<string, any>) => boolean; stillExpiring?: (payload: Record<string, any>) => boolean; breakerOpen?: (payload: Record<string, any>) => boolean }) {
   function projectOf(payload: Record<string, unknown>): string | null {
     if (typeof payload.project_id === 'string') return payload.project_id;
     const taskId = typeof payload.task_id === 'string' ? payload.task_id
@@ -115,6 +117,8 @@ export function createPushes(db: Db, deps: { enqueue(kind: string, payload: obje
         return deps.stillExpiring?.(payload) ?? false;
       case 'trigger_problem':
         return deps.triggerProblem?.(payload) ?? false;
+      case 'breaker_open':
+        return deps.breakerOpen?.(payload) ?? false;
       case 'verify':
         return payload.finding === 'residue' && db.get<{ state: string }>('SELECT state FROM run WHERE id = ?', payload.run_id)?.state !== 'ended';
       default:

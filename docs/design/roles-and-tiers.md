@@ -33,3 +33,13 @@
 v59 升级时将旧任务默认值、审阅意愿与配置合并到任务及派发配置。旧三档折算到 light 和 standard，历史 Run 快照保留原文。迁移后回退需要升级前的备份。普通任务和系统复核均可用托管 HTTPS 与 askpass 取源；系统复核在自己的副本定位提交，启动 Worker 前剥离托管 Token。 旧版节点可以继续处理普通任务；节点升级并声明支持独立复核后，主机才向它派发复核。
 
 升级前的账本副本保留原始配置。两个旧档折算到同一档、旧键已退役或配置格式无法采用时，账本会在 `migration.tier_entries_discarded` 中记录来源对象、列名、资源池内的执行器及舍弃的键名。复核绑定损坏时，未结束任务停住等主人核对。无法读取的裁决清空，参数损坏的触发规则停用。
+
+## Pause 代次、双硬熔断与 Host 结算边界
+
+**全局、项目、分管暂停与备份恢复都推进单调 `pause_epoch`，新执行必须过熔断闸门，而 `external` 来源的 Run 由 Host 以内部身份安全结算。**
+
+- **单调 Pause 代次**：`setPause`（更新设置项 `pause.epoch`）、`setProjectPaused`（递增 `project.pause_epoch`）、`setLeadPaused`（递增 `project_lead.pause_epoch`）与 `sealRestore` 均在状态实际改变的同一事务递增代次并持久化。调度预留（`createRun`）、改派换机（`rehostRun`）和 `Runner.launch` 实际调用 `host.start` 之前均核验 `pauseEpochToken`：启动前命中过期代次或暂停时直接撤回为 `not_started` 且不发起远端启动；已经发往节点但尚未回执的 Run 保持原启动意图，交由后续核实与结算收口。
+- **双硬熔断**：`service/ledger-policy.ts` 在 `beginEffect` 首次准入时执行两道硬阈值（由 6 项 `internal` 级 `policy.breaker*` 设置控制）：
+  1. 速率熔断：60 秒滑动窗内单条根事件链达 30 次、或同作用域同来源达 120 次即拒绝该件，并在同一事务持久化开路状态、`breaker.open` 审计与同代次唯一一次 `breaker_open` 通知；
+  2. 技术失败熔断：10 分钟窗内累计 5 次已结算技术失败开路，冷却后进入 `half_open` 仅授出 1 个严格绑定 `(scope, generation, runId)` 的试探租约；被主人取消、等待人答复、预约定时、额度歇息、网络恢复重试、业务回执失败及 `not_started` 与未知原因均不计入技术失败。
+- **Host `internal` 结算与旧快照兼容**：`service/execution-policy.ts` 的 `external` 白名单保持不变（外部调用 `settle_run` 始终返回 `EXTERNAL_READ_ONLY`），且不向模型暴露 `settle_run` 工具。`runner/runner.ts → ledger.settleRun` 由 Host 在原事务内以 `internal` 身份发起 `settle_run`，读取 Run 快照中冻结的业务 `origin`（含 `external`）、`probe_lease_id` 与代次结算熔断，并把该冻结来源透传给结算唤醒消息与新开审批卡；已结束重放与迟到修订不重复计数。升级前遗留的旧 v66 无策略字段 Run 照常结算，既不凭空创建熔断行也不提升权限。

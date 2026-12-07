@@ -360,6 +360,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       const turnId = ulid();
       const deadline = performance.now() + args.turnTimeoutMs;
       const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
+      const pauseEpoch = ledger.policy.pauseEpochTokenFor(args.projectId, args.leadId);
       const toolsToken = leadTurnAuth.issue({
         turnId,
         projectId: args.projectId,
@@ -369,6 +370,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         messageId: args.message.id,
         messageIds,
         contextId: args.context.id,
+        pauseEpoch,
         ttlMs: args.turnTimeoutMs,
       });
 

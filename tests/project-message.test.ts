@@ -215,16 +215,25 @@ test('the sender is the scope the process was bound to, and the trigger source i
   const fromTrigger = await send({ project: target, message: '定时同步' }, { projectId: caller }, { ...ROUTER, messageId: 'trig-1' });
   assert.equal(projectMessageMetaOf(message(f, delivered(fromTrigger).message_id!).text)!.origin, 'internal');
   insert('inbound-1', 'trigger', 'inbound:src-1', '外部事件');
-  const fromInbound = await send({ project: target, message: '外部同步' }, { projectId: caller }, { ...ROUTER, messageId: 'inbound-1' });
-  assert.equal(projectMessageMetaOf(message(f, delivered(fromInbound).message_id!).text)!.origin, 'external');
+  // Wave 2E-5: an external inbound turn (or any mixed batch containing an external message) is
+  // mechanically refused from invoking `message_project` (`delegate_write`) via MCP tools, while
+  // ledger-level `messageProject` provenance still composes `external > owner > internal`.
+  const fromInboundTool = await send({ project: target, message: '外部同步' }, { projectId: caller }, { ...ROUTER, messageId: 'inbound-1' });
+  assert.equal(fromInboundTool.isError, true);
+  assert.match(fromInboundTool.text, /只读模式/);
+  const fromInboundLedger = f.ledger.messageProject(caller, target, '外部同步', {}, { ...ROUTER, messageId: 'inbound-1' });
+  assert.equal(projectMessageMetaOf(message(f, fromInboundLedger.message_id!).text)!.origin, 'external');
 
   // A mixed batch takes the least surprising reading: anything from outside wins, then the
   // owner's own words, then the service's.
   const { id: ownerTwo } = f.ledger.receiveMessage({ channel: 'console', externalId: 'owner-2', actor: 'user', text: '再看看', projectId: caller });
   const mixed = await send({ project: target, message: '混合批次' }, { projectId: caller }, { ...ROUTER, messageId: internalId, messageIds: [internalId, ownerTwo] });
   assert.equal(projectMessageMetaOf(message(f, delivered(mixed).message_id!).text)!.origin, 'owner');
-  const mixedOut = await send({ project: target, message: '混合批次二' }, { projectId: caller }, { ...ROUTER, messageId: ownerTwo, messageIds: [ownerTwo, 'inbound-1'] });
-  assert.equal(projectMessageMetaOf(message(f, delivered(mixedOut).message_id!).text)!.origin, 'external');
+  const mixedOutTool = await send({ project: target, message: '混合批次二' }, { projectId: caller }, { ...ROUTER, messageId: ownerTwo, messageIds: [ownerTwo, 'inbound-1'] });
+  assert.equal(mixedOutTool.isError, true);
+  assert.match(mixedOutTool.text, /只读模式/);
+  const mixedOutLedger = f.ledger.messageProject(caller, target, '混合批次二', {}, { ...ROUTER, messageId: ownerTwo, messageIds: [ownerTwo, 'inbound-1'] });
+  assert.equal(projectMessageMetaOf(message(f, mixedOutLedger.message_id!).text)!.origin, 'external');
   // A turn whose messages nobody can read is nobody's word.
   assert.equal(projectMessageOriginOf([]), 'internal');
   assert.equal(projectMessageOriginOf([{ channel: 'internal', actor: 'console', text: 'x' }]), 'owner', '主人拍板的决策唤醒是主人的');

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { executorCheckTimeoutMs, MODEL_LIST_TIMEOUT_MS } from '../node/executors.ts';
 import type { Adapter, Launch, NormalizedEvent, Reading, Turn } from '../adapters/types.ts';
 import { DegradedError, InputError } from '../service/errors.ts';
+import { PolicyError } from '../service/execution-policy.ts';
 import { applicableDirectorySkills, revisionForDirectorySkill } from '../service/skill-catalog.ts';
 import type { Ctx, Ledger, Receipt, RunRow, SettleOptions, UnknownCause } from '../service/ledger.ts';
 import { loginRefused, neverStarted, unconfirmedSince, unknownFrom, unreachableSince, workerNeverRan } from '../service/ledger.ts';
@@ -1570,6 +1571,24 @@ export function createRunner(options: RunnerOptions) {
     // binary is handed beside it.
     async launch(run: RunRow): Promise<void> {
       if (!mayStart(run.id)) return;
+      const withdrawPaused = (): Promise<void> => serial(run.id, async () => {
+        const current = ledger.getRun(run.id);
+        if (current.state === 'launching') {
+          ledger.settleRun(run.id, null, null, {
+            kind: 'lost',
+            lost: { basis: 'not_started', detail: '暂停状态变更，启动前撤回' },
+          });
+        }
+      });
+      try {
+        ledger.policy.verifyRunPauseEpoch(run);
+      } catch (err) {
+        if (err instanceof PolicyError && (err.code === 'STALE_PAUSE_EPOCH' || err.code === 'PAUSED')) {
+          await withdrawPaused();
+          return;
+        }
+        throw err;
+      }
       const adapter = adapterOf(run);
       const dir = runDir(run);
       const local = mkdtempSync(join(tmpdir(), 'tycho-snapshot-'));
@@ -1647,7 +1666,7 @@ export function createRunner(options: RunnerOptions) {
                 try {
                   return ledger.rehostRun(run.id, next, nextInputs);
                 } catch (rehostErr) {
-                  if (!(rehostErr instanceof InputError)) throw rehostErr;
+                  if (!(rehostErr instanceof InputError || rehostErr instanceof PolicyError)) throw rehostErr;
                 }
               }
               const detail = err.message.trim();
@@ -1665,6 +1684,17 @@ export function createRunner(options: RunnerOptions) {
         // upload took as long as the machine liked.
         if (!mayStart(run.id)) return;
         if (!startAllowed(placed)) return await withdraw();
+        // Final pause-epoch barrier right before sending `host.start(...)` (two-phase boundary:
+        // pre-start withdraws cleanly as `not_started`; once sent, keep the run intent).
+        try {
+          ledger.policy.verifyRunPauseEpoch(placed);
+        } catch (err) {
+          if (err instanceof PolicyError && (err.code === 'STALE_PAUSE_EPOCH' || err.code === 'PAUSED')) {
+            await withdrawPaused();
+            return;
+          }
+          throw err;
+        }
         const snapshot = snapshotOf(placed);
         // The number must be the one the Run was created with: the owner may have
         // replaced or cleared the token while the upload took. A number whose file is

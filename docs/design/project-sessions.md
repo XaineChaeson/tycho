@@ -329,7 +329,16 @@
 
 目标项目收件箱里的消息 `channel = 'project_message'`（`shared/triggers.ts` 的 `PROJECT_MESSAGE_CHANNEL`），独占一个回合：不与 `internal` 内部事件合批，也不会被 steer 插进别的回合。
 
-**触发源由 Host 从当前入站批次盖章。** 优先级为 `external > owner > internal`，跨项目传递继承真实来源。`owner` 和 `internal` 回合使用收件项目的常规工具，受该项目的 grants、Wiki 读取范围、目录隔离和 `ask_user(blocking)` 约束。外部来源触发 MCP 硬门禁，只放行只读查询与 `ask_user`。入站提示写明来源项目和触发源，外部来件标明只读边界。
+**触发源由 Host 从当前入站批次盖章。** 优先级为 `external > owner > internal`，跨项目传递与回复均继承上游 `origin`、`root_id` 与冻结约束。`owner` 和 `internal` 回合使用收件项目的常规工具，受该项目授权（分管回合取项目与分管交集，`internal` 再与冻结 `eventConstraints` 取交集）、Wiki 读取范围、目录隔离和 `ask_user(blocking)` 约束。外部来源触发 MCP 硬门禁，只放行只读查询与 `ask_user`，不得放开通用 `message_project`。入站提示写明来源项目和触发源，外部来件标明只读边界。
+
+## 事件受理、整批权限域与答复修订（2026-12-08）
+
+**所有入站事件与消息在原事务完成受理，整批来源决定本轮工具可见集与上下文边界。**
+
+- **原事务受理（`accepted_event`）**：已验签入站（`service/triggers.ts`）与 `receiveMessage`（`service/messages.ts`）经 `service/ledger-policy.ts` 在原事务调用 `acceptEvent`。`root_id` / `cause_id` 只从受信父记录推导，绝不从载荷正文读取显式 `root`。重复投递返回原记录且不消耗速率配额；相同去重键但载荷摘要冲突抛 `EVENT_ID_CONFLICT`（HTTP `409`）。合并周期消息时保留每条触发的 `accepted_event` 可查。升级前排队的旧消息首次取用时按原渠道与因果证据补录（零配额），未知渠道归为 `external`，绝不伪造 `internal`。
+- **整批来源与跨权限域隔离**：`service/session-host.ts` 与 `service/tools.ts` 始终按整批 `[turn.message, ...turn.attached]`（含回合内已确认的实时插入消息）计算合并来源 `external > owner > internal`。若排队或插话消息将切换权限域（如 `external` 混入 `owner` 或 `internal` 活跃上下文），系统拒绝跨权限域合批与插话，并在取用该消息前关闭旧会话、另建隔离上下文。
+- **单一 MCP 工具声明**：`service/tools.ts` 以唯一一张 `TOOL_DECLARATIONS` 表声明全部 57 个工具的作用域、跨项目只读标记与 `ActionKind`，`namesFor` / `list` / `call` 均由同一声明派生；不存在模型可调用的 `settle_run` 工具。
+- **问题卡修订与来源保真**：`openProjectDecision`、`answerApproval`、`overrideApproval` 与 `processDueApprovals` 接入 `registerQuestion` / `consumeQuestionAnswer` / `overrideQuestionAnswer`，维护单调 `answer_revision` 与 `origin_event_id`，拒绝陈旧修订与重复消费，允许合法主人纠正，且主人答复、纠正或超时自动推进绝不洗掉该问题原有的 `external` 来源。
 
 Host 为每次投递登记 `delivery_id`，并沿跨项目回合传递 `thread_id` 和 `correlation_id`。答复会自动回到发起项目，收到回执或单向同步已闭环且没有新动作时无需再发客套消息。
 
