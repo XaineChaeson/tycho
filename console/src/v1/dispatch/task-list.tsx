@@ -1,0 +1,461 @@
+// Virtualized Live Dispatch Task List with inline streaming tool-call expansion,
+// fixed 16px state glyph slot, PR indicator, failover badge, and native `<dialog>` write gates.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  GitPullRequest,
+  Pin,
+  Play,
+  ShieldCheck,
+  Square,
+  Zap,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { pullRequestReading } from '@shared/pull-request.ts';
+import { isTaskInReview } from '@shared/task-semantics.ts';
+import { ProjectMark } from '@/components/bits';
+import { SiteRows } from '@/components/run-site';
+import { useRunStreams } from '@/hooks/use-run-streams';
+import { messageOf, post } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { invalidateDomains } from '@/lib/query-bus';
+import { taskQuery } from '@/lib/queries';
+import { diagnosticsSummary, projectSite } from '@/lib/timeline';
+import type { Project, Task } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import {
+  formatElapsedCompact,
+  isBareUlid,
+  V1Badge,
+  V1Button,
+  V1ConfirmDialog,
+  V1Empty,
+  V1StatusGlyph,
+} from '../primitives.tsx';
+
+export type QuickActionKind = 'interrupt' | 'resume' | 'accept';
+
+export interface PendingQuickAction {
+  task: Task;
+  action: QuickActionKind;
+}
+
+function isFailoverPlaced(task: Task): boolean {
+  const placed = task.assignment?.placed_by ?? task.latest_run?.placed_by ?? '';
+  return placed.includes('failover');
+}
+
+function displayLoginOf(task: Task, fallbackLabel: string): string | null {
+  const raw = task.assignment?.login_name ?? task.latest_run?.login_name ?? task.login_name ?? null;
+  if (!raw) return null;
+  return isBareUlid(raw) ? fallbackLabel : raw;
+}
+
+// Inline expanded streaming execution site for a single task row.
+function InlineRunStream({ task }: { task: Task }) {
+  const { t } = useI18n();
+  const { data: detail, isPending } = useQuery(taskQuery(task.id));
+  const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
+  const runsForStream = useMemo(
+    () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
+    [detail?.runs, latestRun],
+  );
+  const streams = useRunStreams(runsForStream, latestRun?.id ?? null);
+  const events = latestRun ? streams.events(latestRun.id) : [];
+  const site = useMemo(() => projectSite(events, latestRun?.state === 'ended'), [events, latestRun?.state]);
+  const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
+
+  return (
+    <div
+      data-slot="v1-inline-stream"
+      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 pl-10 text-xs"
+    >
+      <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
+        <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
+        {site.failures > 0 ? (
+          <span className="font-mono text-[var(--state-failed)] tabular-nums">
+            · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
+          </span>
+        ) : null}
+        {diagText ? <span>· {diagText}</span> : null}
+        {streams.status ? <span className="text-[var(--state-waiting)]">· {streams.status}</span> : null}
+      </div>
+
+      {isPending && events.length === 0 ? (
+        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
+      ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
+        <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
+          <SiteRows site={site} id={`v1-inline:${task.id}:${latestRun?.id ?? 'none'}`} />
+        </div>
+      ) : (
+        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
+      )}
+    </div>
+  );
+}
+
+export function DispatchTaskList({
+  tasks,
+  projectById,
+  selectedTaskId,
+  onSelectTask,
+}: {
+  tasks: readonly Task[];
+  projectById: ReadonlyMap<string, Project>;
+  selectedTaskId: string | null;
+  onSelectTask: (taskId: string) => void;
+}) {
+  const { locale, t } = useI18n();
+  const client = useQueryClient();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [confirmAction, setConfirmAction] = useState<PendingQuickAction | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const hasRunning = useMemo(() => tasks.some((task) => task.state === 'running'), [tasks]);
+  useEffect(() => {
+    if (!hasRunning) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
+
+  const useVirtual = tasks.length > 50;
+  const virtualizer = useVirtualizer({
+    count: useVirtual ? tasks.length : 0,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => (expandedIds.has(tasks[index]?.id ?? '') ? 220 : 38),
+    overscan: 8,
+    initialRect: { width: 840, height: 640 },
+  });
+
+  function toggleExpand(taskId: string): void {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }
+
+  async function executeQuickAction(): Promise<void> {
+    if (!confirmAction || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: confirmAction.task.id });
+      setConfirmAction(null);
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const confirmCopy = (() => {
+    if (!confirmAction) return null;
+    const title = confirmAction.task.title;
+    if (confirmAction.action === 'interrupt') {
+      return {
+        title: t('v1.dispatch.confirmInterruptTitle'),
+        description: t('v1.dispatch.confirmInterruptDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
+        destructive: true,
+      };
+    }
+    if (confirmAction.action === 'resume') {
+      return {
+        title: t('v1.dispatch.confirmResumeTitle'),
+        description: t('v1.dispatch.confirmResumeDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
+        destructive: false,
+      };
+    }
+    return {
+      title: t('v1.dispatch.confirmAcceptTitle'),
+      description: t('v1.dispatch.confirmAcceptDesc', { title }),
+      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
+      destructive: false,
+    };
+  })();
+
+  if (tasks.length === 0) {
+    return (
+      <V1Empty
+        title={t('v1.dispatch.emptyTitle')}
+        description={t('v1.dispatch.emptyDesc')}
+      />
+    );
+  }
+
+  const virtualItems = useVirtual ? virtualizer.getVirtualItems() : [];
+  const renderVirtualized = useVirtual && virtualItems.length > 0;
+
+  function renderTaskRow(task: Task) {
+    const selected = selectedTaskId === task.id;
+    const expanded = expandedIds.has(task.id);
+    const project = task.project_id ? projectById.get(task.project_id) : undefined;
+    const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
+    const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
+    const loginLabel = displayLoginOf(task, t('v1.dispatch.deletedLogin'));
+    const machine = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? null;
+    const tier = task.assignment?.tier ?? task.tier ?? null;
+    const failover = isFailoverPlaced(task);
+    const pr = pullRequestReading(task.latest_run?.receipt);
+    const elapsed = formatElapsedCompact(
+      task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at,
+      task.state === 'running' ? null : (task.latest_run?.ended_at ?? task.finished_at ?? null),
+      nowMs,
+    );
+    const isRunning = task.state === 'running';
+    const canResume = task.state === 'held' || task.state === 'waiting_person';
+    const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+
+    return (
+      <>
+        <div
+          data-slot="v1-dispatch-row"
+          data-selected={selected ? 'true' : undefined}
+          className={cn(
+            'group/row flex min-h-[38px] items-center gap-2 px-3 py-1 text-[13px]',
+            'transition-[background-color] duration-[75ms]',
+            selected
+              ? 'bg-[var(--bg-active)]'
+              : 'bg-transparent hover:bg-[var(--bg-hover)]',
+          )}
+        >
+          {/* Expand inline stream toggle */}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? t('v1.dispatch.collapseStreamAria') : t('v1.dispatch.expandStreamAria')}
+            onClick={() => toggleExpand(task.id)}
+            className="inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+          >
+            {expanded ? (
+              <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+
+          {/* Fixed 16px state glyph slot */}
+          <V1StatusGlyph state={task.summary?.dot ?? task.state} />
+
+          {/* Main clickable title + badges */}
+          <button
+            type="button"
+            onClick={() => onSelectTask(task.id)}
+            aria-current={selected ? 'true' : undefined}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          >
+            <span className="min-w-0 truncate font-medium text-[var(--fg-primary)]" title={task.title}>
+              {task.title}
+            </span>
+
+            {roundCount > 0 ? (
+              <span className="flex-none rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-[10px] leading-none text-[var(--fg-secondary)] tabular-nums">
+                {t('v1.dispatch.roundBadge', { count: roundCount })}
+              </span>
+            ) : null}
+
+            {task.thread_pinned ? (
+              <span
+                title={t('v1.dispatch.pinnedBadge')}
+                className="inline-flex flex-none items-center gap-0.5 text-[11px] text-[var(--fg-tertiary)]"
+              >
+                <Pin className="size-3" strokeWidth={1.65} aria-hidden="true" />
+              </span>
+            ) : null}
+
+            {task.review_of_json ? (
+              <V1Badge tone="waiting">
+                <ShieldCheck className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.dispatch.reviewBadge')}</span>
+              </V1Badge>
+            ) : null}
+
+            {failover ? (
+              <V1Badge tone="waiting" title={t('v1.dispatch.failoverTitle')}>
+                <Zap className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.dispatch.failoverBadge')}</span>
+              </V1Badge>
+            ) : null}
+          </button>
+
+          {/* Project mark & name */}
+          <div className="hidden w-28 flex-none items-center gap-1.5 sm:flex">
+            <ProjectMark
+              name={project?.name ?? t('v1.dispatch.unassignedProject')}
+              className="size-3.5 rounded-[3px] text-[9px]"
+            />
+            <span className="min-w-0 truncate text-xs text-[var(--fg-secondary)]">
+              {project?.name ?? t('v1.dispatch.unassignedProject')}
+            </span>
+          </div>
+
+          {/* Executor & login hit */}
+          <div className="hidden w-36 flex-none items-center gap-1 wide:flex">
+            {executor ? (
+              <span className="flex-none font-mono text-[11px] text-[var(--fg-primary)]">{executor}</span>
+            ) : null}
+            {loginLabel ? (
+              <span className="min-w-0 truncate text-[11px] text-[var(--fg-tertiary)]" title={loginLabel}>
+                · {loginLabel}
+              </span>
+            ) : null}
+          </div>
+
+          {/* Machine & tier */}
+          <div className="hidden w-28 flex-none items-center justify-end gap-1.5 xwide:flex">
+            {machine ? (
+              <span className="min-w-0 truncate font-mono text-[11px] text-[var(--fg-secondary)]" title={machine}>
+                {machine}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-[var(--fg-faint)]">
+                {t('v1.dispatch.unassignedMachine')}
+              </span>
+            )}
+            {tier ? (
+              <span className="flex-none rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] px-1 text-[10px] leading-4 text-[var(--fg-tertiary)]">
+                {tierDisplayLabel(tier)}
+              </span>
+            ) : null}
+          </div>
+
+          {/* PR indicator */}
+          <div className="hidden w-12 flex-none items-center justify-center sm:flex">
+            {pr && 'url' in pr ? (
+              <a
+                href={pr.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={pr.url}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-success-soft)] px-1.5 font-mono text-[10px] font-medium text-[var(--state-success)] no-underline hover:opacity-85"
+              >
+                <GitPullRequest className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                <span>{t('v1.dispatch.prLinked')}</span>
+              </a>
+            ) : pr && 'problem' in pr ? (
+              <span
+                title={pr.problem}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-1 text-[10px] text-[var(--state-failed)]"
+              >
+                <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              </span>
+            ) : null}
+          </div>
+
+          {/* State label + tabular-nums duration */}
+          <div className="flex flex-none items-center gap-2">
+            <span className="hidden w-16 truncate text-right text-[11px] text-[var(--fg-tertiary)] sm:inline">
+              {taskStateLabel(task.state, locale)}
+            </span>
+            <span className="w-11 text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+              {elapsed}
+            </span>
+          </div>
+
+          {/* Hover / focus quick actions (all routed through native `<dialog>` write gate) */}
+          <div className="flex w-16 flex-none items-center justify-end gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+            {isRunning ? (
+              <V1Button
+                size="xs"
+                variant="danger"
+                onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}
+              >
+                <Square className="size-2.5" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionInterrupt')}</span>
+              </V1Button>
+            ) : canResume ? (
+              <V1Button
+                size="xs"
+                variant="secondary"
+                onClick={() => { setActionError(null); setConfirmAction({ task, action: 'resume' }); }}
+              >
+                <Play className="size-2.5" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionResume')}</span>
+              </V1Button>
+            ) : canAccept ? (
+              <V1Button
+                size="xs"
+                variant="primary"
+                onClick={() => { setActionError(null); setConfirmAction({ task, action: 'accept' }); }}
+              >
+                <Check className="size-2.5" aria-hidden="true" />
+                <span>{t('v1.dispatch.actionAccept')}</span>
+              </V1Button>
+            ) : null}
+          </div>
+        </div>
+
+        {expanded ? <InlineRunStream task={task} /> : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div
+        ref={scrollRef}
+        data-slot="v1-dispatch-list"
+        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+      >
+        {renderVirtualized ? (
+          <div
+            style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}
+          >
+            {virtualItems.map((virtualRow) => {
+              const task = tasks[virtualRow.index]!;
+              return (
+                <div
+                  key={task.id}
+                  data-index={virtualRow.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                  className="border-b border-[var(--border-subtle)]"
+                >
+                  {renderTaskRow(task)}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border-subtle)]">
+            {tasks.map((task) => (
+              <div key={task.id}>{renderTaskRow(task)}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {confirmCopy ? (
+        <V1ConfirmDialog
+          open={confirmAction !== null}
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          confirmLabel={confirmCopy.confirmLabel}
+          destructive={confirmCopy.destructive}
+          busy={actionBusy}
+          error={actionError}
+          onConfirm={executeQuickAction}
+          onClose={() => { if (!actionBusy) setConfirmAction(null); }}
+        />
+      ) : null}
+    </>
+  );
+}

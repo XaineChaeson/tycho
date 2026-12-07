@@ -1,0 +1,44 @@
+// Query definitions exclusive to Console v1 surfaces.
+import type { QuotaPage } from '@shared/usage.ts';
+import { api } from '@/lib/api';
+import { PAGE, POLL_MS } from '@/lib/queries';
+import type {
+  DispatchDiagnosticsResponse,
+  FileCatalogApiKind,
+  ProjectFileCatalogResponse,
+} from './types.ts';
+
+export const dispatchDiagnosticsQuery = (taskId: string) => ({
+  queryKey: [PAGE, 'v1-dispatch-diagnostics', taskId] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    api<DispatchDiagnosticsResponse>(`/api/tasks/${encodeURIComponent(taskId)}/dispatch-diagnostics`, { signal }),
+  refetchInterval: POLL_MS,
+});
+
+export const quotaQuery = {
+  queryKey: [PAGE, 'v1-quota'] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<QuotaPage>('/api/quota', { signal }),
+  refetchInterval: (query: { state: { data?: QuotaPage } }) =>
+    query.state.data?.logins.some((login) => login.read?.reading) ? 1500 : POLL_MS,
+};
+
+export function fileCatalogUrl(
+  projectId: string,
+  options: { kind?: FileCatalogApiKind; cursor?: string | null; limit?: number } = {},
+): string {
+  const params = new URLSearchParams();
+  if (options.kind) params.set('kind', options.kind);
+  if (options.cursor) params.set('cursor', options.cursor);
+  if (options.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  return `/api/projects/${encodeURIComponent(projectId)}/file-catalog${qs ? `?${qs}` : ''}`;
+}
+
+export const projectFileCatalogQuery = (
+  projectId: string,
+  options: { kind?: FileCatalogApiKind; cursor?: string | null; limit?: number } = {},
+) => ({
+  queryKey: [PAGE, 'v1-file-catalog', projectId, options.kind ?? 'all', options.cursor ?? '', options.limit ?? 50] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    api<ProjectFileCatalogResponse>(fileCatalogUrl(projectId, options), { signal }),
+});

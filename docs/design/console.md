@@ -21,6 +21,7 @@
 | 工作、任务 | `/work/:id`、`/task/:id` | 有子任务的工作列出子任务；没有子任务的工作就是它那个任务的页面。任务页：要主人处理的在最上面，下面是每一轮的现场，右栏是任务的事实。合并卡片上，回执里带 PR 的那一轮不给“并入”，给 PR 链接：进主线要合 PR。 |
 | 旧全局记录 | `/legacy` | 只读。 |
 | 配置 | `/wiki`、`/skills`、`/accounts`、`/machines`、`/inbound`、`/settings/:place?` | 侧栏“配置”组。`/wiki` 是知识库：库与授权、页面读者（常驻 / 按需）、变更记录（Audit Feed，逐条可一键 `revert`）、项目可写前缀；`/skills` 是两处技能来源：主机自己的 `skills/` 目录及其绑定，和 Git 技能源。`/inbound` 是整个 tycho 的入站来源，不在项目卡片里（docs/design/triggers.md §2.2、§7）。 |
+| 新版控制台 | `/v1/*` | 懒加载旁路新版控制台（`data-ui="v1"`，与经典 `/` 完全隔离，底栏可一键双向切换）：采用纯无彩色表面（深 `#171717` / 浅 `#FFFFFF`）与反相墨色主操作、侧栏物理切分「全局指挥（5 项）」与「全部项目列表」，首批交付全局派发态势中心（Live 态势条、可折叠 P1/P2 额度热力条、非跳行实时列表、委派层级树与消费 `dispatch-diagnostics` 的右侧检查器）和项目三栏文件与产物工作台（消费 `file-catalog` 稳定分页与并排富预览）。 |
 
 服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）只用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`。改地址要同时改 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
 

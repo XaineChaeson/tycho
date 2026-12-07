@@ -1,0 +1,280 @@
+/* Tycho Console v1.0 Design Language — twenty × orca achromatic surface discipline + paperclip Tailwind v4 contract.
+ * Strictly scoped to `:root[data-ui="v1"]` so classic `#/` remains 100% isolated and unpolluted.
+ * Returning to `#/` removes `data-ui` from `<html>` and restores classic theme/skin cleanly.
+ */
+
+:root[data-ui="v1"] {
+  color-scheme: light dark;
+
+  /* 1. Pure achromatic surfaces (C === 0, R === G === B): zero blue tint, zero dead black. */
+  --surface-chrome-light: #F7F7F7;
+  --surface-chrome-dark: #1B1B1B;
+  --surface-primary-light: #FFFFFF;
+  --surface-primary-dark: #171717;
+  --surface-subtle-light: #FCFCFC;
+  --surface-subtle-dark: #1D1D1D;
+  --surface-muted-light: #F0F0F0;
+  --surface-muted-dark: #232323;
+  --surface-elevated-light: #FFFFFF;
+  --surface-elevated-dark: #202020;
+
+  --surface-chrome: light-dark(var(--surface-chrome-light), var(--surface-chrome-dark));
+  --surface-primary: light-dark(var(--surface-primary-light), var(--surface-primary-dark));
+  --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+  --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
+  --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
+
+  /* 2. Translucent hover/active fills & crisp hairlines (zero wireframe grid noise). */
+  --bg-hover: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
+  --bg-active: light-dark(rgb(0 0 0 / 7.5%), rgb(255 255 255 / 10%));
+  --border-subtle: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 8%));
+  --border-section: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 14%));
+  --border-input: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 15%));
+  --border-strong: light-dark(rgb(0 0 0 / 22%), rgb(255 255 255 / 24%));
+
+  /* 3. Four-tier anti-glare foreground scale (never #FFFFFF on dark or #000000 on light). */
+  --fg-primary: light-dark(#222222, #EAEAEA);
+  --fg-secondary: light-dark(#585858, #ADADAD);
+  --fg-tertiary: light-dark(#808080, #7D7D7D);
+  --fg-faint: light-dark(#A6A6A6, #575757);
+
+  /* 4. Inverted achromatic ink CTA + separate keyboard focus ring (decoupled from status colors). */
+  --cta-bg: light-dark(#222222, #EAEAEA);
+  --cta-hover: light-dark(#383838, #D4D4D4);
+  --cta-fg: light-dark(#FFFFFF, #181818);
+  --accent-focus: light-dark(#3B82F6, #60A5FA);
+
+  /* 5. Five semantic status tones (WCAG AA >= 3:1, exclusively for status indicators/badges). */
+  --state-running: light-dark(#2563EB, #60A5FA);
+  --state-running-soft: light-dark(rgb(37 99 235 / 10%), rgb(96 165 250 / 14%));
+  --state-waiting: light-dark(#C26D0A, #FBBF24);
+  --state-waiting-soft: light-dark(rgb(194 109 10 / 11%), rgb(251 191 36 / 14%));
+  --state-failed: light-dark(#DC2626, #F87171);
+  --state-failed-soft: light-dark(rgb(220 38 38 / 10%), rgb(248 113 113 / 14%));
+  --state-success: light-dark(#15803D, #34D399);
+  --state-success-soft: light-dark(rgb(21 128 61 / 10%), rgb(52 211 153 / 14%));
+  --state-ended: light-dark(#6B7280, #8E95A0);
+  --state-ended-soft: light-dark(rgb(107 114 128 / 10%), rgb(142 149 160 / 14%));
+
+  /* 6. Single radius knob (paperclip scaling) + elevation strictly for popovers/dialogs/composers. */
+  --radius: 8px;
+  --radius-v1-xs: calc(var(--radius) * 0.5);
+  --radius-v1-sm: calc(var(--radius) * 0.75);
+  --radius-v1-md: var(--radius);
+  --radius-v1-lg: calc(var(--radius) * 1.25);
+  --radius-v1-xl: calc(var(--radius) * 1.5);
+  --shadow-popover:
+    0 0 0 1px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%)),
+    0 8px 24px -4px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 48%));
+  --shadow-composer:
+    0 2px 8px -2px light-dark(rgb(0 0 0 / 6%), rgb(0 0 0 / 35%)),
+    0 10px 28px -8px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 50%));
+  --dur-instant: 75ms;
+  --dur-fast: 150ms;
+  --dur-normal: 240ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
+  --v1-scrollbar-thumb: light-dark(#9A9A9A, #525252);
+  --v1-scrollbar-track: transparent;
+
+  /* Bridge classic semantic tokens inside data-ui="v1" so reused shared components (Markdown,
+     Palette, NewProjectDialog, and Batch 2/3 mounted pages) adopt the achromatic v1 palette seamlessly. */
+  --canvas: var(--surface-chrome);
+  --background: var(--surface-primary);
+  --raised: var(--surface-elevated);
+  --muted: var(--surface-muted);
+  --hover: var(--bg-hover);
+  --border: var(--border-subtle);
+  --foreground: var(--fg-primary);
+  --muted-foreground: var(--fg-secondary);
+  --faint: var(--fg-tertiary);
+  --ink: var(--cta-bg);
+  --ink-foreground: var(--cta-fg);
+  --primary: var(--cta-bg);
+  --primary-hover: var(--cta-hover);
+  --primary-foreground: var(--cta-fg);
+  --brand-foreground: var(--fg-primary);
+  --brand-soft: var(--bg-active);
+  --brand-border: var(--border-strong);
+  --ring: var(--accent-focus);
+  --link: var(--fg-primary);
+  --running: var(--state-running);
+  --running-foreground: var(--state-running);
+  --running-soft: var(--state-running-soft);
+  --running-border: light-dark(rgb(37 99 235 / 26%), rgb(96 165 250 / 28%));
+  --waiting: var(--state-waiting);
+  --waiting-foreground: var(--state-waiting);
+  --waiting-soft: var(--state-waiting-soft);
+  --waiting-border: light-dark(rgb(194 109 10 / 26%), rgb(251 191 36 / 28%));
+  --failed: var(--state-failed);
+  --failed-foreground: var(--state-failed);
+  --failed-soft: var(--state-failed-soft);
+  --failed-border: light-dark(rgb(220 38 38 / 26%), rgb(248 113 113 / 28%));
+  --success: var(--state-success);
+  --success-foreground: var(--state-success);
+  --success-soft: var(--state-success-soft);
+  --success-border: light-dark(rgb(21 128 61 / 26%), rgb(52 211 153 / 28%));
+  --ended: var(--state-ended);
+  --code: light-dark(#F4F4F4, #1E1E1E);
+  --bubble: light-dark(#F2F2F2, #222222);
+  --overlay: light-dark(rgb(0 0 0 / 32%), rgb(0 0 0 / 64%));
+  --shadow-card: 0 0 0 1px var(--border-subtle);
+  --shadow-panel: 0 0 0 1px var(--border-subtle);
+  --shadow-pop: var(--shadow-popover);
+  --shadow-dialog: var(--shadow-popover);
+}
+
+:root[data-ui="v1"][data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-ui="v1"][data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* Remove classic dot-grid / radial glow completely under v1; enforce crisp solid surface. */
+:root[data-ui="v1"] body {
+  background-color: var(--surface-primary);
+  background-image: none;
+  color: var(--fg-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+:root[data-ui="v1"] * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--v1-scrollbar-thumb) var(--v1-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  :root[data-ui="v1"] *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  :root[data-ui="v1"] *::-webkit-scrollbar-thumb {
+    background: var(--v1-scrollbar-thumb);
+    border-radius: 999px;
+  }
+  :root[data-ui="v1"] *::-webkit-scrollbar-track {
+    background: var(--v1-scrollbar-track);
+  }
+}
+
+:root[data-ui="v1"] ::selection {
+  background: light-dark(rgb(34 34 34 / 16%), rgb(234 234 234 / 20%));
+}
+
+:root[data-ui="v1"] :focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
+}
+
+/* Native <select> dark-mode readability on Windows. */
+:root[data-ui="v1"] select {
+  background-color: var(--surface-elevated);
+  color: var(--fg-primary);
+}
+
+/* v1 native <dialog> styling: never set unconditional display so closed state stays hidden. */
+:root[data-ui="v1"] dialog.v1-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: calc(var(--radius) * 1.25);
+  background: var(--surface-elevated);
+  color: var(--fg-primary);
+  box-shadow: var(--shadow-popover);
+  max-width: min(440px, calc(100vw - 2rem));
+  width: 100%;
+}
+
+:root[data-ui="v1"] dialog.v1-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-ui="v1"] dialog.v1-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+:root[data-ui="v1"] dialog.v1-dialog::backdrop {
+  background: var(--overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Mobile drawer native <dialog>: full-height left sheet. */
+:root[data-ui="v1"] dialog.v1-drawer-dialog {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-primary);
+  max-width: none;
+  max-height: none;
+  width: 100dvw;
+  height: 100dvh;
+  inset: 0;
+}
+
+:root[data-ui="v1"] dialog.v1-drawer-dialog[open] {
+  display: flex;
+}
+
+:root[data-ui="v1"] dialog.v1-drawer-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+:root[data-ui="v1"] dialog.v1-drawer-dialog::backdrop {
+  background: var(--overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Active workspace tab bottom ink hairline via border-block-end so Forced Colors preserves it
+   and zero layout shift occurs when switching tabs. */
+.v1-workspace-tab {
+  position: relative;
+}
+
+.v1-workspace-tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 1px solid var(--fg-primary);
+}
+
+/* Markdown prose inside v1 uses 14px / 1.6 reading rhythm. */
+:root[data-ui="v1"] .prose {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg-primary);
+}
+
+/* Embedded Batch 2/3 classic project subviews suppress duplicate top PageBar because
+   V1ProjectWorkspace already provides the canonical 48px single-row project top bar. */
+[data-v1-embed="project-body"] > [data-slot="page-bar"] {
+  display: none;
+}
+
+/* Classic buttons mounted inside v1 lose heavy HUD shadows for flat inverted-ink craft. */
+:root[data-ui="v1"] .btn-primary {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow: none;
+}
+
+:root[data-ui="v1"] .btn-primary:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+:root[data-ui="v1"] .btn-secondary {
+  background: var(--surface-subtle);
+  color: var(--fg-primary);
+  box-shadow: inset 0 0 0 1px var(--border-input);
+}
+
+:root[data-ui="v1"] .btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+}

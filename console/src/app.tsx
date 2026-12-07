@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Component, useEffect, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { HashRouter, Navigate, Route, Routes, useParams } from 'react-router';
 import { Shell } from '@/components/shell';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,22 @@ import { UsagePage } from '@/pages/usage';
 import { WikiPage } from '@/pages/wiki';
 import { WorkPage } from '@/pages/work';
 import { WorkListPage } from '@/pages/work-list';
+
+const V1Routes = lazy(() => import('./v1/routes.tsx'));
+
+function V1Console() {
+  return (
+    <Suspense
+      fallback={(
+        <div role="status" className="flex h-dvh items-center justify-center bg-background text-xs text-muted-foreground">
+          {translate('v1.shell.loadingView', undefined, getActiveLocale())}
+        </div>
+      )}
+    >
+      <V1Routes />
+    </Suspense>
+  );
+}
 
 // A page of another project, work or task starts from nothing: its drafts, its selected Run
 // and its place on the page belong to the one it was opened for.
@@ -95,6 +111,7 @@ export function App() {
           <ErrorBoundary>
             <HashRouter>
               <Routes>
+                <Route path="/v1/*" element={<V1Console />} />
                 <Route element={<Shell />}>
                   <Route path="/work" element={<WorkListPage />} />
                   <Route path="/work/:id" element={<Keyed page={WorkPage} />} />
