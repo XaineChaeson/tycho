@@ -235,7 +235,10 @@ export function oldLedger(path: string, version: number): void {
   const conn = new DatabaseSync(path);
   try {
     conn.exec(readFileSync(join(import.meta.dirname, 'fixtures', 'ledger', `schema-v${version}.sql`), 'utf8'));
-    conn.prepare(`INSERT INTO setting VALUES ('version', ?, 'schema_version', ?)`).run(new Date().toISOString(), String(version));
+    conn.prepare(
+      `INSERT INTO setting (id, created_at, key, value_json) VALUES ('version', ?, 'schema_version', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+    ).run(new Date().toISOString(), String(version));
   } finally {
     conn.close();
   }

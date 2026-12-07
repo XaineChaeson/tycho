@@ -25,6 +25,7 @@ import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runCli } from '../cli/main.ts';
 import { WIKI_HELP } from '../cli/wiki.ts';
+import { SCHEMA_VERSION } from '../service/db.ts';
 import { USER } from './helpers.ts';
 import { SHUTDOWN_TOKEN, consoleApp } from './console-helpers.ts';
 import { REPO, holdDataDir, stage, tempDir, type Stage } from './cli-helpers.ts';
@@ -264,13 +265,15 @@ test('migrate-v66 离线跑通：预检只列清单、不改账本；执行把 v
 
   const done = await run('migrate-v66');
   assert.equal(done.code, 0, done.out + '\n' + done.err);
-  assert.match(done.out, /执行完成，账本已是 v66/);
-  assert.equal(versionOf(), 66, '执行后账本是 v66');
+  assert.match(done.out, new RegExp(`执行完成，账本已是 v${SCHEMA_VERSION}`));
+  assert.equal(versionOf(), SCHEMA_VERSION, `执行后账本是 v${SCHEMA_VERSION}`);
 
   // Rerunning it is not an error and not a second migration: the ledger says so.
   const again = await run('migrate-v66', '--json');
   assert.equal(again.code, 0, again.err);
-  assert.equal((JSON.parse(again.out) as { status: string }).status, 'already_migrated');
+  const rerunReport = JSON.parse(again.out) as { status: string; schema_version: string };
+  assert.equal(rerunReport.status, 'already_migrated');
+  assert.equal(rerunReport.schema_version, String(SCHEMA_VERSION));
 });
 
 test('本机通道的边界：错令牌 401、没带令牌不放行、经对外监听一律无效', async (t) => {

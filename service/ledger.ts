@@ -9983,20 +9983,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     dispatchConditions,
   };
   if (!(options.readOnly ?? false)) {
-    // Release projects held by retired cards while retaining the frozen decision for history.
-    const retiredMessageCards = `task_id IS NULL AND state = 'open'
-      AND CASE WHEN json_valid(action_json) THEN json_extract(action_json, '$.kind') END = 'deliver_project_message'`;
-    if (db.get(`SELECT 1 FROM approval WHERE ${retiredMessageCards} LIMIT 1`)) write(() => {
-      const closed = db.all<{ id: string; project_id: string | null }>(
-        `UPDATE approval SET state = 'closed', decided_at = ? WHERE ${retiredMessageCards} RETURNING id, project_id`,
-        nowIso(),
-      );
-      for (const { id, project_id } of closed) {
-        writeChange(db, 'approval.close', { actor: 'service' }, {}, {
-          approval_id: id, project_id, reason: 'retired_project_message',
-        });
-      }
-    });
     // Only the current admission followed by this placement proves a legacy snapshot belongs
     // to the current registration. Sequence numbers, unlike timestamps, order replacement.
     const legacyPlacements = () => db.all<{ id: string; snapshot_json: string; uid: string }>(`

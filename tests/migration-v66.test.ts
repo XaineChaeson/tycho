@@ -201,8 +201,8 @@ test('a v65 ledger that simply opens gets the v66 shape, the backfilled grants a
   // No offline run: the in-process step still has to keep every row's content before the drop.
   new Db(w.ledger, false, {}, { log: () => {} }).close();
 
-  assert.equal(SCHEMA_VERSION, 66);
-  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+  assert.ok(SCHEMA_VERSION >= 66);
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(existsSync(join(w.dir, 'ledger.before-v66.db')), true);
   for (const gone of ['can_propose', 'read_all_rooms']) assert.equal(hasColumn(w.ledger, 'wiki_grant', gone), false, `${gone} 应已删除`);
   for (const gone of ['auto_push', 'default_write_policy', 'write_rules_json']) assert.equal(hasColumn(w.ledger, 'wiki_vault', gone), false, `${gone} 应已删除`);
@@ -237,7 +237,7 @@ test('a v65 ledger that simply opens gets the v66 shape, the backfilled grants a
 test('an empty v65 ledger upgrades silently, with no journal directory left behind', (t) => {
   const w = makeWorld(t);
   new Db(w.ledger, false, {}, { log: () => {} }).close();
-  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(existsSync(migrationRoot(w)), false, '没有提案就不该留下迁移目录');
   assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM change WHERE actor = 'migration'`)[0]!.n, 1);
 });
@@ -406,7 +406,7 @@ test('the run carries authorized pending proposals into Git, refuses the rest, a
   assert.equal(lines.some((line) => line.includes('## My Notes')), false);
   assert.equal(lines.some((line) => line.includes('对账：已推送 2')), true);
   assert.equal(lines.some((line) => line.includes('v65-proposal:')), true, '人读的清单也只给匿名引用');
-  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), String(SCHEMA_VERSION));
 });
 
 test('a local-only vault keeps its pending row, or commits locally only with the explicit flag', async (t) => {
@@ -534,7 +534,7 @@ test('a crash on the ledger transaction leaves a ledger the next open finishes, 
   assert.equal(verifySnapshot(path).get('schema_version'), '65');
   assert.equal(hasColumn(path, 'wiki_commit', 'commit_sha'), false);
   new Db(path, false, {}, { log: () => {} }).close();
-  assert.equal(verifySnapshot(path).get('schema_version'), '66');
+  assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(hasColumn(path, 'wiki_grant', 'write_path_prefixes_json'), true);
   assert.equal(hasColumn(path, 'wiki_vault', 'auto_push'), false);
   assert.equal(hasColumn(path, 'run', 'role_id'), true);
@@ -552,7 +552,7 @@ test('the run converges the page index and the published pointers before it repo
 
   assert.equal(report.status, 'done');
   // A success reports the version that is on disk, and says which one it started from.
-  assert.equal(report.schema_version, '66');
+  assert.equal(report.schema_version, String(SCHEMA_VERSION));
   assert.equal(report.from_schema_version, '65');
   assert.equal(report.schema_version, verifySnapshot(w.ledger).get('schema_version'), '回执的版本必须就是账本里的版本');
   const head = git(w.repo, ['rev-parse', 'HEAD']);
@@ -601,7 +601,7 @@ test('an interrupted convergence is finished by a rerun, and a settled rerun wri
   const interrupted = ledgerBytes(w.ledger);
   const rerun = await runV66Migration({ dbPath: w.ledger, log: () => {} });
   assert.equal(rerun.status, 'done', '收尾没做完的重跑要补齐，而不是报 already_migrated');
-  assert.equal(rerun.schema_version, '66');
+  assert.equal(rerun.schema_version, String(SCHEMA_VERSION));
   assert.deepEqual(rerun.convergence.map((entry) => entry.action), ['converged']);
   const tail = read<{ published_commit: string; last_pushed_commit: string }>(w.ledger,
     'SELECT published_commit, last_pushed_commit FROM wiki_vault WHERE id = ?', 'v')[0]!;
@@ -614,7 +614,7 @@ test('an interrupted convergence is finished by a rerun, and a settled rerun wri
   const settled = ledgerBytes(w.ledger);
   const again = await runV66Migration({ dbPath: w.ledger, log: () => {} });
   assert.equal(again.status, 'already_migrated');
-  assert.equal(again.schema_version, '66');
+  assert.equal(again.schema_version, String(SCHEMA_VERSION));
   assert.deepEqual(again.convergence.map((entry) => entry.action), ['already_converged']);
   assert.equal(ledgerBytes(w.ledger), settled, '已收敛时的重跑零写入：账本一个字节都不动');
 });
@@ -822,8 +822,8 @@ test('an unfinished convergence is not a success, and the CLI exits non-zero for
     const frozen = await run();
     assert.equal(frozen.code, 1, '收尾没做完就不是成功，退出码不能是 0');
     assert.equal(frozen.report.status, 'needs_convergence');
-    assert.equal(frozen.report.schema_version, '66', '账本版本仍如实报');
-    assert.equal(frozen.report.from_schema_version, '66');
+    assert.equal(frozen.report.schema_version, String(SCHEMA_VERSION), '账本版本仍如实报');
+    assert.equal(frozen.report.from_schema_version, String(SCHEMA_VERSION));
     assert.deepEqual(frozen.report.convergence.map((entry) => entry.action), ['unavailable']);
     assert.match(frozen.report.warnings.join('\n'), /没能收敛/);
   } finally {

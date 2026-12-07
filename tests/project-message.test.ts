@@ -2,9 +2,10 @@
 // writes from an external turn, executable legacy approvals, duplicate replies, and replies
 // emitted while a transiently interrupted turn is still scheduled to retry.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -360,8 +361,16 @@ test('the project\'s Router and its Domain Leads both get message_project, and t
   assert.ok(!tools.names.includes('ask_project'), '旧工具已经原地换掉，不留双轨');
 });
 
-test('opening an older ledger closes only pending retired delivery cards and keeps their history', (t) => {
-  const { f, caller, target } = projects(t);
+test('opening an older ledger closes only pending retired delivery cards once during v66 → v67 upgrade and keeps their history', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-msg-v66-'));
+  const opened: Ledger[] = [];
+  t.after(() => {
+    for (const item of opened) item.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const ledgerPath = join(dir, 'ledger.db');
+  const caller = '01J00000000000000000000001';
+  const target = '01J00000000000000000000002';
   const action = { kind: 'deliver_project_message', delivery: {
     to_project_id: target, body: '旧消息',
     decision_text: null, meta: {
@@ -370,22 +379,44 @@ test('opening an older ledger closes only pending retired delivery cards and kee
     },
   } };
   const questions = [{ question: '旧跨项目消息', options: ['批准投递并执行', '仅只读答复', '拒绝'] }];
-  const old = f.ledger.openProjectDecision(target, { title: '跨项目消息待确认', mode: 'blocking', questions, action }, USER);
-  const ordinary = f.ledger.openProjectDecision(caller, { title: '普通决策', mode: 'blocking', questions }, USER);
-  f.force(`INSERT INTO approval (id, created_at, project_id, title, questions_json, state, mode, answers_json, action_json)
-    VALUES ('historic-rejected', 'now', ?, '曾经拒绝的消息', ?, 'answered', 'blocking', '["拒绝"]', ?)`,
-    target, JSON.stringify(questions), JSON.stringify(action));
-  const reopened = f.open();
-  assert.equal(reopened.getApprovalCard(old.id)?.state, 'closed');
-  assert.equal(reopened.getApprovalCard(ordinary.id)?.state, 'open');
-  assert.equal(reopened.getApprovalCard('historic-rejected')?.answers_json, '["拒绝"]');
-  assert.deepEqual(reopened.answerApproval(old.id, ['批准投递并执行'], 'user', 'console'), { status: 'closed' });
-  assert.equal(f.peek(`SELECT id FROM message WHERE channel = ? OR external_id LIKE ? OR external_id = ?`,
-    PROJECT_MESSAGE_CHANNEL, PROJECT_MESSAGE_REPLY_PREFIX + '%', 'approval_answer:' + old.id).length, 0);
-  const postUpgrade = f.peek<{ action_json: string }>(`SELECT action_json FROM approval WHERE id = ?`, old.id)[0]!;
+  {
+    using v66 = new DatabaseSync(ledgerPath);
+    v66.exec('PRAGMA foreign_keys = ON');
+    v66.exec(readFileSync(new URL('./fixtures/ledger/schema-v66.sql', import.meta.url), 'utf8'));
+    v66.prepare(`INSERT INTO project (id, created_at, name, login_mode) VALUES (?, '2026-12-06T00:00:00.000Z', ?, 'all')`).run(caller, '甲项目');
+    v66.prepare(`INSERT INTO project (id, created_at, name, login_mode) VALUES (?, '2026-12-06T00:00:00.000Z', ?, 'all')`).run(target, '乙项目');
+    const insertApproval = v66.prepare(
+      `INSERT INTO approval (id, created_at, project_id, title, questions_json, state, mode, answers_json, action_json)
+       VALUES (?, '2026-12-06T00:00:00.000Z', ?, ?, ?, ?, 'blocking', ?, ?)`,
+    );
+    insertApproval.run('ap-old', target, '跨项目消息待确认', JSON.stringify(questions), 'open', null, JSON.stringify(action));
+    insertApproval.run('ap-ordinary', caller, '普通决策', JSON.stringify(questions), 'open', null, null);
+    insertApproval.run('historic-rejected', target, '曾经拒绝的消息', JSON.stringify(questions), 'answered', '["拒绝"]', JSON.stringify(action));
+  }
+
+  const upgraded = openLedger(ledgerPath, { log: () => {} });
+  opened.push(upgraded);
+  upgraded.setWhitelist({ console: ['user'] }, USER);
+  assert.equal(upgraded.getApprovalCard('ap-old')?.state, 'closed');
+  assert.equal(upgraded.getApprovalCard('ap-ordinary')?.state, 'open');
+  assert.equal(upgraded.getApprovalCard('historic-rejected')?.answers_json, '["拒绝"]');
+  assert.deepEqual(upgraded.answerApproval('ap-old', ['批准投递并执行'], 'user', 'console'), { status: 'closed' });
+  upgraded.close();
+  opened.pop();
+
+  // Reopening an already-v67 ledger does not re-scan or add duplicate approval.close rows.
+  const reopened = openLedger(ledgerPath, { log: () => {} });
+  opened.push(reopened);
+  assert.equal(reopened.getApprovalCard('ap-old')?.state, 'closed');
+  reopened.close();
+  opened.pop();
+
+  using inspect = new DatabaseSync(ledgerPath, { readOnly: true });
+  assert.equal(inspect.prepare(`SELECT id FROM message WHERE channel = ? OR external_id LIKE ? OR external_id = ?`)
+    .all(PROJECT_MESSAGE_CHANNEL, PROJECT_MESSAGE_REPLY_PREFIX + '%', 'approval_answer:ap-old').length, 0);
+  const postUpgrade = inspect.prepare(`SELECT action_json FROM approval WHERE id = ?`).get('ap-old') as { action_json: string };
   assert.deepEqual(JSON.parse(postUpgrade.action_json), action);
-  assert.equal(f.open().getApprovalCard(old.id)?.state, 'closed');
-  assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'approval.close' AND json_extract(detail_json, '$.approval_id') = ?`, old.id).length, 1);
+  assert.equal(inspect.prepare(`SELECT 1 FROM change WHERE action = 'approval.close' AND json_extract(detail_json, '$.approval_id') = ?`).all('ap-old').length, 1);
 });
 
 test('the answer comes back to the sending project redacted, cut to the budget and exactly once', async (t) => {

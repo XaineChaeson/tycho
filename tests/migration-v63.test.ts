@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
+import { V67_NEW_TABLES } from '../service/migrate-v67.ts';
 
 const AT = '2026-12-20T00:00:00.000Z';
 const CONTRACT_INDEXES = ['task_contract_by_consumer', 'task_contract_by_producer', 'task_contract_by_project'];
@@ -96,14 +97,28 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
 
   const after = dump(f.path);
   assert.equal(after.task_contract, undefined);
-  // This step owns the contract table; a later step may carry the ledger further (v66 retires
-  // `wiki_proposal` for the Audit Feed's `wiki_commit`), so the comparison names that difference.
-  const withLaterSteps = (tables: string[]): string[] => tables
-    .map((table) => (table === 'wiki_proposal' ? 'wiki_commit' : table)).sort();
+  // This step owns the contract table; later steps may carry the ledger further (v66 retires
+  // `wiki_proposal` for the Audit Feed's `wiki_commit`, and v67 adds its five runtime/routing
+  // tables plus `project.pause_epoch = 0`), so the comparison names those differences.
+  const withLaterSteps = (tables: string[]): string[] => [
+    ...tables.map((table) => (table === 'wiki_proposal' ? 'wiki_commit' : table)),
+    ...V67_NEW_TABLES,
+  ].sort();
   assert.deepEqual(Object.keys(after).sort(), withLaterSteps(Object.keys(before).filter((table) => table !== 'task_contract')));
   for (const table of Object.keys(after)) {
     if (['change', 'message', 'setting'].includes(table)) continue; // the version and the records below
     if (before[table] === undefined) continue; // a table a later step added
+    if (table === 'project') {
+      assert.deepEqual(
+        after[table]!.map(({ pause_epoch, ...rest }) => {
+          assert.equal(pause_epoch, 0, 'v67 新增的 project.pause_epoch 默认为 0');
+          return rest;
+        }),
+        before[table]!.map((row) => ({ ...row })),
+        `${table} 的行零丢失`,
+      );
+      continue;
+    }
     assert.deepEqual(after[table], before[table]!, `${table} 的行零丢失`);
   }
   // The one setting the step owns is the version it leaves behind; every other key keeps its value.

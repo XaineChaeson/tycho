@@ -231,6 +231,15 @@ function legacyRows(rows: unknown[], names = new Map<string, string>()): object[
       // v56 adds lead_id/action_json on approval.
       if (row.lead_id === null) delete row.lead_id;
       if (row.action_json === null) delete row.action_json;
+      // v67 adds origin_event_id/answer_revision on approval.
+      if (row.origin_event_id === null) delete row.origin_event_id;
+      if (row.answer_revision === 0) delete row.answer_revision;
+    }
+    // v67 adds pause_epoch on project/project_lead, isolation trust on machine, and routing columns on push.
+    if (row.pause_epoch === 0) delete row.pause_epoch;
+    if (row.external_isolation_trust_json === null) delete row.external_isolation_trust_json;
+    for (const field of ['recipient_key', 'event_type', 'event_key', 'delivery_tier', 'route_status', 'payload_hash', 'batch_key', 'breaker_scope', 'breaker_epoch', 'first_notification_id']) {
+      if (row[field] === null) delete row[field];
     }
     // v55 adds thread_pinned/thread_archived_at on task.
     if (row.thread_pinned === 0) delete row.thread_pinned;

@@ -13,11 +13,26 @@ import { ulid } from './ids.ts';
 import { migrateTo60 } from './migrate-v60.ts';
 import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { WIKI_COMMIT_DDL, migrateTo66Ledger } from './migrate-v66.ts';
+import {
+  V67_APPROVAL_COLUMNS_DDL,
+  V67_MACHINE_COLUMNS_DDL,
+  V67_NEW_TABLES,
+  V67_PROJECT_COLUMNS_DDL,
+  V67_PROJECT_LEAD_COLUMNS_DDL,
+  V67_PUSH_COLUMNS_DDL,
+  V67_TABLES_AND_INDEXES_DDL,
+  applyV67Migration,
+} from './migrate-v67.ts';
 import { runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 66;
+export const SCHEMA_VERSION = 67;
+// 67 adds Wave 2E incremental tables (accepted_event, breaker_scope, consolidation_cursor,
+// consolidation_attempt, notification_batch) and in-place columns on project, project_lead,
+// approval, machine and push while keeping project/project_lead/task/run names, task.skills_json
+// and run's narrow-column-first layout intact; open legacy deliver_project_message approval cards
+// are closed once inside the 66 → 67 transaction instead of on every startup.
 // 66 retires the Wiki propose/approval flow and the per-vault write policy: a grant carries the
 // shared prefixes it may write (beside its own room), and every commit is recorded in `wiki_commit`
 // for the Audit Feed. 65 added the narrow metadata of a Run (role, tier, executor), parsed once
@@ -235,7 +250,8 @@ CREATE TABLE IF NOT EXISTS project (
   category TEXT,
   pinned INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
-  router_tier TEXT CHECK (router_tier IN ('light', 'standard'))
+  router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
+${V67_PROJECT_COLUMNS_DDL}
 );
 
 -- Persistent domain leads inside a project (docs/design/domain-leads.md §3.1).
@@ -266,6 +282,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   retire_reason TEXT,
   default_pool_id TEXT REFERENCES node_pool(id) ON DELETE SET NULL,
   router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
+${V67_PROJECT_LEAD_COLUMNS_DDL},
   UNIQUE (project_id, name)
 );
 
@@ -389,7 +406,8 @@ CREATE TABLE IF NOT EXISTS approval (
   reviewed_by TEXT,
   next_step TEXT,
   lead_id TEXT REFERENCES project_lead(id) ON DELETE SET NULL,
-  action_json TEXT
+  action_json TEXT,
+${V67_APPROVAL_COLUMNS_DDL}
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS approval_one_open ON approval(task_id) WHERE state = 'open' AND task_id IS NOT NULL;
@@ -479,7 +497,8 @@ CREATE TABLE IF NOT EXISTS push (
   payload_json TEXT NOT NULL,
   state TEXT NOT NULL,
   reminded INTEGER NOT NULL DEFAULT 0,
-  last_at TEXT
+  last_at TEXT,
+${V67_PUSH_COLUMNS_DDL}
 );
 
 CREATE INDEX IF NOT EXISTS push_open ON push(state, level);
@@ -699,7 +718,8 @@ CREATE TABLE IF NOT EXISTS machine (
   labels_json TEXT,
   external_id TEXT,
   transport TEXT CHECK (transport IS NULL OR transport IN ('direct', 'ssh_bridge')),
-  bridge_host TEXT
+  bridge_host TEXT,
+${V67_MACHINE_COLUMNS_DDL}
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_uid ON machine(uid);
@@ -995,6 +1015,8 @@ CREATE TABLE IF NOT EXISTS node_pool (
 );
 CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
 CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
+
+${V67_TABLES_AND_INDEXES_DDL}
 `;
 
 export const TASK_SELECT = 'SELECT task.* FROM task';
@@ -3268,6 +3290,12 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   // then drop `wiki_proposal` and the retired columns — is `migrateTo66Ledger` in
   // `service/migrate-v66.ts`, one transaction shared with the CLI's offline pre-flight.
   65: migrateTo66Ledger,
+  // To 67: Wave 2E incremental schema and one-time retirement of open legacy cross-project
+  // `deliver_project_message` approval cards. Reuses `applyV67Migration` as the single source of
+  // truth so upgraded and fresh v67 ledgers are identical.
+  66: (conn) => {
+    applyV67Migration(conn, nowIso());
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3446,6 +3474,10 @@ LEDGER_TABLES[65] = LEDGER_TABLES[64]!;
 // Audit Feed's own table.
 LEDGER_TABLES[66] = [...LEDGER_TABLES[65]!.filter((table) => table !== 'wiki_proposal'), 'wiki_commit'];
 
+// v67 adds the five Wave 2E tables (`accepted_event`, `breaker_scope`, `consolidation_cursor`,
+// `consolidation_attempt`, `notification_batch`) in place.
+LEDGER_TABLES[67] = [...LEDGER_TABLES[66]!, ...V67_NEW_TABLES];
+
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.
   beforeMigrationCommit?: (from: number) => void;
@@ -3530,6 +3562,12 @@ export class Db {
   // file, so the index it scans is the one this service publishes.
   get path(): string {
     return this.#path;
+  }
+
+  // Underlying SQLite connection for ledger-backed stores (`service/ledger-*-store.ts`) that join
+  // this `Db`'s active `BEGIN IMMEDIATE` transaction via nested `SAVEPOINT`s.
+  get sqlite(): DatabaseSync {
+    return this.#conn;
   }
 
   run(sql: string, ...params: SQLInputValue[]): void {

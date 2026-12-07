@@ -240,9 +240,10 @@ function spliceColumnFragment(tableSql: string, fragment: string): string {
   return `${tableSql.slice(0, closing).trimEnd()},\n${fragment}\n)`;
 }
 
-test('schema-v66.sql deterministically reproduces a fresh v66 Db including setting.schema_version = 66', (t) => {
-  assert.equal(SCHEMA_VERSION, V66_SCHEMA_VERSION);
+test('schema-v66.sql loads as a valid v66 ledger and upgrades via Db to match a fresh v67 Db', (t) => {
+  assert.equal(V66_SCHEMA_VERSION, 66);
   assert.equal(V67_SCHEMA_VERSION, 67);
+  assert.equal(SCHEMA_VERSION, V67_SCHEMA_VERSION);
 
   const dir = mkdtempSync(join(tmpdir(), 'tycho-v66-check-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -263,12 +264,21 @@ test('schema-v66.sql deterministically reproduces a fresh v66 Db including setti
     snapshotConn.close();
   }
 
-  const verified = verifySnapshot(snapshotPath);
-  assert.equal(verified.get('schema_version'), '66');
+  const verifiedV66 = verifySnapshot(snapshotPath);
+  assert.equal(verifiedV66.get('schema_version'), '66');
+
+  const upgradedDb = new Db(snapshotPath, false, {}, { log: () => {} });
+  upgradedDb.close();
+  assert.equal(verifySnapshot(snapshotPath).get('schema_version'), '67');
 
   using freshConn = new DatabaseSync(freshPath, { readOnly: true });
-  using snapRead = new DatabaseSync(snapshotPath, { readOnly: true });
-  assert.deepEqual(masterObjects(snapRead), masterObjects(freshConn));
+  using upgradedRead = new DatabaseSync(snapshotPath, { readOnly: true });
+  const freshTables = tableNames(freshConn);
+  assert.deepEqual(tableNames(upgradedRead), freshTables);
+  for (const table of freshTables) {
+    assert.deepEqual(tableColumns(upgradedRead, table), tableColumns(freshConn, table), `column mismatch on ${table}`);
+    assert.deepEqual(indexDescriptors(upgradedRead, table), indexDescriptors(freshConn, table), `index mismatch on ${table}`);
+  }
 });
 
 test('v67 store fixture supports memory and file modes, seed hooks, and cleanup on close or throw', () => {
