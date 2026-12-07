@@ -114,7 +114,8 @@ async function answer(endpoint: () => Endpoint, { method, params }: Request, sch
       return toJsonSchemaToolsList(result, schemaDialect);
     }
     case 'tools/call':
-      // No retry: a proposal may have been taken. Its request_id is what makes a retry safe.
+      // No blind retry: the write may have been accepted. Its `operation_key` is what makes a retry
+      // safe — the same key is claimed once and never commits twice.
       return forward(endpoint, { method: 'tools/call', name: params?.name, arguments: params?.arguments }).catch(failed);
     default:
       throw Object.assign(new Error(`不支持的方法：${method}`), { code: METHOD_NOT_FOUND });

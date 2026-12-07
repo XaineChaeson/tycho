@@ -8,15 +8,16 @@
 // wears the 常驻 badge even when its frontmatter says `loading: resident`, and a `[[wikilink]]` is
 // a link to a title — an alias when written, grey text when the target is not loaded, a real link
 // with a deprecation note when the target is deprecated, and never touched inside code.
-// Also guards the proposals view: it opens on what still waits, decided proposals are reachable
-// only under 历史记录, and 全部通过 is one request for exactly the ids on screen whose outcome
-// (a stale page and its reason) stays visible and refreshes both lists.
+// Also guards the change log: it lists what actually landed (time, actor, where it came from, the
+// pages it touched, a revert per entry) straight from `GET /api/wiki/vaults/:id/commits`, pages it
+// by cursor instead of loading a vault's whole history, and shows a project room by its name rather
+// than by its 26-character id.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
-import type { WikiGrant, WikiProposal } from '@shared/wiki.ts';
+import type { WikiCommit, WikiGrant } from '@shared/wiki.ts';
 import { WikiWorkspace } from '@/components/wiki-workspace';
 import { I18nProvider, type Locale } from '@/lib/i18n';
 import { serve, type Handler } from '@/test/harness';
@@ -24,11 +25,11 @@ import type { WikiPageDetail, WikiVaultSummary } from '@/lib/types';
 
 const vault = (id: string, name: string): WikiVaultSummary => ({
   id, created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z', name, description: '',
-  repo_path: `/w/${id}`, remote_url: null, branch: 'main', auto_push: false, default_access: 'granted_only',
+  repo_path: `/w/${id}`, remote_url: null, branch: 'main', default_access: 'granted_only',
   default_path_prefixes: [], published_commit: null, last_synced_at: null, sync_error: null,
   last_pushed_commit: null, push_error: null, last_patrol_at: null, last_patrol_issues: 0,
-  last_patrol_summary: null, is_default: false, defaultWritePolicy: 'propose', writeRules: [],
-  page_count: 2, pending_proposals: 0, grants: [],
+  last_patrol_summary: null, is_default: false,
+  page_count: 2, grants: [],
 });
 
 const page = (vaultId: string, pageId: string, title: string, path: string, over: Partial<WikiPageDetail> = {}): WikiPageDetail => ({
@@ -41,7 +42,7 @@ const page = (vaultId: string, pageId: string, title: string, path: string, over
 
 const WIKI: Handler = (call) => {
   if (call.path === '/api/wiki') {
-    return { vaults: [vault('v1', '一号库'), vault('v2', '二号库')], proposals: [], projects: [] };
+    return { vaults: [vault('v1', '一号库'), vault('v2', '二号库')], projects: [] };
   }
   if (call.path === '/api/wiki/vaults/v1/pages') {
     return { pages: [page('v1', 'p1', 'First page', 'a/first.md')] };
@@ -92,7 +93,7 @@ const pages = [
 const projectRooms: Handler = ({ path }) => {
   if (path === '/api/wiki') {
     return {
-      vaults: [vault('v1', '工程库')], proposals: [],
+      vaults: [vault('v1', '工程库')],
       projects: [{ id: payments, name: '支付服务' }, { id: platform, name: '基础设施' }],
     };
   }
@@ -219,17 +220,17 @@ test.each([
 
 const grant = (over: Partial<WikiGrant>): WikiGrant => ({
   vault_id: 'v1', project_id: 'p1', created_at: '2026-11-01T00:00:00Z', pinned_commit: null,
-  can_propose: false, path_prefixes: [], granted_by: 'owner', ...over,
+  write_path_prefixes: [], path_prefixes: [], granted_by: 'owner', ...over,
 });
 
-test('a grant that reads the whole shared vault is named, and an empty directory scope cannot be saved silently', async () => {
+test('a grant names its readable and writable scopes, and an empty directory scope cannot be saved silently', async () => {
   const user = userEvent.setup();
-  const wide = grant({ project_id: 'p2', path_prefixes: [] });
+  // The wide read scope and a write grant on one shared directory: one line each, room-tagged.
+  const wide = grant({ project_id: 'p2', path_prefixes: [], write_path_prefixes: ['env/', 'playbooks/'] });
   const service = mount({ vaultId: 'v1' }, ({ path, method, body }) => {
     if (path === '/api/wiki') {
       return {
         vaults: [{ ...vault('v1', '工程库'), grants: [wide] }],
-        proposals: [],
         projects: [{ id: 'p1', name: '支付服务' }, { id: 'p2', name: '基础设施' }],
       };
     }
@@ -241,8 +242,10 @@ test('a grant that reads the whole shared vault is named, and an empty directory
   });
   await user.click(await screen.findByRole('button', { name: /访问与授权/ }));
 
-  // The existing wide grant says so where the owner reads it, with the way to narrow it.
+  // The existing grant says what it may write and what it reads by default, where the owner reads it.
   const wideRow = screen.getByText('默认放开全库共享目录').closest('li')!;
+  expect(within(wideRow).getByText('可写前缀')).toBeVisible();
+  expect(within(wideRow).getByText('env/')).toBeVisible();
   expect(within(wideRow).getByText('该项目的默认范围覆盖本库所有共享目录。要收窄，请把它改成「按目录授权」并填写前缀。')).toBeVisible();
 
   // Choosing a project with no grant starts in directory mode; saving with no prefix is refused.
@@ -252,6 +255,8 @@ test('a grant that reads the whole shared vault is named, and an empty directory
   expect(await screen.findByText('「按目录授权」至少要填一个目录前缀；要放开全库请切换到「放开全库共享目录」。')).toBeVisible();
   expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/grants')).toHaveLength(0);
 
+  // The write grant is a prefix list of its own, and it is what the grant route receives.
+  await user.type(screen.getByLabelText('可写前缀'), 'global/, env/');
   // The whole-shared-vault choice is explicit and is what actually sends an empty prefix list.
   await user.click(screen.getByRole('radio', { name: '放开全库共享目录' }));
   expect(screen.getByText('把本库全部共享目录（包括 domains/*）放进该项目的默认范围；别的项目房间仍不进默认上下文，也要靠按需查阅才读得到。')).toBeVisible();
@@ -261,12 +266,17 @@ test('a grant that reads the whole shared vault is named, and an empty directory
     expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/grants')).toHaveLength(1);
   });
   const saved = service.calls.find((call) => call.path === '/api/wiki/vaults/v1/grants')!;
-  expect(saved.body).toMatchObject({ project_id: 'p1', can_propose: false, path_prefixes: [] });
+  expect(saved.body).toMatchObject({
+    project_id: 'p1', path_prefixes: [], write_path_prefixes: ['global/', 'env/'],
+  });
 
-  // An existing whole-vault grant reopens in that mode: the prefix field is gone, not blank.
+  // An existing whole-vault read scope reopens in that mode: the read prefix field is gone, and the
+  // whole-shared notice takes its place.
   await user.selectOptions(screen.getByLabelText('授权项目'), 'p2');
   expect(screen.getByRole('radio', { name: '放开全库共享目录' })).toBeChecked();
   expect(screen.queryByLabelText('目录前缀（可多个）')).toBeNull();
+  // Its write prefixes come back with it, so editing one does not silently drop the others.
+  expect(screen.getByLabelText('可写前缀')).toHaveValue('env/, playbooks/');
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -277,9 +287,9 @@ const wikiTree = (): HTMLElement => screen.getByRole('navigation', { name: '已�
 
 // A vault that hands the same page list to the tree and to the reader, so a click lands on the row
 // the test just read.
-function pageService(pages: WikiPageDetail[], proposals: WikiProposal[] = []): Handler {
+function pageService(pages: WikiPageDetail[]): Handler {
   return ({ path }) => {
-    if (path === '/api/wiki') return { vaults: [vault('v1', '工程库')], proposals, projects: [] };
+    if (path === '/api/wiki') return { vaults: [vault('v1', '工程库')], projects: [] };
     if (path === '/api/wiki/vaults/v1/pages') return { pages };
     return pages.find((entry) => path === `/api/wiki/vaults/v1/page?page_id=${entry.page_id}`);
   };
@@ -384,113 +394,131 @@ test('wikilinks resolve to titles and aliases, and keep their brackets inside co
 });
 
 // ---------------------------------------------------------------------------------------------
-// The proposals view: what waits, what was decided, and one request to pass a batch.
+// The change log: what landed, in what order, and the one action that takes a commit back.
 
-const proposal = (over: Partial<WikiProposal>): WikiProposal => ({
-  id: 'p1', created_at: '2026-11-05T00:00:00Z', vault_id: 'v1', project_id: null, page_id: 'retry',
-  path: 'retry.md', proposed_by: 'router', source: 'tool', base_commit: 'abcdef1234567890',
-  base_mutation_version: 1, branch_name: null, title: '提案', summary: '', new_content: '正文',
-  rationale: '', status: 'pending', status_reason: null, decided_at: null, decided_by: null,
-  applied_commit: null, ...over,
+const commit = (over: Partial<WikiCommit>): WikiCommit => ({
+  vault_id: 'v1', commit_sha: 'abcdef1234567890abcdef1234567890abcdef12', parent_sha: null,
+  at: '2026-11-06T02:00:00Z', actor_ref: 'router', origin: 'tool', operation_key: null,
+  reverts_sha: null, summary: '直写：回调重试', paths: ['retry.md'], ...over,
 });
 
-const pendingRetry = proposal({ id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案' });
-const pendingLimits = proposal({ id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案' });
-const appliedLimits: WikiProposal = {
-  ...pendingLimits, status: 'applied', applied_commit: 'fedcba9876543210', decided_at: '2026-11-06T00:00:00Z',
-};
-const appliedRetry: WikiProposal = {
-  ...pendingRetry, status: 'applied', applied_commit: 'abc1234567890abc', decided_at: '2026-11-06T01:00:00Z',
-};
-
-test('the proposals view opens on what waits, and applied proposals live under 历史记录', async () => {
-  const user = userEvent.setup();
-  mount({ vaultId: 'v1' }, pageService([livePage], [pendingRetry, appliedLimits]));
-  await screen.findByRole('heading', { level: 3, name: '现行手册' });
-  await user.click(screen.getByRole('button', { name: /修订提案/ }));
-
-  expect(await screen.findByText('回调重试提案')).toBeVisible();
-  expect(screen.queryByText('配额提案')).toBeNull();
-  expect(screen.getByRole('radio', { name: '待审批 (1)' })).toBeVisible();
-  // One pending proposal is not a batch: no 全部通过 button.
-  expect(screen.queryByRole('button', { name: /全部通过/ })).toBeNull();
-
-  await user.click(screen.getByRole('radio', { name: '历史记录 (1)' }));
-  expect(screen.getByText('配额提案')).toBeVisible();
-  expect(screen.queryByText('回调重试提案')).toBeNull();
+const newest = commit({
+  commit_sha: 'aaaaaaa1111111111111111111111111111111aa', summary: '直写：接口约定', actor_ref: 'router',
+  origin: 'tool', at: '2026-11-06T03:00:00Z', paths: [`projects/${payments}/retry.md`, 'global/deploy.md'],
+});
+const older = commit({
+  commit_sha: 'bbbbbbb2222222222222222222222222222222bb', summary: '手工修订：发布流程', actor_ref: 'owner',
+  origin: 'console', at: '2026-11-05T03:00:00Z', paths: ['global/deploy.md'],
+});
+const oldest = commit({
+  commit_sha: 'ccccccc3333333333333333333333333333333cc', summary: '回退：一次误提交', actor_ref: 'owner',
+  origin: 'cli', at: '2026-11-04T03:00:00Z', reverts_sha: 'ddddddd4444444444444444444444444444444dd',
+  paths: ['global/deploy.md'],
 });
 
-test('全部通过 sends one request for the pending ids and keeps a stale reason visible', async () => {
-  const user = userEvent.setup();
-  let decided = false;
-  const service = mount({ vaultId: 'v1' }, ({ path, method }) => {
-    if (path === '/api/wiki/vaults/v1/proposals/approve' && method === 'POST') {
-      decided = true;
+// The change log's pages, keyed by the query the console actually sends: the vault, the path filter
+// it narrowed to, and the cursor of the page before it.
+function commitService(pagesOf: (query: URLSearchParams) => unknown): Handler {
+  return (call) => {
+    if (call.path === '/api/wiki') {
       return {
-        results: [
-          { id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案', outcome: 'stale', reason: '页面已被他人改写' },
-          { id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案', outcome: 'approved', commit: 'fedcba9876543210' },
-        ],
+        vaults: [vault('v1', '工程库')],
+        projects: [{ id: payments, name: '支付服务' }],
       };
     }
-    if (path === '/api/wiki') {
-      return {
-        vaults: [vault('v1', '工程库')], projects: [],
-        proposals: decided ? [pendingRetry, appliedLimits] : [pendingRetry, pendingLimits],
-      };
+    if (call.path === '/api/wiki/vaults/v1/pages') return { pages: [livePage] };
+    if (call.path === '/api/wiki/vaults/v1/page?page_id=live') return livePage;
+    if (call.path.startsWith('/api/wiki/vaults/v1/commits?')) {
+      return pagesOf(new URLSearchParams(call.path.slice(call.path.indexOf('?') + 1)));
     }
-    if (path === '/api/wiki/vaults/v1/pages') return { pages: [livePage] };
-    if (path === '/api/wiki/vaults/v1/page?page_id=live') return livePage;
+    if (call.path === '/api/wiki/vaults/v1/revert' && call.method === 'POST') {
+      return { commit: 'eeeeeee5555555555555555555555555555555ee', parent_sha: newest.commit_sha, pushed: false };
+    }
     return undefined;
-  });
-  await screen.findByRole('heading', { level: 3, name: '现行手册' });
-  await user.click(screen.getByRole('button', { name: /修订提案/ }));
-  await user.click(await screen.findByRole('button', { name: '全部通过 (2)' }));
+  };
+}
 
-  // Both lists refreshed: one proposal still waits, the approved one moved to the history.
-  await waitFor(() => expect(screen.getByRole('radio', { name: '待审批 (1)' })).toBeVisible());
-  expect(screen.getByRole('radio', { name: '历史记录 (1)' })).toBeVisible();
-  expect(screen.queryByText('配额提案')).toBeNull();
-
-  // One request, exactly the ids that were on screen, and the failure says which page and why.
-  const sent = service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/proposals/approve');
-  expect(sent).toHaveLength(1);
-  expect(sent[0]!.body).toEqual({ ids: ['p1', 'p2'] });
-  const failed = screen.getByText('1 条没能通过：').closest('[data-tone="failed"]')!;
-  expect(within(failed as HTMLElement).getByText('回调重试提案')).toBeVisible();
-  expect(within(failed as HTMLElement).getByText('页面已被他人改写')).toBeVisible();
-});
-
-test('a batch that goes through in full says so once, and leaves nothing to act on', async () => {
+test('the change log names what landed and pages by cursor, never by a project room id', async () => {
   const user = userEvent.setup();
-  let decided = false;
-  const service = mount({ vaultId: 'v1' }, ({ path, method }) => {
-    if (path === '/api/wiki/vaults/v1/proposals/approve' && method === 'POST') {
-      decided = true;
-      return {
-        results: [
-          { id: 'p1', page_id: 'retry', path: 'retry.md', title: '回调重试提案', outcome: 'approved', commit: 'abc12345' },
-          { id: 'p2', page_id: 'limits', path: 'a/limits.md', title: '配额提案', outcome: 'approved', commit: 'def67890' },
-        ],
-      };
-    }
-    if (path === '/api/wiki') {
-      const proposals = decided
-        ? [appliedRetry, appliedLimits]
-        : [pendingRetry, pendingLimits];
-      return { vaults: [vault('v1', '工程库')], projects: [], proposals };
-    }
-    if (path === '/api/wiki/vaults/v1/pages') return { pages: [livePage] };
-    if (path === '/api/wiki/vaults/v1/page?page_id=live') return livePage;
-    return undefined;
-  });
+  const service = mount({ vaultId: 'v1' }, commitService((query) => {
+    if (query.get('limit') !== '25') throw new Error(`unexpected page size: ${query.get('limit')}`);
+    return query.get('cursor') === null
+      ? { commits: [newest, older], next_cursor: 'cursor-1' }
+      : { commits: [oldest], next_cursor: null };
+  }));
   await screen.findByRole('heading', { level: 3, name: '现行手册' });
-  await user.click(screen.getByRole('button', { name: /修订提案/ }));
-  await user.click(await screen.findByRole('button', { name: '全部通过 (2)' }));
+  await user.click(screen.getByRole('button', { name: '变更记录' }));
 
-  expect(await screen.findByText('已全部通过并写入 Git：2 条。')).toBeVisible();
-  await waitFor(() => expect(screen.getByRole('radio', { name: '待审批 (0)' })).toBeVisible());
-  expect(screen.getByText('当前没有待处理的 Wiki 修订提案。')).toBeVisible();
-  expect(screen.queryByText(/没能通过/)).toBeNull();
-  expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/proposals/approve')).toHaveLength(1);
+  const feed = await screen.findByRole('region', { name: '变更记录（直写审计）' });
+  const rows = within(feed).getAllByRole('listitem');
+  expect(rows).toHaveLength(2);
+  // One row per commit: what it says, who made it and where from, and the pages it touched.
+  expect(within(rows[0]!).getByText('直写：接口约定')).toBeVisible();
+  expect(within(rows[0]!).getByText('router')).toBeVisible();
+  expect(within(rows[0]!).getByText('tool')).toBeVisible();
+  expect(within(rows[0]!).getByText('aaaaaaa1')).toBeVisible();
+  expect(within(rows[1]!).getByText('手工修订：发布流程')).toBeVisible();
+
+  // A room is named, not printed: the chip says the project's name and keeps the raw path on hover.
+  const roomChip = within(rows[0]!).getByRole('button', { name: '支付服务 / retry.md' });
+  expect(roomChip).toHaveAttribute('title', `projects/${payments}/retry.md`);
+  expect(within(feed).queryByText(payments)).toBeNull();
+
+  // The next page is one request away, and the page after it says there is none.
+  await user.click(within(feed).getByRole('button', { name: '加载更早的提交' }));
+  expect(await within(feed).findByText('回退：一次误提交')).toBeVisible();
+  expect(within(feed).getByText('回退 ddddddd4')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '加载更早的提交' })).toBeNull();
+  expect(service.reads).toContain('/api/wiki/vaults/v1/commits?limit=25&cursor=cursor-1');
 });
+
+test('a path chip narrows the change log to that page, and clearing it asks for everything again', async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  mount({ vaultId: 'v1' }, commitService((query) => {
+    asked.push(query.get('path') ?? '');
+    return query.get('path') === null
+      ? { commits: [newest, older], next_cursor: null }
+      : { commits: [newest], next_cursor: null };
+  }));
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  await user.click(screen.getByRole('button', { name: '变更记录' }));
+  const feed = await screen.findByRole('region', { name: '变更记录（直写审计）' });
+
+  await user.click(within(feed).getByRole('button', { name: '支付服务 / retry.md' }));
+  // Only the commit that touched the page stays, and the filter says so with the way out.
+  await waitFor(() => expect(within(feed).queryByText('手工修订：发布流程')).toBeNull());
+  expect(within(feed).getByText('直写：接口约定')).toBeVisible();
+  // The filter bar names the page the feed was narrowed to; the row's own chip names it too.
+  const filterBar = within(feed).getByRole('button', { name: '清空' }).parentElement!;
+  expect(within(filterBar).getByText('支付服务 / retry.md')).toBeVisible();
+  expect(asked).toContain(`projects/${payments}/retry.md`);
+
+  await user.click(within(filterBar).getByRole('button', { name: '清空' }));
+  expect(await within(feed).findByText('手工修订：发布流程')).toBeVisible();
+  await waitFor(() => expect(asked.at(-1)).toBe(''));
+});
+
+test('a revert names the commit it takes back, asks first, and sends exactly that commit', async () => {
+  const user = userEvent.setup();
+  const service = mount({ vaultId: 'v1' }, commitService(() => ({ commits: [newest], next_cursor: null })));
+  await screen.findByRole('heading', { level: 3, name: '现行手册' });
+  await user.click(screen.getByRole('button', { name: '变更记录' }));
+
+  const feed = await screen.findByRole('region', { name: '变更记录（直写审计）' });
+  await user.click(within(feed).getAllByRole('button', { name: '回退' })[0]!);
+
+  // The confirmation says which commit and which change, before anything is sent.
+  const confirm = await screen.findByRole('alertdialog');
+  expect(within(confirm).getByText('回退《直写：接口约定》的提交 aaaaaaa1？')).toBeVisible();
+  expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/revert')).toHaveLength(0);
+  await user.click(within(confirm).getByRole('button', { name: '回退' }));
+
+  await waitFor(() => {
+    expect(service.calls.filter((call) => call.path === '/api/wiki/vaults/v1/revert')).toHaveLength(1);
+  });
+  const sent = service.calls.find((call) => call.path === '/api/wiki/vaults/v1/revert')!;
+  expect(sent.body).toEqual({ commit: newest.commit_sha });
+  expect(await screen.findByText('已回退提交 aaaaaaa1。')).toBeVisible();
+});
+

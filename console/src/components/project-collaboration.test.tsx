@@ -15,8 +15,8 @@ const access = {
   wiki_vaults: [{
     id: 'v1', name: '工程手册', is_default: true, access_source: 'grant', effective_commit: commit,
     effective_path_prefixes: ['global/', 'projects/p1/'], all_shared_paths: false,
-    grant: { can_propose: false }, own_room_writable: true,
-    write_policy: 'propose', write_rules: [{ prefix: 'projects/p1/', policy: 'auto_commit' }],
+    write_path_prefixes: ['global/', 'projects/p1/'],
+    grant: { write_path_prefixes: ['global/'] }, own_room_writable: true,
     page_count: 3,
     resident: [{ page_id: 'guide', path: 'global/guide.md', title: '维护约定', summary: '值班交接', cite: 'wiki:v1/guide@01234567', loading: 'resident', status: 'active', review_after: null, bytes: 1900, machines: null }],
     on_demand_pages: [
@@ -150,13 +150,15 @@ test('the context tab shows the effective Wiki with readable tags and a searchab
 
   // This vault reported a push failure, so its authorization block is already open: the failure
   // is visible without the owner opening anything.
-  const auth = wiki.getByText('授权与写策略').closest('details')!;
+  const auth = wiki.getByText('授权与写入').closest('details')!;
   expect(auth).toHaveAttribute('open');
-  expect(wiki.getByText('直接提交')).toBeVisible();
+  expect(wiki.getByText('可写前缀')).toBeVisible();
+  expect(within(wiki.getByText('可写前缀').parentElement!).getByText('global/')).toBeVisible();
   expect(wiki.getByText(commit)).toBeVisible();
-  const ownRoom = wiki.getByText('本项目专属空间');
-  expect(ownRoom).toHaveAttribute('title', 'projects/p1/');
-  expect(wiki.getByText('global/')).toBeVisible();
+  // The default read scope names this project's own room rather than printing its id.
+  const readScope = wiki.getByText('默认目录范围').parentElement!;
+  expect(within(readScope).getByText('本项目专属空间')).toHaveAttribute('title', 'projects/p1/');
+  expect(within(readScope).getByText('global/')).toBeVisible();
 
   // A machine-bound page says so in the drawer, where its detail lives.
   await user.click(wiki.getByRole('button', { name: '预览「探针手册」的正文' }));

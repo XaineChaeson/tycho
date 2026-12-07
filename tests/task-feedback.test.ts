@@ -16,7 +16,7 @@ test('feedback persists in the existing audit with the actual task and run revis
   f.ledger.queueTask(task.id, USER);
   const run = f.ledger.createRun(task.id, f.login, USER);
   f.force('UPDATE task SET revision = revision + 1 WHERE id = ?', task.id);
-  const before = ['task', 'run', 'input', 'wiki_page', 'wiki_proposal', 'message', 'outbox'].map((table) => f.count(table));
+  const before = ['task', 'run', 'input', 'wiki_page', 'wiki_commit', 'message', 'outbox'].map((table) => f.count(table));
   const saved = f.ledger.addTaskFeedback(task.id, { kind: 'slow', note: '等待原机器太久', run_id: run.id }, USER);
   assert.deepEqual({ ...saved, id: undefined, created_at: undefined }, {
     id: undefined, created_at: undefined, actor: USER.actor, task_id: task.id, task_revision: task.revision + 1,
@@ -26,7 +26,7 @@ test('feedback persists in the existing audit with the actual task and run revis
   const audit = f.ledger.listChanges({ taskId: task.id }).find(({ action }) => action === 'task.feedback')!;
   assert.equal(audit.run_id, run.id);
   assert.equal(JSON.parse(audit.detail_json!).project_id, f.projectId);
-  assert.deepEqual(['task', 'run', 'input', 'wiki_page', 'wiki_proposal', 'message', 'outbox'].map((table) => f.count(table)), before);
+  assert.deepEqual(['task', 'run', 'input', 'wiki_page', 'wiki_commit', 'message', 'outbox'].map((table) => f.count(table)), before);
   assert.deepEqual(f.open().listTaskFeedback(task.id), [saved]);
 });
 

@@ -2161,7 +2161,8 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(old.version(), String(SCHEMA_VERSION));
     assert.deepEqual(old.tables(), [], 'v61 把知识库表全部删掉');
     assert.equal(old.read(`SELECT name FROM pragma_table_info('task') WHERE name = 'knowledge_json'`).length, 0, 'v61 删掉 task.knowledge_json');
-    assert.equal(old.read<{ n: number }>(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('wiki_vault','wiki_page','wiki_proposal')`)[0]!.n, 3);
+    // v66 replaces the retired `wiki_proposal` with the Audit Feed's `wiki_commit`: still three.
+    assert.equal(old.read<{ n: number }>(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('wiki_vault','wiki_page','wiki_commit')`)[0]!.n, 3);
     // v36 adds a Task's preference for logins; an older Task has none, and the cutover keeps it.
     assert.deepEqual(old.read<{ prefer_json: string | null }>('SELECT prefer_json FROM task').map(({ prefer_json }) => prefer_json), [null]);
     // A knowledge task belongs to no project: the column takes none, and references to the Task
@@ -2174,15 +2175,14 @@ for (const point of ['none', 'before', 'after'] as const) {
     const oldSnapshot = JSON.parse(ledger.getRun('r1').snapshot_json) as Snapshot;
     assert.equal(oldSnapshot.wiki, undefined);
     assert.equal('knowledge' in oldSnapshot, false);
-    // The owner's Wiki write needs no project of its own, and creates no gate Task.
+    // The owner's Wiki write needs no project of its own, and creates no gate Task: it is one
+    // direct commit, recorded once in the Audit Feed.
     const vault = await ledger.wiki.ensureDefaultVault();
-    // A vault that waits for review, whatever the service's new-vault default is: this is about
-    // what the migration left behind, and a proposal has to still be pending to be listed.
-    await ledger.wiki.updateVault(vault.id, { defaultWritePolicy: 'propose' }, { actor: 'user' });
-    const proposal = await ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
-    assert.equal(proposal.project_id, null);
-    assert.equal(proposal.status, 'pending');
-    assert.deepEqual(ledger.wiki.listProposals({ status: 'pending' }).map(({ id }) => id), [proposal.id]);
+    const written = await ledger.wiki.submitUpdate({ vault_id: vault.id, path: 'global/t.md', new_content: '# 标题\n', proposed_by: 'owner', source: 'console', rationale: '迁移测试' }, { actor: 'user' });
+    assert.equal(written.status, 'applied');
+    assert.equal(written.path, 'global/t.md');
+    assert.match(written.commit, /^[0-9a-f]{40}$/);
+    assert.deepEqual(ledger.wiki.listCommits({ vaultId: vault.id }).map(({ commit_sha }) => commit_sha), [written.commit]);
     assert.throws(() => ledger.createTask({ projectId: 'nope', title: 't', goal: 'g' }, { actor: 'user' }), /FOREIGN KEY|项目不存在/);
     ledger.close();
     // Closed, so that the commits are in the file and not only in its -wal.

@@ -97,7 +97,7 @@ test('a wiki token opens the four Wiki tools and nothing else, and only on the i
 test('reading and writing are separate grants, and a revoked token opens nothing', async (t) => {
   const auth = createRunKnowledgeAuth();
   const app = await consoleApp(t, { runKnowledgeAuth: auth });
-  await app.f.ledger.wiki.ensureDefaultVault();
+  const vault = await app.f.ledger.wiki.ensureDefaultVault();
   const reader = issue(auth, app.f.projectId, ['read']);
   const writer = issue(auth, app.f.projectId, ['write']);
   const listed = (await (await mcp(app, reader.token, { method: 'tools/list' })).json()) as { tools: { name: string }[] };
@@ -110,12 +110,13 @@ test('reading and writing are separate grants, and a revoked token opens nothing
   const path = `projects/${app.f.projectId}/from-writer.md`;
   const wrote = await call(app, writer.token, 'write_wiki', { path, content: '---\ntitle: 来自写入令牌\n---\n\n# 来自写入令牌\n', rationale: '写一页' });
   assert.equal(wrote.isError, false, wrote.text);
-  const mode = (JSON.parse(wrote.text) as { mode: string }).mode;
-  assert.ok(mode === 'committed' || mode === 'proposed');
-  // Who wrote it is the token's own session, whatever the request says.
-  const proposal = app.f.ledger.wiki.listProposals().find((each) => each.path === path)!;
-  assert.equal(proposal.proposed_by, 'worker:claude');
-  assert.equal(proposal.source, 'mcp');
+  // The write path always commits: the answer carries the commit, and the vault's Audit Feed
+  // holds that commit for the page.
+  const ack = JSON.parse(wrote.text) as { commit: string; path: string };
+  assert.match(ack.commit, /^[0-9a-f]{40}$/);
+  assert.equal(ack.path, path);
+  assert.ok(app.f.ledger.wiki.listCommits({ vaultId: vault.id, path }).some((each) => each.commit_sha === ack.commit),
+    '这一笔写入应当在 Audit Feed 里');
   auth.revoke(reader.runId);
   assert.equal((await mcp(app, reader.token, { method: 'tools/list' })).status, 401);
 });
@@ -136,7 +137,7 @@ test('no file of the host is read by a path or an id a request names', async (t)
   }
   assert.equal(readFileSync(secret, 'utf8'), 'TOPSECRET-VALUE\n');
   assert.equal(existsSync(join(app.f.dir, 'secrets', 'wecom.md')), false);
-  assert.ok(!JSON.stringify(app.f.ledger.wiki.listProposals()).includes('TOPSECRET'), '账本里没有那个文件的内容');
+  assert.ok(!readFileSync(join(app.f.dir, 'ledger.db'), 'utf8').includes('TOPSECRET'), '账本里没有那个文件的内容');
   // A cite, a vault id or a query cannot name a host path either: it is just outside the scope.
   assert.ok((await call(app, token, 'read_wiki', { cite: 'wiki:v/../../secrets/wecom' })).text.startsWith(notFoundInScope()));
   assert.ok((await call(app, token, 'search_wiki', { query: 'TOPSECRET', vault_id: '../secrets' })).text.startsWith(notFoundInScope()));
@@ -235,9 +236,9 @@ test('a session writes, reads and finds a page through the stdio MCP, and lists 
   const path = `projects/${app.f.projectId}/note.md`;
   const wrote = await session.tool('write_wiki', { path, content: '---\ntitle: 便签\n---\n\n# 便签\n\n先量化基线再改。', rationale: '记一条' });
   assert.equal(wrote.isError, false, wrote.text);
-  const ack = JSON.parse(wrote.text) as { mode: string; proposal_id: string };
-  assert.ok(ack.mode === 'committed' || ack.mode === 'proposed');
-  if (ack.mode === 'proposed') await app.f.ledger.wiki.decideProposal(ack.proposal_id, { action: 'approve' }, USER);
+  const ack = JSON.parse(wrote.text) as { commit: string; path: string };
+  assert.match(ack.commit, /^[0-9a-f]{40}$/);
+  assert.equal(ack.path, path);
   const page = await app.f.ledger.wiki.readPage(vault.id, path);
   const read = JSON.parse((await session.tool('read_wiki', { cite: wikiCitation(page.vault_id, page.page_id, page.commit_sha) })).text) as { title: string; body: string };
   assert.equal(read.title, '便签');

@@ -71,7 +71,7 @@ review_after: 2027-06-01
 
 ## 使用方式
 
-派发给 Claude Code 或 Codex 的每一轮执行都会自动挂载只读/提议受限的内置 \`tycho-wiki\` MCP：先用 \`list_wiki\` 看有哪些库与常驻页面，再用 \`search_wiki\` 按文字找、\`read_wiki\` 按引用读全文，发现过时或遗漏时通过 \`write_wiki\` 提交修订。
+派发给 Claude Code 或 Codex 的每一轮执行都会自动挂载按轮授权的内置 \`tycho-wiki\` MCP：先用 \`list_wiki\` 看有哪些库与常驻页面，再用 \`search_wiki\` 按文字找、\`read_wiki\` 按引用读全文，发现过时或遗漏时通过 \`write_wiki\` 校验后直接提交修订。
 `,
     'SCHEMA.md': `---
 id: SCHEMA
@@ -101,11 +101,11 @@ review_after: 2027-06-01
 
 1. 每篇正文页声明 \`review_after\` 复核日期；超期后 Host 内置的零 Token 定期巡检（默认每 6 小时）会自动标出。
 2. 已被替代的文档将 \`status\` 置为 \`deprecated\` 并填写 \`superseded_by\` 指向新页面。
-3. 所有自动化修订提议均执行 \`base_commit\` + \`base_mutation_version\` 乐观锁校验，避免覆盖最新提交。
+3. 所有自动化写入都执行页级 CAS（内容摘要、修订号与基准提交里目标路径的 Git blob）乐观锁校验，避免覆盖最新提交。
 
 ## My Notes
 
-这里属于主人手写锁定区（\`## My Notes\`）：Tycho 引擎在审校任何自动化 \`write_wiki\` 提议时，都会强制拒绝修改或删除本区块，确保核心架构判断永远不被模型误改。
+这里属于主人手写锁定区（\`## My Notes\`）：Tycho 引擎在每次自动化 \`write_wiki\` 写入时，都会强制拒绝修改或删除本区块，确保核心架构判断永远不被模型误改。
 `,
     'env/workstation-topology.md': `---
 id: env/workstation-topology
@@ -230,7 +230,7 @@ review_after: 2027-06-01
 
 1. **可复现证据**：交付报告必须附带完整测试命令、退出码与 Commit SHA。
 2. **边界与回滚**：核对异常路径、并发幂等性与向后兼容性。
-3. **知识沉淀**：确认通用经验已通过 \`write_wiki\` 提交待审，而不是留在本轮对话里。
+3. **知识沉淀**：确认通用经验已通过 \`write_wiki\` 校验并落地成一次提交，而不是留在本轮对话里。
 `,
     [`projects/${paymentsId}/callback-release.md`]: `---
 id: callback-release
@@ -637,7 +637,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     // 4. The knowledge demo is the Git Wiki vault below. There is one store now, so nothing is
     // seeded into a SQLite library: the entry the vault page holds IS the knowledge.
 
-    // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Proposal + Patrol!
+    // 5. Seed REAL Git-backed Domain LLM Wiki Vault + Two-Level Visibility + Direct Write + Patrol!
     const demoWikiDir = join(dataDir, 'demo-wiki-repo');
     createDemoWikiRepo(demoWikiDir, p1, p2);
     const { vault: demoVault } = await ledger.wiki.createVault({
@@ -645,23 +645,20 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       repo_path: demoWikiDir,
       branch: 'main',
       description: '工程域架构规范、多机环境定位与跨项目排障手册（Host 唯一事实源）',
-      auto_push: true,
       default_access: 'all_projects',
       default_path_prefixes: ['env/', 'playbooks/', 'projects/{project_slug}/'],
-      // No `defaultWritePolicy`: the vault takes the service's own default (`auto_commit`), so the
-      // demo shows real 一键 Revert-able history. `domains/` is the one directory the owner holds
-      // for review, which is what keeps a review queue on this page.
-      writeRules: [{ prefix: 'domains/', policy: 'propose' }],
       autoSync: true,
     }, USER);
     await ledger.wiki.grantProject(demoVault.id, {
       project_id: p1,
-      can_propose: true,
       path_prefixes: ['domains/payments/'],
+      write_path_prefixes: ['domains/payments/', 'playbooks/'],
     }, USER);
+    // Every write is validated and then committed on one track: each call below is a real Git
+    // commit, and the Console's Audit Feed lists them with one-click revert.
     const currentWebhookPage = await ledger.wiki.readPage(demoVault.id, 'domains/payments/webhook-backoff', { projectId: p1 });
     const rawWebhookMd = readFileSync(join(demoWikiDir, 'domains', 'payments', 'webhook-backoff.md'), 'utf8');
-    await ledger.wiki.proposeUpdate({
+    await ledger.wiki.submitUpdate({
       vault_id: demoVault.id,
       project_id: p1,
       path: 'domains/payments/webhook-backoff.md',
@@ -675,10 +672,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       proposed_by: 'codex @ linux-gpu-01',
       source: 'mcp',
     }, USER);
-    // A second revision waiting on the same directory, so the owner has a queue rather than one
-    // decision: 「全部通过 (2)」 is a real action here, and one approval never stands in for two.
-    await ledger.wiki.proposeUpdate({
+    // A second direct commit on the same authorized directory, so the Audit Feed has more than one
+    // row on this page and each one is separately revertible.
+    await ledger.wiki.submitUpdate({
       vault_id: demoVault.id,
+      project_id: p1,
       path: 'domains/payments/idempotency-key-rotation.md',
       new_content: `---
 id: domains/payments/idempotency-key-rotation
@@ -700,24 +698,25 @@ status: draft
       proposed_by: '主人',
       source: 'console',
     }, USER);
-    // One revision on a directory that commits at once: the demo shows what 一键 Revert undoes, and
-    // the 历史记录 segment is not empty beside the queue.
+    // A third direct commit on an authorized shared directory: the demo shows what one-click revert
+    // undoes.
     const currentPlaybook = await ledger.wiki.readPage(demoVault.id, 'playbooks/cross-model-review');
     const rawPlaybookMd = readFileSync(join(demoWikiDir, 'playbooks', 'cross-model-review.md'), 'utf8');
-    const landedPlaybook = await ledger.wiki.proposeUpdate({
+    const landedPlaybook = await ledger.wiki.submitUpdate({
       vault_id: demoVault.id,
+      project_id: p1,
       path: 'playbooks/cross-model-review.md',
       new_content: rawPlaybookMd.replace(
         '3. **知识沉淀**',
         '- **证据留档**：审阅意见与原始证据一并留档，便于事后复核。\n3. **知识沉淀**',
       ),
-      rationale: '补充「证据留档」一条（命中默认 auto_commit，直接成为一次可 Revert 的提交）',
+      rationale: '补充「证据留档」一条（授权前缀内直接成为一次可 revert 的提交）',
       base_commit: currentPlaybook.commit_sha,
       base_mutation_version: currentPlaybook.mutation_version,
       proposed_by: '主人',
       source: 'console',
     }, USER);
-    if (landedPlaybook.status !== 'applied') throw new Error('演示种子：默认写策略应让 playbooks/ 的修订直接提交');
+    if (landedPlaybook.status !== 'applied') throw new Error('演示种子：授权前缀内的写入应直接提交');
     await ledger.wiki.patrolAll(USER, { syncRemote: false });
 
     const from30d = new Date(nowDate.getTime() - 30 * 86400_000).toISOString();
@@ -790,6 +789,7 @@ status: draft
       ['/api/wiki', true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`, true],
       [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/lint`, true],
+      [`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/commits?limit=50`, true],
       ['/api/skills', true],
       ['/api/skill-sources', false],
       ['/api/inbound', true],
@@ -922,7 +922,6 @@ status: draft
         if (v.id === demoVault.id) {
           v.remote_url = 'https://github.com/acme/eng-wiki.git';
           v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';
-          v.auto_push = true;
         }
       }
     }
@@ -1328,7 +1327,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       const vid = decodeURIComponent(wikiPatchMatch[1]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
       if (v) {
-        if (typeof body.auto_push === 'boolean') v.auto_push = body.auto_push;
         if (body.default_access === 'granted_only' || body.default_access === 'all_projects') v.default_access = body.default_access;
         if (Array.isArray(body.default_path_prefixes)) v.default_path_prefixes = body.default_path_prefixes;
         if (typeof body.description === 'string') v.description = body.description;
@@ -1345,7 +1343,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         const g = {
           id: uid('wg'), vault_id: vid, project_id: body.project_id,
           pinned_commit: body.pinned_commit || null,
-          can_propose: Boolean(body.can_propose),
+          write_path_prefixes: Array.isArray(body.write_path_prefixes) ? body.write_path_prefixes : [],
           path_prefixes: Array.isArray(body.path_prefixes) ? body.path_prefixes : [],
           granted_at: new Date().toISOString(),
         };
@@ -1364,42 +1362,26 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ ok: true });
     }
-    // The one-request batch approval the Proposals page offers when more than one revision waits.
-    const wikiBatchApproveMatch = method === 'POST'
-      && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/proposals\\/approve$/.exec(parsed.pathname);
-    if (wikiBatchApproveMatch) {
-      const ids = Array.isArray(body.ids) ? body.ids : [];
-      const wikiBox = db['/api/wiki'];
-      const results = ids.map((propId: string) => {
-        const prop = (wikiBox?.proposals || []).find(p => p.id === propId);
-        if (!prop) return { id: propId, page_id: '', path: '', title: propId, outcome: 'failed', reason: '提议不存在' };
-        const identity = { id: prop.id, page_id: prop.page_id, path: prop.path, title: prop.title };
-        if (prop.status !== 'pending') {
-          return { ...identity, outcome: prop.status === 'stale' ? 'stale' : 'failed',
-            reason: prop.status_reason || '该提议状态为 ' + prop.status + '，无法再处理' };
-        }
-        prop.status = 'applied';
-        prop.decided_at = new Date().toISOString();
-        prop.decided_by = 'owner';
-        prop.applied_commit = (prop.applied_commit || '0000000000000000000000000000000000000000').slice(0, 40);
-        return { ...identity, outcome: 'approved', commit: prop.applied_commit, pushed: false };
-      });
+    // One-click revert from the Audit Feed: append a reverse commit to the snapshot list, keeping
+    // the reverts_sha back-reference on the new row exactly as the service does.
+    const wikiRevertMatch = method === 'POST' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/revert$/.exec(parsed.pathname);
+    if (wikiRevertMatch) {
+      const vid = decodeURIComponent(wikiRevertMatch[1]);
+      const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      const key = Object.keys(db).find(k => k.startsWith('/api/wiki/vaults/' + encodeURIComponent(vid) + '/commits'));
+      const box = key ? db[key] : null;
+      const list = box?.commits || box?.items;
+      const reversed = typeof body.commit === 'string' ? body.commit : '';
+      const commit = (reversed.slice(0, 39) || '000000000000000000000000000000000000000') + '1';
+      const row = {
+        vault_id: vid, commit_sha: commit, parent_sha: v?.published_commit || null,
+        at: new Date().toISOString(), actor_ref: 'owner', origin: 'console',
+        operation_key: null, reverts_sha: reversed || null,
+        summary: 'Revert ' + (reversed ? reversed.slice(0, 8) : 'commit'), paths: [],
+      };
+      if (Array.isArray(list)) list.unshift(row);
       emitSSE('changed', { at: Date.now() });
-      return jsonRes({ results });
-    }
-    const wikiPropDecMatch = method === 'POST' && /^\\/api\\/wiki\\/proposals\\/([^/]+)\\/decide$/.exec(parsed.pathname);
-    if (wikiPropDecMatch) {
-      const propId = decodeURIComponent(wikiPropDecMatch[1]);
-      const wikiBox = db['/api/wiki'];
-      const prop = (wikiBox?.proposals || []).find(p => p.id === propId);
-      if (prop) {
-        prop.status = body.action === 'approve' ? 'applied' : 'rejected';
-        prop.decided_at = new Date().toISOString();
-        prop.decided_by = 'owner';
-        prop.status_reason = body.reason || null;
-      }
-      emitSSE('changed', { at: Date.now() });
-      return jsonRes({ proposal: deepClone(prop || { id: propId }), pushed: body.action === 'approve' });
+      return jsonRes({ commit, parent_sha: row.parent_sha, pushed: false, remote_ref: null });
     }
 
     // Serve GET snapshots (exact match, then pathname match, then schema-exact fallbacks — never empty {})
@@ -1442,7 +1424,11 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       }
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));
-      if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], proposals: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
+      if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
+      if (/^\/api\/wiki\/vaults\/[^/]+\/commits$/.test(parsed.pathname)) {
+        const key = Object.keys(db).find(k => k.startsWith(parsed.pathname + '?'));
+        return jsonRes(key ? deepClone(db[key]) : { commits: [], next_cursor: null });
+      }
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
       if (parsed.pathname.endsWith('/collaboration')) return jsonRes(deepClone(db[parsed.pathname] || { wiki_vaults: [], lead_wiki_prefixes: [], machines: [], skills: [], local_skills: [] }));

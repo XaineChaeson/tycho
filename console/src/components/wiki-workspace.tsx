@@ -1,7 +1,7 @@
 // Git-backed Domain LLM Wiki workspace (Knowledge › Domain Wiki tab):
 // Redesigned under editorial docs-architect ergonomics:
 // - Compact top bar with multi-vault switcher + Host global patrol status (no empty left rail)
-// - Unified single-frame workspace with sub-views (Docs / Access & Grants / Proposals / Patrol & Repo)
+// - Unified single-frame workspace with sub-views (Docs / Change log / Access & Grants / Patrol & Repo)
 // - Two/three-pane documentation reader: semantic layered folder tree with CJK-safe hierarchy +
 //   single-H1 editorial Markdown canvas + sticky in-page H2/H3 TOC + clickable wiki links/backlinks
 // - Two-level visibility (vault-wide default read-only + optional directory path prefix scoping)
@@ -37,25 +37,22 @@ import {
   WIKI_FORK_CONFLICT_MARK,
   WIKI_LOADING_LABELS,
   WIKI_PAGE_STATUS_LABELS,
-  WIKI_PROPOSAL_STATUS_LABELS,
   extractWikiHeadings,
   stripDuplicateLeadingH1,
   wikiCitation,
   wikiPathRoom,
-  type WikiApprovalResult,
   type WikiDefaultAccess,
   type WikiLintIssue,
   type WikiLintReport,
   type WikiPage,
   type WikiPatrolReport,
-  type WikiProposal,
 } from '@shared/wiki.ts';
-import { Empty, Callout, Field, Mono, Note, PRE, Problem, Rows, Time } from '@/components/bits';
+import { Empty, Callout, Details, Field, Mono, Note, Problem, Rows, Time } from '@/components/bits';
 import { Markdown, type WikiLinkResolver } from '@/components/markdown';
-import { VaultPolicyPanel } from '@/components/wiki-policy-panel';
+import { WikiAuditFeed } from '@/components/wiki-audit-feed';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox, Choice } from '@/components/ui/checkbox';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
@@ -67,25 +64,15 @@ import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/type
 import { cn } from '@/lib/utils';
 import { wikiPagePath } from '@/lib/wiki-path';
 
-type WorkspaceTab = 'docs' | 'policy' | 'access' | 'proposals' | 'patrol';
-
-// The proposals view in two segments: what still waits for a decision, and what was decided.
-type ProposalSegment = 'pending' | 'history';
-
-// How many decided proposals the history segment shows, newest first. Like the write panel's
-// change stream: enough to see what has been moving, bounded so a vault with years of traffic
-// does not become one endless page. The count on the segment says how many there are in all.
-const PROPOSAL_HISTORY_LIMIT = 30;
+// The workspace's sub-views. The change log stands where the retired review views stood: a write
+// lands by itself now, so what an owner needs to read afterwards is what landed and how to undo it.
+type WorkspaceTab = 'docs' | 'audit' | 'access' | 'patrol';
 
 const STATUS_TONE: Record<string, 'success' | 'waiting' | 'failed' | 'plain' | 'ended'> = {
   active: 'success',
   draft: 'plain',
   disputed: 'waiting',
   deprecated: 'ended',
-  pending: 'waiting',
-  applied: 'success',
-  rejected: 'ended',
-  stale: 'failed',
 };
 
 interface FolderGroup {
@@ -167,6 +154,42 @@ function detectFolderPrefixes(pages: readonly WikiPage[]): string[] {
     }
   }
   return [...set].sort();
+}
+
+// The directory prefixes a vault actually carries, offered as one-press chips under the text they
+// fill: the default visibility, the readable default scope and the write grant all read alike
+// because it is the same control.
+function PrefixChips({ prefixes, value, disabled, onChange }: {
+  prefixes: readonly string[];
+  value: string;
+  disabled?: boolean;
+  onChange: (next: string) => void;
+}) {
+  if (prefixes.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      {prefixes.map((prefix) => {
+        const selected = parsePrefixText(value).includes(prefix);
+        return (
+          <button
+            key={prefix}
+            type="button"
+            aria-pressed={selected}
+            disabled={disabled}
+            onClick={() => onChange(togglePrefixInText(value, prefix))}
+            className={cn(
+              'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
+              selected
+                ? 'border-brand-border bg-brand-soft text-brand-foreground'
+                : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
+            )}
+          >
+            {prefix}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function groupPagesByLayer(
@@ -403,7 +426,6 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
   const [name, setName] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [repoPath, setRepoPath] = useState('');
-  const [autoPush, setAutoPush] = useState(true);
   const [branch, setBranch] = useState('main');
   const [defaultAccess, setDefaultAccess] = useState<WikiDefaultAccess>('granted_only');
   const [defaultPrefixes, setDefaultPrefixes] = useState('');
@@ -437,7 +459,7 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
       const answer = await post<{ vault: { id: string } }>('/api/wiki/vaults', {
         name: name.trim(),
         ...(sourceMode === 'remote'
-          ? { remote_url: remoteUrl.trim(), auto_push: autoPush }
+          ? { remote_url: remoteUrl.trim() }
           : { repo_path: repoPath.trim() }),
         branch: branch.trim() || 'main',
         default_access: defaultAccess,
@@ -509,23 +531,17 @@ function RegisterVaultSheet({ onCreated, onClose }: { onCreated: (vaultId: strin
           </Field>
 
           {sourceMode === 'remote' ? (
-            <>
-              <Field label={t('know.wiki.fieldRemoteUrl')} htmlFor={remoteId} hint={t('know.wiki.fieldRemoteHint')}>
-                <Input
-                  id={remoteId}
-                  required
-                  aria-invalid={remoteInvalid ? 'true' : 'false'}
-                  placeholder={t('know.wiki.fieldRemoteUrlPlaceholder')}
-                  value={remoteUrl}
-                  disabled={busy}
-                  onChange={(e) => setRemoteUrl(e.target.value)}
-                />
-              </Field>
-              <Choice>
-                <Checkbox checked={autoPush} disabled={busy} onChange={(e) => setAutoPush(e.target.checked)} />
-                {t('know.wiki.fieldAutoPush')}
-              </Choice>
-            </>
+            <Field label={t('know.wiki.fieldRemoteUrl')} htmlFor={remoteId} hint={t('know.wiki.fieldRemoteHint')}>
+              <Input
+                id={remoteId}
+                required
+                aria-invalid={remoteInvalid ? 'true' : 'false'}
+                placeholder={t('know.wiki.fieldRemoteUrlPlaceholder')}
+                value={remoteUrl}
+                disabled={busy}
+                onChange={(e) => setRemoteUrl(e.target.value)}
+              />
+            </Field>
           ) : (
             <Field label={t('know.wiki.fieldRepoPath')} htmlFor={pathId}>
               <Input
@@ -620,6 +636,7 @@ function VaultAccessPanel({
   const defaultPrefixId = useId();
   const projectSelectId = useId();
   const grantPrefixId = useId();
+  const grantWritePrefixId = useId();
   const commitInputId = useId();
 
   const [defaultAccess, setDefaultAccess] = useState<WikiDefaultAccess>(vault.default_access ?? 'granted_only');
@@ -629,8 +646,8 @@ function VaultAccessPanel({
 
   const [projectId, setProjectId] = useState('');
   const [grantPrefixes, setGrantPrefixes] = useState('');
+  const [grantWritePrefixes, setGrantWritePrefixes] = useState('');
   const [pinnedCommit, setPinnedCommit] = useState('');
-  const [canPropose, setCanPropose] = useState(false);
   const [grantScope, setGrantScope] = useState<'directory' | 'all_shared'>('directory');
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
@@ -680,13 +697,13 @@ function VaultAccessPanel({
       await post(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants`, {
         project_id: projectId,
         pinned_commit: pinnedCommit.trim() ? pinnedCommit.trim() : null,
-        can_propose: canPropose,
+        write_path_prefixes: parsePrefixText(grantWritePrefixes),
         path_prefixes: grantScope === 'all_shared' ? [] : prefixes,
       });
       setProjectId('');
       setGrantPrefixes('');
+      setGrantWritePrefixes('');
       setPinnedCommit('');
-      setCanPropose(false);
       setGrantScope('directory');
       onChanged();
     } catch (err) {
@@ -710,14 +727,19 @@ function VaultAccessPanel({
   }
 
   return (
-    <div className="grid max-w-4xl gap-8 p-5 sm:p-6">
-      <section aria-label={t('know.wiki.accessPolicyTitle')} className="grid gap-3.5">
-        <div>
-          <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.accessPolicyTitle')}</h3>
-          <Note className="mt-0.5 text-xs">{t('know.wiki.accessPolicyDesc')}</Note>
-        </div>
+    // Two columns at a desk's width: the vault's own visibility folded on the left, the per-project
+    // grants on the right. Below that width they stack, the grants still first to be read.
+    <div className="grid gap-8 p-5 sm:p-6 xwide:grid-cols-2 xwide:items-start">
+      {/* Vault-level and read once, so it waits behind a disclosure instead of taking the tab's
+          first screen away from the grants. */}
+      <Details
+        id={`wiki-vault-visibility-${vault.id}`}
+        title={<span className="text-sm font-semibold text-foreground">{t('know.wiki.accessPolicyTitle')}</span>}
+        className="rounded-lg border border-border bg-raised/30 px-4 py-2.5"
+      >
+        <Note className="mt-1.5 text-xs">{t('know.wiki.accessPolicyDesc')}</Note>
 
-        <form onSubmit={(e) => void savePolicy(e)} className="grid gap-3.5 rounded-lg border border-border bg-raised/35 p-4">
+        <form onSubmit={(e) => void savePolicy(e)} className="mt-3 grid gap-3.5">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <label
               className={cn(
@@ -775,27 +797,12 @@ function VaultAccessPanel({
                 />
               </Field>
               {detectedPrefixes.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {detectedPrefixes.map((prefix) => {
-                    const selected = parsePrefixText(defaultPrefixes).includes(prefix);
-                    return (
-                      <button
-                        key={prefix}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => setDefaultPrefixes((prev) => togglePrefixInText(prev, prefix))}
-                        className={cn(
-                          'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
-                          selected
-                            ? 'border-brand-border bg-brand-soft text-brand-foreground'
-                            : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
-                        )}
-                      >
-                        {prefix}
-                      </button>
-                    );
-                  })}
-                </div>
+                <PrefixChips
+                  prefixes={detectedPrefixes}
+                  value={defaultPrefixes}
+                  disabled={policyBusy}
+                  onChange={setDefaultPrefixes}
+                />
               ) : null}
             </div>
           ) : null}
@@ -807,7 +814,7 @@ function VaultAccessPanel({
           </div>
           {policyError ? <Problem role="alert" className="text-xs">{policyError}</Problem> : null}
         </form>
-      </section>
+      </Details>
 
       <section aria-label={t('know.wiki.grantsTitle')} className="grid gap-3.5">
         <div>
@@ -817,41 +824,62 @@ function VaultAccessPanel({
         {vault.grants.length > 0 ? (
           <Rows>
             <ul className="divide-y divide-border">
-              {vault.grants.map((grant) => (
-                <li key={grant.project_id} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-foreground">{projectName(grant.project_id)}</span>
-                  <Badge tone={grant.can_propose ? 'waiting' : 'plain'}>
-                    {grant.can_propose ? t('know.wiki.grantCanProposeBadge') : t('know.wiki.grantReadOnly')}
-                  </Badge>
-                  {grant.path_prefixes && grant.path_prefixes.length > 0 ? (
-                    grant.path_prefixes.map((prefix) => (
-                      // The project id is not the owner's to read: the room is tagged, the raw path
-                      // stays on hover, exactly as the project's Context tab does it.
-                      prefix.replace(/\/+$/, '') === `projects/${grant.project_id}`
-                        ? <Badge key={prefix} tone="plain" title={prefix}>{t('proj.collab.projectRoomTag')}</Badge>
-                        : <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
-                    ))
-                  ) : (
-                    <>
-                      <Badge tone="failed">{t('know.wiki.grantWideBadge')}</Badge>
-                      <span className="text-muted-foreground">{t('know.wiki.grantWideHint')}</span>
-                    </>
-                  )}
-                  {grant.pinned_commit ? (
-                    <Mono className="text-[11px]">{`@${grant.pinned_commit.slice(0, 8)}`}</Mono>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="ml-auto h-7 text-xs"
-                    disabled={grantBusy}
-                    onClick={() => void revoke(grant.project_id)}
-                  >
-                    {t('know.wiki.grantRevoke')}
-                  </Button>
-                </li>
-              ))}
+              {vault.grants.map((grant) => {
+                const writable = grant.write_path_prefixes ?? [];
+                // One room tag serves both lines: the project's own room is never printed as its id.
+                const roomTag = (prefix: string): boolean => prefix.replace(/\/+$/, '') === `projects/${grant.project_id}`;
+                return (
+                  <li key={grant.project_id} className="grid gap-1 px-3.5 py-2.5 text-xs">
+                    {/* What the project may write: the line the owner changes here. */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-foreground">{projectName(grant.project_id)}</span>
+                      {writable.length === 0 ? (
+                        <Badge tone="plain">{t('know.wiki.grantReadOnly')}</Badge>
+                      ) : (
+                        <>
+                          <Badge tone="waiting">{t('know.wiki.writePrefixesLabel')}</Badge>
+                          {writable.map((prefix) => (
+                            // The project id is not the owner's to read: the room is tagged, the raw
+                            // path stays on hover, exactly as the project's Context tab does it.
+                            roomTag(prefix)
+                              ? <Badge key={prefix} tone="plain" title={prefix}>{t('proj.collab.projectRoomTag')}</Badge>
+                              : <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
+                          ))}
+                        </>
+                      )}
+                      {grant.pinned_commit ? (
+                        <Mono className="text-[11px]">{`@${grant.pinned_commit.slice(0, 8)}`}</Mono>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="ml-auto h-7 text-xs"
+                        disabled={grantBusy}
+                        onClick={() => void revoke(grant.project_id)}
+                      >
+                        {t('know.wiki.grantRevoke')}
+                      </Button>
+                    </div>
+                    {/* What it reads by default: the other half of the same grant. */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                      <span>{t('proj.collab.readPrefixes')}</span>
+                      {grant.path_prefixes && grant.path_prefixes.length > 0 ? (
+                        grant.path_prefixes.map((prefix) => (
+                          roomTag(prefix)
+                            ? <Badge key={prefix} tone="plain" title={prefix}>{t('proj.collab.projectRoomTag')}</Badge>
+                            : <Mono key={prefix} className="text-[11px]">{prefix}</Mono>
+                        ))
+                      ) : (
+                        <>
+                          <Badge tone="failed">{t('know.wiki.grantWideBadge')}</Badge>
+                          <span>{t('know.wiki.grantWideHint')}</span>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </Rows>
         ) : (
@@ -874,13 +902,13 @@ function VaultAccessPanel({
                     if (existing) {
                       const existingPrefixes = existing.path_prefixes ?? [];
                       setGrantPrefixes(existingPrefixes.join(', '));
+                      setGrantWritePrefixes((existing.write_path_prefixes ?? []).join(', '));
                       setPinnedCommit(existing.pinned_commit ?? '');
-                      setCanPropose(existing.can_propose);
                       setGrantScope(existingPrefixes.length === 0 ? 'all_shared' : 'directory');
                     } else {
                       setGrantPrefixes('');
+                      setGrantWritePrefixes('');
                       setPinnedCommit('');
-                      setCanPropose(false);
                       setGrantScope('directory');
                     }
                   }}
@@ -922,38 +950,40 @@ function VaultAccessPanel({
                     />
                   </Field>
                   {detectedPrefixes.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      {detectedPrefixes.map((prefix) => {
-                        const selected = parsePrefixText(grantPrefixes).includes(prefix);
-                        return (
-                          <button
-                            key={prefix}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setGrantPrefixes((prev) => togglePrefixInText(prev, prefix))}
-                            className={cn(
-                              'rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
-                              selected
-                                ? 'border-brand-border bg-brand-soft text-brand-foreground'
-                                : 'border-border bg-background text-muted-foreground hover:bg-hover/60 hover:text-foreground',
-                            )}
-                          >
-                            {prefix}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <PrefixChips
+                      prefixes={detectedPrefixes}
+                      value={grantPrefixes}
+                      disabled={grantBusy}
+                      onChange={setGrantPrefixes}
+                    />
                   ) : null}
                 </>
               ) : (
                 <Callout tone="waiting">{t('know.wiki.grantScopeWholeVaultHint')}</Callout>
               )}
             </div>
-            <div className="grid gap-1 pt-1">
-              <Choice>
-                <Checkbox checked={canPropose} disabled={grantBusy} onChange={(e) => setCanPropose(e.target.checked)} />
-                {t('know.wiki.grantCanPropose')}
-              </Choice>
+            {/* The write grant, in the same shape as the read one: the prefixes this project may
+                commit into beyond its own room. Empty is read-only, and it says so. */}
+            <div className="grid gap-2 border-t border-border/70 pt-3">
+              <Field
+                label={t('know.wiki.writePrefixesLabel')}
+                htmlFor={grantWritePrefixId}
+                hint={t('know.wiki.writePrefixesHint')}
+              >
+                <Input
+                  id={grantWritePrefixId}
+                  placeholder={t('know.wiki.writePrefixesPlaceholder')}
+                  value={grantWritePrefixes}
+                  disabled={grantBusy}
+                  onChange={(e) => setGrantWritePrefixes(e.target.value)}
+                />
+              </Field>
+              <PrefixChips
+                prefixes={detectedPrefixes}
+                value={grantWritePrefixes}
+                disabled={grantBusy}
+                onChange={setGrantWritePrefixes}
+              />
             </div>
             <Callout tone="plain" title={t('know.wiki.grantReadScopeTitle')} className="text-xs">
               <ul className="grid gap-1 text-muted-foreground">
@@ -972,127 +1002,6 @@ function VaultAccessPanel({
         ) : null}
       </section>
     </div>
-  );
-}
-
-function WikiProposalRow({
-  proposal,
-  onDecided,
-}: {
-  proposal: WikiProposal;
-  onDecided: (notice: string) => void;
-}) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  // The rejection reason is asked for after the owner says they are rejecting, so a pending card
-  // stays a card and not a form. Nothing is sent until 确认驳回.
-  const [rejecting, setRejecting] = useState(false);
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const shortPath = proposal.path.split('/').pop() ?? proposal.path;
-
-  async function decide(action: 'approve' | 'reject'): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      const answer = await post<{ proposal: WikiProposal; pushed?: boolean; push_error?: string }>(
-        `/api/wiki/proposals/${encodeURIComponent(proposal.id)}/decide`,
-        {
-          action,
-          ...(action === 'reject' && reason.trim() ? { reason: reason.trim() } : {}),
-        },
-      );
-      const shortCommit = (answer.proposal.applied_commit ?? '').slice(0, 8);
-      setRejecting(false);
-      onDecided(
-        action === 'approve'
-          ? (answer.pushed
-              ? t('know.wiki.proposalApprovedPushedNotice', { commit: shortCommit })
-              : answer.push_error
-                ? t('know.wiki.proposalApprovedPushWarnNotice', { commit: shortCommit, error: answer.push_error })
-                : t('know.wiki.proposalApprovedNotice', { commit: shortCommit }))
-          : t('know.wiki.proposalRejectedNotice'),
-      );
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <li className="grid gap-2 px-4 py-3.5 text-xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone={STATUS_TONE[proposal.status] ?? 'plain'}>
-          {WIKI_PROPOSAL_STATUS_LABELS[proposal.status] ?? proposal.status}
-        </Badge>
-        <span className="text-sm font-semibold text-foreground wrap-anywhere">{proposal.title}</span>
-        {/* The last path segment names the file; the whole vault/path stays on hover. */}
-        <Mono className="text-[11px] text-muted-foreground" title={proposal.path}>{shortPath}</Mono>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="ml-auto h-7 text-xs"
-          onClick={() => setExpanded((v) => !v)}
-        >
-          {expanded ? t('common.collapse') : t('common.expand')}
-        </Button>
-        {proposal.status === 'pending' ? (
-          <>
-            <Button type="button" size="sm" variant="primary" className="h-7 text-xs" disabled={busy} onClick={() => void decide('approve')}>
-              <Check className="size-3.5" aria-hidden="true" />
-              {t('know.wiki.proposalApprove')}
-            </Button>
-            {rejecting ? null : (
-              <Button type="button" size="sm" variant="danger" className="h-7 text-xs" disabled={busy} onClick={() => setRejecting(true)}>
-                {t('know.wiki.proposalReject')}
-              </Button>
-            )}
-          </>
-        ) : null}
-      </div>
-      {/* One muted line carries the provenance; the body and the rationale wait behind 展开. */}
-      <p className="text-muted-foreground">
-        {`${proposal.proposed_by} · `}
-        {t('know.wiki.proposalBase', { commit: proposal.base_commit.slice(0, 8), version: proposal.base_mutation_version })}
-        {proposal.applied_commit ? ` · ${t('know.wiki.proposalApplied', { commit: proposal.applied_commit.slice(0, 8) })}` : ''}
-        {' · '}
-        <Time at={proposal.created_at} />
-      </p>
-      {proposal.status_reason ? (
-        <p className="text-waiting-foreground wrap-anywhere">{proposal.status_reason}</p>
-      ) : null}
-      {rejecting ? (
-        <div className="mt-1 flex flex-wrap items-center gap-2">
-          <Input
-            aria-label={t('know.wiki.proposalRejectReasonPlaceholder')}
-            placeholder={t('know.wiki.proposalRejectReasonPlaceholder')}
-            value={reason}
-            disabled={busy}
-            onChange={(e) => setReason(e.target.value)}
-            className="h-8 max-w-xs text-xs"
-          />
-          <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void decide('reject')}>
-            {t('know.wiki.proposalRejectConfirm')}
-          </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setRejecting(false); setReason(''); }}>
-            {t('common.cancel')}
-          </Button>
-        </div>
-      ) : null}
-      {expanded ? (
-        <div className="grid gap-1.5">
-          <p className="font-mono text-[11px] text-muted-foreground wrap-anywhere">{proposal.path}</p>
-          {proposal.rationale ? (
-            <p className="text-foreground wrap-anywhere">{`${t('know.wiki.proposalRationale')}: ${proposal.rationale}`}</p>
-          ) : null}
-          <pre className={cn(PRE, 'max-h-72 overflow-y-auto text-xs')}>{proposal.new_content}</pre>
-        </div>
-      ) : null}
-      {error ? <Problem role="alert">{error}</Problem> : null}
-    </li>
   );
 }
 
@@ -1193,7 +1102,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   const [deleteTarget, setDeleteTarget] = useState<WikiVaultSummary | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [pushing, setPushing] = useState(false);
-  const [togglingPush, setTogglingPush] = useState(false);
   const [linting, setLinting] = useState(false);
   const [patrolling, setPatrolling] = useState(false);
   const [latestLint, setLintReport] = useState<WikiLintReport | null>(null);
@@ -1207,13 +1115,9 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   // and every count with them — only while 含已废弃 is on.
   const [includeDeprecated, setIncludeDeprecated] = useState(false);
   const [deprecatedOpen, setDeprecatedOpen] = useState(false);
-  const [proposalView, setProposalView] = useState<ProposalSegment>('pending');
-  const [batchApproving, setBatchApproving] = useState(false);
-  const [batchFailures, setBatchFailures] = useState<WikiApprovalResult[]>([]);
 
   const vaults = data?.vaults ?? [];
   const projects = data?.projects ?? [];
-  const proposals = data?.proposals ?? [];
   const patrolConfig = data?.patrol;
 
   useEffect(() => {
@@ -1273,8 +1177,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     setSubTab('docs');
     setIncludeDeprecated(false);
     setDeprecatedOpen(false);
-    setProposalView('pending');
-    setBatchFailures([]);
   }, [activeVault?.id]);
 
   useEffect(() => {
@@ -1325,27 +1227,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
   // A page with no H2/H3 has nothing to outline: the third column is not reserved, so the reading
   // column gets its width instead of a bordered strip of nothing.
   const hasToc = tocHeadings.length > 0;
-
-  const vaultProposals = useMemo(
-    () => (activeVault ? proposals.filter((p) => p.vault_id === activeVault.id) : proposals),
-    [proposals, activeVault],
-  );
-  const pendingProposals = useMemo(
-    () => vaultProposals.filter((p) => p.status === 'pending'),
-    [vaultProposals],
-  );
-  const pendingProposalCount = pendingProposals.length;
-  // 历史记录 is every proposal that is no longer pending, newest decision first. Bounded so a
-  // vault with years of traffic does not become one endless page; the segment's own count and
-  // the truncation note say so honestly.
-  const historyProposals = useMemo(
-    () => vaultProposals
-      .filter((p) => p.status !== 'pending')
-      .sort((a, b) => (b.decided_at ?? b.created_at).localeCompare(a.decided_at ?? a.created_at))
-      .slice(0, PROPOSAL_HISTORY_LIMIT),
-    [vaultProposals],
-  );
-  const historyProposalCount = vaultProposals.length - pendingProposals.length;
 
   // A `[[wikilink]]` in the body, resolved against the pages this vault has loaded. The label is
   // the alias when one was written and the page's own title otherwise; a target that is not
@@ -1425,19 +1306,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
     }
   }
 
-  async function handleToggleAutoPush(vault: WikiVaultSummary): Promise<void> {
-    setTogglingPush(true);
-    setActionError(null);
-    try {
-      await patch(`/api/wiki/vaults/${encodeURIComponent(vault.id)}`, { auto_push: !vault.auto_push });
-      refreshAll();
-    } catch (err) {
-      setActionError(messageOf(err));
-    } finally {
-      setTogglingPush(false);
-    }
-  }
-
   async function handleLint(vault: WikiVaultSummary): Promise<void> {
     setLinting(true);
     setActionError(null);
@@ -1501,35 +1369,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
       setActionError(messageOf(err));
     } finally {
       setSearching(false);
-    }
-  }
-
-  // One request for every proposal waiting in the view: the service walks the same per-page CAS
-  // path a single approval takes and reports each outcome, so one stale page never blocks the
-  // rest. The outcomes the owner has to act on stay visible until the list is refreshed.
-  async function handleApproveAll(): Promise<void> {
-    const ids = pendingProposals.map((proposal) => proposal.id);
-    if (!activeVault || ids.length < 2) return;
-    setBatchApproving(true);
-    setBatchFailures([]);
-    setActionError(null);
-    setNotice(null);
-    try {
-      const answer = await post<{ results: WikiApprovalResult[] }>(
-        `/api/wiki/vaults/${encodeURIComponent(activeVault.id)}/proposals/approve`,
-        { ids },
-      );
-      const failed = answer.results.filter((result) => result.outcome !== 'approved');
-      if (failed.length === 0) {
-        setNotice(t('know.wiki.proposalsApprovedAllNotice', { count: answer.results.length }));
-      } else {
-        setBatchFailures(failed);
-      }
-      refreshAll();
-    } catch (err) {
-      setActionError(messageOf(err));
-    } finally {
-      setBatchApproving(false);
     }
   }
 
@@ -1606,9 +1445,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                     <BookOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     <span className="max-w-[20ch] truncate">{vault.name}</span>
                     <span className="text-[11px] text-faint tabular-nums">{vault.page_count}</span>
-                    {vault.pending_proposals > 0 ? (
-                      <span className="size-1.5 rounded-full bg-waiting" aria-hidden="true" />
-                    ) : null}
                     {vault.last_patrol_issues > 0 ? (
                       <span className="size-1.5 rounded-full bg-failed" aria-hidden="true" />
                     ) : null}
@@ -1683,13 +1519,9 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                   <p className="mt-1 text-xs text-muted-foreground">{activeVault.description}</p>
                 ) : null}
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {activeVault.remote_url ? (
-                    <span className="inline-flex items-center gap-1" title={activeVault.remote_url}>
-                      <Mono className="text-[11px]">{activeVault.remote_url}</Mono>
-                    </span>
-                  ) : (
-                    <Mono className="text-[11px]">{activeVault.repo_path}</Mono>
-                  )}
+                  {/* Where the vault lives (its remote and repository path) is configuration, not a
+                      fact the reader needs on every visit: it waits in 巡检与设置. What stays here is
+                      the state a reader acts on: the tracked branch and the commit in force. */}
                   <span className="inline-flex items-center gap-1">
                     <GitBranch className="size-3" aria-hidden="true" />
                     <span>{activeVault.branch}</span>
@@ -1698,6 +1530,9 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                     <GitCommitHorizontal className="size-3.5" aria-hidden="true" />
                     <Mono className="text-[11px]">{activeVault.published_commit ? activeVault.published_commit.slice(0, 8) : t('know.wiki.unsynced')}</Mono>
                   </span>
+                  {activeVault.remote_url === null ? (
+                    <Badge tone="plain">{t('know.wiki.localOnlyBadge')}</Badge>
+                  ) : null}
                   {activeVault.default_access === 'all_projects' && activeVault.default_path_prefixes && activeVault.default_path_prefixes.length > 0 ? (
                     <span className="inline-flex items-center gap-1">
                       <Folder className="size-3" aria-hidden="true" />
@@ -1717,22 +1552,10 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
                   {linting ? t('know.wiki.linting') : t('know.wiki.lintBtn')}
                 </Button>
                 {activeVault.remote_url ? (
-                  <>
-                    <Button type="button" size="sm" variant="ghost" disabled={pushing} onClick={() => void handlePush(activeVault)}>
-                      <CloudUpload className="size-3.5" aria-hidden="true" />
-                      {pushing ? t('know.wiki.pushing') : t('know.wiki.pushBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-pressed={activeVault.auto_push}
-                      disabled={togglingPush}
-                      onClick={() => void handleToggleAutoPush(activeVault)}
-                    >
-                      {activeVault.auto_push ? t('know.wiki.autoPushOn') : t('know.wiki.autoPushOff')}
-                    </Button>
-                  </>
+                  <Button type="button" size="sm" variant="ghost" disabled={pushing} onClick={() => void handlePush(activeVault)}>
+                    <CloudUpload className="size-3.5" aria-hidden="true" />
+                    {pushing ? t('know.wiki.pushing') : t('know.wiki.pushBtn')}
+                  </Button>
                 ) : null}
               </div>
             </div>
@@ -1791,9 +1614,8 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
             <nav aria-label={t('know.wiki.subnavAria')} className="-mb-px flex gap-1 overflow-x-auto border-t border-border/60 pt-1">
               {([
                 { id: 'docs', label: t('know.wiki.tabDocs'), count: treePages.length, tone: 'plain' as const },
-                { id: 'policy', label: t('know.wiki.tabPolicy'), count: (activeVault.writeRules ?? []).length, tone: 'plain' as const },
+                { id: 'audit', label: t('know.wiki.tabAudit'), count: 0, tone: 'plain' as const },
                 { id: 'access', label: t('know.wiki.tabAccess'), count: activeVault.grants.length, tone: 'plain' as const },
-                { id: 'proposals', label: t('know.wiki.tabProposals'), count: pendingProposalCount, tone: 'waiting' as const },
                 { id: 'patrol', label: t('know.wiki.tabPatrol'), count: activeIssueCount, tone: 'waiting' as const },
               ] as const).map((item) => {
                 const current = subTab === item.id;
@@ -2169,11 +1991,11 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
             </div>
           ) : null}
 
-          {/* Sub-View: Directory write policy and the changes it committed */}
-          {subTab === 'policy' ? (
-            <VaultPolicyPanel
+          {/* Sub-View: the Audit Feed — what landed, who wrote it, and one revert per entry. */}
+          {subTab === 'audit' ? (
+            <WikiAuditFeed
               vault={activeVault}
-              proposals={vaultProposals}
+              roomName={(room) => projectNames.get(room) ?? t('know.wiki.unavailableProject')}
               onChanged={refreshAll}
               onNotice={setNotice}
             />
@@ -2188,98 +2010,6 @@ export function WikiWorkspace({ vaultId = null, pageId = null, commit = null }: 
               onChanged={refreshAll}
               onNotice={setNotice}
             />
-          ) : null}
-
-          {/* Sub-View 3: Pending & Historical Proposals */}
-          {subTab === 'proposals' ? (
-            <section aria-label={t('know.wiki.proposalsTitle')} className="grid max-w-5xl gap-3.5 p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-foreground">{t('know.wiki.proposalsTitle')}</h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* A queue-level action, on the row that names the queue: it belongs to the queue
-                      view, not to the history beside it. */}
-                  {proposalView === 'pending' && pendingProposals.length > 1 ? (
-                    <Button type="button" size="sm" variant="primary" disabled={batchApproving} onClick={() => void handleApproveAll()}>
-                      <Check className="size-3.5" aria-hidden="true" />
-                      {batchApproving
-                        ? t('know.wiki.proposalsApprovingAll')
-                        : t('know.wiki.proposalsApproveAll', { count: pendingProposals.length })}
-                    </Button>
-                  ) : null}
-                  {/* Segmented, the same two-way switch the write panel uses: this is a view inside
-                      one sub-view, so the sub-nav's own tab affordance belongs to the level above. */}
-                  <Segmented
-                    label={t('know.wiki.proposalsViewAria')}
-                    value={proposalView}
-                    options={[
-                      { value: 'pending' as const, label: t('know.wiki.proposalsPendingTab', { count: pendingProposalCount }) },
-                      { value: 'history' as const, label: t('know.wiki.proposalsHistoryTab', { count: historyProposalCount }) },
-                    ]}
-                    onChange={setProposalView}
-                  />
-                </div>
-              </div>
-
-              {proposalView === 'pending' ? (
-                <>
-                  {/* A batch that could not take every proposal says which ones were left behind
-                      and why; the lists below have already been refreshed. */}
-                  {batchFailures.length > 0 ? (
-                    <Callout tone="failed" title={t('know.wiki.proposalsBatchFailed', { count: batchFailures.length })}>
-                      <ul className="mt-1 grid gap-0.5 text-xs">
-                        {batchFailures.map((result) => (
-                          <li key={result.id}>
-                            <span className="font-medium text-foreground">{result.title}</span>
-                            {': '}
-                            <span>{result.reason ?? t('know.wiki.proposalsBatchFailedUnknown')}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </Callout>
-                  ) : null}
-                  {pendingProposals.length === 0 ? (
-                    <Note className="text-xs">{t('know.wiki.proposalsEmpty')}</Note>
-                  ) : (
-                    <Rows>
-                      <ul className="divide-y divide-border">
-                        {pendingProposals.map((proposal) => (
-                          <WikiProposalRow
-                            key={proposal.id}
-                            proposal={proposal}
-                            onDecided={(msg) => {
-                              setNotice(msg);
-                              refreshAll();
-                            }}
-                          />
-                        ))}
-                      </ul>
-                    </Rows>
-                  )}
-                </>
-              ) : historyProposals.length === 0 ? (
-                <Note className="text-xs">{t('know.wiki.proposalsHistoryEmpty')}</Note>
-              ) : (
-                <>
-                  <Rows>
-                    <ul className="divide-y divide-border">
-                      {historyProposals.map((proposal) => (
-                        <WikiProposalRow
-                          key={proposal.id}
-                          proposal={proposal}
-                          onDecided={(msg) => {
-                            setNotice(msg);
-                            refreshAll();
-                          }}
-                        />
-                      ))}
-                    </ul>
-                  </Rows>
-                  {historyProposalCount > PROPOSAL_HISTORY_LIMIT ? (
-                    <Note className="text-xs">{t('know.wiki.proposalsTruncated', { limit: PROPOSAL_HISTORY_LIMIT })}</Note>
-                  ) : null}
-                </>
-              )}
-            </section>
           ) : null}
 
           {/* Sub-View 4: Built-in Host Patrol, Repository Config & Danger Zone */}

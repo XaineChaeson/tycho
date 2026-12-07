@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 65,
+    "ledger": 66,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 64 → 65 给 run 加四列窄元数据（role_id / role_name / tier / executor），写入口解析一次、迁移按同一份解析回填存量轮次，用量报表与可续轮次摘要改读窄列、不再读 snapshot_json 的溢出页；快照正文一字不改。回退须恢复升级前留存的旧账本。"
+    "basis": "账本 65 → 66 把 Wiki 的提议/审批流彻底退役成单轨直写：删掉 wiki_proposal 表与 wiki_grant.can_propose、read_all_rooms，删掉 wiki_vault.default_write_policy、write_rules_json、auto_push，新增 wiki_commit 变更记录表（(vault_id, at, commit_sha) 时间索引与 (vault_id, operation_key) 非空唯一索引）和 wiki_grant.write_path_prefixes_json 直写前缀。升级前先离线跑 tycho wiki migrate-v66：按 v65 授权把每条待提交提案过四道护栏与页级 CAS 载入 Git 并核验远端 ref，其余的脱敏留证，对账平了才在一笔 SQLite 事务里换到 v66。回退须恢复升级前留存的旧账本。"
   },
   "scripts": {
     "start": "node service/main.ts",

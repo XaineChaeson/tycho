@@ -49,9 +49,9 @@ tycho node service install
 
 > 备份包含 `ledger.db`、`backup.json` 与 `.tycho-backup` 标识；**不包含** `secrets/` 中的凭据与通道密钥。迁移到新机器后需在控制台重新填入托管凭据与企微 Secret。POSIX 上，日备份中的 `ledger.db` 与自动迁移前生成的 `ledger.before-v*.db` 都以 `0600` 权限落盘。
 
-知识只剩主机数据目录里的一台 Git Markdown Wiki。默认那一台就是 `<dataDir>/wiki/`：`ensureDefaultVault` 在第一次需要时零配置建库（分支 `main`、对所有项目可读，目录前缀 `global/` 与 `projects/<项目编号>/`），这个目录里已经有别的东西就报错，不覆盖；项目自己的库登记在 `wikis/<编号>/`。库可以绑定远端（GitHub `owner/repo` 或主机上的 Git 地址）；绑定一个已有内容的远端时，远端领先就本地快进，本地领先就保留待推送的历史，两边各有独立提交会报分叉、要人工合并。开启 `auto_push` 后，主机在提交后自动推送。升级迁移导出或停机前积压的本地发布提交，会在下次启动时后台补推。远端分叉时，主机保留两边的历史，并在 Wiki 页显示推送错误。
+知识只剩主机数据目录里的一台 Git Markdown Wiki。默认那一台就是 `<dataDir>/wiki/`：`ensureDefaultVault` 在第一次需要时零配置建库（分支 `main`、对所有项目可读，目录前缀 `global/` 与 `projects/<项目编号>/`），这个目录里已经有别的东西就报错，不覆盖；项目自己的库登记在 `wikis/<编号>/`。库可以绑定远端（GitHub `owner/repo` 或主机上的 Git 地址）；绑定一个已有内容的远端时，远端领先就本地快进，本地领先就保留待推送的历史，两边各有独立提交会报分叉、要人工合并。配了远端的库在每次提交后自动推送，一律**非强制**，推送后读远端 ref 核验它确实持有这次提交；没配远端的库只在本地提交，标成「仅本地」。升级迁移导出或停机前积压的本地发布提交，会在下次启动时后台补推。远端分叉时，主机保留两边的历史，并在 Wiki 页显示推送错误。
 
-每台托管的库各有一份 `git bundle`（备份目录里的 `wikis/<编号>.bundle`），清单在 `backup.json` 的 `wiki_bundles`。备份前会核对账本钉住的提交都在 bundle 里（已发布提交、授权锁定的提交、待审批提议的基准提交），缺一个就报错、不产出这份备份。bundle 保存 Git 已提交内容、分支与标签；工作区未提交的改动由仓库主人单独备份。
+每台托管的库各有一份 `git bundle`（备份目录里的 `wikis/<编号>.bundle`），清单在 `backup.json` 的 `wiki_bundles`。备份前会核对账本钉住的提交都在 bundle 里（已发布提交、授权锁定的提交），缺一个就报错、不产出这份备份。bundle 保存 Git 已提交内容、分支与标签；工作区未提交的改动由仓库主人单独备份。
 
 ### 从 v60 账本离线导出知识与技能
 
@@ -109,7 +109,7 @@ v61 把结构化知识库并成单一 Git Wiki：删掉 `knowledge` 系表、`cr
 
 升级前保留并验证 v60 账本备份；`Db` 在第一次触碰账本之前还会自己留一份 `<dataDir>/ledger.before-v61.db`（`VACUUM INTO` 出来的独立文件，只有校验成旧版本、落到磁盘之后才开始迁移；同名文件是上一次升级留下的同一版本账本，会被这次替换）。旧 `legacy_decisions` 和还没有终态的旧提议（`gating` / `awaiting_owner` / `stale`）不会被静默丢掉：要点写进账本审计 `migration.legacy_decisions_uncarried` 与 `migration.knowledge_proposals_uncarried`（各留前 200 条），**完整原貌保留在升级前的 `ledger.before-v61.db`**。
 
-迁移把默认库、写策略和页面作用域（`loading`、`projects`、`machines`）落到 `wiki_vault` / `wiki_page` 的列上，页面作用域按各库 Git blob 里的 frontmatter 回填；读不出的页面按「没有项目可见」写，不按「所有项目」（fail-closed），审计 `migration.wiki_page_scope_unverified` 列出是哪几页。离线导出没带走的活跃条目在这里兜底落盘：页面进默认库（没有库就零配置建 `<dataDir>/wiki/`），技能进 `<dataDir>/skills/`，都落定之后才删表；任何一步写失败就抛错、整个迁移事务回滚、表原样不动，缺少数据目录或技能目录时迁移直接停下。`knowledge_json` 非空且没有结束的系统任务，有在跑轮次的记为 `held` 等主人处置，其余 `abandoned`；已 `done` 的从最近会话里归档。
+迁移把默认库和页面作用域（`loading`、`projects`、`machines`）落到 `wiki_vault` / `wiki_page` 的列上，页面作用域按各库 Git blob 里的 frontmatter 回填；读不出的页面按「没有项目可见」写，不按「所有项目」（fail-closed），审计 `migration.wiki_page_scope_unverified` 列出是哪几页。离线导出没带走的活跃条目在这里兜底落盘：页面进默认库（没有库就零配置建 `<dataDir>/wiki/`），技能进 `<dataDir>/skills/`，都落定之后才删表；任何一步写失败就抛错、整个迁移事务回滚、表原样不动，缺少数据目录或技能目录时迁移直接停下。`knowledge_json` 非空且没有结束的系统任务，有在跑轮次的记为 `held` 等主人处置，其余 `abandoned`；已 `done` 的从最近会话里归档。
 
 四个预算改名到 `wiki.*`（`briefLimitKb`、`snapshotLimitKb`、`entryLimitKb`、`catalogTriggerMaxChars`），退役的 `knowledge.*` 键清掉，审计 `migration.tunables_retired` 记下清掉的是哪些。**回退 v60 必须恢复升级前留存的旧账本**：v60 程序打不开 v61 账本，升级过的账本不是回退路径。先 `tycho stop`，把 `<dataDir>/ledger.before-v61.db`（或升级前另留的 v60 备份）放回 `<dataDir>/ledger.db` 并删掉旁边的 `ledger.db-wal` / `ledger.db-shm`，再用 `tycho update --from <旧版发布包>` 装回旧版。历史 Run 快照保留原文。
 
@@ -153,15 +153,23 @@ v65 给 `run` 加四列窄元数据：这一轮归在谁名下（历史轮次记
 
 首次打开 v64 账本会留存 `<dataDir>/ledger.before-v65.db`，随后在同一个事务里完成回填与重建。要回退，请停服并把 `<dataDir>/ledger.before-v65.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v65 账本，升级过的账本不是回退路径。
 
-### 新库的默认写策略改为即时提交（不动账本）
+### v65 升到 v66
 
-新登记的 Wiki 库默认 `auto_commit`：满足准入的写入立即成为一次 Git 提交，控制台一键 `Revert` 就能撤回。这是服务端建库时的默认值，**不是账本迁移**：`wiki_vault.default_write_policy` 列的定义与既有行的取值都没有改，已有库保持它们原来的策略，升级不会静默改写任何一份治理设置。
+<!-- historical -->
+v66 退役 Wiki 的 propose 审批流：删掉 `wiki_proposal` 表及其索引，删掉 `wiki_vault.default_write_policy`、`write_rules_json`、`auto_push`，删掉 `wiki_grant.can_propose`、`read_all_rooms`。
+<!-- /historical -->
 
-想让新库回到「先审后写」，在 **知识库 › 写策略** 里把默认策略切成 `propose`；想只让某个目录等审批，加一条 `{prefix, policy: "propose"}` 规则即可。全局常驻页与未带任何基准的直接覆盖始终等审批，与默认策略无关。
+升级前保留并验证 v65 账本备份。首次打开 v65 账本会留存 `<dataDir>/ledger.before-v66.db`，随后在一个 SQLite 事务里安装 v66、回填提交账、迁移授权、记审计并删掉旧表与旧列。迁移**无损且崩溃可恢复（RPO 0）**：旧的待审提案要么被推出成 Git 提交，要么留在受保护的 journal 或 `0600` 脱敏档案（父目录 `0700`）里，绝不静默丢弃；远端不可达或推送核验失败时就**停在 v65、保留 journal，绝不删除旧表**，修好后重跑接着做。没有远端的纯本地库，合格提案按预检的显式标志处理，或留在待处置清单里。
 
-```json
-{"defaultWritePolicy":"auto_commit","writeRules":[{"prefix":"domains/","policy":"propose"}]}
-```
+**大账本先做离线预检。** `tycho wiki migrate-v66 --dry-run` 直接读数据目录里的账本与 Git，按 `(vault_id, path, created_at, id)` 枚举全部旧提案并打印脱敏清单，不碰账本也不碰 Git；确认后再跑 `tycho wiki migrate-v66` 执行同一套迁移并输出 JSON 报告。授权按 v65 模型逐条回填：原本只读的写 `[]`（绝不扩成可写），有显式前缀的保留非跨项目前缀并加上本项目房间，跨项目房间永远不授予。
+
+**执行完会自己收尾，而且只往前走：** 迁移在 Git 里提交并核验了远端之后，还会把每个受影响知识库的页面索引与发布指针收敛到这次的新提交（复用服务自己的索引同步，只面向已核验的本地 HEAD，不再 fetch / push）。所以升级完不用等下一次巡检（默认 6 小时）——直接读就已是新页面。收尾**绝不回拨**：升级之后照常写作发布的库，指针已经指在比迁移提交更新的提交上，重跑只会把它认成「已到位」，不会把索引和指针退回迁移当天（回拨会让新发布的页面从默认读和搜索里消失）。收尾被中断（例如进程在索引写回前退出）时，重跑 `tycho wiki migrate-v66` 会幂等补齐；确实没有欠账时，重跑返回 `already_migrated` 且账本一个字节都不动。
+
+**收尾没做完就不算成功：** 只要有知识库的索引或发布指针没能收敛（工作副本不在主机上、指针与迁移提交分叉、对象读不到），报告 `status` 是 `needs_convergence`，`tycho wiki migrate-v66` 退出码为 **1**，账本版本仍如实报 `"66"`；该库的细节写在 `convergence` 与注意项里。修好现场（例如把工作副本放回、修好仓库）后重跑即补齐。`status` 为 `planned` / `done` / `already_migrated` 时退出码为 0。
+
+**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报 `schema_version: 66`（`needs_convergence` 时 `from_schema_version` 首次为 `65`、重跑为 `66`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `65`（账本当时还是 v65），`already_migrated` 报 `66`。这些值与重开账本读到的 `setting.schema_version` 一致。
+
+**回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v66 账本，升级过的账本不是回退路径。
 
 ### 控制台自动检测与安全一键升级（推荐）
 

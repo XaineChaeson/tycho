@@ -8,7 +8,9 @@ import {
 import { writeOwnerOnly } from '../service/secrets.ts';
 import type { Cli } from './system.ts';
 
-const HELP = 'tycho project-directory\n'
+// The command's own manual, exported so `tycho project-directory --help` and
+// `tycho project-directory help` are the one text (cli/main.ts answers the former from here).
+export const HELP = 'tycho project-directory\n'
   + '  issue <令牌文件>                                签发此环境的只读目录令牌，替换旧令牌\n'
   + '  revoke                                          撤销此环境目录的旧令牌\n'
   + '  add <服务 ID> <环境名称> <HTTPS 地址> <令牌文件>  登记远程服务\n'

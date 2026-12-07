@@ -941,7 +941,9 @@ test("Wiki reads stop at where the turn came from, and writes at this project's 
   assert.equal((await call('write_wiki', { path: `projects/${other}/x.md`, content: '# x', rationale: 'r' })).isError, true);
   const wrote = await call('write_wiki', { path: `projects/${projectId}/note.md`, content: '---\ntitle: 便签\n---\n\n# 便签\n', rationale: '记一条' });
   assert.equal(wrote.isError, false, wrote.text);
-  assert.ok(f.ledger.wiki.listProposals().some((proposal) => proposal.path === `projects/${projectId}/note.md`));
+  const ack = JSON.parse(wrote.text) as { commit: string };
+  assert.ok(f.ledger.wiki.listCommits({ vaultId: mine.vault_id, path: `projects/${projectId}/note.md` })
+    .some((each) => each.commit_sha === ack.commit), '这一笔写入应当在 Audit Feed 里');
   // The retired proposal tool is gone, not silently accepted under its old name.
   assert.match((await call('propose_learning', { outputs: [] })).text, /没有这个工具/);
 });

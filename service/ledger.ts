@@ -3879,7 +3879,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM front_desk WHERE project_id = ?', projectId);
       db.run('DELETE FROM im_group_binding WHERE project_id = ?', projectId);
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
-      db.run('UPDATE wiki_proposal SET project_id = NULL WHERE project_id = ?', projectId);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);

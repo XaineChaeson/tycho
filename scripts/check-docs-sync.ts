@@ -36,6 +36,14 @@ const retired: [string, RegExp][] = [
   // back into the current docs; only a note that declares itself historical may quote it.
   ['retired cross-project ask', /\b(?:ask_project|PROJECT_ASK_[A-Z_]+)\b|project_ask(?:_reply)?|settings\/project-ask|跨项目只读问询|跨项目问询/],
   ['retired cross-project messaging settings', /project_messaging_policy|settings\/project-messaging|(?:设置\s*[›→]\s*跨项目协作)|跨项目入站策略|four[- ](?:tier|stage) cross.project inbound polic(?:y|ies)/i],
+  // The Wiki approval track retired in ledger v66 (docs/guide/operations.md "v65 升到 v66"): a write
+  // is validated and then committed on one track, and a vault with a remote pushes without being
+  // asked. One entry per retired idea; a passage that says what v66 removed may still quote it.
+  ['retired Wiki proposal queue', /\b(?:wiki_proposal\w*|WikiProposal\w*|WIKI_PROPOSAL_STATUS\w*|proposeUpdate|decideProposal|reviewProposal|approveProposals|listProposals|wiki\.propose\b|wiki\.proposal_\w+)\b|\/api\/wiki\/proposals|tycho wiki (?:proposals|approve|reject)\b|修订提议|提议队列|待审提议|待审批的(?:知识变更|知识修订|修订)|审批修订提议/i],
+  ['retired Wiki directory write policy', /\b(?:default_write_policy|write_rules_json|write_policy|effective_write_policy|WikiWritePolicy|WikiWriteGovernance|WIKI_WRITE_POLICY_LABELS|defaultWritePolicy|writeRules)\b|目录写策略/],
+  ['retired Wiki auto-push switch', /\b(?:auto_push|autoPush)\b/],
+  ['retired Wiki propose grant', /\b(?:can_propose|canPropose)\b/],
+  ['retired Wiki cross-room switch', /\bread_all_rooms\b/],
 ];
 
 export function visibleDoc(file: string, source: string, errors: string[]): string {
@@ -121,14 +129,15 @@ export function checkLibraryGuide(guide: string, tools: string[]): string[] {
   return sameSet('docs/guide/knowledge-and-skills.md MCP names/grants', rows.map(m => `${m[1]}:${m[2]}`), tools);
 }
 
-// Reading another project's room on demand is the ordinary reach now, and where a turn came from is
-// what narrows it; the ledger keeps the retired v64 column and the changelog keeps saying what v64
-// did. What must not come back is the reader-facing promise, so the scan is on the guide alone: a
-// guide that still tells a project it has to switch something on for another room describes a gate
-// this program no longer has.
+// The knowledge guide is the one page a reader is told to trust for the current Wiki model, so it is
+// scanned for the whole retired approval story in plain words, not just identifiers: "提议", "审批",
+// "提案" and an English "proposal"/"approve" have no legitimate subject left in that guide now that a
+// write is validated and committed on one track. Reading another project's room on demand is the
+// ordinary reach, and where a turn came from is what narrows it; a guide that still tells a project
+// it has to switch something on for another room describes a gate this program no longer has.
 export function checkGuideRetiredSwitch(guide: string): string[] {
-  const hit = /\bread_all_rooms\b|跨项目房间按需只读|跨房间只读/.exec(guide);
-  return hit === null ? [] : [`docs/guide/knowledge-and-skills.md: retired Wiki cross-room switch: ${hit[0]}`];
+  const hit = /\bread_all_rooms\b|跨项目房间按需只读|跨房间只读|提议|审批|提案|approv\w*|proposals?\b/i.exec(guide);
+  return hit === null ? [] : [`docs/guide/knowledge-and-skills.md: retired Wiki approval flow: ${hit[0]}`];
 }
 
 export function checkReadmeDefaults(file: string, doc: string, tier: string, review: boolean): string[] {
@@ -205,7 +214,11 @@ export function checkChangedSurfaces(changed: string[], present = changed): stri
 }
 
 function checkDiff(base: string): string[] {
-  if (!/^[0-9a-f]{7,64}$/i.test(base)) throw new Error('docs:check requires a base commit SHA');
+  // CI hands this a base SHA; a developer may hand it `origin/main`. Either names a commit for
+  // `git diff base...HEAD`; an empty or option-looking value is refused.
+  if (!/^[0-9a-f]{7,64}$/i.test(base) && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base)) {
+    throw new Error('docs:check requires a base commit SHA or a git ref');
+  }
   const changed = git(['diff', '--name-only', '-z', '--no-renames', base + '...HEAD']);
   return checkChangedSurfaces(changed, changed.filter(file => existsSync(resolve(root, file))));
 }

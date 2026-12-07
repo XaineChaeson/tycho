@@ -8,12 +8,15 @@
 //    as a contradiction. Guarded: the summary band labels what each count counts, so one knowledge
 //    base and three pages cannot be mistaken for one kind of number.
 // 3. Read/write/commit facts took the first screen of every vault. Guarded: they wait in a
-//    collapsed `授权与写策略` disclosure, while a vault that failed to sync or push says so and
-//    opens itself without the owner clicking anything.
-// 4. On-demand pages were a flat list nothing could be searched or filtered by. Guarded: the
+//    collapsed `授权与写入` disclosure, while a vault that failed to sync or push says so and
+//    opens itself without the owner clicking anything. What the project may write is the grant's
+//    own prefix list, with its room tagged rather than printed as an id.
+// 4. A deprecated page sat among the working pages and moved their counts with it. Guarded: it
+//    leaves the lists and every count, and waits behind the vault's own `已废弃 / 归档` disclosure.
+// 5. On-demand pages were a flat list nothing could be searched or filtered by. Guarded: the
 //    resident pages come first and are never folded away, and the on-demand catalogue can be
 //    filtered by source and by domain lead.
-// 5. There was nowhere to read a page's body without leaving the project. Guarded: a card opens a
+// 6. There was nowhere to read a page's body without leaving the project. Guarded: a card opens a
 //    right-hand drawer that fetches the page at the vault's frozen commit, and a `[[wikilink]]`
 //    inside it switches the drawer to the page it names.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -50,17 +53,20 @@ const healthy: ProjectKnowledgeAccess = {
   wiki_vaults: [{
     id: 'v1', name: '工程手册', is_default: true, access_source: 'grant', effective_commit: commit,
     all_shared_paths: false, effective_path_prefixes: ['global/', 'projects/p1/'],
-    grant: { can_propose: false }, own_room_writable: true,
-    write_policy: 'propose', write_rules: [{ prefix: 'projects/p1/', policy: 'auto_commit' }],
-    page_count: 3,
+    write_path_prefixes: ['global/', 'projects/p1/'],
+    grant: { write_path_prefixes: ['global/'] }, own_room_writable: true,
+    page_count: 4,
     resident: [
       page({ page_id: 'guardrails', path: 'projects/p1/guardrails.md', title: '变更铁律', summary: '提交前先跑门禁', loading: 'resident', bytes: 1900 }),
     ],
     on_demand_pages: [
       page({ page_id: 'retry', path: `projects/${room}/retry.md`, title: '回调重试', summary: '重试策略与退避', bytes: 700 }),
       page({ page_id: 'deploy', path: 'global/deploy.md', title: '发布流程', summary: '灰度到全量', bytes: 300, review_after: '2099-01-01' }),
+      // History, not part of the working set: it must leave every list and every count, and wait
+      // behind the vault's own 已废弃 disclosure.
+      page({ page_id: 'old', path: 'global/old.md', title: '旧发布流程', summary: '已被替代', bytes: 200, status: 'deprecated' }),
     ],
-    on_demand: 2, sync_error: false, push_error: false,
+    on_demand: 3, sync_error: false, push_error: false,
   }],
   lead_wiki_prefixes: [{
     id: 'ops', name: '运维分管', state: 'active', wiki_prefixes: ['global/'],
@@ -160,24 +166,43 @@ test('a card keeps the 26-character room out of its body and the full path on ho
 test('read, write and commit facts are folded away in a healthy vault and open themselves when a vault failed', async () => {
   const user = userEvent.setup();
   mount();
-  const folded = screen.getByText('授权与写策略').closest('details')!;
+  const folded = screen.getByText('授权与写入').closest('details')!;
   expect(folded).not.toHaveAttribute('open');
   expect(within(folded).queryByText('默认目录范围')).toBeNull();
   expect(screen.queryByText(commit)).toBeNull();
 
-  await user.click(screen.getByText('授权与写策略'));
+  await user.click(screen.getByText('授权与写入'));
   expect(within(folded).getByText('默认目录范围')).toBeVisible();
   expect(within(folded).getByText('按需读取范围')).toBeVisible();
   expect(within(folded).getByText('同步提交号')).toBeVisible();
   expect(within(folded).getByText(commit)).toBeVisible();
+  // What this project may commit to: the grant's own prefix, with its room tagged, not printed.
+  expect(within(folded).getByText('可写前缀')).toBeVisible();
+  expect(within(within(folded).getByText('可写前缀').parentElement!).getByText('global/')).toBeVisible();
 });
 
 test('a vault that failed to sync says so and opens its own authorization block', () => {
   mount({ access: failed });
   expect(screen.getAllByText('同步失败').length).toBeGreaterThan(0);
-  const opened = screen.getByText('授权与写策略').closest('details')!;
+  const opened = screen.getByText('授权与写入').closest('details')!;
   expect(opened).toHaveAttribute('open');
   expect(within(opened).getByText('默认目录范围')).toBeVisible();
+});
+
+test('a deprecated page leaves the lists and the counts, and waits behind the vault archive', async () => {
+  const user = userEvent.setup();
+  mount();
+
+  // Not in the catalogue, and the catalogue's own count describes the rows it holds.
+  expect(screen.getByText('按需知识（2）')).toBeVisible();
+  expect(screen.queryByRole('link', { name: '旧发布流程' })).toBeNull();
+  expect(screen.getByText('可见 3 页 · 常驻 1 · 按需 2')).toBeVisible();
+
+  const archive = screen.getByText('已废弃 / 归档 (1)').closest('details')!;
+  expect(archive).not.toHaveAttribute('open');
+  await user.click(archive.querySelector('summary')!);
+  expect(within(archive).getByRole('button', { name: '旧发布流程' })).toBeVisible();
+  expect(within(archive).getByText('已废弃')).toBeVisible();
 });
 
 test('a card opens the drawer with the page text, and a wikilink in it switches the drawer to its target', async () => {

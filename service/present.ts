@@ -58,11 +58,6 @@ export function createPresenter({ ledger, publicUrl }: { ledger: PresentLedger; 
     taskProject: (taskId: string | null | undefined): string | null =>
       taskId ? quietly(() => ledger.getTask(taskId).project_id, null) : null,
 
-    // The project a Wiki change is about: the proposal itself names it, when it names one.
-    proposalProject(id: string): string | null {
-      return quietly(() => ledger.wiki.listProposals().find((proposal) => proposal.id === id)?.project_id ?? null, null);
-    },
-
     // Markdown: cut in its body when too long, so the mark and the way to the page stay.
     // In group chats (`includeConsoleLink: false`), NEVER append or leak the owner's private
     // console URL — colleagues in the group must not receive the owner's private endpoint.

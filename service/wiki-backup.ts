@@ -41,7 +41,7 @@ export async function backupWikis(dataDir: string, stage: string): Promise<WikiB
     vaults = db.prepare('SELECT * FROM wiki_vault ORDER BY id').all() as unknown as Vault[];
     pins = db.prepare(`SELECT id, published_commit AS sha FROM wiki_vault WHERE published_commit IS NOT NULL
       UNION SELECT vault_id, pinned_commit FROM wiki_grant WHERE pinned_commit IS NOT NULL
-      UNION SELECT vault_id, base_commit FROM wiki_proposal WHERE status = 'pending'`).all() as unknown as typeof pins;
+      UNION SELECT vault_id, commit_sha FROM wiki_commit`).all() as unknown as typeof pins;
   } finally { db.close(); }
   const bundles: WikiBundle[] = [];
   for (const vault of vaults) {

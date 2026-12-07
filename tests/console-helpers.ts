@@ -93,6 +93,9 @@ export async function consoleApp(
     executorUpdates?: HttpOptions['executorUpdates'];
     nodeRelease?: HttpOptions['nodeRelease'];
     skillsManifestOps?: HttpOptions['skillsManifestOps'];
+    // The CLI identifies the running service through `/api/instance` (pid, version, program/data
+    // dirs): a caller that drives the CLI over this app has to name those facts.
+    instance?: HttpOptions['instance'];
   } = {},
 ) {
   const f = options.f ?? fixture(t);
@@ -297,7 +300,7 @@ export async function consoleApp(
     consoleDir: options.consoleDir ?? CONSOLE_DIST,
     loginToken: LOGIN_TOKEN,
     shutdownToken: SHUTDOWN_TOKEN,
-    instance: () => ({}),
+    instance: options.instance ?? (() => ({})),
     // What a service putting a release in place answers. A test of the release routes
     // replaces any of them.
     releaseCheck: options.releaseCheck ?? (() => ({ ledger: 'ok', degraded: false, recovering: false, health_window_ms: 0 })),

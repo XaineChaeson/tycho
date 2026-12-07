@@ -21,7 +21,7 @@ import type { ProviderDraft, ProviderForm } from '@shared/provider-form.ts';
 import type { TierId, TierSource } from '@shared/tiers.ts';
 import type { DiagnosticLevel, FileChange, ModelInfo, NormalizedEvent, Tier, ToolCall, ToolCategory, ToolOutput } from '@shared/adapter-types.ts';
 import type { SourceView, SnapshotSource, TaskSourceView } from '@shared/sources.ts';
-import type { WikiGrant, WikiPage, WikiPageStatus, WikiProposal, WikiVault } from '@shared/wiki.ts';
+import type { WikiCommit, WikiGrant, WikiPage, WikiPageStatus, WikiVault } from '@shared/wiki.ts';
 import type { ProjectKnowledgeAccess } from '@shared/collaboration.ts';
 
 export type { DiagnosticLevel, FileChange, Lost, ModelInfo, NormalizedEvent, ReviewGateInfo, RouterState, Tier, ToolCall, ToolCategory, ToolOutput };
@@ -1434,9 +1434,14 @@ export interface BroadcastGroupChoice {
   notify_events: boolean;
 }
 
+// One page of the Audit Feed: newest-first commits plus the cursor of the page after them.
+export interface WikiCommitsPage {
+  commits: WikiCommit[];
+  next_cursor?: string | null;
+}
+
 export interface WikiVaultSummary extends WikiVault {
   page_count: number;
-  pending_proposals: number;
   grants: WikiGrant[];
 }
 
@@ -1464,7 +1469,6 @@ export interface WikiSearchHit {
 
 export interface WikiConsolePage {
   vaults: WikiVaultSummary[];
-  proposals: WikiProposal[];
   projects: { id: string; name: string }[];
   patrol?: {
     interval_ms: number;

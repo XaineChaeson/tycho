@@ -520,7 +520,7 @@ export const SETTINGS = {
   // What reaches the owner on WeCom without being asked (docs/design/project-sessions.md §2.1).
   'push.remindMs': {
     group: NOTICES, title: '待办事项重复提醒间隔', type: 'duration', unit: 'minutes',
-    help: '待答问题、阻塞待处理的任务、失效账号或待审批的知识变更，在首次推送后若未处理，每隔该时长再次提醒一次；处理完成后停止提醒。',
+    help: '待答问题、阻塞待处理的任务或失效账号，在首次推送后若未处理，每隔该时长再次提醒一次；处理完成后停止提醒。',
     default: HOUR_MS, min: 5 * MINUTE_MS, max: 7 * DAY_MS,
   },
   'push.remindMax': {

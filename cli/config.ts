@@ -10,7 +10,9 @@ import { createSettings, SETTINGS, settingKey, settingVisibility, type Definitio
 import { serviceResetSetting, serviceSetSetting, serviceSettings, serviceState } from './service-client.ts';
 import type { Cli } from './system.ts';
 
-const HELP = `tycho config：查看与覆写配置表（含仅限运维调整的 internal 参数）
+// The command's own manual, exported so `tycho config --help` and `tycho config help` are the one
+// text (cli/main.ts answers the former from here rather than keeping a second copy).
+export const HELP = `tycho config：查看与覆写配置表（含仅限运维调整的 internal 参数）
 
 用法：
   tycho config list [--internal] [--overridden] [--json]

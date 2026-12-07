@@ -106,7 +106,7 @@ test('v64 becomes v65: four columns are added, every existing round gets them fr
   const f = v64Ledger(t);
   new Db(f.path, false).close();
 
-  assert.equal(SCHEMA_VERSION, 65);
+  assert.ok(SCHEMA_VERSION >= 65);
   for (const name of ['role_id', 'role_name', 'tier', 'executor']) assert.equal(hasColumn(f.path, name), true, `${name} 应已加上`);
   // No declared type on purpose: `json_extract` answers with the value's own storage class, and
   // TEXT affinity would turn the recorded number 3 into the string '3'.

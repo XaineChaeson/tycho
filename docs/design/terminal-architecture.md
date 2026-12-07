@@ -100,13 +100,13 @@ flowchart TB
     E -->|报告、回执| F["待验收"]
     F -->|退回与补充要求| G["Linux 第 2 轮"]
     G -->|报告、回执| H["验收 / 回程"]
-    E -.->|证据引用| I["知识提议"]
-    I -.->|通过后发布 @2| G
+    E -.->|证据引用| I["知识提交"]
+    I -.->|提交后写入 @2| G
     classDef input fill:#dceafe,stroke:#5681bd,color:#102340;
     class B,E,G input;
 ```
 
-**任务分支、返工轮次和经验提议都有各自的来源。** 蓝色节点可展开 Agent 的实际输入与输出。虚线路径上的提议发布后才会进入下一轮，用户也可直接在知识页发布修订。某轮从未收到的输入在这一轮中显示缺口。
+**任务分支、返工轮次和经验沉淀都有各自的来源。** 蓝色节点可展开 Agent 的实际输入与输出。虚线路径上的经验提交后进入下一轮，用户也可直接在知识页提交修订。某轮从未收到的输入在这一轮中显示缺口。
 
 | 点击哪一步 | 能展开什么 |
 |---|---|
@@ -115,7 +115,7 @@ flowchart TB
 | 业务工具 | 名称、脱敏参数、受理及拒绝、已提交的操作、返回尝试、执行器收讫情况。遇到断开，已创建的任务仍可点开 |
 | Worker 轮次 | 节点、登录、代码来源、版本、启动消息、完整 brief 和可获准查看的快照，公开的模型/工具事件、命令、输出、退出和报告 |
 | 等待与恢复 | 在排队、等权限、等节点、等人或待核实中的哪一步，等待原因和有权执行的下一步 |
-| 审阅、验收、结果与经验 | 哪一份产物、哪次审阅和授权、回到了哪个线程、哪些经历被引用进提议 |
+| 审阅、验收、结果与经验 | 哪一份产物、哪次审阅和授权、回到了哪个线程、哪些经历被引用进知识 |
 
 展示区分**已生成、节点确认收到、执行器报告已读取、可能加载、未知**。机器自带 AGENTS.md、技能、插件和原生记忆只按其报告展示。Tycho 可提供自己交付的准确内容及版本。执行器的内部推理、不可观测的本机内容和第三方截断的原文标明边界。可用量、排队、执行时间用实际观测值。仅有整回合耗时的执行器展示整回合耗时，跨机时间主要按因果排序。
 
@@ -149,8 +149,8 @@ flowchart TB
     X["仓库与机器配置"] -->|执行器发现| W["Worker"]
     S -->|brief、按需文件| W
     W -->|回执、产物| L["任务与轨迹"]
-    L -->|证据引用| P["提议与把关"]
-    P -->|发布修订| K
+    L -->|证据引用| P["Wiki 提交与回退"]
+    P -->|提交修订| K
     classDef input fill:#dceafe,stroke:#5681bd,color:#102340;
     class K,S input;
 ```
@@ -165,12 +165,12 @@ flowchart TB
 
 ## 6. 从轨迹改进下一次工作
 
-**轨迹给证据，评测决定是否晋升。** 现有的知识提议、独立审阅、版本发布和回退仍各自拥有最终决定权。
+**轨迹给证据，评测决定是否晋升。** 现有的知识提交、独立审阅、版本发布和回退仍各自拥有最终决定权。
 
 1. 你可从实际任务标记“值得复用”“哪里等太久”或“这个结论错了”。服务也可统计重复调用、返工、未采用的产物和等待阶段。统计定位候选，具体案例提供证据。
-2. 候选按改变的内容进入现有责任方。拥有真实执行凭据的项目仍通过既有任务和审阅推进。可复用的判断走知识提议，有效操作步骤走 skill，确定流程走规则或程序改动。只有证据支持的目标和范围才提议扩大。独立把关核对来源、适用边界、反例、现有条目和冲突。
+2. 候选按改变的内容进入现有责任方。拥有真实执行凭据的项目仍通过既有任务和审阅推进。可复用的判断写成 Wiki 页面，有效操作步骤走 skill，确定流程走规则或程序改动。只有证据支持的目标和范围才提议扩大。独立把关核对来源、适用边界、反例、现有条目和冲突。
 3. 从脱敏案例构建离线评测。冻结代码、知识、身份策略和工具响应。按任务族与时间区分调优集、发布验证集，答案与事后记录只供裁判。测试权限、幂等、回执、审批和产物绑定为硬断言。语义质量由可查证的预期与独立审阅判断。
-4. 知识按现有证据提议和发布规则生效。全局常驻、主人写过或审过的条目沿用其确认门。程序、模板和规则经代码审阅及版本发布。仅兼容性已有证据时自动回退程序并保留现有账本。知识回退通过再发布一个修订保留历史。
+4. 知识按现有证据的写入规则生效：一次校验通过的写入直接成为一次 Git 提交，可在变更记录里一键回退。全局常驻、主人写过或审过的页面沿用其保护规则。程序、模板和规则经代码审阅及版本发布。仅兼容性已有证据时自动回退程序并保留现有账本。知识回退通过再提交一个反向修订保留历史。
 5. 上线后用同类任务比较成功率、返工、关键路径与模型开销。测量结果进入下次候选评审。规则的启用可撤回，已经发生的外部效果按来源核查。
 
 举例，连续几个 QL 任务都因为漏记 commit 被退回。先从真实轨迹核对是 brief 没写清、Worker 漏读，还是输入模板与验收要求冲突。当前验证样例确实暴露了“只交报告”与通用 Git 段要求提交推送的冲突。最直接的改进是让 brief 生成规则按本轮实际交付要求给出对应 Git 步骤，并在离线案例中确认验证任务无需提交仍可完成。将来明确每个报告都须带源 commit 时，再用结构化验收核验字段。参见 [现有自我迭代与发布](self-iteration.md) 和 [Runner brief](../../runner/snapshot.ts)。
@@ -183,7 +183,7 @@ flowchart TB
 |---|---|---|
 | 原生 harness。Codex、Claude Code、dsh、OpenCode | Codex 有 thread、turn、item 和工具结果。Claude hooks 能区分工具响应与模型收到的投影。dsh 实录有工具 I/O、结束与 usage。OpenCode 的客户端事件流主要供实时订阅 | 保留各适配器，按能力报告观察边界。用原生实录验工具配对、中断与截断，用持久游标补订阅缺口。[Codex App Server](https://developers.openai.com/codex/app-server/) · [Claude hooks](https://code.claude.com/docs/en/hooks#posttoolbatch) · [dsh 实录](../../tests/fixtures/dsh/0.2.2-rc.1/README.md) · [OpenCode Client](https://opencode.ai/docs/build/client) |
 | 个人 Agent。OpenClaw | Gateway 有渠道绑定、远端会话放置、轨迹导出和持久 Workboard。Lobster 可运行受限确定步骤并等待批准。Knowledge 有共享存储和修订前置条件 | 是最强的整体采用候选。先借用原路回程、脱敏轨迹、工作区迁移和小步骤的审批语义。Workboard 以单 Gateway 为边界，Tycho 仍须证明项目迁移、已有权限与发布绑定能保留。[路由](https://docs.openclaw.ai/channels/channel-routing) · [远端会话](https://docs.openclaw.ai/nodes/session-hosting) · [轨迹](https://docs.openclaw.ai/tools/trajectory) · [Workboard](https://docs.openclaw.ai/plugins/workboard) · [Lobster](https://docs.openclaw.ai/tools/lobster) · [Knowledge](https://docs.openclaw.ai/plugins/knowledge) |
-| 个人 Agent。Hermes | Kanban 持久记录任务、Run 和依赖。内置程序调用复用工具权限。记忆启动时按预算冻结，技能按需展开 | 采用固定流程推进、视图回钻、冻结和历史另取。保留 Tycho 的归属服务、多环境权限和知识提议。[Kanban](https://hermes-agent.nousresearch.com/docs/user-guide/features/kanban) · [程序调用](https://hermes-agent.nousresearch.com/docs/user-guide/features/code-execution) · [Memory](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) · [Skills](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) |
+| 个人 Agent。Hermes | Kanban 持久记录任务、Run 和依赖。内置程序调用复用工具权限。记忆启动时按预算冻结，技能按需展开 | 采用固定流程推进、视图回钻、冻结和历史另取。保留 Tycho 的归属服务、多环境权限和知识沉淀。[Kanban](https://hermes-agent.nousresearch.com/docs/user-guide/features/kanban) · [程序调用](https://hermes-agent.nousresearch.com/docs/user-guide/features/code-execution) · [Memory](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) · [Skills](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) |
 | 编码 Agent 平台。OpenHands 与 GitHub Actions | OpenHands SDK 将 Agent、Conversation、Workspace、Action 和 Observation 分开，并提供远端工作空间。GitHub Actions 自托管 runner 使用本地系统与网络环境 | 借鉴执行器观测边界、证据和节点生命周期。QL 的私有集群及家庭设备沿用各自资源管理。[OpenHands SDK](https://docs.openhands.dev/sdk/arch/overview) · [GitHub 自托管 runner](https://docs.github.com/en/actions/concepts/runners/self-hosted-runners) |
 | Agent 开发。LangGraph、LangSmith、OpenAI Agents SDK、PydanticAI | 检查点、跨会话命名空间、可下钻轨迹、trace 转数据集、模型/工具 span、替身模型 | 借鉴检查点边界和脱敏用例评测。Tycho 继续以账本恢复业务，原生模型回合与工具由执行器提供。[LangGraph 持久化](https://docs.langchain.com/oss/python/langgraph/persistence) · [LangSmith 评测](https://docs.langchain.com/langsmith/evaluation-concepts) · [Agents SDK tracing](https://openai.github.io/openai-agents-python/tracing/) · [PydanticAI 测试](https://pydantic.dev/docs/ai/guides/testing/) |
 | 记忆。CoALA、Letta、Mem0、LongMemEval | 工作、情景、语义与程序性记忆。常驻块与按需归档、自动抽取归并，以及长历史中的更新、时间、拒答和跨会话检索 | 采用职责分离与按需加载，保留证据、权限和不可变修订。用本地案例检验自动抽取或向量检索边际收益。[CoALA](https://arxiv.org/abs/2309.02427) · [Letta 常驻块](https://docs.letta.com/v1-sdk/memory/memory-blocks) · [Letta 归档](https://docs.letta.com/v1-sdk/memory/archival-memory) · [Mem0](https://arxiv.org/abs/2504.19413) · [LongMemEval](https://arxiv.org/abs/2410.10813) |
@@ -295,7 +295,7 @@ DSH 原始元数据及最终判定另保存在 `dist/tycho-report-usability-741-
 
 2026-11-14 在 Windows、Node 24.19.0 的候选工作区运行仓库正常 `npm test`：3394 项中 3369 项通过、25 项按平台或环境条件跳过、零失败。跳过项包括 POSIX 信号与权限、文件符号链接和未配置的真实 Claude 总控。`npm run typecheck`、`npm --prefix console run typecheck` 均通过；`npm --prefix console test` 的 38 个文件、675 项全部通过。Edge 浏览器冒烟 25 项通过，另一个按需全页截图用例跳过。真实 IM 验收分别记录如下。
 
-终态逐项审查补齐了三个用户入口：任务反馈、录制现场回放及隔离规则评测、诊断留存预算。Edge 在真实微信验收任务上保存「值得复用」反馈并核对原轮次，完整播放本轮 18 条录制事件，运行冻结发布案例得到通过及外部副作用 0。任务仍为已完成、任务及轮次总数不变。规则评测的基线 1、候选 0 表示确定规则交给总控的回合数，不表示本次调用了模型。在设置页保存诊断条数 5001 后恢复默认 5000，核对裁剪和过期说明；字节预算仍为默认 1024 KiB。故障回归覆盖持久游标、降低预算后裁剪及重启续读。真实 dsh 0.2.2-rc.1 只读对抗审查及修复后复审，未留下可复现 P1/P2。具体操作见 [回放与评测](replay.md)，反馈仍经既有知识提议流程才能生效。
+终态逐项审查补齐了三个用户入口：任务反馈、录制现场回放及隔离规则评测、诊断留存预算。Edge 在真实微信验收任务上保存「值得复用」反馈并核对原轮次，完整播放本轮 18 条录制事件，运行冻结发布案例得到通过及外部副作用 0。任务仍为已完成、任务及轮次总数不变。规则评测的基线 1、候选 0 表示确定规则交给总控的回合数，不表示本次调用了模型。在设置页保存诊断条数 5001 后恢复默认 5000，核对裁剪和过期说明；字节预算仍为默认 1024 KiB。故障回归覆盖持久游标、降低预算后裁剪及重启续读。真实 dsh 0.2.2-rc.1 只读对抗审查及修复后复审，未留下可复现 P1/P2。具体操作见 [回放与评测](replay.md)，反馈仍要写成 Wiki 页面才会生效。
 
 候选账本 42 记录总控的恢复材料、实际发送的回合输入、执行器回复和 Tycho 工具调用。任务的账本变更在原事务引用调用。建任务的操作编号按项目去重，参数一致时返回已落库的结果。提交前后断开分别验证重试与已落库结果。一批内部事件在取走事务里关联到同一回合，重启后可从任一条查看实际输入和工具调用，调用游标按项目和回合核对。任务详情显示原因、Worker 快照和现场、结算与通知。诊断脱敏后有界保存。Codex 报告与原调用 ID 一致的工具结果时显示已收讫。其他缺少同等证据的执行器显示未知。
 

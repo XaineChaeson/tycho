@@ -133,18 +133,16 @@ for (const point of ['none', 'before', 'after'] as const) {
     assert.equal(ledger.getSegment(taken.message.segment_id!)!.seq, 1);
     assert.equal(ledger.takeNextTurn('p1'), undefined);
 
-    // The rulings must not go quiet. The decision table is gone, and there is no SQLite
-    // knowledge library left to hold a knowledge_proposal either, so the only honest endings
-    // are: a Wiki record that carries the ruling (a page, or a wiki_proposal that would create
-    // one), or an explicit migration.* audit naming it as a leftover. Which of the two the
-    // service picks is its call, so the check stays shape-agnostic; deleting the rows that held
-    // them and saying nothing is exactly what this guards.
+    // The rulings must not go quiet. The decision table is gone, and by v61 the SQLite
+    // knowledge library is gone with it; v66 retires the propose flow, so a Wiki record that would
+    // create a page is gone too. The honest endings left are: a Wiki page carrying the ruling, or
+    // an explicit migration.* audit naming it as a leftover. Which of the two the service picks is
+    // its call, so the check stays shape-agnostic; deleting the rows that held them and saying
+    // nothing is exactly what this guards.
     assert.equal(old.read(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decision'`).length, 0, '旧表不留');
     const rulings = [{ id: 'd1', text: '周五不发版' }, { id: 'd2', text: '先量再改' }];
     const traceOf = ({ id, text }: { id: string; text: string }): string[] => old.read<{ at: string }>(`
       SELECT 'wiki_page:' || page_id AS at FROM wiki_page WHERE body LIKE '%${text}%' OR title LIKE '%${text}%' OR summary LIKE '%${text}%'
-      UNION ALL
-      SELECT 'wiki_proposal:' || id AS at FROM wiki_proposal WHERE new_content LIKE '%${text}%' OR title LIKE '%${text}%' OR summary LIKE '%${text}%'
       UNION ALL
       SELECT 'change:' || action AS at FROM change WHERE detail_json LIKE '%${text}%' OR detail_json LIKE '%"${id}"%'`).map(({ at }) => at);
     const accounted = rulings.map(traceOf);

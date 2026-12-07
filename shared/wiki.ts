@@ -11,32 +11,12 @@ export const WIKI_PAGE_STATUS_LABELS: Readonly<Record<WikiPageStatus, string>> =
   deprecated: 'sh.wiki.status.deprecated',
 });
 
-export const WIKI_PROPOSAL_STATUSES = ['pending', 'applied', 'rejected', 'stale'] as const;
-export type WikiProposalStatus = (typeof WIKI_PROPOSAL_STATUSES)[number];
-export const WIKI_PROPOSAL_STATUS_LABELS: Readonly<Record<WikiProposalStatus, string>> = localeMap({
-  pending: 'sh.wiki.proposalStatus.pending',
-  applied: 'sh.wiki.proposalStatus.applied',
-  rejected: 'sh.wiki.proposalStatus.rejected',
-  stale: 'sh.wiki.proposalStatus.stale',
-});
-
 export const WIKI_DEFAULT_ACCESS_MODES = ['granted_only', 'all_projects'] as const;
 export type WikiDefaultAccess = (typeof WIKI_DEFAULT_ACCESS_MODES)[number];
 export const WIKI_DEFAULT_ACCESS_LABELS: Readonly<Record<WikiDefaultAccess, string>> = localeMap({
   granted_only: 'sh.wiki.defaultAccess.granted_only',
   all_projects: 'sh.wiki.defaultAccess.all_projects',
 });
-
-export type WikiWritePolicy = 'propose' | 'auto_commit';
-// What a directory's policy means to the owner: a change waits for review, or lands at once.
-export const WIKI_WRITE_POLICY_LABELS: Readonly<Record<WikiWritePolicy, string>> = localeMap({
-  propose: 'sh.wiki.writePolicy.propose',
-  auto_commit: 'sh.wiki.writePolicy.auto_commit',
-});
-export interface WikiWriteGovernance {
-  defaultWritePolicy: WikiWritePolicy;
-  writeRules: { prefix: string; policy: WikiWritePolicy }[];
-}
 
 // How a page reaches a round (§1): resident is its whole text wherever the page applies,
 // on_demand only its title and when to use it, with the text read or sent as a file.
@@ -66,7 +46,7 @@ export function isGlobalWikiPage(path: string, page: Pick<WikiFrontmatter, 'proj
     !prefix.includes('{project_slug}') && wikiPathMatchesPrefixes(path, [prefix]));
 }
 
-export interface WikiVault extends Partial<WikiWriteGovernance> {
+export interface WikiVault {
   id: string;
   created_at: string;
   updated_at: string;
@@ -75,7 +55,6 @@ export interface WikiVault extends Partial<WikiWriteGovernance> {
   repo_path: string;
   remote_url: string | null;
   branch: string;
-  auto_push: boolean;
   default_access: WikiDefaultAccess;
   default_path_prefixes: string[];
   published_commit: string | null;
@@ -94,13 +73,32 @@ export interface WikiGrant {
   project_id: string;
   created_at: string;
   pinned_commit: string | null;
-  can_propose: boolean;
+  // The write grant: the shared prefixes this project may commit to, beside its own room
+  // (`projects/<its id>/`), which needs no prefix. An empty list is a read grant — it never widens
+  // into a writable one, and no prefix ever reaches another project's room.
+  write_path_prefixes: string[];
   // What this project's context is built from: the shared directories it is granted plus its own
   // room. Since the read/context decoupling it is a *default* scope — the resident injection, the
-  // default catalog, the default search, an external inbound turn's ceiling and every write — and
-  // no longer a barrier on an explicit on-demand read (see `WikiReadScope`).
+  // default catalog, the default search, an external inbound turn's ceiling — and no longer a
+  // barrier on an explicit on-demand read (see `WikiReadScope`).
   path_prefixes: string[];
   granted_by: string;
+}
+
+// One commit of a vault's history as the Audit Feed lists it: identity and reach of the commit,
+// never a page body. `operation_key` is the key a retried write claimed it under (null for a
+// hand-made or migrated commit); `reverts_sha` names the commit this one undoes.
+export interface WikiCommit {
+  vault_id: string;
+  commit_sha: string;
+  parent_sha: string | null;
+  at: string;
+  actor_ref: string;
+  origin: string;
+  operation_key: string | null;
+  reverts_sha: string | null;
+  summary: string;
+  paths: string[];
 }
 
 export interface WikiPatrolVaultResult {
@@ -114,6 +112,10 @@ export interface WikiPatrolVaultResult {
   sync_error: string | null;
   push_error: string | null;
   patrolled_at: string;
+  // A patrol that failed leaves the previous report standing and says so here, so the console can
+  // show a stale report as lagging instead of mistaking it for the current one.
+  lagging: boolean;
+  patrol_error: string | null;
 }
 
 export interface WikiPatrolReport {
@@ -143,30 +145,6 @@ export interface WikiPage extends WikiFrontmatter {
   mutation_version: number;
   dirty: boolean;
   updated_at: string;
-}
-
-export interface WikiProposal {
-  id: string;
-  created_at: string;
-  vault_id: string;
-  project_id: string | null;
-  page_id: string;
-  path: string;
-  proposed_by: string;
-  source: string;
-  base_commit: string;
-  base_mutation_version: number;
-  branch_name: string | null;
-  title: string;
-  summary: string;
-  new_content: string;
-  rationale: string;
-  status: WikiProposalStatus;
-  status_reason: string | null;
-  decided_at: string | null;
-  decided_by: string | null;
-  applied_commit: string | null;
-  warnings?: WikiWriteWarning[];
 }
 
 export const WIKI_BOUNDARY_FIELDS = ['owner', 'scope'] as const;
@@ -493,8 +471,8 @@ function normalizeLineEndings(text: string): string {
 }
 
 // Extracts protected human-authored blocks (`## My Notes` section and explicit
-// `<!-- tycho:human-locked -->...<!-- /tycho:human-locked -->` regions) so automated
-// proposals can never silently mutate or drop owner notes (ADR-006 / ADR-043 pattern).
+// `<!-- tycho:human-locked -->...<!-- /tycho:human-locked -->` regions) so an automated update
+// can never silently mutate or drop owner notes (ADR-006 / ADR-043 pattern).
 export function extractHumanLockedSections(markdown: string): string[] {
   const text = normalizeLineEndings(markdown);
   const sections: string[] = [];
@@ -721,21 +699,6 @@ export function splitWikiLinks(text: string): WikiLinkSegment[] {
   return segments;
 }
 
-// One batch approval's outcome for one proposal. `stale` is the page having moved under the
-// proposal (service/wiki.ts's own `stale_snapshot`); `failed` is anything else, with the reason
-// kept so the owner sees which proposal was left behind and why.
-export interface WikiApprovalResult {
-  id: string;
-  page_id: string;
-  path: string;
-  title: string;
-  outcome: 'approved' | 'stale' | 'failed';
-  reason?: string;
-  commit?: string | null;
-  pushed?: boolean;
-  push_error?: string;
-}
-
 export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiMarkdown {
   const { meta, body, hasFrontmatter, rawFrontmatter } = parseFrontmatter(rawContent);
   const strOf = (key: string): string => {
@@ -771,7 +734,10 @@ export function parseWikiMarkdown(path: string, rawContent: string): ParsedWikiM
     status,
     review_after: reviewAfter,
     superseded_by: supersededBy,
-    search_phrases: listOf('search_phrases').slice(0, 3),
+    // As many phrases as the page's own frontmatter holds: this is the metadata the index, the
+    // read and the write round-trip are all built from, so any limit here would be a loss every
+    // one of them inherits (a display that needs one sets its own, in the display).
+    search_phrases: listOf('search_phrases'),
     sources: listOf('sources'),
     links: extractWikiLinks(body),
     locked_sections: extractHumanLockedSections(rawContent),

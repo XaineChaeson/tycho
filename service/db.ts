@@ -12,13 +12,17 @@ import { machineRemote } from '../shared/remote.ts';
 import { ulid } from './ids.ts';
 import { migrateTo60 } from './migrate-v60.ts';
 import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
+import { WIKI_COMMIT_DDL, migrateTo66Ledger } from './migrate-v66.ts';
 import { runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 65;
-// 65 adds the narrow metadata of a Run (role, tier, executor), parsed once where the round is
-// written so the usage report and the Router's material never read a snapshot's overflow pages.
+export const SCHEMA_VERSION = 66;
+// 66 retires the Wiki propose/approval flow and the per-vault write policy: a grant carries the
+// shared prefixes it may write (beside its own room), and every commit is recorded in `wiki_commit`
+// for the Audit Feed. 65 added the narrow metadata of a Run (role, tier, executor), parsed once
+// where the round is written so the usage report and the Router's material never read a snapshot's
+// overflow pages.
 // 42 adds admitted Router calls and links their committed business changes.
 // 41 is code sources (docs/design/code-sources.md; shared/sources.ts SOURCES_LEDGER_VERSION):
 // a project's repo/code_dir columns become an ordered sources list, and a Task is pinned to the
@@ -878,8 +882,8 @@ CREATE TABLE IF NOT EXISTS im_group_context (
 CREATE INDEX IF NOT EXISTS im_group_context_by_chat ON im_group_context(channel, chat_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS im_group_context_by_msg ON im_group_context(message_id);
 
--- Structured domain knowledge: Git-backed LLM Wiki vaults, per-project pinned grants,
--- indexed pages (with mutation_version CAS and protected human sections), and proposals.
+-- Structured domain knowledge: Git-backed LLM Wiki vaults, per-project write prefixes and read
+-- grants, and the indexed pages (with mutation_version CAS and protected human sections).
 CREATE TABLE IF NOT EXISTS wiki_vault (
   id TEXT PRIMARY KEY,
   created_at TEXT NOT NULL,
@@ -892,7 +896,6 @@ CREATE TABLE IF NOT EXISTS wiki_vault (
   last_synced_at TEXT,
   sync_error TEXT,
   remote_url TEXT,
-  auto_push INTEGER NOT NULL DEFAULT 0,
   last_pushed_commit TEXT,
   push_error TEXT,
   default_access TEXT NOT NULL DEFAULT 'granted_only',
@@ -900,10 +903,9 @@ CREATE TABLE IF NOT EXISTS wiki_vault (
   last_patrol_at TEXT,
   last_patrol_issues INTEGER NOT NULL DEFAULT 0,
   last_patrol_summary TEXT,
-  -- The vault a write that names none goes to, and the write policy its directories follow.
-  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-  default_write_policy TEXT NOT NULL DEFAULT 'propose' CHECK (default_write_policy IN ('propose', 'auto_commit')),
-  write_rules_json TEXT NOT NULL DEFAULT '[]'
+  -- The vault a write that names none goes to. A vault with a remote pushes every commit
+  -- (non-forced); one without keeps its commits locally.
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS wiki_grant (
@@ -911,12 +913,11 @@ CREATE TABLE IF NOT EXISTS wiki_grant (
   project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
   pinned_commit TEXT,
-  can_propose INTEGER NOT NULL DEFAULT 0,
   granted_by TEXT NOT NULL,
   path_prefixes_json TEXT NOT NULL DEFAULT '[]',
-  -- A grant that may read another project's room (projects/<other>/) on demand, and nothing
-  -- else: it never widens the resident injection or the default search (schema v64).
-  read_all_rooms INTEGER NOT NULL DEFAULT 0 CHECK (read_all_rooms IN (0, 1)),
+  -- The shared prefixes this project may write beside its own room; empty is a read grant and is
+  -- never read as "the whole vault" (schema v66).
+  write_path_prefixes_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (vault_id, project_id)
 );
 CREATE INDEX IF NOT EXISTS wiki_grant_by_project ON wiki_grant(project_id);
@@ -951,29 +952,10 @@ CREATE TABLE IF NOT EXISTS wiki_page (
 );
 CREATE INDEX IF NOT EXISTS wiki_page_by_path ON wiki_page(vault_id, path);
 
-CREATE TABLE IF NOT EXISTS wiki_proposal (
-  id TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL,
-  vault_id TEXT NOT NULL REFERENCES wiki_vault(id) ON DELETE CASCADE,
-  project_id TEXT REFERENCES project(id) ON DELETE SET NULL,
-  page_id TEXT NOT NULL,
-  path TEXT NOT NULL,
-  proposed_by TEXT NOT NULL,
-  source TEXT NOT NULL,
-  base_commit TEXT NOT NULL,
-  base_mutation_version INTEGER NOT NULL,
-  branch_name TEXT,
-  title TEXT NOT NULL,
-  summary TEXT NOT NULL DEFAULT '',
-  new_content TEXT NOT NULL,
-  rationale TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'applied', 'rejected', 'stale')),
-  status_reason TEXT,
-  decided_at TEXT,
-  decided_by TEXT,
-  applied_commit TEXT
-);
-CREATE INDEX IF NOT EXISTS wiki_proposal_by_vault ON wiki_proposal(vault_id, status);
+-- The Audit Feed: one row per commit Tycho made to a vault, written in the same SQLite transaction
+-- as the page index it published. The one DDL text lives in service/migrate-v66.ts, so a fresh v66
+-- ledger and a migrated one have exactly the same table.
+${WIKI_COMMIT_DDL}
 
 -- Built-in generic Git-backed Host Skill Sources (schema v57).
 CREATE TABLE IF NOT EXISTS skill_source (
@@ -3281,6 +3263,11 @@ CREATE INDEX IF NOT EXISTS perf_run_by_task_created ON run(task_id, created_at);
 CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
     if (conn.prepare('PRAGMA foreign_key_check').all().length !== brokenBefore) throw new Error('重建轮次表后有引用对不上了，升级没有提交');
   }, { rebuilds: true as const }),
+  // To 66: retire the Wiki propose/approval flow (Wave 1C). The step itself — install the new table
+  // shape, backfill the write prefixes, journal every pending row the offline run did not carry,
+  // then drop `wiki_proposal` and the retired columns — is `migrateTo66Ledger` in
+  // `service/migrate-v66.ts`, one transaction shared with the CLI's offline pre-flight.
+  65: migrateTo66Ledger,
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3455,6 +3442,10 @@ LEDGER_TABLES[64] = LEDGER_TABLES[63]!;
 // v65 adds four columns to `run` and no table: again the same list.
 LEDGER_TABLES[65] = LEDGER_TABLES[64]!;
 
+// v66 drops `wiki_proposal` (the retired propose/approval flow) and adds `wiki_commit`, the
+// Audit Feed's own table.
+LEDGER_TABLES[66] = [...LEDGER_TABLES[65]!.filter((table) => table !== 'wiki_proposal'), 'wiki_commit'];
+
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.
   beforeMigrationCommit?: (from: number) => void;
@@ -3533,6 +3524,12 @@ export class Db {
 
   get isOpen(): boolean {
     return this.#conn.isOpen;
+  }
+
+  // Where this ledger's file is: the Wiki patrol worker opens a read-only connection to exactly this
+  // file, so the index it scans is the one this service publishes.
+  get path(): string {
+    return this.#path;
   }
 
   run(sql: string, ...params: SQLInputValue[]): void {
