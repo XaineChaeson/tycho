@@ -1,117 +1,802 @@
-// Batch 2 exclusive slot (`console/src/v1/work/**`): mounts real project worklist and
-// dispatch topology inside V1ProjectWorkspace until replaced by Batch 2 full work view.
-import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { WORK_GROUP_ORDER, WORK_GROUPS, workGroup } from '@shared/labels.ts';
-import { Empty, Rows, SectionTitle } from '@/components/bits';
-import { ProjectDispatchGraph } from '@/components/project-dispatch-graph';
-import { ProjectTriggers } from '@/components/project-triggers';
-import { WorkRow } from '@/components/work-row';
+// Agent Worklines (`#/v1/agents/:id/work`) — Batch 2 complete rewrite.
+// Replaces the classic WorkRow / ProjectDispatchGraph bridge with Console v1 twenty × orca craft:
+// - Compact single-row secondary toolbar (h-10): Live List / Delegation Tree / Timeline switch,
+//   optional agent member filter (`全部 / 主智能体 / 分管`, shown only when `hasSubLeads`),
+//   search filter, Snooze toggle, and Global Dispatch shortcut.
+// - Live List adopts Trigger.dev non-jumping live refresh (`useStableTasks`), Pinned Threads group,
+//   inline streaming tool-call expansion, Snooze/Unsnooze, Pin/Unpin, and native `<dialog>` write gates.
+// - On-demand right `V1WorkInspector` (`实时流` / `派发诊断` / `变更 Diff` with Orca-style `V1DiffPanel`),
+//   enforcing center width >= 420px.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  BellOff,
+  BellRing,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  GitFork,
+  List,
+  Pin,
+  PinOff,
+  Play,
+  Search,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { isTaskInReview, taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { SiteRows } from '@/components/run-site';
+import { useRunStreams } from '@/hooks/use-run-streams';
+import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { tasksQuery } from '@/lib/queries';
-import type { Task } from '@/lib/types';
-import { useV1Project } from '../project-workspace.tsx';
-import { V1Button } from '../primitives.tsx';
+import { invalidateDomains } from '@/lib/query-bus';
+import { accountsQuery, PAGE, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
+import { diagnosticsSummary, projectSite } from '@/lib/timeline';
+import type { Project, Task } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import { useV1Agent } from '../agent-workspace.tsx';
+import { DelegationTree } from '../dispatch/delegation-tree.tsx';
+import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
+import {
+  formatElapsedCompact,
+  isBareUlid,
+  V1Badge,
+  V1Button,
+  V1ConfirmDialog,
+  V1Empty,
+  V1ResizeHandle,
+  V1SectionLabel,
+  V1StatusGlyph,
+} from '../primitives.tsx';
+import { V1TimelinePanel } from '../timeline/index.tsx';
+import { V1WorkInspector, type WorkInspectorTab } from './inspector.tsx';
+import { useSnoozedTasks } from './snooze.ts';
 
-type WorkSubview = 'list' | 'graph' | 'triggers';
+type WorkViewMode = 'list' | 'tree' | 'timeline';
+type QuickActionKind = 'interrupt' | 'resume' | 'accept';
 
-export default function V1ProjectWorkPage() {
-  const { projectId, project } = useV1Project();
+const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
+const DEFAULT_INSPECTOR_WIDTH = 480;
+const DIFF_PREFERRED_WIDTH = 760;
+const MIN_INSPECTOR_WIDTH = 360;
+const MAX_INSPECTOR_WIDTH = 780;
+const MAXIMIZED_INSPECTOR_WIDTH = 920;
+const MIN_CENTER_WIDTH = 420;
+
+function readWidth(): number {
+  try {
+    const raw = localStorage.getItem(WORK_INSPECTOR_WIDTH_KEY);
+    if (!raw) return DEFAULT_INSPECTOR_WIDTH;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_INSPECTOR_WIDTH;
+    return Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.round(n)));
+  } catch {
+    return DEFAULT_INSPECTOR_WIDTH;
+  }
+}
+
+function writeWidth(w: number): void {
+  try {
+    localStorage.setItem(WORK_INSPECTOR_WIDTH_KEY, String(w));
+  } catch {
+    // Ignore storage refusal.
+  }
+}
+
+function priorityRank(task: Task): number {
+  if (task.thread_pinned) return 0;
+  if (task.state === 'running' || task.state === 'stopping') return 1;
+  if (taskNeedsOwnerAttention(task)) return 2;
+  if (task.state === 'queued' || task.state === 'waiting_timer') return 3;
+  if (task.state === 'done') return 4;
+  return 5;
+}
+
+function WorkInlineStream({ task }: { task: Task }) {
   const { t } = useI18n();
-  const navigate = useNavigate();
-  const [subview, setSubview] = useState<WorkSubview>('list');
-  const { data: listing } = useQuery(tasksQuery);
-
-  const projectTasks = useMemo(
-    () => (listing?.tasks ?? []).filter((task) => task.project_id === projectId),
-    [listing?.tasks, projectId],
+  const { data: detail, isPending } = useQuery(taskQuery(task.id));
+  const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
+  const runsForStream = useMemo(
+    () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
+    [detail?.runs, latestRun],
   );
-  const projectChildren = useMemo(
-    () => (listing?.children ?? []).filter((task) => task.project_id === projectId),
-    [listing?.children, projectId],
-  );
-  const childrenByParent = useMemo(() => {
-    const map = new Map<string, Task[]>();
-    for (const child of projectChildren) {
-      if (!child.parent_id) continue;
-      const list = map.get(child.parent_id);
-      if (list) list.push(child);
-      else map.set(child.parent_id, [child]);
-    }
-    return map;
-  }, [projectChildren]);
-
-  const grouped = useMemo(() => {
-    const buckets = new Map<string, Task[]>();
-    for (const task of projectTasks) {
-      const g = workGroup(task);
-      const list = buckets.get(g);
-      if (list) list.push(task);
-      else buckets.set(g, [task]);
-    }
-    return WORK_GROUP_ORDER
-      .map((key) => ({ key, items: buckets.get(key) ?? [] }))
-      .filter((group) => group.items.length > 0);
-  }, [projectTasks]);
-
-  const groupTitle = (key: string): string => {
-    if (key === WORK_GROUPS.waiting) return t('v1.dispatch.stripAttention');
-    if (key === WORK_GROUPS.ready) return t('home.readyReview');
-    if (key === WORK_GROUPS.moving) return t('v1.dispatch.stripRunning');
-    return t('v1.dispatch.filterAll');
-  };
+  const streams = useRunStreams(runsForStream, latestRun?.id ?? null);
+  const events = latestRun ? streams.events(latestRun.id) : [];
+  const site = useMemo(() => projectSite(events, latestRun?.state === 'ended'), [events, latestRun?.state]);
+  const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-      <div className="flex h-10 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4">
-        <div className="flex items-center gap-1">
-          <V1Button size="xs" variant={subview === 'list' ? 'primary' : 'ghost'} onClick={() => setSubview('list')}>
-            {t('v1.dispatch.viewList')}
-          </V1Button>
-          <V1Button size="xs" variant={subview === 'graph' ? 'primary' : 'ghost'} onClick={() => setSubview('graph')}>
-            {t('v1.dispatch.viewTree')}
-          </V1Button>
-          <V1Button size="xs" variant={subview === 'triggers' ? 'primary' : 'ghost'} onClick={() => setSubview('triggers')}>
-            {t('project.tabTriggers')}
-          </V1Button>
-        </div>
-        <Link
-          to={`/v1/dispatch?agent=${encodeURIComponent(projectId)}`}
-          className="text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
-        >
-          {t('v1.dispatch.title')}
-        </Link>
+    <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
+        <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
+        {site.failures > 0 ? (
+          <span className="font-mono text-[var(--state-failed)] tabular-nums">
+            · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
+          </span>
+        ) : null}
+        {diagText ? <span>· {diagText}</span> : null}
       </div>
+      {isPending && events.length === 0 ? (
+        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
+      ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
+        <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
+          <SiteRows site={site} id={`v1-work-inline:${task.id}:${latestRun?.id ?? 'none'}`} />
+        </div>
+      ) : (
+        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
+      )}
+    </div>
+  );
+}
 
-      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-4">
-        {subview === 'triggers' ? (
-          <ProjectTriggers projectId={projectId} projectName={project?.name ?? t('v1.project.defaultTitle')} />
-        ) : subview === 'graph' ? (
-          <ProjectDispatchGraph
-            project={project}
-            works={projectTasks}
-            children={projectChildren}
-            mode="trace"
-            onSelectTask={(taskId) => { void navigate(`/v1/dispatch?task=${encodeURIComponent(taskId)}`); }}
-          />
-        ) : grouped.length > 0 ? (
-          <div className="mx-auto flex max-w-4xl flex-col gap-5">
-            {grouped.map(({ key, items }) => (
-              <section key={key} className="flex flex-col gap-2">
-                <SectionTitle count={items.length}>{groupTitle(key)}</SectionTitle>
-                <Rows>
-                  {items.map((task) => (
-                    <WorkRow key={task.id} task={task} children={childrenByParent.get(task.id)} />
-                  ))}
-                </Rows>
-              </section>
-            ))}
+export default function V1AgentWorkPage() {
+  const { agentId, agent, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
+  const { locale, t } = useI18n();
+  const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(1200);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(readWidth);
+  const [maximized, setMaximized] = useState(false);
+  const [search, setSearch] = useState('');
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [showSnoozed, setShowSnoozed] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const rawView = params.get('view');
+  const viewMode: WorkViewMode = rawView === 'tree' ? 'tree' : rawView === 'timeline' ? 'timeline' : 'list';
+  const memberFilter = params.get('lead') || 'all';
+  const selectedTaskId = params.get('task') || null;
+  const rawTab = params.get('tab');
+  const inspectorTab: WorkInspectorTab = rawTab === 'diff' ? 'diff' : rawTab === 'diag' ? 'diag' : 'live';
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w && w > 0) setContainerWidth(Math.round(w));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Dismiss inspector cleanly on Escape.
+  useEffect(() => {
+    if (!selectedTaskId) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('dialog[open]')) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      const next = new URLSearchParams(params);
+      next.delete('task');
+      next.delete('tab');
+      setParams(next, { replace: true });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedTaskId, params, setParams]);
+
+  const { data: listing } = useQuery(tasksQuery);
+  const { data: projects } = useQuery(projectsQuery);
+  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
+  const { data: teamData } = useQuery({ ...projectTeamQuery(agentId), retry: false });
+
+  const agentById = useMemo(
+    () => new Map<string, Project>((projects ?? []).map((p) => [p.id, p])),
+    [projects],
+  );
+
+  const liveLeads = useMemo(() => {
+    if (teamData?.leads && teamData.leads.length > 0) {
+      return teamData.leads.filter((l) => l.state !== 'retired');
+    }
+    return briefLeads;
+  }, [teamData?.leads, briefLeads]);
+
+  const agentTasks = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? [])]) {
+      if (item.project_id !== agentId) continue;
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return [...map.values()].sort((a, b) => {
+      const diff = priorityRank(a) - priorityRank(b);
+      if (diff !== 0) return diff;
+      return taskRecencyMs(b) - taskRecencyMs(a);
+    });
+  }, [listing?.tasks, listing?.children, agentId]);
+
+  const hasSubLeads = workspaceHasLeads || liveLeads.length > 0 || agentTasks.some((task) => Boolean(task.lead_id));
+  const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
+
+  const hasRunning = useMemo(() => agentTasks.some((task) => task.state === 'running'), [agentTasks]);
+  useEffect(() => {
+    if (!hasRunning) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
+
+  const filteredTasks = useMemo(() => {
+    const kw = search.trim().toLowerCase();
+    return agentTasks.filter((task) => {
+      if (hasSubLeads && memberFilter !== 'all') {
+        if (memberFilter === 'root' && task.lead_id) return false;
+        if (memberFilter !== 'root' && task.lead_id !== memberFilter) return false;
+      }
+      if (kw) {
+        const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
+        const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
+        const hay = `${task.title} ${ex} ${mach} ${task.lead_name ?? ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [agentTasks, hasSubLeads, memberFilter, search]);
+
+  const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}`;
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
+
+  // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
+  const groups = useMemo(() => {
+    const pinned: Task[] = [];
+    const active: Task[] = [];
+    const recent: Task[] = [];
+    const snoozedList: Task[] = [];
+
+    for (const task of visibleTasks) {
+      if (isSnoozed(task.id)) {
+        snoozedList.push(task);
+        continue;
+      }
+      if (task.thread_pinned) {
+        pinned.push(task);
+        continue;
+      }
+      if (task.state === 'done' || task.state === 'abandoned') {
+        recent.push(task);
+      } else {
+        active.push(task);
+      }
+    }
+    return { pinned, active, recent, snoozedList };
+  }, [visibleTasks, isSnoozed]);
+
+  function updateParam(key: string, value: string | null): void {
+    const next = new URLSearchParams(params);
+    if (!value || (key === 'view' && value === 'list') || (key === 'lead' && value === 'all')) {
+      next.delete(key);
+    } else {
+      next.set(key, value);
+    }
+    setParams(next, { replace: true });
+  }
+
+  function selectTask(taskId: string, tab?: WorkInspectorTab): void {
+    const next = new URLSearchParams(params);
+    next.set('task', taskId);
+    if (tab) next.set('tab', tab);
+    setParams(next, { replace: true });
+  }
+
+  function closeInspector(): void {
+    const next = new URLSearchParams(params);
+    next.delete('task');
+    next.delete('tab');
+    setParams(next, { replace: true });
+  }
+
+  function toggleExpand(taskId: string): void {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }
+
+  async function togglePin(task: Task): Promise<void> {
+    try {
+      await post(`/api/tasks/${encodeURIComponent(task.id)}/thread`, { pinned: !task.thread_pinned });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
+        client.invalidateQueries({ queryKey: [PAGE] }),
+      ]);
+    } catch {
+      // Ignore transient errors; user sees unchanged state.
+    }
+  }
+
+  async function runQuickAction(): Promise<void> {
+    if (!confirmAction || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: confirmAction.task.id });
+      setConfirmAction(null);
+    } catch (err) {
+      setActionError(messageOf(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const confirmCopy = (() => {
+    if (!confirmAction) return null;
+    const title = confirmAction.task.title;
+    if (confirmAction.action === 'interrupt') {
+      return {
+        title: t('v1.dispatch.confirmInterruptTitle'),
+        description: t('v1.dispatch.confirmInterruptDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmInterruptBtn'),
+        destructive: true,
+      };
+    }
+    if (confirmAction.action === 'resume') {
+      return {
+        title: t('v1.dispatch.confirmResumeTitle'),
+        description: t('v1.dispatch.confirmResumeDesc', { title }),
+        confirmLabel: t('v1.dispatch.confirmResumeBtn'),
+        destructive: false,
+      };
+    }
+    return {
+      title: t('v1.dispatch.confirmAcceptTitle'),
+      description: t('v1.dispatch.confirmAcceptDesc', { title }),
+      confirmLabel: t('v1.dispatch.confirmAcceptBtn'),
+      destructive: false,
+    };
+  })();
+
+  const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, containerWidth - MIN_CENTER_WIDTH);
+  const desiredWidth = maximized
+    ? MAXIMIZED_INSPECTOR_WIDTH
+    : inspectorTab === 'diff'
+      ? Math.max(inspectorWidth, DIFF_PREFERRED_WIDTH)
+      : inspectorWidth;
+  const effectiveInspectorWidth = Math.min(desiredWidth, maxAllowedInspector);
+  const showInspector = Boolean(selectedTaskId) && containerWidth >= MIN_CENTER_WIDTH + MIN_INSPECTOR_WIDTH;
+  const centerWidth = showInspector ? Math.max(MIN_CENTER_WIDTH, containerWidth - effectiveInspectorWidth) : containerWidth;
+  const showRowMeta = centerWidth >= 740;
+  const showRowHoverActions = centerWidth >= 560;
+
+  const selectedTaskSummary = useMemo(
+    () => agentTasks.find((task) => task.id === selectedTaskId),
+    [agentTasks, selectedTaskId],
+  );
+
+  function renderWorkRow(task: Task, snoozed: boolean) {
+    const selected = selectedTaskId === task.id;
+    const expanded = expandedIds.has(task.id);
+    const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
+    const executor = task.assignment?.executor ?? task.latest_run?.executor ?? null;
+    const rawLogin = task.assignment?.login_name ?? task.latest_run?.login_name ?? null;
+    const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
+    const tier = task.assignment?.tier ?? task.tier ?? null;
+    const elapsed = formatElapsedCompact(
+      task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at,
+      task.state === 'running' ? null : (task.latest_run?.ended_at ?? task.finished_at ?? null),
+      nowMs,
+    );
+    const isRunning = task.state === 'running';
+    const canResume = task.state === 'held' || task.state === 'waiting_person';
+    const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+
+    return (
+      <div key={task.id}>
+        <div
+          data-slot="v1-work-row"
+          data-selected={selected ? 'true' : undefined}
+          className={cn(
+            'group/row flex min-h-[40px] items-center gap-2.5 px-4 py-1.5 text-[13px] transition-[background-color] duration-[75ms]',
+            selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]',
+          )}
+        >
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? t('v1.dispatch.collapseStreamAria') : t('v1.dispatch.expandStreamAria')}
+            onClick={() => toggleExpand(task.id)}
+            className="-ml-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+          >
+            {expanded ? (
+              <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+
+          <V1StatusGlyph state={task.summary?.dot ?? task.state} />
+
+          <button
+            type="button"
+            onClick={() => selectTask(task.id)}
+            aria-current={selected ? 'true' : undefined}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          >
+            <span className="min-w-0 truncate font-medium text-[var(--fg-primary)]" title={task.title}>
+              {task.title}
+            </span>
+            {roundCount > 0 ? (
+              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                {t('v1.dispatch.roundBadge', { count: roundCount })}
+              </span>
+            ) : null}
+            {task.thread_pinned ? (
+              <Pin className="size-3 flex-none text-[var(--fg-secondary)]" aria-hidden="true" />
+            ) : null}
+            {hasSubLeads && memberFilter === 'all' && task.lead_name ? (
+              <V1Badge tone="neutral">{task.lead_name}</V1Badge>
+            ) : null}
+          </button>
+
+          {/* Right metadata — container-aware so narrow split center never crushes task titles */}
+          {showRowMeta ? (
+            <div className="flex flex-none items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)]">
+              {executor ? <span className="text-[var(--fg-secondary)]">{executor}</span> : null}
+              {loginLabel ? <span className="max-w-[110px] truncate">· {loginLabel}</span> : null}
+              {tier ? <span>· {tierDisplayLabel(tier)}</span> : null}
+            </div>
+          ) : null}
+
+          <div className="flex w-20 flex-none items-center justify-end gap-1.5">
+            <span className="truncate text-[11px] text-[var(--fg-tertiary)]">{taskStateLabel(task.state, locale)}</span>
+            <span className="w-8 flex-none text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+              {elapsed}
+            </span>
           </div>
+
+          {/* Hover/focus row controls: Pin, Snooze, Quick action (hidden when center is compact; inspector carries actions) */}
+          {showRowHoverActions ? (
+            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+              <V1Button
+                size="icon"
+                variant="ghost"
+                className="size-6"
+                aria-label={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
+                title={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
+                onClick={() => void togglePin(task)}
+              >
+                {task.thread_pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
+              </V1Button>
+              <V1Button
+                size="icon"
+                variant="ghost"
+                className="size-6"
+                aria-label={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
+                title={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
+                onClick={() => toggleSnooze(task)}
+              >
+                {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
+              </V1Button>
+              {isRunning ? (
+                <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
+                  <Square className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionInterrupt')}</span>
+                </V1Button>
+              ) : canResume ? (
+                <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'resume' }); }}>
+                  <Play className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionResume')}</span>
+                </V1Button>
+              ) : canAccept ? (
+                <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'accept' }); }}>
+                  <Check className="size-2.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.actionAccept')}</span>
+                </V1Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {expanded ? <WorkInlineStream task={task} /> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-slot="v1-work-page"
+      className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
+    >
+      {/* Center Primary Pane (strictly >= 420px) */}
+      <div className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip">
+        {/* Compact Single-Row Secondary Toolbar (h-10) */}
+        <div
+          data-slot="v1-work-toolbar"
+          className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Three-View Switch: List / Tree / Timeline */}
+            <div
+              role="group"
+              aria-label={t('v1.work.viewSwitchAria')}
+              className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
+            >
+              {([
+                { id: 'list' as const, label: t('v1.work.viewList'), icon: List },
+                { id: 'tree' as const, label: t('v1.work.viewTree'), icon: GitFork },
+                { id: 'timeline' as const, label: t('v1.work.viewTimeline'), icon: Clock },
+              ]).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={viewMode === id}
+                  onClick={() => updateParam('view', id)}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+                    viewMode === id
+                      ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
+                      : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  <Icon className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Agent Member Filter — ONLY shown when `hasSubLeads` */}
+            {hasSubLeads ? (
+              <div
+                role="group"
+                data-slot="v1-work-member-filter"
+                aria-label={t('v1.work.memberFilterAria')}
+                className="inline-flex flex-wrap items-center gap-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={memberFilter === 'all'}
+                  onClick={() => updateParam('lead', 'all')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center rounded-full px-2.5 text-[11.5px] font-medium transition-colors duration-[75ms]',
+                    memberFilter === 'all'
+                      ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                      : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  {t('v1.work.memberAll')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={memberFilter === 'root'}
+                  onClick={() => updateParam('lead', 'root')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center rounded-full px-2.5 text-[11.5px] font-medium transition-colors duration-[75ms]',
+                    memberFilter === 'root'
+                      ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                      : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                  )}
+                >
+                  {t('v1.work.memberMain')}
+                </button>
+                {liveLeads.map((lead) => (
+                  <button
+                    key={lead.id}
+                    type="button"
+                    aria-pressed={memberFilter === lead.id}
+                    onClick={() => updateParam('lead', lead.id)}
+                    className={cn(
+                      'inline-flex h-6 max-w-[140px] cursor-pointer items-center truncate rounded-full px-2.5 text-[11.5px] font-medium transition-colors duration-[75ms]',
+                      memberFilter === lead.id
+                        ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
+                        : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                    )}
+                  >
+                    <span className="truncate">{lead.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {viewMode === 'list' ? (
+              <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+                  strokeWidth={1.65}
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={t('v1.work.searchPlaceholder')}
+                  aria-label={t('v1.work.searchAria')}
+                  autoComplete="off"
+                  className="h-6 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                />
+              </div>
+            ) : null}
+
+            {groups.snoozedList.length > 0 ? (
+              <button
+                type="button"
+                aria-pressed={showSnoozed}
+                onClick={() => setShowSnoozed((prev) => !prev)}
+                className={cn(
+                  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium transition-colors duration-[75ms]',
+                  showSnoozed
+                    ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                    : 'bg-[var(--surface-muted)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                <BellOff className="size-3" aria-hidden="true" />
+                <span>{t('v1.work.snoozedPill', { count: groups.snoozedList.length })}</span>
+              </button>
+            ) : null}
+
+            {showRowMeta ? (
+              <Link
+                to={`/v1/dispatch?agent=${encodeURIComponent(agentId)}`}
+                className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
+              >
+                <span>{t('v1.work.openGlobalDispatch')}</span>
+                <ExternalLink className="size-3" aria-hidden="true" />
+              </Link>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Trigger.dev non-jumping live arrival pill */}
+        {viewMode === 'list' && pendingNewCount > 0 ? (
+          <div className="pointer-events-none sticky top-2 z-20 flex justify-center px-4 pt-2">
+            <button
+              type="button"
+              onClick={mergePendingNew}
+              className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--cta-bg)] px-3 text-xs font-medium text-[var(--cta-fg)] shadow-[var(--shadow-popover)] transition-colors duration-[75ms] hover:bg-[var(--cta-hover)]"
+            >
+              <Sparkles className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              <span>{t('v1.dispatch.pendingNewBanner', { count: pendingNewCount })}</span>
+            </button>
+          </div>
+        ) : null}
+
+        {/* Active View Body */}
+        {viewMode === 'timeline' ? (
+          <V1TimelinePanel
+            tasks={visibleTasks}
+            agentById={agentById}
+            agents={agent ? [agent] : []}
+            scopedAgentId={agentId}
+            selectedTaskId={selectedTaskId}
+            onSelectTask={(id) => selectTask(id)}
+          />
+        ) : viewMode === 'tree' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            <DelegationTree
+              tasks={visibleTasks}
+              agentById={agentById}
+              selectedTaskId={selectedTaskId}
+              onSelectTask={(id) => selectTask(id)}
+            />
+          </div>
+        ) : visibleTasks.length === 0 ? (
+          <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />
         ) : (
-          <Empty title={t('v1.dispatch.emptyTitle')}>{t('v1.dispatch.emptyDesc')}</Empty>
+          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            {/* 1. Pinned Persistent Threads */}
+            {groups.pinned.length > 0 ? (
+              <section data-slot="v1-work-pinned" className="border-b border-[var(--border-section)]">
+                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
+                  <Pin className="size-3 text-[var(--fg-tertiary)]" aria-hidden="true" />
+                  <V1SectionLabel>{t('v1.work.groupPinned')}</V1SectionLabel>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                    {groups.pinned.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {groups.pinned.map((task) => renderWorkRow(task, false))}
+                </div>
+              </section>
+            ) : null}
+
+            {/* 2. Active & Waiting */}
+            {groups.active.length > 0 ? (
+              <section className="border-b border-[var(--border-subtle)]">
+                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
+                  <V1SectionLabel>{t('v1.work.groupActive')}</V1SectionLabel>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                    {groups.active.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {groups.active.map((task) => renderWorkRow(task, false))}
+                </div>
+              </section>
+            ) : null}
+
+            {/* 3. Recent Completed */}
+            {groups.recent.length > 0 ? (
+              <section className="border-b border-[var(--border-subtle)]">
+                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
+                  <V1SectionLabel>{t('v1.work.groupRecent')}</V1SectionLabel>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                    {groups.recent.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {groups.recent.map((task) => renderWorkRow(task, false))}
+                </div>
+              </section>
+            ) : null}
+
+            {/* 4. Snoozed (collapsible) */}
+            {showSnoozed && groups.snoozedList.length > 0 ? (
+              <section data-slot="v1-work-snoozed">
+                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
+                  <BellOff className="size-3 text-[var(--fg-tertiary)]" aria-hidden="true" />
+                  <V1SectionLabel>{t('v1.work.groupSnoozed')}</V1SectionLabel>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                    {groups.snoozedList.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {groups.snoozedList.map((task) => renderWorkRow(task, true))}
+                </div>
+              </section>
+            ) : null}
+          </div>
         )}
       </div>
+
+      {/* On-Demand Right Task Inspector (`实时流` / `派发诊断` / `变更 Diff`) */}
+      {showInspector && selectedTaskId ? (
+        <>
+          <V1ResizeHandle
+            side="left"
+            value={effectiveInspectorWidth}
+            min={MIN_INSPECTOR_WIDTH}
+            max={Math.min(MAX_INSPECTOR_WIDTH, maxAllowedInspector)}
+            label={t('v1.dispatch.inspectorResize')}
+            onResize={(next) => {
+              setMaximized(false);
+              setInspectorWidth(next);
+              writeWidth(next);
+            }}
+            onReset={() => {
+              setMaximized(false);
+              setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
+              writeWidth(DEFAULT_INSPECTOR_WIDTH);
+            }}
+          />
+          <V1WorkInspector
+            taskId={selectedTaskId}
+            taskSummary={selectedTaskSummary}
+            accountsPage={accountsPage}
+            width={effectiveInspectorWidth}
+            maximized={maximized}
+            activeTab={inspectorTab}
+            onTabChange={(nextTab) => updateParam('tab', nextTab === 'live' ? null : nextTab)}
+            onToggleMaximize={() => setMaximized((prev) => !prev)}
+            onClose={closeInspector}
+          />
+        </>
+      ) : null}
+
+      {confirmCopy ? (
+        <V1ConfirmDialog
+          open={confirmAction !== null}
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          confirmLabel={confirmCopy.confirmLabel}
+          destructive={confirmCopy.destructive}
+          busy={actionBusy}
+          error={actionError}
+          onConfirm={runQuickAction}
+          onClose={() => { if (!actionBusy) setConfirmAction(null); }}
+        />
+      ) : null}
     </div>
   );
 }
