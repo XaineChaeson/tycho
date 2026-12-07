@@ -10,10 +10,10 @@
 // circuit, an empty brief, a batch committed twice, or an uncertain send blindly resent.
 //
 // Everything runs on a virtual clock and the in-memory reference stores: no real wait, no ledger, no
-// executor, no filesystem.
+// executor, and no temporary file -- the only filesystem read is the source guard at the end.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   AUTO_EVIDENCE_THRESHOLD,
@@ -104,8 +104,8 @@ function isNotificationCode(code: string) {
 
 let candidateSeq = 0;
 
-function evidence(kind: EvidenceKind, sourceId: string, origin: Origin, excerptId?: string): EvidenceRef {
-  return { kind, sourceId, origin, excerptId: excerptId ?? null };
+function evidence(kind: EvidenceKind, sourceId: string, origin: Origin): EvidenceRef {
+  return { kind, sourceId, origin };
 }
 
 interface CandidateOverrides {
@@ -227,9 +227,11 @@ test('consolidation: nightly writes once, advances the cursor, and the single-th
   assert.equal(harness.store.getCursor('agent-1', 'vault-1'), 'cursor-1');
   assert.equal(harness.wiki.written.length, 1);
   assert.equal(harness.wiki.written[0]!.contentDigest, digest);
-  assert.equal(harness.wiki.written[0]!.operationKey, consolidationOperationKey(digest));
+  assert.equal(harness.wiki.written[0]!.operationKey, firstOutcome(nightly).operationKey);
   assert.deepEqual(harness.wiki.written[0]!.sourceRefKeys, firstOutcome(nightly).sourceRefKeys);
-  assert.equal(harness.store.findSubmission(digest)!.status, 'committed');
+  assert.equal(harness.store.findSubmission('vault-1', digest)!.status, 'committed');
+  // The identity carries the vault: the same content written into another vault is another revision.
+  assert.notEqual(consolidationOperationKey('vault-1', digest), consolidationOperationKey('vault-2', digest));
 
   // The same conclusion produced again by the distilled single-thread paths shares one digest registry.
   for (const mode of ['pre_compact', 'pre_archive'] as const satisfies readonly ConsolidationMode[]) {
@@ -292,10 +294,10 @@ test('consolidation: a nightly conclusion that rests on external evidence is ref
 test('consolidation: evidence counts by (kind, sourceId), so one run cannot satisfy the double-evidence gate', async () => {
   const harness = createConsolidationHarness();
 
-  // Two excerpts of the same run are one fact.
+  // The same run listed twice is one fact: an excerpt does not distinguish evidence.
   const sameRun = candidateOf({
     claim: 'one run quoted twice',
-    evidence: [evidence('run', 'run-shared', 'internal', 'excerpt-a'), evidence('run', 'run-shared', 'internal', 'excerpt-b')],
+    evidence: [evidence('run', 'run-shared', 'internal'), evidence('run', 'run-shared', 'internal'), evidence('run', 'run-shared', 'internal')],
   });
   const held = await runConsolidation(
     { mode: 'nightly', agentId: 'agent-1', vaultId: 'vault-1', roomPath: ROOM },
@@ -303,6 +305,7 @@ test('consolidation: evidence counts by (kind, sourceId), so one run cannot sati
   );
   assert.deepEqual(held.outcomes.map((outcome) => outcome.disposition), ['held_insufficient_evidence']);
   assert.equal(held.outcomes[0]!.evidenceDistinctCount, 1);
+  assert.match(held.outcomes[0]!.detail, /found 1/, 'the outcome says how many independent facts it found');
   assert.equal(AUTO_EVIDENCE_THRESHOLD, 2);
   // A held item is terminal, so the nightly cursor still moves past it.
   assert.equal(held.cursor, 'cursor-after-held');
@@ -323,7 +326,7 @@ test('consolidation: evidence counts by (kind, sourceId), so one run cannot sati
   // An owner decision rests on the owner's own words alone.
   const decision = candidateOf({
     kind: 'owner_decision',
-    evidence: [evidence('message', 'owner-decision', 'owner', 'quote')],
+    evidence: [evidence('message', 'owner-decision', 'owner')],
   });
   const accepted = await runConsolidation(
     { mode: 'pre_compact', agentId: 'agent-1', vaultId: 'vault-1', threadId: 'thread-1', roomPath: ROOM },
@@ -355,6 +358,7 @@ test('consolidation: a manually reverted digest is skipped by every mode until a
     );
     assert.deepEqual(result.outcomes.map((outcome) => outcome.disposition), ['skipped_reverted']);
     assert.equal(result.outcomes[0]!.digest, registered.digest);
+    assert.match(result.outcomes[0]!.detail, /revert-sha-1/, 'the outcome names the revert it obeys');
   }
   assert.equal(harness.wiki.written.length, 0, 'a reverted conclusion must never be written again');
 
@@ -430,15 +434,75 @@ test('consolidation: a caller cannot hand in its own digest, and a manual revert
     () => computeCandidateDigest({ ...content, digest: 'deadbeef' } as unknown as DistilledCandidate),
     isConsolidationCode('INVALID_INPUT'),
   );
-  assert.throws(() => consolidationOperationKey('not-a-digest'), isConsolidationCode('INVALID_INPUT'));
+  assert.throws(() => consolidationOperationKey('vault-1', 'not-a-digest'), isConsolidationCode('INVALID_INPUT'));
   const digest = computeCandidateDigest(content);
-  assert.equal(consolidationOperationKey(digest), consolidationOperationKey(digest), 'the operation key must be deterministic');
+  assert.equal(consolidationOperationKey('vault-1', digest), consolidationOperationKey('vault-1', digest), 'the operation key must be deterministic');
+  assert.notEqual(consolidationOperationKey('vault-1', digest), consolidationOperationKey('vault-2', digest), 'two vaults are two revisions');
   assert.match(digest, /^[0-9a-f]{64}$/);
 
   const store = createMemoryConsolidationStore();
   assert.throws(() => recordRevertedDigest(store, { content, revertCommitSha: '', at: T0 }), isConsolidationCode('INVALID_INPUT'));
   assert.throws(() => recordRevertedDigest(store, { content, revertCommitSha: 'sha', at: Number.NaN }), isConsolidationCode('INVALID_INPUT'));
   assert.equal(store.findRevertedDigest(digest), null);
+});
+
+test('consolidation: the manual revert outranks the duplicate shortcut, so a reverted conclusion never revives', async () => {
+  const harness = createConsolidationHarness();
+  const conclusion = candidateOf({ claim: 'committed and then reverted' });
+
+  const written = await runConsolidation(
+    { mode: 'nightly', agentId: 'agent-1', vaultId: 'vault-1', roomPath: ROOM },
+    harness.deps([{ items: [conclusion], nextCursor: null }]).deps,
+  );
+  assert.deepEqual(written.outcomes.map((outcome) => outcome.disposition), ['committed']);
+  recordRevertedDigest(harness.store, { content: conclusion, revertCommitSha: 'revert-after-commit', at: harness.clock.now() });
+
+  // The digest is on record as committed, and the revert still wins: the order of the two gates is the
+  // guarantee that a human removal is permanent.
+  const afterRevert = await runConsolidation(
+    { mode: 'pre_archive', agentId: 'agent-1', vaultId: 'vault-1', threadId: 'thread-1', roomPath: ROOM },
+    harness.deps([{ items: [conclusion], nextCursor: null }]).deps,
+  );
+  assert.deepEqual(afterRevert.outcomes.map((outcome) => outcome.disposition), ['skipped_reverted']);
+  assert.match(afterRevert.outcomes[0]!.detail, /revert-after-commit/);
+  assert.equal(harness.wiki.written.length, 1);
+});
+
+test('consolidation: one conclusion in two vaults is two revisions, not a duplicate', async () => {
+  const harness = createConsolidationHarness();
+  const conclusion = candidateOf({ claim: 'the same conclusion in two vaults' });
+  const run = (vaultId: string) =>
+    runConsolidation({ mode: 'nightly', agentId: 'agent-1', vaultId, roomPath: ROOM }, harness.deps([{ items: [conclusion], nextCursor: null }]).deps);
+
+  const first = await run('vault-1');
+  const second = await run('vault-2');
+  assert.deepEqual(first.outcomes.map((outcome) => outcome.disposition), ['committed']);
+  assert.deepEqual(second.outcomes.map((outcome) => outcome.disposition), ['committed'], 'another vault is another revision');
+  assert.notEqual(first.outcomes[0]!.operationKey, second.outcomes[0]!.operationKey);
+  assert.equal(harness.wiki.written.length, 2);
+  assert.deepEqual(harness.wiki.written.map((request) => request.vaultId), ['vault-1', 'vault-2']);
+
+  // Within one vault the same conclusion is still a duplicate.
+  const again = await run('vault-1');
+  assert.deepEqual(again.outcomes.map((outcome) => outcome.disposition), ['skipped_duplicate']);
+  assert.equal(harness.wiki.written.length, 2);
+});
+
+test('consolidation: a candidate carrying its own hash is refused at the pipeline door too', async () => {
+  const harness = createConsolidationHarness();
+  const content = candidateOf({ claim: 'a candidate that brought its own digest' });
+  for (const field of ['digest', 'contentDigest', 'hash', 'payloadHash'] as const) {
+    const smuggled = { ...content, [field]: 'deadbeef' } as unknown as DistilledCandidate;
+    await assert.rejects(
+      runConsolidation(
+        { mode: 'nightly', agentId: 'agent-1', vaultId: 'vault-1', roomPath: ROOM },
+        harness.deps([{ items: [smuggled], nextCursor: null }]).deps,
+      ),
+      isConsolidationCode('INVALID_INPUT'),
+      `a candidate with ${field} must be refused`,
+    );
+  }
+  assert.equal(harness.wiki.written.length, 0);
 });
 
 test('consolidation: a single-thread distillation must name its thread', async () => {
@@ -473,7 +537,7 @@ test('consolidation: a transient or uncertain write holds the cursor and is repl
   assert.equal(first.cursor, null);
   assert.equal(transientHarness.store.getCursor('agent-1', 'vault-1'), null);
   assert.deepEqual(first.outcomes.map((outcome) => outcome.disposition), ['transient_error']);
-  assert.equal(first.pending!.operationKey, consolidationOperationKey(first.outcomes[0]!.digest));
+  assert.equal(first.pending!.operationKey, consolidationOperationKey('vault-1', first.outcomes[0]!.digest));
   assert.equal(first.pending!.cursor, null);
   assert.equal(transientWiki.written.length, 0);
 
@@ -574,11 +638,13 @@ test('notification: the three tiers cover the whole vocabulary and every interru
     assert.equal(DEFAULT_TIER_BY_EVENT_TYPE[type] !== undefined, true, `no default tier for ${type}`);
   }
   assert.equal(new Set(matrix.map(([event]) => event.type)).size, NOTIFICATION_EVENT_TYPES.length);
-  assert.equal(
-    INTERRUPT_EVENT_TYPES.length + DIGEST_EVENT_TYPES.length + SILENT_EVENT_TYPES.length,
-    NOTIFICATION_EVENT_TYPES.length,
-    'the three classes must partition the vocabulary',
-  );
+  // The three classes partition the vocabulary: no type is missing, none is listed twice, and the
+  // default tier table covers exactly the same set.
+  const classes = [INTERRUPT_EVENT_TYPES, DIGEST_EVENT_TYPES, SILENT_EVENT_TYPES];
+  const union = new Set(classes.flat());
+  assert.deepEqual([...union].sort(), [...NOTIFICATION_EVENT_TYPES].sort(), 'the classes must cover the vocabulary');
+  assert.equal(union.size, classes.flat().length, 'a type may belong to exactly one class');
+  assert.deepEqual(Object.keys(DEFAULT_TIER_BY_EVENT_TYPE).sort(), [...NOTIFICATION_EVENT_TYPES].sort());
 
   // The two conditional interrupts are reports until their condition is declared.
   assert.equal(classifyNotification(eventOf({ type: 'ready_delivery' })), 'digest');
@@ -677,6 +743,16 @@ test('notification: one key with one canonical body is one record, and another b
     () => harness.router.enqueueNotification({ dedupeKey: 'key-1', recipientKey: 'owner', event: eventOf({ type: 'task_completed' }), payload: { a: 2 } }),
     isNotificationCode('NOTIFICATION_KEY_CONFLICT'),
   );
+  // A key that names another recipient or another event is a conflict, not a duplicate: returning the
+  // stored record would hand the caller something it did not ask for.
+  assert.throws(
+    () => harness.router.enqueueNotification({ dedupeKey: 'key-1', recipientKey: 'teammate', event: eventOf({ type: 'task_completed' }), payload: { a: 1, b: 2 } }),
+    isNotificationCode('NOTIFICATION_KEY_CONFLICT'),
+  );
+  assert.throws(
+    () => harness.router.enqueueNotification({ dedupeKey: 'key-1', recipientKey: 'owner', event: eventOf({ type: 'critical_persistence_failure' }), payload: { a: 1, b: 2 } }),
+    isNotificationCode('NOTIFICATION_KEY_CONFLICT'),
+  );
   const override = { dedupeKey: 'key-2', recipientKey: 'owner', event: eventOf({ type: 'task_completed' }), payload: {}, payloadHash: 'deadbeef' };
   assert.throws(
     () => harness.router.enqueueNotification(override as unknown as NotificationEnqueueInput),
@@ -708,6 +784,11 @@ test('notification: one open circuit announces once per epoch and every repeat i
   // A new epoch is a new announcement, and so is another circuit's open.
   assert.equal(harness.router.enqueueNotification({ dedupeKey: 'open-2', recipientKey: 'owner', event: eventOf({ type: 'breaker_opened', scopeKey: 'scope-a', breakerEpoch: 8 }), payload: {} }).status, 'queued');
   assert.equal(harness.router.enqueueNotification({ dedupeKey: 'open-3', recipientKey: 'owner', event: eventOf({ type: 'breaker_opened', scopeKey: 'scope-b', breakerEpoch: 7 }), payload: {} }).status, 'queued');
+  // Reusing one key for another circuit would otherwise swallow that circuit's announcement.
+  assert.throws(
+    () => harness.router.enqueueNotification({ dedupeKey: 'open-2', recipientKey: 'owner', event: eventOf({ type: 'breaker_opened', scopeKey: 'scope-b', breakerEpoch: 8 }), payload: {} }),
+    isNotificationCode('NOTIFICATION_KEY_CONFLICT'),
+  );
 
   // A quiet-hour downgrade is a digest, not an announcement, so the epoch stays unannounced.
   const quietPolicy: NotificationPolicy = { quietHours: QUIET_HOURS_NIGHT, localMinuteOfDay: NIGHT_MINUTE };
@@ -766,6 +847,14 @@ test('notification: a digest batch packs pending digest items once, in one deter
   assert.deepEqual(bounded.batch!.itemIds, [fourth.id]);
   const rest = harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-3', windowEndAt: T0 + 13 * MINUTE });
   assert.equal(rest.status, 'empty', 'there is nothing left after the bounded brief');
+
+  // The brief covers the window that ends at `windowEndAt`, not whatever is waiting when it is called.
+  harness.clock.advance(10 * MINUTE);
+  const fifth = enqueue(harness.router, 'digest-5', eventOf({ type: 'task_completed' }));
+  const beforeWindow = harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-4', windowEndAt: T0 + 12 * MINUTE });
+  assert.equal(beforeWindow.status, 'empty', 'an item produced after the window end belongs to the next brief');
+  const afterWindow = harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-5', windowEndAt: T0 + 30 * MINUTE });
+  assert.deepEqual(afterWindow.batch!.itemIds, [fifth.id]);
 });
 
 test('notification: a batch transitions only along legal edges, and an uncertain send waits for reconciliation', () => {
@@ -776,30 +865,29 @@ test('notification: a batch transitions only along legal edges, and an uncertain
   assert.deepEqual(committed.batch!.itemIds, [first.id, second.id]);
 
   // A confirmed failure delivered nothing, so the items are released for the next brief.
-  const failed = harness.router.markBatchFailed('brief-f', { reason: 'the sender refused' });
+  const failed = harness.router.markBatchFailed('brief-f');
   assert.equal(failed.status, 'failed');
   assert.equal(harness.store.getNotification(first.id)!.status, 'pending');
   assert.equal(harness.store.getNotification(first.id)!.batchKey, null);
-  assert.throws(() => harness.router.markBatchFailed('brief-f', { reason: 'again' }), isNotificationCode('INVALID_BATCH_STATE'));
+  assert.throws(() => harness.router.markBatchFailed('brief-f'), isNotificationCode('INVALID_BATCH_STATE'));
   assert.throws(() => harness.router.markBatchDelivered('missing-batch'), isNotificationCode('BATCH_NOT_FOUND'));
-  assert.throws(() => harness.router.markBatchFailed('brief-f', { reason: '' }), isNotificationCode('INVALID_INPUT'));
 
   const recommitted = harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-g', windowEndAt: T0 + 2 * MINUTE });
   assert.deepEqual(recommitted.batch!.itemIds, [first.id, second.id]);
 
   // An uncertain send holds its items: they are neither delivered nor released.
-  const uncertain = harness.router.markBatchIndeterminate('brief-g', { reason: 'no answer from the channel' });
+  const uncertain = harness.router.markBatchIndeterminate('brief-g');
   assert.equal(uncertain.status, 'indeterminate');
   assert.equal(harness.store.getNotification(first.id)!.status, 'batched');
   assert.equal(harness.store.getNotification(first.id)!.batchKey, 'brief-g');
   assert.equal(harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-g', windowEndAt: T0 + 2 * MINUTE }).status, 'duplicate');
   assert.equal(harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-h', windowEndAt: T0 + 3 * MINUTE }).status, 'empty', 'held items are never swept into a new brief');
   assert.throws(() => harness.router.markBatchDelivered('brief-g'), isNotificationCode('INVALID_BATCH_STATE'));
-  assert.throws(() => harness.router.markBatchIndeterminate('brief-g', { reason: 'again' }), isNotificationCode('INVALID_BATCH_STATE'));
+  assert.throws(() => harness.router.markBatchIndeterminate('brief-g'), isNotificationCode('INVALID_BATCH_STATE'));
   assert.throws(() => harness.router.reconcileBatch('brief-g', { outcome: 'maybe' as unknown as 'delivered' }), isNotificationCode('INVALID_INPUT'));
 
   // Delivery is confirmed by hand: the uncertain batch becomes delivered, never blindly resent.
-  const confirmed = harness.router.reconcileBatch('brief-g', { outcome: 'delivered', receiptRef: 'receipt-1' });
+  const confirmed = harness.router.reconcileBatch('brief-g', { outcome: 'delivered' });
   assert.equal(confirmed.status, 'delivered');
   assert.equal(harness.store.getNotification(first.id)!.status, 'delivered');
   assert.equal(harness.store.getNotification(first.id)!.batchKey, 'brief-g');
@@ -810,7 +898,7 @@ test('notification: a batch transitions only along legal edges, and an uncertain
   const third = enqueue(harness.router, 'transition-3', eventOf({ type: 'task_completed' }));
   const uncertainAgain = harness.router.commitDigestBatch({ recipientKey: 'owner', batchKey: 'brief-i', windowEndAt: T0 + 5 * MINUTE });
   assert.deepEqual(uncertainAgain.batch!.itemIds, [third.id]);
-  harness.router.markBatchIndeterminate('brief-i', { reason: 'lost' });
+  harness.router.markBatchIndeterminate('brief-i');
   const released = harness.router.reconcileBatch('brief-i', { outcome: 'not_delivered' });
   assert.equal(released.status, 'released');
   assert.equal(harness.store.getNotification(third.id)!.status, 'pending');
@@ -824,11 +912,17 @@ test('notification: a batch transitions only along legal edges, and an uncertain
 
 test('notification: the two new modules carry no retired vocabulary, no timer and no hardcoded copy', () => {
   const retired = ['episode_fts', 'episode', 'execution_mode', 'setTimeout', 'setInterval', 'token_bucket', 'tokenBuckets', 'bucket_count', 'buckets', 'twelve_bucket'];
+  // CJK ideographs, extension A, compatibility ideographs, CJK punctuation, fullwidth forms, kana and
+  // Hangul: the guard must not be narrower than the red line it stands for.
+  const nonLatinCopy = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
   for (const relative of ['../service/consolidation.ts', '../service/notification-routing.ts']) {
     const source = readFileSync(new URL(relative, import.meta.url), 'utf8');
     for (const token of retired) assert.equal(source.includes(token), false, `${relative} must not mention ${token}`);
-    assert.equal(/[\u4e00-\u9fff]/.test(source), false, `${relative} must not carry hardcoded CJK copy`);
+    assert.equal(nonLatinCopy.test(source), false, `${relative} must not carry hardcoded non-Latin copy`);
   }
+  // The retired memory module must not exist at all, with or without a table behind it.
+  const retiredModule = new URL('../service/episodes.ts', import.meta.url);
+  assert.equal(existsSync(retiredModule), false, 'no memory table module may be added');
   const consolidationSource = readFileSync(new URL('../service/consolidation.ts', import.meta.url), 'utf8');
   assert.equal(consolidationSource.includes('Date.now'), false, 'the consolidation pipeline reads only the injected clock');
 });

@@ -5,11 +5,18 @@
 // already keeps through a narrow read-only cursor port, so a later wave can wire it to SQLite
 // without this module changing shape.
 //
-// Four gates run in a fixed order -- path and lock guards, provenance taint, evidence counting, the
-// manual-revert registry -- and then exactly one write through an idempotent commit port. Every gate
-// that cannot be satisfied from the server-frozen facts fails closed: the conclusion is reported,
-// never written. The outcome vocabulary is the machine-readable contract, so the messages below are
-// developer-facing English and this module needs no text catalog.
+// The gates run in one fixed order, and the order is the safety property: the path, lock and room
+// guards first, then the manual-revert registry (which outranks the duplicate shortcut, so a reverted
+// conclusion can never answer "already committed"), then the duplicate shortcut, then provenance
+// taint and finally evidence counting. Only a conclusion that passes all of them reaches exactly one
+// write through an idempotent commit port. Every gate that cannot be satisfied from the server-frozen
+// facts fails closed: the conclusion is reported, never written. The outcome vocabulary is the
+// machine-readable contract, so the messages below are developer-facing English and this module needs
+// no text catalog.
+//
+// The human-lock guard judges the text this pipeline would write, since the reader hands it
+// candidates rather than pages; a commit port that merges into an existing page must refuse to touch
+// a locked region of that page itself.
 //
 // Time is always the injected `clock`; there is no timer here. A cursor advances only when the whole
 // batch reached a deterministic terminal state, so a crash between the write and the bookkeeping
@@ -69,17 +76,6 @@ export function isConsolidationMode(value: unknown): value is ConsolidationMode 
   return typeof value === 'string' && (CONSOLIDATION_MODES as readonly string[]).includes(value);
 }
 
-export const CANDIDATE_KINDS = [
-  'owner_decision',
-  'owner_preference',
-  'fact',
-  'pitfall',
-  'convention',
-  'procedure',
-] as const;
-
-export type CandidateKind = (typeof CANDIDATE_KINDS)[number];
-
 // Kinds that rest on the owner's own decision or preference: one real owner fact satisfies the
 // evidence gate, because the owner's meaning has to survive intact and on time.
 export const OWNER_CANDIDATE_KINDS = ['owner_decision', 'owner_preference'] as const;
@@ -87,6 +83,12 @@ export const OWNER_CANDIDATE_KINDS = ['owner_decision', 'owner_preference'] as c
 // Kinds the agent distilled by itself. A hallucination has to survive independent corroboration,
 // and the same run or message never counts twice.
 export const AUTO_CANDIDATE_KINDS = ['fact', 'pitfall', 'convention', 'procedure'] as const;
+
+// The one vocabulary, derived from the two classes so a kind cannot be listed here and classified
+// nowhere, and so the partition is the definition rather than a claim about it.
+export const CANDIDATE_KINDS = [...OWNER_CANDIDATE_KINDS, ...AUTO_CANDIDATE_KINDS] as const;
+
+export type CandidateKind = (typeof CANDIDATE_KINDS)[number];
 
 export function isOwnerCandidateKind(kind: CandidateKind): boolean {
   return (OWNER_CANDIDATE_KINDS as readonly string[]).includes(kind);
@@ -114,17 +116,14 @@ export interface SourceRef {
 }
 
 export interface EvidenceRef extends SourceRef {
-  // Where inside the same source the excerpt came from. It is kept for human traceability and never
-  // counts: two excerpts of one run are one piece of evidence.
-  readonly excerptId?: string | null;
   // The provenance the server froze for this fact. It is never read out of a claim, a body or a
   // receipt, which is why a self-declared origin cannot wash anything.
   readonly origin: Origin;
 }
 
-// The one identity a source reference is deduped and counted under: `(kind, sourceId)`. Everything
-// else -- an excerpt, a quote, a line number -- collapses into this key, so the same run cannot be
-// cited twice to reach the automatic threshold, and a re-read of one fact is one fact.
+// The one identity a source reference is deduped and counted under: `(kind, sourceId)`. A quote, an
+// excerpt, a line number collapses into this key, so the same run cannot be cited twice to reach the
+// automatic threshold, and a re-read of one fact is one fact.
 export function sourceRefKey(ref: SourceRef): string {
   return `${ref.kind}:${ref.sourceId}`;
 }
@@ -262,8 +261,9 @@ function sha256Hex(input: string): string {
 
 // A caller cannot hand in its own hash: the digest is the calendar of every conclusion the pipeline
 // has seen, and a caller-chosen value would let a conclusion escape the revert registry or collide
-// with a committed one. Extra hash-shaped fields are refused by name at runtime, since a caller that
-// reached here through untyped data would otherwise have them silently ignored.
+// with a committed one. Both this function and the pipeline refuse extra hash-shaped fields by name
+// at runtime, since a caller that reached them through untyped data would otherwise have them
+// silently ignored.
 const FORBIDDEN_DIGEST_FIELDS = ['digest', 'contentDigest', 'hash', 'payloadHash'] as const;
 
 export function computeCandidateDigest(content: CandidateContent): string {
@@ -283,11 +283,15 @@ export function computeCandidateDigest(content: CandidateContent): string {
   return sha256Hex(JSON.stringify(['tycho:consolidation:digest:1', targetPath, kind, claim, body]));
 }
 
-export function consolidationOperationKey(contentDigest: string): string {
+// The digest is the identity of a conclusion's content; the operation key adds the vault it is
+// written into, because the same page path and text in two vaults are two different revisions and
+// the commit port claims one write per key.
+export function consolidationOperationKey(vaultId: string, contentDigest: string): string {
+  requireNonEmptyString(vaultId, 'vaultId');
   if (typeof contentDigest !== 'string' || !/^[0-9a-f]{64}$/.test(contentDigest)) {
     throw invalidInput('an operation key is derived from a sha-256 content digest', { field: 'contentDigest' });
   }
-  return `consolidate:${sha256Hex(`tycho:consolidation:operation:1|${contentDigest}`)}`;
+  return `consolidate:${sha256Hex(`tycho:consolidation:operation:1|${vaultId}|${contentDigest}`)}`;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -361,6 +365,9 @@ export const SUBMISSION_STATUSES = ['committed', 'transient_error', 'indetermina
 export type SubmissionStatus = (typeof SUBMISSION_STATUSES)[number];
 
 export interface SubmissionRecord {
+  // One vault's copy of the conclusion. The vault is part of the identity: a write into another
+  // vault is another revision, not a duplicate of this one.
+  readonly vaultId: string;
   readonly digest: string;
   readonly operationKey: string;
   readonly targetPath: string;
@@ -370,6 +377,8 @@ export interface SubmissionRecord {
   readonly at: number;
 }
 
+// A manual revert is the owner's statement about a conclusion, so the registry is keyed by the
+// content digest alone and holds across every mode and every vault that would reach it first.
 export interface RevertedDigestRecord {
   readonly digest: string;
   readonly revertCommitSha: string;
@@ -383,7 +392,7 @@ export function consolidationCursorKey(agentId: string, vaultId: string): string
 export interface ConsolidationStore {
   getCursor(agentId: string, vaultId: string): string | null;
   setCursor(agentId: string, vaultId: string, cursor: string): void;
-  findSubmission(digest: string): SubmissionRecord | null;
+  findSubmission(vaultId: string, digest: string): SubmissionRecord | null;
   putSubmission(record: SubmissionRecord): void;
   findRevertedDigest(digest: string): RevertedDigestRecord | null;
   putRevertedDigest(record: RevertedDigestRecord): void;
@@ -395,14 +404,15 @@ export function createMemoryConsolidationStore(): ConsolidationStore {
   const cursors = new Map<string, string>();
   const submissions = new Map<string, SubmissionRecord>();
   const reverted = new Map<string, RevertedDigestRecord>();
+  const submissionKey = (vaultId: string, digest: string): string => `${vaultId}|${digest}`;
   return {
     getCursor: (agentId, vaultId) => cursors.get(consolidationCursorKey(agentId, vaultId)) ?? null,
     setCursor: (agentId, vaultId, cursor) => {
       cursors.set(consolidationCursorKey(agentId, vaultId), cursor);
     },
-    findSubmission: (digest) => submissions.get(digest) ?? null,
+    findSubmission: (vaultId, digest) => submissions.get(submissionKey(vaultId, digest)) ?? null,
     putSubmission: (record) => {
-      submissions.set(record.digest, record);
+      submissions.set(submissionKey(record.vaultId, record.digest), record);
     },
     findRevertedDigest: (digest) => reverted.get(digest) ?? null,
     putRevertedDigest: (record) => {
@@ -474,6 +484,9 @@ export type ConsolidationDisposition = (typeof CONSOLIDATION_DISPOSITIONS)[numbe
 
 export interface ConsolidationOutcome {
   readonly disposition: ConsolidationDisposition;
+  // Developer-facing English on purpose: the machine-readable contract is `disposition` and the
+  // numbers beside it, and this module carries no text catalog.
+  readonly detail: string;
   readonly digest: string;
   readonly targetPath: string;
   readonly kind: CandidateKind;
@@ -548,13 +561,7 @@ function assertEvidenceList(raw: unknown): readonly EvidenceRef[] {
     if (!isOrigin(origin)) {
       throw invalidInput('evidence provenance must be owner, internal or external', { field: 'evidence.origin', value: origin });
     }
-    const excerptId = (entry as EvidenceRef).excerptId;
-    out.push({
-      kind,
-      sourceId,
-      excerptId: typeof excerptId === 'string' && excerptId.trim() !== '' ? excerptId : null,
-      origin,
-    });
+    out.push({ kind, sourceId, origin });
   }
   return out;
 }
@@ -587,18 +594,25 @@ interface GateOutcome {
 // order the gates run in is testable without a store or a port.
 function gateCandidate(
   candidate: DistilledCandidate,
-  options: { readonly roomPath: string | null; readonly store: ConsolidationStore; readonly at: number },
+  options: { readonly vaultId: string; readonly roomPath: string | null; readonly store: ConsolidationStore; readonly at: number },
 ): { readonly gate: GateOutcome; readonly digest: string; readonly targetPath: string; readonly kind: CandidateKind; readonly sourceRefKeys: readonly string[]; readonly evidenceDistinctCount: number; readonly ignoredOwnerOverride: boolean } {
   const kind = isCandidateKind(candidate.kind) ? candidate.kind : null;
   if (kind === null) throw invalidInput('unknown candidate kind', { field: 'kind', value: candidate.kind });
+  // The digest is computed here, so a candidate that arrives with a hash-shaped field is refused by
+  // name instead of having that field quietly ignored.
+  for (const field of FORBIDDEN_DIGEST_FIELDS) {
+    if (field in candidate) throw invalidInput('the candidate digest is computed here; a supplied hash cannot override it', { field });
+  }
   const targetPath = normalizeTargetPath(candidate.targetPath);
   const evidence = assertEvidenceList(candidate.evidence);
   const sourceRefKeys = [...new Set(evidence.map(sourceRefKey))].sort();
   const digest = computeCandidateDigest({ targetPath, kind, claim: candidate.claim, body: candidate.body });
   const confirmation = admissibleOwnerConfirmation(candidate.ownerConfirmationRef);
   const override = admissibleOwnerConfirmation(candidate.ownerOverride);
-  const carriedReference = candidate.ownerConfirmationRef != null || candidate.ownerOverride != null;
-  const ignoredOwnerOverride = carriedReference && confirmation === null && override === null;
+  // A reference that was carried but is not an admissible confirmed owner original is reported, so a
+  // caller cannot believe an override took effect when it did not.
+  const ignoredOwnerOverride =
+    (candidate.ownerConfirmationRef != null && confirmation === null) || (candidate.ownerOverride != null && override === null);
 
   const counted = evidence.filter((entry) => entry.origin !== 'external');
   const evidenceDistinctCount = new Set(counted.map(sourceRefKey)).size;
@@ -627,10 +641,11 @@ function gateCandidate(
     return decide('skipped_reverted', `reverted in ${reverted.revertCommitSha}`);
   }
 
-  // 3. Already written once, in any mode. The identity is the deterministic digest -- the same
-  //    conclusion reached by the nightly scan and by the single-thread paths is one conclusion -- and
-  //    the source references are what makes the evidence behind it countable exactly once.
-  const submission = options.store.findSubmission(digest);
+  // 3. Already written once, in this vault, by any mode. The identity is the deterministic digest --
+  //    the same conclusion reached by the nightly scan and by the single-thread paths is one
+  //    conclusion -- and the source references are what makes the evidence behind it countable
+  //    exactly once. Another vault holds another copy, not a duplicate.
+  const submission = options.store.findSubmission(options.vaultId, digest);
   if (submission !== null && submission.status === 'committed') {
     return decide('skipped_duplicate', `already committed in ${submission.operationKey}`);
   }
@@ -701,10 +716,11 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
 
   for (const candidate of page.items) {
     if (!candidate || typeof candidate !== 'object') throw invalidInput('every candidate must be an object', { field: 'items' });
-    const evaluated = gateCandidate(candidate, { roomPath, store: deps.store, at });
-    const operationKey = consolidationOperationKey(evaluated.digest);
-    const outcome = (disposition: ConsolidationDisposition, commitSha: string | null = null): ConsolidationOutcome => ({
+    const evaluated = gateCandidate(candidate, { vaultId, roomPath, store: deps.store, at });
+    const operationKey = consolidationOperationKey(vaultId, evaluated.digest);
+    const outcome = (disposition: ConsolidationDisposition, detail: string, commitSha: string | null = null): ConsolidationOutcome => ({
       disposition,
+      detail,
       digest: evaluated.digest,
       targetPath: evaluated.targetPath,
       kind: evaluated.kind,
@@ -717,7 +733,7 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
     });
 
     if (evaluated.gate.disposition !== 'committed') {
-      outcomes.push(outcome(evaluated.gate.disposition));
+      outcomes.push(outcome(evaluated.gate.disposition, evaluated.gate.detail));
       continue;
     }
 
@@ -736,6 +752,7 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
 
     if (result.status === 'committed') {
       deps.store.putSubmission({
+        vaultId,
         digest: evaluated.digest,
         operationKey,
         targetPath: evaluated.targetPath,
@@ -744,7 +761,7 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
         commitSha: result.commitSha,
         at,
       });
-      outcomes.push(outcome('committed', result.commitSha ?? null));
+      outcomes.push(outcome('committed', evaluated.gate.detail, result.commitSha ?? null));
       continue;
     }
 
@@ -752,6 +769,7 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
     // the cursor untouched: the next run replays this item with the same operation key, which the
     // port claims once, so nothing is written twice and nothing is skipped.
     deps.store.putSubmission({
+      vaultId,
       digest: evaluated.digest,
       operationKey,
       targetPath: evaluated.targetPath,
@@ -759,7 +777,7 @@ export async function runConsolidation(input: ConsolidationInput, deps: Consolid
       status: result.status,
       at,
     });
-    outcomes.push(outcome(result.status));
+    outcomes.push(outcome(result.status, typeof result.message === 'string' && result.message.trim() !== '' ? result.message : result.status));
     pending = {
       digest: evaluated.digest,
       operationKey,

@@ -7,8 +7,9 @@
 // the policy says it may.
 //
 // Quiet hours are pure arithmetic on an explicitly supplied local minute of day: this module never
-// asks the host for its timezone, and the tests never wait for a real clock. There is no timer here
-// either -- the router reads the injected clock and nothing else.
+// asks the host for its timezone, and the tests never wait for a real clock. There is no timer here:
+// the router reads the clock it was given, and a caller that omits one gets the host clock through
+// the documented default of `createOutboxRouter` -- every test injects its own.
 //
 // The outbox is a port with an in-memory reference implementation. Two rules keep it from flooding:
 // the same notification key with the same canonical payload is one record, and an open circuit's
@@ -28,40 +29,9 @@ export const NOTIFICATION_TIERS = ['silent', 'digest', 'interrupt'] as const;
 
 export type NotificationTier = (typeof NOTIFICATION_TIERS)[number];
 
-export function isNotificationTier(value: unknown): value is NotificationTier {
-  return typeof value === 'string' && (NOTIFICATION_TIERS as readonly string[]).includes(value);
-}
-
-// The closed vocabulary. A producer that needs another kind of event changes this contract instead of
-// passing a free-form string, so an unrouted event can never arrive by accident.
-export const NOTIFICATION_EVENT_TYPES = [
-  // Interrupt class: these carry a decision, a deadline, an unknown scene or an explicit ask.
-  'blocking_decision',
-  'default_timeout_escalation',
-  'breaker_opened',
-  'node_unverified_offline',
-  'ready_delivery',
-  'critical_persistence_failure',
-  // Digest class: worth telling the owner once, at the next brief, and never before.
-  'task_completed',
-  'consolidation_summary',
-  'advisory',
-  'recovery_notice',
-  'compute_pool_sleep_wake',
-  // Silent class: the ledger and the timeline only, zero pushes.
-  'heartbeat',
-  'progress',
-  'idempotent_duplicate',
-  'no_change_scan',
-  'internal_coordination',
-] as const;
-
-export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
-
-export function isNotificationEventType(value: unknown): value is NotificationEventType {
-  return typeof value === 'string' && (NOTIFICATION_EVENT_TYPES as readonly string[]).includes(value);
-}
-
+// The closed vocabulary, in one place: each class is declared once and the vocabulary and its default
+// tier are derived from the classes, so a type cannot be listed here and routed nowhere. A producer
+// that needs another kind of event changes this contract instead of passing a free-form string.
 export const INTERRUPT_EVENT_TYPES = [
   'blocking_decision',
   'default_timeout_escalation',
@@ -69,7 +39,7 @@ export const INTERRUPT_EVENT_TYPES = [
   'node_unverified_offline',
   'ready_delivery',
   'critical_persistence_failure',
-] as const satisfies readonly NotificationEventType[];
+] as const;
 
 export const DIGEST_EVENT_TYPES = [
   'task_completed',
@@ -77,7 +47,7 @@ export const DIGEST_EVENT_TYPES = [
   'advisory',
   'recovery_notice',
   'compute_pool_sleep_wake',
-] as const satisfies readonly NotificationEventType[];
+] as const;
 
 export const SILENT_EVENT_TYPES = [
   'heartbeat',
@@ -85,27 +55,27 @@ export const SILENT_EVENT_TYPES = [
   'idempotent_duplicate',
   'no_change_scan',
   'internal_coordination',
-] as const satisfies readonly NotificationEventType[];
+] as const;
 
-// The one place a default tier is written down. An event type appears exactly once.
-export const DEFAULT_TIER_BY_EVENT_TYPE: Readonly<Record<NotificationEventType, NotificationTier>> = {
-  blocking_decision: 'interrupt',
-  default_timeout_escalation: 'interrupt',
-  breaker_opened: 'interrupt',
-  node_unverified_offline: 'interrupt',
-  ready_delivery: 'interrupt',
-  critical_persistence_failure: 'interrupt',
-  task_completed: 'digest',
-  consolidation_summary: 'digest',
-  advisory: 'digest',
-  recovery_notice: 'digest',
-  compute_pool_sleep_wake: 'digest',
-  heartbeat: 'silent',
-  progress: 'silent',
-  idempotent_duplicate: 'silent',
-  no_change_scan: 'silent',
-  internal_coordination: 'silent',
-};
+export const NOTIFICATION_EVENT_TYPES = [...INTERRUPT_EVENT_TYPES, ...DIGEST_EVENT_TYPES, ...SILENT_EVENT_TYPES] as const;
+
+export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
+
+export function isNotificationEventType(value: unknown): value is NotificationEventType {
+  return typeof value === 'string' && (NOTIFICATION_EVENT_TYPES as readonly string[]).includes(value);
+}
+
+// The one place a default tier is written down, built from the classes above so the map is total by
+// construction.
+export const DEFAULT_TIER_BY_EVENT_TYPE: Readonly<Record<NotificationEventType, NotificationTier>> = buildDefaultTiers();
+
+function buildDefaultTiers(): Readonly<Record<NotificationEventType, NotificationTier>> {
+  const map = {} as Record<NotificationEventType, NotificationTier>;
+  for (const type of INTERRUPT_EVENT_TYPES) map[type] = 'interrupt';
+  for (const type of DIGEST_EVENT_TYPES) map[type] = 'digest';
+  for (const type of SILENT_EVENT_TYPES) map[type] = 'silent';
+  return map;
+}
 
 export interface NotificationEvent {
   readonly type: NotificationEventType;
@@ -340,6 +310,14 @@ function notificationIdOf(recipientKey: string, dedupeKey: string): string {
   return `ntf_${sha256Hex(`tycho:notification:id:1|${recipientKey}|${dedupeKey}`).slice(0, 32)}`;
 }
 
+// The part of an event's meaning that the payload hash cannot see. A breaker open is identified by
+// its circuit and epoch, so reusing one key for another circuit is a conflict rather than a swallowed
+// announcement.
+function eventKeyOf(event: NotificationEvent): string | null {
+  if (event.type !== 'breaker_opened') return null;
+  return `${event.scopeKey}|${event.breakerEpoch}`;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Outbox: records, batches and the store port
 // ------------------------------------------------------------------------------------------------
@@ -363,6 +341,13 @@ export interface OutboxNotificationRecord {
   readonly id: string;
   readonly dedupeKey: string;
   readonly recipientKey: string;
+  // The event this record was made from. Together with the recipient and the key it is the identity a
+  // repeated enqueue has to match, so a record can never be returned for a request it does not
+  // describe.
+  readonly eventType: NotificationEventType;
+  // The identity inside an event type that needs one (the circuit and its epoch for a breaker open);
+  // null for a type whose meaning is fully carried by the payload.
+  readonly eventKey: string | null;
   readonly tier: NotificationTier;
   readonly status: OutboxNotificationStatus;
   readonly payloadHash: string;
@@ -521,25 +506,16 @@ export interface DigestBatchResult {
   readonly batch: DigestBatchRecord | null;
 }
 
-export interface BatchFailureInput {
-  readonly reason: string;
-}
-
-export interface BatchDeliveryInput {
-  readonly receiptRef?: string | null;
-}
-
 export interface BatchReconcileInput {
   readonly outcome: 'delivered' | 'not_delivered';
-  readonly receiptRef?: string | null;
 }
 
 export interface OutboxRouter {
   enqueueNotification(input: NotificationEnqueueInput): NotificationEnqueueResult;
   commitDigestBatch(input: DigestBatchInput): DigestBatchResult;
-  markBatchDelivered(batchKey: string, input?: BatchDeliveryInput): DigestBatchRecord;
-  markBatchFailed(batchKey: string, input: BatchFailureInput): DigestBatchRecord;
-  markBatchIndeterminate(batchKey: string, input: BatchFailureInput): DigestBatchRecord;
+  markBatchDelivered(batchKey: string): DigestBatchRecord;
+  markBatchFailed(batchKey: string): DigestBatchRecord;
+  markBatchIndeterminate(batchKey: string): DigestBatchRecord;
   reconcileBatch(batchKey: string, input: BatchReconcileInput): DigestBatchRecord;
 }
 
@@ -598,11 +574,20 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalidInput('a notification payload must be a plain object', { field: 'payload' });
       const canonicalJson = canonicalPayloadJson(payload);
       const payloadHash = payloadHashOf(canonicalJson);
+      const eventKey = eventKeyOf(event);
 
-      // The key is the identity: the same key with the same canonical body is one notification, and
-      // the same key with a different body is a caller bug, not a silent replacement.
+      // The key names one notification: the same key with the same canonical body is that same
+      // notification, while a different body -- or a different recipient or event -- is a caller bug,
+      // not a silent replacement. The stored record is returned whole, so a caller never receives a
+      // record that contradicts what it asked for.
       const existing = store.findNotificationByDedupeKey(dedupeKey);
       if (existing !== null) {
+        if (existing.recipientKey !== recipientKey || existing.eventType !== event.type || existing.eventKey !== eventKey) {
+          throw new NotificationError('NOTIFICATION_KEY_CONFLICT', 'the same notification key arrived with a different recipient or event', {
+            dedupeKey,
+            field: 'recipientKey/event',
+          });
+        }
         if (existing.payloadHash === payloadHash) return { status: 'duplicate', record: existing, suppression: null };
         throw new NotificationError('NOTIFICATION_KEY_CONFLICT', 'the same notification key arrived with different content', { dedupeKey });
       }
@@ -624,6 +609,8 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
             id,
             dedupeKey,
             recipientKey,
+            eventType: event.type,
+            eventKey,
             tier,
             status: 'suppressed',
             payloadHash,
@@ -642,6 +629,8 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
         id,
         dedupeKey,
         recipientKey,
+        eventType: event.type,
+        eventKey,
         tier,
         // A silent event is logged and done; it is never waiting for a push.
         status: tier === 'silent' ? 'logged' : 'pending',
@@ -675,8 +664,11 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
         return { status: 'duplicate', batch: existing };
       }
 
+      // The brief covers the window that ends at `windowEndAt`: an item produced after it belongs to
+      // the next brief, so the batch content is decided by the window and not by when it was called.
       const waiting = store
         .listNotifications({ recipientKey, tier: 'digest', status: 'pending' })
+        .filter((record) => record.createdAt <= input.windowEndAt)
         .slice()
         .sort(compareNotificationRecords);
       const selected = maxItems === null ? waiting : waiting.slice(0, maxItems);
@@ -698,26 +690,14 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
       return { status: 'committed', batch };
     },
 
-    markBatchDelivered: (batchKey, input = {}) => {
-      const receiptRef = input.receiptRef;
-      if (receiptRef !== undefined && receiptRef !== null && typeof receiptRef !== 'string') throw invalidInput('receiptRef must be a string', { field: 'receiptRef' });
-      return transition(batchKey, 'committed', 'delivered', deliveredItems);
-    },
+    markBatchDelivered: (batchKey) => transition(batchKey, 'committed', 'delivered', deliveredItems),
 
     // A confirmed failure delivered nothing, so the items are released for a later brief. Only an
     // uncertain answer is held, because it may have reached the owner.
-    markBatchFailed: (batchKey, input) => {
-      if (!input || typeof input !== 'object') throw invalidInput('markBatchFailed needs an input object', { field: 'input' });
-      requireNonEmptyString(input.reason, 'reason');
-      return transition(batchKey, 'committed', 'failed', releasedItems);
-    },
+    markBatchFailed: (batchKey) => transition(batchKey, 'committed', 'failed', releasedItems),
 
-    markBatchIndeterminate: (batchKey, input) => {
-      if (!input || typeof input !== 'object') throw invalidInput('markBatchIndeterminate needs an input object', { field: 'input' });
-      requireNonEmptyString(input.reason, 'reason');
-      // The items stay attached to this batch: nothing is released, so nothing can be resent.
-      return transition(batchKey, 'committed', 'indeterminate', () => undefined);
-    },
+    // The items stay attached to this batch: nothing is released, so nothing can be resent.
+    markBatchIndeterminate: (batchKey) => transition(batchKey, 'committed', 'indeterminate', () => undefined),
 
     reconcileBatch: (batchKey, input) => {
       if (!input || typeof input !== 'object') throw invalidInput('reconcileBatch needs an input object', { field: 'input' });
@@ -725,8 +705,6 @@ export function createOutboxRouter(store: OutboxStore, clock: Clock = () => Date
       if (batch.status !== 'indeterminate') {
         throw new NotificationError('BATCH_NOT_INDETERMINATE', 'only an uncertain batch needs reconciliation', { batchKey, from: batch.status });
       }
-      const receiptRef = input.receiptRef;
-      if (receiptRef !== undefined && receiptRef !== null && typeof receiptRef !== 'string') throw invalidInput('receiptRef must be a string', { field: 'receiptRef' });
       if (input.outcome === 'delivered') {
         const next: DigestBatchRecord = { ...batch, status: 'delivered' };
         store.applyBatchWrite({ batch: next, items: deliveredItems(batch) });
