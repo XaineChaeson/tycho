@@ -41,10 +41,11 @@ function put(dir: string, path: string, content: string): void {
 }
 
 // A page's id is its path without the suffix, exactly as a citation names it.
-function pageMarkdown(path: string, fields: { title: string; loading?: 'resident'; projects?: string[]; body: string }): string {
+function pageMarkdown(path: string, fields: { title: string; loading?: 'resident'; projects?: string[]; status?: 'deprecated'; body: string }): string {
   return ['---', `id: ${path.replace(/\.md$/, '')}`, `title: ${fields.title}`,
     ...(fields.loading === undefined ? [] : [`loading: ${fields.loading}`]),
     ...(fields.projects === undefined ? [] : [`projects: ${JSON.stringify(fields.projects)}`]),
+    ...(fields.status === undefined ? [] : [`status: ${fields.status}`]),
     '---', '', fields.body, ''].join('\n');
 }
 
@@ -100,7 +101,7 @@ test('a pinned read answers the backlinks the live index knows, 8-character or f
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { other, published, vaultId, mine } = seeded;
   await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`],
   }, USER);
   const { tools, caller, text } = toolsOf(f.ledger, mine);
   const backlinksOf = async (cite: string): Promise<string[]> => {
@@ -123,16 +124,13 @@ test('a pinned read answers the backlinks the live index knows, 8-character or f
   assert.equal(direct.commit_sha, published);
 });
 
-test('the default material, catalog, listing and search stay at the project\u2019s own scope, whatever the legacy column holds', async (t) => {
+test('the default material, catalog, listing and search stay at the project\u2019s own scope', async (t) => {
   const f = fixture(t);
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { other, vaultId, mine } = seeded;
   await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`],
   }, USER);
-  // An older program's row: the column still exists in the ledger, and one of them carries 1. No
-  // read path asks it any more, so the default views are identical either way.
-  f.force('UPDATE wiki_grant SET read_all_rooms = 1 WHERE vault_id = ? AND project_id = ?', vaultId, mine);
   const { tools, caller, text } = toolsOf(f.ledger, mine);
 
   const material = JSON.stringify(routerWikiMaterial(f.ledger.wiki, mine));
@@ -146,8 +144,9 @@ test('the default material, catalog, listing and search stay at the project\u201
     { vaults: Record<string, unknown>[]; resident: { path: string }[] };
   assert.equal(JSON.stringify(listed).includes(`projects/${other}/`), false, '默认列表里没有别人的房间');
   assert.equal(JSON.stringify(listed).includes('env/theirs.md'), false, '默认列表里没有只给别人的共用页');
-  assert.deepEqual(listed.vaults[0]!.read_all_rooms, undefined, '授权摘要不再暴露这个开关');
   assert.deepEqual(listed.vaults[0]!.path_prefixes, ['env/', 'global/', `projects/${mine}/`], '默认范围改为说清楚它是默认范围');
+  // The retired per-grant room switch is not part of the projection any more.
+  assert.equal('read_all_rooms' in listed.vaults[0]!, false, '授权摘要不再暴露已退役的开关');
 
   const plain = text(await callLibrary(tools, 'search_wiki', { query: '别人的秘密' }, caller, ['read']));
   assert.equal(plain.includes(`projects/${other}/`), false, '默认检索不进别人的房间');
@@ -161,7 +160,7 @@ test('a trusted turn reads, lists and searches the whole mounted vault on demand
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { other, vaultId, mine } = seeded;
   await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`],
   }, USER);
   const { tools, caller, text } = toolsOf(f.ledger, mine);
   const list = (args: Record<string, unknown>) => callLibrary(tools, 'list_wiki', args, caller, ['read']);
@@ -193,6 +192,15 @@ test('a trusted turn reads, lists and searches the whole mounted vault on demand
   assert.deepEqual(rooms.pages?.map((entry) => entry.path).sort(), [
     `projects/${mine}/ours.md`, `projects/${other}/private.md`, `projects/${other}/secret.md`,
   ], 'projects/ 覆盖两个房间');
+  // A prefix that stays inside the project's own scope is answered the same way: the caller asked
+  // for a place by name, so it always gets `pages` — on-demand pages and pages whose frontmatter
+  // names another project included — and `resident` is only the pages still in force.
+  const inScope = JSON.parse(text(await list({ vault_id: vaultId, path_prefix: 'env/' }))) as
+    { pages?: { path: string }[]; resident: { path: string }[] };
+  assert.ok((inScope.pages ?? []).some((entry) => entry.path === 'env/theirs.md'),
+    '前缀在本项目范围内也照给 pages，含点名别人的页');
+  assert.deepEqual(inScope.resident.map((entry) => entry.path).sort(), ['env/shared.md', 'env/theirs.md'],
+    'resident 按所问前缀算，点名别人的常驻页也在内');
   // A shared directory outside the project's own default range is answered the same way.
   const playbooks = await list({ vault_id: vaultId, path_prefix: 'playbooks/' });
   assert.notEqual(playbooks.isError, true, text(playbooks));
@@ -205,26 +213,64 @@ test('a trusted turn reads, lists and searches the whole mounted vault on demand
   assert.ok(byRoom.items?.some((hit) => hit.path === `projects/${other}/secret.md`), JSON.stringify(byRoom));
   assert.ok(byRoom.items!.every((hit) => hit.path.startsWith(`projects/${other}/`)), JSON.stringify(byRoom));
 
-  // Writing is not reading: another project's room is refused outright and leaves no proposal.
+  // Writing is not reading: another project's room is refused outright and leaves no commit.
   const write = await callLibrary(tools, 'write_wiki', { path: `projects/${other}/x.md`, content: '# x\n', rationale: '改' }, caller, ['read', 'write']);
   assert.equal(write.isError, true);
-  assert.match(text(write), /目录授权未覆盖路径/);
-  assert.deepEqual(f.ledger.wiki.listProposals({ vaultId }), [], '跨房间写连提议都没有生成');
+  assert.match(text(write), /不能写别的项目的房间/);
+  assert.equal(f.ledger.wiki.listCommits({ vaultId }).some((commit) => commit.paths.includes(`projects/${other}/x.md`)), false,
+    '跨房间写连提交都没有生成');
 
   // A grant revoked while Git objects are being read is checked again before the answer is returned.
   const reading = callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/projects/${other}/secret` }, caller, ['read']);
   await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`],
   }, USER);
   const revoked = await reading;
   assert.notEqual(revoked.isError, true, '授权还在，按需读整库本就放行');
+});
+
+test('an explicit path_prefix lists on-demand and retired pages, and never lets a retired one pose as resident', async (t) => {
+  // The failure this guards: a prefix answered with the resident index rather than with the pages it
+  // matches (so an on-demand page or a page whose frontmatter names another project is lost), and a
+  // retired page counted as resident context because `loading` was read without `status`.
+  const f = fixture(t);
+  const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
+  const { vaultId, mine } = seeded;
+  const repo = f.ledger.wiki.getVault(vaultId).repo_path;
+  put(repo, 'env/oncall.md', pageMarkdown('env/oncall.md', { title: '值班', body: '看告警。' }));
+  put(repo, 'env/legacy.md', pageMarkdown('env/legacy.md', { title: '老办法', loading: 'resident', status: 'deprecated', body: '不再使用。' }));
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'on-demand and retired pages in env/');
+  await f.ledger.wiki.syncVault(vaultId, USER);
+  await f.ledger.wiki.grantProject(vaultId, { project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`] }, USER);
+
+  const { tools, caller, text } = toolsOf(f.ledger, mine);
+  const list = (args: Record<string, unknown>) => callLibrary(tools, 'list_wiki', args, caller, ['read']);
+  type Listed = { pages?: { path: string; loading?: string; status: string }[]; resident: { path: string }[]; vaults: { page_count: number }[] };
+
+  const env = JSON.parse(text(await list({ vault_id: vaultId, path_prefix: 'env/' }))) as Listed;
+  assert.deepEqual(env.pages?.map((entry) => entry.path).sort(),
+    ['env/legacy.md', 'env/oncall.md', 'env/shared.md', 'env/theirs.md'],
+    '按需页与点名别人的共用页都在清单里');
+  assert.deepEqual(env.pages?.filter((entry) => entry.loading === 'on_demand').map((entry) => entry.path), ['env/oncall.md']);
+  assert.equal(env.pages?.find((entry) => entry.path === 'env/legacy.md')?.status, 'deprecated', '废弃页照实标自己的状态');
+  assert.deepEqual(env.resident.map((entry) => entry.path).sort(), ['env/shared.md', 'env/theirs.md'],
+    '废弃的常驻页不进 resident');
+  assert.equal(env.vaults[0]!.page_count, 4, '页数是这个前缀匹配到的页数');
+
+  // No prefix is the default: the project's own resident index, no page list, and no retired page.
+  const plain = JSON.parse(text(await list({ vault_id: vaultId }))) as Listed;
+  assert.equal('pages' in plain, false, '不传前缀不返回页面清单');
+  assert.deepEqual(plain.resident.map((entry) => entry.path).sort(),
+    ['env/shared.md', 'global/facts.md', `projects/${mine}/ours.md`]);
+  assert.equal(JSON.stringify(plain).includes('env/legacy.md'), false, '默认的常驻索引里没有废弃页');
 });
 
 test('a second vault this project is not mounted on stays unreadable, unsarchable, unlistable and unwritable', async (t) => {
   const f = fixture(t);
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { vaultId, mine } = seeded;
-  await f.ledger.wiki.grantProject(vaultId, { project_id: mine, path_prefixes: [], can_propose: true }, USER);
+  await f.ledger.wiki.grantProject(vaultId, { project_id: mine, path_prefixes: [] }, USER);
   // Another repository on this host, granted to nobody: a separate vault is the physical boundary
   // the owner uses for a hard privacy requirement.
   const privateRepo = join(f.dir, 'private-wiki');
@@ -254,7 +300,7 @@ test('an external inbound turn is narrowed to the project\u2019s own directories
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { other, vaultId, mine } = seeded;
   await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
+    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`],
   }, USER);
   const { tools, caller, text } = toolsOf(f.ledger, mine, 'project');
 
@@ -297,32 +343,27 @@ test('an external inbound turn is narrowed to the project\u2019s own directories
     [`projects/${mine}/ours`, `projects/${other}/secret`]);
 });
 
-test('a legacy grant row opens with no migration, and the column is neither written nor exposed', async (t) => {
+test('a grant row opens again with no migration, and saving it writes only the columns v66 declares', async (t) => {
   const f = fixture(t);
   const seeded = await seedWiki(t, f.ledger, f.dir, f.projectId);
   const { vaultId, mine } = seeded;
-  await f.ledger.wiki.grantProject(vaultId, {
-    project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
-  }, USER);
+  const grant = { project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`] };
+  await f.ledger.wiki.grantProject(vaultId, grant, USER);
   const { tools, caller, text } = toolsOf(f.ledger, mine);
   const readRoom = async () => (await callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/projects/${seeded.other}/secret` }, caller, ['read'])).isError !== true;
 
-  for (const legacy of [0, 1]) {
-    f.force('UPDATE wiki_grant SET read_all_rooms = ? WHERE vault_id = ? AND project_id = ?', String(legacy), vaultId, mine);
-    // Reopening the same ledger file is what an upgrade does: the row is read, not migrated.
-    const reopened = f.open();
-    assert.ok(reopened.wiki.listProjectVaults(mine).some((vault) => vault.id === vaultId), `read_all_rooms=${legacy} 的存量行照常打开`);
-    assert.equal(await readRoom(), true, `read_all_rooms=${legacy} 不影响按需读整库`);
-    // Saving the grant again does not touch the legacy column, and never exposes it.
-    await f.ledger.wiki.grantProject(vaultId, {
-      project_id: mine, path_prefixes: ['global/', 'env/', `projects/${mine}/`], can_propose: true,
-    }, USER);
-    assert.deepEqual(f.peek<{ read_all_rooms: number }>('SELECT read_all_rooms FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vaultId, mine)
-      .map((row) => row.read_all_rooms), [legacy], '运行时不再写这一列');
-    const listed = text(await callLibrary(tools, 'list_wiki', { vault_id: vaultId }, caller, ['read']));
-    assert.equal(listed.includes('read_all_rooms'), false, '对外不再暴露这个开关');
-    assert.equal((await callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/global/facts` }, caller, ['read'])).isError, undefined);
-  }
+  // Reopening the same ledger file is what an upgrade does: the row is read, not migrated.
+  const reopened = f.open();
+  assert.ok(reopened.wiki.listProjectVaults(mine).some((vault) => vault.id === vaultId));
+  assert.equal(await readRoom(), true, '按需读整库不受授权前缀限制');
+  // Saving the grant again writes exactly the columns v66 declares.
+  await f.ledger.wiki.grantProject(vaultId, grant, USER);
+  assert.deepEqual(f.peek<{ name: string }>(`SELECT name FROM pragma_table_info('wiki_grant')`).map((row) => row.name).sort(),
+    ['created_at', 'granted_by', 'path_prefixes_json', 'pinned_commit', 'project_id', 'vault_id', 'write_path_prefixes_json'],
+    '授权表只有 v66 声明的这些列');
+  const listed = text(await callLibrary(tools, 'list_wiki', { vault_id: vaultId }, caller, ['read']));
+  assert.equal(listed.includes('read_all_rooms'), false, '对外不再暴露已退役的开关');
+  assert.equal((await callLibrary(tools, 'read_wiki', { cite: `wiki:${vaultId}/global/facts` }, caller, ['read'])).isError, undefined);
 });
 
 test('the console serves pinned backlinks and uses the index for the owner\u2019s unpinned read', async (t) => {

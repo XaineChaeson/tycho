@@ -8,6 +8,9 @@
 //     wrote it, or a copy readable by other users;
 //   - a second open replaying the step, or a crash on either side of its commit leaving a ledger
 //     that is neither version.
+// The step is observed where it lands (v64), because the program has moved on: v66 retires the
+// switch and the write-policy columns the v61 step filled, and this file checks that the chain
+// still reaches the latest version with them gone.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -15,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
+import { Db, SCHEMA_VERSION, verifySnapshot, type DbHooks } from '../service/db.ts';
 
 const AT = '2026-12-20T00:00:00.000Z';
 
@@ -53,6 +56,20 @@ function v63Ledger(t: TestContext): Fixture {
   return { path, copy: join(dir, 'ledger.before-v64.db') };
 }
 
+// Opens the ledger and stops right after the step that leads to `target`, so a version the running
+// program has moved past can still be observed. A ledger already at `target` is opened by nobody:
+// there is nothing left to do, and opening the current program would migrate on.
+function openTo(path: string, target: number, hooks: DbHooks = {}): void {
+  if (Number(verifySnapshot(path).get('schema_version')) >= target) return;
+  const stop = new Error(`停在版本 ${target}`);
+  try {
+    new Db(path, false, { ...hooks, afterMigrationCommit(from) { hooks.afterMigrationCommit?.(from); if (from === target - 1) throw stop; } },
+      { log: () => {} }).close();
+  } catch (error) {
+    if (error !== stop) throw error;
+  }
+}
+
 function grantRows(file: string): Record<string, unknown>[] {
   using conn = new DatabaseSync(file, { readOnly: true });
   // `node:sqlite` hands back null-prototype rows; one plain record keeps a deep comparison about
@@ -69,7 +86,7 @@ function hasSwitchColumn(file: string): boolean {
 
 test('v63 becomes v64: one column is added, every existing grant keeps exactly what it could read', (t) => {
   const f = v63Ledger(t);
-  new Db(f.path, false).close();
+  openTo(f.path, 64);
 
   assert.ok(SCHEMA_VERSION >= 64);
   assert.equal(hasSwitchColumn(f.path), true);
@@ -93,7 +110,7 @@ test('v63 becomes v64: one column is added, every existing grant keeps exactly w
 
 test('the switch refuses a value outside its own domain', (t) => {
   const f = v63Ledger(t);
-  new Db(f.path, false).close();
+  openTo(f.path, 64);
   using conn = new DatabaseSync(f.path);
   assert.equal((conn.prepare("UPDATE wiki_grant SET read_all_rooms = 1 WHERE vault_id = 'v' AND project_id = 'p'").run() as { changes: number }).changes, 1);
   assert.throws(
@@ -106,7 +123,7 @@ test('the switch refuses a value outside its own domain', (t) => {
 
 test('the copy kept before the upgrade is a whole v63 ledger without the column', (t) => {
   const f = v63Ledger(t);
-  new Db(f.path, false).close();
+  openTo(f.path, 64);
 
   if (process.platform !== 'win32') assert.equal(statSync(f.copy).mode & 0o777, 0o600);
   assert.equal(verifySnapshot(f.copy).get('schema_version'), '63');
@@ -120,7 +137,7 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
   test(`crashing at ${stage} of the v64 step leaves a ledger the next open can finish`, (t) => {
     const f = v63Ledger(t);
     assert.throws(
-      () => new Db(f.path, false, { [stage](from: number) { if (from === 63) throw Error('injected crash'); } }),
+      () => new Db(f.path, false, { [stage](from: number) { if (from === 63) throw Error('injected crash'); } }, { log: () => {} }),
       /injected crash/,
     );
     // The step is one transaction with the version it leaves: either the column is absent under
@@ -129,19 +146,30 @@ for (const stage of ['beforeMigrationCommit', 'afterMigrationCommit'] as const) 
     assert.equal(verifySnapshot(f.path).get('schema_version'), committed ? '64' : '63');
     assert.equal(hasSwitchColumn(f.path), committed);
 
-    new Db(f.path, false).close();
-    assert.equal(verifySnapshot(f.path).get('schema_version'), String(SCHEMA_VERSION));
+    // Resuming at v64 shows the v64 shape, and going on reaches the latest version, where the
+    // switch (and the write-policy columns) are retired with the propose flow.
+    openTo(f.path, 64);
     assert.deepEqual(grantRows(f.path).filter((row) => row.read_all_rooms !== 0), []);
+    assert.equal(hasSwitchColumn(f.path), true);
+    new Db(f.path, false, {}, { log: () => {} }).close();
+    assert.equal(verifySnapshot(f.path).get('schema_version'), String(SCHEMA_VERSION));
+    assert.equal(hasSwitchColumn(f.path), false);
   });
 }
 
 test('a second open neither migrates again nor loses a value the owner set', (t) => {
   const f = v63Ledger(t);
-  new Db(f.path, false).close();
-  using conn = new DatabaseSync(f.path);
-  conn.prepare("UPDATE wiki_grant SET read_all_rooms = 1 WHERE vault_id = 'w'").run();
+  openTo(f.path, 64);
+  {
+    // Scoped: the write connection is gone before anything opens the ledger again, so a migration
+    // commit is never read through another connection's snapshot.
+    using conn = new DatabaseSync(f.path);
+    conn.prepare("UPDATE wiki_grant SET read_all_rooms = 1 WHERE vault_id = 'w'").run();
+  }
   const before = grantRows(f.path);
-  new Db(f.path, false).close();
+  openTo(f.path, 64);
   assert.deepEqual(grantRows(f.path), before);
+  new Db(f.path, false, {}, { log: () => {} }).close();
   assert.equal(verifySnapshot(f.path).get('schema_version'), String(SCHEMA_VERSION));
+  assert.equal(hasSwitchColumn(f.path), false, 'v66 把只读扩权开关一并退役');
 });

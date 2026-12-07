@@ -1,7 +1,7 @@
-// The knowledge base (Wiki): the Git-backed pages every project reads, and the rules that decide
-// which writes land at once and which wait for review. It is a place of its own, told apart from
-// the skills page; the vault, page and commit an address names are read from the query so a
-// message's badge, or a refresh on it, lands on that version of that page.
+// The knowledge base (Wiki): the Git-backed pages every project reads, written straight through,
+// with the change log that shows what landed and one revert per entry. It is a place of its own,
+// told apart from the skills page; the vault, page and commit an address names are read from the
+// query so a message's badge, or a refresh on it, lands on that version of that page.
 import { useSearchParams } from 'react-router';
 import { PageBar, PageBody, PageLead } from '@/components/page';
 import { WikiWorkspace } from '@/components/wiki-workspace';

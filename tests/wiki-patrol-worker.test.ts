@@ -113,7 +113,34 @@ function requestOf(f: Fixture, vaultId: string, locale: string, changedPageIds?:
 
 const codes = (issues: readonly WikiLintIssue[]): string[] => issues.map((issue) => issue.code);
 
-test('the read-only worker reports every rule exactly as lintVault does, in both locales', async (t) => {
+// The old main-thread patrol, kept here as the performance baseline the worker is measured
+// against: `SELECT *` drags every page's body out of the ledger and `analyseWiki` walks them on
+// this thread. The worker's whole point is that the service no longer does either.
+interface LedgerPageRow {
+  page_id: string;
+  path: string;
+  owner: string;
+  scope: string;
+  status: WikiPageStatus;
+  review_after: string | null;
+  superseded_by: string | null;
+  links_json: string;
+  body: string;
+}
+
+function mainThreadLint(f: Fixture, vaultId: string, locale: string): number {
+  const rows = f.peek<LedgerPageRow>('SELECT * FROM wiki_page WHERE vault_id = ? ORDER BY path', vaultId);
+  return analyseWiki({
+    vaultId, commit: COMMIT, indexGeneration: GENERATION, nowIso: AT, locale,
+    pages: rows.map((row) => ({
+      pageId: row.page_id, path: row.path, owner: row.owner, scope: row.scope, status: row.status,
+      reviewAfter: row.review_after, supersededBy: row.superseded_by,
+      links: JSON.parse(row.links_json) as string[],
+    })),
+  }).stats.checked_pages;
+}
+
+test('the read-only worker reports every rule exactly as the rule walk does, in both locales', async (t) => {
   const f = fixture(t);
   const vaultId = 'vault-parity';
   seedVault(f, vaultId, PAGES);
@@ -127,22 +154,21 @@ test('the read-only worker reports every rule exactly as lintVault does, in both
   for (const locale of ['zh-CN', 'en']) {
     setActiveLocale(locale);
     for (const changedPageIds of [undefined, ['beta'], ['alpha'], ['notes-other'], ['结论-1']] as const) {
-      const expected = f.ledger.wiki.lintVault(vaultId, changedPageIds);
+      const expected = analyseWiki(snapshotOf(vaultId, PAGES, locale, changedPageIds));
       const viaIndex = await runner.runFromReadonlyDb(requestOf(f, vaultId, locale, changedPageIds));
       assert.deepStrictEqual(viaIndex.issues, expected.issues, `worker issues differ (${locale}, ${changedPageIds?.join(',') ?? 'full'})`);
-      assert.equal(viaIndex.stats.checked_pages, expected.checked_pages);
+      assert.equal(viaIndex.stats.checked_pages, expected.stats.checked_pages);
       assert.equal(viaIndex.mode, expected.mode);
-      assert.equal(viaIndex.commit, expected.commit_sha);
+      assert.equal(viaIndex.commit, COMMIT);
 
       // The same walk, over page records the caller already holds, must answer identically.
       const viaSnapshot = await runner.run(snapshotOf(vaultId, PAGES, locale, changedPageIds));
       assert.deepStrictEqual(viaSnapshot.issues, expected.issues, `snapshot issues differ (${locale}, ${changedPageIds?.join(',') ?? 'full'})`);
-      assert.deepStrictEqual(analyseWiki(snapshotOf(vaultId, PAGES, locale, changedPageIds)).issues, expected.issues);
     }
 
     // An index with no pages is not an error and not a partial report.
     assert.deepStrictEqual((await runner.runFromReadonlyDb(requestOf(f, emptyVault, locale))).issues, []);
-    assert.deepStrictEqual(f.ledger.wiki.lintVault(emptyVault).issues, []);
+    assert.deepStrictEqual(analyseWiki(snapshotOf(emptyVault, [], locale)).issues, []);
   }
 
   setActiveLocale('zh-CN');
@@ -154,10 +180,10 @@ test('the read-only worker reports every rule exactly as lintVault does, in both
   assert.match(message(english.issues), /Shared page is missing/);
 
   // What each rule found, so a rule that silently stopped firing fails here and not only by
-  // agreeing with a `lintVault` that stopped firing with it.
+  // agreeing with a walk that stopped firing with it.
   setActiveLocale('zh-CN');
-  const full = f.ledger.wiki.lintVault(vaultId);
-  assert.equal(full.checked_pages, PAGES.length);
+  const full = analyseWiki(snapshotOf(vaultId, PAGES, 'zh-CN'));
+  assert.equal(full.stats.checked_pages, PAGES.length);
   assert.deepEqual([...new Set(codes(full.issues))].sort(),
     ['broken_link', 'deprecated_without_replacement', 'disputed_page', 'missing_frontmatter', 'stale_page']);
   // Three from `global/alpha.md` (an anchor, and the same unresolvable name twice: the walk does
@@ -271,7 +297,7 @@ test('an abnormally exiting worker fails only its own call, and the next call bu
 
   const next = await runner.runFromReadonlyDb(request);
   assert.equal(next.stats.scanned_pages, PAGES.length);
-  assert.deepStrictEqual(next.issues, f.ledger.wiki.lintVault(vaultId).issues);
+  assert.deepStrictEqual(next.issues, analyseWiki(snapshotOf(vaultId, PAGES, getActiveLocale())).issues);
 });
 
 test('a patrol answers only for the index it was asked about', async (t) => {
@@ -299,7 +325,7 @@ test('a patrol answers only for the index it was asked about', async (t) => {
     /wiki patrol scan failed/);
 });
 
-test('a patrol of a large vault leaves the main thread far less blocked than lintVault does', async (t) => {
+test('a patrol of a large vault leaves the main thread far less blocked than the old main-thread walk does', async (t) => {
   const f = fixture(t);
   const vaultId = 'vault-large';
   const pageCount = 1200;
@@ -315,16 +341,16 @@ test('a patrol of a large vault leaves the main thread far less blocked than lin
   const request = requestOf(f, vaultId, getActiveLocale());
   assert.equal((await runner.runFromReadonlyDb(request)).stats.scanned_pages, pageCount);
 
-  const onMainThread = await blockedWhile(() => f.ledger.wiki.lintVault(vaultId));
+  const onMainThread = await blockedWhile(() => mainThreadLint(f, vaultId, getActiveLocale()));
   const inWorker = await blockedWhile(() => runner.runFromReadonlyDb(request));
-  const report = `${pageCount} pages x ${bodyBytes} B bodies; lintVault max ${onMainThread.max.toFixed(1)}ms `
+  const report = `${pageCount} pages x ${bodyBytes} B bodies; main thread max ${onMainThread.max.toFixed(1)}ms `
     + `p95 ${onMainThread.p95.toFixed(1)}ms; worker max ${inWorker.max.toFixed(1)}ms p95 ${inWorker.p95.toFixed(1)}ms`;
   t.diagnostic(report);
 
   // The comparison is only meaningful if the main-thread path really blocked the loop, and the
   // claim is that the worker path costs the main thread less — never an absolute budget for the
   // worker, which would measure the machine rather than the change.
-  assert.ok(onMainThread.max >= 30, `lintVault did not block the loop as expected: ${report}`);
+  assert.ok(onMainThread.max >= 30, `the main-thread walk did not block the loop as expected: ${report}`);
   assert.ok(inWorker.max < onMainThread.max, `the worker path blocked the loop at least as long: ${report}`);
 });
 

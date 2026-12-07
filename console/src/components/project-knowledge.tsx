@@ -17,7 +17,6 @@ import type {
 import {
   WIKI_LOADING_LABELS,
   WIKI_PAGE_STATUS_LABELS,
-  WIKI_WRITE_POLICY_LABELS,
   parseWikiCitation,
   stripDuplicateLeadingH1,
   wikiPathRoom,
@@ -42,6 +41,12 @@ type Lead = ProjectKnowledgeAccess['lead_wiki_prefixes'][number];
 type Translate = ReturnType<typeof useI18n>['t'];
 type SourceFilter = 'all' | 'own' | 'shared';
 type OpenPage = { vault: Vault; page: ContextWikiPage };
+
+// A deprecated page is history, not part of the working set: it leaves the lists and the counts
+// below every one of them, and waits behind one disclosure per vault, where it can still be read.
+function isLive(page: ContextWikiPage): boolean {
+  return page.status !== 'deprecated';
+}
 
 const manageLink = 'text-xs font-medium text-link hover:underline';
 const CARD = 'grid min-w-0 content-start gap-1.5 rounded-lg border px-3 py-2.5';
@@ -176,14 +181,14 @@ function SummaryBand({ access, projectId }: { access: ProjectKnowledgeAccess; pr
   // when no preview has been read yet.
   const { data: preview } = useQuery({ ...projectContextPreviewQuery(projectId, { role: 'router' }), enabled: false });
   const vaults = access.wiki_vaults;
-  // The effective page count: the vault's own `page_count` when the service answered one, and the
-  // resident + on-demand lists this payload carries when it did not. Both count pages, never bases.
+  // Every count here counts live pages, the way the lists under it do: a deprecated page is
+  // history and owns its own disclosure inside the vault, never a working-set figure.
   const pages = vaults.reduce(
-    (total, vault) => total + (vault.page_count ?? vault.resident.length + vault.on_demand_pages.length),
+    (total, vault) => total + vault.resident.filter(isLive).length + vault.on_demand_pages.filter(isLive).length,
     0,
   );
-  const resident = vaults.reduce((total, vault) => total + vault.resident.length, 0);
-  const bytes = vaults.reduce((total, vault) => total + vault.resident.reduce((sum, page) => sum + page.bytes, 0), 0);
+  const resident = vaults.reduce((total, vault) => total + vault.resident.filter(isLive).length, 0);
+  const bytes = vaults.reduce((total, vault) => total + vault.resident.filter(isLive).reduce((sum, page) => sum + page.bytes, 0), 0);
   const limit = preview?.limit_bytes ?? 0;
   const percent = limit > 0 ? Math.min(100, Math.round((bytes / limit) * 100)) : null;
   return (
@@ -283,7 +288,10 @@ function OnDemandGroup({ vault, projectId, leads, onOpen }: {
   const leadSelectId = `project-wiki-lead-${vault.id}`;
   const needle = query.trim().toLowerCase();
   const lead = leadId === '' ? undefined : leads.find((entry) => entry.id === leadId);
-  const pages = vault.on_demand_pages.filter((page) => {
+  // The catalogue holds live pages only: the vault's deprecated ones wait behind that vault's own
+  // disclosure, so a filter here never has to hide one behind a page of results either.
+  const live = vault.on_demand_pages.filter(isLive);
+  const pages = live.filter((page) => {
     if (source === 'own' && !isOwnRoom(page, projectId)) return false;
     if (source === 'shared' && isOwnRoom(page, projectId)) return false;
     if (leadId !== '' && !leadCovers(lead, page.path)) return false;
@@ -292,7 +300,7 @@ function OnDemandGroup({ vault, projectId, leads, onOpen }: {
   return (
     <div className="grid min-w-0 gap-2">
       <h4 className="text-xs font-semibold text-muted-foreground">
-        {t('proj.collab.onDemandPages', { count: vault.on_demand_pages.length })}
+        {t('proj.collab.onDemandPages', { count: live.length })}
       </h4>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <Input
@@ -355,6 +363,12 @@ function VaultBlock({ vault, projectId, leads, onOpen }: {
 }) {
   const { t } = useI18n();
   const failed = vault.sync_error || vault.push_error;
+  const residentPages = vault.resident.filter(isLive);
+  const onDemandPages = vault.on_demand_pages.filter(isLive);
+  // Deprecated pages gather at the bottom, still readable, each saying what replaced it: the same
+  // one-disclosure rule the reader's tree uses, so a count here and a count there agree.
+  const deprecatedPages = [...vault.resident, ...vault.on_demand_pages].filter((page) => !isLive(page));
+  const writePrefixes = vault.write_path_prefixes;
   return (
     <section aria-label={vault.name} className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -363,30 +377,52 @@ function VaultBlock({ vault, projectId, leads, onOpen }: {
         {vault.sync_error && <Badge tone="failed">{t('proj.collab.syncError')}</Badge>}
         {vault.push_error && <Badge tone="failed">{t('proj.collab.pushError')}</Badge>}
         {!vault.effective_commit && <Badge tone="waiting">{t('know.wiki.unsynced')}</Badge>}
-        {/* The per-vault breakdown, only when the service counted both halves itself: a line that
-            could disagree with the band above it is worse than no line. */}
-        {vault.page_count === null || vault.on_demand === null ? null : (
-          <span className="text-xs text-muted-foreground sm:ml-auto">
-            {t('proj.collab.pageCounts', { total: vault.page_count, resident: vault.resident.length, demand: vault.on_demand })}
-          </span>
-        )}
+        {/* The per-vault breakdown, counted from the lists below it and never from a second
+            source: total is exactly 常驻 + 按需, so the two numbers cannot read as a contradiction. */}
+        <span className="text-xs text-muted-foreground sm:ml-auto">
+          {t('proj.collab.pageCounts', {
+            total: residentPages.length + onDemandPages.length,
+            resident: residentPages.length,
+            demand: onDemandPages.length,
+          })}
+        </span>
       </div>
 
       {/* What is injected every round, first and never folded: the owner has to see it at a glance. */}
       <div className="grid min-w-0 gap-2">
-        <h4 className="text-sm font-semibold text-foreground">{t('proj.collab.residentPages', { count: vault.resident.length })}</h4>
-        {vault.resident.length === 0 ? (
+        <h4 className="text-sm font-semibold text-foreground">{t('proj.collab.residentPages', { count: residentPages.length })}</h4>
+        {residentPages.length === 0 ? (
           <Note className="text-xs">{t('proj.collab.residentEmpty')}</Note>
         ) : (
           <ul className={CARD_GRID}>
-            {vault.resident.map((page) => (
+            {residentPages.map((page) => (
               <WikiPageCard key={page.page_id} page={page} vault={vault} projectId={projectId} strong onOpen={onOpen} />
             ))}
           </ul>
         )}
       </div>
 
-      {vault.on_demand_pages.length > 0 && <OnDemandGroup vault={vault} projectId={projectId} leads={leads} onOpen={onOpen} />}
+      {onDemandPages.length > 0 && <OnDemandGroup vault={vault} projectId={projectId} leads={leads} onOpen={onOpen} />}
+
+      {deprecatedPages.length > 0 ? (
+        <Details id={`project-wiki-deprecated-${projectId}-${vault.id}`} lazy title={t('know.wiki.deprecatedSection', { count: deprecatedPages.length })}>
+          <ul className="mt-1 grid gap-1 border-t border-border pt-2 text-xs">
+            {deprecatedPages.map((page) => (
+              <li key={page.page_id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <button
+                  type="button"
+                  title={page.path}
+                  onClick={() => onOpen(page)}
+                  className="min-w-0 text-left font-medium text-link wrap-anywhere hover:underline"
+                >
+                  {page.title}
+                </button>
+                <Badge tone="ended">{WIKI_PAGE_STATUS_LABELS.deprecated}</Badge>
+              </li>
+            ))}
+          </ul>
+        </Details>
+      ) : null}
 
       {/* Read/write facts are read once and then not again, so they wait here. A vault that failed
           to sync or push opens itself and says so in the header: silent failure is what was wrong. */}
@@ -411,21 +447,21 @@ function VaultBlock({ vault, projectId, leads, onOpen }: {
           {/* What the default scope above does *not* mean: a turn that names a page itself reaches
               the whole vault, and an external inbound turn is the one held back to the scope. */}
           <Fact label={t('proj.collab.readReach')}>{t('proj.collab.readReachValue')}</Fact>
-          <Fact label={t('proj.collab.writeAccess')}>
-            {vault.grant.can_propose ? t('proj.collab.grantedPaths') : vault.own_room_writable
-              ? t('proj.collab.ownRoom') : t('know.wiki.grantReadOnly')}
-          </Fact>
-          <Fact label={t('know.wiki.policyTitle')}>
-            <ul className="grid gap-1">
-              <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                {t('know.wiki.policyDefaultLabel')} <Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[vault.write_policy]}</Badge>
-              </li>
-              {vault.write_rules.map((rule) => (
-                <li key={rule.prefix} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <Mono>{rule.prefix}</Mono><Badge tone="plain">{WIKI_WRITE_POLICY_LABELS[rule.policy]}</Badge>
-                </li>
+          {/* The write grant: the grant's own prefix list, with this project's room tagged rather
+              than printed as its id. Empty means read-only beyond the project's own room. */}
+          <Fact label={t('know.wiki.writePrefixesLabel')}>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              {writePrefixes.length === 0 ? (
+                <>
+                  <Badge tone="plain">{t('know.wiki.grantReadOnly')}</Badge>
+                  {vault.own_room_writable && <span>{t('proj.collab.ownRoom')}</span>}
+                </>
+              ) : writePrefixes.map((prefix) => (
+                prefix.replace(/\/+$/, '') === `projects/${projectId}`
+                  ? <Badge key={prefix} tone="plain" title={prefix}>{t('proj.collab.projectRoomTag')}</Badge>
+                  : <Mono key={prefix} title={prefix}>{prefix}</Mono>
               ))}
-            </ul>
+            </div>
           </Fact>
           <Fact label={t('proj.collab.syncCommit')}>
             {vault.effective_commit

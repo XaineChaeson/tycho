@@ -142,6 +142,41 @@ export function checkSteerExecutorHardcoding(relPath: string, lines: readonly st
   return hits;
 }
 
+// The Wiki propose/approval flow and the per-vault write policy were retired in schema v66. These
+// names must not come back into live code: the DDL a fresh ledger installs, the MCP schemas, the
+// service, the CLI and the console. One entry per name, because the failure message has to say
+// which one was found.
+const RETIRED_WIKI_VOCABULARY: readonly [string, RegExp][] = [
+  ['wiki_proposal', /\bwiki_proposal\b/],
+  ['can_propose', /\bcan_propose\b|\bcanPropose\b/],
+  ['read_all_rooms', /\bread_all_rooms\b|\breadAllRooms\b/],
+  ['default_write_policy', /\bdefault_write_policy\b|\bdefaultWritePolicy\b/],
+  ['write_rules_json', /\bwrite_rules_json\b|\bwriteRules\b/],
+  ['auto_push', /\bauto_push\b|\bautoPush\b/],
+  ['write_policy', /\bwrite_policy\b|\beffective_write_policy\b/],
+  ['WikiWritePolicy', /\bWikiWritePolicy\b|\bWikiWriteGovernance\b/],
+  ['WikiProposal', /\bWikiProposal(?:Status)?\b|\bWikiApprovalResult\b/],
+  ['proposal lifecycle', /\blistProposals\b|\bapproveProposals\b|\breviewProposal\b|\bdecideProposal\b|\bproposeUpdate\b|\beffectiveWritePolicy\b/],
+];
+
+// A ledger's version history before v66 legitimately creates and alters the retired tables and
+// columns, so `service/db.ts` is scanned only up to its migration table and the historical
+// migration modules (`service/migrate-*.ts`) are their own story. Everything else — the live DDL,
+// the service, the CLI, the MCP schemas and the console — may not name any of them again.
+const MIGRATIONS_TABLE_LINE = /^\s*const MIGRATIONS: Record<number, Migration> = \{/;
+
+export function checkRetiredWikiVocabulary(relPath: string, lines: readonly string[]): Hit[] {
+  if (/^service\/migrate-[^/]+\.ts$/.test(relPath)) return [];
+  let scoped = lines;
+  if (relPath === 'service/db.ts') {
+    const at = lines.findIndex((line) => MIGRATIONS_TABLE_LINE.test(line));
+    if (at >= 0) scoped = lines.slice(0, at);
+  }
+  return RETIRED_WIKI_VOCABULARY.flatMap(([name, pattern]) =>
+    scanPattern('no-retired-wiki-vocabulary', relPath, scoped, pattern)
+      .map((hit) => ({ ...hit, snippet: `${name}: ${hit.snippet}` })));
+}
+
 const RULES: readonly RuleSpec[] = [
   // ---- Zero-tolerance rules (maxAllowed = 0) ----
   {
@@ -279,6 +314,15 @@ const RULES: readonly RuleSpec[] = [
       return [{ rule: this.id, file: rel, line: declLine + 1, snippet: lines[declLine]!.trim().slice(0, 120) }];
     },
   },
+  {
+    id: 'no-retired-wiki-vocabulary',
+    description: 'The Wiki propose/approval flow and per-vault write policy were retired in schema v66. Live DDL, service, CLI, MCP schema and console code may not name wiki_proposal, can_propose, read_all_rooms, default_write_policy, write_rules_json, auto_push or the retired TypeScript surface again; the ledger version history before v66 (service/migrate-*.ts and the migration table in service/db.ts) is the only place they may still appear.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (isTestFile(rel)) return [];
+      return checkRetiredWikiVocabulary(rel, lines);
+    },
+  },
   // ---- Monotonic ratchet rules (zero new violations permitted) ----
   {
     id: 'no-new-orchestration-executor-branch',
@@ -296,6 +340,7 @@ if (import.meta.main) {
     ...walkSources(join(ROOT, 'shared')),
     ...walkSources(join(ROOT, 'service')),
     ...walkSources(join(ROOT, 'node')),
+    ...walkSources(join(ROOT, 'cli')),
     ...walkSources(join(ROOT, 'console', 'src')),
   ];
 

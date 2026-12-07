@@ -54,7 +54,7 @@ function readJson(file: string): Record<string, unknown> | undefined {
 
 // Not fetch: its keep-alive would hold the command open for seconds after the answer.
 function call(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   port: number,
   path: string,
   token: string,
@@ -75,7 +75,7 @@ function call(
           ...(token === '' ? {} : { Authorization: `Bearer ${token}` }),
           ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
           ...options.headers,
-          ...(method === 'POST' || method === 'PUT' ? { 'Content-Length': body?.length ?? 0 } : {}),
+          ...(method === 'POST' || method === 'PUT' || method === 'PATCH' ? { 'Content-Length': body?.length ?? 0 } : {}),
           ...(body === undefined ? {} : { 'Content-Type': options.form === undefined ? 'application/json' : 'application/x-www-form-urlencoded' }),
         },
       },
@@ -183,12 +183,33 @@ export async function joinLocally(dataDir: string, asked: string, facts: NodeFac
   }
 }
 
-async function ask(method: 'GET' | 'POST', running: Running, path: string, token: string, what: string): Promise<string> {
-  const response = await call(method, running.port, path, token).catch((err: Error) => {
+async function ask(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  running: Running,
+  path: string,
+  token: string,
+  what: string,
+  options: { json?: unknown; timeoutMs?: number } = {},
+): Promise<string> {
+  const response = await call(method, running.port, path, token, {
+    ...(options.json === undefined ? {} : { json: options.json }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  }).catch((err: Error) => {
     throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
   });
   // 201 for a link, 202 for a stop that has begun.
-  if (response.status < 200 || response.status >= 300) throw new Error(`${what}失败（${response.status}）：${response.body}`);
+  if (response.status < 200 || response.status >= 300) {
+    // The service says why in its own words when it can: a refused write is the owner's business,
+    // and a status code is not an answer.
+    let message = response.body;
+    try {
+      const parsed = JSON.parse(response.body) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error !== '') message = parsed.error;
+    } catch {
+      // Keep the raw body.
+    }
+    throw new Error(`${what}失败（${response.status}）：${message}`);
+  }
   return response.body;
 }
 
@@ -221,37 +242,98 @@ export async function serviceSettings(running: Running, includeInternal = true):
 }
 
 export async function serviceSetSetting(running: Running, key: string, value: unknown): Promise<import('../service/settings.ts').SettingEntry[]> {
-  const response = await call('PUT', running.port, `/api/settings/${encodeURIComponent(key)}`, running.token, { json: { value } }).catch((err: Error) => {
-    throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
-  });
-  if (response.status < 200 || response.status >= 300) {
-    let message = response.body;
-    try {
-      const parsed = JSON.parse(response.body) as { error?: string };
-      if (typeof parsed.error === 'string' && parsed.error !== '') message = parsed.error;
-    } catch {
-      // Keep raw response body.
-    }
-    throw new Error(message);
-  }
-  return (JSON.parse(response.body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
+  const body = await ask('PUT', running, `/api/settings/${encodeURIComponent(key)}`, running.token, '写入配置', { json: { value } });
+  return (JSON.parse(body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
 }
 
 export async function serviceResetSetting(running: Running, key: string): Promise<import('../service/settings.ts').SettingEntry[]> {
-  const response = await call('DELETE', running.port, `/api/settings/${encodeURIComponent(key)}`, running.token).catch((err: Error) => {
-    throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
+  const body = await ask('DELETE', running, `/api/settings/${encodeURIComponent(key)}`, running.token, '重置配置');
+  return (JSON.parse(body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
+}
+
+// ---- The Wiki a running service keeps, as this machine's own command asks for it (cli/wiki.ts) ----
+
+// What `GET /api/wiki` answers: the vaults the service keeps, the projects a page may name, and the
+// patrol settings the console reads from the same call. The console's own Knowledge page reads that
+// call; this machine's command reads it over the same loopback token channel `tycho config` uses —
+// the Wiki is one Git worktree with one SQLite index, so a second process writing it would put the
+// index, the stream and the push schedule out of step with each other (cli/wiki.ts).
+export interface WikiAdminPage {
+  vaults: (import('../shared/wiki.ts').WikiVault & { page_count?: number; grants?: import('../shared/wiki.ts').WikiGrant[] })[];
+  projects: { id: string; name: string }[];
+  patrol: { interval_ms: number; sync_remote: boolean };
+}
+
+// One page of the Audit Feed, as the service pages it: the commits and the cursor that asks for the
+// next page of them, or null when that page reached the end (`service/http.ts`).
+export interface WikiCommitPage {
+  commits: import('../shared/wiki.ts').WikiCommit[];
+  next_cursor: string | null;
+}
+
+// What the service answers for a compensation it performed (`service/wiki.ts`).
+export interface WikiRevertResult {
+  commit: string;
+  parent_sha: string;
+  pushed: boolean;
+  push_error?: string;
+  remote_ref?: string | null;
+}
+
+export interface WikiPushResult {
+  vault: import('../shared/wiki.ts').WikiVault;
+  commit: string;
+  pushed: boolean;
+  remote_ref: string | null;
+  verified: boolean;
+}
+
+// A Wiki operation may be a Git write — the first read can create and clone the vault, a revert
+// commits, a push reaches a remote over the network — so its answer may legitimately take longer
+// than the ten seconds a settings read is given. This is this command's own patience, the way
+// cli/system.ts's timing is the commands' own, not a promise about the remote.
+const WIKI_OPERATION_TIMEOUT_MS = 120_000;
+
+const wikiAsk = (method: 'GET' | 'POST', running: Running, path: string, what: string, json?: unknown): Promise<string> =>
+  ask(method, running, path, running.token, what, {
+    ...(json === undefined ? {} : { json }),
+    timeoutMs: WIKI_OPERATION_TIMEOUT_MS,
   });
-  if (response.status < 200 || response.status >= 300) {
-    let message = response.body;
-    try {
-      const parsed = JSON.parse(response.body) as { error?: string };
-      if (typeof parsed.error === 'string' && parsed.error !== '') message = parsed.error;
-    } catch {
-      // Keep raw response body.
-    }
-    throw new Error(message);
-  }
-  return (JSON.parse(response.body) as { settings: import('../service/settings.ts').SettingEntry[] }).settings;
+
+export async function wikiAdmin(running: Running): Promise<WikiAdminPage> {
+  const body = JSON.parse(await wikiAsk('GET', running, '/api/wiki', '读取 Wiki 知识库')) as Partial<WikiAdminPage>;
+  return { vaults: body.vaults ?? [], projects: body.projects ?? [], patrol: body.patrol ?? { interval_ms: 0, sync_remote: false } };
+}
+
+export async function wikiPages(running: Running, vaultId: string): Promise<import('../shared/wiki.ts').WikiPage[]> {
+  const body = await wikiAsk('GET', running, `/api/wiki/vaults/${encodeURIComponent(vaultId)}/pages`, '读取 Wiki 页面');
+  return (JSON.parse(body) as { pages: import('../shared/wiki.ts').WikiPage[] }).pages;
+}
+
+export async function wikiCommits(
+  running: Running,
+  vaultId: string,
+  filter: { path?: string; limit?: number; cursor?: string } = {},
+): Promise<WikiCommitPage> {
+  const query = new URLSearchParams();
+  if (filter.path !== undefined) query.set('path', filter.path);
+  if (filter.limit !== undefined) query.set('limit', String(filter.limit));
+  if (filter.cursor !== undefined) query.set('cursor', filter.cursor);
+  const asked = query.toString();
+  const suffix = asked === '' ? '' : `?${asked}`;
+  const body = await wikiAsk('GET', running, `/api/wiki/vaults/${encodeURIComponent(vaultId)}/commits${suffix}`, '读取 Wiki 变更记录');
+  const page = JSON.parse(body) as Partial<WikiCommitPage>;
+  return { commits: page.commits ?? [], next_cursor: page.next_cursor ?? null };
+}
+
+export async function wikiRevertCommit(running: Running, vaultId: string, commit: string): Promise<WikiRevertResult> {
+  const body = await wikiAsk('POST', running, `/api/wiki/vaults/${encodeURIComponent(vaultId)}/revert`, '回退 Wiki 提交', { commit });
+  return JSON.parse(body) as WikiRevertResult;
+}
+
+export async function wikiPushVault(running: Running, vaultId: string): Promise<WikiPushResult> {
+  const body = await wikiAsk('POST', running, `/api/wiki/vaults/${encodeURIComponent(vaultId)}/push`, '推送 Wiki 知识库');
+  return JSON.parse(body) as WikiPushResult;
 }
 
 // Windows has no signal another process can send for a clean stop, so every system asks

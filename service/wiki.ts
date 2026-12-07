@@ -1,12 +1,15 @@
 // Git-backed LLM Wiki subsystem (end-state architecture):
 // - Registers Git Markdown Wiki vaults with pinned `published_commit` snapshots (reads directly
 //   from Git objects via `git ls-tree` / `git show <commit>:<path>`, never dirty working trees).
-// - Explicit per-project authorization (`wiki_grant`) with optional pinned commit & propose right.
+// - Explicit per-project authorization (`wiki_grant`): read scope (`path_prefixes`) and write
+//   prefixes (`write_path_prefixes`) beside the project's own room.
+// - One direct write path with four hard guardrails (write ownership, credential scan,
+//   human-locked sections, external read-only) and a page-level CAS; a repeated `operation_key`
+//   is claimed, never committed twice. Every commit lands in `wiki_commit` for the Audit Feed.
 // - Native SQLite FTS5 search index with CJK/Latin hybrid tokenization, `search_phrases`, and
 //   coverage floor (`service/search-index.ts`).
-// - Incremental lint over changed pages + 1-hop backlinks + Guardrail authority reconciliation.
-// - Safe Worker/Router proposals (`wiki_proposal`) enforcing CAS (`base_commit` + `base_mutation_version`)
-//   and hard preservation of human-locked sections (`## My Notes` / `<!-- tycho:human-locked -->`).
+// - The patrol's rule walk runs in the read-only worker (`service/wiki-patrol-worker.ts`), never on
+//   the service's main thread.
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,13 +21,12 @@ import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
-import { t } from '../shared/i18n.ts';
+import { t, getActiveLocale } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
 import {
   findViolatedHumanLockedSection,
   inheritWikiFrontmatter,
   isGitHubHttpsUrl,
-  isGlobalWikiPage,
   wikiProjectMatches,
   wikiPageReadableByProject,
   wikiPageVisibleToProject,
@@ -32,8 +34,6 @@ import {
   WIKI_BOUNDARY_FIELDS,
   WIKI_FORK_CONFLICT_MARK,
   type WikiFrontmatter,
-  type WikiWriteGovernance,
-  type WikiWritePolicy,
   normalizeWikiDefaultAccess,
   normalizeWikiPathPrefixes,
   normalizeWikiRemoteUrl,
@@ -43,8 +43,8 @@ import {
   wikiProjectReachesPath,
   withWikiFrontmatter,
   type ParsedWikiMarkdown,
-  type WikiApprovalResult,
   type WikiBoundaryField,
+  type WikiCommit,
   type WikiLoading,
   type WikiReadScope,
   type WikiWriteWarning,
@@ -56,10 +56,10 @@ import {
   type WikiPageStatus,
   type WikiPatrolReport,
   type WikiPatrolVaultResult,
-  type WikiProposal,
-  type WikiProposalStatus,
   type WikiVault,
 } from '../shared/wiki.ts';
+import { createWikiPatrolRunner, WikiPatrolStaleError } from './wiki-patrol-worker.ts';
+
 
 const MAX_NAME_CHARS = 120;
 const MAX_DESC_CHARS = 600;
@@ -81,6 +81,20 @@ const REMEMBERED_PINNED_INDEXES = 32;
 // trusting that every page is small; `PINNED_BATCH_BUFFER_BYTES` is what one chunk may hold.
 const PINNED_BATCH_PATHS = 128;
 const PINNED_BATCH_BUFFER_BYTES = 64 * 1024 * 1024;
+// How many vaults one `patrolAll` scans at once. Each patrol is a worker thread reading its own
+// vault's index, so a fleet of vaults must not become one unbounded `Promise.all`: the cap keeps
+// the machine's thread count and SQLite readers bounded whatever the fleet size.
+const PATROL_CONCURRENCY = 3;
+// The Audit Feed's page size: 50 by default, never more than 200 rows per answer.
+const COMMIT_PAGE_DEFAULT = 50;
+const COMMIT_PAGE_MAX = 200;
+// The trailer a commit carries so a retried `operation_key` can be recovered from Git when the
+// service died between the commit and the SQLite transaction that was to record it.
+const OPERATION_KEY_TRAILER = 'Tycho-Operation-Key:';
+// How far back a retried operation key looks for its own commit. A key is retried within one
+// round's lifetime, so the answer is in the last few commits; the bound is what keeps the search
+// from becoming a history walk.
+const OPERATION_KEY_SEARCH_DEPTH = 200;
 
 const SECRET_PATTERNS: { pattern: RegExp; what: string }[] = [
   { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: '私钥' },
@@ -282,7 +296,6 @@ interface VaultRow {
   repo_path: string;
   remote_url: string | null;
   branch: string;
-  auto_push: number;
   default_access: string | null;
   default_path_prefixes_json: string | null;
   published_commit: string | null;
@@ -294,8 +307,6 @@ interface VaultRow {
   last_patrol_issues: number | null;
   last_patrol_summary: string | null;
   is_default: number;
-  default_write_policy: string;
-  write_rules_json: string;
 }
 
 interface GrantRow {
@@ -303,9 +314,22 @@ interface GrantRow {
   project_id: string;
   created_at: string;
   pinned_commit: string | null;
-  can_propose: number;
   path_prefixes_json: string | null;
+  write_path_prefixes_json: string | null;
   granted_by: string;
+}
+
+interface CommitRow {
+  vault_id: string;
+  commit_sha: string;
+  parent_sha: string | null;
+  at: string;
+  actor_ref: string;
+  origin: string;
+  operation_key: string | null;
+  reverts_sha: string | null;
+  summary: string;
+  paths_json: string;
 }
 
 interface PageRow {
@@ -336,29 +360,6 @@ interface PageRow {
 
 type PageIdentity = Pick<PageRow, 'vault_id' | 'page_id' | 'path' | 'content_sha256' | 'commit_sha' | 'loading' | 'projects_json' | 'machines_json'>;
 
-interface ProposalRow {
-  id: string;
-  created_at: string;
-  vault_id: string;
-  project_id: string | null;
-  page_id: string;
-  path: string;
-  proposed_by: string;
-  source: string;
-  base_commit: string;
-  base_mutation_version: number;
-  branch_name: string | null;
-  title: string;
-  summary: string;
-  new_content: string;
-  rationale: string;
-  status: WikiProposalStatus;
-  status_reason: string | null;
-  decided_at: string | null;
-  decided_by: string | null;
-  applied_commit: string | null;
-}
-
 function parsePrefixJson(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -378,7 +379,6 @@ const baseVault = (row: VaultRow): WikiVault => ({
   repo_path: row.repo_path,
   remote_url: row.remote_url ?? null,
   branch: row.branch,
-  auto_push: row.auto_push === 1,
   default_access: row.default_access === 'all_projects' ? 'all_projects' : 'granted_only',
   default_path_prefixes: parsePrefixJson(row.default_path_prefixes_json),
   published_commit: row.published_commit,
@@ -392,28 +392,27 @@ const baseVault = (row: VaultRow): WikiVault => ({
   is_default: row.is_default === 1,
 });
 
-// The ordered directory rules a vault's writes follow, as its column holds them.
-function parseWriteRules(raw: string | null): { prefix: string; policy: WikiWritePolicy }[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as { prefix?: unknown; policy?: unknown }[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((rule) => typeof rule?.prefix === 'string' && rule.prefix
-      ? [{ prefix: rule.prefix, policy: rule.policy === 'auto_commit' ? 'auto_commit' as const : 'propose' as const }]
-      : []);
-  } catch {
-    return [];
-  }
-}
-
 const grantOf = (row: GrantRow): WikiGrant => ({
   vault_id: row.vault_id,
   project_id: row.project_id,
   created_at: row.created_at,
   pinned_commit: row.pinned_commit,
-  can_propose: row.can_propose === 1,
+  write_path_prefixes: parsePrefixJson(row.write_path_prefixes_json),
   path_prefixes: parsePrefixJson(row.path_prefixes_json),
   granted_by: row.granted_by,
+});
+
+const commitOf = (row: CommitRow): WikiCommit => ({
+  vault_id: row.vault_id,
+  commit_sha: row.commit_sha,
+  parent_sha: row.parent_sha ?? null,
+  at: row.at,
+  actor_ref: row.actor_ref,
+  origin: row.origin,
+  operation_key: row.operation_key ?? null,
+  reverts_sha: row.reverts_sha ?? null,
+  summary: row.summary,
+  paths: JSON.parse(row.paths_json) as string[],
 });
 
 const basePage = (row: PageRow): WikiPage => ({
@@ -438,8 +437,6 @@ const basePage = (row: PageRow): WikiPage => ({
   dirty: row.dirty === 1,
   updated_at: row.updated_at,
 });
-
-const proposalOf = (row: ProposalRow): WikiProposal => ({ ...row });
 
 export interface WikiSearchHit {
   vault_id: string;
@@ -484,26 +481,7 @@ export interface WikiOptions {
   githubToken?: () => string | null;
 }
 
-interface PolicyInput { defaultWritePolicy?: unknown; writeRules?: unknown }
-
-type CreateVaultInput = PolicyInput & { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; auto_push?: unknown; default_access?: unknown; default_path_prefixes?: unknown; is_default?: unknown; autoSync?: boolean };
-
-function parsePolicy(input: PolicyInput, current: WikiWriteGovernance): WikiWriteGovernance {
-  const policyOf = (value: unknown): WikiWritePolicy => {
-    if (value !== 'propose' && value !== 'auto_commit') throw new InputError('Wiki 写策略只能选 propose 或 auto_commit');
-    return value;
-  };
-  const defaultWritePolicy = input.defaultWritePolicy === undefined ? current.defaultWritePolicy : policyOf(input.defaultWritePolicy);
-  if (input.writeRules === undefined) return { defaultWritePolicy, writeRules: current.writeRules };
-  if (!Array.isArray(input.writeRules)) throw new InputError('Wiki 写规则需要目录前缀与策略列表');
-  const writeRules = input.writeRules.map(rule => {
-    if (!rule || typeof rule.prefix !== 'string') throw new InputError('Wiki 写规则缺少目录前缀');
-    const prefixes = normalizeWikiPathPrefixes([rule.prefix]);
-    if (prefixes.length !== 1) throw new InputError('Wiki 写规则需要具体前缀，全库请设置默认策略');
-    return { prefix: prefixes[0]!, policy: policyOf(rule.policy) };
-  });
-  return { defaultWritePolicy, writeRules };
-}
+type CreateVaultInput = { name: unknown; repo_path?: unknown; remote_url?: unknown; branch?: unknown; description?: unknown; default_access?: unknown; default_path_prefixes?: unknown; is_default?: unknown; autoSync?: boolean };
 
 function requiresWikiBoundary(path: string): boolean {
   return wikiPathRoom(path) === null && !path.startsWith('raw/') && !/(?:^|\/)(schema|index|log|readme)\.md$/i.test(path);
@@ -538,10 +516,35 @@ function normalizeWikiBoundary(path: string, parsed: ParsedWikiMarkdown, old: Pa
 
 type UpdateInput = {
   vault_id: unknown; project_id?: string | null; path: unknown; new_content: unknown; rationale?: unknown;
-  base_commit?: unknown; base_mutation_version?: unknown; base_content_sha256?: unknown; proposed_by: string; source: string;
+  base_commit?: unknown; base_blob?: unknown; base_mutation_version?: unknown; base_content_sha256?: unknown;
+  operation_key?: unknown; request_id?: unknown; read_scope?: unknown; proposed_by?: string; source?: string;
 };
-type ProposalDecision = { action: 'approve' | 'reject'; reason?: string };
 const wikiAuthor = ['-c', 'user.name=Tycho Wiki', '-c', 'user.email=tycho@local'];
+
+// The write a caller asked for, once every guardrail has passed: the bytes that will be committed,
+// the page identity the index will carry, and the CAS/audit facts the commit records.
+interface PreparedWrite {
+  content: string;
+  // The bytes the page holds at HEAD right now, null when the page does not exist there yet.
+  raw: string | null;
+  parsed: ParsedWikiMarkdown;
+  base: string;
+  pageVersion: number;
+  warnings?: WikiWriteWarning[];
+}
+
+// What one accepted write answers with: the commit it made, the page it touched and the operation
+// key it was claimed under. There is no second shape — a write always commits.
+export interface WikiWriteResult {
+  status: 'applied';
+  vault_id: string;
+  commit: string;
+  page_id: string;
+  path: string;
+  title: string;
+  operation_key: string | null;
+  warnings?: WikiWriteWarning[];
+}
 
 export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOptions = {}) {
   let ftsIndex: FtsIndex | null = null;
@@ -552,6 +555,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   const pushTurns = new Map<string, NodeJS.Immediate>();
   const pushesInFlight = new Map<string, Promise<unknown>>();
   const background = new AbortController();
+  // One runner for this service's whole life: every patrol's rule walk happens in a worker thread.
+  const patrolRunner = createWikiPatrolRunner();
 
   function queued<T>(key: string, execute: () => T | Promise<T>): Promise<T> {
     const current = (commitQueues.get(key) ?? Promise.resolve()).then(() => {
@@ -587,13 +592,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return { ...basePage(row), ...metadata(row) };
   }
 
-  function governance(row: VaultRow): WikiWriteGovernance {
-    return { defaultWritePolicy: row.default_write_policy === 'auto_commit' ? 'auto_commit' : 'propose',
-      writeRules: parseWriteRules(row.write_rules_json) };
-  }
-
-  function vaultOf(row: VaultRow): WikiVault & WikiWriteGovernance {
-    return { ...baseVault(row), ...governance(row) };
+  function vaultOf(row: VaultRow): WikiVault {
+    return baseVault(row);
   }
 
   function docKey(vaultId: string, pageId: string): string {
@@ -924,19 +924,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       pages.push({ path, parsed, digest, prev, unchangedLegacyBlob });
     }
     syncOpts.signal?.throwIfAborted();
-    // A proposal's immutable base commit supplies its original blob, even when the index has
-    // moved through other versions or the competing edit introduced a different page ID.
-    const touchedPaths = changedPaths && new Set(changedPaths);
-    const pending = db.all<Pick<ProposalRow, 'id' | 'path' | 'base_commit'>>(
-      "SELECT id, path, base_commit FROM wiki_proposal WHERE vault_id = ? AND status = 'pending'", vault.id,
-    );
-    const conflicts: typeof pending = [];
-    for (const prop of pending) {
-      if (touchedPaths && !touchedPaths.has(prop.path)) continue;
-      const base = await pageBlob(vault.repo_path, prop.base_commit, prop.path);
-      if (base !== await pageEntry(vault.repo_path, commit, prop.path)) conflicts.push(prop);
-    }
-    syncOpts.signal?.throwIfAborted();
     const previousMark = ftsIndex ? indexMark() : '';
     write(() => {
       syncOpts.onPublished?.();
@@ -962,7 +949,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         } else if (prev.content_sha256 !== digest || prev.path !== relPath || prev.commit_sha !== commit
           || prev.owner !== parsed.owner || prev.scope !== parsed.scope) {
           // Earlier v60 indexes hashed Git output after trimEnd(). Upgrade their digest without
-          // invalidating open proposals when the immutable Git blob is still identical.
+          // counting a version bump when the immutable Git blob is still identical.
           const contentChanged = prev.content_sha256 !== digest && !unchangedLegacyBlob;
           const nextVersion = prev.mutation_version + Number(contentChanged);
           db.run(
@@ -989,11 +976,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         }
       }
 
-      for (const prop of conflicts) {
-        db.run("UPDATE wiki_proposal SET status = 'stale', status_reason = ? WHERE id = ? AND status = 'pending'",
-          pageConflict(prop.path), prop.id);
-      }
-
       db.run(
         'UPDATE wiki_vault SET published_commit = ?, last_synced_at = ?, sync_error = NULL, updated_at = ? WHERE id = ?',
         commit, at, at, vault.id,
@@ -1014,7 +996,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       ftsWatermark = indexMark();
     }
     const changed = [...added, ...updated];
-    const lint = lintVault(vault.id, changed.length > 0 ? changed : undefined);
+    // The rule walk runs in the read-only worker, never on this thread. A walk whose index moved
+    // under it is dropped rather than reported against the wrong commit.
+    const lint = await lintInWorker(vault.id, changed.length > 0 ? changed : undefined)
+      ?? { vault_id: vault.id, commit_sha: commit, mode: changed.length > 0 ? 'incremental' as const : 'full' as const,
+        checked_pages: 0, issues: [] };
     return {
       vault: vaultOf(requireVault(vault.id)),
       commit,
@@ -1026,8 +1012,21 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     };
   }
 
-  // Pushes local `vault.branch` commits to configured `remote_url` using Tycho's ephemeral GitHub auth.
-  async function pushVault(vaultId: string, ctx: Ctx, automatic = false): Promise<{ vault: WikiVault; commit: string; pushed: boolean }> {
+  // What `git ls-remote` says the remote's own branch holds right now; null when the ref is not
+  // there at all (a brand-new remote).
+  async function remoteBranchCommit(vault: VaultRow, env: NodeJS.ProcessEnv, token: string | null): Promise<string | null> {
+    const out = await runGit(vault.repo_path, ['ls-remote', '--heads', vault.remote_url!, 'refs/heads/' + vault.branch], env, token);
+    const line = out.split(/\r?\n/).find((each) => each.endsWith('\trefs/heads/' + vault.branch));
+    return line ? line.slice(0, line.indexOf('\t')) : null;
+  }
+
+  // Pushes local `vault.branch` commits to the configured `remote_url`, non-forced, and proves the
+  // remote ref really holds the commit it reports. A vault without a remote answers an explicit
+  // configuration status: its commits are local and stay so.
+  async function pushVault(vaultId: string, ctx: Ctx, automatic = false): Promise<{
+    vault: WikiVault; commit: string; pushed: boolean; remote_ref: string | null; verified: boolean;
+    status: 'pushed' | 'up_to_date' | 'no_remote';
+  }> {
     while (pushesInFlight.has(vaultId)) await pushesInFlight.get(vaultId)!.catch(() => {});
     if (background.signal.aborted) throw new InputError('Wiki 服务已关闭');
     const job = pushCurrent(vaultId, ctx, automatic);
@@ -1037,16 +1036,20 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
   async function pushCurrent(vaultId: string, ctx: Ctx, automatic: boolean) {
     const vault = requireVault(vaultId);
-    if (!vault.remote_url) throw new InputError(`Wiki 知识库 ${vault.name} 未配置远端仓库地址，无法推送`);
-    if (!existsSync(vault.repo_path)) throw new InputError(`Wiki 仓库路径不存在：${vault.repo_path}`);
     const headCommit = (automatic && vault.published_commit) || await resolveCommit(vault.repo_path, vault.branch || 'HEAD');
-    if (automatic && (!vault.auto_push || !await hasUnpushedPublication(vault))) {
-      return { vault: vaultOf(vault), commit: headCommit, pushed: false };
+    if (!vault.remote_url) {
+      return { vault: vaultOf(vault), commit: headCommit, pushed: false, remote_ref: null, verified: false, status: 'no_remote' as const };
+    }
+    if (!existsSync(vault.repo_path)) throw new InputError(`Wiki 仓库路径不存在：${vault.repo_path}`);
+    if (automatic && !await hasUnpushedPublication(vault)) {
+      return { vault: vaultOf(vault), commit: headCommit, pushed: false, remote_ref: null, verified: false, status: 'up_to_date' as const };
     }
     const token = isGitHubHttpsUrl(vault.remote_url) ? options.githubToken?.() : null;
     const at = nowIso();
     try {
-      await withWikiGitEnv(vault.remote_url, token, async env => {
+      // One environment for both calls, so the token is lent to the push and to the proof alike and
+      // the branch cannot move between them without the lease the remote keeps itself.
+      const remoteRef = await withWikiGitEnv(vault.remote_url, token, async env => {
         try {
           await runGitProcess(['-C', vault.repo_path, 'push', vault.remote_url!, headCommit + ':refs/heads/' + vault.branch],
             { env, signal: background.signal });
@@ -1054,7 +1057,13 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           const e = error as Error & { stderr?: string };
           throw new InputError('Wiki 推送失败：' + redactToken(e.stderr || e.message, token));
         }
+        return await remoteBranchCommit(vault, env, token ?? null);
       });
+      // Proof, not hope: the exit code says the remote accepted, the ref says what it holds. A ref
+      // that does not name this commit is an explicit failure, never a reported success.
+      if (remoteRef !== headCommit) {
+        throw new InputError(`Wiki 推送后远端 ${vault.branch} 指向 ${remoteRef ?? '（不存在）'}，没有持有本地提交 ${headCommit}`);
+      }
       // A rebind and a tracking-ref update for the old destination must never interleave.
       return await serialized(vaultId, async () => {
         if (background.signal.aborted) throw new InputError('Wiki 服务已关闭');
@@ -1069,7 +1078,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         if (current.remote_url === vault.remote_url && current.branch === vault.branch) {
           await advanceOriginTrackingRef(vault, headCommit);
         }
-        return { vault: vaultOf(current), commit: headCommit, pushed: true };
+        return { vault: vaultOf(current), commit: headCommit, pushed: true, remote_ref: remoteRef, verified: true, status: 'pushed' as const };
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1081,116 +1090,59 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
   }
 
-  // Incremental lint: checks changed pages + their 1-hop backlinks (or full vault when `changedPageIds` omitted).
-  // Also performs ADR-042 style authority reconciliation against active SQLite Guardrail entries.
-  function lintVault(vaultId: string, changedPageIds?: readonly string[]): WikiLintReport {
+  // The rule walk lives in the worker (`service/wiki-patrol-worker.ts`): the main thread hands it
+  // the index identity it is answering for and gets the issues back. `changedPageIds` scopes an
+  // incremental walk the way the old main-thread lint did — the walk itself is unchanged, only
+  // where it runs.
+  async function lintInWorker(vaultId: string, changedPageIds?: readonly string[]): Promise<WikiLintReport | null> {
     const vault = requireVault(vaultId);
-    const allPages = db.all<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? ORDER BY path', vault.id).map(basePage);
-    const byId = new Map(allPages.map((p) => [p.page_id, p]));
-    const byPathStem = new Map(allPages.map((p) => [p.path.replace(/\.md$/i, ''), p]));
-    const byBasename = new Map<string, WikiPage>();
-    for (const p of allPages) {
-      const base = p.path.split('/').pop()?.replace(/\.md$/i, '') ?? p.page_id;
-      if (!byBasename.has(base)) byBasename.set(base, p);
+    const commit = vault.published_commit;
+    const indexGeneration = indexMark();
+    const run = (): Promise<WikiLintReport> => patrolRunner.runFromReadonlyDb({
+      dbPath: db.path,
+      vaultId: vault.id,
+      commit,
+      indexGeneration,
+      nowIso: nowIso(),
+      locale: getActiveLocale(),
+      ...(changedPageIds === undefined ? {} : { changedPageIds }),
+    }).then((result) => ({
+      vault_id: result.vaultId,
+      commit_sha: result.commit,
+      mode: result.mode,
+      checked_pages: result.stats.checked_pages,
+      issues: result.issues,
+    }));
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof WikiPatrolStaleError)) throw error;
     }
-
-    const resolveLink = (target: string): WikiPage | undefined => {
-      const norm = target.replace(/\\/g, '/').replace(/\.md$/i, '').replace(/^\/+/, '');
-      return byId.get(norm) ?? byPathStem.get(norm) ?? byBasename.get(norm);
-    };
-
-    // Expand scope: changed pages + 1-hop backlinks (pages that link to a changed page)
-    let scope: WikiPage[];
-    const incremental = changedPageIds !== undefined && changedPageIds.length > 0;
-    if (incremental) {
-      const targetSet = new Set(changedPageIds);
-      const selected = new Set<string>(changedPageIds);
-      for (const p of allPages) {
-        if (p.links.some((lnk) => {
-          const resolved = resolveLink(lnk);
-          return resolved !== undefined && targetSet.has(resolved.page_id);
-        })) {
-          selected.add(p.page_id);
-        }
-      }
-      scope = allPages.filter((p) => selected.has(p.page_id));
-    } else {
-      scope = allPages;
-    }
-
-    const today = nowIso().slice(0, 10);
-    const issues: WikiLintIssue[] = [];
-    for (const page of scope) {
-      const warning = missingWikiFrontmatter(page.path, page);
-      if (warning) issues.push({ ...warning, severity: 'warn', page_id: page.page_id, path: page.path });
-      if (page.status === 'disputed') {
-        issues.push({
-          severity: 'warn',
-          code: 'disputed_page',
-          page_id: page.page_id,
-          path: page.path,
-          message: `页面处于争议待裁决状态（status: disputed），引用时需核对口径`,
-        });
-      }
-      if (page.status !== 'deprecated' && page.review_after && page.review_after < today) {
-        issues.push({
-          severity: 'warn',
-          code: 'stale_page',
-          page_id: page.page_id,
-          path: page.path,
-          target: page.review_after,
-          message: `页面已超过复核期限（review_after: ${page.review_after}），建议核查是否仍有效或标记 deprecated`,
-        });
-      }
-      if (page.status === 'deprecated' && !page.superseded_by) {
-        issues.push({
-          severity: 'warn',
-          code: 'deprecated_without_replacement',
-          page_id: page.page_id,
-          path: page.path,
-          message: `已废弃页面未填写 superseded_by 指向替代页面或说明`,
-        });
-      }
-      for (const link of page.links) {
-        if (!resolveLink(link)) {
-          issues.push({
-            severity: 'error',
-            code: 'broken_link',
-            page_id: page.page_id,
-            path: page.path,
-            target: link,
-            message: `悬空双向链接 [[${link}]] 未命中任何页面`,
-          });
-        }
+    // The index moved between taking its identity and the walk: the answer describes an index this
+    // service no longer holds. Ask once more against the current one; a second move drops it.
+    if (indexMark() !== indexGeneration || requireVault(vaultId).published_commit !== commit) {
+      try { return await run(); } catch (error) {
+        if (error instanceof WikiPatrolStaleError) return null;
+        throw error;
       }
     }
-
-    // ADR-042 Guardrail reconciliation lived beside the SQLite rules; there is one store now,
-    // so a page that its own links still point at is what the patrol reports.
-    return {
-      vault_id: vault.id,
-      commit_sha: vault.published_commit,
-      mode: incremental ? 'incremental' : 'full',
-      checked_pages: scope.length,
-      issues,
-    };
+    return null;
   }
 
   interface EffectiveAccess {
     source: 'grant' | 'default_all';
     grant: WikiGrant;
     pinned_commit: string | null;
-    can_propose: boolean;
+    // The shared prefixes this project may commit to beside its own room; empty is a read grant.
+    write_path_prefixes: string[];
     // What this project's default context is built from and what an external inbound turn may
     // read: the shared directories it is granted plus its own room. An explicit on-demand read by
     // a trusted turn reaches the whole mounted vault and does not ask this list (`WikiReadScope`).
     path_prefixes: string[];
-    // A project's own room inside an all_projects vault: `projects/<its id>/`. The vault's write
-    // rules name that prefix, which is what makes the room the project's own without a hand-made
-    // grant (v61 adds the rule to the vaults that carry migrated pages). Writing there is a right
-    // of its own, so it is never folded into `can_propose`: a whole-vault read grant has an empty
-    // prefix list, and folding would turn it into a whole-vault write grant.
-    own_room_prefix: string | null;
+    // The project's own room inside the vault: `projects/<its id>/`. Writing there is the project's
+    // own right and does not need a prefix, so it is never folded into the prefix list (an empty
+    // list is a read grant, and folding would turn it into a write grant for every shared path).
+    own_room_prefix: string;
   }
 
   function effectiveProjectAccess(vault: VaultRow, projectId: string): EffectiveAccess | null {
@@ -1198,17 +1150,24 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const defaultAccess: WikiDefaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
     const expand = (prefixes: string[]) => prefixes.map(prefix => prefix.replaceAll('{project_slug}', projectId));
     const defaultPrefixes = expand(parsePrefixJson(vault.default_path_prefixes_json));
-    const ownRoom = defaultAccess === 'all_projects' && governance(vault).writeRules.some((rule) => rule.prefix === `projects/{project_slug}/`)
-      ? `projects/${projectId}/`
-      : null;
+    // The project's own room needs no prefix and no rule: it is the one place a mounted project owns
+    // outright (schema v66 retires the write rules that used to say so).
+    const ownRoom = `projects/${projectId}/`;
     // An empty prefix list means every path (`wikiPathMatchesPrefixes`), so naming a room there
     // would narrow the grant instead of widening it.
     const withOwnRoom = (prefixes: string[]): string[] =>
-      ownRoom === null || prefixes.length === 0 || prefixes.includes(ownRoom) ? prefixes : [...prefixes, ownRoom].sort();
+      prefixes.length === 0 || prefixes.includes(ownRoom) ? prefixes : [...prefixes, ownRoom].sort();
     const grantRow = db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId);
     if (grantRow) {
       const grant = grantOf(grantRow);
       grant.path_prefixes = expand(grant.path_prefixes);
+      // A write grant never names another project's room: the room invariant refuses such a write
+      // anyway, so a projection that listed it would only be a lie the console could show.
+      const namesAnotherRoom = (prefix: string): boolean => {
+        const room = /^projects\/([^/]+)\//.exec(prefix)?.[1];
+        return room !== undefined && room !== projectId;
+      };
+      grant.write_path_prefixes = expand(grant.write_path_prefixes).filter((prefix) => !namesAnotherRoom(prefix));
       let effectivePrefixes: string[];
       if (grant.path_prefixes.length === 0) {
         effectivePrefixes = [];
@@ -1223,7 +1182,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         source: 'grant',
         grant,
         pinned_commit: grant.pinned_commit,
-        can_propose: grant.can_propose,
+        write_path_prefixes: grant.write_path_prefixes,
         path_prefixes: withOwnRoom(effectivePrefixes),
         own_room_prefix: ownRoom,
       };
@@ -1237,12 +1196,12 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           project_id: projectId,
           created_at: vault.created_at,
           pinned_commit: null,
-          can_propose: false,
+          write_path_prefixes: [],
           path_prefixes: prefixes,
           granted_by: 'default_all',
         },
         pinned_commit: null,
-        can_propose: false,
+        write_path_prefixes: [],
         path_prefixes: prefixes,
         own_room_prefix: ownRoom,
       };
@@ -1291,9 +1250,35 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
     opts.signal?.throwIfAborted();
     const fresh = requireVault(initial.id);
-    const lint = lintVault(fresh.id);
-    const patrolledAt = nowIso();
     const effectiveSyncError = syncError ?? fresh.sync_error;
+    let lint: WikiLintReport | null = null;
+    let patrolError: string | null = effectiveSyncError;
+    try {
+      lint = await lintInWorker(fresh.id);
+      if (lint === null) patrolError = '巡检期间索引又变了，这次的答案已丢弃';
+    } catch (error) {
+      patrolError = error instanceof Error ? error.message : String(error);
+    }
+    const patrolledAt = nowIso();
+    if (lint === null) {
+      // The previous report stands exactly as it is (the row is not touched); the failure is
+      // written down beside it, which is what lets the console show a stale report as lagging even
+      // after a restart.
+      write(() => writeChange(db, 'wiki.patrol_lagging', ctx, {}, { vault_id: fresh.id, error: patrolError }));
+      return {
+        vault_id: fresh.id,
+        vault_name: fresh.name,
+        synced,
+        commit: fresh.published_commit,
+        checked_pages: 0,
+        issues: [],
+        sync_error: effectiveSyncError,
+        push_error: fresh.push_error,
+        patrolled_at: fresh.last_patrol_at ?? patrolledAt,
+        lagging: true,
+        patrol_error: patrolError,
+      };
+    }
     const issueCount = lint.issues.length + (effectiveSyncError ? 1 : 0) + (fresh.push_error ? 1 : 0);
     const summary = issueCount ? t('know.wiki.healthIssues', { count: issueCount }) : t('know.wiki.healthClean');
     write(() => {
@@ -1316,27 +1301,40 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       sync_error: effectiveSyncError,
       push_error: fresh.push_error,
       patrolled_at: patrolledAt,
+      lagging: false,
+      patrol_error: null,
     };
   }
 
+  // Every vault, up to `PATROL_CONCURRENCY` at a time: each patrol is its own worker thread reading
+  // its own vault's index, so the fleet size must not decide how many threads and SQLite readers
+  // run at once. The per-vault serialization still holds, so two patrols of one vault never
+  // overlap.
   async function patrolAll(ctx: Ctx, opts: { syncRemote?: boolean; signal?: AbortSignal } = {}): Promise<WikiPatrolReport> {
     const rows = db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC');
-    const results: WikiPatrolVaultResult[] = [];
-    for (const row of rows) {
-      background.signal.throwIfAborted();
-      results.push(await serialized(row.id, () => patrolVault(row.id, ctx, { ...opts, signal: background.signal })));
-    }
-    const patrolledAt = nowIso();
-    const totalIssues = results.reduce(
-      (sum, item) => sum + item.issues.length + (item.sync_error ? 1 : 0) + (item.push_error ? 1 : 0),
-      0,
-    );
-    return { patrolled_at: patrolledAt, total_issues: totalIssues, vaults: results };
+    const results: (WikiPatrolVaultResult | undefined)[] = new Array(rows.length);
+    let cursor = 0;
+    const runOne = async (): Promise<void> => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= rows.length) return;
+        const row = rows[index]!;
+        background.signal.throwIfAborted();
+        results[index] = await serialized(row.id, () => patrolVault(row.id, ctx, { ...opts, signal: opts.signal ?? background.signal }));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PATROL_CONCURRENCY, rows.length) }, runOne));
+    const vaults = results.filter((item): item is WikiPatrolVaultResult => item !== undefined);
+    const totalIssues = vaults.reduce((sum, item) => sum
+      + (item.lagging ? (requireVault(item.vault_id).last_patrol_issues ?? 0) : item.issues.length)
+      + (item.sync_error ? 1 : 0) + (item.push_error ? 1 : 0), 0);
+    return { patrolled_at: nowIso(), total_issues: totalIssues, vaults };
   }
 
-  function writablePrefixes(access: EffectiveAccess): string[] | null {
-    if (access.can_propose) return access.path_prefixes;
-    return access.own_room_prefix === null ? null : [access.own_room_prefix];
+  // The project's effective writable prefixes: its own room first, then the shared ones an owner
+  // granted. The console shows and edits this list.
+  function writePrefixesOf(access: EffectiveAccess): string[] {
+    return [access.own_room_prefix, ...access.write_path_prefixes.filter((prefix) => prefix !== access.own_room_prefix)];
   }
 
   function projectVaultGrants(projectId: string) {
@@ -1345,30 +1343,10 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return access ? [{
         ...vaultOf(vault), grant: access.grant, access_source: access.source,
         effective_path_prefixes: access.path_prefixes, effective_commit: access.pinned_commit ?? vault.published_commit,
-        own_room_writable: access.own_room_prefix !== null,
-        write_path_prefixes: writablePrefixes(access),
+        own_room_writable: true,
+        write_path_prefixes: writePrefixesOf(access),
       }] : [];
     });
-  }
-
-  function projectWriteRules(vault: ReturnType<typeof projectVaultGrants>[number], projectId: string) {
-    const writable = vault.write_path_prefixes;
-    if (writable === null) return [];
-    const rules = resolvedWriteRules(vault.writeRules, projectId);
-    const prefixes = new Set<string>();
-    for (const { prefix } of rules) {
-      if (wikiProjectReachesPath(prefix, projectId, writable)) prefixes.add(prefix);
-      else for (const scope of writable) {
-        if (wikiProjectReachesPath(scope, projectId, [prefix])) prefixes.add(scope);
-      }
-    }
-    return [...prefixes].map(prefix => ({ prefix, policy: policyAt(prefix, rules, vault.defaultWritePolicy) }));
-  }
-
-  function requireProposal(id: string): ProposalRow {
-    const row = db.get<ProposalRow>('SELECT * FROM wiki_proposal WHERE id = ?', id);
-    if (!row) throw new InputError('Wiki 提议不存在：' + id);
-    return row;
   }
 
   async function requireCleanBranch(vault: VaultRow, path?: string) {
@@ -1380,40 +1358,24 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
   }
 
+  // Guardrail 1: where this project may write. Its own room is always its own; a shared path needs a
+  // granted prefix; another project's room is refused outright — never silently narrowed to a path
+  // that would have been allowed.
   function writeAccess(vault: VaultRow, project: string | null | undefined, path: string) {
     if (!project) return;
     const access = effectiveProjectAccess(vault, project);
-    if (!access) throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
-    const prefixes = writablePrefixes(access);
-    if (prefixes === null || !wikiProjectReachesPath(path, project, prefixes)) {
-      if (access.can_propose) throw new InputError('项目的目录授权未覆盖路径：' + path);
-      throw new InputError('项目没有向 Wiki 知识库提交修订提议的权限');
+    if (!access) throw new InputError('项目没有向这个 Wiki 知识库写入的权限');
+    const room = wikiPathRoom(path);
+    if (room !== null && room !== project) throw new InputError('不能写别的项目的房间：' + path);
+    if (room === project) return;
+    if (!access.write_path_prefixes.some((prefix) => wikiPathMatchesPrefixes(path, [prefix]))) {
+      throw new InputError('项目的写入授权未覆盖路径：' + path);
     }
   }
 
-  function resolvedWriteRules(rules: WikiWriteGovernance['writeRules'], project: string | null | undefined) {
-    return project ? rules.map(({ prefix, policy }) => ({ prefix: prefix.replaceAll('{project_slug}', project), policy })) : rules;
-  }
-
-  function policyAt(path: string, rules: WikiWriteGovernance['writeRules'], fallback: WikiWritePolicy): WikiWritePolicy {
-    let longest = -1;
-    let policy = fallback;
-    for (const rule of rules) {
-      const prefix = rule.prefix;
-      if (prefix.length > longest && wikiPathMatchesPrefixes(path, [prefix])) {
-        longest = prefix.length;
-        policy = rule.policy;
-      }
-    }
-    return policy;
-  }
-
-  function pathPolicy(vault: VaultRow, path: string, project: string | null | undefined): WikiWritePolicy {
-    const policy = governance(vault);
-    return policyAt(path, resolvedWriteRules(policy.writeRules, project), policy.defaultWritePolicy);
-  }
-
-  async function checkUpdate(vault: VaultRow, fields: UpdateInput, path: string, submitted: string, rationale: string) {
+  // The one place a write is validated: the four hard guardrails in their fixed order, then the
+  // page-level CAS. Nothing here commits; `submitUpdate` does that after this returns.
+  async function checkUpdate(vault: VaultRow, fields: UpdateInput, path: string, submitted: string, rationale: string): Promise<PreparedWrite> {
     writeAccess(vault, fields.project_id, path);
     if (!submitted.trim() || Buffer.byteLength(submitted, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面需要非空正文且不得超过 256 KiB');
     assertNoWikiSecrets(submitted, 'Wiki 修订正文');
@@ -1426,7 +1388,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (old && fields.project_id && !wikiProjectMatches(old.projects, fields.project_id)) throw new InputError('项目授权未覆盖该 Wiki 页面');
     const inherited = old ? inheritWikiFrontmatter(submitted, old.raw_frontmatter) : submitted;
     const parsed = parseWikiMarkdown(path, inherited);
-    const { fields: boundary, clears } = normalizeWikiBoundary(path, parsed, old, fields.proposed_by.trim());
+    const { fields: boundary, clears } = normalizeWikiBoundary(path, parsed, old, (fields.proposed_by ?? '').trim());
     const content = withWikiFrontmatter(inherited, boundary);
     if (content !== submitted) {
       if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) throw new InputError('Wiki 页面不得超过 256 KiB');
@@ -1436,13 +1398,18 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       const violation = findViolatedHumanLockedSection(raw, content);
       if (violation) throw new InputError('修改了人类锁定区块：' + violation);
     }
+    // Guardrail 4: an external inbound turn is hard read-only — no write of any kind, any path, no
+    // matter what the grant would otherwise allow.
+    if (fields.read_scope === 'project') throw new InputError('外部入站回合对 Wiki 是只读的，不能提交写入');
     const page = db.get<PageRow>('SELECT * FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, path);
     const version = page?.mutation_version ?? 0;
     const ref = fields.base_commit ?? vault.published_commit;
     if (typeof ref !== 'string' || !COMMIT_HEX.test(ref)) throw new InputError('Wiki 基准提交号不合法');
     const base = await resolveCommit(repo, ref);
     const currentHash = raw === null ? null : sha256(raw);
-    if (await pageBlob(repo, base, path) !== blob ||
+    const blobCas = fields.base_blob === undefined
+      || (typeof fields.base_blob === 'string' && COMMIT_HEX.test(fields.base_blob) && fields.base_blob === blob);
+    if (!blobCas || await pageBlob(repo, base, path) !== blob ||
         (fields.base_mutation_version !== undefined && fields.base_mutation_version !== version) ||
         (fields.base_content_sha256 !== undefined && fields.base_content_sha256 !== currentHash &&
           !(page && fields.base_content_sha256 === page.content_sha256 && await pageBlob(repo, page.commit_sha, path) === blob))) {
@@ -1452,12 +1419,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     if (old && old.page_id !== parsed.page_id) throw new InputError('Wiki 修订须保留页面编号：' + old.page_id);
     const other = db.get<{ path: string }>('SELECT path FROM wiki_page WHERE vault_id = ? AND page_id = ? AND path != ?', vault.id, parsed.page_id, path);
     if (other) throw new InputError('Wiki 页面编号已属于另一路径：' + other.path);
-    const view = baseVault(vault);
-    const guarded = [old, parsed].some(p => p?.loading === 'resident' && isGlobalWikiPage(path, p, view));
-    const blindOverwrite = old !== null && fields.base_commit == null && fields.base_content_sha256 == null && fields.base_mutation_version == null;
-    const policy = guarded || blindOverwrite ? 'propose' : pathPolicy(vault, path, fields.project_id);
     const warning = missingWikiFrontmatter(path, { ...parsed, ...boundary });
-    return { content, parsed, version, base, policy, ...(warning ? { warnings: [warning] } : {}) };
+    return { content, raw, parsed, base, pageVersion: version, ...(warning ? { warnings: [warning] } : {}) };
   }
 
   async function originTrackingRef(vault: VaultRow): Promise<string | null> {
@@ -1508,157 +1471,179 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   }
 
   function schedulePush(vault: VaultRow, ctx: Ctx) {
-    if (background.signal.aborted || !vault.auto_push || !vault.remote_url || pushTurns.has(vault.id)) return;
+    if (background.signal.aborted || !vault.remote_url || pushTurns.has(vault.id)) return;
     pushTurns.set(vault.id, setImmediate(() => {
       pushTurns.delete(vault.id);
       void pushVault(vault.id, ctx, true).catch(() => {}); // Failure is recorded; deletion or shutdown cancels delivery.
     }));
   }
 
-  async function applyChange(vault: VaultRow, row: ProposalRow, policy: WikiWritePolicy, ctx: Ctx) {
-    const repo = vault.repo_path;
-    await requireCleanBranch(vault, row.path);
-    let target = repo;
-    for (const segment of row.path.split('/')) {
-      target = join(target, segment);
-      if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) throw new InputError('Wiki 页面路径不能经过符号链接：' + row.path);
+  async function commitPaths(repo: string, sha: string): Promise<string[]> {
+    const out = await runGit(repo, ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', sha], undefined, undefined, true);
+    return out.split('\0').filter((path) => path !== '');
+  }
+
+  // A retried key whose commit SQLite never recorded — the service died between the Git commit and
+  // the transaction that would have written `wiki_commit`. The trailer is read back out of Git, so
+  // the retry claims the commit that already exists instead of making a second one.
+  async function recoverCommitByOperationKey(vault: VaultRow, operationKey: string): Promise<CommitRow | null> {
+    const out = await runGit(vault.repo_path,
+      ['log', `--max-count=${OPERATION_KEY_SEARCH_DEPTH}`, '--format=%H%x00%P%x00%cI%x00%B%x00%x1e', vault.branch],
+      undefined, undefined, true);
+    for (const record of out.split('\x1e')) {
+      const text = record.replace(/^\n+/, '');
+      if (text === '') continue;
+      const [sha, parents, at, ...bodyParts] = text.split('\x00');
+      const body = bodyParts.join('\x00');
+      if (!sha || !body) continue;
+      const lines = body.split(/\r?\n/);
+      const keyLine = lines.find((line) => line.startsWith(OPERATION_KEY_TRAILER));
+      if (keyLine === undefined || keyLine.slice(OPERATION_KEY_TRAILER.length).trim() !== operationKey) continue;
+      const actorLine = lines.find((line) => line.startsWith('Tycho-Actor:'));
+      return {
+        vault_id: vault.id,
+        commit_sha: sha,
+        parent_sha: parents?.split(' ')[0] ?? null,
+        at,
+        actor_ref: actorLine?.slice('Tycho-Actor:'.length).trim() || 'recovered',
+        origin: 'commit',
+        operation_key: operationKey,
+        reverts_sha: null,
+        summary: lines[0] ?? '',
+        paths_json: JSON.stringify(await commitPaths(vault.repo_path, sha)),
+      };
     }
-    if (await runGit(repo, ['ls-files', '--others', '--ignored', '--exclude-standard', '--', row.path])) throw new InputError('Wiki 页面路径已有未跟踪的文件：' + row.path);
+    return null;
+  }
+
+  async function parseWikiAtPath(vault: VaultRow, commit: string, path: string): Promise<ParsedWikiMarkdown | null> {
+    try {
+      if (await pageBlob(vault.repo_path, commit, path) === null) return null;
+      return parseWikiMarkdown(path, await readBlobAtCommit(vault.repo_path, commit, path));
+    } catch {
+      return null;
+    }
+  }
+
+  // A repeated `operation_key` is an already-committed write, never a second commit. The claim comes
+  // from `wiki_commit`; the Git trailer is the fallback for the crash window above.
+  async function claimOperationKey(vault: VaultRow, path: string, operationKey: string): Promise<{ commit: WikiCommit; page_id: string; title: string } | null> {
+    const existing = db.get<CommitRow>('SELECT * FROM wiki_commit WHERE vault_id = ? AND operation_key = ?', vault.id, operationKey)
+      ?? await recoverCommitByOperationKey(vault, operationKey);
+    if (!existing) return null;
+    if (!db.get('SELECT 1 FROM wiki_commit WHERE vault_id = ? AND commit_sha = ?', vault.id, existing.commit_sha)) {
+      write(() => db.run(
+        `INSERT OR IGNORE INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        existing.vault_id, existing.commit_sha, existing.parent_sha, existing.at, existing.actor_ref, existing.origin,
+        existing.operation_key, existing.reverts_sha, existing.summary, existing.paths_json));
+    }
+    const indexed = db.get<{ page_id: string; title: string }>('SELECT page_id, title FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, path);
+    if (indexed) return { commit: commitOf(existing), page_id: indexed.page_id, title: indexed.title };
+    const parsed = await parseWikiAtPath(vault, existing.commit_sha, path);
+    return { commit: commitOf(existing), page_id: parsed?.page_id ?? path.replace(/\.md$/i, ''), title: parsed?.title ?? '' };
+  }
+
+  // Writes one page's bytes into the worktree and commits exactly that path. A failure puts the
+  // worktree back the way it was, so a refused write leaves no half-applied state behind.
+  async function commitPage(vault: VaultRow, path: string, prepared: PreparedWrite, rationale: string, fields: UpdateInput, operationKey: string | null): Promise<{ commit: string; parent: string | null }> {
+    const repo = vault.repo_path;
+    await requireCleanBranch(vault, path);
+    let target = repo;
+    for (const segment of path.split('/')) {
+      target = join(target, segment);
+      if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) throw new InputError('Wiki 页面路径不能经过符号链接：' + path);
+    }
+    if (await runGit(repo, ['ls-files', '--others', '--ignored', '--exclude-standard', '--', path])) throw new InputError('Wiki 页面路径已有未跟踪的文件：' + path);
     const existed = existsSync(target);
-    if (existed && await pageBlob(repo, 'HEAD', row.path) === null) throw new InputError('stale_snapshot：新页面路径已存在：' + row.path);
+    if (existed && await pageBlob(repo, 'HEAD', path) === null) throw new InputError('stale_snapshot：新页面路径已存在：' + path);
+    const parent = await resolveCommit(repo, 'HEAD');
     const temporary = target + '.' + randomUUID() + '.tmp';
     mkdirSync(dirname(target), { recursive: true });
     try {
-      writeFileSync(temporary, row.new_content, { flag: 'wx' });
+      writeFileSync(temporary, prepared.content, { flag: 'wx' });
       renameSync(temporary, target);
     } finally { rmSync(temporary, { force: true }); }
     const trailer = (s: string) => s.replace(/[\r\n]+/g, ' ');
-    const message = 'wiki(' + trailer(row.page_id) + '): ' + trailer(row.title) + '\n\n' +
-      [row.rationale, 'Proposal: ' + row.id + '\nTycho-Actor: ' + trailer(row.proposed_by) +
-      '\nTycho-Project: ' + trailer(row.project_id ?? 'owner') + '\nTycho-Policy: ' + policy].filter(Boolean).join('\n\n');
+    const message = 'wiki(' + trailer(prepared.parsed.page_id) + '): ' + trailer(prepared.parsed.title) + '\n\n' +
+      [rationale,
+       'Tycho-Actor: ' + trailer(fields.proposed_by ?? '') +
+       '\nTycho-Project: ' + trailer(fields.project_id ?? 'owner') +
+       (operationKey === null ? '' : '\n' + OPERATION_KEY_TRAILER + ' ' + trailer(operationKey)),
+      ].filter(Boolean).join('\n\n');
     try {
-      await runGit(repo, ['add', '--', row.path]);
-      await runGit(repo, [...wikiAuthor, 'commit', '-m', message, '--', row.path]);
+      await runGit(repo, ['add', '--', path]);
+      await runGit(repo, [...wikiAuthor, 'commit', '-m', message, '--', path]);
     } catch (error) {
-      if (existed) await runGit(repo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', row.path]);
-      else { await runGit(repo, ['rm', '--cached', '--ignore-unmatch', '--', row.path]); rmSync(target, { force: true }); }
+      if (existed) await runGit(repo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', path]);
+      else { await runGit(repo, ['rm', '--cached', '--ignore-unmatch', '--', path]); rmSync(target, { force: true }); }
       throw error;
     }
-    const commit = await resolveCommit(repo, 'HEAD');
-    const sync = await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
-      db.run("UPDATE wiki_proposal SET status = 'applied', status_reason = NULL, decided_at = ?, decided_by = ?, applied_commit = ?, new_content = ? WHERE id = ?",
-        nowIso(), ctx.actor, commit, row.new_content, row.id);
-      writeChange(db, 'wiki.proposal_apply', ctx, {}, { proposal_id: row.id, vault_id: vault.id, applied_commit: commit, policy });
-    } });
-    schedulePush(vault, ctx);
-    return { proposal: proposalOf(requireProposal(row.id)), sync, pushed: false };
+    return { commit: await resolveCommit(repo, 'HEAD'), parent };
   }
 
-  async function proposeUpdate(fields: UpdateInput, ctx: Ctx): Promise<WikiProposal> {
+  // The one write path. It always commits: no proposal row, no queue, no approval, and the page
+  // index, the `wiki_commit` row and the audit row are written in one SQLite transaction.
+  async function submitUpdate(fields: UpdateInput, ctx: Ctx): Promise<WikiWriteResult> {
     const vault = requireVault(String(fields.vault_id).trim());
+    // Who asked: a caller that names the actor keeps its name, a console or CLI call is the actor
+    // the entrance recorded. One normalization, so the commit trailer and the page boundary agree.
+    fields = {
+      ...fields,
+      proposed_by: typeof fields.proposed_by === 'string' && fields.proposed_by.trim() !== '' ? fields.proposed_by.trim() : ctx.actor,
+      source: typeof fields.source === 'string' && fields.source.trim() !== '' ? fields.source.trim() : 'console',
+    };
     const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
     const submitted = typeof fields.new_content === 'string' ? fields.new_content : '';
     const rationale = typeof fields.rationale === 'string' ? fields.rationale.trim().slice(0, 2000) : '';
-    const { content, parsed, version, base, policy, warnings } = await checkUpdate(vault, fields, path, submitted, rationale);
-    const id = ulid();
-    write(() => {
-      db.run(`INSERT INTO wiki_proposal (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit,
-        base_mutation_version, branch_name, title, summary, new_content, rationale, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-        id, nowIso(), vault.id, fields.project_id ?? null, parsed.page_id, path, fields.proposed_by, fields.source, base,
-        version, 'tycho/wiki-' + id.toLowerCase().slice(-10), parsed.title, parsed.summary, content, rationale);
-      writeChange(db, 'wiki.propose', ctx, {}, { proposal_id: id, vault_id: vault.id, page_id: parsed.page_id, path, base_commit: base, base_mutation_version: version });
-    });
-    const row = requireProposal(id);
-    const proposal = policy === 'auto_commit' ? (await applyChange(vault, row, policy, ctx)).proposal : proposalOf(row);
-    return warnings ? { ...proposal, warnings } : proposal;
-  }
-
-  async function decideProposal(id: string, decision: ProposalDecision, ctx: Ctx): Promise<{ proposal: WikiProposal; sync?: Awaited<ReturnType<typeof syncVault>>; pushed?: boolean; push_error?: string }> {
-    const row = requireProposal(id);
-    if (row.status !== 'pending') throw new InputError('该 Wiki 提议状态为 ' + row.status + '，无法再处理');
-    if (decision.action === 'reject') {
-      const reason = decision.reason?.trim() || '主人驳回';
-      write(() => {
-        db.run("UPDATE wiki_proposal SET status = 'rejected', status_reason = ?, decided_at = ?, decided_by = ? WHERE id = ?", reason, nowIso(), ctx.actor, row.id);
-        writeChange(db, 'wiki.proposal_reject', ctx, {}, { proposal_id: id, vault_id: row.vault_id, reason });
+    const asked = typeof fields.operation_key === 'string' && fields.operation_key.trim() !== ''
+      ? fields.operation_key
+      : fields.request_id;
+    const operationKey = typeof asked === 'string' && asked.trim() !== '' ? asked.trim().slice(0, 200) : null;
+    if (operationKey !== null) {
+      const claimed = await claimOperationKey(vault, path, operationKey);
+      if (claimed) {
+        return { status: 'applied' as const, vault_id: vault.id, commit: claimed.commit.commit_sha, page_id: claimed.page_id,
+          path, title: claimed.title, operation_key: operationKey };
+      }
+    }
+    const prepared = await checkUpdate(vault, fields, path, submitted, rationale);
+    // Equivalent request, identical bytes: the page already holds exactly this. Nothing is
+    // committed and no second way is invented to say "already written" — the current commit is
+    // the answer, and the Audit Feed keeps saying what really happened.
+    if (prepared.raw !== null && prepared.raw === prepared.content) {
+      // The commit this page's index already holds is the answer; HEAD could be a later commit
+      // that touched some other page.
+      const indexed = db.get<{ commit_sha: string }>('SELECT commit_sha FROM wiki_page WHERE vault_id = ? AND path = ?', vault.id, path);
+      return { status: 'applied' as const, vault_id: vault.id,
+        commit: indexed?.commit_sha ?? await resolveCommit(vault.repo_path, vault.branch),
+        page_id: prepared.parsed.page_id, path, title: prepared.parsed.title, operation_key: operationKey,
+        ...(prepared.warnings ? { warnings: prepared.warnings } : {}) };
+    }
+    const { commit, parent } = await commitPage(vault, path, prepared, rationale, fields, operationKey);
+    await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
+      const summary = 'wiki(' + prepared.parsed.page_id + '): ' + prepared.parsed.title;
+      db.run(
+        `INSERT INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
+         VALUES (?, ?, ?, ?, ?, 'commit', ?, NULL, ?, ?)`,
+        vault.id, commit, parent, nowIso(), ctx.actor, operationKey, summary, JSON.stringify([path]));
+      writeChange(db, 'wiki.commit', ctx, {}, {
+        vault_id: vault.id, commit, page_id: prepared.parsed.page_id, path, operation_key: operationKey,
       });
-      return { proposal: proposalOf(requireProposal(id)) };
-    }
-    const vault = requireVault(row.vault_id);
-    if (!row.project_id && row.source !== 'console') {
-      throw new InputError('该提议没有可核实的项目写权限，请由主人重新提交');
-    }
-    let checked: Awaited<ReturnType<typeof checkUpdate>>;
-    try { checked = await checkUpdate(vault, { ...row, base_mutation_version: undefined }, row.path, row.new_content, row.rationale); }
-    catch (error) {
-      if (error instanceof InputError && error.message.startsWith('stale_snapshot')) write(() => {
-        db.run("UPDATE wiki_proposal SET status = 'stale', status_reason = ?, decided_at = ?, decided_by = ? WHERE id = ?", error.message, nowIso(), ctx.actor, id);
-      });
-      throw error;
-    }
-    const applied = await applyChange(vault, { ...row, new_content: checked.content }, 'propose', ctx);
-    if (checked.warnings) applied.proposal.warnings = checked.warnings;
-    return applied;
-  }
-
-  // Approving a queue rather than a decision: each proposal takes the same path a single approval
-  // takes, under the same page-level CAS, and one that cannot land only speaks for itself — the
-  // others still go through. `stale` is the page having moved under the proposal; `failed` is
-  // anything else, with the reason kept so the owner sees what was left behind and why.
-  async function approveProposals(vaultId: string, ids: readonly string[], ctx: Ctx): Promise<{ results: WikiApprovalResult[] }> {
-    requireVault(vaultId);
-    const results: WikiApprovalResult[] = [];
-    for (const id of ids) {
-      const row = db.get<ProposalRow>('SELECT * FROM wiki_proposal WHERE id = ?', id);
-      if (!row || row.vault_id !== vaultId) {
-        results.push({ id, page_id: '', path: '', title: id, outcome: 'failed', reason: '提议不存在或不属于这个知识库' });
-        continue;
-      }
-      const identity = { id, page_id: row.page_id, path: row.path, title: row.title };
-      if (row.status !== 'pending') {
-        // Already decided, or already left behind by a page that moved: told as itself, with the
-        // reason the ledger recorded, rather than lumped in with a genuine failure.
-        results.push({ ...identity, outcome: row.status === 'stale' ? 'stale' : 'failed',
-          reason: row.status_reason ?? '该提议状态为 ' + row.status + '，无法再处理' });
-        continue;
-      }
-      try {
-        const answer = await serialized(row.vault_id, () => decideProposal(id, { action: 'approve' }, ctx));
-        results.push({ ...identity, outcome: 'approved', commit: answer.proposal.applied_commit ?? null,
-          ...(answer.pushed === undefined ? {} : { pushed: answer.pushed }),
-          ...(answer.push_error === undefined ? {} : { push_error: answer.push_error }) });
-      } catch (error) {
-        const status = db.get<{ status: string }>('SELECT status FROM wiki_proposal WHERE id = ?', id)?.status;
-        results.push({ ...identity, outcome: status === 'stale' ? 'stale' : 'failed',
-          reason: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    return { results };
+    } });
+    schedulePush(vault, ctx);
+    return { status: 'applied' as const, vault_id: vault.id, commit, page_id: prepared.parsed.page_id, path,
+      title: prepared.parsed.title, operation_key: operationKey, ...(prepared.warnings ? { warnings: prepared.warnings } : {}) };
   }
 
   async function createVault(fields: CreateVaultInput, ctx: Ctx): Promise<{ vault: WikiVault; sync?: Awaited<ReturnType<typeof syncVault>> }> {
-    // A new vault commits straight away unless the caller says otherwise: the owner asked for
-    // writes to land without a review queue, and every one of them stays a Git commit with a
-    // one-click revert (`revertCommit`). The hard guards are elsewhere and unchanged: a global
-    // resident page still resolves to `propose` (`checkUpdate`'s `guarded`), the human-locked
-    // blocks and credential scan still run on every write, and a project may still only write
-    // where its grant says. The ledger column's own DEFAULT stays 'propose' so that databases
-    // migrated from the old setting-based policy keep the vaults they already had.
-    const policy = parsePolicy(fields, { defaultWritePolicy: 'auto_commit', writeRules: [] });
+    // A vault has one write path and no write policy: every accepted write is a Git commit with a
+    // one-click revert, and a configured remote is pushed to (non-forced) after each commit.
     const name = typeof fields.name === 'string' ? fields.name.trim() : '';
     if (!name || name.length > MAX_NAME_CHARS) throw new InputError(`Wiki 名称不能为空且最多 ${MAX_NAME_CHARS} 字`);
     if (db.get('SELECT 1 FROM wiki_vault WHERE name = ?', name)) {
       throw new InputError(`已存在同名 Wiki 知识库：${name}`);
     }
-    // A vault every project may read also opens each project's own room to write: without the
-    // rule, a project could read `projects/<its id>/` and never add to it, which is the friction
-    // v61 removes from the vaults it carries over (P0-1). The room follows the vault's own
-    // default policy, and an explicit rule from the caller wins.
-    const defaultWriteRules = fields.default_access === 'all_projects'
-      && !policy.writeRules.some((rule) => rule.prefix === 'projects/{project_slug}/')
-      ? [...policy.writeRules, { prefix: 'projects/{project_slug}/', policy: policy.defaultWritePolicy }]
-      : policy.writeRules;
-    policy.writeRules = defaultWriteRules;
 
     const rawRemote = typeof fields.remote_url === 'string' ? fields.remote_url.trim() : '';
     let remoteUrl: string | null = null;
@@ -1725,9 +1710,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
     }
 
-    const autoPush = typeof fields.auto_push === 'boolean'
-      ? (fields.auto_push && remoteUrl !== null ? 1 : 0)
-      : (rawRemote !== '' && remoteUrl !== null ? 1 : 0);
     let defaultAccess: WikiDefaultAccess;
     let defaultPathPrefixes: string[];
     try {
@@ -1745,14 +1727,13 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
       if (isDefault) db.run('UPDATE wiki_vault SET is_default = 0 WHERE is_default = 1');
       db.run(
-        `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, remote_url, branch, auto_push,
-           default_access, default_path_prefixes_json, default_write_policy, write_rules_json, is_default)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, at, at, name, description, repoPath, remoteUrl, branch, autoPush, defaultAccess, JSON.stringify(defaultPathPrefixes),
-        policy.defaultWritePolicy, JSON.stringify(policy.writeRules), isDefault ? 1 : 0,
+        `INSERT INTO wiki_vault (id, created_at, updated_at, name, description, repo_path, remote_url, branch,
+           default_access, default_path_prefixes_json, is_default)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, at, at, name, description, repoPath, remoteUrl, branch, defaultAccess, JSON.stringify(defaultPathPrefixes), isDefault ? 1 : 0,
       );
       writeChange(db, 'wiki.vault_create', ctx, {}, {
-        vault_id: id, name, branch, remote_url: remoteUrl, auto_push: autoPush === 1,
+        vault_id: id, name, branch, remote_url: remoteUrl,
         default_access: defaultAccess, default_path_prefixes: defaultPathPrefixes, is_default: isDefault,
       });
     });
@@ -1767,6 +1748,22 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       }
     }
     return { vault };
+  }
+
+  // A failed patrol keeps the previous report and is marked lagging. The marker is the newest
+  // patrol audit row for the vault, so a restart does not lose it: a successful patrol clears it, a
+  // `wiki.patrol_lagging` row sets it.
+  function patrolLagging(): Map<string, string | null> {
+    const rows = db.all<{ vault_id: string | null; action: string; error: string | null }>(
+      `SELECT json_extract(detail_json, '$.vault_id') AS vault_id, action,
+              json_extract(detail_json, '$.error') AS error
+       FROM change WHERE action IN ('wiki.patrol', 'wiki.patrol_lagging') ORDER BY at DESC, seq DESC`);
+    const lagging = new Map<string, string | null>();
+    for (const row of rows) {
+      if (row.vault_id === null || lagging.has(row.vault_id)) continue;
+      lagging.set(row.vault_id, row.action === 'wiki.patrol_lagging' ? (row.error ?? '') : null);
+    }
+    return lagging;
   }
 
   return {
@@ -1808,10 +1805,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return queued('register', () => createVault(fields, ctx));
     },
 
-    updateVault(vaultId: string, fields: PolicyInput & { auto_push?: unknown; branch?: unknown; description?: unknown; remote_url?: unknown; default_access?: unknown; default_path_prefixes?: unknown; is_default?: unknown }, ctx: Ctx) {
+    updateVault(vaultId: string, fields: { branch?: unknown; description?: unknown; remote_url?: unknown; default_access?: unknown; default_path_prefixes?: unknown; is_default?: unknown }, ctx: Ctx) {
       return serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
-        const policy = parsePolicy(fields, governance(vault));
         let nextRemote = vault.remote_url;
         if (fields.remote_url !== undefined) {
           if (fields.remote_url === null || (typeof fields.remote_url === 'string' && fields.remote_url.trim() === '')) {
@@ -1828,9 +1824,6 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         }
         const nextBranch = fields.branch !== undefined ? normalizeBranch(fields.branch, vault.branch) : vault.branch;
         const nextDesc = typeof fields.description === 'string' ? fields.description.trim().slice(0, MAX_DESC_CHARS) : vault.description;
-        const nextAutoPush = typeof fields.auto_push === 'boolean'
-          ? (fields.auto_push && nextRemote !== null ? 1 : 0)
-          : (nextRemote === null ? 0 : vault.auto_push);
         const currentDefaultAccess: WikiDefaultAccess = vault.default_access === 'all_projects' ? 'all_projects' : 'granted_only';
         let nextDefaultAccess = currentDefaultAccess;
         let nextDefaultPrefixes = parsePrefixJson(vault.default_path_prefixes_json);
@@ -1851,17 +1844,15 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           if (fields.is_default === true) db.run('UPDATE wiki_vault SET is_default = 0 WHERE is_default = 1');
           db.run(
             `UPDATE wiki_vault
-             SET remote_url = ?, branch = ?, description = ?, auto_push = ?, default_access = ?, default_path_prefixes_json = ?,
-               default_write_policy = ?, write_rules_json = ?, is_default = COALESCE(?, is_default), updated_at = ?
+             SET remote_url = ?, branch = ?, description = ?, default_access = ?, default_path_prefixes_json = ?,
+               is_default = COALESCE(?, is_default), updated_at = ?
              WHERE id = ?`,
-            nextRemote, nextBranch, nextDesc, nextAutoPush, nextDefaultAccess, JSON.stringify(nextDefaultPrefixes),
-            policy.defaultWritePolicy, JSON.stringify(policy.writeRules),
+            nextRemote, nextBranch, nextDesc, nextDefaultAccess, JSON.stringify(nextDefaultPrefixes),
             fields.is_default === true ? 1 : null, at, vault.id,
           );
           writeChange(db, 'wiki.vault_update', ctx, {}, {
-            vault_id: vault.id, remote_url: nextRemote, branch: nextBranch, auto_push: nextAutoPush === 1,
+            vault_id: vault.id, remote_url: nextRemote, branch: nextBranch,
             default_access: nextDefaultAccess, default_path_prefixes: nextDefaultPrefixes,
-            default_write_policy: policy.defaultWritePolicy, write_rules: policy.writeRules,
           });
         });
         if (binding) return (await syncVault(vault.id, ctx, undefined, { skipFetch: true })).vault;
@@ -1883,13 +1874,17 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       });
     },
 
-    listVaults(): (WikiVault & { page_count: number; pending_proposals: number; grants: WikiGrant[] })[] {
+    listVaults(): (WikiVault & { page_count: number; last_commit: string | null; patrol_lagging: boolean; patrol_error: string | null; grants: WikiGrant[] })[] {
       const vaults = db.all<VaultRow>('SELECT * FROM wiki_vault ORDER BY created_at DESC');
+      const lagging = patrolLagging();
       return vaults.map((vault) => {
         const pageCount = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM wiki_page WHERE vault_id = ?', vault.id)?.c ?? 0;
-        const pendingProposals = db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM wiki_proposal WHERE vault_id = ? AND status = 'pending'`, vault.id)?.c ?? 0;
+        const lastCommit = db.get<{ commit_sha: string }>(
+          'SELECT commit_sha FROM wiki_commit WHERE vault_id = ? ORDER BY at DESC, commit_sha DESC LIMIT 1', vault.id)?.commit_sha ?? null;
         const grants = db.all<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? ORDER BY created_at', vault.id).map(grantOf);
-        return { ...vaultOf(vault), page_count: pageCount, pending_proposals: pendingProposals, grants };
+        const error = lagging.get(vault.id) ?? null;
+        return { ...vaultOf(vault), page_count: pageCount, last_commit: lastCommit,
+          patrol_lagging: lagging.has(vault.id) && error !== null, patrol_error: error, grants };
       });
     },
 
@@ -1906,13 +1901,76 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return serialized(vaultId, () => syncVault(vaultId, ctx, targetCommit));
     },
     pushVault,
-    lintVault,
+    // The manual lint entrance (`GET /api/wiki/vaults/:id/lint` and the console button): the same
+    // worker-backed walk `syncVault` uses, mapped to the service's own report shape. A walk whose
+    // index moved under it twice answers an empty report for the current commit rather than the
+    // wrong commit's issues.
+    async lintVault(vaultId: string, changedPageIds?: readonly string[]): Promise<WikiLintReport> {
+      return await serialized(vaultId, async () => lintInWorker(vaultId, changedPageIds))
+        ?? { vault_id: vaultId, commit_sha: requireVault(vaultId).published_commit,
+          mode: changedPageIds !== undefined && changedPageIds.length > 0 ? 'incremental' as const : 'full' as const,
+          checked_pages: 0, issues: [] };
+    },
     patrolVault(vaultId: string, ctx: Ctx, opts: { syncRemote?: boolean } = {}) {
       return serialized(vaultId, () => patrolVault(vaultId, ctx, { ...opts, signal: background.signal }));
     },
     patrolAll,
 
-    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; can_propose?: unknown; path_prefixes?: unknown }, ctx: Ctx) {
+    // The Audit Feed: newest first, no bodies, paged by the `(at, commit_sha)` cursor the previous
+    // page's last row named. One helper, used by the console's `GET /api/wiki/vaults/:id/commits`
+    // and by `tycho wiki log`, so both pages end at the same place.
+    listCommits(fields: { vaultId: string; path?: string; limit?: number; cursor?: string }): WikiCommit[] {
+      requireVault(fields.vaultId);
+      // One more than a page is allowed so a caller can ask for the row past its page and learn
+      // there is more without a count.
+      const limit = Math.min(Math.max(Math.trunc(fields.limit ?? COMMIT_PAGE_DEFAULT), 1), COMMIT_PAGE_MAX + 1);
+      const where = ['vault_id = ?'];
+      const params: (string | number)[] = [fields.vaultId];
+      if (fields.path !== undefined && fields.path !== '') {
+        where.push('EXISTS (SELECT 1 FROM json_each(paths_json) WHERE value = ?)');
+        params.push(fields.path);
+      }
+      if (fields.cursor !== undefined && fields.cursor !== '') {
+        const bar = fields.cursor.indexOf('|');
+        const at = bar < 0 ? '' : fields.cursor.slice(0, bar);
+        const sha = bar < 0 ? '' : fields.cursor.slice(bar + 1);
+        if (!at || !sha) throw new InputError('Audit Feed 的游标认不出来：' + fields.cursor);
+        where.push('(at < ? OR (at = ? AND commit_sha < ?))');
+        params.push(at, at, sha);
+      }
+      return db.all<CommitRow>(
+        `SELECT * FROM wiki_commit WHERE ${where.join(' AND ')} ORDER BY at DESC, commit_sha DESC LIMIT ?`,
+        ...params, limit).map(commitOf);
+    },
+
+    // Retire a page in place: `status: deprecated` (and the replacement, when one is named) is
+    // merged into the existing frontmatter and the rest of the document is left alone, so the same
+    // four guardrails and page CAS apply unchanged.
+    async deprecatePage(fields: Omit<UpdateInput, 'new_content'> & { superseded_by?: unknown }, ctx: Ctx) {
+      return serialized(String(fields.vault_id), async () => {
+        const vault = requireVault(String(fields.vault_id).trim());
+        const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
+        const head = await resolveCommit(vault.repo_path, vault.branch);
+        const superseded = typeof fields.superseded_by === 'string' && fields.superseded_by.trim() !== ''
+          ? fields.superseded_by.trim() : null;
+        const raw = await readBlobAtCommit(vault.repo_path, head, path);
+        return submitUpdate({
+          vault_id: vault.id, project_id: fields.project_id, path,
+          new_content: withWikiFrontmatter(raw,
+            { status: 'deprecated', ...(superseded === null ? {} : { superseded_by: superseded }) }),
+          rationale: fields.rationale, base_commit: fields.base_commit, base_blob: fields.base_blob,
+          base_content_sha256: fields.base_content_sha256, base_mutation_version: fields.base_mutation_version,
+          operation_key: fields.operation_key, request_id: fields.request_id, read_scope: fields.read_scope,
+          proposed_by: fields.proposed_by, source: fields.source,
+        }, ctx);
+      });
+    },
+
+    submitUpdate(fields: UpdateInput, ctx: Ctx) {
+      return serialized(String(fields.vault_id), () => submitUpdate(fields, ctx));
+    },
+
+    grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; write_path_prefixes?: unknown; path_prefixes?: unknown }, ctx: Ctx) {
       return serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
         const projectId = typeof fields.project_id === 'string' ? fields.project_id.trim() : '';
@@ -1923,27 +1981,28 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           pinnedCommit = await resolveCommit(vault.repo_path, fields.pinned_commit.trim());
         }
         let pathPrefixes: string[];
+        let writePrefixes: string[];
         try {
           pathPrefixes = normalizeWikiPathPrefixes(fields.path_prefixes);
+          writePrefixes = normalizeWikiPathPrefixes(fields.write_path_prefixes);
         } catch (err) {
           throw new InputError((err as Error).message);
         }
-        const canPropose = fields.can_propose === true ? 1 : 0;
         const at = nowIso();
         write(() => {
           db.run(
-            `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, can_propose, path_prefixes_json, granted_by)
+            `INSERT INTO wiki_grant (vault_id, project_id, created_at, pinned_commit, path_prefixes_json, write_path_prefixes_json, granted_by)
              VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (vault_id, project_id) DO UPDATE SET
                pinned_commit = excluded.pinned_commit,
-               can_propose = excluded.can_propose,
                path_prefixes_json = excluded.path_prefixes_json,
+               write_path_prefixes_json = excluded.write_path_prefixes_json,
                granted_by = excluded.granted_by`,
-            vault.id, projectId, at, pinnedCommit, canPropose, JSON.stringify(pathPrefixes), ctx.actor,
+            vault.id, projectId, at, pinnedCommit, JSON.stringify(pathPrefixes), JSON.stringify(writePrefixes), ctx.actor,
           );
           writeChange(db, 'wiki.grant_set', ctx, {}, {
             vault_id: vault.id, project_id: projectId, pinned_commit: pinnedCommit,
-            can_propose: canPropose === 1, path_prefixes: pathPrefixes,
+            write_path_prefixes: writePrefixes, path_prefixes: pathPrefixes,
           });
         });
         return grantOf(db.get<GrantRow>('SELECT * FROM wiki_grant WHERE vault_id = ? AND project_id = ?', vault.id, projectId)!);
@@ -1987,9 +2046,9 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           id, name, is_default, access_source: vault.access_source, effective_commit,
           all_shared_paths: effective_path_prefixes.length === 0,
           effective_path_prefixes: effective_path_prefixes.filter(prefix => wikiProjectReachesPath(prefix, projectId, [])),
-          grant: { can_propose: grant.can_propose },
+          grant: { write_path_prefixes: grant.write_path_prefixes },
           own_room_writable: vault.own_room_writable,
-          write_policy: vault.defaultWritePolicy, write_rules: projectWriteRules(vault, projectId),
+          write_path_prefixes: vault.write_path_prefixes,
           page_count: pages?.length ?? null, resident, on_demand_pages: onDemandPages,
           on_demand: pages ? onDemandPages.length : null,
           sync_error: vault.sync_error !== null, push_error: vault.push_error !== null,
@@ -2324,7 +2383,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     // The vault a write that names none goes to: the default one when this project may write it,
     // otherwise the only one it may. Two writable vaults and no default is the caller's to settle.
     writableVaultFor(projectId: string): WikiVault {
-      const writable = projectVaultGrants(projectId).filter((vault) => vault.grant.can_propose || vault.own_room_writable);
+      const writable = projectVaultGrants(projectId).filter((vault) => vault.own_room_writable || vault.write_path_prefixes.length > 0);
       const chosen = writable.find((vault) => vault.is_default) ?? (writable.length === 1 ? writable[0] : undefined);
       if (!chosen) {
         throw new InputError(writable.length === 0
@@ -2334,70 +2393,73 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return vaultOf(requireVault(chosen.id));
     },
 
-    // What a write to this path would follow, for a caller that wants to know before it writes.
-    effectiveWritePolicy(vaultId: string, path: string, projectId: string | null | undefined): WikiWritePolicy {
-      return pathPolicy(requireVault(vaultId), safeWikiRelativePath(path), projectId);
-    },
-
-    // Retire a page in place: `status: deprecated` (and the replacement, when one is named) is
-    // merged into the existing frontmatter and the rest of the document is left alone, so an
-    // upsert's four gates apply unchanged.
-    async deprecatePage(fields: Omit<UpdateInput, 'new_content'> & { superseded_by?: unknown }, ctx: Ctx) {
-      return serialized(String(fields.vault_id), async () => {
-        const vault = requireVault(String(fields.vault_id).trim());
-        const path = safeWikiRelativePath(typeof fields.path === 'string' ? fields.path : '');
-        const head = await resolveCommit(vault.repo_path, vault.branch);
-        const superseded = typeof fields.superseded_by === 'string' && fields.superseded_by.trim() !== ''
-          ? fields.superseded_by.trim() : null;
-        const raw = await readBlobAtCommit(vault.repo_path, head, path);
-        return proposeUpdate({
-          vault_id: vault.id, project_id: fields.project_id, path,
-          new_content: withWikiFrontmatter(raw,
-            { status: 'deprecated', ...(superseded === null ? {} : { superseded_by: superseded }) }),
-          rationale: fields.rationale, base_content_sha256: fields.base_content_sha256,
-          base_mutation_version: fields.base_mutation_version, proposed_by: fields.proposed_by, source: fields.source,
-        }, ctx);
-      });
-    },
-
-    proposeUpdate(fields: UpdateInput, ctx: Ctx) { return this.submitUpdate(fields, ctx); },
-    decideProposal(id: string, decision: ProposalDecision, ctx: Ctx) { return this.reviewProposal(id, decision, ctx); },
-    submitUpdate(fields: UpdateInput, ctx: Ctx) {
-      return serialized(String(fields.vault_id), () => proposeUpdate(fields, ctx));
-    },
-    reviewProposal(proposalId: string, decision: ProposalDecision, ctx: Ctx) {
-      const row = requireProposal(proposalId);
-      return serialized(row.vault_id, () => decideProposal(proposalId, decision, ctx));
-    },
-    approveProposals(vaultId: string, ids: readonly string[], ctx: Ctx) { return approveProposals(vaultId, ids, ctx); },
-    listProposals(filter: { vaultId?: string; status?: WikiProposalStatus } = {}): WikiProposal[] {
-      const clauses: string[] = [];
-      const params: string[] = [];
-      if (filter.vaultId) { clauses.push('vault_id = ?'); params.push(filter.vaultId); }
-      if (filter.status) { clauses.push('status = ?'); params.push(filter.status); }
-      const where = clauses.length > 0 ? ' WHERE ' + clauses.join(' AND ') : '';
-      return db.all<ProposalRow>('SELECT * FROM wiki_proposal' + where + ' ORDER BY created_at DESC', ...params).map(proposalOf);
-    },
-    revertCommit(vaultId: string, commitSha: string, ctx: Ctx = { actor: 'owner' }) {
-      return serialized(vaultId, async () => {
+    // Undo one commit without rewriting history: `git revert` makes the inverse commit. Every page
+    // the commit touched passes the same guardrails again — lexical path, page CAS (the page must
+    // still be exactly what that commit left), credential scan and human-locked sections — the new
+    // commit records `reverts_sha`, and a configured remote is pushed to, non-forced.
+    async revertCommit(vaultId: string, commitSha: string, ctx: Ctx = { actor: 'owner' }) {
+      const reverted = await serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
         if (!COMMIT_HEX.test(commitSha)) throw new InputError('Wiki 提交号不合法');
         await requireCleanBranch(vault);
         const sha = await resolveCommit(vault.repo_path, commitSha);
         await runGit(vault.repo_path, ['merge-base', '--is-ancestor', sha, 'HEAD']);
-        try { await runGit(vault.repo_path, [...wikiAuthor, 'revert', '--no-edit', sha]); }
-        catch (error) {
+        for (const path of await commitPaths(vault.repo_path, sha)) {
+          if (!path.toLowerCase().endsWith('.md') || path.startsWith('raw/')) continue;
+          const safe = safeWikiRelativePath(path);
+          const atCommit = await pageBlob(vault.repo_path, sha, safe);
+          if (atCommit === null) continue;
+          if (await pageBlob(vault.repo_path, 'HEAD', safe) !== atCommit) throw new InputError(pageConflict(safe));
+          const current = await readBlobAtCommit(vault.repo_path, 'HEAD', safe);
+          const target = await readBlobAtCommit(vault.repo_path, sha + '^', safe).catch(() => '');
+          assertNoWikiSecrets(target, 'Wiki 回退正文');
+          const violation = findViolatedHumanLockedSection(current, target);
+          if (violation) throw new InputError('回退会动到人类锁定区块：' + violation);
+        }
+        const parent = await resolveCommit(vault.repo_path, 'HEAD');
+        const trailer = (s: string) => s.replace(/[\r\n]+/g, ' ');
+        try {
+          await runGit(vault.repo_path, ['revert', '--no-commit', sha]);
+          await runGit(vault.repo_path, [...wikiAuthor, 'commit', '-m',
+            'wiki(revert): 回退 ' + sha.slice(0, 8) + '\n\nTycho-Actor: ' + trailer(ctx.actor)
+            + '\nTycho-Reverts: ' + sha, '--']);
+        } catch (error) {
           if (await runGit(vault.repo_path, ['status', '--porcelain'])) await runGit(vault.repo_path, ['revert', '--abort']);
           throw error;
         }
-        const sync = await syncVault(vault.id, ctx, undefined, { skipFetch: true, incremental: true });
-        schedulePush(vault, ctx);
-        return sync;
+        const commit = await resolveCommit(vault.repo_path, 'HEAD');
+        const touched = (await commitPaths(vault.repo_path, commit)).filter((path) => path.toLowerCase().endsWith('.md'));
+        await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
+          db.run(
+            `INSERT INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
+             VALUES (?, ?, ?, ?, ?, 'revert', NULL, ?, ?, ?)`,
+            vault.id, commit, parent, nowIso(), ctx.actor, sha, 'wiki(revert): ' + sha.slice(0, 8), JSON.stringify(touched));
+          writeChange(db, 'wiki.revert', ctx, {}, { vault_id: vault.id, commit, reverts: sha, paths: touched });
+        } });
+        return { vault, commit, parent };
       });
+      // Push after the commit queue is free: pushing takes the vault's own serialization again.
+      let pushed = false;
+      let remoteRef: string | null = null;
+      let pushError: string | undefined;
+      if (reverted.vault.remote_url) {
+        try {
+          const answer = await pushVault(reverted.vault.id, ctx, false);
+          pushed = answer.pushed;
+          remoteRef = answer.remote_ref;
+        } catch (error) {
+          pushError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      return { commit: reverted.commit, parent_sha: reverted.parent, pushed, remote_ref: remoteRef,
+        ...(pushError === undefined ? {} : { push_error: pushError }) };
     },
 
     async stopBackground(): Promise<void> {
       cancelBackground();
+      // A crashed service must still take its patrol workers with it: nothing may keep a worker
+      // thread alive after the service that asked for the patrol is gone.
+      await patrolRunner.dispose();
       await Promise.allSettled([...commitQueues.values(), ...pushesInFlight.values()]);
     },
     closeSearchIndex(): void {

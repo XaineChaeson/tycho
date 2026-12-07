@@ -7,10 +7,19 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+### Wiki direct write (ledger 65 → 66)
+
+- **One track for Wiki knowledge.** A Wiki write is validated and then committed. The proposal queue, its approval endpoints and the per-directory write policy are gone; every write and every revert passes four hard guardrails — write ownership (`projects/<this project>/` plus the grant's `write_path_prefixes`, another project's room always refused), credential scanning, `## My Notes` / `<!-- tycho:human-locked -->` protection, and `external` inbound turns staying read-only. A vault with a remote pushes automatically (never forced) and verifies the remote ref; a vault without one commits locally and shows as local-only.
+<!-- historical -->
+  Ledger 66 drops the `wiki_proposal` table and its index, `wiki_vault.default_write_policy` / `write_rules_json` / `auto_push`, and `wiki_grant.can_propose` / `read_all_rooms`, replacing them with `wiki_grant.write_path_prefixes_json` and the new `wiki_commit` table.
+<!-- /historical -->
+- **Audit Feed and one-click revert.** Every commit records a `wiki_commit` row (actor, origin, summary, paths, parent, `reverts_sha`), paged by `(at, commit_sha)` and filterable by path. The Console shows the change list and reverts one in a click; a revert re-validates every page the original commit touched and appends a reverse commit instead of rewriting history. The official local CLI gains `tycho wiki list | log | revert | push`.
+- **Ledger 65 → 66, lossless and crash-recoverable.** `tycho wiki migrate-v66 --dry-run` is an offline pre-flight that enumerates the old pending revisions in a redacted listing without touching the ledger or Git. Pending proposals are auto-committed where the v65 authorization and the CAS allow it, and otherwise kept in a protected journal or a `0600` redacted archive; the remote ref must be verified before the old table is dropped. Rollback means restoring the `<dataDir>/ledger.before-v66.db` copy. `NODE_PROTOCOL` stays 7 and `package.json` version stays `0.2`.
+
 ### Projects, Wiki and skills
 
 - **Cross-project messages** ([#50](https://github.com/XaineChaeson/tycho/pull/50), [#52](https://github.com/XaineChaeson/tycho/pull/52)). Projects on the same host can use `message_project` without setup. Owner and internal messages use the receiving project's grants. External messages allow read-only tools and `ask_user`. Replies return to the sending project, and past messages and closed approval cards remain readable.
-- **Wiki publishing and Console** ([#51](https://github.com/XaineChaeson/tycho/pull/51)). New vaults publish eligible writes immediately and support one-click Revert. Existing vaults keep their write policy. The Wiki reader and project Context use the wide layout for browsing and previewing pages, skills, and the material a round receives.
+- **Wiki publishing and Console** ([#51](https://github.com/XaineChaeson/tycho/pull/51)). Vaults publish eligible writes immediately and support one-click Revert in the change list. The per-directory write policy was retired in ledger 66 (see above). The Wiki reader and project Context use the wide layout for browsing and previewing pages, skills, and the material a round receives.
 - **Wiki read scope** ([#54](https://github.com/XaineChaeson/tycho/pull/54)). Grant prefixes set the project's default context and write scope. Trusted turns can explicitly look up any page in a mounted vault. External inbound turns stay within the project's scope, including backlinks.
 - **Managed skills** ([#53](https://github.com/XaineChaeson/tycho/pull/53)). Eligible global skills appear in native executor directories. Project-scoped skills and unconfirmed native projections travel with eligible rounds. Machine-local skills win on name collisions. Use chat references to communicate skill intent.
 
@@ -34,12 +43,16 @@ All notable changes to Tycho are documented in this file.
 
 ### Highlights (Single-Track Git Markdown Wiki, Four Unified Wiki Tools — Ledger 60 → 61)
 
-- **One store of knowledge (ledger 61).** Knowledge is a Git Markdown Wiki under `<dataDir>/wiki/`: created with zero configuration on first use, optionally bound to a remote, read at a commit the project is granted, written through a directory-level `write_policy` (longest matching prefix wins) and page-scoped CAS, with `## My Notes` and human-locked sections protected, a lint/patrol pass, one-click `Revert` of a committed revision, and `git bundle` backups. Skills stay orthogonal: `<dataDir>/skills/<slug>/SKILL.md` plus a ledger binding, and Git-backed skill sources of their own.
+<!-- historical -->
+- **One store of knowledge (ledger 61).** Knowledge is a Git Markdown Wiki under `<dataDir>/wiki/`: created with zero configuration on first use, optionally bound to a remote, read at a commit the project is granted, written through a directory-level `write_policy` (longest matching prefix wins) and page-scoped CAS, with `## My Notes` and human-locked sections protected, a lint/patrol pass, one-click `Revert` of a committed revision, and `git bundle` backups. Skills stay orthogonal: `<dataDir>/skills/<slug>/SKILL.md` plus a ledger binding, and Git-backed skill sources of their own. The directory write policy and its `auto_push` switch were retired in ledger 66; see the [Unreleased](#unreleased) entry.
+<!-- /historical -->
 <!-- historical -->
   The SQLite library is gone: `knowledge`, `knowledge_revision`, `knowledge_proposal`, `knowledge_evidence` and `knowledge_client` are dropped, together with `cross_project_ref` and `task.knowledge_json`; the retired MCP/KB tool names were `get_working_context`, `search_library`, `read_library`, `propose_learning`, `propose_wiki_update`, `list_project_refs`, `read_project_ref` and `curate_knowledge`.
 <!-- /historical -->
+<!-- historical -->
 - **Four tools replace nine.** `list_wiki`, `search_wiki`, `read_wiki` and `write_wiki` (`service/library.ts`, grants `read` / `write`) serve the Router, a project's Lead and the per-round `tycho-knowledge` MCP. The Console splits the old page into a knowledge base at `/wiki` (vaults, write policy, page reader, pending revisions, change stream with `Revert`) and a skills page at `/skills` (host directory bindings plus Git skill sources).
 - **Upgrade from v60.** `Db` keeps `<dataDir>/ledger.before-v61.db` and runs the in-ledger step: page scope and write policy become vault/page columns, entries the offline export left behind are written into the Wiki and committed, each project's own room `projects/<project>/` is opened, lead prefixes are mapped to page paths, retired knowledge Tasks close, and the old rulings and non-terminal proposals the one store cannot carry are audited as `migration.legacy_decisions_uncarried` / `migration.knowledge_proposals_uncarried`. Run `node scripts/migrate-knowledge-to-wiki.ts` offline first (`--dry-run`, `--map`, optional `--merge <id>=<path>`); a write failure there or in the in-ledger step fails closed and rolls the step back, and rollback means restoring the pre-upgrade ledger (v60 cannot open a v61 one). See the [upgrade guide](docs/guide/operations.md) and the [design retrospective (中文)](docs/notes/2026-12-03-wiki-unification.md).
+<!-- /historical -->
 
 ### Highlights (Intra-Project Task Contracts retired — Ledger 62 → 63)
 
@@ -130,10 +143,10 @@ All notable changes to Tycho are documented in this file.
 
 ### Highlights (Milestone: 4-Layer Knowledge, GitHub Domain LLM Wiki, Zero-Config MCP & Remaining-Quota Telemetry — Ledger 52)
 - **Git-Backed Domain LLM Wiki (`v0.2.21` – `v0.2.23`, Ledger 50–52)**:
+<!-- historical -->
   - Host acts as single writer & single source of truth (`~/.tycho/host/wikis/<id>`): clones private GitHub/Git repositories with ephemeral `GIT_ASKPASS`, reads immutable commit-pinned Git objects (`git ls-tree` / `git show`, excluding `raw/`), and auto-pushes owner-approved revisions upstream.
   - Added two-level visibility & directory `path_prefixes` scoping (`granted_only` vs `all_projects` + `default_path_prefixes`, unioned with per-project `wiki_grant` prefixes, `pinned_commit`, and `can_propose`).
   - Added built-in Host-level zero-token periodic patrol (`wiki.patrolIntervalMs` default `6h`, `wiki.patrolSyncRemote` default `true`, plus manual `POST /api/wiki/patrol`) auditing remote sync, broken `[[wikilinks]]`, expired `review_after`, `disputed` / `deprecated` (`superseded_by`) pages, and L1 Guardrail conflicts.
-<!-- historical -->
   - Enforced CAS optimistic locking (`base_commit` + `base_mutation_version`), secret-pattern rejection, and hard protection for `## My Notes` and `<!-- tycho:human-locked -->` blocks on all automated `propose_wiki_update` proposals.
 <!-- /historical -->
   - Redesigned the Console **Knowledge › Domain Wiki** page with an editorial layered folder tree, single-H1 reading canvas, sticky H2/H3 table of contents, patrol status strip, and dedicated management sub-views.

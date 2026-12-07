@@ -756,7 +756,7 @@
   "proj.collab.reviewDue": "Review by {date}",
   "proj.collab.reviewOverdue": "Review overdue ({date})",
   "proj.collab.residentEmpty": "No resident pages: no page text rides along this round.",
-  "proj.collab.authTitle": "Access and write policy",
+  "proj.collab.authTitle": "Authorization and writes",
   "proj.collab.syncCommit": "Synced commit",
   "proj.collab.drawerSize": "Text size",
   "proj.collab.drawerPath": "Repository path",

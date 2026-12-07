@@ -383,7 +383,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/machines/:id/retire',
     'POST /api/machines/:id/destroyed',
     'POST /api/machines/:id/retained',
-    // Git Domain LLM Wiki management, indexing, push, patrol, grants, and proposals.
+    // Git Domain LLM Wiki management: indexing, push, patrol, grants, and the audit feed.
     'GET /api/wiki',
     'GET /api/wiki/search',
     'POST /api/wiki/patrol',
@@ -395,12 +395,11 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/wiki/vaults/:id/revert',
     'GET /api/wiki/vaults/:id/lint',
     'GET /api/wiki/vaults/:id/pages',
+    'POST /api/wiki/vaults/:id/pages',
     'GET /api/wiki/vaults/:id/page',
     'POST /api/wiki/vaults/:id/grants',
-    'POST /api/wiki/vaults/:id/proposals/approve',
+    'GET /api/wiki/vaults/:id/commits',
     'DELETE /api/wiki/vaults/:id/grants/:projectId',
-    'POST /api/wiki/proposals',
-    'POST /api/wiki/proposals/:id/decide',
     // The project's read-only Wiki + skills context view.
     'GET /api/projects/:id/collaboration',
   ].sort());

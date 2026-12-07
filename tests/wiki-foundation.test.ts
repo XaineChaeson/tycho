@@ -11,9 +11,8 @@ import { test } from 'node:test';
 import { consoleApp } from './console-helpers.ts';
 import { until } from './cli-helpers.ts';
 import { fixture, USER } from './helpers.ts';
-import { proposeVault } from './wiki-seed.ts';
 import { callLibrary, createLibrary } from '../service/library.ts';
-import { type WikiVault, type WikiPage, type WikiProposal, parseWikiMarkdown, withWikiFrontmatter, wikiPathRoom, wikiProjectReachesPath } from '../shared/wiki.ts';
+import { type WikiVault, type WikiPage, parseWikiMarkdown, withWikiFrontmatter, wikiPathRoom, wikiProjectReachesPath } from '../shared/wiki.ts';
 
 const git = (repo: string, ...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Wiki test', '-c', 'user.email=wiki@example.org', ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
 
@@ -36,24 +35,25 @@ test('default vault and portable page metadata preserve project isolation', asyn
     ['检索摘要', 'on_demand', ['*'], ['node1'], 'old@2']);
 });
 
-test('sync upgrades a legacy v60 trimmed digest without expiring a pending page edit', async t => {
+test('sync upgrades a legacy v60 trimmed digest without inventing a content change', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const v = await proposeVault(f);
+  const v = await wiki.ensureDefaultVault();
   const current = await wiki.readPage(v.id, 'index');
   const oldDigest = createHash('sha256').update(readFileSync(join(v.repo_path, 'index.md'), 'utf8').trimEnd()).digest('hex');
   f.force('UPDATE wiki_page SET content_sha256 = ? WHERE vault_id = ? AND path = ?', oldDigest, v.id, 'index.md');
-  const pending = await wiki.proposeUpdate({ vault_id: v.id, path: 'index.md', new_content: '# New index', proposed_by: 'owner',
-    source: 'console', base_content_sha256: oldDigest }, USER);
   await wiki.syncVault(v.id, USER);
   assert.equal((await wiki.readPage(v.id, 'index')).mutation_version, current.mutation_version);
-  assert.equal((await wiki.decideProposal(pending.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+  // And a direct write still lands against the digest the index now holds.
+  const written = await wiki.submitUpdate({ vault_id: v.id, path: 'index.md', new_content: '# New index',
+    proposed_by: 'owner', source: 'console', base_content_sha256: current.content_sha256 }, USER);
+  assert.equal(written.status, 'applied');
 });
 
-test('approving one path leaves an independent pending edit open, and supersedes a competing creation by path', async t => {
+test('a write to one page leaves an edit to another page alone, and a competing write to the same page is refused', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await proposeVault(f);
+  const vault = await wiki.ensureDefaultVault();
   const index = await wiki.readPage(vault.id, 'index');
   const submit = (path: string, content: string, base?: typeof index) => wiki.submitUpdate({
     vault_id: vault.id, path, new_content: content, source: 'console', proposed_by: 'owner',
@@ -61,191 +61,176 @@ test('approving one path leaves an independent pending edit open, and supersedes
     ...(base ? { base_content_sha256: base.content_sha256, base_mutation_version: base.mutation_version } : {}),
   }, USER);
   const a = await submit('new.md', '---\nid: first-new\n---\n# First');
-  const a2 = await submit('new.md', '---\nid: second-new\n---\n# Second');
+  assert.equal(a.status, 'applied');
   const b = await submit('index.md', '# Independent index', index);
-  const b2 = await submit('index.md', '# Competing index edit', index);
-  await wiki.reviewProposal(a.id, { action: 'approve' }, USER);
-  const proposals = wiki.listProposals();
-  assert.equal(proposals.find(p => p.id === b.id)?.status, 'pending');
-  const conflict = proposals.find(p => p.id === a2.id);
-  assert.equal(conflict?.status, 'stale');
-  assert.match(conflict?.status_reason ?? '', /目标页面.*new[.]md/);
-  await assert.rejects(wiki.reviewProposal(a2.id, { action: 'approve' }, USER), /stale/);
-  assert.equal((await wiki.reviewProposal(b.id, { action: 'approve' }, USER)).proposal.status, 'applied');
-  assert.equal(wiki.listProposals().find(p => p.id === b2.id)?.status, 'stale');
-  await assert.rejects(wiki.reviewProposal(b2.id, { action: 'approve' }, USER), /stale/);
+  assert.equal(b.status, 'applied');
+  // The second write to `new.md` still names the commit the first one moved: it is stale, not a
+  // silent overwrite.
+  await assert.rejects(submit('new.md', '---\nid: second-new\n---\n# Second'), /stale_snapshot/);
   assert.equal((await wiki.readPage(vault.id, 'index')).title, 'Independent index');
   assert.equal((await wiki.readPage(vault.id, 'first-new')).title, 'First');
 });
 
-test('approval uses the saved blob when an external edit was reverted before approval', async t => {
+test('the CAS accepts a write based on the commit whose blob is the page again after an external edit was reverted', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await proposeVault(f);
+  const vault = await wiki.ensureDefaultVault();
   const saved = await wiki.readPage(vault.id, 'index');
   const original = readFileSync(join(vault.repo_path, 'index.md'), 'utf8');
-  // Git has restored the original blob while the index still describes the interim edit.
+  // The index moves to the interim external edit, and Git then restores the original blob.
   writeFileSync(join(vault.repo_path, 'index.md'), '# External change\n');
   git(vault.repo_path, 'commit', '-am', 'change index');
   await wiki.syncVault(vault.id, USER);
   writeFileSync(join(vault.repo_path, 'index.md'), original);
   git(vault.repo_path, 'commit', '-am', 'restore index');
-  const pending = await wiki.submitUpdate({
+  // The write names the commit and digest it read before the detour: that commit's blob is exactly
+  // what the page is again, so the CAS lets it through.
+  const written = await wiki.submitUpdate({
     vault_id: vault.id, path: 'index.md', new_content: '# Approved', source: 'console',
     proposed_by: 'owner', base_commit: saved.commit_sha, base_content_sha256: saved.content_sha256,
   }, USER);
-  await wiki.syncVault(vault.id, USER);
-  assert.equal(wiki.listProposals().find(p => p.id === pending.id)?.status, 'pending');
-  assert.equal((await wiki.reviewProposal(pending.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+  assert.equal(written.status, 'applied');
 });
 
-test('queued commits compare only the target page and enforce locks before CAS', async (t) => {
+test('concurrent writes compare only the target page, and the hard gates come before the CAS', async (t) => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
   const vault = await wiki.ensureDefaultVault();
-  await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit', writeRules: [{ prefix: 'global/', policy: 'propose' }, { prefix: 'global/open/', policy: 'auto_commit' }] }, USER);
   const submit = (path: string, new_content: string, base_commit = vault.published_commit!, base_mutation_version = 0) =>
     wiki.submitUpdate({ vault_id: vault.id, path, new_content, base_commit, base_mutation_version, proposed_by: 'test-actor', source: 'console' }, USER);
   const [a,b] = await Promise.all([submit('a.md', '# A\n\n## My Notes\nnever alter'), submit('b.md', '# B')]);
-  const blind = await wiki.submitUpdate({ vault_id: vault.id, path: 'b.md', new_content: '# blind overwrite', proposed_by: 'legacy', source: 'console' }, USER);
-  assert.equal(blind.status, 'pending');
-  assert.equal((await wiki.readPage(vault.id, 'b')).title, 'B');
   assert.equal(a.status, 'applied');
   assert.equal(b.status, 'applied');
-  assert.match(git(vault.repo_path, 'log', '-1', '--format=%B'), /Tycho-Actor: test-actor[\s\S]*Tycho-Project: [^\n]+[\s\S]*Tycho-Policy: auto_commit/);
-  const results = await Promise.allSettled([submit('c.md', '# C1'), submit('c.md', '# C2')]);
-  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
-  assert.match(String((results.find(r => r.status === 'rejected') as PromiseRejectedResult).reason), /stale_snapshot/);
+  assert.match(git(vault.repo_path, 'log', '--format=%B', '-2'), /Tycho-Actor: test-actor/);
+  assert.match(git(vault.repo_path, 'log', '-1', '--format=%B'), /Tycho-Project: [^\n]+/);
+  // Two writes to the same page from the same base: the queue lets exactly one land and refuses the
+  // other with the page-level CAS, so a page is never silently overwritten.
+  const raced = await Promise.allSettled([submit('c.md', '# C1'), submit('c.md', '# C2')]);
+  assert.equal(raced.filter(r => r.status === 'fulfilled').length, 1);
+  assert.match(String((raced.find(r => r.status === 'rejected') as PromiseRejectedResult).reason), /stale_snapshot/);
   await assert.rejects(submit('a.md', '# bad'), /人类锁定区块.*My Notes/s);
   await assert.rejects(submit('a.md', '# -----BEGIN PRIVATE KEY-----'), /私钥/);
-  const locked = '---\nloading: resident\n---\n# shared';
-  assert.equal((await submit('global/open/resident.md', locked)).status, 'pending');
-  const global = await submit('global/open/global.md', '---\nloading: resident\nprojects: ["*"]\n---\n# shared');
-  assert.equal(global.status, 'pending');
   const plain = await submit('global/open/ok.md', '# ok');
   assert.equal(plain.status, 'applied');
   assert.ok(wiki.searchPages({ query: 'ok', vaultId: vault.id }).length);
-  await wiki.revertCommit(vault.id, plain.applied_commit!);
+  await wiki.revertCommit(vault.id, plain.commit);
   assert.equal(existsSync(join(vault.repo_path, 'global/open/ok.md')), false);
   assert.equal(wiki.searchPages({ query: 'ok', vaultId: vault.id }).length, 0);
 });
 
-test('pending independent approvals survive intervening commits and a revoked directory grant', async (t) => {
+test('a directory write grant covers the paths it names, and revoking it stops new writes there', async (t) => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const v = await proposeVault(f);
+  const v = await wiki.ensureDefaultVault();
   const prefix = 'domains/';
   const own = 'projects/' + f.projectId + '/';
-  await wiki.grantProject(v.id, { project_id: f.projectId, path_prefixes: [prefix], can_propose: true }, USER);
-  const submit = (name: string) => wiki.submitUpdate({ vault_id: v.id, project_id: f.projectId, path: prefix + name + '.md',
-    proposed_by: 'test', source: 'worker', new_content: '# ' + name, base_commit: v.published_commit, base_mutation_version: 0 }, USER);
-  const [a,b,c] = await Promise.all(['a','b','c'].map(submit));
-  for (const p of [a!,b!]) assert.equal((await wiki.reviewProposal(p.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+  await wiki.grantProject(v.id, { project_id: f.projectId, path_prefixes: [prefix], write_path_prefixes: [prefix] }, USER);
+  const submit = (path: string) => wiki.submitUpdate({ vault_id: v.id, project_id: f.projectId, path,
+    proposed_by: 'test', source: 'worker', new_content: '# ' + path, base_commit: v.published_commit, base_mutation_version: 0 }, USER);
+  const [a, b] = await Promise.all([submit(prefix + 'a.md'), submit(prefix + 'b.md')]);
+  assert.deepEqual([a.status, b.status], ['applied', 'applied']);
+  assert.equal(existsSync(join(v.repo_path, prefix + 'a.md')), true);
   await wiki.revokeProject(v.id, f.projectId, USER);
-  await assert.rejects(wiki.reviewProposal(c!.id, { action: 'approve' }, USER), /权限/);
-  // The own room is a right of the project, not something the revoked grant carried: it stays
-  // open, and writing there still follows the vault's own policy (v61's own-room rule).
-  const kept = await wiki.submitUpdate({ vault_id: v.id, project_id: f.projectId, path: own + 'kept.md',
-    proposed_by: 'test', source: 'worker', new_content: '# kept' }, USER);
-  assert.equal((await wiki.reviewProposal(kept.id, { action: 'approve' }, USER)).proposal.status, 'applied');
+  await assert.rejects(submit(prefix + 'c.md'), /写入的权限|写入授权未覆盖路径/);
+  // The own room is a right of the project, not something the revoked grant carried: it stays open.
+  const kept = await submit(own + 'kept.md');
+  assert.equal(kept.status, 'applied');
+  assert.equal(existsSync(join(v.repo_path, own + 'kept.md')), true);
 });
 
-test('Console enforces owner login for reverting a commit, and checks page digests across restarts', async t => {
+test('Console checks page digests, records the Audit Feed, and enforces owner login for reverting', async t => {
   const app = await consoleApp(t);
   const { vaults: [vault] } = await (await app.get('/api/wiki')).json() as { vaults: [WikiVault] };
-  const policy = await app.send('PATCH', '/api/wiki/vaults/' + vault.id, { defaultWritePolicy: 'auto_commit' });
-  assert.equal(policy.status, 200);
-  assert.equal(app.f.open().wiki.getVault(vault.id).defaultWritePolicy, 'auto_commit');
-  const body = { vault_id: vault.id, path: 'global/facts.md', new_content: '# Facts' };
-  const { proposal: first } = await (await app.post('/api/wiki/proposals', body)).json() as { proposal: WikiProposal };
-  assert.equal(first.status, 'applied');
+  const body = { path: 'global/facts.md', new_content: '# Facts' };
+  const first = await (await app.post(`/api/wiki/vaults/${vault.id}/pages`, body)).json() as
+    { commit: string; path: string; warnings?: { missing_fields: string[] }[] };
+  assert.equal(first.commit.length, 40);
   assert.deepEqual(first.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
   const page = await (await app.get('/api/wiki/vaults/' + vault.id + '/page?page_id=global%2Ffacts')).json() as WikiPage;
   assert.match(page.content_sha256, /^[0-9a-f]{64}$/);
-  const stale = await app.post('/api/wiki/proposals', { ...body, new_content: '# Drift', base_content_sha256: 'wrong' });
+  const stale = await app.post(`/api/wiki/vaults/${vault.id}/pages`, { ...body, new_content: '# Drift', base_content_sha256: 'wrong' });
   assert.equal(stale.status, 400);
   assert.match(await stale.text(), /stale_snapshot/);
+  // The Audit Feed is where the commit shows up, page filter and all.
+  const feed = await (await app.get(`/api/wiki/vaults/${vault.id}/commits?path=global%2Ffacts.md`)).json() as
+    { commits: { commit_sha: string; paths: string[] }[] };
+  assert.deepEqual(feed.commits.map(c => c.commit_sha), [first.commit]);
+  assert.deepEqual(feed.commits[0]!.paths, ['global/facts.md']);
+
+  // A project's own room is written by the console too, with the room's owner and scope filled in.
   const roomPath = `projects/${app.f.projectId}/facts.md`;
-  const room = await app.post('/api/wiki/proposals', { ...body, path: roomPath, proposed_by: 'untrusted' });
-  assert.equal(room.status, 201);
-  const { proposal: privatePage } = await room.json() as { proposal: WikiProposal };
-  assert.deepEqual([parseWikiMarkdown(roomPath, privatePage.new_content).owner, parseWikiMarkdown(roomPath, privatePage.new_content).scope],
-    ['console', app.f.projectId]);
+  const room = await app.post(`/api/wiki/vaults/${vault.id}/pages`, { ...body, path: roomPath });
+  assert.equal(room.status, 200);
+  const privatePage = await app.f.ledger.wiki.readPage(vault.id, roomPath);
+  assert.deepEqual([privatePage.owner, privatePage.scope], ['console', app.f.projectId]);
+
   const url = '/api/wiki/vaults/' + vault.id + '/revert';
-  assert.equal((await app.post(url, { commit: first.applied_commit }, {})).status, 401);
-  assert.equal((await app.post(url, { commit: first.applied_commit })).status, 200);
+  assert.equal((await app.post(url, { commit: first.commit }, {})).status, 401);
+  assert.equal((await app.post(url, { commit: first.commit })).status, 200);
   assert.equal(existsSync(join(vault.repo_path, 'global/facts.md')), false);
 });
 
-test('failed background push preserves an applied proposal and records push_error', async t => {
+test('a failed automatic push keeps the local commit and records push_error', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
   const v = await wiki.ensureDefaultVault();
   const remote = join(f.dir, 'empty.git');
   mkdirSync(remote);
   git(remote, 'init', '--bare', '-b', 'main');
-  await wiki.updateVault(v.id, { remote_url: pathToFileURL(remote).href, auto_push: true, defaultWritePolicy: 'auto_commit' }, USER);
+  await wiki.updateVault(v.id, { remote_url: pathToFileURL(remote).href }, USER);
   git(remote, 'config', 'receive.denyNonFastForwards', 'true');
   // Delete the remote branch's update permission with its native receive configuration.
   git(remote, 'config', 'receive.hideRefs', 'refs/heads/main');
   const applied = await wiki.submitUpdate({ vault_id: v.id, path: 'p.md', new_content: '# data', proposed_by: 'owner', source: 'console' }, USER);
   assert.equal(applied.status, 'applied');
   await until('等待远端拒绝推送后记账', () => wiki.getVault(v.id).push_error !== null);
+  // The remote still holds what it held before, and the local commit is what the vault published.
   assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), v.published_commit);
-  assert.equal(wiki.getVault(v.id).published_commit, applied.applied_commit);
+  assert.equal(wiki.getVault(v.id).published_commit, applied.commit);
 });
 
-test('startup resumes interrupted writes, skips synchronized and disabled vaults, and preserves a fork', async t => {
+test('startup resumes the pushes a failed write left behind, and keeps a fork and a dead remote as errors', async (t) => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const local = await proposeVault(f);
-  const clone = async (name: string, auto_push = true) => {
+  const local = await wiki.ensureDefaultVault();
+  const clone = async (name: string) => {
     const remote = join(f.dir, name + '.git');
     git(f.dir, 'clone', '--bare', local.repo_path, remote);
-    return (await wiki.createVault({ name, remote_url: pathToFileURL(remote).href, auto_push, defaultWritePolicy: 'propose' }, USER)).vault;
+    const { vault } = await wiki.createVault({ name, remote_url: pathToFileURL(remote).href }, USER);
+    return vault;
   };
-  const fresh = await clone('fresh');
-  const synced = await clone('synced');
-  const disabled = await clone('disabled', false);
-  const pending = await clone('pending', false);
-  const fork = await clone('fork', false);
-  const offline = await clone('offline', false);
-  assert.equal(fresh.last_pushed_commit, null);
-  await wiki.pushVault(synced.id, USER);
-  await wiki.pushVault(pending.id, USER);
+  // A local-only vault has nothing to push and is not an error.
+  const localPush = await wiki.pushVault(local.id, USER);
+  assert.deepEqual([localPush.status, localPush.pushed, localPush.verified], ['no_remote', false, false]);
+  assert.equal(wiki.getVault(local.id).push_error, null);
+
+  // A commit whose remote is gone keeps its local commit and records the failure. Putting the
+  // remote back and restarting the service is what `resumeAutoPushes` drains.
+  const pending = await clone('pending');
+  renameSync(join(f.dir, 'pending.git'), join(f.dir, 'pending-away.git'));
+  const pendingCommit = (await wiki.submitUpdate({ vault_id: pending.id, path: 'pending.md', new_content: '# pending',
+    proposed_by: 'owner', source: 'console' }, USER)).commit;
+  await until('不可用的远端已记账', () => !!wiki.getVault(pending.id).push_error);
+  assert.equal(wiki.getVault(pending.id).last_pushed_commit, null);
+  renameSync(join(f.dir, 'pending-away.git'), join(f.dir, 'pending.git'));
+  const resumed = f.open().wiki;
+  resumed.resumeAutoPushes();
+  await until('积压提交推送完成', () => resumed.getVault(pending.id).last_pushed_commit === pendingCommit);
+  assert.equal(git(join(f.dir, 'pending.git'), 'rev-parse', 'main'), pendingCommit);
+
+  // A remote that moved on independently is a fork: the push stops and the local commit stays.
+  const fork = await clone('fork');
   const peer = join(f.dir, 'peer');
   git(f.dir, 'clone', join(f.dir, 'fork.git'), peer);
   git(peer, 'commit', '--allow-empty', '-m', 'independent');
   git(peer, 'push');
   const peerHead = git(peer, 'rev-parse', 'HEAD');
-  const commit = async (id: string, file: string) => {
-    const proposal = await wiki.proposeUpdate({ vault_id: id, path: file, new_content: '# ' + file, proposed_by: 'owner', source: 'console' }, USER);
-    return (await wiki.decideProposal(proposal.id, { action: 'approve' }, USER)).proposal.applied_commit!;
-  };
-  const expected = await commit(pending.id, 'pending.md');
-  await commit(fork.id, 'fork.md');
-  await commit(offline.id, 'offline.md');
-  renameSync(join(f.dir, 'offline.git'), join(f.dir, 'disconnected.git'));
-  await commit(disabled.id, 'disabled.md');
-  await commit(local.id, 'local.md');
-  // Reconstruct the durable crash state without racing a live automatic push.
-  for (const vault of [pending, fork, offline]) await wiki.updateVault(vault.id, { auto_push: true }, USER);
-  wiki.closeSearchIndex();
-  git(pending.repo_path, 'commit', '--allow-empty', '-m', 'not published in the Wiki');
-
-  const resumed = f.open().wiki;
-  resumed.resumeAutoPushes();
-  await until('积压提交推送完成，分叉已记账', () => resumed.getVault(pending.id).last_pushed_commit === expected && !!resumed.getVault(fork.id).push_error);
-  assert.equal(git(join(f.dir, 'pending.git'), 'rev-parse', 'main'), expected);
+  await wiki.submitUpdate({ vault_id: fork.id, path: 'fork.md', new_content: '# fork', proposed_by: 'owner', source: 'console' }, USER);
+  await assert.rejects(() => wiki.pushVault(fork.id, USER), /分叉|non-fast-forward|推送失败/);
   assert.equal(git(join(f.dir, 'fork.git'), 'rev-parse', 'main'), peerHead);
-  assert.equal(resumed.getVault(fork.id).last_pushed_commit, null);
-  await until('不可用的远端已记账', () => !!resumed.getVault(offline.id).push_error);
-  assert.equal(resumed.getVault(offline.id).last_pushed_commit, null);
+  assert.equal(wiki.getVault(fork.id).last_pushed_commit, null);
+  await until('分叉已记账', () => !!wiki.getVault(fork.id).push_error);
   assert.equal(resumed.getVault(local.id).push_error, null);
-  // Manual pushes drain the same lock as a startup push. Each skipped vault gains just this audit.
-  for (const vault of [fresh, synced, disabled]) await resumed.pushVault(vault.id, USER);
-  const ids = f.peek<{ id: string }>("SELECT json_extract(detail_json,'$.vault_id') AS id FROM change WHERE action='wiki.push' ORDER BY seq").map(row => row.id);
-  assert.deepEqual(ids, [synced.id, pending.id, pending.id, fresh.id, synced.id, disabled.id]);
 });
 
 test('binding an empty remote pushes main, fast-forwards a descendant, and rejects divergent histories', async (t) => {
@@ -267,7 +252,7 @@ test('binding an empty remote pushes main, fast-forwards a descendant, and rejec
   writeFileSync(join(v.repo_path, 'local.md'), '# local');
   git(v.repo_path, 'add', 'local.md'); git(v.repo_path, 'commit', '-m', 'local');
   const remoteBefore = git(remote, 'rev-parse', 'refs/heads/main');
-  await wiki.updateVault(v.id, { remote_url, auto_push: false }, USER);
+  await wiki.updateVault(v.id, { remote_url }, USER);
   assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), remoteBefore);
   writeFileSync(join(peer, 'peer.md'), '# changed');
   git(peer, 'commit', '-am', 'peer changed'); git(peer, 'push');
@@ -290,7 +275,7 @@ test('the four tools read and write by project authorization, and a review round
   writeFileSync(join(repo, 'index.md'), '# 目录\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'init');
   const { vault } = await wiki.createVault({ name: '共同知识', repo_path: repo, default_access: 'all_projects',
-    defaultWritePolicy: 'auto_commit', default_path_prefixes: ['global/', 'projects/{project_slug}/'], autoSync: true }, USER);
+    default_path_prefixes: ['global/', 'projects/{project_slug}/'], autoSync: true }, USER);
   const other = f.ledger.createProject({ name: '另一个项目' }, USER);
   const tools = createLibrary(f.ledger);
   const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router', readScope: 'vault' as const };
@@ -408,11 +393,12 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   }
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'init');
-  const { vault } = await wiki.createVault({ name: '整库授权', repo_path: repo, default_access: 'granted_only',
-    defaultWritePolicy: 'propose', autoSync: true }, USER);
-  await wiki.grantProject(vault.id, { project_id: f.projectId, can_propose: true, path_prefixes: [] }, USER);
+  const { vault } = await wiki.createVault({ name: '整库授权', repo_path: repo, default_access: 'granted_only', autoSync: true }, USER);
+  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: [], write_path_prefixes: ['env/', 'playbooks/'] }, USER);
   const access = wiki.projectVaultGrants(f.projectId)[0]!;
-  assert.deepEqual(access.effective_path_prefixes, [], '整库授权：空前缀表就是每条路径');
+  assert.deepEqual(access.effective_path_prefixes, [], '整库读取：空前缀表就是每条路径');
+  assert.deepEqual(access.write_path_prefixes, [`projects/${f.projectId}/`, 'env/', 'playbooks/'],
+    '可写前缀：自己房间加显式授权的共享目录');
 
   const tools = createLibrary(f.ledger);
   const caller = { ctx: USER, projectId: f.projectId, source: 'router', proposedBy: 'router', readScope: 'vault' as const };
@@ -421,13 +407,13 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   const write = (path: string, content = '# 页面\n') =>
     callLibrary(tools, 'write_wiki', { path, content, rationale: '改一改' }, caller, ['read', 'write']);
 
-  // Shared paths and its own room stay reachable, read and proposed into.
+  // Shared paths the grant names and its own room are writable, and each write commits at once.
   assert.notEqual((await read('env/oncall')).isError, true, text(await read('env/oncall')));
   assert.notEqual((await read('playbooks/release')).isError, true);
   assert.notEqual((await read(`projects/${f.projectId}/note`)).isError, true);
-  const shared = JSON.parse(text(await write('env/oncall.md', '# 页面\n\n新的。\n'))) as { mode: string };
-  const own = JSON.parse(text(await write(`projects/${f.projectId}/note.md`, '# 页面\n\n新的。\n'))) as { mode: string };
-  assert.deepEqual([shared.mode, own.mode], ['proposed', 'proposed'], '共用路径与自己房间照旧可提议');
+  const shared = JSON.parse(text(await write('env/oncall.md', '---\nid: env/oncall\ntitle: 页面\n---\n\n# 页面\n\n新的。\n'))) as { mode: string };
+  const own = JSON.parse(text(await write(`projects/${f.projectId}/note.md`, '---\nid: projects/' + f.projectId + '/note\ntitle: 页面\n---\n\n# 页面\n\n新的。\n'))) as { mode: string };
+  assert.deepEqual([shared.mode, own.mode], ['committed', 'committed'], '共用路径与自己房间照旧可写');
 
   // Another project's room stays unwritable, and nothing is left waiting for review — while a
   // trusted turn reads it on demand, because it named the page itself.
@@ -436,9 +422,10 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   assert.match(text(onDemandRead), /别人的房间/);
   const refusedWrite = await write(`projects/${other}/x.md`);
   assert.equal(refusedWrite.isError, true);
-  assert.match(text(refusedWrite), /目录授权未覆盖路径/);
-  assert.deepEqual(wiki.listProposals({ vaultId: vault.id }).map((p) => p.path).sort(),
-    ['env/oncall.md', `projects/${f.projectId}/note.md`], '跨项目写提议连提议都没有生成');
+  assert.match(text(refusedWrite), /不能写别的项目的房间/);
+  const feed = wiki.listCommits({ vaultId: vault.id });
+  assert.deepEqual(feed.flatMap((commit) => commit.paths).sort(),
+    ['env/oncall.md', `projects/${f.projectId}/note.md`], '跨项目写连提交都没有生成');
 
   // Nor does the room show up in a listing or a search — while the project's own room does. This is
   // the context narrowing that the read/context decoupling leaves exactly where it was.
@@ -462,11 +449,15 @@ test('a whole-vault grant reaches every shared path and no other project\u2019s 
   const refusedPrefix = await callLibrary(tools, 'list_wiki', { vault_id: vault.id, path_prefix: `projects/${other}/` }, external, ['read']);
   assert.equal(refusedPrefix.isError, true);
   assert.match(text(refusedPrefix), /外部入站/);
-  const scopedList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'env/' }))) as
+  const scopedList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'playbooks/' }))) as
     { vaults: { page_count: number }[]; resident: { path: string }[] };
-  assert.deepEqual(scopedList.resident.map(({ path }) => path), ['env/shared.md'], '只给这个前缀下的常驻页');
-  assert.ok(scopedList.vaults[0]!.page_count < unfiltered.vaults[0]!.page_count, '页数也按前缀收窄');
-  assert.equal(scopedList.vaults[0]!.page_count, 2, 'env/ 下本项目该看的页面：oncall 与 shared');
+  assert.deepEqual(scopedList.resident, [], 'playbooks/ 下没有常驻页');
+  assert.equal(scopedList.vaults[0]!.page_count, 1, '前缀把回答收到它匹配的页面');
+  // A trusted turn's explicit prefix is an on-demand read of that place: the page's own `projects`
+  // whitelist no longer filters it, so a page that names only another project is in `resident` too.
+  const envList = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'env/' }))) as { resident: { path: string }[] };
+  assert.deepEqual(envList.resident.map(({ path }) => path).sort(), ['env/shared.md', 'env/theirs.md'],
+    '常驻子集按所问前缀算，点上名别人的常驻页也在内');
   const noMatch = JSON.parse(text(await list({ vault_id: vault.id, path_prefix: 'global/' }))) as
     { vaults: { page_count: number }[]; resident: unknown[] };
   assert.deepEqual([noMatch.resident, noMatch.vaults[0]!.page_count], [[], 0], '没有对应页就是空列表与 0');
@@ -505,75 +496,60 @@ test('frontmatter distinguishes YAML blanks from quoted text and edits metadata 
   assert.equal(parseWikiMarkdown('page.md', '---\n---\n# Page').body, '# Page');
 });
 
-test('MCP writes and legacy approvals share the frontmatter rules without relaxing write gates', async t => {
+test('the write gates answer the same for every entrance and never relax for one', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
-  const vault = await proposeVault(f);
-  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
+  const vault = await wiki.ensureDefaultVault();
+  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], write_path_prefixes: ['global/'] }, USER);
   const tools = createLibrary(f.ledger);
   const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER, readScope: 'vault' as const };
   const call = (path: string, content: string, base_content_sha256?: string) => callLibrary(tools, 'write_wiki', {
     path, content, rationale: 'Update page', ...(base_content_sha256 ? { base_content_sha256 } : {}),
   }, caller, ['read', 'write']);
-  async function submit(path: string, content: string, digest?: string) {
+  async function write(path: string, content: string, digest?: string) {
     const result = await call(path, content, digest);
     assert.equal(result.isError, undefined, JSON.stringify(result.content));
-    return JSON.parse(result.content[0]!.text) as { proposal_id: string; mode: string; warnings?: WikiProposal['warnings'] };
+    return JSON.parse(result.content[0]!.text) as { commit: string; mode: string; warnings?: { missing_fields: string[] }[] };
   }
-  const approve = (id: string) => wiki.reviewProposal(id, { action: 'approve' }, USER);
+
+  // A room page always keeps an owner and the room as its scope, whichever entrance wrote it.
   const room = `projects/${f.projectId}/guide.md`;
-  const existing = await submit(room, '# Private');
-  await approve(existing.proposal_id);
+  const created = await write(room, '# Private');
+  assert.equal(created.mode, 'committed');
   const privatePage = await wiki.readPage(vault.id, room.replace(/\.md$/, ''));
   assert.deepEqual([privatePage.owner, privatePage.scope], ['router', f.projectId]);
-  const edited = await submit(room, '---\nowner: ~\nscope: ""\n---\n# Updated', privatePage.content_sha256);
-  assert.deepEqual([parseWikiMarkdown(room, wiki.listProposals().find(p => p.id === edited.proposal_id)!.new_content).owner,
-    (await approve(edited.proposal_id)).proposal.status], ['router', 'applied']);
+  // Its boundary is normalized again rather than cleared, so a blank owner/scope still commits.
+  await write(room, '---\nowner: ~\nscope: ""\n---\n# Updated', privatePage.content_sha256);
+  assert.equal((await wiki.readPage(vault.id, room.replace(/\.md$/, ''))).owner, 'router');
 
+  // A shared page's owner/scope are never cleared by an explicit blank.
   const shared = 'global/guide.md';
-  const sharedId = 'global/guide';
   const notes = '\n\n## My Notes\nKeep the notes\n';
-  await approve((await submit(shared, '---\nowner: team\nscope: shared\n---\n# Shared' + notes)).proposal_id);
-  const digest = (await wiki.readPage(vault.id, sharedId)).content_sha256;
+  await write(shared, '---\nowner: team\nscope: shared\n---\n# Shared' + notes);
+  const digest = (await wiki.readPage(vault.id, 'global/guide')).content_sha256;
   for (const blank of ['', '""', "''", 'null', '~', '# todo', '|-']) {
     const refused = await call(shared, `---\nowner: ${blank}\n---\n# Edited` + notes, digest);
     assert.equal(refused.isError, true, blank);
-    assert.match(refused.content[0]!.text, /owner.*清空|清空.*owner/);
+    assert.match(refused.content[0]!.text, /清空/);
   }
   assert.match((await call(shared, '# Removed notes', digest)).content[0]!.text, /人类锁定区块/);
   assert.match((await call(shared, '# -----BEGIN PRIVATE KEY-----' + notes, digest)).content[0]!.text, /私钥/);
   assert.match((await call(shared, '# Stale' + notes, 'invalid')).content[0]!.text, /stale_snapshot/);
 
-  const legacy = await submit(shared, '# Revised' + notes, digest);
-  const stored = wiki.listProposals().find(p => p.id === legacy.proposal_id)!;
-  assert.deepEqual([parseWikiMarkdown(shared, stored.new_content).owner, parseWikiMarkdown(shared, stored.new_content).scope], ['team', 'shared']);
-  f.force('UPDATE wiki_proposal SET new_content = ? WHERE id = ?', '# Older proposal' + notes, legacy.proposal_id);
-  const applied = await approve(legacy.proposal_id);
-  assert.deepEqual([parseWikiMarkdown(shared, applied.proposal.new_content).owner, parseWikiMarkdown(shared, applied.proposal.new_content).scope], ['team', 'shared']);
-
-  const newDigest = (await wiki.readPage(vault.id, sharedId)).content_sha256;
-  const legacyClear = await submit(shared, '# Revised again' + notes, newDigest);
-  f.force('UPDATE wiki_proposal SET new_content = ? WHERE id = ?', '---\nscope: null\n---\n# Clear' + notes, legacyClear.proposal_id);
-  await assert.rejects(approve(legacyClear.proposal_id), /scope.*清空|清空.*scope/);
-  assert.equal((await wiki.readPage(vault.id, sharedId)).scope, 'shared');
-
-  const inferred = await submit('global/scoped.md', `---\nprojects: [${f.projectId}, "*"]\n---\n# Shared scope`);
+  // The metadata a write does not spell out is inherited, and a missing shared boundary is a
+  // warning on that write, not a refusal.
+  const inferred = await write('global/scoped.md', `---\nprojects: [${f.projectId}, "*"]\n---\n# Shared scope`);
   assert.deepEqual(inferred.warnings?.map(w => w.missing_fields), [['owner']]);
-  const approved = await approve(inferred.proposal_id);
-  assert.deepEqual(approved.proposal.warnings?.map(w => w.missing_fields), [['owner']]);
   assert.equal((await wiki.readPage(vault.id, 'global/scoped')).scope, f.projectId + ', *');
-  await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit' }, USER);
-  const committed = await submit('global/missing.md', '# Missing both');
-  assert.equal(committed.mode, 'committed');
-  assert.deepEqual(committed.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
+  const missing = await write('global/missing.md', '# Missing both');
+  assert.deepEqual(missing.warnings?.map(w => w.missing_fields), [['owner', 'scope']]);
 });
 
 test('Wiki MCP reads and preserves Git frontmatter through partial upserts and deprecation', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
   const vault = await wiki.ensureDefaultVault();
-  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], can_propose: true }, USER);
-  await wiki.updateVault(vault.id, { defaultWritePolicy: 'auto_commit' }, USER);
+  await wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['global/'], write_path_prefixes: ['global/'] }, USER);
   const tools = createLibrary(f.ledger);
   const caller = { projectId: f.projectId, proposedBy: 'router', source: 'router', ctx: USER, readScope: 'vault' as const };
   const path = 'global/mcp-guide.md';
@@ -587,7 +563,7 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
   const fields = [
     'id: guide-v2', 'title: Guide', 'owner: team # maintainers', 'scope: operations',
     `projects: [${f.projectId}]`, 'machines:', '- host-a',
-    'search_phrases: [alerts, incidents]', 'review_after: 2031-06-30',
+    'search_phrases: [alerts, incidents, paging, 中文短语, 第五个短语]', 'review_after: 2031-06-30',
     'superseded_by: next-guide', 'migrated_from: old-guide@2', 'sources: [handbook]',
     '"extension.details":', '  enabled: true', '  notes: |-', '    keep these bytes',
   ];
@@ -603,10 +579,18 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
     review_after: initial.review_after, superseded_by: initial.superseded_by, migrated_from: initial.migrated_from,
     sources: initial.sources, raw_frontmatter: initial.raw_frontmatter,
   }, {
-    id: 'guide-v2', projects: [f.projectId], machines: ['host-a'], search_phrases: ['alerts', 'incidents'],
+    id: 'guide-v2', projects: [f.projectId], machines: ['host-a'],
+    search_phrases: ['alerts', 'incidents', 'paging', '中文短语', '第五个短语'],
     review_after: '2031-06-30', superseded_by: 'next-guide', migrated_from: 'old-guide@2',
     sources: ['handbook'], raw_frontmatter: header,
   });
+  // Every phrase the page carries survives the round trip and reaches FTS: the old three-item cap
+  // would have dropped the fourth and fifth, and with them the search that names them.
+  assert.equal(initial.search_phrases.length, 5);
+  const byFourth = await call('search_wiki', { query: '中文短语' });
+  assert.equal(byFourth.isError, undefined, byFourth.content[0]!.text);
+  const phraseHits = JSON.parse(byFourth.content[0]!.text) as { items: { path: string }[] };
+  assert.ok(phraseHits.items.some((hit) => hit.path === path), byFourth.content[0]!.text);
 
   const bodyOnly = await write({ content: '# New body' + notes, base_content_sha256: initial.content_sha256 });
   assert.equal(bodyOnly.mode, 'committed');
@@ -644,6 +628,16 @@ test('Wiki MCP reads and preserves Git frontmatter through partial upserts and d
   assert.match(stored(retired.commit), /^"extension\.details": null$/m);
 });
 
+test('the four Wiki tool schemas name no retired approval vocabulary', (t) => {
+  const f = fixture(t);
+  // `JSON.stringify` drops the functions, so this is exactly the declared surface a model sees.
+  const declared = JSON.stringify(createLibrary(f.ledger));
+  for (const term of ['wiki_proposal', 'can_propose', 'read_all_rooms', 'default_write_policy', 'write_rules_json',
+    'auto_push', 'propose', 'approve', '审批', '提议', 'proposed_by', 'effective_write_policy']) {
+    assert.equal(declared.includes(term), false, term);
+  }
+});
+
 test('full patrol exempts private rooms and metadata documents while incremental lint reports its scope', async t => {
   const f = fixture(t);
   const wiki = f.ledger.wiki;
@@ -673,6 +667,11 @@ test('full patrol exempts private rooms and metadata documents while incremental
   assert.deepEqual(report.issues.filter(i => i.code === 'missing_frontmatter').map(i => [i.path, i.missing_fields]),
     [['global/shared.md', ['owner']]]);
   assert.equal(report.issues.filter(i => i.code === 'broken_link').length, 1);
-  assert.equal(wiki.lintVault(vault.id, ['global/shared']).mode, 'incremental');
-  assert.equal(wiki.lintVault(vault.id, []).mode, 'full');
+  // A new commit to one page is walked incrementally, over the changed page and its 1-hop
+  // backlinks — the scope `syncVault` reports and the worker runs.
+  writeFileSync(join(vault.repo_path, 'global/shared.md'), '---\nowner: team\nscope: shared\n---\n# Shared');
+  git(vault.repo_path, 'commit', '-am', 'fix the shared page');
+  const incremental = (await wiki.syncVault(vault.id, USER)).lint;
+  assert.equal(incremental.mode, 'incremental');
+  assert.ok(incremental.checked_pages >= 1, JSON.stringify(incremental));
 });

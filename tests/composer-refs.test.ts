@@ -95,8 +95,8 @@ async function isolationSetup(t: TestContext) {
   const repoB = makeWikiRepo(t, 'b-doc.md', 'B 的部署说明', 'B_WIKI_ONLY');
   const vaultA = (await f.ledger.wiki.createVault({ name: 'A 知识库', repo_path: repoA, branch: 'main' }, OWNER)).vault;
   const vaultB = (await f.ledger.wiki.createVault({ name: 'B 知识库', repo_path: repoB, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false }, OWNER);
-  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, write_path_prefixes: [] }, OWNER);
+  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, write_path_prefixes: [] }, OWNER);
 
   f.ledger.createTask({ projectId: a, title: 'A 任务', goal: '做 A 的事', acceptance: '做完' }, USER);
   f.ledger.createTask({ projectId: b, title: 'B 任务', goal: '做 B 的事', acceptance: '做完' }, USER);

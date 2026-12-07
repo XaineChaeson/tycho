@@ -756,7 +756,7 @@
   "proj.collab.reviewDue": "复核期限 {date}",
   "proj.collab.reviewOverdue": "复核已逾期（{date}）",
   "proj.collab.residentEmpty": "没有常驻页面：这一轮不会注入整页正文。",
-  "proj.collab.authTitle": "授权与写策略",
+  "proj.collab.authTitle": "授权与写入",
   "proj.collab.syncCommit": "同步提交号",
   "proj.collab.drawerSize": "正文大小",
   "proj.collab.drawerPath": "仓库路径",

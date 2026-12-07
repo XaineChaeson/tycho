@@ -1,28 +1,28 @@
 # 知识与技能：经验进入下一次工作
 
-读者：主人和实现者。状态：**已落地（账本 v61）**。知识只有一个存放处——主机数据目录里的 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置）；技能是与它正交的技能目录加账本绑定。按终态写，不做过渡兼容。
+读者：主人和实现者。状态：**已落地（账本 v66）**。知识只有一个存放处——主机数据目录里的 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置）；技能是与它正交的技能目录加账本绑定。按终态写，不做过渡兼容。
 
 ## 结论
 
-1. **知识只有一个存放处：主机数据目录里的 Git Markdown Wiki。** 默认 `<dataDir>/wiki/`，零配置：`service/wiki.ts` 的 `ensureDefaultVault` 在没有库时建库（默认名「本地 Wiki」，分支 `main`，`default_access: all_projects`，目录前缀 `global/`、`projects/{project_slug}/` 和 `index.md`、`SCHEMA.md`），写好骨架后提交；目录里已经有别的东西就报错，不覆盖。库可以绑一个远端仓库（`remote_url` 规范化后 clone，`auto_push` 决定提交后是否推送）。
-2. **页面就是 Git 里的 Markdown 文件。** 文首 frontmatter 写 `title`、`summary`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`loading`、`projects`、`machines`；`## My Notes` 和 `<!-- tycho:human-locked -->` 区块是主人手写、自动写入碰不得的人类锁定区（`shared/wiki.ts` 的 `extractHumanLockedSections`、`findViolatedHumanLockedSection`）。一次写入过四道门禁（§2），按页 CAS。
-3. **写策略按目录前缀决定，默认即时提交。** 新库的默认策略是 `auto_commit`（`service/wiki.ts` 的 `createVault` 在建库时给 `parsePolicy` 的 base 值，不是账本列的 `DEFAULT`——列默认值仍是 `propose`，只为不静默改写已有库）；`propose` 等主人审批，`auto_commit` 即时提交，最长前缀胜（`pathPolicy`）。命中 `auto_commit` 的写入立刻成为一次 Git 提交，控制台一键 `Revert`（`revertCommit` 走 `git revert`）。全局常驻页和已有页面的盲写一律 `propose`。
+1. **知识只有一个存放处：主机数据目录里的 Git Markdown Wiki。** 默认 `<dataDir>/wiki/`，零配置：`service/wiki.ts` 的 `ensureDefaultVault` 在没有库时建库（默认名「本地 Wiki」，分支 `main`，`default_access: all_projects`，目录前缀 `global/`、`projects/{project_slug}/` 和 `index.md`、`SCHEMA.md`），写好骨架后提交；目录里已经有别的东西就报错，不覆盖。库可以绑一个远端仓库（`remote_url` 规范化后 clone）：配了远端的库，每次提交后自动推送（**非强制**），推送后读远端 ref 证明它真的持有这次提交；没配远端的库只在本地提交，并如实标成「仅本地」。
+2. **页面就是 Git 里的 Markdown 文件。** 文首 frontmatter 写 `title`、`summary`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`loading`、`projects`、`machines`；`## My Notes` 和 `<!-- tycho:human-locked -->` 区块是主人手写、自动写入碰不得的人类锁定区（`shared/wiki.ts` 的 `extractHumanLockedSections`、`findViolatedHumanLockedSection`）。一次写入过四道硬护栏（§2），按页 CAS。
+3. **写入只有单轨：校验通过就直接提交。** 没有提案队列、没有审批、没有按目录的写策略，也没有旧的写策略列与自动推送开关。`service/wiki.ts` 的 `submitUpdate` 是唯一写入口，过四道硬护栏后成为一次 Git 提交，控制台在**变更记录（Audit Feed）**里一键 `revert`（`revertCommit` 走 `git revert`，永不重写历史）。
 4. **对外只有四个统一工具。** `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`，一份实现（`service/library.ts`）；Router、项目总控和 Worker 的 MCP 说的是同一套（`tycho wiki-mcp`，服务名 `tycho-wiki`）。读和写是两种授权（`shared/wiki.ts` 的 `WIKI_GRANTS`），复核轮只给 `read`（`service/http.ts` 的 `runKnowledgeMcpSpec`）。工具对着调用方绑定的项目授权，参数放不宽（`service/library.ts` 顶部）。
 5. **技能与知识正交。** 正本是主机目录 `<dataDir>/skills/<slug>/SKILL.md`（`service/skill-catalog.ts` 的 `scanSkillDirectory`）；账本里只有绑定——是否启用、加载方式、项目范围、角色、机器范围（`shared/skill-catalog.ts` 的 `SkillRegistryBinding`），写口只有 `PUT /api/skills/registry/:slug`。Git 技能源是另一个对象 `skill_source`（`shared/skill-sources.ts`），按间隔同步进本机技能目录；执行器自己装在机器上的技能按机器各算一条，不属账本。
 6. **出口按作用域和加载方式选。** 派给 Worker 的一轮用快照：常驻页正文进 brief，按需页只给目录，正文在没有 Wiki MCP 时才作为快照文件送达，技能按适用集合给（§4.1）。总控每开一个新执行器上下文拿一次常驻正文和其余页的目录（§4.2）；tycho 之外的会话经 `tycho-wiki` MCP 读（§4.3）。
 
-任务页的「任务反馈」是线索：值得复用、太慢、结论错误，连同任务及来源轮次的修订进既有变更记录，总控用 `get_task` 读回。反馈本身不进 Wiki；要留下经验，就按写策略用 `write_wiki` 写成或改一篇页面，即时提交或入审批队列（§2）。
+任务页的「任务反馈」是线索：值得复用、太慢、结论错误，连同任务及来源轮次的修订进既有变更记录，总控用 `get_task` 读回。反馈本身不进 Wiki；要留下经验，就用 `write_wiki` 写成或改一篇页面，校验通过即提交（§2）。
 
-账本 v61 把页面作用域（`loading` / `projects` / `machines`）写成 `wiki_page` 的列，把写策略（`default_write_policy` / `write_rules_json`）和默认库标记（`is_default`）写成 `wiki_vault` 的列。元数据与操作约定见[领域 Wiki 指南](../guide/knowledge-and-skills.md)。
+账本 v61 把页面作用域（`loading` / `projects` / `machines`）和默认库标记（`is_default`）写成 `wiki_vault` / `wiki_page` 的列。账本 v66 退役了旧的 propose 审批流：旧的提案表及其索引、库上的写策略与自动推送开关、授权上的提议权与跨房间只读开关全部删除；授权改用 `write_path_prefixes_json` 表达写权，新增提交账 `wiki_commit`（§6）。元数据与操作约定见[领域 Wiki 指南](../guide/knowledge-and-skills.md)。
 
 ## 1. 对象
 
 | 对象 | 是什么 | 存在哪 |
 |---|---|---|
-| 库（vault） | 一个 Git Markdown 仓库加一条发布分支 | `wiki_vault`：`repo_path`、`remote_url`、`branch`、`auto_push`、`default_access`、`default_path_prefixes_json`、`is_default`、`default_write_policy`、`write_rules_json` |
+| 库（vault） | 一个 Git Markdown 仓库加一条发布分支 | `wiki_vault`：`repo_path`、`remote_url`、`branch`、`default_access`、`default_path_prefixes_json`、`is_default` |
 | 页面（page） | 库里一篇 Markdown，编号在库内唯一 | `wiki_page`：`path`、`title`、`summary`、`body`、`owner`、`scope`、`status`、`review_after`、`superseded_by`、`content_sha256`、`commit_sha`、`mutation_version`、`loading`、`projects_json`、`machines_json` |
-| 授权（grant） | 一个项目对一份库的读范围与写权 | `wiki_grant`：`pinned_commit`、`can_propose`、`path_prefixes` |
-| 提议（proposal） | 一次还没落地的写入 | `wiki_proposal`：`base_commit`、`base_mutation_version`、`path`、`new_content`、`rationale`、`status`、`applied_commit` |
+| 授权（grant） | 一个项目对一份库的读范围与写权 | `wiki_grant`：`pinned_commit`、`path_prefixes`（读范围）、`write_path_prefixes_json`（写权） |
+| 提交（commit） | 一次已经落地的写入，Audit Feed 的一行 | `wiki_commit`：`commit_sha`、`parent_sha`、`at`、`actor_ref`、`origin`、`operation_key`、`reverts_sha`、`summary`、`paths_json` |
 | 技能（skill） | 主机技能目录里一份 `SKILL.md` 加一条绑定 | 磁盘 `<dataDir>/skills/<slug>/SKILL.md`，绑定在设置项 `skill_registry` |
 | Git 技能源（skill_source） | 从远端 Git 仓库同步技能目录 | `skill_source`：仓库、分支、子路径、间隔、包含的 slug、同步结果 |
 
@@ -42,15 +42,15 @@
 | 属性 | 回答什么 | 取值 | 谁用它 |
 |---|---|---|---|
 | 库 | 哪个仓库、推到哪 | 一个 Git 仓库、一条发布分支、一个远端 | 同步、推送、备份 |
-| 目录前缀 | 这条路径按哪条写策略走、谁读得到 | 最长前缀胜；`{project_slug}` 按项目展开 | 写策略与授权范围 |
+| 目录前缀 | 谁读得到、谁能写哪一段 | 授权前缀；`{project_slug}` 按项目展开 | 授权范围与写入归属 |
 | 页面作用域 | 哪些项目、哪些机器该用它 | `projects` / `machines` | 派发与检索时挑页面 |
 | 加载方式 | 什么时候进上下文 | 常驻 / 按需 | 生成快照与总控材料 |
 
 不建层级，也不设"领域"这一类对象：
 
 - **会出问题的是每一轮带了多少，不是库里有多少。** 同时生效的指令越多越容易被漏掉，和目标主题相近的干扰内容最伤（附录）。所以要管住的是"常驻"那部分；"一组项目"让只适用于两三个项目的页面不必升成全局；"按需"让参考类的内容不占常驻。
-- **页面就是路径，深度不表达语义。** `global/`、`projects/<项目>/`、`env/`、`playbooks/` 只是前缀，可见与可写由库的 `default_path_prefixes` 加上项目授权的 `path_prefixes` 决定。真要跨页面归纳，可以另加一个能随时重建的摘要索引，不改正本的组织。
-- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写按这个前缀自己的规则（`effectiveProjectAccess`、`createVault` 的 P0-1）。**读与上下文分家。** 授权的目录前缀决定这个项目的默认上下文（常驻注入、默认目录、默认 `search_wiki`）与可写范围；调用方**自己点名**一个位置时——`list_wiki` 的 `path_prefix`、`search_wiki` 的 `include_other_rooms`、`read_wiki` 的引用——常规回合按需读所在库整库。判定只有 `shared/wiki.ts` 的 `wikiProjectReachesPath`（`readScope`）与 `wikiPageReadableByProject` 一处：`readScope === 'vault'` 是常规回合的按需读整库，`'project'` 是默认范围与外部入站回合的收窄（授权前缀 + 本项目房间，再按页面自己的 `projects` 判可见）。`wikiPageVisibleToProject` 保持严格语义，默认注入与默认检索一个字都不变。真正的硬边界是**物理分仓**：没被本项目挂载的另一台 Wiki 仓库（`granted_only` 且没有授权）读不到、列不出、检索不到、也提议不进去；`write_wiki` 从不参与 `readScope`，`projects/<别的项目>/` 一律硬拒。
+- **页面就是路径，深度不表达语义。** `global/`、`projects/<项目>/`、`env/`、`playbooks/` 只是前缀，可见由库的 `default_path_prefixes` 加上项目授权的 `path_prefixes` 决定。真要跨页面归纳，可以另加一个能随时重建的摘要索引，不改正本的组织。
+- **项目在自己的房间里写。** `all_projects` 的库给每个项目开 `projects/{project_slug}/`：读走默认访问，写只落在本项目房间或授权里显式写权的前缀（§2）。**读与上下文分家。** 授权的目录前缀决定这个项目的默认上下文（常驻注入、默认目录、默认 `search_wiki`）与可写范围；调用方**自己点名**一个位置时——`list_wiki` 的 `path_prefix`、`search_wiki` 的 `include_other_rooms`、`read_wiki` 的引用——常规回合按需读所在库整库。判定只有 `shared/wiki.ts` 的 `wikiProjectReachesPath`（`readScope`）与 `wikiPageReadableByProject` 一处：`readScope === 'vault'` 是常规回合的按需读整库，`'project'` 是默认范围与外部入站回合的收窄（授权前缀 + 本项目房间，再按页面自己的 `projects` 判可见）。`wikiPageVisibleToProject` 保持严格语义，默认注入与默认检索一个字都不变。真正的硬边界是**物理分仓**：没被本项目挂载的另一台 Wiki 仓库（`granted_only` 且没有授权）读不到、列不出、检索不到、也写不进去；`write_wiki` 从不参与 `readScope`，`projects/<别的项目>/` 一律硬拒。
 - **库级的默认访问是"frontmatter 没写时"的答案。** 页面没写 `projects` 时，它算不算全局由库的 `default_access` 和 `default_path_prefixes` 决定（`isGlobalWikiPage`）；写了就按页面自己的来。
 
 ### 1.2 外部维护的知识和技能
@@ -87,44 +87,39 @@
 **执行器自带的持久记忆**（执行器自己写、下次启动自己读的笔记）归执行器，和机器上它的其余配置一样透传：
 
 - **照常读写。** 快照的 `machine_inputs.memory` 按适配器声明的范围写：无、只在任务内、跨任务、还是说不清（`runner/snapshot.ts` 的 `memoryOf`；范围由 `adapters/types.ts` 的 `memory` 声明）。tycho 不再为某一轮把它关掉。
-- **它不是 tycho 的知识。** tycho 不读它、不迁它、不担保它对不对。跨任务的经验要成为 tycho 的知识，只有写成一页 Wiki 这一条路；`write_wiki` 按写策略即时提交或入审批队列（§2）。
+- **它不是 tycho 的知识。** tycho 不读它、不迁它、不担保它对不对。跨任务的经验要成为 tycho 的知识，只有写成一页 Wiki 这一条路；`write_wiki` 校验通过即提交（§2）。
 - **tycho 之外的会话**：执行器自己的笔记归执行器管，tycho 不承诺它是会话私有的；只有写进 Wiki 页面的内容才是 tycho 的知识。
 
 **人格不另设对象。** 长期陪伴型 agent 常有一份"语气、立场、身份"文件，而且 agent 能自己改它。tycho 不需要：执行者一轮就结束，按 brief 用原生工具工作；总控需要的是稳定的交互约定（用什么语言、先给结论、什么时候打扰主人、怎么报告不确定），这些是主人写进全局常驻页的知识；名字之类的展示属于设置。
 
-## 2. 写入：四道门禁与写策略
+## 2. 写入：四道硬护栏与单轨提交
 
-写入口只有两个，说的是同一套判定：Worker 和总控的 `write_wiki`（`service/library.ts`），以及控制台的 `POST /api/wiki/proposals`。参数是 `vault_id`（不填就用默认或唯一可写的那份，`writableVaultFor`）、`path`、`content`、`rationale`、`base_content_sha256`、`base_mutation_version`；废弃时用 `action: deprecate` 加 `superseded_by`。
+写入口只有一处：`service/wiki.ts` 的 `submitUpdate`（`deprecatePage` 走同一条路）。Worker 和总控经 `write_wiki`（`service/library.ts`）调用它，控制台经页面直写路由调用它，本机 CLI 的 `tycho wiki revert|push` 走同一套 Git 操作。参数是 `vault_id`（不填就用默认或唯一可写的那份，`writableVaultFor`）、`path`、`content`、`base_content_sha256`、`base_mutation_version`（或 `base_commit` / `base_blob`）、`operation_key`；废弃时用 `action: deprecate` 加 `superseded_by`。
 
-`read_wiki` 从获准的 Git 版本返回标准元数据与 `raw_frontmatter`。读取 Git blob 后、返回正文和元数据前，服务按当时的授权复核。原始 YAML 保留解析字段之外的扩展键和写法。更新和审批在 `checkUpdate` 继承省略的顶层字段原文，然后用合并后的元数据检查页面编号、写策略和访问范围。显式提交的字段覆盖旧值，可选字段按各自语义接受 `[]` 或 `null`。
+`read_wiki` 从获准的 Git 版本返回标准元数据与 `raw_frontmatter`。读取 Git blob 后、返回正文和元数据前，服务按当时的授权复核。原始 YAML 保留解析字段之外的扩展键和写法。写入继承省略的顶层字段原文，再用合并后的元数据检查页面编号、写入归属与访问范围。显式提交的字段覆盖旧值，可选字段按各自语义接受 `[]` 或 `null`。
 
 项目房间的空 `owner` 优先沿用旧值，其次取可信提交者，空 `scope` 取房间编号。共享页的有效 `owner` 和 `scope` 受清空保护。缺少 `scope` 时可从非空 `projects` 推导。仍有缺项时返回结构化 `warnings`，其中 `missing_fields` 标出缺项。同步外部 Git 只更新索引和报告。
 
-写入依序过四道门禁（`service/wiki.ts` 的 `checkUpdate`）：
+每次写入与每次回退都按同一个次序过四道硬护栏（`service/wiki.ts` 的 `checkUpdate`）：
 
-1. **目录写权限。** 项目的授权要么 `can_propose` 且 `path_prefixes` 覆盖这条路径，要么写它自己的房间 `projects/<项目>/`（`writeAccess`、`effectiveProjectAccess`）。两条路都要先过房间归属：`projects/<别的项目>/` 是别人的房间，整库授权也写不进去（`wikiProjectReachesPath` 的默认 `readScope: 'project'`，§4.1）。
-2. **凭据扫描与大小。** `assertNoWikiSecrets` 查提交的原文、归一化结果和说明。正文不能为空，最大 256 KiB。
+1. **写入归属。** 只写本项目房间 `projects/<本项目>/`，或 `write_path_prefixes_json` 里显式授权的前缀。`projects/<别的项目>/` 是别人的房间，任何授权都写不进去，直接 `InputError` 拒绝，绝不静默收窄成别的路径。
+2. **凭据扫描。** `assertNoWikiSecrets` 查提交的原文、归一化结果和说明。正文不能为空，最大 256 KiB。
 3. **人类锁定区。** 原来有的 `## My Notes` 或 `<!-- tycho:human-locked -->` 区块被改掉或删掉就拒收（`findViolatedHumanLockedSection`）。
-4. **页级 CAS。** 提交时核对请求给出的 `base_content_sha256` / `base_mutation_version`，以及基准提交（`base_commit`，默认当前 `published_commit`）中目标路径的 Git blob。同步与审批以该基准 blob 比较最新提交的同一路径。不同路径的提交可连续批准。同路径内容变化、删除或抢先创建时，提议过期，需要重读后提交。
+4. **`external` 硬只读。** 来自外部入站批次的回合（`readScope === 'project'`）拒绝一切写入；前三关都通过也一样拒。
 
-**写策略**由库的 `default_write_policy` 加 `write_rules_json` 决定：规则是 `{prefix, policy}` 列表，最长匹配前缀胜，`{project_slug}` 按项目展开（`pathPolicy`）。建库时默认 `auto_commit`，`propose` 等主人审批。两种一律 `propose`：全局常驻页（`loading: resident` 且 `isGlobalWikiPage`），和没有带任何基准的盲写。
+页级 CAS 是提交通道的一部分：提交时核对请求给出的 `base_content_sha256` / `base_mutation_version`，以及基准提交（`base_commit`，默认当前 `published_commit`）中目标路径的 Git blob。对不上就抛 `stale_snapshot`，请重读该页再提交。同一个 `operation_key` 重复提交只被认领一次，绝不会成为第二次提交。
 
-控制台「修订提案」把待审批与历史提交分成两段，待审批多于一条时一次请求逐条走同一套页级 CAS（`approveProposals`，`POST /api/wiki/vaults/:id/proposals/approve`），每条各自报 `approved` / `stale` / `failed`：一条过期不影响其余路径的提议。
+废弃不删页：`deprecatePage` 把 `status: deprecated` 和可选的 `superseded_by` 合进现有 frontmatter，正文其余部分原样不动（`withFrontmatter`），所以四道护栏原样适用。
 
-`write_wiki` 的返回说明走了哪条路：`mode: committed` 带提交号和 `revertable: true`；`mode: proposed` 带提议编号和基准摘要。
+## 3. 提交、Audit Feed 与回退
 
-废弃不删页：`deprecatePage` 把 `status: deprecated` 和可选的 `superseded_by` 合进现有 frontmatter，正文其余部分原样不动（`withFrontmatter`），所以四道门禁原样适用。
+`submitUpdate` 成功即返回 `{ status: 'applied', commit, page_id, path, title, operation_key, warnings? }`。`write_wiki` 相应地只报 `mode: committed`（带提交号与 `revertable: true`），不再有 `mode: proposed`；`read_wiki` / `list_wiki` 也不再返回旧的写策略字段。
 
-## 3. 审批、提交与回退
-
-提议有四个状态（`shared/wiki.ts` 的 `WIKI_PROPOSAL_STATUSES`）：`pending` / `applied` / `rejected` / `stale`。
-
-- **提交。** `proposeUpdate` 在按库串行的队列里建提议，钉住 `base_commit` 和 `base_mutation_version`；策略是 `auto_commit` 就直接提交（`applyChange`），否则等审批。
-- **基准变了不发布。** 索引到新提交时，基准页面变了的待批提议自动标 `stale`，写明"基准页面已更新至提交 …"（`syncVault`）。审批时也重跑一遍门禁，过不了就标 `stale`；没有可核实项目写权的提议（不是控制台来的）拒绝审批（`decideProposal`）。
-- **审批。** `decideProposal` 只处理 `pending`，拒绝时记录理由和决定人。批准后，`applyChange` 在对应的工作副本里提交页面，异步读取这次提交的变更，再用同一个账本事务把提议标为 `applied` 并更新页面索引。提交信息带页面、理由和 `Tycho-Actor` / `Tycho-Project` / `Tycho-Policy` 三段 trailer。
-- **推送。** `auto_push` 的库在提交后异步推 `remote_url`（`schedulePush`、`pushVault`）；失败写 `push_error` 等下次，不影响本地已生效的这一版。
-- **回退。** `revertCommit` 对某次提交跑 `git revert --no-edit`，再增量同步、按 `auto_push` 推送；工作副本必须干净且在发布分支上（`requireCleanBranch`）。
-- **控制台 `#/wiki`** 管：库的增删改与默认库、页面读者标记（常驻/按需）、目录写策略面板、按页 CAS 的提议列表与审批、最近提交变动流与一键 `Revert`（`POST /api/wiki/vaults/:id/revert`）、lint/巡检/同步/推送，以及项目授权（`can_propose` 加路径前缀、可选 `pinned_commit`）。
+- **提交。** 一次写入在按库串行的队列里成为一次 Git 提交，提交信息记下页面、说明与提交者（trailer `Tycho-Actor` / `Tycho-Project`；`operation_key` 非空时再加一条专用 trailer）。`operation_key` 相同时按标记认领，绝不重复提交。
+- **推送。** 配了 `remote_url` 的库在提交后自动推送，**非强制**：远端领先或分叉时暂停推送、保留本地提交并给出明确错误，等主人处理。推送后读远端 ref（`git ls-remote`）证明它确实持有这次提交，再把结果入账。没配远端的库只在本地提交，`pushVault` 返回 `status: 'no_remote'`，控制台据此显示「仅本地」。
+- **Audit Feed。** 每次提交写一行 `wiki_commit`（`commit_sha`、`parent_sha`、`at`、`actor_ref`、`origin`、`operation_key`、`reverts_sha`、`summary`、`paths_json`），按 `(vault_id, at, commit_sha)` 分页、可按路径筛选、不输出正文。控制台的变更记录与 CLI 的 `tycho wiki log` 都读它。
+- **回退。** `revertCommit` 对某次提交跑 `git revert --no-edit`，**不重写历史**；它对这次提交碰过的每一页重跑四道硬护栏和页级 CAS，过不了就拒绝；成功后在新的 `wiki_commit` 行上记 `reverts_sha` 指向被回退的那次提交，再按同一套推送规则推送并核验远端 ref。
+- **控制台 `#/wiki`** 管：库的增删改与默认库、页面读者标记（常驻/按需）、**变更记录（Audit Feed）列表与逐条一键 `revert`**（`POST /api/wiki/vaults/:id/revert`）、**项目可写前缀**（`write_path_prefixes`）、lint/巡检/同步/推送，以及项目读授权的路径前缀与可选 `pinned_commit`。
 
 ## 4. 出口
 
@@ -151,7 +146,7 @@
 
 - **带着什么。** 每个项目有自己的总控（[project-sessions.md](project-sessions.md) §3）。它每开一个新执行器上下文，从 `service/router-material.ts` 的 `routerMaterial` 拿恢复材料：`routerWikiMaterial` 把常驻页全文写进 `[tycho Wiki] 常驻页面`，其余每一页写一行 `[tycho Wiki] 目录（正文用 read_wiki 读，检索用 search_wiki）`；同一份材料（`routerKnowledgeMaterial`）也用于控制台的注入预览。负责人可在控制台「技能」查阅目录。登记的技能按项目和机器范围原生发现或随执行轮次交付。这份材料按「谁读得到这一页」挑页面：库的授权加房间归属（`wikiProjectReachesPath` 的默认范围），再加页面自己 `projects` 的可见范围（`wikiProjectMatches`）——与本项目那一轮的 brief 同一套判定，另一个项目的房间和点名了别的项目的共用页都不进这份材料。分管自己的 `wiki_prefixes` 只把页面排到前面，不决定它读不读得到（`boosted`）。**材料只给目录不等同于读不到**：总控与 Worker 拿到的是同一份严格的默认范围，而它们自己点名时可以用四个工具按需读整库（`WikiReadScope`，§4.1）。
 - **集合变了就换。** 每次发消息前核对常驻引用集合（`routerWikiCitations`，只读账本的页面索引，不读页面正文、不等 Git）；集合变了就换上下文或重发材料。目录行的摘要按 `wiki.catalogTriggerMaxChars` 截断，切口写 `…（tycho 截断）`。
-- **按需读取。** 用 `read_wiki` / `search_wiki` 读正文与检索；总控手里就是 `service/library.ts` 那一份实现（`service/tools.ts` 的 `wikiTools`），读和写两种授权都有。写要走同一个 `write_wiki`，按写策略即时提交或入审批队列。
+- **按需读取。** 用 `read_wiki` / `search_wiki` 读正文与检索；总控手里就是 `service/library.ts` 那一份实现（`service/tools.ts` 的 `wikiTools`），读和写两种授权都有。写要走同一个 `write_wiki`，校验通过即提交。
 
 ### 4.3 tycho 之外的会话（Claude、Codex、dsh）
 
@@ -165,18 +160,20 @@
 - **lint**（`lintVault`）：逐页查断链（`[[wikilink]]` 没命中任何页面，算 error）、缺 `owner` 或 `scope`、`status: disputed`、超过 `review_after`、`deprecated` 却没写 `superseded_by`；增量时只查改动的页面和指向它的 1 跳反向链接（`syncVault` 之后调 `lintVault(vault.id, changed)`）。
 - **巡检**（`patrolVault` / `patrolAll`）：先按需同步远端，再全量 lint，把 `sync_error` / `push_error` 一起算进问题数，写 `last_patrol_at` / `last_patrol_issues` / `last_patrol_summary`。主机后台按 `wiki.patrolIntervalMs`（默认 6 小时，填 0 关闭）对全部库跑，`wiki.patrolSyncRemote`（默认开）决定巡检前拉不拉远端；不绑项目、不耗模型额度。手动入口是 `POST /api/wiki/patrol` 和控制台 `#/wiki`。
 - **同步**（`syncVault`）：从上次的 `published_commit` 到目标提交做增量索引（`git diff` 找出改动的 Markdown，逐个读 blob），维护每页的 `content_sha256`、`commit_sha`、`mutation_version`（只有内容变才加一）、`dirty`；远端分叉时报"分叉"，不做强推（`WIKI_FORK_CONFLICT_MARK`）。读历史提交走 `dataDir/wiki-pinned/<库>-<提交>.json` 的固定目录缓存（`pagesAtCommit`），不读脏工作区。
-- **推送**（`pushVault`）：把当前分支推到 `remote_url`；没配远端就明说推不了。`auto_push` 的库在提交后和 Host 启动时共用后台推送队列。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交，失败写 `push_error`。推送成功入账后，若 `origin` 的拉取地址对应本次推送目标，主机会快进本地 `origin/<branch>` 跟踪引用；与并发同步冲突时保留同步结果。
-- **备份**（`service/wiki-backup.ts`）：对每个受管库做 `git bundle`，连同账本引用的提交（`published_commit`、授权的 `pinned_commit`、待批提议的 `base_commit`）一起打包；恢复时先验证每个 bundle 再安装，已有检出原样停到一边。
+- **推送**（`pushVault`）：配了 `remote_url` 的库在提交后和 Host 启动时共用后台推送队列，一律**非强制**。没配远端就明说「没有配远端」，不报错。每次推送后读远端 ref 核验它确实持有目标提交，失败写 `push_error` 等下次。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交。推送成功入账后，若 `origin` 的拉取地址对应本次推送目标，主机会快进本地 `origin/<branch>` 跟踪引用；与并发同步冲突时保留同步结果。
+- **备份**（`service/wiki-backup.ts`）：对每个受管库做 `git bundle`，连同账本钉住的提交（已发布提交 `published_commit`、授权锁定的 `pinned_commit`）一起打包；恢复时先验证每个 bundle 再安装，已有检出原样停到一边。
 
 ## 6. 迁移（一次性，显式操作）
 
+### v61：把结构化知识并成一台 Git Wiki（历史）
+
 账本升到 v61 时，`service/migrate-v61.ts` 的 `migrateTo61` 在一个迁移事务里跑完，顺序固定：
 
-1. **库和页面加列**（`widenVault` / `widenPage`）：`wiki_vault` 加 `is_default`、`default_write_policy`、`write_rules_json`；`wiki_page` 加 `loading`、`projects_json`、`machines_json`。v60 用"最早的一个"回答默认库，v61 写下来。
+1. **库和页面加列**（`widenVault` / `widenPage`）：`wiki_vault` 加 `is_default` 与当时的两列写策略（v66 已删，见下节），`wiki_page` 加 `loading`、`projects_json`、`machines_json`。v60 用"最早的一个"回答默认库，v61 写下来。
 2. **页面作用域回填**（`backfillPageScope`）：用一次 `git cat-file --batch` 按 `commit:path` 读出每个索引页的 frontmatter，把 `loading` / `projects` / `machines` 写成列；读不出来的页面（blob 没了、仓库不在）按"没有项目可见"写（`projects_json = '[]'`），审计进 `migration.wiki_page_scope_unverified`——只能收窄，不会放宽。顺手收下每个页面 `migrated_from` 里的条目编号与它的路径，第 6 步按它映射分管的读范围。
-3. **写策略搬进库列**（`moveGovernance`）：v60 的 `wiki.writePolicy.<库编号>` 设置项搬进库的 `default_write_policy` / `write_rules_json` 后删掉。
+3. **写策略搬进库列**（`moveGovernance`）：v60 的按库写策略设置项搬进库的两列后删掉。
 4. **内嵌兜底导出**（`exportUndelivered`）：离线脚本没带走的活跃条目在这里导出——知识进默认库的页面，技能进技能目录；写失败就抛错，整个迁移回滚，表不动。
-5. **给共享库开项目房间**（`openOwnRooms`）："所有项目可读"或"已有迁入页面"的库，补上 `projects/{project_slug}/` 目录前缀和它自己的写规则。
+5. **给共享库开项目房间**（`openOwnRooms`）："所有项目可读"或"已有迁入页面"的库，补上 `projects/{project_slug}/` 目录前缀（本项目房间默认可写）。
 6. **分管的读范围改名**（`mapLeadPrefixes`）：`project_lead.knowledge_prefixes_json` 改名 `wiki_prefixes_json`，按内容映射到页面路径前缀；条目到路径的映射合并两个来源——页面上验证过的 `migrated_from`（第 2 步收下的，离线导出提前填过库的账本靠它）和本次兜底导出的审计 `migration.wiki_export`——所以先离线导出再升级（路径 A）与直接升级（路径 B）产出的前缀完全一致；映射不出来就保留原值——只收窄，不放宽。
 7. **退役系统任务**（`retireKnowledgeTasks` / `archiveFinishedKnowledgeTasks`）：v60 知识任务没结束的，有在跑轮次的记 `held`，其余 `abandoned`；已 `done` 的写 `thread_archived_at`。
 8. **如实记下没结转的**（`recordUncarried`）：旧裁定和还在等主人的旧提议，原貌留在升级前的 `ledger.before-v61.db`，这里写审计（`migration.legacy_decisions_uncarried`、`migration.knowledge_proposals_uncarried`）。
@@ -191,26 +188,38 @@
 - 想落到既有页面用 `--map <条目>=<页面>`（只更新 `loading` / `projects` / `machines` / `migrated_from`）或 `--merge <条目>=<页面>`（把正文写进那页）；两者都只改这四个自己所有的字段，frontmatter 其余部分和人类锁定区逐字节保留。
 - 迁移走单独的迁移分支（默认 `migrate/v61-wiki-unification`，拒绝 `main` / `master` / `HEAD`）：先在临时 Git 索引里写出整棵树，用 `service/wiki.ts` 的 lint 校验（有 error 就停），核对数量与活跃条目数一致，再用 bundle 快进到目标仓库，最后才写技能目录。已经迁过的页面靠 frontmatter 的 `migrated_from` 认出来，再跑一次是幂等的。
 
+### v65 → v66：单轨直写与提交账（当前）
+
+v65 账本第一次被打开时，`service/db.ts` 的 `MIGRATIONS[65]` 在同一次升级里跑完 v66：先留一份 `<dataDir>/ledger.before-v66.db`，再在一个 SQLite 事务里安装新表、回填提交账、迁移授权、记审计、删掉旧的提案表与旧列，最后自检。整个迁移**无损且崩溃可恢复（RPO 0）**：任何一行旧数据要么被推出成 Git 提交，要么留在受保护的 journal 或脱敏档案里，绝不静默丢弃；写失败就回滚，账本停在 v65，下次重跑接着做。空账本、内存账本和历史 fixture 若没有待处理行，安静地从 v65 升到 v66。
+
+**离线预检（可选，推荐在大账本上升级前做）。** `tycho wiki migrate-v66 [--dry-run] [--json]` 不依赖服务进程，直接读数据目录里的账本与 Git：`--dry-run` 按 `(vault_id, path, created_at, id)` 枚举全部旧提案，打印一份脱敏清单，不碰账本也不碰 Git；去掉 `--dry-run` 就执行同一套迁移并输出 JSON 报告。退出码遵循 CLI 约定：`--help` 退出 `0`，参数用法错误退出 `2`，请求失败或状态待核实退出 `1`。
+
+**旧提案的去向。** 只有 `pending` 的旧提案是自动提交候选；`applied` / `rejected` / `stale` 原状态进处置清单（`applied` 顺查 `applied_commit` 可达性）。每条候选用它 `base_commit:path` 的 Git blob 做逐页 CAS：基准页在发布树里已经变了、或连环第二条旧基准冲突，就判冲突。授权按 v65 模型逐条回填成 `write_path_prefixes_json`：原本不能提议的写 `[]`（只读绝不扩成可写），有显式前缀的保留非跨项目前缀并加上本项目房间，旧的整库提议权按 v65 授权模型逐条解析并在报告里明示；**跨项目房间永远不授予**。允许的候选先写一条受保护的 journal 标记（`v65-proposal:<不透明编号>`、基准 SHA/blob、期望摘要），再提交、按库快进推送、读远端 ref 证明它持有这个提交；提交后断电重跑，按 `operation_key`/标记认领，绝不重复提交。
+
+**远端必须核实。** 远端不可达、或推送后核验失败，就**停在 v65、保留 journal，绝不删除旧表**。没有远端的纯本地库，合格候选按预检的显式标志处理，或留在待处置清单里，绝不静默丢弃。冲突、权限不明、对象缺失或违反护栏的行写成 `0600` 权限（父目录 `0700`）的脱敏档案：只有匿名引用、冲突类型、blob 摘要、正文 SHA-256 与封存快照映射，**含凭据风险的正文绝不落明文**。收尾前先对账：`已推送 + 已处理 + 脱敏留证 ===` 原来的旧提案行数，然后才用一笔 SQLite 事务安装 v66。
+
+**回退。** 保留升级前的 `ledger.before-v66.db`。要回退就停服，把这份副本放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v66 账本，升级过的账本不是回退路径。
+
 ## 7. 演示数据
 
-在线演示（`scripts/gen-demo-bundle.ts` 生成到 `docs-site/demo/`）用的是真实账本加真实 HTTP。种子在建库时登记一份真实的 Git Wiki 库：`createDemoWikiRepo` 建出 `global/`、`domains/`、`raw/` 等页面，`createVault` 登记成「Acme Domain Wiki」并给演示项目授权，再用 `proposeUpdate` 提一份页面修订提议、跑一次 `patrolAll`。技能目录也种两份 `<dataDir>/skills/<slug>/SKILL.md`，一份全局、一份绑到演示项目，绑定就是 `PUT /api/skills/registry/:slug` 写下的那一行。
+在线演示（`scripts/gen-demo-bundle.ts` 生成到 `docs-site/demo/`）用的是真实账本加真实 HTTP。种子在建库时登记一份真实的 Git Wiki 库：`createDemoWikiRepo` 建出 `global/`、`domains/`、`raw/` 等页面，`createVault` 登记成「Acme Domain Wiki」并给演示项目授权（读前缀加 `write_path_prefixes`），再用 `submitUpdate` 直接写几页（每页各成一次真实提交），跑一次 `patrolAll`，并快照一份变更记录。技能目录也种两份 `<dataDir>/skills/<slug>/SKILL.md`，一份全局、一份绑到演示项目，绑定就是 `PUT /api/skills/registry/:slug` 写下的那一行。
 
-演示里的知识只有这一份 Wiki：页面正文、常驻/按需标记、目录写策略、提议审批、lint 与巡检都在 `#/wiki` 上真做。
+演示里的知识只有这一份 Wiki：页面正文、常驻/按需标记、变更记录与逐条一键 `revert`、lint 与巡检都在 `#/wiki` 上真做。
 
 ## 8. 落地现状
 
-单轨 Git Wiki 已经整条落地（账本 v61）：
+单轨 Git Wiki 已经整条落地（账本 v66）：
 
-1. **对象与账本：** `wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_proposal`，页面作用域和写策略都是列（§1、第 1 步落地）。
-2. **写入与审批：** 四道门禁、目录写策略、提议状态与一键 `Revert`（§2、§3）。
+1. **对象与账本：** `wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_commit`，页面作用域是列（§1、第 1 步落地）。
+2. **写入：** 单轨 `submitUpdate` 加四道硬护栏，一键 `revert` 走变更记录（§2、§3）。
 3. **四个统一工具：** `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`，一份实现，MCP 服务名 `tycho-wiki`（§4）。
 4. **技能：** 主机技能目录加 `skill_registry` 绑定，Git 技能源 `skill_source`（第 3 步落地）。
 5. **维护：** lint、巡检、同步、推送与备份（§5）。
-6. **迁移：** v61 自动迁移加离线导出脚本（§6）。
+6. **迁移：** v61 知识并轨、v66 直写与提交账，加离线预检 `tycho wiki migrate-v66`（§6）。
 
 ## 第 1 步落地：Wiki 的形状
 
-账本 v61 的对象就是 §1 那六个：`wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_proposal` / `skill_source`，加上技能目录与 `skill_registry` 绑定。库的默认库标记、写策略和页面的作用域都是列；历史任务的 `skills_json` 保留原文；`project_lead` 的读范围列叫 `wiki_prefixes_json`。审计动作是 `wiki.vault_create` / `wiki.vault_update` / `wiki.vault_delete`、`wiki.grant_set` / `wiki.grant_revoke`、`wiki.sync` / `wiki.push` / `wiki.patrol`、`wiki.propose` / `wiki.proposal_apply` / `wiki.proposal_reject`。
+账本 v66 的对象就是 §1 那六个：`wiki_vault` / `wiki_page` / `wiki_grant` / `wiki_commit` / `skill_source`，加上技能目录与 `skill_registry` 绑定。库的默认库标记与页面的作用域都是列；历史任务的 `skills_json` 保留原文；`project_lead` 的读范围列叫 `wiki_prefixes_json`。审计动作是 `wiki.vault_create` / `wiki.vault_update` / `wiki.vault_delete`、`wiki.grant_set` / `wiki.grant_revoke`、`wiki.sync` / `wiki.push` / `wiki.patrol`，加上每次直接提交与回退各记的一条提交审计。
 
 读取只有两条路，说的是同一个索引：`service/library.ts` 的四个工具按库和前缀查 `wiki_page`；`service/wiki.ts` 的 `readPageForSession` / `readPage` 核对授权后读固定提交的 Git blob（`pagesAtCommit` 加 `git cat-file`）。
 

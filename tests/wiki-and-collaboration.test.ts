@@ -1,12 +1,12 @@
 // End-to-end verification of the end-state knowledge architecture:
 // 1. Git-backed LLM Wiki vaults: commit pinning, FTS5 search, incremental lint, CAS
-//    stale_snapshot rejection, human-locked section preservation, and owner approval writing a
+//    stale_snapshot rejection, human-locked section preservation, and a direct write landing as a
 //    real Git commit.
 // 2. Host-managed remote Wiki: URL normalization, auto-clone, remote pull and auto-push.
 // 3. The per-Run Wiki MCP: ephemeral token project scoping, revocation, and Claude/Codex CLI
 //    injection.
-// 4. Two-level Wiki visibility (all_projects + path_prefixes), patrol persistence, and the
-//    Markdown editorial helpers.
+// 4. Two-level Wiki visibility (all_projects + path_prefixes), patrol persistence and the worker
+//    wiring, and the Markdown editorial helpers.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +20,7 @@ import { fixture, USER } from './helpers.ts';
 import { OWNER } from './wiki-seed.ts';
 import { createRunKnowledgeAuth } from '../service/run-knowledge-auth.ts';
 import { prepareKnowledgeMcpInjection } from '../node/watch.ts';
+import { getActiveLocale, setActiveLocale } from '../shared/i18n.ts';
 import {
   extractWikiHeadings,
   isGitHubHttpsUrl,
@@ -102,9 +103,6 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
     repo_path: repoDir,
     branch: 'main',
     description: '行情与集群共识 Wiki',
-    // This vault is about review: a proposal has to stay pending until it is approved. A new
-    // vault's own default is `auto_commit`; a test about approval says so itself.
-    defaultWritePolicy: 'propose',
   }, OWNER);
 
   assert.ok(sync);
@@ -116,8 +114,8 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
   assert.ok(codes.has('broken_link'), 'detects broken [[topics/missing-doc]]');
   assert.ok(codes.has('disputed_page'), 'flags status: disputed page');
 
-  // Grant project A (with propose right); project B has NO grant
-  await f.ledger.wiki.grantProject(vault.id, { project_id: pA, can_propose: true }, OWNER);
+  // Grant project A the shared topics directory it writes; project B has NO grant
+  await f.ledger.wiki.grantProject(vault.id, { project_id: pA, write_path_prefixes: ['topics/'] }, OWNER);
 
   assert.equal(f.ledger.wiki.searchPages({ query: '十档盘口规范', projectId: pA }).length, 1);
   assert.equal(f.ledger.wiki.searchPages({ query: 'RAW_SHOULD_NOT_BE_INDEXED', projectId: pA }).length, 0);
@@ -131,7 +129,7 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
 
   // 1) Human-locked section protection: trying to alter `## My Notes` is rejected
   await assert.rejects(
-    () => f.ledger.wiki.proposeUpdate({
+    () => f.ledger.wiki.submitUpdate({
       vault_id: vault.id,
       project_id: pA,
       path: 'topics/dmob-10.md',
@@ -146,7 +144,7 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
 
   // 2) CAS stale_snapshot rejection on wrong base_mutation_version
   await assert.rejects(
-    () => f.ledger.wiki.proposeUpdate({
+    () => f.ledger.wiki.submitUpdate({
       vault_id: vault.id,
       project_id: pA,
       path: 'topics/dmob-10.md',
@@ -159,7 +157,7 @@ test('Git LLM Wiki: pinned commit sync, project grants, FTS5 search, lint, CAS &
     /stale_snapshot/,
   );
 
-  // 3) Valid proposal preserving `## My Notes` succeeds and applies cleanly as a new Git commit
+  // 3) A valid write that preserves `## My Notes` lands at once as a new Git commit
   const updatedMarkdown = `---
 id: topics/dmob-10
 title: dmob_10 十档盘口跨仓契约（v2）
@@ -177,7 +175,7 @@ search_phrases:
 ## My Notes
 主人人工裁定：2026 Q4 以前绝不更改 InstrumentID 字段类型。
 `;
-  const prop = await f.ledger.wiki.proposeUpdate({
+  const prop = await f.ledger.wiki.submitUpdate({
     vault_id: vault.id,
     project_id: pA,
     path: 'topics/dmob-10.md',
@@ -188,11 +186,8 @@ search_phrases:
     proposed_by: 'router',
     source: 'router',
   }, USER);
-  assert.equal(prop.status, 'pending');
-
-  const applied = await f.ledger.wiki.decideProposal(prop.id, { action: 'approve' }, OWNER);
-  assert.equal(applied.proposal.status, 'applied');
-  assert.ok(applied.proposal.applied_commit && applied.proposal.applied_commit !== page.commit_sha);
+  assert.equal(prop.status, 'applied');
+  assert.ok(prop.commit && prop.commit !== page.commit_sha);
   const pageV2 = await f.ledger.wiki.readPage(vault.id, 'topics/dmob-10', { projectId: pA });
   assert.equal(pageV2.mutation_version, 2);
   assert.match(pageV2.body, /Delta\+ZSTD/);
@@ -268,12 +263,8 @@ LEGACY_DEPRECATED_TOKEN_XYZ
     name: 'GitHub 托管 Wiki',
     remote_url: remoteUrl,
     branch: 'main',
-    // This test approves a proposal and follows the push it triggers, so the vault has to hold
-    // one for review: a new vault's own default is `auto_commit` and would land it at once.
-    defaultWritePolicy: 'propose',
   }, OWNER);
   assert.equal(vault.remote_url, remoteUrl);
-  assert.equal(vault.auto_push, true);
   assert.ok(existsSync(vault.repo_path));
   assert.ok(sync);
   assert.equal(sync.indexed, 2);
@@ -303,10 +294,10 @@ LEGACY_DEPRECATED_TOKEN_XYZ
 
   // Delivery follows the bound URL even when the local origin has a separate push destination.
   git(vault.repo_path, 'remote', 'set-url', '--push', 'origin', pathToFileURL(join(bareDir, 'unused.git')).href);
-  // Approve a proposal -> Host commits AND auto-pushes back to bare remote!
-  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, can_propose: true }, OWNER);
+  // A write lands at once, and the Host pushes it back to the bare remote on its own.
+  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, write_path_prefixes: ['stale-guide.md'] }, OWNER);
   const current = await f.ledger.wiki.readPage(vault.id, 'stale-guide', { projectId: f.projectId });
-  const prop = await f.ledger.wiki.proposeUpdate({
+  const prop = await f.ledger.wiki.submitUpdate({
     vault_id: vault.id,
     project_id: f.projectId,
     path: 'stale-guide.md',
@@ -317,14 +308,13 @@ LEGACY_DEPRECATED_TOKEN_XYZ
     proposed_by: 'worker:claude',
     source: 'mcp',
   }, USER);
-  const decision = await f.ledger.wiki.decideProposal(prop.id, { action: 'approve' }, OWNER);
-  assert.equal(decision.pushed, false);
-  await until('等待 Wiki 推送到远端', () => f.ledger.wiki.getVault(vault.id).last_pushed_commit === decision.proposal.applied_commit);
+  assert.equal(prop.status, 'applied');
+  await until('等待 Wiki 推送到远端', () => f.ledger.wiki.getVault(vault.id).last_pushed_commit === prop.commit);
   assert.equal(f.ledger.wiki.getVault(vault.id).push_error, null);
 
-  // Bare remote HEAD now equals the approved commit!
+  // Bare remote HEAD now equals the committed revision!
   const remoteHead = git(bareDir, 'rev-parse', 'refs/heads/main');
-  assert.equal(remoteHead, decision.proposal.applied_commit);
+  assert.equal(remoteHead, prop.commit);
   await until('等待本地跟踪引用快进到已推送提交', () => git(vault.repo_path, 'rev-parse', 'refs/remotes/origin/main') === remoteHead);
 });
 
@@ -334,13 +324,13 @@ test('Zero-config per-Run Wiki MCP: ephemeral token scoping, revocation, and Cla
   const pB = f.ledger.createProject({ name: '隔离项目 B', loginMode: 'all' }, USER);
   const repoA = makeTempWikiRepo(t);
   const { vault: vaultA } = await f.ledger.wiki.createVault({ name: '项目A专属Wiki', repo_path: repoA, branch: 'main' }, OWNER);
-  await f.ledger.wiki.grantProject(vaultA.id, { project_id: pA, can_propose: true }, OWNER);
+  await f.ledger.wiki.grantProject(vaultA.id, { project_id: pA }, OWNER);
   const pageA = await f.ledger.wiki.readPage(vaultA.id, 'topics/dmob-10', { projectId: pA });
   const citeA = wikiCitation(vaultA.id, pageA.page_id, pageA.commit_sha);
 
   const repoB = makeTempWikiRepo(t);
   const { vault: vaultB } = await f.ledger.wiki.createVault({ name: '项目B专属Wiki', repo_path: repoB, branch: 'main' }, OWNER);
-  await f.ledger.wiki.grantProject(vaultB.id, { project_id: pB, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vaultB.id, { project_id: pB }, OWNER);
   const pageB = await f.ledger.wiki.readPage(vaultB.id, 'topics/dmob-10', { projectId: pB });
   const citeB = wikiCitation(vaultB.id, pageB.page_id, pageB.commit_sha);
 
@@ -532,7 +522,7 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   const lifeVaults = f.ledger.wiki.listProjectVaults(pLifestyle);
   assert.equal(lifeVaults.length, 1);
   assert.equal(lifeVaults[0]!.access_source, 'default_all');
-  assert.equal(lifeVaults[0]!.grant.can_propose, false);
+  assert.deepEqual(lifeVaults[0]!.grant.write_path_prefixes, [], '没有额外的可写前缀，只有自己的房间');
   assert.deepEqual(lifeVaults[0]!.effective_path_prefixes, ['env/', `projects/${pLifestyle}/`]);
   assert.equal(lifeVaults[0]!.page_count, 1);
 
@@ -544,10 +534,10 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
     /目录授权未覆盖路径/,
   );
 
-  // Explicit grant for ClusterOps adds `domains/cluster/` (unioned with default `env/`) + propose right
+  // Explicit grant for ClusterOps adds `domains/cluster/` (unioned with default `env/`) + write right
   await f.ledger.wiki.grantProject(vault.id, {
     project_id: pCluster,
-    can_propose: true,
+    write_path_prefixes: ['domains/cluster/'],
     path_prefixes: ['domains/cluster/'],
   }, USER);
   const clusterVaults = f.ledger.wiki.listProjectVaults(pCluster);
@@ -559,7 +549,7 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   assert.equal(f.ledger.wiki.searchPages({ query: 'SHARED_WORKSTATION_KEYWORD', projectId: pCluster }).length, 1);
   assert.equal(f.ledger.wiki.searchPages({ query: 'BILLING_PRIVATE_KEYWORD', projectId: pCluster }).length, 0);
   await assert.rejects(
-    () => f.ledger.wiki.proposeUpdate({
+    () => f.ledger.wiki.submitUpdate({
       vault_id: vault.id,
       project_id: pCluster,
       path: 'domains/billing/ledger.md',
@@ -567,7 +557,7 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
       proposed_by: 'worker',
       source: 'worker',
     }, USER),
-    /目录授权未覆盖路径/,
+    /写入授权未覆盖路径/,
   );
 
   // 3) Host-level patrol detects overdue `review_after: 2020-01-01` and persists summary onto vault
@@ -579,4 +569,54 @@ test('Wiki two-level visibility (all_projects + path_prefixes), Host patrol pers
   assert.ok(persisted.last_patrol_at);
   assert.equal(persisted.last_patrol_issues, patrol.total_issues);
   assert.ok(persisted.last_patrol_summary && persisted.last_patrol_summary.includes('待处理问题'));
+});
+
+test('the patrol runs in the worker: it answers in the active locale, and a failed patrol keeps the last report and marks it lagging', async (t) => {
+  const f = fixture(t);
+  const wiki = f.ledger.wiki;
+  const vault = await wiki.ensureDefaultVault();
+  // One shared page missing its owner/scope boundary, which is the rule whose message comes from
+  // the locale packs: a worker thread starts at the default locale, so the answer can only be in
+  // the asked language if the caller passed it.
+  writeFileSync(join(vault.repo_path, 'global', 'needs.md'), '# 缺边界\n');
+  git(vault.repo_path, 'add', '--', 'global/needs.md');
+  git(vault.repo_path, 'commit', '-m', 'needs boundary');
+  await wiki.syncVault(vault.id, OWNER);
+  const previousLocale = getActiveLocale();
+  t.after(() => setActiveLocale(previousLocale));
+  const missing = (report: { issues: { code: string; message: string }[] }) =>
+    report.issues.find((issue) => issue.code === 'missing_frontmatter')!;
+
+  setActiveLocale('en');
+  assert.match(missing(await wiki.patrolVault(vault.id, OWNER, { syncRemote: false })).message, /Shared page is missing/);
+  setActiveLocale('zh-CN');
+  const first = await wiki.patrolVault(vault.id, OWNER, { syncRemote: false });
+  assert.match(missing(first).message, /共享页面缺少/);
+  const kept = wiki.getVault(vault.id);
+  assert.ok(kept.last_patrol_at && kept.last_patrol_summary);
+
+  // A scan that cannot read the index fails its own patrol: the previous report stands, the vault
+  // is marked lagging for the console, and the next successful patrol clears the mark.
+  f.force(`UPDATE wiki_page SET links_json = '{' WHERE vault_id = ? AND path = 'global/needs.md'`, vault.id);
+  const failed = await wiki.patrolVault(vault.id, OWNER, { syncRemote: false });
+  assert.equal(failed.lagging, true);
+  assert.ok(failed.patrol_error);
+  assert.deepEqual(failed.issues, []);
+  assert.deepEqual([wiki.getVault(vault.id).last_patrol_at, wiki.getVault(vault.id).last_patrol_issues, wiki.getVault(vault.id).last_patrol_summary],
+    [kept.last_patrol_at, kept.last_patrol_issues, kept.last_patrol_summary], '上一份报告原样保留');
+  assert.equal(wiki.listVaults()[0]!.patrol_lagging, true);
+  assert.ok(wiki.listVaults()[0]!.patrol_error);
+
+  f.force(`UPDATE wiki_page SET links_json = '[]' WHERE vault_id = ? AND path = 'global/needs.md'`, vault.id);
+  const recovered = await wiki.patrolVault(vault.id, OWNER, { syncRemote: false });
+  assert.equal(recovered.lagging, false);
+  assert.equal(wiki.listVaults()[0]!.patrol_lagging, false);
+  assert.equal(missing(recovered).message.includes('共享页面缺少'), true);
+
+  // `patrolAll` fans out over every vault and answers for each of them.
+  const second = makeTempWikiRepo(t);
+  await wiki.createVault({ name: '第二份巡检库', repo_path: second, branch: 'main' }, OWNER);
+  const all = await wiki.patrolAll(OWNER, { syncRemote: false });
+  assert.equal(all.vaults.length, 2);
+  assert.equal(new Set(all.vaults.map((report) => report.vault_id)).size, 2);
 });

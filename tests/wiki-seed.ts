@@ -1,14 +1,15 @@
 // What the tests that need knowledge in force share: one owner-written Wiki page in a vault the
-// project may read, and the identities a proposal carries. There is one knowledge store now, so a
+// project may read, and the identities a write carries. There is one knowledge store now, so a
 // card is a page, its revision is a Git commit, and its "when to use" is the page's summary.
 import { createHash } from 'node:crypto';
 import type { Ctx } from '../service/db.ts';
 import type { Account } from '../runner/snapshot.ts';
-import { slugifyWikiHeading, wikiCitation, type WikiLoading, type WikiPage, type WikiPageStatus, type WikiProposal, type WikiVault } from '../shared/wiki.ts';
+import { slugifyWikiHeading, wikiCitation, type WikiLoading, type WikiPage, type WikiPageStatus, type WikiVault } from '../shared/wiki.ts';
+import type { WikiWriteResult } from '../service/wiki.ts';
 import { content, type Fixture } from './helpers.ts';
 
 export const OWNER: Ctx = { actor: 'user' };
-// Who asks for a Wiki write, and through which entrance, as `proposeUpdate` names them.
+// Who asks for a Wiki write, and through which entrance, as the commit trailer names them.
 export interface Author { proposed_by: string; source: string }
 export const OWNER_SAYS: Author = { proposed_by: 'user', source: 'console' };
 export const MCP: Author = { proposed_by: '外部会话', source: 'mcp' };
@@ -68,42 +69,28 @@ export function defaultVault(f: Fixture): Promise<WikiVault> {
   return f.ledger.wiki.ensureDefaultVault();
 }
 
-// A vault whose writes wait for review, whatever the service's own default is. A new vault now
-// commits straight away (the owner asked for that, with one-click revert behind it), so a test
-// about approval says so itself instead of inheriting a default it is not about. The own-room rule
-// `ensureDefaultVault` writes follows the default, so it is put back as well: these vaults behave
-// exactly as they did before that default changed.
-export async function proposeVault(f: Fixture): Promise<WikiVault> {
-  const vault = await defaultVault(f);
-  return f.ledger.wiki.updateVault(vault.id, {
-    defaultWritePolicy: 'propose',
-    writeRules: (vault.writeRules ?? []).map((rule) => ({ ...rule, policy: 'propose' as const })),
-  }, OWNER);
-}
-
-// One card, as the owner writes it. A page the vault's policy holds for review is approved in the
-// same call, so the caller gets a page in force; rewriting a card it already wrote compares against
-// what is published now, so it is an edit rather than a stale snapshot.
-export async function seedPage(f: Fixture, seed: PageSeed = {}, author: Author = OWNER_SAYS): Promise<WikiProposal> {
+// One card, as the owner writes it. A write always commits, so the returned result names the commit
+// directly; rewriting a card it already wrote compares against what is published now, so it is an
+// edit rather than a stale snapshot.
+export async function seedPage(f: Fixture, seed: PageSeed = {}, author: Author = OWNER_SAYS): Promise<WikiWriteResult> {
   const wiki = f.ledger.wiki;
   const vault = await defaultVault(f);
   const path = pagePath(seed);
   const project = seed.project_ids?.length === 1 ? seed.project_ids[0]! : null;
   const current = await wiki.readPage(vault.id, path).catch(() => undefined);
-  const submitted = await wiki.proposeUpdate({
+  return wiki.submitUpdate({
     vault_id: vault.id, ...(project === null ? {} : { project_id: project }), path,
     new_content: pageMarkdown(seed), proposed_by: author.proposed_by, source: author.source, rationale: WHY,
     base_commit: wiki.getVault(vault.id).published_commit,
     base_mutation_version: current?.mutation_version ?? 0,
     ...(current === undefined ? {} : { base_content_sha256: current.content_sha256 }),
   }, OWNER);
-  return submitted.status === 'pending' ? (await wiki.decideProposal(submitted.id, { action: 'approve' }, OWNER)).proposal : submitted;
 }
 
 // The page itself, for a caller that asserts on its body, loading or version.
 export async function ownerPageIn(f: Fixture, seed: PageSeed = {}): Promise<WikiPage> {
-  const proposal = await seedPage(f, seed);
-  return f.ledger.wiki.readPage(proposal.vault_id, proposal.page_id);
+  const written = await seedPage(f, seed);
+  return f.ledger.wiki.readPage(written.vault_id, written.page_id);
 }
 
 // The page in force, named the way a reference names it: `wiki:<vault>/<page id>@<content digest>`.

@@ -25,6 +25,31 @@ test('retired terms fail with a location, legitimate current terms and ordinary 
   assert.deepEqual(checkTerms('README.md', 'Execute the command to decide. `standard` / `light`, read-only diagnostics, ARIA role. `message_project` sends directly. `list_wiki` / `search_wiki` / `read_wiki` / `write_wiki`.'), []);
 });
 
+// The failure this guards: a reader is still taught that a Wiki write waits in a proposal queue, that
+// a directory write policy or an auto-push switch governs it, or that a grant has to be allowed to
+// propose. One active doc and one source-of-truth string must fail, and the evolution column may keep
+// quoting what v65 did.
+test('the retired Wiki approval track fails in an active doc and in a source-of-truth string, history stays exempt', () => {
+  const active = [
+    '写入按目录写策略决定：命中 `auto_commit` 即提交，设为 `propose` 的目录进审批队列。',
+    '项目授权开启 `can_propose` 后可提交修订。',
+    '`wiki_proposal` 表保存还没有落地的写入。',
+    'CREATE TABLE IF NOT EXISTS wiki_proposal (id TEXT PRIMARY KEY);',
+    '`default_write_policy` 与 `write_rules_json` 决定写策略。',
+    '绑定远端并开启 `auto_push` 后自动推送。',
+    'v64 的 `read_all_rooms` 是跨项目房间按需只读的开关。',
+    '`tycho wiki proposals` / `tycho wiki approve` 是过渡命令。',
+  ];
+  for (const line of active) {
+    assert.ok(checkTerms('README.zh-CN.md', 'Title\n' + line).length, line);
+    assert.ok(checkTerms('scripts/build-docs-site.ts', 'Title\n' + line).length, line);
+  }
+  const history = '<!-- historical -->\n' + active.join('\n') + '\n<!-- /historical -->';
+  assert.deepEqual(checkTerms('docs/guide/operations.md', history), []);
+  const note = 'docs/notes/2026-12-03-wiki-unification.md';
+  assert.deepEqual(checkTerms(note, '---\nhistorical: true\n---\n`wiki_proposal` 与 `default_write_policy`'), []);
+});
+
 test('history is exempt only at its declared location, with balanced markers', () => {
   const note = 'docs/notes/2026-12-03-role-retirement.md';
   const front = '---\nhistorical: true\n---\n';
@@ -85,11 +110,15 @@ test('published navigation, tier defaults, and MCP grants agree with source and 
   assert.deepEqual(checkContracts(), []);
 });
 
-// The failure this guards: the reader-facing guide promising the owner still has to switch something
-// on before a project may read another room, when that reach is the ordinary one now. History keeps
-// the ledger column and what v64 did; only the guide's own promise is scanned.
-test('the knowledge guide cannot promise the retired cross-room switch', () => {
+// The failure this guards: the reader-facing guide still promising the owner a Wiki approval queue
+// after the direct-write cutover, or that a project has to switch something on before it may read
+// another room, when that reach is the ordinary one now. History keeps the ledger column and what
+// v64 did; only the guide's own promise is scanned.
+test('the knowledge guide cannot teach the retired Wiki approval flow or cross-room switch', () => {
   assert.deepEqual(checkGuideRetiredSwitch('| `read_wiki` | 常规回合可按需读本库任意页面 | `read` |'), []);
-  for (const gone of ['开启 `read_all_rooms` 后', '跨项目房间按需只读是另一个独立勾选', '跨房间只读'])
+  assert.deepEqual(checkGuideRetiredSwitch('一次写入先过四道硬护栏，再成为一次 Git 提交；配了远端的库自动非强制推送并核验远端 ref。'), []);
+  for (const gone of ['开启 `read_all_rooms` 后', '跨项目房间按需只读是另一个独立勾选', '跨房间只读',
+    '修订提议', '待审批的修订', '在「修订提案」页一次「全部通过」',
+    'a pending Wiki proposal waits for approval', 'the owner approves the revision'])
     assert.ok(checkGuideRetiredSwitch(gone).length, gone);
 });

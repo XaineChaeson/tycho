@@ -203,6 +203,19 @@ const tableNames = (path: string): string[] => {
   return conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => String(row.name));
 };
 
+// Opens the ledger and stops right after the step that leads to `target`, so a version the running
+// program has moved past can still be observed (tests/migration-v64.test.ts does the same for v64).
+// A ledger already at `target` is opened by nobody: there would be nothing left to do.
+function openTo(path: string, target: number): void {
+  if (Number(verifySnapshot(path).get('schema_version')) >= target) return;
+  const stop = new Error(`停在版本 ${target}`);
+  try {
+    new Db(path, false, { afterMigrationCommit(from) { if (from === target - 1) throw stop; } }, { log: () => {} }).close();
+  } catch (error) {
+    if (error !== stop) throw error;
+  }
+}
+
 test('v61 fallback export fills display metadata without widening an empty project list', (t) => {
   const f = oldLedger(t);
   {
@@ -217,7 +230,25 @@ test('v61 fallback export fills display metadata without widening an empty proje
 
 test('v60 becomes v61: the library is exported, the columns arrive, and the tables only then go', (t) => {
   const f = oldLedger(t);
-  new Db(f.path, false).close();
+  // The columns this step adds are observed where the step lands: v66 retires them with the propose
+  // flow, so they cannot be read back from the ledger the running program leaves behind. The rest of
+  // this test checks that ledger, and says what v66 did to them.
+  openTo(f.path, 61);
+  {
+    using conn = new DatabaseSync(f.path, { readOnly: true });
+    const columnsAt61 = (table: string) => conn.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row.name));
+    assert.equal(columnsAt61('wiki_vault').includes('default_write_policy'), true);
+    assert.equal(columnsAt61('wiki_vault').includes('write_rules_json'), true);
+    // The transitional write policy moved into the vault's own column.
+    const vault = conn.prepare("SELECT is_default, default_write_policy, write_rules_json, default_path_prefixes_json FROM wiki_vault WHERE id = 'v'").get()!;
+    assert.equal(vault.is_default, 1);
+    assert.equal(vault.default_write_policy, 'auto_commit');
+    assert.deepEqual(JSON.parse(String(vault.write_rules_json)), [
+      { prefix: 'playbooks/', policy: 'propose' }, { prefix: 'projects/{project_slug}/', policy: 'auto_commit' },
+    ]);
+    assert.deepEqual(JSON.parse(String(vault.default_path_prefixes_json)), ['env/', 'playbooks/', 'projects/{project_slug}/']);
+  }
+  new Db(f.path, false, {}, { log: () => {} }).close();
 
   assert.ok(SCHEMA_VERSION >= 61);
   const tables = tableNames(f.path);
@@ -234,21 +265,18 @@ test('v60 becomes v61: the library is exported, the columns arrive, and the tabl
   assert.deepEqual(columns('wiki_page').filter((name) => ['loading', 'projects_json', 'machines_json'].includes(name)),
     ['loading', 'projects_json', 'machines_json']);
   assert.equal(columns('wiki_vault').includes('is_default'), true);
-  assert.equal(columns('wiki_vault').includes('default_write_policy'), true);
   assert.equal(columns('project_lead').includes('wiki_prefixes_json'), true);
   assert.deepEqual(conn.prepare('PRAGMA foreign_key_check').all(), []);
   assert.deepEqual(conn.prepare('PRAGMA integrity_check').all().map((row) => row.integrity_check), ['ok']);
   // History is not rewritten: byte for byte, as the v60 program wrote it.
   assert.equal(conn.prepare("SELECT snapshot_json FROM run WHERE id = 'run'").get()!.snapshot_json, SNAPSHOT);
 
-  // The transitional write policy moved into the vault's own column.
-  const vault = conn.prepare("SELECT is_default, default_write_policy, write_rules_json, default_path_prefixes_json FROM wiki_vault WHERE id = 'v'").get()!;
-  assert.equal(vault.is_default, 1);
-  assert.equal(vault.default_write_policy, 'auto_commit');
-  assert.deepEqual(JSON.parse(String(vault.write_rules_json)), [
-    { prefix: 'playbooks/', policy: 'propose' }, { prefix: 'projects/{project_slug}/', policy: 'auto_commit' },
-  ]);
-  assert.deepEqual(JSON.parse(String(vault.default_path_prefixes_json)), ['env/', 'playbooks/', 'projects/{project_slug}/']);
+  // v66 retired the propose flow the v61 step only moved around: the write-policy columns are gone
+  // and the Audit Feed's own table took `wiki_proposal`'s place.
+  assert.equal(columns('wiki_vault').includes('default_write_policy'), false, 'v66 退役目录写策略');
+  assert.equal(columns('wiki_vault').includes('write_rules_json'), false, 'v66 退役写规则');
+  assert.equal(tables.includes('wiki_proposal'), false, 'v66 退役提议表');
+  assert.equal(tables.includes('wiki_commit'), true, 'v66 装上变更记录表');
   assert.equal(conn.prepare("SELECT count(*) AS n FROM setting WHERE key LIKE 'wiki.writePolicy.%'").get()!.n, 0);
 
   // The retired tunables are gone, the four budgets wear the Wiki vocabulary, and nothing else moved.
@@ -403,16 +431,17 @@ test('a project reads and writes its own room in a shared vault, and no other', 
     const access = ledger.wiki.projectVaultGrants('p')[0]!;
     assert.deepEqual(access.effective_path_prefixes, ['env/', 'playbooks/', 'projects/p/']);
     assert.equal(access.own_room_writable, true);
-    // Its own room follows the vault's rule; another project's room is not in the grant at all.
-    assert.equal(ledger.wiki.effectiveWritePolicy('v', 'projects/p/E2.md', 'p'), 'auto_commit');
+    // Its own room is always writable; another project's room is not in the grant at all.
+    assert.equal(access.write_path_prefixes.includes('projects/p/'), true);
+    assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.write_path_prefixes.includes('projects/p/'), false);
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.own_room_writable, true);
     assert.equal(ledger.wiki.projectVaultGrants('q')[0]!.effective_path_prefixes.includes('projects/p/'), false);
 
     const page = await ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'p' });
     assert.match(page.body, /项目手册/);
     await assert.rejects(() => ledger.wiki.readPage('v', 'projects/p/E2', { projectId: 'q' }), /授权|未覆盖/);
-    // The write refusal happens before anything reaches Git.
+    // The write refusal happens before anything reaches Git, and names the room it refuses.
     await assert.rejects(ledger.wiki.submitUpdate({ vault_id: 'v', project_id: 'q', path: 'projects/p/x.md',
-      new_content: '# x\n', rationale: '', proposed_by: 'test', source: 'console' }, { actor: 'test' }), /权限|授权/);
+      new_content: '# x\n', rationale: '', proposed_by: 'test', source: 'console' }, { actor: 'test' }), /房间/);
   } finally { ledger.close(); }
 });

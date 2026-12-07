@@ -15,16 +15,15 @@ import { wikiCitation, type WikiPage } from '../shared/wiki.ts';
 import { fixture, USER, type Fixture } from './helpers.ts';
 
 // One page written straight into the default vault with frontmatter seedPage does not carry
-// (`review_after`), approved in the same call so it is in force.
+// (`review_after`). The write path commits at once, so the page is in force when it is read back.
 async function seed(f: Fixture, path: string, fields: Record<string, string>, body: string): Promise<WikiPage> {
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const content = '---\n' + Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n') + '\n---\n\n' + body + '\n';
-  const proposed = await f.ledger.wiki.proposeUpdate({
-    vault_id: vault.id, path, new_content: content, proposed_by: 'user', source: 'console',
+  const applied = await f.ledger.wiki.submitUpdate({
+    vault_id: vault.id, path, new_content: content,
     rationale: '种一页复核期不同的页面', base_commit: vault.published_commit,
   }, USER);
-  const applied = proposed.status === 'pending' ? (await f.ledger.wiki.decideProposal(proposed.id, { action: 'approve' }, USER)).proposal : proposed;
-  return f.ledger.wiki.readPage(applied.vault_id, applied.page_id);
+  return f.ledger.wiki.readPage(vault.id, applied.page_id);
 }
 
 test('an expired review_after is said to await review in the Router material, and only that page is', async (t) => {

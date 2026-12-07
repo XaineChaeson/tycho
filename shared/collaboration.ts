@@ -1,7 +1,7 @@
 // What a project's context view reads: the Wiki vaults its grants reach, the pages and skills
 // that apply to it, and the skills its authorized machines report. Every field is derived from the
 // Wiki, dispatch and machine scopes at read time; nothing here is a second store of them.
-import type { WikiLoading, WikiPageStatus, WikiWriteGovernance, WikiWritePolicy } from './wiki.ts';
+import type { WikiLoading, WikiPageStatus } from './wiki.ts';
 import type { NodeLocalSkillSummary } from './node-protocol.ts';
 
 // One Wiki page as the context view lists it, without its body: identity, where it is read, how
@@ -52,10 +52,11 @@ export interface ProjectKnowledgeAccess {
     effective_commit: string | null;
     all_shared_paths: boolean;
     effective_path_prefixes: string[];
-    grant: { can_propose: boolean };
+    // What this project may commit to: its own room `projects/<its id>/` always, plus the shared
+    // prefixes an owner granted. The console shows and edits exactly this list.
+    write_path_prefixes: string[];
+    grant: { write_path_prefixes: string[] };
     own_room_writable: boolean;
-    write_policy: WikiWritePolicy;
-    write_rules: WikiWriteGovernance['writeRules'];
     page_count: number | null;
     resident: ContextWikiPage[];
     on_demand_pages: ContextWikiPage[];

@@ -113,8 +113,8 @@ async function searchSetup(t: TestContext) {
   const repoB = makeWikiRepo(t, [{ path: 'docs/quarter-b.md', title: '季度回滚 B', body: 'B_WIKI' }]);
   const vaultA = (await f.ledger.wiki.createVault({ name: '搜索库 A', repo_path: repoA.dir, branch: 'main' }, OWNER)).vault;
   const vaultB = (await f.ledger.wiki.createVault({ name: '搜索库 B', repo_path: repoB.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
-  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vaultA.id, { project_id: a, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vaultB.id, { project_id: b, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
 
   f.ledger.createTask({ projectId: a, title: '季度任务 A', goal: 'g', acceptance: 'a' }, USER);
   f.ledger.createTask({ projectId: b, title: '季度任务 B', goal: 'g', acceptance: 'a' }, USER);
@@ -243,7 +243,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   // The index moves on after the pin: the vault's rows now carry a newer commit, and the page
   // the pin does not hold is only in the index.
   const indexed = addCommit(repo.dir);
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   f.force('UPDATE wiki_vault SET published_commit = ? WHERE id = ?', indexed, vault.id);
   f.force('UPDATE wiki_page SET commit_sha = ? WHERE vault_id = ?', indexed, vault.id);
   // The rows an index would have written, without the sync that reads every body.
@@ -313,7 +313,7 @@ test('Wiki 前缀、检索与固定提交：SQL 在截断前过滤，候选只�
   );
 
   // Without a pin the two are the same commit, and one number says the whole truth.
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   const unpinned = (await catalogueOf(app, project, 'quarter')).wiki_pages[0]!;
   assert.equal(unpinned.commit, indexed);
   assert.equal(unpinned.indexed_commit, indexed);
@@ -340,7 +340,7 @@ test('项目钉住的固定提交说了算：之后新增的页既不是候选�
   // A page added after the pin: the index has it, the commit the project reads at does not.
   const later = commitFiles(repo.dir, [{ path: 'docs/p249.md', title: '固定提交之后加的页', body: 'LATER' }]);
   insertPage(f, vault.id, 'docs/p249.md', '固定提交之后加的页', later);
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   // The candidate list is the pin's pages inside the granted prefix, nothing else.
@@ -385,7 +385,7 @@ test('resolve 按身份定向校验：一条技能引用不读 Wiki，一条 Wik
   f.ledger.putSkillBinding('probe-skill', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/probe.md', title: '探针页', body: 'PROBE' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '探针库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [] }, OWNER);
 
   let vaultListings = 0;
   let pageListings = 0;
@@ -524,7 +524,7 @@ test('固定提交里的标题说了算：钉住之后改名的页仍用旧提�
   // The page is renamed after the pin; the index moves on with it.
   const indexed = commitFiles(repo.dir, [{ path: 'docs/handbook.md', title: '新名字', body: '新正文' }]);
   await f.ledger.wiki.syncVault(vault.id, OWNER);
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   assert.equal(f.ledger.wiki.pageRef(vault.id, 'docs/handbook')!.title, '新名字', '索引已经走到新提交');
@@ -577,7 +577,7 @@ test('固定提交索引的两级缓存：热缓存不再问 git，落盘文件�
   const repo = makeWikiRepo(t, [{ path: 'docs/one.md', title: '缓存页', body: 'CACHE' }]);
   const pinned = repo.commit;
   const vault = (await f.ledger.wiki.createVault({ name: '缓存库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, pinned_commit: pinned, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   const app = await consoleApp(t, { f });
 
   assert.deepEqual((await catalogueOf(app, project)).wiki_pages.map(({ title }) => title), ['缓存页']);
@@ -613,7 +613,7 @@ test('scope 只查询当前需要的类别：不在 scope 里的分组一次都�
   f.ledger.nodePools.createPool({ id: 'scope-pool', name: '范围池', description: '', max_nodes: null, project_ids: [project] }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/scope.md', title: '范围页', body: 'SCOPE' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '范围库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [] }, OWNER);
 
   const counts = { skills: 0, vaults: 0, pages: 0, meta: 0, tasks: 0, machines: 0, projectMachines: 0, pools: 0 };
   const counted = {
@@ -674,7 +674,7 @@ test('scope 走真实路由：context 不含技能，非法取值 400，空值�
   f.ledger.putSkillBinding('scope-route', { enabled: true, loading: 'on_demand', project_ids: [project], machine_ids: null }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/route.md', title: '路由页', body: 'ROUTE' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '路由库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [] }, OWNER);
   const app = await consoleApp(t, { f });
 
   const skills = await catalogueOf(app, project, undefined, undefined, 'skills');
@@ -701,7 +701,7 @@ test('服务端用同一套模糊规则：?q=dpg 命中 deployment guide 的 Wik
   const project = f.ledger.createProject({ name: '模糊', loginMode: 'all' }, USER);
   const repo = makeWikiRepo(t, [{ path: 'docs/deploy.md', title: 'deployment guide', body: 'DPG' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '模糊库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [] }, OWNER);
   const app = await consoleApp(t, { f });
 
   // A browse holds it, so the filtered answer is a match and not "the group is empty anyway".
@@ -759,7 +759,7 @@ test('search and the final browse page reach beyond 1000 rows in the Wiki and ta
   // the menu then reads the SQL index, which is the path a page count of a thousand exercises.
   const repo = makeWikiRepo(t, [{ path: 'docs/first.md', title: 'First', body: 'FIRST' }]);
   const vault = (await f.ledger.wiki.createVault({ name: '大库', repo_path: repo.dir, branch: 'main' }, OWNER)).vault;
-  await f.ledger.wiki.grantProject(vault.id, { project_id: project, can_propose: false, path_prefixes: ['docs/'] }, OWNER);
+  await f.ledger.wiki.grantProject(vault.id, { project_id: project, write_path_prefixes: [], path_prefixes: ['docs/'] }, OWNER);
   for (let index = 0; index < 1000; index += 1) {
     insertPage(f, vault.id, `docs/p${String(index).padStart(4, '0')}.md`, index === 999 ? 'Last needle' : `Ordinary ${index}`, 'sha-index');
   }

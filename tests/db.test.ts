@@ -18,14 +18,42 @@ import type { Fixture } from './helpers.ts';
 import { fixture, USER } from './helpers.ts';
 
 // v61: the SQLite knowledge store and the frozen cross-project reference table are gone; the
-// Wiki tables (wiki_vault/wiki_grant/wiki_page/wiki_proposal) are what carries knowledge now.
-// v63: the intra-project task artifact contract table followed them out. A new schema version
-// whose tables nobody listed here would verify again — that is what the exact list guards.
+// Wiki tables (wiki_vault/wiki_grant/wiki_page/wiki_commit) are what carries knowledge now.
+// v63: the intra-project task artifact contract table followed them out. v66 retired the proposal
+// table and added the Audit Feed's own. A new schema version whose tables nobody listed here would
+// verify again — that is what the exact list guards.
 const TABLES = [
   'account', 'approval', 'change', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
   'project', 'project_file', 'project_file_cleanup', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'trigger_cursor', 'trigger_fire',
-  'trigger_rule', 'usage', 'wiki_grant', 'wiki_page', 'wiki_proposal', 'wiki_vault', 'work_cleanup',
+  'trigger_rule', 'usage', 'wiki_commit', 'wiki_grant', 'wiki_page', 'wiki_vault', 'work_cleanup',
 ];
+
+// The Wiki propose/approval flow was retired in schema v66. The DDL a fresh ledger builds is the
+// strongest statement of that: if the table, a column or the vocabulary itself came back, this
+// catches it before any read path can.
+const RETIRED_WIKI_VOCABULARY = ['wiki_proposal', 'can_propose', 'read_all_rooms', 'default_write_policy', 'write_rules_json', 'auto_push'];
+
+test('the live v66 schema carries no retired Wiki approval vocabulary', (t) => {
+  const f = fixture(t);
+  const tables = f.peek<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`).map((row) => row.name);
+  assert.equal(tables.includes('wiki_proposal'), false);
+  const columns = [
+    ...f.peek<{ name: string }>(`SELECT name FROM pragma_table_info('wiki_vault')`),
+    ...f.peek<{ name: string }>(`SELECT name FROM pragma_table_info('wiki_grant')`),
+    ...f.peek<{ name: string }>(`SELECT name FROM pragma_table_info('wiki_commit')`),
+  ].map((row) => row.name);
+  const ddl = f.peek<{ sql: string }>(`SELECT sql FROM sqlite_master WHERE sql IS NOT NULL`).map((row) => row.sql).join('\n');
+  for (const term of RETIRED_WIKI_VOCABULARY) {
+    assert.equal(tables.includes(term), false, term);
+    assert.equal(columns.includes(term), false, term);
+    assert.equal(ddl.includes(term), false, term);
+  }
+  // The Audit Feed's indexes are the ones v66 declares, and the retired table's index is gone.
+  const indexes = f.peek<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'wiki_commit'`).map((row) => row.name);
+  assert.ok(indexes.includes('wiki_commit_by_time'), JSON.stringify(indexes));
+  assert.ok(indexes.includes('wiki_commit_by_operation'), JSON.stringify(indexes));
+  assert.equal(f.peek<{ name: string }>(`SELECT name FROM sqlite_master WHERE name = 'wiki_proposal_by_vault'`).length, 0);
+});
 
 test('schema has the tables it declares and records its version', (t) => {
   const f = fixture(t);

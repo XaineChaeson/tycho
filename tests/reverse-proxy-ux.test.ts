@@ -125,19 +125,6 @@ test('owner and router can accept, abandon, and retire without typing a reason; 
   assert.equal(resAbandon.status, 200);
   assert.equal(f.task(tAbandon.id).state, 'abandoned');
   assert.equal(f.task(tAbandon.id).reason, '主人放弃');
-
-  // 6. Owner rejects a Wiki proposal with an empty reason succeeds (defaults to '主人驳回').
-  const vault = await f.ledger.wiki.ensureDefaultVault();
-  // A vault holds a rejection for a proposal that was never applied: this one waits for review,
-  // whatever the service's own default policy is (a new vault now commits straight away).
-  await f.ledger.wiki.updateVault(vault.id, { defaultWritePolicy: 'propose' }, OWNER);
-  const pending = await f.ledger.wiki.proposeUpdate({ vault_id: vault.id, path: 'global/测试方法.md',
-    new_content: '---\ntitle: 测试方法\n---\n\n正文\n', rationale: '记一条', proposed_by: 'user', source: 'console' }, OWNER);
-  const resReject = await app.send('POST', `/api/wiki/proposals/${pending.id}/decide`, { action: 'reject', reason: '' });
-  assert.equal(resReject.status, 200);
-  const [rejected] = f.ledger.wiki.listProposals({ vaultId: vault.id });
-  assert.equal(rejected!.status, 'rejected');
-  assert.equal(rejected!.status_reason, '主人驳回');
 });
 
 test('schema migration 43 -> 44 seeds orchestrate role without overwriting existing roles', (t) => {

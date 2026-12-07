@@ -34,7 +34,10 @@ import { ReleaseHttpError, SWAP_EXIT, askRelease, readReleaseStatus, syncRelease
 import { nodeReleaseText } from '../shared/labels.ts';
 import { createSshBridgeBackend, parseSshTarget } from './ssh-bridge.ts';
 
-const NODE_HELP = `tycho node：让这台机器自己连回主机
+// The node client's own manual, exported so `tycho node --help` and every `tycho node <action>
+// --help` answer with it (cli/main.ts) instead of a second copy of the same command line living
+// there. `extractConstTemplate` (scripts/gen-docs-reference.ts) still reads it from here.
+export const NODE_HELP = `tycho node：让这台机器自己连回主机
 
 用法：
   tycho node join --to <主机地址> [--name <名字>]

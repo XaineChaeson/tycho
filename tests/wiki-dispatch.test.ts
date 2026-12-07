@@ -140,7 +140,9 @@ test('a round is handed its project\u2019s Wiki at the granted commits, and no o
   assert.deepEqual(snapshot.wiki!.pins.find(({ vault_id }) => vault_id === vault.id), { vault_id: vault.id, effective_commit: repo.sha });
   assert.equal(snapshot.wiki!.pins.some(({ vault_id }) => vault_id === otherVault.id), false);
   const listed = snapshot.wiki_vaults!.find(({ vault_id }) => vault_id === vault.id)!;
-  assert.deepEqual(listed, { vault_id: vault.id, name: '试跑知识库', commit: repo.sha, path_prefixes: ['domains/', 'global/'] });
+  // The project's own room is part of its default scope without a grant naming it (schema v66).
+  assert.deepEqual(listed, { vault_id: vault.id, name: '试跑知识库', commit: repo.sha,
+    path_prefixes: ['domains/', 'global/', `projects/${f.projectId}/`] });
   assert.equal(snapshot.wiki_vaults!.some(({ vault_id }) => vault_id === otherVault.id), false);
   assert.match(snapshot.brief, /## Wiki/);
 });

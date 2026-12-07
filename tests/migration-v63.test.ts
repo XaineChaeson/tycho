@@ -96,9 +96,14 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
 
   const after = dump(f.path);
   assert.equal(after.task_contract, undefined);
-  assert.deepEqual(Object.keys(after).sort(), Object.keys(before).filter((table) => table !== 'task_contract').sort());
+  // This step owns the contract table; a later step may carry the ledger further (v66 retires
+  // `wiki_proposal` for the Audit Feed's `wiki_commit`), so the comparison names that difference.
+  const withLaterSteps = (tables: string[]): string[] => tables
+    .map((table) => (table === 'wiki_proposal' ? 'wiki_commit' : table)).sort();
+  assert.deepEqual(Object.keys(after).sort(), withLaterSteps(Object.keys(before).filter((table) => table !== 'task_contract')));
   for (const table of Object.keys(after)) {
     if (['change', 'message', 'setting'].includes(table)) continue; // the version and the records below
+    if (before[table] === undefined) continue; // a table a later step added
     assert.deepEqual(after[table], before[table]!, `${table} 的行零丢失`);
   }
   // The one setting the step owns is the version it leaves behind; every other key keeps its value.
@@ -114,8 +119,10 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
   assert.equal(messages.get('other')!.state, 'received', '别的内部事件不动');
   assert.equal(after.message!.length, before.message!.length);
 
-  // And the retirement is written down where a cutover can be audited afterwards.
-  assert.equal(after.change!.length, before.change!.length + 1);
+  // And the retirement is written down where a cutover can be audited afterwards. Two steps on the
+  // way to the running program's version write here: v63 retires the contract notices, v66 the Wiki
+  // propose/approval flow.
+  assert.equal(after.change!.length, before.change!.length + 2, '两步各留一条审计');
   const audit = after.change!.find((row) => row.action === 'migration.contract_notices_retired')!;
   assert.deepEqual(JSON.parse(String(audit.detail_json)), { total: 1, messages: ['wake'] });
 

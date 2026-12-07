@@ -1,0 +1,498 @@
+// What a v65 ledger must survive becoming a v66 one, across two stores at once: the Wiki propose/
+// approval flow is retired, its pending proposals are carried into Git and pushed before the ledger
+// is allowed to drop `wiki_proposal`, and every row the run will not publish survives in a protected
+// journal so nothing is lost. The failures this file guards:
+//   - a pending proposal that reached neither Git nor the journal before `DROP TABLE wiki_proposal`;
+//   - a read-only grant widened into a writable one, or a cross-project room recorded as a write
+//     prefix (the v65 whole-vault proposal right became a read grant, and the report must say so);
+//   - a proposal committed though its page moved under it, or two stale bases on one page both
+//     going through, or "the object is missing" being read as "the page did not exist";
+//   - a committed proposal the remote does not hold, or an unreachable remote letting the ledger go
+//     on to drop the table anyway;
+//   - a human-locked section or a credential published; a redacted archive or a report carrying the
+//     body it was meant to keep out;
+//   - a rerun after a crash committing the same proposal twice, or losing the commit the first run
+//     made;
+//   - an empty ledger failing to upgrade silently, and a migrated ledger laying its tables out
+//     differently from a fresh one;
+//   - a journal or archive readable by anyone but the owner.
+import './guard.ts';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
+import {
+  WIKI_COMMIT_DDL, formatV66MigrationReport, planV66Migration, runV66Migration, type V66MigrationReport,
+} from '../service/migrate-v66.ts';
+
+const AT = '2026-12-20T00:00:00.000Z';
+const GIT_AUTHOR = ['-c', 'user.name=T', '-c', 'user.email=t@t'];
+const SCHEMA_V65 = readFileSync(new URL('./fixtures/ledger/schema-v65.sql', import.meta.url), 'utf8');
+const SECRET = 'sk-test-abcdefghijklmnopqrstuvwxyz012345';
+
+interface World {
+  dir: string;
+  ledger: string;
+  repo: string;
+  remote: string;
+  url: string;
+  head: string;
+}
+
+function git(repo: string, args: readonly string[]): string {
+  return execFileSync('git', ['-C', repo, ...GIT_AUTHOR, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+}
+
+// The pages a v65 vault already held when the v66 program starts.
+const PAGES: readonly { path: string; content: string }[] = [
+  { path: 'env/a.md', content: '# A\n\n原始\n' },
+  { path: 'env/c.md', content: '# C\n\n原始\n' },
+  { path: 'env/locked.md', content: '# 锁定\n\n## My Notes\n\n这一段只属于人类\n' },
+  { path: 'env/secret.md', content: '# 秘密\n\n原始\n' },
+  { path: 'playbooks/b.md', content: '# B\n\n原始\n' },
+  { path: 'projects/p/own.md', content: '# 自有房间\n\n原始\n' },
+  { path: 'projects/q/other.md', content: '# 别人的房间\n\n原始\n' },
+];
+
+// A vault as the v65 program left it: a real repository with a stand-in bare remote, a v65 ledger
+// holding the vault, four projects and their grants. `remote: false` leaves the vault local-only.
+function makeWorld(t: TestContext, options: { remote?: boolean } = {}): World {
+  const localOnly = options.remote === false;
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-v66-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const bare = join(dir, 'remote.git');
+  git(dir, ['init', '--bare', '-q', bare]);
+  const repo = join(dir, 'wiki');
+  mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'main']);
+  for (const page of PAGES) {
+    mkdirSync(dirname(join(repo, page.path)), { recursive: true });
+    writeFileSync(join(repo, page.path), page.content);
+  }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '-m', 'init']);
+  const url = pathToFileURL(bare).href;
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  if (!localOnly) {
+    git(repo, ['remote', 'add', 'origin', url]);
+    git(repo, ['push', '-q', 'origin', 'main']);
+  }
+
+  const ledger = join(dir, 'ledger.db');
+  const db = new DatabaseSync(ledger);
+  db.exec(SCHEMA_V65);
+  db.prepare("INSERT INTO setting VALUES ('s', ?, 'schema_version', '65')").run(AT);
+  const project = db.prepare('INSERT INTO project (id, created_at, name) VALUES (?, ?, ?)');
+  for (const [id, name] of [['p', '项目'], ['q', '另一个项目'], ['r', '第三个项目'], ['s', '没有授权的项目']] as const) project.run(id, AT, name);
+  db.prepare(`INSERT INTO wiki_vault(id,created_at,updated_at,name,repo_path,branch,published_commit,remote_url,is_default,default_access,default_path_prefixes_json,default_write_policy,write_rules_json)
+    VALUES ('v', ?, ?, ?, ?, 'main', ?, ?, 1, 'all_projects', '["env/"]', 'auto_commit', '[{"prefix":"projects/{project_slug}/","policy":"auto_commit"}]')`)
+    .run(AT, AT, '手册', repo, head, localOnly ? null : url);
+  const grant = db.prepare('INSERT INTO wiki_grant(vault_id,project_id,created_at,pinned_commit,can_propose,granted_by,path_prefixes_json,read_all_rooms) VALUES (?,?,?,?,?,?,?,?)');
+  // p holds the retired whole-vault proposal right; r names its own room beside another project's;
+  // q is read-only with a shared prefix; s has no grant at all.
+  grant.run('v', 'p', AT, null, 1, 'owner', '[]', 0);
+  grant.run('v', 'r', AT, null, 1, 'owner', '["env/","projects/q/"]', 0);
+  grant.run('v', 'q', AT, null, 0, 'owner', '["playbooks/"]', 1);
+  // The index the v65 program built for those pages: the migration must carry it over untouched.
+  const page = db.prepare(`INSERT INTO wiki_page
+      (vault_id,page_id,path,title,summary,body,owner,scope,status,search_phrases_json,sources_json,links_json,locked_sections_json,content_sha256,commit_sha,mutation_version,dirty,updated_at,loading,projects_json,machines_json)
+    VALUES ('v', ?, ?, ?, '', ?, 'owner', '', 'active', '[]', '[]', '[]', '[]', ?, ?, 1, 0, ?, 'on_demand', NULL, NULL)`);
+  for (const each of PAGES) {
+    page.run(each.path.replace(/\.md$/i, ''), each.path, /^#\s+(.+)$/m.exec(each.content)?.[1] ?? each.path, each.content,
+      createHash('sha256').update(each.content, 'utf8').digest('hex'), head, AT);
+  }
+  db.close();
+  return { dir, ledger, repo, remote: bare, url, head };
+}
+
+// A page commit the migration did not make, as another writer would leave one.
+function foreignCommit(w: World, path: string, content: string): string {
+  writeFileSync(join(w.repo, path), content);
+  git(w.repo, ['add', '--', path]);
+  git(w.repo, ['commit', '-q', '-m', 'foreign: ' + path]);
+  git(w.repo, ['push', '-q', 'origin', 'main']);
+  return git(w.repo, ['rev-parse', 'HEAD']);
+}
+
+interface ProposalSeed {
+  id: string;
+  path: string;
+  project_id?: string | null;
+  base_commit?: string;
+  title?: string;
+  content?: string;
+  created_at?: string;
+  status?: 'pending' | 'applied' | 'rejected' | 'stale';
+  applied_commit?: string | null;
+  proposed_by?: string;
+}
+
+function addProposal(w: World, seed: ProposalSeed): void {
+  using db = new DatabaseSync(w.ledger);
+  db.prepare(`INSERT INTO wiki_proposal
+      (id, created_at, vault_id, project_id, page_id, path, proposed_by, source, base_commit, base_mutation_version, branch_name, title, summary, new_content, rationale, status, applied_commit)
+    VALUES (?, ?, 'v', ?, ?, ?, ?, 'worker', ?, 1, NULL, ?, ?, ?, '', ?, ?)`)
+    .run(
+      seed.id, seed.created_at ?? AT, seed.project_id === undefined ? 'p' : seed.project_id,
+      seed.path.replace(/\.md$/i, ''), seed.path, seed.proposed_by ?? 'worker', seed.base_commit ?? w.head,
+      seed.title ?? '标题 ' + seed.path, '', seed.content ?? `# 新 ${seed.path}\n\n改过的正文\n`,
+      seed.status ?? 'pending', seed.applied_commit ?? null,
+    );
+}
+
+function read<T>(file: string, sql: string, ...params: string[]): T[] {
+  using conn = new DatabaseSync(file, { readOnly: true });
+  return (conn.prepare(sql).all(...params) as unknown as Record<string, unknown>[]).map((row) => ({ ...row }) as T);
+}
+
+const hasColumn = (file: string, table: string, name: string): boolean =>
+  read<{ name: string }>(file, `SELECT name FROM pragma_table_info('${table}')`).some((column) => column.name === name);
+
+const tableLayout = (file: string, table: string): string =>
+  JSON.stringify(read(file, `SELECT name,type,"notnull",dflt_value,pk,cid FROM pragma_table_info('${table}')`));
+
+const migrationRoot = (w: World): string => join(w.dir, 'wiki-migration-v66');
+
+const fileMode = (path: string): number => statSync(path).mode & 0o777;
+
+test('a v65 ledger that simply opens gets the v66 shape, the backfilled grants and the journal', (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'p-a', path: 'env/a.md', content: '# A\n\n离线迁移没跑过的正文\n' });
+  addProposal(w, { id: 'p-b', path: 'playbooks/b.md', status: 'stale' });
+  const before = read<{ page_id: string }>(w.ledger, 'SELECT page_id FROM wiki_page ORDER BY page_id');
+  // No offline run: the in-process step still has to keep every row's content before the drop.
+  new Db(w.ledger, false, {}, { log: () => {} }).close();
+
+  assert.equal(SCHEMA_VERSION, 66);
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+  assert.equal(existsSync(join(w.dir, 'ledger.before-v66.db')), true);
+  for (const gone of ['can_propose', 'read_all_rooms']) assert.equal(hasColumn(w.ledger, 'wiki_grant', gone), false, `${gone} 应已删除`);
+  for (const gone of ['auto_push', 'default_write_policy', 'write_rules_json']) assert.equal(hasColumn(w.ledger, 'wiki_vault', gone), false, `${gone} 应已删除`);
+  assert.equal(hasColumn(w.ledger, 'wiki_commit', 'operation_key'), true);
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('wiki_proposal','wiki_commit')`)[0]!.n, 1);
+  assert.deepEqual(read<{ vault_id: string; project_id: string; write_path_prefixes_json: string }>(w.ledger,
+    'SELECT vault_id, project_id, write_path_prefixes_json FROM wiki_grant ORDER BY vault_id, project_id'), [
+    { vault_id: 'v', project_id: 'p', write_path_prefixes_json: '[]' },
+    { vault_id: 'v', project_id: 'q', write_path_prefixes_json: '[]' },
+    { vault_id: 'v', project_id: 'r', write_path_prefixes_json: '["env/","projects/r/"]' },
+  ]);
+  // The pages are the index the service already held, not a copy the migration invented.
+  assert.deepEqual(read<{ page_id: string }>(w.ledger, 'SELECT page_id FROM wiki_page ORDER BY page_id'), before);
+  assert.deepEqual(read<{ integrity_check: string }>(w.ledger, 'PRAGMA integrity_check'), [{ integrity_check: 'ok' }]);
+  assert.deepEqual(read(w.ledger, 'PRAGMA foreign_key_check'), []);
+
+  // Every uncovered row is sealed with its content: RPO 0, whatever happens next.
+  const journal = readdirSync(join(migrationRoot(w), 'journal'));
+  assert.equal(journal.length, 2);
+  const bodies = journal.map((file) => (JSON.parse(readFileSync(join(migrationRoot(w), 'journal', file), 'utf8')) as { body: string }).body);
+  assert.equal(bodies.includes('# A\n\n离线迁移没跑过的正文\n'), true, '未覆盖提案的正文必须封存下来');
+  const audit = read<{ action: string; detail_json: string }>(w.ledger, `SELECT action, detail_json FROM change WHERE actor = 'migration' ORDER BY rowid`);
+  assert.deepEqual(audit.map(({ action }) => action), ['migration.wiki_v66', 'migration.wiki_v66_warning']);
+  assert.deepEqual(JSON.parse(audit[0]!.detail_json), {
+    original: 2, pushed: 0, handled: 2, redacted: 0, commits: 0, grants: 3, vaults: 1, sealed_without_publish: 2,
+    // The directory's own name, not this machine's absolute path: the row is comparable across
+    // ledgers and outlives the layout that wrote it.
+    journal: 'wiki-migration-v66',
+  });
+});
+
+test('an empty v65 ledger upgrades silently, with no journal directory left behind', (t) => {
+  const w = makeWorld(t);
+  new Db(w.ledger, false, {}, { log: () => {} }).close();
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+  assert.equal(existsSync(migrationRoot(w)), false, '没有提案就不该留下迁移目录');
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM change WHERE actor = 'migration'`)[0]!.n, 1);
+});
+
+test('a fresh v66 ledger and a migrated one have the same tables and indexes', (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'p-a', path: 'env/a.md' });
+  addProposal(w, { id: 'p-b', path: 'playbooks/b.md' });
+  new Db(w.ledger, false, {}, { log: () => {} }).close();
+  const fresh = join(w.dir, 'fresh.db');
+  new Db(fresh, false, {}, { log: () => {} }).close();
+  for (const table of ['wiki_vault', 'wiki_grant', 'wiki_page', 'wiki_commit']) {
+    assert.equal(tableLayout(w.ledger, table), tableLayout(fresh, table), `${table} 的列布局必须和新建库一致`);
+  }
+  // The one DDL text is spliced into the new-ledger schema, so the migrated table cannot drift from
+  // the fresh one it has to be identical to.
+  const committed = read<{ sql: string }>(w.ledger, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wiki_commit'`)[0]!.sql;
+  const freshSql = read<{ sql: string }>(fresh, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wiki_commit'`)[0]!.sql;
+  assert.equal(committed, freshSql);
+  for (const column of ['vault_id', 'commit_sha', 'parent_sha', 'at', 'actor_ref', 'origin', 'operation_key', 'reverts_sha', 'summary', 'paths_json']) {
+    assert.equal(committed.includes(column), true, column);
+  }
+  // `sqlite_master.sql` keeps the statement text without its trailing semicolon, so the fresh one
+  // must be the CREATE TABLE statement of the one authoritative text.
+  const declared = WIKI_COMMIT_DDL.slice(WIKI_COMMIT_DDL.indexOf('('), WIKI_COMMIT_DDL.indexOf(')') + 1).replace(/\s+/g, ' ');
+  assert.deepEqual(freshSql.slice(freshSql.indexOf('('), freshSql.indexOf(')') + 1).replace(/\s+/g, ' '), declared);
+  for (const index of ['wiki_commit_by_time', 'wiki_commit_by_operation']) {
+    assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = ?`, index)[0]!.n, 1);
+  }
+});
+
+test('--dry-run enumerates every proposal in the mandated order and touches neither store', async (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'p-1', path: 'playbooks/b.md', created_at: '2026-12-20T00:00:02.000Z' });
+  addProposal(w, { id: 'p-2', path: 'env/a.md', created_at: '2026-12-20T00:00:01.000Z' });
+  addProposal(w, { id: 'p-3', path: 'env/c.md', status: 'stale', created_at: '2026-12-20T00:00:03.000Z' });
+  const report = await planV66Migration({ dbPath: w.ledger, log: () => {} });
+
+  assert.equal(report.status, 'planned');
+  assert.equal(report.dry_run, true);
+  assert.equal(report.accounting.original, 3);
+  // (vault_id, path, created_at, id).
+  assert.deepEqual(report.listing.map((row) => [row.path, row.outcome]), [
+    ['env/a.md', 'commit'], ['env/c.md', 'disposition'], ['playbooks/b.md', 'commit'],
+  ]);
+  const refs = report.listing.map((row) => row.ref);
+  assert.equal(refs.every((ref) => ref.startsWith('v65-proposal:') && ref.length === 'v65-proposal:'.length + 20), true);
+  assert.equal(new Set(refs).size, 3);
+  assert.equal(JSON.stringify(report).includes('p-1'), false, '报告只给匿名引用，不给提案 id');
+  assert.equal(report.blocked, null);
+  // Neither store moved: no journal, same ledger version, same Git state.
+  assert.deepEqual(read<{ id: string }>(w.ledger, 'SELECT id FROM wiki_proposal ORDER BY vault_id, path, created_at, id').map((row) => row.id).sort(), ['p-1', 'p-2', 'p-3']);
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '65');
+  assert.equal(existsSync(migrationRoot(w)), false);
+  assert.equal(git(w.repo, ['rev-parse', 'HEAD']), w.head);
+  assert.equal(git(w.repo, ['status', '--porcelain', '--untracked-files=all']), '');
+});
+
+test('the run carries authorized pending proposals into Git, refuses the rest, and the accounting closes', async (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'a-1', path: 'env/a.md', created_at: '2026-12-20T00:00:01.000Z', content: '# A\n\n第一次改\n' });
+  addProposal(w, { id: 'a-2', path: 'env/a.md', created_at: '2026-12-20T00:00:02.000Z', content: '# A\n\n第二次也改\n' });
+  addProposal(w, { id: 'b-1', path: 'playbooks/b.md', created_at: '2026-12-20T00:00:03.000Z', content: '# B\n\n跨页改\n' });
+  addProposal(w, { id: 'c-1', path: 'env/c.md', created_at: '2026-12-20T00:00:04.000Z', content: '# C\n\n我会过期\n' });
+  addProposal(w, { id: 'lock-1', path: 'env/locked.md', created_at: '2026-12-20T00:00:05.000Z', content: '# 锁定\n\n## My Notes\n\n这一段被改了\n' });
+  addProposal(w, { id: 'secret-1', path: 'env/secret.md', created_at: '2026-12-20T00:00:06.000Z', content: `# 秘密\n\n${SECRET}\n` });
+  addProposal(w, { id: 'ghost-1', path: 'env/ghost.md', created_at: '2026-12-20T00:00:07.000Z', base_commit: 'f'.repeat(40) });
+  addProposal(w, { id: 'file-1', path: 'env/notmarkdown.txt', created_at: '2026-12-20T00:00:08.000Z' });
+  addProposal(w, { id: 'auth-1', path: 'env/a.md', project_id: 's', created_at: '2026-12-20T00:00:09.000Z' });
+  addProposal(w, { id: 'cross-1', path: 'projects/q/other.md', project_id: 'p', created_at: '2026-12-20T00:00:10.000Z' });
+  addProposal(w, { id: 'applied-1', path: 'env/done.md', status: 'applied', applied_commit: w.head, created_at: '2026-12-20T00:00:11.000Z' });
+  addProposal(w, { id: 'applied-2', path: 'env/miss.md', status: 'applied', applied_commit: 'e'.repeat(40), created_at: '2026-12-20T00:00:12.000Z' });
+  addProposal(w, { id: 'stale-1', path: 'env/stale.md', status: 'stale', created_at: '2026-12-20T00:00:13.000Z' });
+  addProposal(w, { id: 'rejected-1', path: 'env/rej.md', status: 'rejected', created_at: '2026-12-20T00:00:14.000Z' });
+  // Another writer moved env/c.md after c-1 was proposed: the base it froze is no longer the page.
+  foreignCommit(w, 'env/c.md', '# C\n\n别人改过了\n');
+
+  const report = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(report.status, 'done');
+  assert.equal(report.accounting.original, 14);
+  assert.equal(report.accounting.pushed, 2, '跨页的两条 pending 提案应已推送');
+  assert.equal(report.accounting.handled, 4, '四条原状态处置');
+  assert.equal(report.accounting.redacted, 8, '冲突、护栏、对象缺失、路径非法、授权不明、跨项目房间');
+  assert.equal(report.accounting.pushed + report.accounting.handled + report.accounting.redacted, report.accounting.original);
+
+  const byKey = new Map(report.listing.map((row) => [`${row.path}:${row.created_at}`, row]));
+  const row = (key: string) => byKey.get(key)!;
+  assert.equal(row('env/a.md:2026-12-20T00:00:01.000Z').outcome, 'commit');
+  assert.equal(row('env/a.md:2026-12-20T00:00:01.000Z').pushed, true);
+  assert.equal(row('playbooks/b.md:2026-12-20T00:00:03.000Z').outcome, 'commit');
+  assert.equal(row('env/a.md:2026-12-20T00:00:02.000Z').outcome, 'conflict', '同一页第二条旧基准必须判冲突');
+  assert.match(row('env/a.md:2026-12-20T00:00:02.000Z').detail!, /已被改动|同一路径/);
+  assert.equal(row('env/c.md:2026-12-20T00:00:04.000Z').outcome, 'conflict', '页面被改过必须判冲突');
+  assert.match(row('env/c.md:2026-12-20T00:00:04.000Z').detail!, /已被改动/);
+  assert.equal(row('env/locked.md:2026-12-20T00:00:05.000Z').outcome, 'guardrail_human_lock');
+  assert.equal(row('env/secret.md:2026-12-20T00:00:06.000Z').outcome, 'guardrail_credential');
+  assert.equal(row('env/ghost.md:2026-12-20T00:00:07.000Z').outcome, 'missing_object');
+  assert.equal(row('env/notmarkdown.txt:2026-12-20T00:00:08.000Z').outcome, 'illegal_path');
+  assert.equal(row('env/a.md:2026-12-20T00:00:09.000Z').outcome, 'unknown_authorization', '没有授权就不得提交');
+  assert.equal(row('projects/q/other.md:2026-12-20T00:00:10.000Z').outcome, 'unknown_authorization', '跨项目房间永远不可写');
+  assert.match(row('projects/q/other.md:2026-12-20T00:00:10.000Z').detail!, /跨项目房间/);
+  assert.equal(row('env/done.md:2026-12-20T00:00:11.000Z').outcome, 'disposition');
+  assert.equal(row('env/done.md:2026-12-20T00:00:11.000Z').applied_commit_reachable, true);
+  assert.equal(row('env/miss.md:2026-12-20T00:00:12.000Z').applied_commit_reachable, false, 'applied 的可达性要顺查');
+  assert.equal(row('env/stale.md:2026-12-20T00:00:13.000Z').disposition, 'stale');
+  assert.equal(row('env/rej.md:2026-12-20T00:00:14.000Z').disposition, 'rejected');
+
+  // Only pending rows committed; the remote really holds the tip; the earlier commit is on top of
+  // the foreign one.
+  const localHead = git(w.repo, ['rev-parse', 'HEAD']);
+  assert.equal(git(w.remote, ['rev-parse', 'main']), localHead);
+  assert.equal(git(w.repo, ['rev-list', '--count', 'HEAD']), '4');
+  const commits = read<{ commit_sha: string; operation_key: string; summary: string; paths_json: string }>(w.ledger,
+    'SELECT commit_sha, operation_key, summary, paths_json FROM wiki_commit ORDER BY commit_sha');
+  assert.equal(commits.length, 2);
+  assert.deepEqual(commits.map((each) => JSON.parse(each.paths_json)[0]).sort(), ['env/a.md', 'playbooks/b.md']);
+  assert.deepEqual(commits.map((each) => each.summary).sort(), ['标题 env/a.md', '标题 playbooks/b.md']);
+  for (const commit of commits) assert.equal(commit.operation_key.startsWith('v65-proposal:'), true);
+  // The vault's own page index is untouched: the migration does not rewrite it.
+  assert.equal(read(w.ledger, 'SELECT page_id FROM wiki_page').length, PAGES.length);
+
+  // No credential, no body and no redacted content is printed anywhere the operator reads.
+  const reportText = JSON.stringify(report);
+  assert.equal(reportText.includes(SECRET), false, '报告绝不能出现凭据');
+  assert.equal(reportText.includes('## My Notes'), false);
+  assert.equal(reportText.includes('别人改过了'), false);
+  const archive = readdirSync(join(migrationRoot(w), 'archive'));
+  assert.equal(archive.length, 8);
+  for (const file of archive) {
+    const text = readFileSync(join(migrationRoot(w), 'archive', file), 'utf8');
+    assert.equal(text.includes(SECRET), false, '脱敏档案绝不能出现凭据');
+    const entry = JSON.parse(text) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'blob_digest', 'body_sha256', 'detail', 'kind', 'ref', 'snapshot']);
+    assert.equal(String(entry.ref).startsWith('v65-proposal:'), true);
+    assert.equal(String(entry.snapshot).startsWith('journal/'), true);
+    assert.equal(String(entry.ref).includes('env/'), false, '档案只有匿名引用，没有路径');
+  }
+  assert.equal(readdirSync(join(migrationRoot(w), 'journal')).length, 14);
+
+  // Owner-only modes, as the brief requires for the archive and its parent directories.
+  if (process.platform !== 'win32') {
+    assert.equal(fileMode(migrationRoot(w)), 0o700);
+    assert.equal(fileMode(join(migrationRoot(w), 'journal')), 0o700);
+    assert.equal(fileMode(join(migrationRoot(w), 'archive')), 0o700);
+    for (const file of readdirSync(join(migrationRoot(w), 'journal'))) assert.equal(fileMode(join(migrationRoot(w), 'journal', file)), 0o600, file);
+    for (const file of archive) assert.equal(fileMode(join(migrationRoot(w), 'archive', file)), 0o600, file);
+  }
+
+  // The report states per grant what happened to the retired whole-vault right.
+  const grantOf = (project: string) => report.grants.find((grant) => grant.project_id === project)!;
+  assert.deepEqual(grantOf('p').write_path_prefixes, []);
+  assert.equal(grantOf('p').outcome, 'whole_vault_right_retired');
+  assert.deepEqual(grantOf('q').write_path_prefixes, []);
+  assert.equal(grantOf('q').outcome, 'read_only');
+  assert.deepEqual(grantOf('r').write_path_prefixes, ['env/', 'projects/r/']);
+  assert.deepEqual(grantOf('r').corrections, ['跨项目房间前缀已丢弃：projects/q/']);
+
+  // The human-readable form carries the anonymous references and never a body.
+  const lines = formatV66MigrationReport(report);
+  assert.equal(lines.some((line) => line.includes(SECRET)), false);
+  assert.equal(lines.some((line) => line.includes('## My Notes')), false);
+  assert.equal(lines.some((line) => line.includes('对账：已推送 2')), true);
+  assert.equal(lines.some((line) => line.includes('v65-proposal:')), true, '人读的清单也只给匿名引用');
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '66');
+});
+
+test('a local-only vault keeps its pending row, or commits locally only with the explicit flag', async (t) => {
+  const kept = makeWorld(t, { remote: false });
+  addProposal(kept, { id: 'local-1', path: 'env/a.md', content: '# A\n\n仅本地的正文\n' });
+  const report = await runV66Migration({ dbPath: kept.ledger, log: () => {} });
+  assert.equal(report.status, 'done');
+  assert.equal(report.accounting.pushed, 0);
+  assert.equal(report.accounting.handled, 1);
+  assert.equal(report.listing[0]!.outcome, 'pending_disposition');
+  assert.equal(report.listing[0]!.commit, null);
+  assert.equal(git(kept.repo, ['rev-parse', 'HEAD']), kept.head, '没有显式标志就不许本地提交');
+  const sealed = readdirSync(join(migrationRoot(kept), 'journal'));
+  assert.equal((JSON.parse(readFileSync(join(migrationRoot(kept), 'journal', sealed[0]!), 'utf8')) as { body: string }).body, '# A\n\n仅本地的正文\n');
+
+  const allowed = makeWorld(t, { remote: false });
+  addProposal(allowed, { id: 'local-2', path: 'env/a.md', content: '# A\n\n显式允许的本地提交\n' });
+  const local = await runV66Migration({ dbPath: allowed.ledger, log: () => {}, localOnly: true });
+  assert.equal(local.status, 'done');
+  assert.equal(local.accounting.local, 1);
+  assert.equal(local.accounting.pushed, 0);
+  assert.equal(local.listing[0]!.outcome, 'local_commit');
+  assert.equal(local.listing[0]!.commit !== null, true);
+  assert.equal(local.listing[0]!.remote_ref, null);
+  assert.notEqual(git(allowed.repo, ['rev-parse', 'HEAD']), allowed.head);
+  assert.equal(git(allowed.repo, ['show', 'HEAD:env/a.md']), '# A\n\n显式允许的本地提交');
+});
+
+test('an unreachable remote aborts at the v65 ledger with the journal kept and wiki_proposal intact', async (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'gone-1', path: 'env/a.md' });
+  addProposal(w, { id: 'gone-2', path: 'env/c.md', status: 'stale' });
+  using conn = new DatabaseSync(w.ledger);
+  conn.prepare('UPDATE wiki_vault SET remote_url = ? WHERE id = ?').run(pathToFileURL(join(w.dir, 'gone.git')).href, 'v');
+
+  const aborted = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(aborted.status, 'aborted');
+  assert.match(aborted.blocked!.reason, /远端不可达/);
+  assert.equal(aborted.accounting.pushed, 0);
+  assert.equal(aborted.accounting.handled, 2);
+  // The table is intact, no commit was made, and the marker is on disk.
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '65');
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM wiki_proposal`)[0]!.n, 2);
+  assert.equal(existsSync(join(migrationRoot(w), 'blocked.json')), true);
+  assert.equal(git(w.repo, ['rev-parse', 'HEAD']), w.head);
+  assert.equal(readdirSync(join(migrationRoot(w), 'journal')).length, 2, '中止也要把正文封存下来');
+  // A later service start must refuse the step, never drop the table behind the operator's back.
+  assert.throws(() => new Db(w.ledger, false, {}, { log: () => {} }), /中止|migrate-v66/);
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM wiki_proposal`)[0]!.n, 2);
+
+  // Fixing the remote and rerunning finishes the job.
+  conn.prepare('UPDATE wiki_vault SET remote_url = ? WHERE id = ?').run(w.url, 'v');
+  const done = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(done.status, 'done');
+  assert.equal(done.accounting.pushed, 1);
+  assert.equal(done.blocked, null);
+  assert.equal(existsSync(join(migrationRoot(w), 'blocked.json')), false);
+  assert.equal(done.listing.find((each) => each.status === 'pending')!.pushed, true);
+});
+
+test('a refused push aborts, and a crash before the ledger commit is claimed by a rerun', async (t) => {
+  const w = makeWorld(t);
+  addProposal(w, { id: 'push-1', path: 'env/a.md' });
+  // A destination that answers reads but refuses the update: its branch is checked out.
+  const nonBare = join(w.dir, 'nonbare');
+  git(w.dir, ['clone', '-q', w.remote, nonBare]);
+  git(nonBare, ['checkout', '-q', 'main']);
+  using conn = new DatabaseSync(w.ledger);
+  conn.prepare('UPDATE wiki_vault SET remote_url = ? WHERE id = ?').run(pathToFileURL(nonBare).href, 'v');
+  const refused = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(refused.status, 'aborted');
+  assert.match(refused.blocked!.reason, /推送失败/);
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM wiki_proposal`)[0]!.n, 1);
+  const localCommit = git(w.repo, ['rev-parse', 'HEAD']);
+  assert.notEqual(localCommit, w.head, '推送失败时本地提交仍保留，重跑可以认领');
+
+  // With a reachable destination the crash point is the ledger step's own commit: the Git work is
+  // done and pushed, and the process dies before the transaction installs v66.
+  conn.prepare('UPDATE wiki_vault SET remote_url = ? WHERE id = ?').run(w.url, 'v');
+  class Crash extends Error {}
+  await assert.rejects(
+    () => runV66Migration({ dbPath: w.ledger, log: () => {}, hooks: { beforeMigrationCommit(from) { if (from === 65) throw new Crash('injected'); } } }),
+    Crash,
+  );
+  assert.equal(verifySnapshot(w.ledger).get('schema_version'), '65');
+  assert.equal(read<{ n: number }>(w.ledger, `SELECT count(*) AS n FROM wiki_proposal`)[0]!.n, 1);
+  const headAfterCrash = git(w.repo, ['rev-parse', 'HEAD']);
+  assert.equal(git(w.remote, ['rev-parse', 'main']), headAfterCrash, '崩溃前推送与远端核验已经完成');
+  assert.deepEqual(read(w.ledger, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'wiki_commit'`), [], '账本还没安装 v66');
+
+  const rerun = await runV66Migration({ dbPath: w.ledger, log: () => {} });
+  assert.equal(rerun.status, 'done');
+  assert.equal(rerun.accounting.pushed, 1);
+  assert.equal(rerun.listing[0]!.commit, headAfterCrash, '重跑必须认领已有提交，绝不重复提交');
+  assert.equal(git(w.repo, ['rev-parse', 'HEAD']), headAfterCrash);
+  assert.equal(git(w.repo, ['rev-list', '--count', 'HEAD']), '2', '只有一笔迁移提交，没有第二笔');
+  const rows = read<{ commit_sha: string; operation_key: string; parent_sha: string }>(w.ledger, 'SELECT commit_sha, operation_key, parent_sha FROM wiki_commit');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.commit_sha, headAfterCrash);
+  assert.equal(rows[0]!.operation_key.startsWith('v65-proposal:'), true);
+});
+
+test('a crash on the ledger transaction leaves a ledger the next open finishes, and a v64 fixture reaches v66', (t) => {
+  // The chain of steps does not stop at the one this file owns: a v64 fixture must land on v66 and
+  // keep the v65 run columns the earlier step added.
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-v66-chain-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const path = join(dir, 'ledger.db');
+  {
+    using db = new DatabaseSync(path);
+    db.exec(readFileSync(new URL('./fixtures/ledger/schema-v64.sql', import.meta.url), 'utf8'));
+    db.prepare("INSERT INTO setting VALUES ('s', ?, 'schema_version', '64')").run(AT);
+  }
+  class Crash extends Error {}
+  assert.throws(
+    () => new Db(path, false, { beforeMigrationCommit(from) { if (from === 65) throw new Crash('injected'); } }, { log: () => {} }),
+    Crash,
+  );
+  assert.equal(verifySnapshot(path).get('schema_version'), '65');
+  assert.equal(hasColumn(path, 'wiki_commit', 'commit_sha'), false);
+  new Db(path, false, {}, { log: () => {} }).close();
+  assert.equal(verifySnapshot(path).get('schema_version'), '66');
+  assert.equal(hasColumn(path, 'wiki_grant', 'write_path_prefixes_json'), true);
+  assert.equal(hasColumn(path, 'wiki_vault', 'auto_push'), false);
+  assert.equal(hasColumn(path, 'run', 'role_id'), true);
+});

@@ -137,7 +137,7 @@ async function seedWikiVault(ledger: Ledger, { dataDir, projectId }: { dataDir: 
   }
   try {
     const { vault } = await ledger.wiki.createVault({ name: COMPOSER_FIXTURE.wikiVault, repo_path: repo, branch: 'main' }, OWNER);
-    await ledger.wiki.grantProject(vault.id, { project_id: projectId, can_propose: false, path_prefixes: ['docs/', 'global/', `projects/${projectId}/`] }, OWNER);
+    await ledger.wiki.grantProject(vault.id, { project_id: projectId, write_path_prefixes: [], path_prefixes: ['docs/', 'global/', `projects/${projectId}/`] }, OWNER);
     return { wiki: true };
   } catch (error) {
     return { wiki: false, wikiProblem: error instanceof Error ? error.message : String(error) };

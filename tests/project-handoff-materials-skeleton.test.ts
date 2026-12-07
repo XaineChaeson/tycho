@@ -58,6 +58,7 @@ test('public populated handoff preserves the original Run/report/review binding 
  assert.equal(Object.hasOwn(wire.rows,'knowledge_proposal'),false);
  assert.equal(Object.hasOwn(wire.rows,'wiki_page'),false);
  assert.equal(Object.hasOwn(wire.rows,'wiki_proposal'),false);
+ assert.equal(Object.hasOwn(wire.rows,'wiki_commit'),false);
  const wireTask=wire.rows.task.find((row:{id:string})=>row.id===task.id);
  assert.deepEqual([wireTask.tier,wireTask.independent_review,wireTask.review_focus],['standard',1,'核对原始来源']);
  for(const key of ['role_id','tier_override','tier_hint','tier_override_v2','tier_hint_v2','tier_escalated'])assert.equal(Object.hasOwn(wireTask,key),false);

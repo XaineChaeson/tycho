@@ -52,10 +52,7 @@ test('project collaboration counts authorized pages at the grant commit and list
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'new');
   await ledger.wiki.syncVault(vault.id, USER);
-  await ledger.wiki.updateVault(vault.id, { writeRules: [
-    { prefix: 'projects/{project_slug}/', policy: 'auto_commit' }, { prefix: otherRoom, policy: 'auto_commit' },
-  ] }, USER);
-  await ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: pin, path_prefixes: [], can_propose: false }, USER);
+  await ledger.wiki.grantProject(vault.id, { project_id: projectId, pinned_commit: pin, path_prefixes: [], write_path_prefixes: [] }, USER);
   f.force('UPDATE wiki_vault SET sync_error = ?, push_error = ? WHERE id = ?', 'private-git-error', 'private-push-error', vault.id);
   ledger.createLead(projectId, { name: 'Active', charter: 'Work', wiki_prefixes: ['global/'] }, USER);
   const dormant = ledger.createLead(projectId, { name: 'Dormant', charter: 'Wait', wiki_prefixes: [ownRoom] }, USER);
@@ -95,10 +92,10 @@ test('project collaboration counts authorized pages at the grant commit and list
   }
   assert.deepEqual(view.effective_path_prefixes, []);
   assert.equal(view.all_shared_paths, true);
-  // The vault's own default is the service's new-vault default: a write lands at once and stays a
-  // revertible Git commit.
-  assert.deepEqual([view.grant.can_propose, view.own_room_writable, view.write_policy], [false, true, 'auto_commit']);
-  assert.deepEqual(view.write_rules, [{ prefix: ownRoom, policy: 'auto_commit' }]);
+  // The grant is a read grant (`write_path_prefixes: []`); the project's own room is still the one
+  // place it may commit to, and that write right never widens what it may read.
+  assert.deepEqual([view.grant.write_path_prefixes, view.own_room_writable], [[], true]);
+  assert.ok(view.write_path_prefixes.includes(ownRoom), '自有房间始终可写');
   assert.equal(view.sync_error, true);
   assert.equal(view.push_error, true);
   assert.deepEqual(body.lead_wiki_prefixes.map(l => [l.name, l.state, l.wiki_prefixes]),
@@ -140,10 +137,10 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
   const { ledger, projectId } = app.f;
   const { wiki } = ledger;
   const vault = await wiki.ensureDefaultVault();
-  await wiki.updateVault(vault.id, { default_access: 'granted_only', writeRules: [{ prefix: 'global/', policy: 'auto_commit' }] }, USER);
+  await wiki.updateVault(vault.id, { default_access: 'granted_only' }, USER);
   const other = ledger.createProject({ name: 'Private project' }, USER);
   const foreign = 'projects/' + other + '/private.md';
-  const grant = (prefixes: string[]) => wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: prefixes, can_propose: true }, USER);
+  const grant = (prefixes: string[]) => wiki.grantProject(vault.id, { project_id: projectId, path_prefixes: prefixes, write_path_prefixes: prefixes }, USER);
   const get = async () => {
     const res = await app.get('/api/projects/' + projectId + '/collaboration');
     assert.equal(res.status, 200);
@@ -152,12 +149,16 @@ test('a foreign-only prefix, unavailable pin or revoked grant never widens the p
   await grant([foreign]);
   const [empty] = await get();
   assert.ok(empty);
-  assert.deepEqual([empty.all_shared_paths, empty.effective_path_prefixes, empty.page_count, empty.write_rules], [false, [], 0, []]);
+  // The foreign prefix buys nothing: the only path left is the project's own room, which it owns
+  // outright (schema v66 retired the write rules that used to have to name it).
+  assert.deepEqual([empty.all_shared_paths, empty.effective_path_prefixes, empty.page_count],
+    [false, ['projects/' + projectId + '/'], 0]);
   assert.equal(JSON.stringify(empty).includes(foreign), false);
   await grant(['global/team/', foreign]);
   const [restricted] = await get();
-  assert.deepEqual(restricted?.effective_path_prefixes, ['global/team/']);
-  assert.deepEqual(restricted?.write_rules, [{ prefix: 'global/team/', policy: 'auto_commit' }]);
+  assert.deepEqual(restricted?.effective_path_prefixes, ['global/team/', 'projects/' + projectId + '/']);
+  assert.ok(restricted?.write_path_prefixes.includes('global/team/'), '授权前缀是可写前缀');
+  assert.equal(JSON.stringify(restricted).includes(foreign), false, '跨项目房间既不进读范围也不进写权限');
   app.f.force('UPDATE wiki_grant SET pinned_commit = ? WHERE vault_id = ?', 'a'.repeat(40), vault.id);
   const [missing] = await get();
   assert.deepEqual([missing?.page_count, missing?.resident, missing?.on_demand, missing?.on_demand_pages], [null, [], null, []]);

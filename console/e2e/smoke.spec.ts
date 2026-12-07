@@ -88,7 +88,7 @@ const pagesOf = (at: Stage): [string, string, (page: Page) => Locator][] => [
   ['project-triggers', `#/projects/${at.project}/triggers`, (view) => view.getByRole('region', { name: '试跑 的触发器' }).getByRole('button', { name: '新建触发器' })],
   ['project-settings', `#/projects/${at.project}/settings`, (view) => view.getByRole('article', { name: '项目 试跑' })],
   ['wiki', '#/wiki', (view) => view.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: /文档阅读/ })],
-  ['wiki-policy', '#/wiki', (view) => view.getByRole('button', { name: '写策略' })],
+  ['wiki-audit', '#/wiki', (view) => view.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: '变更记录' })],
   ['skills', '#/skills', (view) => view.getByRole('heading', { name: '目录技能（host:）' })],
   ['work', `#/work/${at.work}`, (view) => view.getByRole('heading', { name: '发布新控制台' })],
   ['task-reported', `#/task/${at.reported}`, (view) => view.getByRole('heading', { name: '汇报' })],

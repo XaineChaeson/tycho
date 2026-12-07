@@ -70,8 +70,6 @@ test('同一工作副本的两个 Wiki 注册不能同时采用同一页的旧�
     vault_id, path: 'shared.md', new_content: '# ' + text, proposed_by: 'owner', source: 'console',
     base_commit: first.published_commit!, base_mutation_version: 0,
   }, USER);
-  await wiki.updateVault(first.id, { defaultWritePolicy: 'auto_commit' }, USER);
-  await wiki.updateVault(second.id, { defaultWritePolicy: 'auto_commit' }, USER);
   const [one, two] = await Promise.allSettled([submit(first.id, 'first'), submit(second.id, 'second')]);
   assert.equal(one.status, 'fulfilled');
   assert.equal(two.status, 'rejected');

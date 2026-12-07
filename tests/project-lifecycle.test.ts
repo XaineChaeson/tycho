@@ -3,9 +3,9 @@
 // the Router and triggers without touching a task or a record, and a restore that gives it all
 // back; a pause that survives an archive and its restore; a delete that takes an empty project
 // at any time and one with history only once archived, with its name typed again; what it
-// deletes, what it keeps — including the Wiki grant it owned and the proposal that loses only
-// its project reference — and what is left on disk, a cleanup a restart picks up and finishes;
-// and a version 37 ledger that opens with every project in sight.
+// deletes, what it keeps — including the Wiki grant it owned, while the page in its own room
+// survives in the vault's Git history — and what is left on disk, a cleanup a restart picks up
+// and finishes; and a version 37 ledger that opens with every project in sight.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,7 +20,7 @@ import { openLedger } from '../service/ledger.ts';
 import { registrationDir } from '../service/releases.ts';
 import { createRetention } from '../service/retention.ts';
 import { DONE, fixture, USER } from './helpers.ts';
-import { seedPage } from './wiki-seed.ts';
+import { ownerPageIn } from './wiki-seed.ts';
 
 test('a project is renamed with the rules it was made by, and nothing refers to the old name', (t) => {
   const f = fixture(t);
@@ -197,11 +197,11 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
     VALUES ('fire-other', 'now', ?, ?, 'ev2', 'd2', 1, 0, '{}', 'accepted', 'fire1', 1, 0, ?)`, otherTrigger.id, other, '2030-01-01T00:00:00.000Z');
   f.force(`UPDATE task SET trigger_fire_id = 'fire1' WHERE id = ?`, otherTask.id);
 
-  // A project-owned Wiki grant and a proposal for the project's own room: the deletion takes the
-  // grant and leaves the proposal's row, only unpinning the project.
+  // A project-owned Wiki grant for the project's own room: the deletion takes the grant, while
+  // the page it wrote stays in the vault's Git history, which is not the project's.
   const vault = await f.ledger.wiki.ensureDefaultVault();
-  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['projects/' + f.projectId + '/'], can_propose: true }, USER);
-  const wikiProposal = await seedPage(f, { project_ids: [f.projectId], title: '只属于这个项目的方法' });
+  await f.ledger.wiki.grantProject(vault.id, { project_id: f.projectId, path_prefixes: ['projects/' + f.projectId + '/'], write_path_prefixes: ['projects/' + f.projectId + '/'] }, USER);
+  const wikiPage = await ownerPageIn(f, { project_ids: [f.projectId], title: '只属于这个项目的方法' });
   // The invite points the machine at this project.
   f.force(`UPDATE machine SET invite_id = ? WHERE id = 'h1'`, 'inv1');
 
@@ -267,12 +267,11 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
   const crossTask = f.peek<{ trigger_fire_id: string | null }>('SELECT trigger_fire_id FROM task WHERE id = ?', otherTask.id)[0]!;
   assert.equal(crossTask.trigger_fire_id, null);
 
-  // The Wiki grant this project owned goes; the proposal for its own room keeps its row and only
-  // loses the project reference, so the page's history survives the project.
+  // The Wiki grant this project owned goes; the page in its own room stays in the vault, so the
+  // room's history survives the project.
   assert.equal(n('SELECT 1 FROM wiki_grant WHERE project_id = ?', f.projectId), 0);
-  assert.equal(n('SELECT 1 FROM wiki_proposal WHERE id = ?', wikiProposal.id), 1);
-  const unpinned = f.peek<{ project_id: string | null }>('SELECT project_id FROM wiki_proposal WHERE id = ?', wikiProposal.id)[0]!;
-  assert.equal(unpinned.project_id, null);
+  const survived = await f.ledger.wiki.readPage(wikiPage.vault_id, wikiPage.page_id);
+  assert.equal(survived.page_id, wikiPage.page_id);
 
   // The figures stay, and the row says what it was and which unit it stood for; only the link to
   // the round goes, so the usage page can still count it (docs/design/usage.md §4).
