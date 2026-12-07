@@ -20,10 +20,11 @@ import { fixture, USER } from './helpers.ts';
 // v61: the SQLite knowledge store and the frozen cross-project reference table are gone; the
 // Wiki tables (wiki_vault/wiki_grant/wiki_page/wiki_commit) are what carries knowledge now.
 // v63: the intra-project task artifact contract table followed them out. v66 retired the proposal
-// table and added the Audit Feed's own. A new schema version whose tables nobody listed here would
+// table and added the Audit Feed's own. v67 adds the Wave 2E event, breaker, consolidation, and
+// notification batch tables in place. A new schema version whose tables nobody listed here would
 // verify again — that is what the exact list guards.
 const TABLES = [
-  'account', 'approval', 'change', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'outbox', 'perf_lead_poll', 'perf_task_state',
+  'accepted_event', 'account', 'approval', 'breaker_scope', 'change', 'consolidation_attempt', 'consolidation_cursor', 'front_desk', 'im_group_binding', 'im_group_context', 'inbound_key', 'inbound_receipt_reply', 'inbound_source', 'input', 'login_state', 'machine', 'machine_invite', 'machine_login', 'machine_login_refusal', 'machine_material', 'message', 'node_pool', 'notification_batch', 'outbox', 'perf_lead_poll', 'perf_task_state',
   'project', 'project_file', 'project_file_cleanup', 'project_files_cleanup', 'project_lead', 'push', 'router_call', 'router_context', 'router_exchange', 'router_segment', 'router_template', 'run', 'setting', 'skill_source', 'task', 'trigger_cursor', 'trigger_fire',
   'trigger_rule', 'usage', 'wiki_commit', 'wiki_grant', 'wiki_page', 'wiki_vault', 'work_cleanup',
 ];

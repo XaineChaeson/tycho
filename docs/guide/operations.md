@@ -167,9 +167,26 @@ v66 退役 Wiki 的 propose 审批流：删掉 `wiki_proposal` 表及其索引�
 
 **收尾没做完就不算成功：** 只要有知识库的索引或发布指针没能收敛（工作副本不在主机上、指针与迁移提交分叉、对象读不到），报告 `status` 是 `needs_convergence`，`tycho wiki migrate-v66` 退出码为 **1**，账本版本仍如实报 `"66"`；该库的细节写在 `convergence` 与注意项里。修好现场（例如把工作副本放回、修好仓库）后重跑即补齐。`status` 为 `planned` / `done` / `already_migrated` 时退出码为 0。
 
-**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报 `schema_version: 66`（`needs_convergence` 时 `from_schema_version` 首次为 `65`、重跑为 `66`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `65`（账本当时还是 v65），`already_migrated` 报 `66`。这些值与重开账本读到的 `setting.schema_version` 一致。
+**成功回执里的版本是落库版本：** `done` 与 `needs_convergence` 的 JSON 报账本在磁盘上的实际版本（v66 程序下为 `"66"`，v67 程序上从 v65 一路升级到 v67 时为 `"67"`）；`--dry-run` 的 `planned` 与中止的 `aborted` 报 `"65"`（账本当时还是 v65），已迁移账本的 `already_migrated` 如实报 `"66"` 或 `"67"`。这些值与重开账本读到的 `setting.schema_version` 一致。对高于当前程序支持的未知未来账本版本（例如 v68+），`tycho wiki migrate-v66` 返回 `status: "unsupported"` 并以退出码 **1** 明确拒绝，不改动账本。
 
-**回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开 v66 账本，升级过的账本不是回退路径。
+**回退。** 停服，把 `<dataDir>/ledger.before-v66.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回旧版本发布包：旧程序打不开升级后的账本，升级过的账本不是回退路径。
+
+### v66 升到 v67
+
+v67 是原地增量升级（`setting.schema_version = 67`、`PRAGMA user_version = 0`）：不改名既有物理表 `project`、`project_lead`、`task`、`run`，不改动 `task.skills_json` 与 `run` 的窄列在前布局（`run` 零新增物理列），也不引入额外执行模式或旁路记忆表。
+
+首次由 v67 程序打开 v66 账本时，先留存并核验 `<dataDir>/ledger.before-v67.db`（POSIX 权限 `0600`），再在单一 SQLite 事务内完成三件事：
+
+1. **新增五张表及索引**：`accepted_event`（受理事物与去重序号）、`breaker_scope`（熔断状态与代次）、`consolidation_cursor`（知识整理游标）、`consolidation_attempt`（知识整理提交台账）、`notification_batch`（汇总通知批次）。
+2. **原地增量加列**：`project.pause_epoch`、`project_lead.{pause_epoch, paused_at}`、`approval.{origin_event_id, answer_revision}`、`machine.external_isolation_trust_json`，以及 `push` 的路由与熔断去重列及索引（存量 v66 `push` 行保持 `route_status IS NULL`，不受新路由读写影响）。
+3. **一次性清理历史未决跨项目确认卡**：在同一迁移事务内，按原谓词关闭仍处于 `open` 且未绑定任务的旧跨项目投递确认卡并记 `approval.close` 审计（零外投）；已答卡、绑定任务的卡与未知动作卡保持原样。升级完成后，服务重启不再扫描旧确认卡。
+
+**与 `tycho wiki migrate-v66` 及项目移交的边界：**
+
+- 在 v67 账本上运行 `tycho wiki migrate-v66` 仍会按 `wiki_commit` 核实并补齐未完成的 Wiki 页面索引与发布指针收敛；全部已到位时零写入并返回 `already_migrated`（`schema_version: "67"`）；遇到高于当前程序支持的未知未来版本（`> 67`）会明确拒绝并退出 1。
+- 离线项目移交（`export` → `stage` → `freeze` → `import`）会完整搬运项目的 `pause_epoch`、便携领域分管（含 `pause_epoch`/`paused_at`）、`accepted_event`、`approval.{origin_event_id, answer_revision}`、`breaker_scope` 及项目归属的已结清 `push` 路由记录；若存在在途熔断探针、未结清的汇总通知批次、待发送的路由通知或本项目房间未确认的知识整理提交，导出前会明确拒绝而不静默丢数。宿主本地的 `notification_batch`、`consolidation_cursor`/`consolidation_attempt` 与 `machine.external_isolation_trust_json` 留在各自宿主机，不随项目包复制。
+
+**回退。** 停服（`tycho stop`），把 `<dataDir>/ledger.before-v67.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回 v66 发布包（`tycho update --from <旧版发布包>`）：旧程序拒绝打开 v67 账本，升级过的账本不是回退路径。
 
 ### 控制台自动检测与安全一键升级（推荐）
 

@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 66,
+    "ledger": 67,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 65 → 66 把 Wiki 的提议/审批流彻底退役成单轨直写：删掉 wiki_proposal 表与 wiki_grant.can_propose、read_all_rooms，删掉 wiki_vault.default_write_policy、write_rules_json、auto_push，新增 wiki_commit 变更记录表（(vault_id, at, commit_sha) 时间索引与 (vault_id, operation_key) 非空唯一索引）和 wiki_grant.write_path_prefixes_json 直写前缀。升级前先离线跑 tycho wiki migrate-v66：按 v65 授权把每条待提交提案过四道护栏与页级 CAS 载入 Git 并核验远端 ref，其余的脱敏留证，对账平了才在一笔 SQLite 事务里换到 v66。回退须恢复升级前留存的旧账本。"
+    "basis": "账本 66 → 67 原地增量升级：保留 project / project_lead / task / run 物理表名及 task.skills_json、run.role_id / role_name（run 零新增物理列），新增 accepted_event、breaker_scope、consolidation_cursor、consolidation_attempt、notification_batch 五张表及索引，为 project / project_lead 增暂停代次（pause_epoch / paused_at）、为 approval 增来源事件与答复修订（origin_event_id / answer_revision）、为 machine 增隔离探测信任（external_isolation_trust_json）、为 push 增路由与熔断去重列及索引，并在同一升级事务内按原谓词一次性关闭历史未决 deliver_project_message 确认卡（记 approval.close、零外投）并移除启动扫描。回退须停服并恢复升级前留存的 ledger.before-v67.db。"
   },
   "scripts": {
     "start": "node service/main.ts",

@@ -60,6 +60,18 @@ const BLOCKED_FILE = 'blocked.json';
 // file), so the step names its target the way it names v65's retired columns: in its own words.
 const SOURCE_SCHEMA_VERSION = '65';
 const TARGET_SCHEMA_VERSION = '66';
+const TARGET_SCHEMA_VERSION_NUM = 66;
+
+function parseSchemaVersion(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isPostV66Supported(version: string | null, maxSupported: number): boolean {
+  const parsed = parseSchemaVersion(version);
+  return parsed !== null && parsed >= TARGET_SCHEMA_VERSION_NUM && parsed <= maxSupported;
+}
 // The origin every commit this step makes carries in `wiki_commit`, and what the convergence below
 // looks for when a run is picked up again.
 const MIGRATION_ORIGIN = 'migrate-v66';
@@ -1231,6 +1243,7 @@ interface MigrationCommit {
 
 interface ReadLedger {
   schemaVersion: string | null;
+  supportedSchemaVersion: number;
   proposals: ProposalRow[];
   grants: GrantRow[];
   vaults: VaultRow[];
@@ -1242,14 +1255,17 @@ interface ReadLedger {
 }
 
 async function readStoppedLedger(dbPath: string): Promise<ReadLedger> {
-  const { openStoppedLedger } = await import('./db.ts');
+  const { openStoppedLedger, SCHEMA_VERSION } = await import('./db.ts');
   using conn = openStoppedLedger(dbPath);
-  const version = conn.prepare(`SELECT value_json FROM setting WHERE key = 'schema_version'`).get() as unknown as { value_json: string } | undefined;
   const has = (name: string): boolean => conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
+  const version = has('setting')
+    ? conn.prepare(`SELECT value_json FROM setting WHERE key = 'schema_version'`).get() as unknown as { value_json: string } | undefined
+    : undefined;
   const plain = <T>(sql: string, ...params: readonly string[]): T[] =>
     (conn.prepare(sql).all(...params) as unknown as Record<string, unknown>[]).map((row) => ({ ...row }) as T);
   return {
     schemaVersion: version ? String(version.value_json) : null,
+    supportedSchemaVersion: SCHEMA_VERSION,
     proposals: has('wiki_proposal') ? plain<ProposalRow>('SELECT * FROM wiki_proposal ORDER BY vault_id, path, created_at, id') : [],
     grants: has('wiki_grant') ? plain<GrantRow>('SELECT * FROM wiki_grant ORDER BY vault_id, project_id') : [],
     vaults: has('wiki_vault') ? plain<VaultRow>('SELECT * FROM wiki_vault ORDER BY id') : [],
@@ -1322,8 +1338,8 @@ async function convergeVaults(
   vaults: readonly VaultRow[],
   pageCounts: ReadonlyMap<string, number>,
   root: string | null,
-): Promise<V66Convergence[]> {
-  if (commits.length === 0) return [];
+): Promise<{ entries: V66Convergence[]; openedLedger: boolean }> {
+  if (commits.length === 0) return { entries: [], openedLedger: false };
   const byVault = new Map(vaults.map((vault) => [String(vault.id), vault]));
   // The newest commit this migration made in each vault: its own commits are consecutive, so the
   // last one is the tree its branch holds.
@@ -1395,7 +1411,7 @@ async function convergeVaults(
     }
     owed.push({ ...base, sync, receipt });
   }
-  if (owed.length === 0) return [...entries.values()];
+  if (owed.length === 0) return { entries: [...entries.values()], openedLedger: false };
   const { openLedger } = await import('./ledger.ts');
   const ledger = openLedger(options.dbPath, {
     ...(options.projectHome === undefined ? {} : { projectHome: options.projectHome }),
@@ -1424,17 +1440,27 @@ async function convergeVaults(
   } finally {
     ledger.close();
   }
-  return [...entries.values()];
+  return { entries: [...entries.values()], openedLedger: true };
 }
 
-// A run converges only once the ledger is at v66: the pointers it converges live in the v66 shape,
-// and the commits it looks for are the ones this step wrote to `wiki_commit`. Read after the step,
-// so an earlier run's commits are found too — which is what lets a rerun finish a convergence the
-// process was interrupted in.
-async function convergeAfterStep(options: V66MigrationOptions, root: string | null): Promise<V66Convergence[]> {
-  const after = await readStoppedLedger(options.dbPath);
-  if (after.schemaVersion !== TARGET_SCHEMA_VERSION) return [];
-  return convergeVaults(options, after.migrationCommits, after.vaults, after.pageCounts, root);
+// A run converges once the ledger is at v66 or any newer schema this binary supports (such as v67):
+// the pointers it converges live in the post-v66 shape, and the commits it looks for are the ones
+// this step wrote to `wiki_commit`. Read after the step, so an earlier run's commits are found too
+// — which is what lets a rerun finish a convergence the process was interrupted in.
+async function convergeAfterStep(
+  options: V66MigrationOptions,
+  root: string | null,
+  after?: ReadLedger,
+): Promise<{ entries: V66Convergence[]; schemaVersion: string | null }> {
+  const latest = after ?? await readStoppedLedger(options.dbPath);
+  if (!isPostV66Supported(latest.schemaVersion, latest.supportedSchemaVersion)) {
+    return { entries: [], schemaVersion: latest.schemaVersion };
+  }
+  const { entries, openedLedger } = await convergeVaults(options, latest.migrationCommits, latest.vaults, latest.pageCounts, root);
+  const schemaVersion = openedLedger
+    ? (await readStoppedLedger(options.dbPath)).schemaVersion ?? latest.schemaVersion
+    : latest.schemaVersion;
+  return { entries, schemaVersion };
 }
 
 // The scan the four guardrails use, taken from the one place that owns it (`service/wiki.ts`).
@@ -1551,36 +1577,47 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
     proposal_rows: ledger.proposals.length, vaults: ledger.vaults.length, grants: ledger.grants.length, projects: ledger.projects.size,
   };
   report.accounting.original = ledger.proposals.length;
-  if (ledger.schemaVersion === TARGET_SCHEMA_VERSION) {
-    // Already at v66: the only work left is a convergence an earlier run was interrupted in. It
-    // writes nothing when everything agrees, and the ledger's version is the fact the operator reads
-    // either way — which is why the status names what was left to do, not what happened to the
-    // schema.
-    report.schema_version = TARGET_SCHEMA_VERSION;
-    const converged = execute ? await convergeVaults(options, ledger.migrationCommits, ledger.vaults, ledger.pageCounts, root) : [];
+  const parsedVersion = parseSchemaVersion(ledger.schemaVersion);
+  if (isPostV66Supported(ledger.schemaVersion, ledger.supportedSchemaVersion)) {
+    // Already at v66 or a newer supported schema (e.g. v67): the only work left is a convergence an
+    // earlier run was interrupted in. It writes nothing when everything agrees, and the ledger's
+    // actual on-disk version is the fact the operator reads either way.
+    const convergedResult = execute
+      ? await convergeVaults(options, ledger.migrationCommits, ledger.vaults, ledger.pageCounts, root)
+      : { entries: [] as V66Convergence[], openedLedger: false };
+    const converged = convergedResult.entries;
+    const currentVersion = convergedResult.openedLedger
+      ? (await readStoppedLedger(dbPath)).schemaVersion ?? ledger.schemaVersion
+      : ledger.schemaVersion;
+    report.schema_version = currentVersion;
+    const versionLabel = currentVersion === null ? `v${TARGET_SCHEMA_VERSION}` : `v${currentVersion}`;
     report.convergence = converged;
     const owed = converged.filter((entry) => entry.action === 'converged').length;
     const frozen = converged.filter((entry) => entry.action === 'unavailable');
     if (execute && frozen.length > 0) {
-      // The ledger is at v66 and stays there; what is left undone is a vault's index and pointers.
-      // Saying "done" here would tell the operator the upgrade finished when a project's default
-      // read still answers the old tree — so the run names the work that is still owed and exits
-      // non-zero (`cli/wiki.ts`), while still reporting the version that is on disk.
+      // The ledger is at or past v66 and stays there; what is left undone is a vault's index and
+      // pointers. Saying "done" here would tell the operator the upgrade finished when a project's
+      // default read still answers the old tree — so the run names the work that is still owed and
+      // exits non-zero (`cli/wiki.ts`), while still reporting the actual version that is on disk.
       report.status = 'needs_convergence';
-      report.warnings.push(`账本已经是 v66，但有 ${frozen.length} 个知识库的索引与发布指针这次没能收敛：修好后重跑 tycho wiki migrate-v66`);
+      report.warnings.push(`账本已经是 ${versionLabel}，但有 ${frozen.length} 个知识库的索引与发布指针这次没能收敛：修好后重跑 tycho wiki migrate-v66`);
     } else if (execute && owed > 0) {
       report.status = 'done';
-      report.warnings.push(`账本已经是 v66：这次只补齐了 ${owed} 个知识库的页面索引与发布指针（上一次收尾被打断过）`);
+      report.warnings.push(`账本已经是 ${versionLabel}：这次只补齐了 ${owed} 个知识库的页面索引与发布指针（上一次收尾被打断过）`);
     } else {
       report.status = 'already_migrated';
-      report.warnings.push('账本已经是 v66，没有可迁移的提案流程');
+      report.warnings.push(`账本已经是 ${versionLabel}，没有可迁移的提案流程`);
     }
     frozen.forEach((entry) => report.warnings.push(`知识库 ${entry.vault_id} 的索引没能收敛：${entry.detail ?? ''}`));
     return finish();
   }
   if (ledger.schemaVersion !== SOURCE_SCHEMA_VERSION) {
     report.status = 'unsupported';
-    report.warnings.push(`这个账本版本是 ${ledger.schemaVersion ?? '未知'}：v66 迁移只接 v65，先让服务或升级流程把它带到 v65`);
+    if (parsedVersion !== null && parsedVersion > ledger.supportedSchemaVersion) {
+      report.warnings.push(`这个账本版本是 v${parsedVersion}，高于当前程序支持的 v${ledger.supportedSchemaVersion}：拒绝操作，请升级程序后再试`);
+    } else {
+      report.warnings.push(`这个账本版本是 ${ledger.schemaVersion ?? '未知'}：v66 迁移只接 v65，先让服务或升级流程把它带到 v65`);
+    }
     return finish();
   }
   const vaultById = new Map(ledger.vaults.map((vault) => [String(vault.id), vault]));
@@ -1728,12 +1765,20 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
     ? { projectHome: options.projectHome, log: options.log }
     : { log: options.log });
   db.close();
-  // The schema switch is done and the commits are made and verified; what is left is the state the
-  // service derives from them — a vault's page index and its published pointers (`convergeVaults`).
-  report.schema_version = TARGET_SCHEMA_VERSION;
-  report.convergence = await convergeAfterStep(options, root);
+  // The schema switch is done and the commits are made and verified; re-read the actual ledger
+  // version on disk (e.g. v67 when running on a v67 binary) and converge every vault's page index
+  // and published pointers (`convergeVaults`).
+  const after = await readStoppedLedger(dbPath);
+  const convergedResult = await convergeAfterStep(options, root, after);
+  report.schema_version = convergedResult.schemaVersion;
+  report.convergence = convergedResult.entries;
   report.blocked = null;
-  report.warnings.push('账本已在一笔事务里安装 v66：wiki_proposal 与旧列已删除，wiki_commit 已回填');
+  const landedLabel = report.schema_version === null ? `v${TARGET_SCHEMA_VERSION}` : `v${report.schema_version}`;
+  report.warnings.push(
+    report.schema_version === TARGET_SCHEMA_VERSION
+      ? '账本已在一笔事务里安装 v66：wiki_proposal 与旧列已删除，wiki_commit 已回填'
+      : `账本已升级至 ${landedLabel}（含 v66 单轨 Wiki 迁移：wiki_proposal 与旧列已删除，wiki_commit 已回填）`,
+  );
   const converged = report.convergence.filter((entry) => entry.action === 'converged');
   const frozen = report.convergence.filter((entry) => entry.action === 'unavailable');
   // The schema switch succeeded — that is what the reported version says — but a run that could not
@@ -1771,16 +1816,17 @@ export async function runV66Migration(options: V66MigrationOptions): Promise<V66
 // A human-readable form of the report for the CLI without `--json`: Chinese, redacted, one line per
 // row. It never prints a body: only the reference, the classification and a digest.
 export function formatV66MigrationReport(report: V66MigrationReport): string[] {
-  const status: Record<V66MigrationReport['status'], string> = {
-    planned: '预检完成（未改账本、未改 Git）',
-    done: '执行完成，账本已是 v66，收尾也已收好',
-    aborted: '已中止：账本保持 v65，wiki_proposal 未删',
-    already_migrated: '账本已是 v66，没有欠账',
-    needs_convergence: '账本已是 v66，但收尾没做完：还有知识库的索引与发布指针没收敛',
-    unsupported: '这个账本不能这样迁移',
-  };
   const from = report.from_schema_version ?? '未知';
   const at = report.schema_version ?? '未知';
+  const atLabel = report.schema_version === null ? '未知版本' : `v${report.schema_version}`;
+  const status: Record<V66MigrationReport['status'], string> = {
+    planned: '预检完成（未改账本、未改 Git）',
+    done: `执行完成，账本已是 ${atLabel}，收尾也已收好`,
+    aborted: '已中止：账本保持 v65，wiki_proposal 未删',
+    already_migrated: `账本已是 ${atLabel}，没有欠账`,
+    needs_convergence: `账本已是 ${atLabel}，但收尾没做完：还有知识库的索引与发布指针没收敛`,
+    unsupported: '这个账本不能这样迁移',
+  };
   const versions = from === at ? `版本 ${at}` : `版本 ${from} → ${at}`;
   const lines: string[] = [
     `tycho wiki migrate-v66：${status[report.status]}`,
