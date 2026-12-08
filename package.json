@@ -1,6 +1,6 @@
 {
   "name": "tycho",
-  "version": "0.2",
+  "version": "1.0",
   "description": "Self-hosted orchestration control plane for native AI coding agents (Claude Code, Codex, Gemini, dsh).",
   "license": "MIT",
   "repository": {
