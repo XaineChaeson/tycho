@@ -682,6 +682,10 @@ try {
         return;
       }
       if (line !== 'wave2-step') return;
+      // The processing row appears before the fake CLI receives its turn. Its first draft proves delivery.
+      await until(() => ledger.listMessages({ projectId: wave2.chatId, limit: 1 }).some(
+        row => row.direction === 'out' && row.final === 0 && row.text.length > 0,
+      ), '值班回合写入首段回复');
       const token = service.session.toolTokens().find(key => service.session.projectOfToken(key) === wave2.chatId);
       if (!token) throw new Error('值班回合尚未启动');
       const result = await fetch(`http://127.0.0.1:${service.port}/tools/call`, {
@@ -689,6 +693,8 @@ try {
         body: JSON.stringify({ name: 'list_tasks', arguments: {} }),
       });
       if (!result.ok) throw new Error(`值班工具返回 ${result.status}`);
+      const reply = await result.json() as { isError?: boolean };
+      if (reply.isError) throw new Error('值班工具调用被拒绝');
     });
   }
 

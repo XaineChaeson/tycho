@@ -943,6 +943,7 @@ status: draft
     const paths: [string, boolean][] = [
       ['/api/state', true],
       ['/api/summary', true],
+      ['/api/locales', true],
       ['/api/overview', true],
       ['/api/doctor', true],
       ['/api/tasks?top=1', true],
