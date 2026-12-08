@@ -1,3 +1,4 @@
+// Guards the compact quota summary and the expanded readings across login sources.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -493,4 +494,22 @@ test('uses backend SSOT logical_accounts from /api/accounts without polling /api
   await user.click(within(dialog).getByRole('button', { name: '刷新 xaine@example.com 额度' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'ml-gemini-kr' } }]));
   expect(machineGets).toBe(0);
+});
+
+test.each([
+  { used: null, label: 'Codex 限流冷却', detail: '限流冷却' },
+  { used: 1, label: 'Codex 5h 0%', detail: '剩 0%' },
+  { used: 0.4, label: 'Codex 5h 60%', detail: '剩 60%' },
+])('the quota trigger and detail agree for $label', async ({ used, label, detail }) => {
+  const { user } = renderPopover(makeAccountsResponse([{
+    id: 'primary', name: '主账号', executor: 'codex', credential: 'set',
+    status: { active_runs: 0, max_runs: 2,
+      rest: used === null ? { until: FUTURE_2H, reason: 'rate limit' } : null,
+      usage: used === null ? [] : [{ window: 'five_hour', used, resets_at: FUTURE_2H, at: new Date().toISOString() }],
+    },
+  }]));
+  await user.click(await screen.findByRole('button', { name: `账号额度：${label}` }));
+  const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
+  expect(within(dialog).getByText(detail)).toBeVisible();
+  if (used === null) expect(dialog).not.toHaveTextContent('0%');
 });

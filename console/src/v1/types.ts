@@ -1,46 +1,11 @@
 // Wire contracts for Console v1 APIs (dispatch-diagnostics, project file-catalog, Wave 2E runtime fields).
 import type {
-  NodeIsolationCapabilitiesReport,
-  NodeIsolationMechanism,
-} from '@shared/node-protocol.ts';
-import type {
-  MachineNode,
   OutboxFailure,
   PoolComputeSummaryView,
   PoolProviderDiagnosticView,
   ProjectFileKind,
   ProjectFileOrigin,
-  ProjectLead,
-  ProjectLeadBrief,
 } from '@/lib/types';
-
-// Host-owned external execution isolation trust configuration (`machine.external_isolation_trust_json`),
-// returned by `GET /api/machines` as `node.isolation_trust` and updated via `PUT /api/machines/:id`.
-export type RealIsolationMechanism = Exclude<NodeIsolationMechanism, 'none'>;
-
-export interface NodeIsolationTrustRecord {
-  nodeId: string;
-  trustedForExternalIsolation: boolean;
-  allowedMechanisms: RealIsolationMechanism[];
-  expectedBootId: string;
-  maxProbeAgeMs?: number;
-}
-
-export interface MachineNodeWithIsolation extends MachineNode {
-  isolation?: NodeIsolationCapabilitiesReport | null;
-  isolation_trust?: NodeIsolationTrustRecord | null;
-}
-
-// Wave 2E-5 adds `paused_at` / `pause_epoch` to `GET /api/projects/:id/leads` views.
-export interface ProjectLeadRuntime extends ProjectLead {
-  paused_at?: string | null;
-  pause_epoch?: number;
-}
-
-export interface ProjectLeadBriefWithSignals extends ProjectLeadBrief {
-  paused_at?: string | null;
-  open_decisions?: number;
-}
 
 // Wave 2E-8 real SQLite `outbox` fields included in `/api/overview` `outbox.failures`.
 export interface OutboxFailureWithMeta extends OutboxFailure {

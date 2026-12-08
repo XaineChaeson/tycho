@@ -13,7 +13,7 @@ import { projectsQuery } from '@/lib/queries';
 import type { Project, ProjectLeadBrief } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Badge, V1Button, V1Empty } from './primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from './shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from './mobile-nav.tsx';
 
 export type AgentTopologyMode = 'direct' | 'orchestrated';
 

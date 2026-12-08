@@ -14,6 +14,7 @@ import { PreviewWindow, PreviewHeader, stepPreview, type PreviewNavigation } fro
 import { Skeleton } from '@/components/ui/skeleton';
 import { messageOf, projectFileRawUrl } from '@/lib/api';
 import { filePreviewKind, isTsvFile, parseDelimitedRows, type FilePreviewKind } from '@/lib/file-preview';
+import { formatFileSize } from '@/lib/file-size';
 import { useI18n } from '@/lib/i18n';
 import type { ProjectFileSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -21,17 +22,6 @@ import { cn } from '@/lib/utils';
 const MAX_TEXT_PREVIEW_BYTES = 1_500_000;
 const MAX_TEXT_PREVIEW_CHARS = 300_000;
 const MAX_CSV_ROWS = 500;
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) {
-    const kb = bytes / 1024;
-    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1).replace(/\.0$/, '')} KB`;
-  }
-  const mb = bytes / (1024 * 1024);
-  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, '')} MB`;
-}
 
 function formatJsonPretty(raw: string): { text: string; prettyOk: boolean } {
   try {
@@ -158,7 +148,7 @@ function DocumentPreviewBody({
       <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-4 py-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
           <Badge tone="plain" className="font-mono text-2xs">{file.mime}</Badge>
-          <span className="tabular-nums">{formatBytes(file.size)}</span>
+          <span className="tabular-nums">{formatFileSize(file.size)}</span>
           <span aria-hidden="true">·</span>
           <Time at={file.created_at} />
           {file.summary ? (
@@ -267,7 +257,7 @@ function DocumentPreviewBody({
         ) : tooLargeForText ? (
           <div className="mx-auto flex max-w-md flex-col items-center gap-3 rounded-xl border border-border bg-muted/40 p-6 text-center">
             <FileText className="size-8 text-muted-foreground" aria-hidden="true" />
-            <p className="text-sm font-medium text-foreground">{t('proj.preview.tooLargeTitle', { size: formatBytes(file.size) })}</p>
+            <p className="text-sm font-medium text-foreground">{t('proj.preview.tooLargeTitle', { size: formatFileSize(file.size) })}</p>
             <Note className="text-xs">{t('proj.preview.tooLargeDesc')}</Note>
             <Button variant="primary" size="sm" asChild>
               <a href={downloadUrl} download={file.name}>

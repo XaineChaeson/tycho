@@ -1,3 +1,4 @@
+import type { Tone } from '@/components/bits';
 // Shared helpers and view model types for Global Inbox (`#/v1/inbox`).
 import { useSyncExternalStore } from 'react';
 import {
@@ -5,7 +6,7 @@ import {
   type DecisionAttribution,
 } from '@shared/task-semantics.ts';
 import type { Approval, ConfigProposalRecord, Message, OutboxFailure, PendingJoin, Task } from '@/lib/types';
-import { humanizeDisplayPath, isBareUlid, type V1Tone } from '../primitives.tsx';
+import { humanizeDisplayPath, isBareUlid } from '../primitives.tsx';
 import type { OutboxFailureWithMeta } from '../types.ts';
 
 export type InboxItemKind = InboxSelection['kind'];
@@ -95,7 +96,7 @@ export function formatCountdownLabel(
 export function attributionBadgeOf(
   attr: DecisionAttribution,
   t: (key: string) => string,
-): { label: string; tone: V1Tone } {
+): { label: string; tone: Tone } {
   switch (attr) {
     case 'overridden':
       return { label: t('v1b3.inbox.attrOverridden'), tone: 'success' };

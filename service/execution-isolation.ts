@@ -29,6 +29,8 @@
 // Error bodies are developer-facing English with a machine-readable `code`, so a refusal owes no
 // translation entry: the code is the contract and a log line is the only reader.
 import type { Clock } from './execution-policy.ts';
+import type { NodeTrustRecord, ParsedNodeTrustRecord } from '../shared/node-protocol.ts';
+export type { NodeTrustRecord } from '../shared/node-protocol.ts';
 
 // ----------------------------------------------------------------------------------------------
 // Vocabulary
@@ -454,28 +456,18 @@ function requireTempDirCandidate(value: unknown, defects: string[]): string {
 
 // Host configuration, never node self-report. Only a record that names the node, allows a real
 // mechanism and expects a boot generation can ever authorise the isolated native path.
-export interface NodeTrustRecord {
-  readonly nodeId: string;
-  readonly trustedForExternalIsolation: boolean;
-  readonly allowedMechanisms: readonly IsolationMechanism[];
-  readonly expectedBootId: string;
-  // When configured, a probe older than this is stale. Absent means the boot id alone decides the
-  // generation, and an unreadable timestamp still fails closed.
-  readonly maxProbeAgeMs?: number;
-}
-
 const TRUST_FIELDS = ['nodeId', 'trustedForExternalIsolation', 'allowedMechanisms', 'expectedBootId', 'maxProbeAgeMs'] as const;
 
 // Host configuration is written by the Host, so a defect here is loud rather than degraded: a typo in
 // an allowlist or a trust flag must not quietly leave a node looking untrusted for months.
-export function parseNodeTrustRecord(raw: unknown): NodeTrustRecord {
+export function parseNodeTrustRecord(raw: unknown): ParsedNodeTrustRecord {
   if (!isPlainObject(raw)) throw invalidInput('a node trust record is required');
   assertKnownFields(raw, TRUST_FIELDS, 'nodeTrust');
   const nodeId = requireIdentifier(raw.nodeId, 'nodeTrust.nodeId');
   if (typeof raw.trustedForExternalIsolation !== 'boolean') throw invalidInput('nodeTrust.trustedForExternalIsolation must be a boolean', { field: 'trustedForExternalIsolation' });
   const expectedBootId = requireIdentifier(raw.expectedBootId, 'nodeTrust.expectedBootId');
 
-  const allowedMechanisms: IsolationMechanism[] = [];
+  const allowedMechanisms: Exclude<IsolationMechanism, 'none'>[] = [];
   if (!Array.isArray(raw.allowedMechanisms)) throw invalidInput('nodeTrust.allowedMechanisms must be an array', { field: 'allowedMechanisms' });
   for (const candidate of raw.allowedMechanisms) {
     if (!isIsolationMechanism(candidate) || candidate === 'none') {

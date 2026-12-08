@@ -22,12 +22,13 @@
 // of changes read again once per change, a conversation read again turn by turn (one read
 // per request), a conversation shown again starting from nothing, and walking from one
 // conversation to another reading every list of the console again.
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { session } from './api.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
 import { processing } from './conversation.ts';
+import { stateQuery } from './queries.ts';
 import { createLive } from './live.ts';
 import type { Message, ProjectFileSummary } from './types.ts';
 import { deferred, FakeEventSource, refusal, serve, sources, type Handler } from '@/test/harness';
@@ -957,4 +958,23 @@ test('a refused send during first segment creation unlocks that topic and restor
   response.reject(refusal('unavailable', 503));
   expect(await sent).toBe(false);
   expect(live.getState()).toMatchObject({ sending: null, draft: 'before first segment', attachments: [file] });
+});
+
+test('reconnect shares the state read with the active query while recovering messages', async () => {
+  const gate = deferred<object>();
+  const f = fixture(call => call.path === '/api/state' ? gate.promise : undefined);
+  await f.started();
+  await f.connected();
+  f.gather();
+  f.client.setQueryData(stateQuery.queryKey, {});
+  const observer = new QueryObserver(f.client, { ...stateQuery, staleTime: Infinity });
+  onTestFinished(observer.subscribe(() => {}));
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  f.gather();
+  expect(f.reads.filter(path => path === '/api/state')).toHaveLength(1);
+  gate.resolve({ recovery: true });
+  await vi.waitFor(() => expect(f.client.getQueryData(stateQuery.queryKey)).toEqual({ recovery: true }));
+  expect(f.live.getState().connected).toBe(true);
 });

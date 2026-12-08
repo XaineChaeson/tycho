@@ -98,10 +98,10 @@ test('nothing to render is an empty block, not the word "null"', () => {
   for (const text of [null, undefined, '']) expect(reply(text).textContent).toBe('');
 });
 
-test('renders inline and display KaTeX math expressions', () => {
-  const box = reply('质能方程 $E = mc^2$\n\n$$\na^2 + b^2 = c^2\n$$');
-  const katexNodes = box.querySelectorAll('.katex');
-  expect(katexNodes.length).toBeGreaterThanOrEqual(2);
+test('renders inline, display and fenced math while leaving literal code alone', async () => {
+  const box = reply('质能方程 $E = mc^2$\n\n$$\na^2 + b^2 = c^2\n$$\n\n```math\nx^2\n```\n\n`$literal$`');
+  await waitFor(() => expect(box.querySelectorAll('.katex')).toHaveLength(3));
+  expect(box.querySelector('code')?.textContent).toBe('$literal$');
   expect(box.querySelector('.katex-display')).not.toBeNull();
 });
 

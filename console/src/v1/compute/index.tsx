@@ -8,7 +8,8 @@ import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { moveTabFocus } from '../primitives';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
@@ -20,7 +21,8 @@ export default function V1ComputePage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
-  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
+  const accounts = useQuery({ ...accountsQuery, retry: false });
+  const accountsPage = accounts.data;
 
   const rawTab = params.get('tab');
   const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'usage' ? 'usage' : 'accounts';
@@ -62,7 +64,7 @@ export default function V1ComputePage() {
         <span aria-hidden="true" className="hidden h-3.5 w-px sm:block bg-[var(--border-section)]" />
 
         <div
-          role="tablist"
+          role="tablist" onKeyDown={moveTabFocus}
           aria-label={t('v1b3.compute.tabsAria')}
           className="flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
         >
@@ -73,7 +75,7 @@ export default function V1ComputePage() {
                 key={tab.id}
                 type="button"
                 role="tab"
-                aria-selected={active}
+                aria-selected={active} tabIndex={active ? 0 : -1}
                 onClick={() => selectTab(tab.id)}
                 className={cn(
                   'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
@@ -95,7 +97,7 @@ export default function V1ComputePage() {
       ) : activeTab === 'usage' ? (
         <Suspense><UsageTab /></Suspense>
       ) : (
-        <ComputeMachinesTab accountsPage={accountsPage} />
+        <ComputeMachinesTab accounts={accounts} />
       )}
     </div>
   );

@@ -12,7 +12,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
@@ -121,6 +121,13 @@ export function ComputeAccountsTab({
   const client = useQueryClient();
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
 
+  const detailTrigger = useRef<HTMLButtonElement>(null);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  function openDetail(key: string, trigger: HTMLButtonElement) {
+    detailTrigger.current = trigger;
+    setDetailKey(key);
+    setCheckResult(null);
+  }
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [checkResult, setCheckResult] = useState<{ target: string; at: string; output: string } | null>(null);
@@ -355,6 +362,7 @@ export function ComputeAccountsTab({
             <V1Button
               size="xs"
               variant={executorFilter === '' ? 'primary' : 'ghost'}
+              ref={filterButton}
               onClick={() => setExecutorFilter('')}
             >
               {t('v1b3.compute.allExecutors')}
@@ -460,7 +468,7 @@ export function ComputeAccountsTab({
                       <th scope="row" className="py-3 pr-4 pl-2 align-top font-normal">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-2">
-                            <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={() => { setDetailKey(acc.key); setCheckResult(null); }}>{acc.name}</button>
+                            <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>{acc.name}</button>
                             <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
                               {acc.providerLabel}
                             </span>
@@ -539,7 +547,7 @@ export function ComputeAccountsTab({
 
                       <td className="py-3 pr-2 pl-3 align-top text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                          <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={() => { setDetailKey(acc.key); setCheckResult(null); }}>{t('w3b.compute.details')}</V1Button>
+                          <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={event => openDetail(acc.key, event.currentTarget)}>{t('w3b.compute.details')}</V1Button>
                         </div>
                       </td>
                     </tr>
@@ -554,7 +562,11 @@ export function ComputeAccountsTab({
       {accountsPage ? (
         <>
           <Sheet open={Boolean(detail)} onOpenChange={open => { if (!open) setDetailKey(null); }}>
-            {detail && <SheetContent title={detail.name} className="sm:max-w-[38rem]">
+            {detail && <SheetContent title={detail.name} onCloseAutoFocus={event => {
+              event.preventDefault();
+              setDetailKey(current => current === detail.key ? null : current);
+              (detailTrigger.current?.isConnected ? detailTrigger.current : filterButton.current)?.focus();
+            }} className="sm:max-w-[38rem]">
               <div className="grid min-w-0 gap-4 text-sm">
                 <p>{[detail.providerLabel, scopeText(detail), detail.planLabel].filter(Boolean).join(' · ')}</p>
                 <div className="flex flex-wrap gap-5">

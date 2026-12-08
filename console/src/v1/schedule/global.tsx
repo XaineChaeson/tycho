@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { projectsQuery, triggersQuery } from '@/lib/queries';
-import { MobileQuotaButton, useV1MobileNav } from '../shell';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { V1Badge, V1Button, V1Empty } from '../primitives';
 import { byNext, localTime, scheduleItems, scheduleKinds, scheduleStatuses } from './items';
 

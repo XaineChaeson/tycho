@@ -381,10 +381,12 @@ test('update_lead applies metadata in place, forbids grant/local_access mutation
 
   // HTTP /api/projects exposes active_leads & compact leads, and /api/tasks exposes lead_name.
   const leadTask = f.ledger.createTask({ projectId: pid, leadId: lead.id, title: '巡检集群', goal: '巡检' }, USER);
-  const projJson = await (await get('/api/projects')).json() as { projects: { id: string; active_leads: number; leads: { id: string; name: string }[] }[] };
+  const projJson = await (await get('/api/projects')).json() as { projects: { id: string; active_leads: number; leads: { id: string; name: string; paused_at: string | null; open_decisions: number }[] }[] };
   const proj = projJson.projects.find((p) => p.id === pid)!;
   assert.equal(proj.active_leads, 1);
   assert.equal(proj.leads[0]!.name, '集群运维');
+  assert.equal(proj.leads[0]!.paused_at, f.ledger.getLead(lead.id).paused_at);
+  assert.equal(proj.leads[0]!.open_decisions, f.ledger.getLead(lead.id).open_decisions);
 
   const tasksJson = await (await get('/api/tasks?top=1')).json() as { tasks: { id: string; lead_id: string | null; lead_name: string | null }[] };
   const shown = tasksJson.tasks.find((each) => each.id === leadTask.id)!;

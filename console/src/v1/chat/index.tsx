@@ -17,7 +17,6 @@ import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import type { Conversation, Message, Segment, Task } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
-import type { ProjectLeadRuntime } from '../types.ts';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
 import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment';
@@ -126,8 +125,8 @@ function AgentConversation() {
     [teamRes.data?.leads],
   );
   const rootRuntime = teamRes.data?.root ?? null;
-  const activeLead = useMemo<ProjectLeadRuntime | null>(
-    () => (activeLeadId ? ((teamRes.data?.leads ?? []).find((l) => l.id === activeLeadId) as ProjectLeadRuntime | undefined) ?? null : null),
+  const activeLead = useMemo(
+    () => (activeLeadId ? teamRes.data?.leads.find((l) => l.id === activeLeadId) ?? null : null),
     [teamRes.data?.leads, activeLeadId],
   );
 

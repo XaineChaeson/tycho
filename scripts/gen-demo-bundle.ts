@@ -927,6 +927,8 @@ status: draft
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 
+    // Give the quota popover a real cooldown without inventing a usage window.
+    ledger.restRouterLogin(secondaryLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
     const seedMap: Record<string, unknown> = {};
     // Use the Console's three supported windows against the isolated ledger. Keep the
     // service timestamps so the offline panel displays when the sample was captured.

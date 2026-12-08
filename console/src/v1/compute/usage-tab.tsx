@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { UsageReport, TaskUsage } from '@shared/usage.ts';
-import { Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
+import { Empty, Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { api, messageOf } from '@/lib/api';

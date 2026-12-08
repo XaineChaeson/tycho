@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { createContext, lazy, Suspense, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { canInlinePreview } from '@/lib/file-preview';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery } from '@/lib/queries';
 import type { ProjectFileSummary } from '@/lib/types';
 
-const Preview = lazy(async () => ({ default: (await import('@/components/file-preview')).ProjectFilePreview }));
+import { ProjectFilePreview } from './project-file-preview';
 
 type Opener = (trigger: HTMLButtonElement) => void;
 const OpenAttachment = createContext<((project: string, id: string) => Opener | undefined) | null>(null);
@@ -62,8 +62,7 @@ function AttachmentGallery({ projectId, files = [], cited, draft, children }: Gr
   };
   return <>
     <OpenAttachment value={open}>{children}</OpenAttachment>
-    {file && <Suspense fallback={<span role="status">{t('common.loading')}</span>}>
-      <Preview projectId={projectId} file={file}
+    {file && <ProjectFilePreview projectId={projectId} file={file}
         navigation={{ index, count: sequence.length, onSelect: select }}
         footer={draft ? undefined : <Link className="text-xs text-[var(--fg-secondary)] underline"
           to={'/agents/' + encodeURIComponent(projectId) + '/files?file=' + encodeURIComponent(file.id)}>{t('v1.chat.artifactOpenFiles')}</Link>}
@@ -71,7 +70,6 @@ function AttachmentGallery({ projectId, files = [], cited, draft, children }: Gr
         onCloseAutoFocus={event => {
           event.preventDefault();
           trigger.current?.focus({ preventScroll: true });
-        }} />
-    </Suspense>}
+        }} />}
   </>;
 }

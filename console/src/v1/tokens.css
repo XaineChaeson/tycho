@@ -8,7 +8,6 @@
   color-scheme: light dark;
 
   /* 0. Site-wide shared horizontal baseline (48px). */
-  --v1-topbar-height: 48px;
 
   /* 1. Pure achromatic surfaces (C === 0, R === G === B): zero blue tint, zero dead black. */
   --surface-chrome-light: #F7F7F7;
@@ -69,16 +68,13 @@
   --radius-v1-xl: calc(var(--radius) * 1.5);
   --shadow: light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 32%));
   --shadow-strong: light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 56%));
-  --shine: light-dark(rgb(255 255 255 / 70%), rgb(255 255 255 / 6%));
   --shadow-popover:
     0 0 0 1px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%)),
     0 8px 24px -4px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 48%));
   --shadow-composer:
     0 2px 8px -2px light-dark(rgb(0 0 0 / 6%), rgb(0 0 0 / 35%)),
     0 10px 28px -8px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 50%));
-  --dur-instant: 75ms;
   --dur-fast: 150ms;
-  --dur-normal: 240ms;
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Compact desktop hit targets (enlarged for coarse pointers below). */

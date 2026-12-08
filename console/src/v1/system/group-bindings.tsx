@@ -22,7 +22,6 @@ import { del, messageOf, post, put } from '@/lib/api';
 import { translate, useI18n } from '@/lib/i18n';
 import { imGroupsQuery, PAGE, projectGroupsQuery } from '@/lib/queries';
 import type { DiscoveredImGroup, ImChannel, ImGroupBinding, ImGroupTriggerMode } from '@/lib/types';
-import { cn } from '@/lib/utils';
 
 
 

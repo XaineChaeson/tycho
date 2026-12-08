@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router';
 import { deriveEffectiveTierSlots, type DispatchSlotName, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import type { TierId } from '@shared/tiers.ts';
@@ -82,6 +83,17 @@ export function ComputeSlotsTab({
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+
+  const [params] = useSearchParams();
+  const marked = params.get('setting');
+  const { key: navigationKey } = useLocation();
+  const presetInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (marked === 'dispatch.presets') {
+      presetInput.current?.focus();
+      presetInput.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    }
+  }, [marked, navigationKey]);
 
   // Internal settings query (`?include_internal=1`) reads `dispatch.presets` + `quota.warnPercent` + `dispatch.maxRunsPerMachine`.
   const internalSettingsQuery = useQuery({
@@ -462,6 +474,7 @@ export function ComputeSlotsTab({
                 {t('v1b3.compute.presetsKeyLabel')}
               </label>
               <input
+                ref={presetInput}
                 id="v1-preset-key"
                 type="text"
                 value={presetKey}
@@ -469,7 +482,7 @@ export function ComputeSlotsTab({
                 placeholder={t('v1b3.compute.presetsKeyPlaceholder')}
                 autoComplete="off"
                 spellCheck={false}
-                className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 font-mono text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 focus:outline-2 focus:outline-ring font-mono text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
               />
             </div>
 

@@ -10,8 +10,8 @@ import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import type { SettingKey, SettingValue } from './settings.ts';
 
-export type { LeadState };
-export type LeadPlacementMode = 'host' | 'machine';
+import type { LeadPlacementMode } from '../shared/project-lead.ts';
+export type { LeadState, LeadPlacementMode };
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
 

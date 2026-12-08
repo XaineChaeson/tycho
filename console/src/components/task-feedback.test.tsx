@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
 import { HashRouter } from 'react-router';
 import type { TaskFeedback } from '@shared/task-feedback.ts';
-import { deferred, open } from '@/test/harness';
+import { deferred } from '@/test/harness';
 import { TaskFeedbackPanel } from './task-feedback';
 
 const saved: TaskFeedback = { id: 'feedback-1', actor: 'console', created_at: '2026-11-14T08:00:00Z', task_id: 'task', task_revision: 3, run_id: 'round-one', run_revision: 1, kind: 'slow', note: '报告等了太久' };
