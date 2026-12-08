@@ -38,6 +38,12 @@ import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createRetention } from '../service/retention.ts';
 import { INCOMING, registeredFile, registrationDir, releasesDir, releasesOf, sweepReleases } from '../service/releases.ts';
+import { boxOf, dropTaskCode } from '../node/runbox.ts';
+import { selectProcesses } from '../node/hostprocess.ts';
+import { prepareRunSource, WORKSPACE_SPEC_FILE } from '../node/source.ts';
+import { inspectWorkspace, releaseWorkspace } from '../node/thread-worktree.ts';
+import { threadWorkspaceKey } from '../runner/snapshot.ts';
+import { git, hasGit, scratchRepo } from './git-repo.ts';
 import { DONE, fixture, tune, USER, type Fixture } from './helpers.ts';
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
@@ -646,4 +652,72 @@ test('33 版账本升上来：两列有了，旧数据一行都没变', (t) => {
     after.close();
   }
   assert.equal(verifySnapshot(path).get('schema_version'), String(SCHEMA_VERSION));
+});
+
+const noGitRetention = hasGit() ? false : '这台机器上没有可用的 git';
+
+test('受管 worktree 的保留期清理：活跃租约占用或工作区身份不符时拒绝删除且账本不标 code_dropped_at；释放并核验后成功摘除且可重复', { skip: noGitRetention }, async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'tycho-retention-wt-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const upstream = scratchRepo(t, 'retention-wt-upstream');
+  upstream.commit('init.txt', 'hello\n');
+
+  const f = fixture(t);
+  const { task, runs } = workOnMachine(f, ago(8));
+  const runId = runs[0]!.id;
+  const box = boxOf(dataDir, `tasks/${task.id}/runs/${runId}`);
+  const key = threadWorkspaceKey(task.id, 's-ret', 0);
+  mkdirSync(join(box.runDir, 'snapshot'), { recursive: true });
+  writeFileSync(join(box.runDir, 'snapshot', 'source.json'), JSON.stringify({ kind: 'repo', url: upstream.dir, binding_key: 's-ret' }));
+  writeFileSync(join(box.runDir, 'snapshot', WORKSPACE_SPEC_FILE), JSON.stringify({
+    mode: 'thread_worktree',
+    thread_id: task.id,
+    binding_key: 's-ret',
+    key,
+    auth_domain: 'project:p-ret:owner',
+    generation: 0,
+  }));
+
+  const prepared = await prepareRunSource(box, false);
+  assert.equal(typeof prepared, 'object');
+  const held = (prepared as { workspace?: Awaited<ReturnType<typeof import('../node/thread-worktree.ts').acquireWorkspace>> }).workspace!;
+  assert.ok(held);
+  writeFileSync(join(held.dir, 'build-output.tmp'), 'leftover artifact');
+
+  const logs: string[] = [];
+  const retention = createRetention({
+    ledger: f.ledger,
+    nodes: { connected: () => true, reportedDropTaskCode: () => true },
+    channel: {
+      dropTaskCode: (_machineId, taskDir) => dropTaskCode(dataDir, taskDir, selectProcesses()),
+    },
+    sweep: () => {},
+    blocked: () => false,
+    now: () => NOW,
+    log: (line) => logs.push(line),
+  });
+
+  // 1. Active lease occupies worktree -> dropTaskCode refuses, retention does NOT record code_dropped_at!
+  await retention.runOnce();
+  assert.equal(runRow(f, runId).code_dropped_at, null, '活跃租约占用时不能标为已清理');
+  assert.equal(existsSync(held.dir), true, '活跃租约占用时工作区目录保留');
+  assert.match(logs.join('\n'), /活跃租约占用/);
+
+  // 2. Release lease, then switch branch to simulate workspace identity drift -> MUST refuse!
+  await releaseWorkspace(held, { mode: 'keep' });
+  assert.equal(git(['checkout', '-q', '-b', 'unexpected-branch'], held.dir).code, 0);
+  logs.length = 0;
+  await retention.runOnce();
+  assert.equal(runRow(f, runId).code_dropped_at, null, '工作区分支身份不符时不能删除也不能记账');
+  assert.equal(existsSync(held.dir), true, '身份不符时工作区原样保留');
+  assert.match(logs.join('\n'), /受管分支|身份/);
+
+  // 3. Restore expected branch -> retention cleanly removes worktree, marks code_dropped_at, and repeat is idempotent!
+  assert.equal(git(['checkout', '-q', held.branch], held.dir).code, 0);
+  await retention.runOnce();
+  assert.equal(existsSync(held.dir), false, '核验通过且无活跃租约时摘除 worktree');
+  assert.equal((await inspectWorkspace({ repoRoot: held.repoRoot, key })).exists, false);
+  assert.equal(runRow(f, runId).code_dropped_at !== null, true, '清理确认后账本记录 code_dropped_at');
+  // Calling dropTaskCode again is idempotent.
+  await dropTaskCode(dataDir, `tasks/${task.id}`, selectProcesses());
 });

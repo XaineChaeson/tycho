@@ -21,7 +21,7 @@ import type { NodeSourceHead } from '../shared/node-protocol.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
 import { reviewRound } from './run-workspace.ts';
-import { fetchTransportOf, githubCredentialArgs, gitSaidSecrets, redactedGitSaid, tightenedGitEnv, type FetchTransport } from './source.ts';
+import { fetchTransportOf, githubCredentialArgs, gitSaidSecrets, readRunWorkspaceRef, redactedGitSaid, tightenedGitEnv, type FetchTransport } from './source.ts';
 
 // A remote that does not answer in this long is not waited on: the round is over, and the host
 // says the commit could not be checked rather than holding the settlement.
@@ -148,8 +148,8 @@ function sourceOf(box: RunBox): { source: SnapshotSource | null; why: string | n
 
 // The working copy this round's code is in, as the watch prepared it (node/source.ts): the
 // folder the source names, the round's own checkout for a read-only round that was handed a
-// commit, or the Task's kept repository copy for that source binding (one directory per binding
-// key, §8.7).
+// commit, the managed thread worktree recorded for this round, or the Task's kept repository copy
+// for that source binding (one directory per binding key, §8.7).
 export function codeDirOf(box: RunBox, source: SnapshotSource): string | null {
   if (source.kind === 'folder') return source.path;
   const own = join(box.runDir, 'repo');
@@ -158,6 +158,8 @@ export function codeDirOf(box: RunBox, source: SnapshotSource): string | null {
   // A read-only round that was handed a commit has a checkout of its own, and the Task's kept
   // copy is another round's: the two are told apart by which one this round was given.
   if (reviewRound(box) === true && there(own)) return own;
+  const ref = readRunWorkspaceRef(box);
+  if (ref !== null && there(ref.dir)) return ref.dir;
   if (there(kept)) return kept;
   return there(own) ? own : null;
 }
@@ -188,13 +190,13 @@ function standing(dir: string, source: SnapshotSource, log: string): Standing {
 // Called by the watch once the round's code is in place and before the Worker starts. Null
 // when the round has no source, or its code is not there to read: then there is no start to
 // record, which is said in the round's own log.
-export function beginRound(box: RunBox, note?: Logger): Standing | null {
+export function beginRound(box: RunBox, note?: Logger, workDir?: string): Standing | null {
   const { source, why } = sourceOf(box);
   if (source === null) {
     if (why !== null) note?.(`这一轮的来源读不出来，起点的 HEAD 读不了：${why}`);
     return null;
   }
-  const dir = codeDirOf(box, source);
+  const dir = workDir !== undefined && workDir !== '' ? (existsSync(workDir) ? workDir : null) : codeDirOf(box, source);
   if (dir === null) {
     note?.('这一轮的代码目录不在，起点的 HEAD 读不了');
     return null;
@@ -207,8 +209,8 @@ export function beginRound(box: RunBox, note?: Logger): Standing | null {
 // `githubEnv` is the host's one-time GitHub environment for this round, when it has one: only
 // the remote reading below uses it, and only for a round that could push (node/watch.ts holds it
 // for the whole of such a round; a read-only round's is destroyed before the Worker starts).
-export function endRound(box: RunBox, start: Standing | null, note?: Logger, githubEnv?: Record<string, string>): void {
-  const record = readAtEnd(box, start, githubEnv);
+export function endRound(box: RunBox, start: Standing | null, note?: Logger, githubEnv?: Record<string, string>, workDir?: string): void {
+  const record = readAtEnd(box, start, githubEnv, workDir);
   if (record === null) return;
   try {
     writeSourceHead(box, record);
@@ -220,7 +222,7 @@ export function endRound(box: RunBox, start: Standing | null, note?: Logger, git
 // What the machine reads once the round is over. Null: no source, or the working copy is gone,
 // which is said in the round's log; the host then reads "the machine reported nothing" and
 // binds no review.
-function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<string, string>): NodeSourceHead | null {
+function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<string, string>, workDir?: string): NodeSourceHead | null {
   const { source, why } = sourceOf(box);
   if (source === null) {
     // Nothing to report about, and the kind of a source that cannot be read is not something to
@@ -230,7 +232,8 @@ function readAtEnd(box: RunBox, start: Standing | null, githubEnv?: Record<strin
     }
     return null;
   }
-  const dir = codeDirOf(box, source);
+  const resolved = workDir !== undefined && workDir !== '' ? workDir : (start?.dir ?? codeDirOf(box, source));
+  const dir = resolved !== null && existsSync(resolved) ? resolved : null;
   if (dir === null) {
     return { kind: source.kind, head: null, start: start?.head ?? null, problem: '这一轮的代码目录不在了，读不出 HEAD' };
   }

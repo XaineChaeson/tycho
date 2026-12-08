@@ -35,8 +35,9 @@ import { launchIsolatedProcess, readNodeBootId, type IsolatedSandboxBackend } fr
 import type { LeftBehind, RunBox } from './runbox.ts';
 import { launchOf, roundDirs } from './launch.ts';
 import type { Launch } from './launch.ts';
-import { noteNotStarted, prepareSource } from './source.ts';
+import { noteNotStarted, prepareRunSource, type PreparedRunSource } from './source.ts';
 import { beginRound, endRound } from './source-head.ts';
+import { releaseWorkspace, type AcquiredWorkspace } from './thread-worktree.ts';
 import { envHome } from '../shared/env-home.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { applyAmbientEnv } from '../adapters/ambient.ts';
@@ -400,10 +401,29 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
   let isolatedCleanup: (() => void) | undefined;
+  let heldWorkspace: AcquiredWorkspace | undefined;
+  let workspaceReleased = false;
+  const releaseHeldWorkspace = async (): Promise<void> => {
+    if (heldWorkspace === undefined || workspaceReleased) return;
+    workspaceReleased = true;
+    try {
+      await releaseWorkspace(heldWorkspace, { mode: 'keep' });
+    } catch (error) {
+      note(`释放受管工作区租约失败（${heldWorkspace.key}）：${(error as Error).message}`);
+    }
+  };
+  const abortUnstarted = async (phase: NotStartedPhase, reason: string): Promise<number> => {
+    await releaseHeldWorkspace();
+    return endUnstarted(box, note, phase, reason);
+  };
+  const abortNotStarted = async (phase: NotStartedPhase, said: string): Promise<number> => {
+    await releaseHeldWorkspace();
+    return notStarted(box, note, phase, said);
+  };
   try {
   if (options.isolatedLaunch !== undefined) {
     if (options.credential !== undefined || options.credentialVariable !== null || options.githubToken !== undefined || options.knowledgeToken !== undefined) {
-      return notStarted(box, note, 'launch', '外部隔离轮次禁止携带宿主凭据，已拒绝启动');
+      return await abortNotStarted('launch', '外部隔离轮次禁止携带宿主凭据，已拒绝启动');
     }
   }
   let review: boolean;
@@ -411,15 +431,22 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     review = reviewRound(box);
     if (options.githubToken) githubEnv = prepareGitHubEnv(scratchOf(box), options.githubToken);
   } catch (error) {
-    return endUnstarted(box, note, 'workspace', (error as Error).message);
+    return await abortUnstarted('workspace', (error as Error).message);
   }
-  let prepared: ReturnType<typeof prepareSource>;
+  const leaseTtlMs = options.timeoutMs !== undefined && options.timeoutMs > 0
+    ? Math.max(24 * 60 * 60_000, options.timeoutMs + 60 * 60_000)
+    : undefined;
+  let prepared: PreparedRunSource;
   try {
-    prepared = prepareSource(box, review, githubEnv?.env);
+    prepared = await prepareRunSource(box, review, githubEnv?.env, undefined, {
+      pid: process.pid,
+      ...(leaseTtlMs === undefined ? {} : { ttlMs: leaseTtlMs }),
+    });
   } catch (error) {
-    return endUnstarted(box, note, 'source', (error as Error).message);
+    return await abortUnstarted('source', (error as Error).message);
   }
-  if (typeof prepared === 'string') return endUnstarted(box, note, 'source', prepared);
+  if (typeof prepared === 'string') return await abortUnstarted('source', prepared);
+  heldWorkspace = prepared.workspace;
   if (review) {
     githubEnv?.cleanup();
     githubEnv = undefined;
@@ -427,11 +454,11 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   try {
     mkdirSync(join(box.runDir, 'artifacts'), { recursive: true });
   } catch (error) {
-    return endUnstarted(box, note, 'workspace', `开不出这一轮交东西的 artifacts/ 目录：${(error as Error).message}：这一轮没有开工`);
+    return await abortUnstarted('workspace', `开不出这一轮交东西的 artifacts/ 目录：${(error as Error).message}：这一轮没有开工`);
   }
   // Where the code stood when this round began: the Task's start is its first round's, and a
   // review's range is measured from it (docs/design/code-sources.md §8 第 6 条).
-  const began = beginRound(box, note);
+  const began = beginRound(box, note, prepared.cwd);
 
   // The Worker's command, found the way the probe found it (node/launch.ts): in the machine's
   // lookup environment, never the one the host sent, which only the Worker it starts gets.
@@ -460,7 +487,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
           ...(baseExecutorDir === undefined ? {} : { baseExecutorDir }),
         });
       } catch (error) {
-        return notStarted(box, note, 'credential', (error as Error).message);
+        return await abortNotStarted('credential', (error as Error).message);
       }
     }
   }
@@ -499,12 +526,15 @@ export async function runWatch(options: WatchOptions): Promise<number> {
       note(`自动挂载 ${WIKI_MCP} MCP 跳过（不影响开工）：${(error as Error).message}`);
     }
   }
-  const exclude = roundDirs(box.dataDir, box.taskDir);
+  const exclude = [
+    ...roundDirs(box.dataDir, box.taskDir),
+    ...(heldWorkspace === undefined ? [] : [heldWorkspace.repoRoot, heldWorkspace.worktreesRoot]),
+  ];
   let launch: Launch;
   try {
     launch = launchOf(argv, lookup, process.platform, { cwd: prepared.cwd, exclude });
   } catch (error) {
-    return notStarted(box, note, 'executor', (error as Error).message);
+    return await abortNotStarted('executor', (error as Error).message);
   }
   let capture: Awaited<ReturnType<typeof openCapture>>;
   let out: number | undefined;
@@ -517,7 +547,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     }
   } catch (error) {
     if (out !== undefined) closeSync(out);
-    return notStarted(box, note, 'workspace', (error as Error).message);
+    return await abortNotStarted('workspace', (error as Error).message);
   }
   const stdio: Parameters<typeof spawn>[2]['stdio'] = capture?['ignore','pipe','pipe']:['ignore',out!,err!];
   let child: ChildProcess;
@@ -536,7 +566,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     } catch (error) {
       if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
       await capture?.finish(null,'隔离启动被拒绝');
-      return notStarted(box, note, 'launch', (error as Error).message);
+      return await abortNotStarted('launch', (error as Error).message);
     }
   } else {
     try {
@@ -556,7 +586,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     } catch (error) {
       if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
       await capture?.finish(null,'Worker未启动');
-      return notStarted(box, note, 'executor', (error as Error).message);
+      return await abortNotStarted('executor', (error as Error).message);
     }
   }
   if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
@@ -607,7 +637,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
     watchdog?.dispose();
     const refused = await new Promise<Error>((resolve) => child.once('error', resolve));
     await outputClosed;await capture?.finish(null,'Worker未启动：'+refused.message);
-    return notStarted(box, note, 'executor', refused.message);
+    return await abortNotStarted('executor', refused.message);
   }
   // The Worker's own pid and moment, before anything can go wrong: the watch process can be
   // killed while the Worker runs on, and this is what still proves whose it is (nodes.md §4.3).
@@ -708,11 +738,12 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   // stands and, for a repository round that could push, the remote head of its branch. Skip on
   // explicit stop so slow `git ls-remote` never blows past STOP_GRACE_MS.
   if (stopReason !== 'stop') {
-    endRound(box, began, note, githubEnv?.env);
+    endRound(box, began, note, githubEnv?.env, prepared.cwd);
     if (existsSync(join(prepared.cwd, '.git'))) {
       writeBoundedGitDiff(box, prepared.cwd, began?.head ?? null);
     }
   }
+  await releaseHeldWorkspace();
   if (review) dropOwn(box);
   if(capture){
     if(left!=='none' || stopReason === 'turn_hang'){child.stdout?.destroy();child.stderr?.destroy();}
@@ -732,6 +763,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   note(`第 ${options.round} 轮结束：exit ${endingCode}，留下的进程：${left}`);
   return 0;
   } finally {
+    await releaseHeldWorkspace();
     isolatedCleanup?.();
     if (preparedCredential?.CODEX_HOME) {
       removeCodexAuthFile(preparedCredential.CODEX_HOME);

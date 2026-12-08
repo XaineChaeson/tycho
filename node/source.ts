@@ -23,12 +23,16 @@
 // an SSH key and a host key tycho never relaxes — so the token has nothing to say to it, and the
 // two must not be mixed.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isAlive } from '../service/lock.ts';
+import { renameSyncWithRetry, renameWithRetry } from '../shared/fs-retry.ts';
 import { githubHttpsUrl } from '../shared/github-remote.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { RunBox } from './runbox.ts';
+import { acquireWorkspace, releaseWorkspace, safeWorkspaceKey, type AcquiredWorkspace } from './thread-worktree.ts';
 
 // A checkout the owner has open elsewhere can hold a lock for a while, and a repository can
 // be large; past this the round is refused rather than waited on.
@@ -373,7 +377,7 @@ function ensureMirror(fetch: FetchTransport, mirrorDir: string, log: string): st
         return null;
       }
       try {
-        renameSync(tmp, mirrorDir);
+        renameSyncWithRetry(tmp, mirrorDir);
       } catch {
         rmSync(tmp, { recursive: true, force: true });
         if (!isHealthyMirror(mirrorDir)) return null;
@@ -515,6 +519,395 @@ export type PreparedSource =
   | string
   | { cwd: string; check: string | null; folder: string | null };
 
+export type PreparedRunSource =
+  | string
+  | { cwd: string; check: string | null; folder: string | null; workspace?: AcquiredWorkspace };
+
+export const WORKSPACE_SPEC_FILE = 'workspace.json';
+export const TASK_WORKSPACES_DIR = '.workspaces';
+export const RUN_WORKSPACE_REF_FILE = 'workspace-ref.json';
+
+const MANAGED_WORKTREES_DIR = 'repo-worktrees';
+const CLONE_LOCK_STALE_MS = GIT_TIMEOUT_MS + 60_000;
+const CLONE_LOCK_POLL_MS = 25;
+const GIT_REDIRECT_VARS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+]);
+
+const WORKSPACE_BROKEN = (why: string): string => `这一轮的工作区绑定读不出来（snapshot/${WORKSPACE_SPEC_FILE}：${why}）：这一轮没有开工`;
+
+export interface ManagedRepoWorkspaceSpec {
+  mode: 'thread_worktree';
+  thread_id: string;
+  binding_key: string;
+  key: string;
+  auth_domain: string;
+  generation: number;
+}
+
+export interface TaskWorkspaceRecord {
+  version: 1;
+  task_id: string;
+  binding_key: string;
+  key: string;
+  repo_root: string;
+  worktrees_root: string;
+  dir: string;
+  branch: string;
+  generation: number;
+  recorded_at: string;
+}
+
+export interface RunWorkspaceRef {
+  dir: string;
+  repo_root: string;
+  worktrees_root: string;
+  key: string;
+  branch: string;
+  generation: number;
+}
+
+export function managedWorktreesBases(dataDir: string, workdirRoot?: string): string[] {
+  const bases = [resolve(join(dataDir, MANAGED_WORKTREES_DIR))];
+  const extraRoot = workdirRoot?.trim() || process.env[WORKDIR_ROOT_ENV]?.trim();
+  if (extraRoot) {
+    const extraBase = resolve(join(extraRoot, MANAGED_WORKTREES_DIR));
+    if (!bases.some((each) => (process.platform === 'win32' ? each.toLowerCase() === extraBase.toLowerCase() : each === extraBase))) {
+      bases.push(extraBase);
+    }
+  }
+  return bases;
+}
+
+// One managed non-bare clone per (authorization domain, fetch transport, canonical URL):
+// threads within the same authorization domain share objects and cut isolated linked worktrees;
+// distinct projects, origins or transports never share one clone.
+export function managedRepoRootOf(
+  box: RunBox,
+  authDomain: string,
+  fetch: Pick<FetchTransport, 'url' | 'env'>,
+  workdirRoot?: string,
+): string {
+  const root = workdirRoot?.trim() || process.env[WORKDIR_ROOT_ENV]?.trim();
+  const base = root ? join(root, MANAGED_WORKTREES_DIR) : join(box.dataDir, MANAGED_WORKTREES_DIR);
+  const domainHash = createHash('sha256')
+    .update(`${authDomain}\u0000${fetchTransportName(fetch)}\u0000${fetch.url}`)
+    .digest('hex')
+    .slice(0, 24);
+  return join(base, domainHash);
+}
+
+function readWorkspaceSpec(box: RunBox): ManagedRepoWorkspaceSpec | null | string {
+  let text: string;
+  try {
+    text = readFileSync(join(box.runDir, 'snapshot', WORKSPACE_SPEC_FILE), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return WORKSPACE_BROKEN((error as Error).message);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return WORKSPACE_BROKEN((error as Error).message);
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return WORKSPACE_BROKEN('不是对象');
+  const held = value as {
+    mode?: unknown;
+    thread_id?: unknown;
+    binding_key?: unknown;
+    key?: unknown;
+    auth_domain?: unknown;
+    generation?: unknown;
+  };
+  if (held.mode !== 'thread_worktree') return null;
+  if (typeof held.thread_id !== 'string' || held.thread_id.trim() === '') return WORKSPACE_BROKEN('缺少 thread_id');
+  if (typeof held.binding_key !== 'string' || held.binding_key.trim() === '') return WORKSPACE_BROKEN('缺少 binding_key');
+  if (typeof held.auth_domain !== 'string' || held.auth_domain.trim() === '') return WORKSPACE_BROKEN('缺少 auth_domain');
+  if (typeof held.generation !== 'number' || !Number.isSafeInteger(held.generation) || held.generation < 0) {
+    return WORKSPACE_BROKEN('generation 必须是不小于 0 的整数');
+  }
+  let key: string;
+  try {
+    key = safeWorkspaceKey(held.key);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return {
+    mode: 'thread_worktree',
+    thread_id: held.thread_id,
+    binding_key: held.binding_key,
+    key,
+    auth_domain: held.auth_domain,
+    generation: held.generation,
+  };
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+function recordTaskWorkspace(box: RunBox, bindingKey: string, acquired: AcquiredWorkspace, generation: number): void {
+  const record: TaskWorkspaceRecord = {
+    version: 1,
+    task_id: box.taskId,
+    binding_key: bindingKey,
+    key: acquired.key,
+    repo_root: acquired.repoRoot,
+    worktrees_root: acquired.worktreesRoot,
+    dir: acquired.dir,
+    branch: acquired.branch,
+    generation,
+    recorded_at: new Date().toISOString(),
+  };
+  writeJsonAtomic(join(box.taskDir, TASK_WORKSPACES_DIR, `${acquired.key}.json`), record);
+}
+
+function recordRunWorkspaceRef(box: RunBox, acquired: AcquiredWorkspace, generation: number): void {
+  const ref: RunWorkspaceRef = {
+    dir: acquired.dir,
+    repo_root: acquired.repoRoot,
+    worktrees_root: acquired.worktreesRoot,
+    key: acquired.key,
+    branch: acquired.branch,
+    generation,
+  };
+  writeJsonAtomic(join(box.procDir, RUN_WORKSPACE_REF_FILE), ref);
+}
+
+export function readRunWorkspaceRef(box: RunBox): RunWorkspaceRef | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(box.procDir, RUN_WORKSPACE_REF_FILE), 'utf8')) as Partial<RunWorkspaceRef> | null;
+    if (
+      parsed && typeof parsed === 'object'
+      && typeof parsed.dir === 'string' && parsed.dir !== ''
+      && typeof parsed.repo_root === 'string' && parsed.repo_root !== ''
+      && typeof parsed.worktrees_root === 'string' && parsed.worktrees_root !== ''
+      && typeof parsed.key === 'string' && parsed.key !== ''
+      && typeof parsed.branch === 'string' && parsed.branch !== ''
+      && typeof parsed.generation === 'number' && Number.isSafeInteger(parsed.generation) && parsed.generation >= 0
+    ) {
+      return parsed as RunWorkspaceRef;
+    }
+  } catch {
+    // Absent or unreadable: caller falls back to legacy checkout resolution.
+  }
+  return null;
+}
+
+export function listTaskWorkspaceRecordFiles(taskDir: string): string[] {
+  const dir = join(taskDir, TASK_WORKSPACES_DIR);
+  try {
+    return readdirSync(dir)
+      .filter((name) => name.endsWith('.json') && !name.startsWith('.'))
+      .map((name) => join(dir, name));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+export function parseTaskWorkspaceRecord(rawText: string, expectedTaskId: string): TaskWorkspaceRecord {
+  const value: unknown = JSON.parse(rawText);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('工作区登记不是 JSON 对象');
+  }
+  const held = value as Partial<TaskWorkspaceRecord>;
+  if (held.task_id !== expectedTaskId) {
+    throw new Error(`工作区登记归属任务不符（期望 ${expectedTaskId}，实际 ${String(held.task_id)}）`);
+  }
+  const key = safeWorkspaceKey(held.key);
+  if (
+    typeof held.binding_key !== 'string' || held.binding_key === ''
+    || typeof held.repo_root !== 'string' || held.repo_root === ''
+    || typeof held.worktrees_root !== 'string' || held.worktrees_root === ''
+    || typeof held.dir !== 'string' || held.dir === ''
+    || typeof held.branch !== 'string' || held.branch === ''
+    || typeof held.generation !== 'number' || !Number.isSafeInteger(held.generation) || held.generation < 0
+  ) {
+    throw new Error('工作区登记缺少必填字段');
+  }
+  return {
+    version: 1,
+    task_id: held.task_id,
+    binding_key: held.binding_key,
+    key,
+    repo_root: held.repo_root,
+    worktrees_root: held.worktrees_root,
+    dir: held.dir,
+    branch: held.branch,
+    generation: held.generation,
+    recorded_at: typeof held.recorded_at === 'string' ? held.recorded_at : '',
+  };
+}
+
+function cleanLocalGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (GIT_REDIRECT_VARS.has(name.toUpperCase())) continue;
+    env[name] = value;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  return env;
+}
+
+function gitLocalStdout(dir: string, args: readonly string[]): string | null {
+  try {
+    const answer = spawnSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      maxBuffer: GIT_SAID_MAX,
+      timeout: GIT_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+      env: cleanLocalGitEnv(),
+    });
+    return answer.status === 0 ? (answer.stdout ?? '').trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+interface CloneLockRecord {
+  token: string;
+  pid: number;
+  at: number;
+}
+
+function parseCloneLock(text: string): CloneLockRecord | null {
+  try {
+    const value = JSON.parse(text) as Partial<CloneLockRecord> | null;
+    if (value && typeof value.token === 'string' && typeof value.pid === 'number' && typeof value.at === 'number') {
+      return { token: value.token, pid: value.pid, at: value.at };
+    }
+  } catch {
+    // Malformed lock file.
+  }
+  return null;
+}
+
+async function withCloneLock<T>(lockPath: string, work: () => Promise<T>): Promise<T> {
+  mkdirSync(dirname(lockPath), { recursive: true });
+  const token = `${process.pid}:${Date.now()}:${randomUUID()}`;
+  const deadline = Date.now() + GIT_TIMEOUT_MS;
+  for (;;) {
+    let created = false;
+    try {
+      writeFileSync(lockPath, `${JSON.stringify({ token, pid: process.pid, at: Date.now() })}\n`, { flag: 'wx', mode: 0o600 });
+      created = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if (created) {
+      try {
+        const readBack = parseCloneLock(readFileSync(lockPath, 'utf8'));
+        if (readBack?.token === token) break;
+      } catch {
+        // Retry if lock vanished.
+      }
+      await sleep(CLONE_LOCK_POLL_MS);
+      continue;
+    }
+    let raw: string | null = null;
+    try {
+      raw = readFileSync(lockPath, 'utf8');
+    } catch {
+      raw = null;
+    }
+    const held = raw === null ? null : parseCloneLock(raw);
+    const stale = held === null
+      || Date.now() - held.at >= CLONE_LOCK_STALE_MS
+      || (Number.isSafeInteger(held.pid) && held.pid > 0 && !isAlive(held.pid));
+    if (stale) {
+      try {
+        if (raw === null || readFileSync(lockPath, 'utf8') === raw) unlinkSync(lockPath);
+      } catch {
+        // Another contender already removed or replaced it.
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`等待受管仓库克隆锁超时（持有者 pid ${held.pid}）：这一轮没有开工`);
+    }
+    await sleep(CLONE_LOCK_POLL_MS);
+  }
+  try {
+    return await work();
+  } finally {
+    try {
+      const held = parseCloneLock(readFileSync(lockPath, 'utf8'));
+      if (held?.token === token) unlinkSync(lockPath);
+    } catch {
+      // Best-effort lock cleanup.
+    }
+  }
+}
+
+async function ensureManagedClone(
+  box: RunBox,
+  repoRoot: string,
+  key: string,
+  fetch: FetchTransport,
+  sourceUrl: string,
+  log: string,
+): Promise<{ repoRoot: string; baseCommit?: string } | string> {
+  return withCloneLock(`${repoRoot}.clone.lock`, async () => {
+    if (!existsSync(repoRoot)) {
+      const incoming = `${repoRoot}.incoming.${process.pid}.${Date.now()}`;
+      rmSync(incoming, { recursive: true, force: true });
+      const cloned = cloneWithMirror(box, fetch, incoming, false, log);
+      if (!cloned.ok) {
+        return CLONE_FAILED(sourceUrl, fetchTransportName(fetch), cloned.said);
+      }
+      if (!runGit(['config', 'user.email'], incoming, log)) runGit(['config', 'user.email', 'tycho@localhost'], incoming, log);
+      if (!runGit(['config', 'user.name'], incoming, log)) runGit(['config', 'user.name', 'tycho'], incoming, log);
+      try {
+        await renameWithRetry(incoming, repoRoot);
+      } catch {
+        rmSync(incoming, { recursive: true, force: true });
+        if (!existsSync(join(repoRoot, '.git'))) return EXISTING_UNUSABLE(sourceUrl);
+      }
+      return { repoRoot };
+    }
+    if (!existsSync(join(repoRoot, '.git'))) {
+      return EXISTING_UNUSABLE(sourceUrl);
+    }
+    // Check whether this workspace key already exists in the managed clone (worktree, metadata, or branch).
+    // Existing keys keep their recorded base/commits without re-fetching upstream; only brand-new
+    // keys refresh `origin` best-effort so a new thread starts from the latest upstream commit.
+    const worktreeRoot = join(repoRoot, '.git', 'tycho-worktrees');
+    const keyAlreadyKnown = existsSync(join(worktreeRoot, key))
+      || existsSync(join(worktreeRoot, '.meta', `${key}.json`))
+      || gitLocalStdout(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/tycho/thread/${key}`]) !== null;
+    if (keyAlreadyKnown) {
+      return { repoRoot };
+    }
+    let baseCommit: string | undefined;
+    if (runGit([...githubCredentialArgs(fetch), 'fetch', '--quiet', 'origin'], repoRoot, log, fetch.env)) {
+      const originHead = gitLocalStdout(repoRoot, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/HEAD^{commit}']);
+      if (originHead) {
+        baseCommit = originHead;
+      } else {
+        const defaultBranch = gitLocalStdout(repoRoot, ['symbolic-ref', '--short', '-q', 'HEAD']);
+        if (defaultBranch) {
+          const remoteTip = gitLocalStdout(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${defaultBranch}^{commit}`]);
+          if (remoteTip) baseCommit = remoteTip;
+        }
+      }
+    }
+    return { repoRoot, ...(baseCommit === undefined ? {} : { baseCommit }) };
+  });
+}
+
 // `githubEnv` is the host's one-time GitHub askpass environment for this round, when it has one
 // (node/watch.ts made it from the token the host delivered). It reaches the fetch and nothing
 // else here: this function is what a read-only round's code is prepared with, and the watch
@@ -536,6 +929,82 @@ export function prepareSource(box: RunBox, readOnly: boolean, githubEnv?: Record
   const repo = readOnly ? ownCheckout(box, source, log, fetch) : keptRepo(box, source, log, fetch, workdirRoot);
   if (typeof repo === 'string') return repo;
   return { cwd: repo.dir, check: readOnly ? repo.dir : null, folder: null };
+}
+
+// Async source preparation used by `node/watch.ts`. Switches ONLY new writable Git repository
+// bindings (carrying `snapshot/workspace.json` with `mode: 'thread_worktree'` and having no
+// pre-existing legacy checkout under `tasks/<task>/<binding_key>`) to `node/thread-worktree.ts`.
+// Legacy dirty checkouts, review/read-only rounds, folder sources, no-source rounds, and legacy
+// snapshots without `workspace.json` strictly keep their original paths.
+export async function prepareRunSource(
+  box: RunBox,
+  readOnly: boolean,
+  githubEnv?: Record<string, string>,
+  workdirRoot?: string,
+  lease?: { pid?: number; ttlMs?: number },
+): Promise<PreparedRunSource> {
+  const source = readSource(box);
+  if (typeof source === 'string') return source;
+  const log = join(box.runDir, 'repo.log');
+  if (source === null) {
+    const cwd = taskWorkDir(box, workdirRoot);
+    mkdirSync(cwd, { recursive: true });
+    return { cwd, check: null, folder: null };
+  }
+  if (source.kind === 'folder') {
+    const folder = folderDir(source.path, readOnly);
+    return typeof folder === 'string' ? folder : { cwd: folder.dir, check: null, folder: folder.dir };
+  }
+  const fetch = fetchTransportOf(source.url, githubEnv);
+  if (readOnly) {
+    const repo = ownCheckout(box, source, log, fetch);
+    return typeof repo === 'string' ? repo : { cwd: repo.dir, check: repo.dir, folder: null };
+  }
+  // Strict legacy protection: an existing checkout at `tasks/<task>/<binding_key>` (including
+  // uncommitted or untracked work) always stays in place and is never migrated or touched.
+  const legacyDir = keptDirOf(box, source, workdirRoot);
+  if (existsSync(legacyDir)) {
+    const repo = keptRepo(box, source, log, fetch, workdirRoot);
+    return typeof repo === 'string' ? repo : { cwd: repo.dir, check: null, folder: null };
+  }
+  const spec = readWorkspaceSpec(box);
+  if (typeof spec === 'string') return spec;
+  if (spec === null) {
+    const repo = keptRepo(box, source, log, fetch, workdirRoot);
+    return typeof repo === 'string' ? repo : { cwd: repo.dir, check: null, folder: null };
+  }
+  if (spec.binding_key !== source.binding_key) {
+    return WORKSPACE_BROKEN(`工作区绑定键 ${spec.binding_key} 与来源绑定键 ${source.binding_key} 不一致`);
+  }
+  const repoRoot = managedRepoRootOf(box, spec.auth_domain, fetch, workdirRoot);
+  const ensured = await ensureManagedClone(box, repoRoot, spec.key, fetch, source.url, log);
+  if (typeof ensured === 'string') return ensured;
+  let acquired: AcquiredWorkspace;
+  try {
+    acquired = await acquireWorkspace(
+      {
+        repoRoot: ensured.repoRoot,
+        key: spec.key,
+        generation: spec.generation,
+        ...(ensured.baseCommit === undefined ? {} : { baseCommit: ensured.baseCommit }),
+      },
+      {
+        owner: `${box.taskId}/${box.runId}`,
+        pid: lease?.pid ?? process.pid,
+        ...(lease?.ttlMs === undefined ? {} : { ttlMs: lease.ttlMs }),
+      },
+    );
+  } catch (error) {
+    return (error as Error).message;
+  }
+  try {
+    recordTaskWorkspace(box, source.binding_key, acquired, spec.generation);
+    recordRunWorkspaceRef(box, acquired, spec.generation);
+  } catch (error) {
+    await releaseWorkspace(acquired, { mode: 'keep' }).catch(() => {});
+    return `记录受管工作区指针失败：${(error as Error).message}：这一轮没有开工`;
+  }
+  return { cwd: acquired.dir, check: null, folder: null, workspace: acquired };
 }
 
 // Why this round did not start (its code could not be prepared, or its Worker could not be
