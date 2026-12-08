@@ -321,7 +321,7 @@ test('pinned paths and outgoing links resolve against the historical commit afte
 test('a pinned citation reads the requested revision even when the current index no longer lists that page', async () => {
   const { reads } = open('#/wiki?vault=' + VAULT_ID + '&page=retired-page&commit=abcdef0', call => {
     if (call.path === '/api/wiki') return {vaults:[baseVault()], projects:[]};
-    if (call.path.endsWith('/pages')) return { pages:pagesFixture };
+    if (call.path.endsWith('/pages')) throw new Error('当前目录不可用');
     if (call.path.includes('/page?')) return { ...pagesFixture[0], title:'固定版本', body:'历史正文', backlinks:[], links:[] };
     return undefined;
   });

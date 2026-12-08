@@ -289,7 +289,7 @@ export default function V1InboxPage() {
     ) : (
       <V1Empty
         icon={<Inbox className="size-7" strokeWidth={1.4} />}
-        title={t(selectedParam && !pending ? 'w2.missing' : 'v1b3.inbox.selectPrompt')}
+        title={t(!selectedParam ? 'v1b3.inbox.selectPrompt' : pending ? 'common.loading' : problem ? 'w2.loadError' : 'w2.missing')}
         className="my-auto"
       />
     );

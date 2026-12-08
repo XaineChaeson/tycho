@@ -345,3 +345,12 @@ test('outbox unknown indeterminate state displays anti-duplicate-send guard, bre
   expect(screen.queryByRole('button', { name: '重新发送' })).toBeNull();
   expect(screen.getByRole('button', { name: '二次强制补发' })).toBeInTheDocument();
 });
+
+test('an unreadable decision inbox preserves the deep link without declaring the card missing', async () => {
+  open('#/inbox?item=decision:card-1', call => {
+    if (call.path === '/api/approvals') throw new Error('收件箱暂时不可用');
+    return undefined;
+  });
+  await screen.findByText(/收件箱暂时不可用/);
+  expect(screen.queryByText('找不到链接指定的条目')).toBeNull();
+});

@@ -239,6 +239,8 @@ function V1WikiWorkspace({
   const rawTab = params.get('tab');
   const activeTab: WikiTabId = rawTab === 'audit' || rawTab === 'access' || rawTab === 'patrol' ? rawTab : 'docs';
   const selectedPageId = params.get('page');
+  const commit = params.get('commit');
+  const needsCurrentIndex = activeTab === 'docs' && !(commit && selectedPageId);
 
   const pagesQuery = useQuery({
     queryKey: [PAGE, 'v1-wiki-pages', selectedVault?.id ?? ''],
@@ -369,11 +371,11 @@ function V1WikiWorkspace({
 
       {/* Main Workspace Body */}
       {(wikiError || pagesQuery.error) && <p role="alert" className="px-4 py-2 text-xs">{t((wikiError && wikiPage) || pagesQuery.data ? 'w2.stale' : 'w2.loadError')} · {String(wikiError || pagesQuery.error)}</p>}
-      {wikiPending || (activeTab === 'docs' && selectedVault && pagesQuery.isPending) ? (
+      {wikiPending || (needsCurrentIndex && selectedVault && pagesQuery.isPending) ? (
         <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-xs text-[var(--fg-tertiary)]">
           {t('common.loading')}
         </div>
-      ) : (wikiError && !wikiPage) || (activeTab === 'docs' && pagesQuery.error && !pagesQuery.data) ? null : !selectedVault && vaultParam ? <V1Empty title={t('w2.missing')} /> : !selectedVault ? (
+      ) : (wikiError && !wikiPage) || (needsCurrentIndex && pagesQuery.error && !pagesQuery.data) ? null : !selectedVault && vaultParam ? <V1Empty title={t('w2.missing')} /> : !selectedVault ? (
         <V1Empty
           icon={<BookOpen className="size-7" strokeWidth={1.4} />}
           title={t('v1b3.wiki.emptyVaultTitle')}
@@ -391,7 +393,7 @@ function V1WikiWorkspace({
           vault={selectedVault}
           pages={pagesQuery.data ?? []}
           selectedPageId={selectedPageId}
-          commit={params.get('commit')}
+          commit={commit}
           agentId={agentId}
           agentNames={agentNames}
           onSelectPage={(pageId) => updateParams({ page: pageId })}

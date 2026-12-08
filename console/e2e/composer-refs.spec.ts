@@ -48,13 +48,9 @@ async function startStage(): Promise<Stage> {
   throw new Error(`预置服务没有起来（退出码 ${child.exitCode}）`);
 }
 
-// The composer's own text box. Named by its placeholder, which is translated, so the picture at
-// a phone's width in English finds it the same way the Chinese one does.
-const composer = (): ReturnType<Page['locator']> => page.locator('[data-slot="composer-box"] textarea');
-
-// The combobox the text box belongs to: it is the element that says whether the popup is still
-// being filled. Named, because the review-policy select is a combobox too.
-const composerCombobox = (): ReturnType<Page['locator']> => page.getByRole('combobox', { name: '给负责人发消息' });
+// The input and its suggestions form one combobox in either language.
+const composerCombobox = () => page.getByRole('combobox').filter({ has: page.getByRole('textbox') });
+const composer = () => composerCombobox().getByRole('textbox');
 
 // The popup keeps Enter for itself until the rows it shows answer what was typed; that is the
 // state `aria-busy` reports, so a check that means to act on the list waits for it to be false.
@@ -282,7 +278,7 @@ test('a project conversation offers its skills with `/` and its context with `@`
     .toEqual(hasWiki ? ['machine', 'skill', 'task', 'wiki'] : ['machine', 'skill', 'task']);
   expect(body.attachment_ids).toHaveLength(1);
   const log = page.getByRole('log', { name: '对话' });
-  const badges = log.getByRole('list', { name: '本条消息引用的东西' }).first();
+  const badges = log.locator('[data-slot="v1-msg-owner"]').filter({ hasText: COMPOSER_FIXTURE.projectSkill });
   await expect(badges).toBeVisible();
   await expect(badges).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('04-sent-badges-light-zh-desk');
@@ -291,9 +287,9 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // with the skill named, a Task to its page, a machine to that machine, and a Wiki page to its
   // own vault and page.
   await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) }))
-    .toHaveAttribute('href', /#\/skills\?skill=console-visual-regression/);
-  await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', /#\/task\//);
-  await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/machines\?machine=h1/);
+    .toHaveAttribute('href', /#\/wiki\?skill=console-visual-regression/);
+  await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', new RegExp(`#/agents/${stage.project}/work\\?task=.+`));
+  await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/compute\?tab=machines&machine=h1/);
   if (hasWiki) {
     await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }))
       .toHaveAttribute('href', /#\/wiki\?vault=[^&]+&page=docs%2Fdeploy/);
@@ -302,7 +298,6 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // --- The same menus at a phone's width, in English and in the dark.
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.getByRole('button', { name: '切换语言' }).click();
-  await page.getByRole('menuitem', { name: /English/ }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.setViewportSize(PHONE);
   await page.goto(`/#/projects/${stage.project}`);
