@@ -794,3 +794,37 @@ test('confirmMachineRetained records external retention in change table without 
   const afterDest = await app.send('POST', '/api/machines/shared-box-1/retained', {});
   assert.equal(afterDest.status, 400);
 });
+
+test('pool provider_binding persists cleanly, redacts secretRef in responses and audit, and validates malformed patches', async (t) => {
+  const app = await consoleApp(t);
+  const secret = 'vault://node-pool-secret-999';
+  const made = await app.send('POST', '/api/pools', {
+    id: 'bound-pool',
+    name: 'Bound Pool',
+    provider_binding: { kind: 'custom-vendor', config: { region: 'cn-hz' }, secret_ref: secret },
+  });
+  assert.equal(made.status, 201);
+  const madeText = await made.text();
+  assert.equal(madeText.includes(secret), false);
+  const madeBody = JSON.parse(madeText) as {
+    pool: { provider: { status: string; kind: string; has_secret: boolean; config_keys: string[] } };
+  };
+  assert.equal(madeBody.pool.provider.status, 'unsupported_kind');
+  assert.equal(madeBody.pool.provider.kind, 'custom-vendor');
+  assert.equal(madeBody.pool.provider.has_secret, true);
+  assert.deepEqual(madeBody.pool.provider.config_keys, ['region']);
+
+  // Clearing provider_binding via PUT returns `unconfigured`.
+  const cleared = await app.send('PUT', '/api/pools/bound-pool', { provider_binding: null });
+  assert.equal(cleared.status, 200);
+  const clearedBody = await cleared.json() as { pool: { provider: { status: string; has_secret: boolean } } };
+  assert.equal(clearedBody.pool.provider.status, 'unconfigured');
+  assert.equal(clearedBody.pool.provider.has_secret, false);
+
+  // Invalid kind rejected with 400 without echoing secret.
+  const invalid = await app.send('PUT', '/api/pools/bound-pool', {
+    provider_binding: { kind: 'INVALID KIND', secret_ref: secret },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.text()).includes(secret), false);
+});

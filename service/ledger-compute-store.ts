@@ -51,7 +51,11 @@ CREATE TABLE IF NOT EXISTS compute_operation (
   updated_at TEXT NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_operation_open_resource
-  ON compute_operation(resource_uid) WHERE ${openOperation};`;
+  ON compute_operation(resource_uid) WHERE ${openOperation};
+CREATE INDEX IF NOT EXISTS idx_compute_instance_pool
+  ON compute_instance(pool_id);
+CREATE INDEX IF NOT EXISTS idx_compute_operation_pool_created
+  ON compute_operation(pool_id, created_at, id);`;
 
 export function ensureComputePoolSchema(db: DatabaseSync): void {
   withWriteTransaction(db, () => db.exec(COMPUTE_POOL_TABLES_AND_INDEXES_DDL));
@@ -80,45 +84,95 @@ function assertSameIntent(saved: ComputeOperationRecord, next: ComputeOperationR
   }
 }
 
+export type ComputeStoreDb = DatabaseSync | { readonly sqlite: DatabaseSync };
+
+export interface LedgerComputePoolStoreOptions {
+  // Optional outer write wrapper (e.g. ledger's degraded-mode + `db.transaction` guard).
+  readonly write?: <T>(fn: () => T) => T;
+}
+
 export interface LedgerComputePoolStore extends ComputePoolStore {
   writeOperation(record: ComputeOperationRecord): ComputeOperationRecord;
   // Call after the provider returns, with the observation and terminal decision from the engine.
   settleOperation(instance: ComputeInstanceRecord, terminal: ComputeOperationRecord): ComputeOperationRecord;
+  // Runs synchronous store mutations inside a single SQLite write transaction (or nested SAVEPOINT).
+  transact<T>(fn: () => T): T;
 }
 
-export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoolStore {
-  const getInstance = db.prepare(`SELECT ${instanceColumns} FROM compute_instance WHERE resource_uid = ?`);
-  const getOperation = db.prepare(`SELECT ${operationColumns} FROM compute_operation WHERE id = ?`);
-  const getOpen = db.prepare(`SELECT id FROM compute_operation WHERE resource_uid = ? AND ${openOperation}`);
-  const putInstance = db.prepare(`INSERT INTO compute_instance
-    (resource_uid, pool_id, machine_uid, state, revision, last_idle_at, observed_at, needs_verification, verification_reason)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(resource_uid) DO UPDATE SET pool_id = excluded.pool_id, machine_uid = excluded.machine_uid,
-      state = excluded.state, revision = excluded.revision, last_idle_at = excluded.last_idle_at,
-      observed_at = excluded.observed_at, needs_verification = excluded.needs_verification,
-      verification_reason = excluded.verification_reason`);
-  const putOperation = db.prepare(`INSERT INTO compute_operation
-    (id, pool_id, resource_uid, expected_revision, action, state, intent_hash, provider_op_ref, reason, next_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET state = excluded.state, provider_op_ref = excluded.provider_op_ref,
-      reason = excluded.reason, next_at = excluded.next_at, updated_at = excluded.updated_at
-    RETURNING ${operationColumns}`);
+type PreparedStatements = {
+  readonly getInstance: ReturnType<DatabaseSync['prepare']>;
+  readonly getOperation: ReturnType<DatabaseSync['prepare']>;
+  readonly getOpen: ReturnType<DatabaseSync['prepare']>;
+  readonly putInstance: ReturnType<DatabaseSync['prepare']>;
+  readonly putOperation: ReturnType<DatabaseSync['prepare']>;
+};
+
+function prepareStatements(conn: DatabaseSync): PreparedStatements {
+  return {
+    getInstance: conn.prepare(`SELECT ${instanceColumns} FROM compute_instance WHERE resource_uid = ?`),
+    getOperation: conn.prepare(`SELECT ${operationColumns} FROM compute_operation WHERE id = ?`),
+    getOpen: conn.prepare(`SELECT id FROM compute_operation WHERE resource_uid = ? AND ${openOperation}`),
+    putInstance: conn.prepare(`INSERT INTO compute_instance
+      (resource_uid, pool_id, machine_uid, state, revision, last_idle_at, observed_at, needs_verification, verification_reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(resource_uid) DO UPDATE SET pool_id = excluded.pool_id, machine_uid = excluded.machine_uid,
+        state = excluded.state, revision = excluded.revision, last_idle_at = excluded.last_idle_at,
+        observed_at = excluded.observed_at, needs_verification = excluded.needs_verification,
+        verification_reason = excluded.verification_reason`),
+    putOperation: conn.prepare(`INSERT INTO compute_operation
+      (id, pool_id, resource_uid, expected_revision, action, state, intent_hash, provider_op_ref, reason, next_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET state = excluded.state, provider_op_ref = excluded.provider_op_ref,
+        reason = excluded.reason, next_at = excluded.next_at, updated_at = excluded.updated_at
+      RETURNING ${operationColumns}`),
+  };
+}
+
+export function createLedgerComputePoolStore(
+  source: ComputeStoreDb,
+  options: LedgerComputePoolStoreOptions = {},
+): LedgerComputePoolStore {
+  // `Db.reopen()` closes the previous `DatabaseSync` and swaps `db.sqlite`. Rebinding lazily
+  // against the live connection drops closed handles immediately with zero stale statements.
+  const liveDb = (): DatabaseSync => ('sqlite' in source ? source.sqlite : source);
+  let boundConn: DatabaseSync | null = null;
+  let boundStmts: PreparedStatements | null = null;
+
+  const statements = (): { conn: DatabaseSync; stmts: PreparedStatements } => {
+    const conn = liveDb();
+    if (conn !== boundConn || boundStmts === null) {
+      boundConn = conn;
+      boundStmts = prepareStatements(conn);
+    }
+    return { conn, stmts: boundStmts };
+  };
+
+  const runWrite = <T>(fn: () => T): T => {
+    const conn = liveDb();
+    if (options.write && !conn.isTransaction) {
+      return options.write(() => withWriteTransaction(liveDb(), fn));
+    }
+    return withWriteTransaction(conn, fn);
+  };
 
   function readInstance(uid: string): ComputeInstanceRecord | null {
-    const row = getInstance.get(uid) as InstanceRow | undefined;
+    const row = statements().stmts.getInstance.get(uid) as InstanceRow | undefined;
     return row ? instanceFromRow(row) : null;
   }
   function readOperation(id: string): ComputeOperationRecord | null {
-    const row = getOperation.get(id) as unknown as ComputeOperationRecord | undefined;
+    const row = statements().stmts.getOperation.get(id) as unknown as ComputeOperationRecord | undefined;
     return row ? { ...row } : null;
   }
-  function writeInstance(r: ComputeInstanceRecord): void {
-    putInstance.run(r.resourceUid, r.poolId, r.machineUid, r.state, r.revision,
+  function persistInstance(r: ComputeInstanceRecord): void {
+    statements().stmts.putInstance.run(r.resourceUid, r.poolId, r.machineUid, r.state, r.revision,
       r.lastIdleAt == null ? null : utcInstant(r.lastIdleAt, 'lastIdleAt'), utcInstant(r.observedAt, 'observedAt'),
       Number(r.needsVerification), r.verificationReason ?? null);
   }
+  function writeInstance(r: ComputeInstanceRecord): void {
+    runWrite(() => persistInstance(r));
+  }
   function persistOperation(r: ComputeOperationRecord): ComputeOperationRecord {
-    const row = putOperation.get(r.id, r.poolId, r.resourceUid, r.expectedRevision, r.action, r.state,
+    const row = statements().stmts.putOperation.get(r.id, r.poolId, r.resourceUid, r.expectedRevision, r.action, r.state,
       r.intentHash, r.providerOpRef ?? null, r.reason ?? null, r.nextAt == null ? null : utcInstant(r.nextAt, 'nextAt'),
       utcInstant(r.createdAt, 'createdAt'), utcInstant(r.updatedAt, 'updatedAt')) as unknown as ComputeOperationRecord;
     return { ...row };
@@ -128,15 +182,18 @@ export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoo
     readInstance,
     readOperation,
     writeInstance,
+    transact: runWrite,
     listInstances(poolId) {
+      const conn = liveDb();
       const rows = poolId === undefined
-        ? db.prepare(`SELECT ${instanceColumns} FROM compute_instance`).all()
-        : db.prepare(`SELECT ${instanceColumns} FROM compute_instance WHERE pool_id = ?`).all(poolId);
+        ? conn.prepare(`SELECT ${instanceColumns} FROM compute_instance`).all()
+        : conn.prepare(`SELECT ${instanceColumns} FROM compute_instance WHERE pool_id = ?`).all(poolId);
       // The reference port orders opaque Unicode ids with localeCompare, unlike SQLite BINARY/NOCASE.
       return (rows as InstanceRow[]).map(instanceFromRow)
         .sort((a, b) => a.poolId.localeCompare(b.poolId) || a.resourceUid.localeCompare(b.resourceUid));
     },
     listOperations(query: ComputeOperationQuery = {}) {
+      const conn = liveDb();
       const predicates: string[] = [];
       const params: string[] = [];
       if (query.poolId !== undefined) {
@@ -149,19 +206,19 @@ export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoo
       }
       if (query.openOnly) predicates.push(openOperation);
       const where = predicates.length ? ` WHERE ${predicates.join(' AND ')}` : '';
-      const rows = db.prepare(`SELECT ${operationColumns} FROM compute_operation${where}`).all(...params);
+      const rows = conn.prepare(`SELECT ${operationColumns} FROM compute_operation${where}`).all(...params);
       return (rows as unknown as ComputeOperationRecord[]).map(row => ({ ...row }))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     },
     writeOperation(record) {
-      return withWriteTransaction(db, () => {
+      return runWrite(() => {
         const saved = readOperation(record.id);
         if (saved) {
           assertSameIntent(saved, record);
           // Replaying the original request must never rewind an acknowledgement or a final result.
           if (record.state === 'queued' || isTerminalComputeOpState(saved.state)) return saved;
         } else if (isOpenComputeOpState(record.state)) {
-          const open = getOpen.get(record.resourceUid);
+          const open = statements().stmts.getOpen.get(record.resourceUid);
           if (open) throw new ComputePoolError('OPERATION_IN_FLIGHT', 'resource already has an unresolved operation',
             { resourceUid: record.resourceUid, operationId: open.id });
         }
@@ -169,7 +226,7 @@ export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoo
       });
     },
     settleOperation(instance, terminal) {
-      return withWriteTransaction(db, () => {
+      return runWrite(() => {
         if (!isTerminalComputeOpState(terminal.state) || terminal.resourceUid !== instance.resourceUid
           || terminal.poolId !== instance.poolId) {
           throw invalidComputeInput('settlement requires a terminal operation for the supplied instance');
@@ -183,7 +240,7 @@ export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoo
         const current = readInstance(saved.resourceUid);
         if (!current) throw new ComputePoolError('RESOURCE_NOT_FOUND', 'compute instance is missing', { resourceUid: saved.resourceUid });
         if (current.poolId !== saved.poolId) throw invalidComputeInput('compute instance belongs to another pool');
-        if (current.revision !== saved.expectedRevision) {
+        if (terminal.state === 'confirmed' && current.revision !== saved.expectedRevision) {
           throw new ComputePoolError('REVISION_CONFLICT', 'compute instance revision changed', {
             resourceUid: current.resourceUid, expectedRevision: saved.expectedRevision, actualRevision: current.revision,
           });
@@ -191,7 +248,7 @@ export function createLedgerComputePoolStore(db: DatabaseSync): LedgerComputePoo
         if (instance.revision !== current.revision + Number(instance.state !== current.state)) {
           throw invalidComputeInput('a state change must advance the instance revision exactly once');
         }
-        writeInstance(instance);
+        persistInstance(instance);
         return persistOperation(terminal);
       });
     },

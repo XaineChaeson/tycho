@@ -71,7 +71,7 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   ],
   setting: () => [],
 };
-const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'router_template', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'wiki_commit', 'consolidation_attempt', 'skill_source']);
+const serviceTables = new Set(['account', 'machine_login', 'machine_login_refusal', 'login_state', 'node_pool', 'compute_instance', 'compute_operation', 'router_template', 'front_desk', 'im_group_context', 'wiki_vault', 'wiki_page', 'wiki_commit', 'consolidation_attempt', 'skill_source']);
 
 function agentKeyProjects(expr: string): readonly string[] {
   return [

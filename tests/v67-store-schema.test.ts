@@ -240,10 +240,10 @@ function spliceColumnFragment(tableSql: string, fragment: string): string {
   return `${tableSql.slice(0, closing).trimEnd()},\n${fragment}\n)`;
 }
 
-test('schema-v66.sql loads as a valid v66 ledger and upgrades via Db to match a fresh v67 Db', (t) => {
+test('schema-v66.sql loads as a valid v66 ledger and upgrades via Db to match a fresh latest Db', (t) => {
   assert.equal(V66_SCHEMA_VERSION, 66);
   assert.equal(V67_SCHEMA_VERSION, 67);
-  assert.equal(SCHEMA_VERSION, V67_SCHEMA_VERSION);
+  assert.ok(SCHEMA_VERSION >= V67_SCHEMA_VERSION);
 
   const dir = mkdtempSync(join(tmpdir(), 'tycho-v66-check-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -269,7 +269,7 @@ test('schema-v66.sql loads as a valid v66 ledger and upgrades via Db to match a 
 
   const upgradedDb = new Db(snapshotPath, false, {}, { log: () => {} });
   upgradedDb.close();
-  assert.equal(verifySnapshot(snapshotPath).get('schema_version'), '67');
+  assert.equal(verifySnapshot(snapshotPath).get('schema_version'), String(SCHEMA_VERSION));
 
   using freshConn = new DatabaseSync(freshPath, { readOnly: true });
   using upgradedRead = new DatabaseSync(snapshotPath, { readOnly: true });

@@ -12,6 +12,25 @@ import { codeCheckAdopted, type CodeCheck } from '../shared/historical-run.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { createNodePools, poolAllowedForProject, verifyPoolTokenHash } from './node-pools.ts';
+import { DEFAULT_IDLE_PARK_MS } from '../shared/compute-provider.ts';
+import {
+  createComputePool,
+  type ComputePool,
+  type ComputePoolGuardFacts,
+} from './compute-pool.ts';
+import {
+  computeProviderRegistry,
+  type ComputeProviderRegistry,
+} from './compute-providers.ts';
+import {
+  createPoolProviderResolver,
+  inspectPoolProvider,
+  type PoolProviderDiagnostic,
+} from './compute-provider-factory.ts';
+import {
+  createLedgerComputePoolStore,
+  type LedgerComputePoolStore,
+} from './ledger-compute-store.ts';
 import {
   isNodeTransport,
   matchesLabels,
@@ -1167,6 +1186,14 @@ export interface LedgerOptions {
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
   sourceFailoverAvailable?: (task: TaskRow, loginId: string, poolId: string, failedMachineUid: string) => boolean;
+  // Optional compute-pool provider registry and guard tuning (Wave 3B-b). Defaults to the
+  // process-wide `computeProviderRegistry` and `DEFAULT_IDLE_PARK_MS`.
+  computeProviders?: ComputeProviderRegistry;
+  computeIdleParkMs?: number;
+  computeScheduledWakeLookaheadMs?: number | (() => number);
+  // Optional live node occupancy hook (wired by `service/main.ts` from connected node reports)
+  // so active reported runs and unreleased bounded-output spools also block park/destroy.
+  computeLiveMachineFacts?: (machineId: string) => { aliveRuns: number; pendingOutputs: number } | null;
 }
 
 // §2: what a restored backup left for the owner to go through, until confirmed.
@@ -1737,6 +1764,153 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       }
     },
   });
+  const DEFAULT_SCHEDULED_WAKE_LOOKAHEAD_MS = 15 * 60 * 1000;
+  const computeStore: LedgerComputePoolStore = createLedgerComputePoolStore(db, { write });
+  const computeProviders = options.computeProviders ?? computeProviderRegistry;
+  const computeProviderResolver = createPoolProviderResolver({
+    getBindingRaw: (poolId) => nodePools.getPoolProviderBindingRaw(poolId),
+    registry: computeProviders,
+  });
+
+  // Authoritative occupancy probe for both `requestPark` and `requestDestroy` (Wave 3B-b).
+  // Reads only narrow indexed ledger columns (never `run.snapshot_json`), combines optional live
+  // node reports when connected, and fails closed (`null` -> `guard_facts_unavailable`) on any
+  // missing/mismatched linkage or unreadable store.
+  function computeGuardFacts(input: { poolId: string; resourceUid: string }): ComputePoolGuardFacts | null {
+    if (!db.isOpen) return null;
+    const instance = computeStore.readInstance(input.resourceUid);
+    if (!instance || instance.poolId !== input.poolId) return null;
+
+    const machine = instance.machineUid === null
+      ? undefined
+      : db.get<{ id: string; uid: string; pool_id: string | null; evidence_at: string | null }>(
+          'SELECT id, uid, pool_id, evidence_at FROM machine WHERE uid = ?',
+          instance.machineUid,
+        );
+    if (machine && machine.pool_id !== null && machine.pool_id !== input.poolId) return null;
+
+    const machineId = machine?.id ?? null;
+    let activeRuns = 0;
+    let unfinishedDependentWork = 0;
+    let pendingOutputs = 0;
+
+    if (machineId !== null) {
+      activeRuns = db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM run WHERE machine_id = ? AND state != 'ended'`,
+        machineId,
+      )?.n ?? 0;
+
+      // Distinct non-ended tasks whose latest run ran on this machine or that are pinned to it.
+      unfinishedDependentWork += db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM task t
+         WHERE t.state NOT IN ('done', 'abandoned')
+           AND (
+             t.machine_id = ?
+             OR (
+               SELECT r.machine_id FROM run r
+               WHERE r.task_id = t.id AND r.machine_id IS NOT NULL
+               ORDER BY r.rowid DESC LIMIT 1
+             ) = ?
+           )`,
+        machineId,
+        machineId,
+      )?.n ?? 0;
+
+      // Unread lost runs (unless evidence was confirmed or output already reached final disposition)
+      // plus any ended run whose capture_result_json is held / lacks a terminal disposition.
+      pendingOutputs += db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM run
+         WHERE machine_id = ? AND state = 'ended'
+           AND (
+             (exit_kind = 'lost' AND ? IS NULL AND (
+               capture_result_json IS NULL
+               OR NOT json_valid(capture_result_json)
+               OR COALESCE(json_extract(capture_result_json, '$.disposition'), '') NOT IN ('adopted', 'not_adopted')
+             ))
+             OR (
+               capture_result_json IS NOT NULL AND (
+                 NOT json_valid(capture_result_json)
+                 OR COALESCE(json_extract(capture_result_json, '$.disposition'), '') NOT IN ('adopted', 'not_adopted')
+               )
+             )
+           )`,
+        machineId,
+        machine?.evidence_at ?? null,
+      )?.n ?? 0;
+
+      const live = options.computeLiveMachineFacts?.(machineId);
+      if (live) {
+        activeRuns = Math.max(activeRuns, live.aliveRuns);
+        pendingOutputs += live.pendingOutputs;
+      }
+    }
+
+    if (instance.machineUid !== null) {
+      // Open or live remote Router / Domain Lead sessions hosted on this machine.
+      unfinishedDependentWork += db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM router_context
+         WHERE host_machine_uid = ? AND (state = 'open' OR live_at IS NOT NULL)`,
+        instance.machineUid,
+      )?.n ?? 0;
+    }
+
+    const nowMs = (options.clock ?? Date.now)();
+    const rawLookahead = typeof options.computeScheduledWakeLookaheadMs === 'function'
+      ? options.computeScheduledWakeLookaheadMs()
+      : (options.computeScheduledWakeLookaheadMs ?? DEFAULT_SCHEDULED_WAKE_LOOKAHEAD_MS);
+    const lookaheadMs = Number.isFinite(rawLookahead) && rawLookahead >= 0 ? rawLookahead : DEFAULT_SCHEDULED_WAKE_LOOKAHEAD_MS;
+    const lookaheadIso = new Date(nowMs + lookaheadMs).toISOString();
+
+    const scheduledWakes = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM task t
+       WHERE (
+         (t.state = 'queued' AND (t.wake_at IS NULL OR t.wake_at <= ?))
+         OR (t.state = 'waiting_timer' AND t.wake_at IS NOT NULL AND t.wake_at <= ?)
+       )
+         AND (
+           t.pool_id = ?
+           OR (? IS NOT NULL AND (t.machine_id = ? OR t.prefer_machine_id = ?))
+           OR (t.pool_id IS NULL AND t.machine_id IS NULL AND t.lead_id IN (
+             SELECT id FROM project_lead WHERE default_pool_id = ?
+           ))
+         )`,
+      lookaheadIso,
+      lookaheadIso,
+      input.poolId,
+      machineId,
+      machineId,
+      machineId,
+      input.poolId,
+    )?.n ?? 0;
+
+    return {
+      activeRuns,
+      unfinishedDependentWork,
+      pendingOutputs,
+      scheduledWakes,
+    };
+  }
+
+  const computePool: ComputePool = createComputePool({
+    store: computeStore,
+    providerFor: computeProviderResolver.providerFor,
+    describeProvider: computeProviderResolver.inspect,
+    parkGuardFacts: computeGuardFacts,
+    now: options.clock ?? Date.now,
+    idleParkMs: options.computeIdleParkMs ?? DEFAULT_IDLE_PARK_MS,
+  });
+
+  function describePoolProvider(poolId: string): PoolProviderDiagnostic {
+    return computeProviderResolver.inspect(poolId);
+  }
+
+  function describePoolProviders(): Map<string, PoolProviderDiagnostic> {
+    const out = new Map<string, PoolProviderDiagnostic>();
+    for (const [poolId, raw] of nodePools.listProviderBindingsRaw()) {
+      out.set(poolId, inspectPoolProvider(raw, computeProviders));
+    }
+    return out;
+  }
   const adapterDefaultTiers = (executor: string): Record<string, Tier> | undefined =>
     (Object.hasOwn(ADAPTERS, executor) ? ownLoginTiersOf(ADAPTERS[executor]!) : undefined);
   // Single authoritative boundary resolving per-tier inheritance for managed accounts,
@@ -4278,6 +4452,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     consolidation,
     skillSources,
     nodePools,
+    computeStore,
+    computePool,
+    computeGuardFacts,
+    describePoolProvider,
+    describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
 
     // Effective delivery grants for a project or a domain lead.

@@ -1443,7 +1443,7 @@ async function convergeVaults(
   return { entries: [...entries.values()], openedLedger: true };
 }
 
-// A run converges once the ledger is at v66 or any newer schema this binary supports (such as v67):
+// A run converges once the ledger is at v66 or any newer schema this binary supports (such as v67/v68):
 // the pointers it converges live in the post-v66 shape, and the commits it looks for are the ones
 // this step wrote to `wiki_commit`. Read after the step, so an earlier run's commits are found too
 // — which is what lets a rerun finish a convergence the process was interrupted in.
@@ -1579,7 +1579,7 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
   report.accounting.original = ledger.proposals.length;
   const parsedVersion = parseSchemaVersion(ledger.schemaVersion);
   if (isPostV66Supported(ledger.schemaVersion, ledger.supportedSchemaVersion)) {
-    // Already at v66 or a newer supported schema (e.g. v67): the only work left is a convergence an
+    // Already at v66 or a newer supported schema (e.g. v67/v68): the only work left is a convergence an
     // earlier run was interrupted in. It writes nothing when everything agrees, and the ledger's
     // actual on-disk version is the fact the operator reads either way.
     const convergedResult = execute
@@ -1766,7 +1766,7 @@ async function migrateV66(options: V66MigrationOptions, execute: boolean): Promi
     : { log: options.log });
   db.close();
   // The schema switch is done and the commits are made and verified; re-read the actual ledger
-  // version on disk (e.g. v67 when running on a v67 binary) and converge every vault's page index
+  // version on disk (e.g. v68 when running on a v68 binary) and converge every vault's page index
   // and published pointers (`convergeVaults`).
   const after = await readStoppedLedger(dbPath);
   const convergedResult = await convergeAfterStep(options, root, after);

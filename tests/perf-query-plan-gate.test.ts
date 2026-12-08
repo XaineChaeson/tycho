@@ -185,6 +185,27 @@ test('hot SQL queries use covering/targeted indexes and never full-scan run, cha
       expectedIndex: 'router_call_by_project',
       forbiddenScan: /\bSCAN router_call\b/,
     },
+    {
+      name: 'compute_instance by pool',
+      sql: `SELECT * FROM compute_instance WHERE pool_id = ?`,
+      params: ['gate-pool'],
+      expectedIndex: 'idx_compute_instance_pool',
+      forbiddenScan: /\bSCAN compute_instance\b/,
+    },
+    {
+      name: 'compute_operation open by resource',
+      sql: `SELECT id FROM compute_operation WHERE resource_uid = ? AND state IN ('queued', 'pending', 'unknown')`,
+      params: ['res-1'],
+      expectedIndex: 'idx_compute_operation_open_resource',
+      forbiddenScan: /\bSCAN compute_operation\b/,
+    },
+    {
+      name: 'compute_operation by pool',
+      sql: `SELECT * FROM compute_operation WHERE pool_id = ? ORDER BY created_at, id`,
+      params: ['gate-pool'],
+      expectedIndex: 'idx_compute_operation_pool_created',
+      forbiddenScan: /\bSCAN compute_operation\b/,
+    },
   ];
 
   for (const check of targetedChecks) {

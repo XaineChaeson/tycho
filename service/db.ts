@@ -23,11 +23,21 @@ import {
   V67_TABLES_AND_INDEXES_DDL,
   applyV67Migration,
 } from './migrate-v67.ts';
+import {
+  V68_NEW_TABLES,
+  V68_NODE_POOL_COLUMNS_DDL,
+  V68_TABLES_AND_INDEXES_DDL,
+  applyV68Migration,
+} from './migrate-compute-pool.ts';
 import { runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 67;
+export const SCHEMA_VERSION = 68;
+// 68 adds Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation` with the
+// single-open-operation-per-resource partial unique index `idx_compute_operation_open_resource`)
+// and nullable `node_pool.provider_binding_json` while keeping all prior tables, narrow `run`
+// layout, and `PRAGMA user_version = 0` intact.
 // 67 adds Wave 2E incremental tables (accepted_event, breaker_scope, consolidation_cursor,
 // consolidation_attempt, notification_batch) and in-place columns on project, project_lead,
 // approval, machine and push while keeping project/project_lead/task/run names, task.skills_json
@@ -1011,12 +1021,15 @@ CREATE TABLE IF NOT EXISTS node_pool (
   tier_defaults_json TEXT,
   token_hash TEXT,
   token_prefix TEXT,
-  token_expires_at TEXT
+  token_expires_at TEXT,
+${V68_NODE_POOL_COLUMNS_DDL}
 );
 CREATE INDEX IF NOT EXISTS machine_by_pool ON machine(pool_id);
 CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
 
 ${V67_TABLES_AND_INDEXES_DDL}
+
+${V68_TABLES_AND_INDEXES_DDL}
 `;
 
 export const TASK_SELECT = 'SELECT task.* FROM task';
@@ -3296,6 +3309,12 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   66: (conn) => {
     applyV67Migration(conn, nowIso());
   },
+  // To 68: Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation`, open-op
+  // partial unique index, and `node_pool.provider_binding_json`). Reuses `applyV68Migration` as
+  // the single source of truth so upgraded and fresh v68 ledgers are identical.
+  67: (conn) => {
+    applyV68Migration(conn);
+  },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3477,6 +3496,10 @@ LEDGER_TABLES[66] = [...LEDGER_TABLES[65]!.filter((table) => table !== 'wiki_pro
 // v67 adds the five Wave 2E tables (`accepted_event`, `breaker_scope`, `consolidation_cursor`,
 // `consolidation_attempt`, `notification_batch`) in place.
 LEDGER_TABLES[67] = [...LEDGER_TABLES[66]!, ...V67_NEW_TABLES];
+
+// v68 adds the two Wave 3B compute-pool persistence tables (`compute_instance`, `compute_operation`)
+// and nullable `node_pool.provider_binding_json`.
+LEDGER_TABLES[68] = [...LEDGER_TABLES[67]!, ...V68_NEW_TABLES];
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.

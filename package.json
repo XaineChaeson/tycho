@@ -26,10 +26,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 67,
+    "ledger": 68,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 66 → 67 原地增量升级：保留 project / project_lead / task / run 物理表名及 task.skills_json、run.role_id / role_name（run 零新增物理列），新增 accepted_event、breaker_scope、consolidation_cursor、consolidation_attempt、notification_batch 五张表及索引，为 project / project_lead 增暂停代次（pause_epoch / paused_at）、为 approval 增来源事件与答复修订（origin_event_id / answer_revision）、为 machine 增隔离探测信任（external_isolation_trust_json）、为 push 增路由与熔断去重列及索引，并在同一升级事务内按原谓词一次性关闭历史未决 deliver_project_message 确认卡（记 approval.close、零外投）并移除启动扫描。回退须停服并恢复升级前留存的 ledger.before-v67.db。"
+    "basis": "账本 67 → 68 原地增量升级：复用 compute_instance、compute_operation 持久化表及每资源唯一未决操作部分唯一索引（idx_compute_operation_open_resource），为 node_pool 增可空列 provider_binding_json（仅经 describeBinding 脱敏输出），保持所有存量表、run 窄列布局与 PRAGMA user_version = 0 不变；tycho wiki migrate-v66 支持 v68 并拒绝 v69+。回退须停服并恢复升级前留存的 ledger.before-v68.db（或从 v66 跨级升级时的 ledger.before-v67.db）。"
   },
   "scripts": {
     "start": "node service/main.ts",

@@ -775,7 +775,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     const errors: string[] = [];
     const schemaVer = (upConn.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get() as { value_json: string } | undefined)?.value_json;
     const userVer = (upConn.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    if (schemaVer !== String(V67_SCHEMA_VERSION)) errors.push(`setting.schema_version=${String(schemaVer)} != 67`);
+    if (schemaVer !== String(SCHEMA_VERSION)) errors.push(`setting.schema_version=${String(schemaVer)} != ${SCHEMA_VERSION}`);
     if (userVer !== 0) errors.push(`PRAGMA user_version=${userVer} != 0`);
 
     const freshTables = listTables(freshConn);
@@ -1475,7 +1475,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     } else {
       const recovered = new Db(preCommitDb, false, {}, { log: () => {}, ...stagingDbOpts });
       recovered.close();
-      if (verifySnapshot(preCommitDb).get('schema_version') !== '67') errors.push('提交前崩溃后重启未能恢复升级至 v67');
+      if (verifySnapshot(preCommitDb).get('schema_version') !== String(SCHEMA_VERSION)) errors.push(`提交前崩溃后重启未能恢复升级至 v${SCHEMA_VERSION}`);
     }
 
     // 11c. Post-commit crash (`afterMigrationCommit`) stays committed at v67 and reopens idempotently.
@@ -1662,11 +1662,13 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     );
     wDb.close();
 
+    const currentSchemaVer = String(SCHEMA_VERSION);
+    const futureSchemaVer = String(SCHEMA_VERSION + 1);
     const away = `${wikiRepo}.away`;
     renameSync(wikiRepo, away);
     try {
       const miss = await runV66Migration({ dbPath: wikiDbPath, log: () => {} });
-      if (miss.status !== 'needs_convergence' || miss.schema_version !== '67') {
+      if (miss.status !== 'needs_convergence' || miss.schema_version !== currentSchemaVer) {
         errors.push(`缺失仓库时 migrate-v66 状态异常：${miss.status}/${miss.schema_version}`);
       }
     } finally {
@@ -1674,26 +1676,26 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     }
 
     const conv = await runV66Migration({ dbPath: wikiDbPath, log: () => {} });
-    if (conv.status !== 'done' || conv.schema_version !== '67') {
+    if (conv.status !== 'done' || conv.schema_version !== currentSchemaVer) {
       errors.push(`Wiki 收敛失败：${conv.status}/${conv.schema_version}`);
     }
     const settledBytesHash = sha256File(wikiDbPath);
     const rerun = await runV66Migration({ dbPath: wikiDbPath, log: () => {} });
-    if (rerun.status !== 'already_migrated' || rerun.schema_version !== '67' || sha256File(wikiDbPath) !== settledBytesHash) {
+    if (rerun.status !== 'already_migrated' || rerun.schema_version !== currentSchemaVer || sha256File(wikiDbPath) !== settledBytesHash) {
       errors.push(`Wiki 重跑非幂等或改写了字节：${rerun.status}`);
     }
 
-    const v68DbPath = join(wikiDir, 'future-v68.db');
-    copyFileSync(wikiDbPath, v68DbPath);
+    const futureDbPath = join(wikiDir, `future-v${futureSchemaVer}.db`);
+    copyFileSync(wikiDbPath, futureDbPath);
     {
-      using bump = new DatabaseSync(v68DbPath);
-      bump.prepare("UPDATE setting SET value_json = '68' WHERE key = 'schema_version'").run();
+      using bump = new DatabaseSync(futureDbPath);
+      bump.prepare("UPDATE setting SET value_json = ? WHERE key = 'schema_version'").run(futureSchemaVer);
     }
-    const v68Hash = sha256File(v68DbPath);
-    const futurePlan = await planV66Migration({ dbPath: v68DbPath, log: () => {} });
-    const futureRun = await runV66Migration({ dbPath: v68DbPath, log: () => {} });
-    if (futurePlan.status !== 'unsupported' || futureRun.status !== 'unsupported' || sha256File(v68DbPath) !== v68Hash) {
-      errors.push('migrate-v66 未能零写入拒绝 v68+ 未来版本');
+    const futureHash = sha256File(futureDbPath);
+    const futurePlan = await planV66Migration({ dbPath: futureDbPath, log: () => {} });
+    const futureRun = await runV66Migration({ dbPath: futureDbPath, log: () => {} });
+    if (futurePlan.status !== 'unsupported' || futureRun.status !== 'unsupported' || sha256File(futureDbPath) !== futureHash) {
+      errors.push(`migrate-v66 未能零写入拒绝 v${futureSchemaVer}+ 未来版本`);
     }
 
     checks.push({

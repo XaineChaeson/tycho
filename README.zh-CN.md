@@ -23,7 +23,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 
 ## 核心设计
 
-**Tycho（账本 v67）在多台机器、多份登录之间异步派活，并记录可验收的交付。** 同机的调查、修改、测试与返工可以留在一个原生 Harness 会话，继续使用本机工具、内部 subagent 和 Skill 流程。
+**Tycho（账本 v68）在多台机器、多份登录之间异步派活，并记录可验收的交付。** 同机的调查、修改、测试与返工可以留在一个原生 Harness 会话，继续使用本机工具、内部 subagent 和 Skill 流程。
 
 | 你要做什么 | 在 Tycho 中怎样完成 |
 | --- | --- |
@@ -36,6 +36,7 @@ Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Co
 | 重试被上游断连的回合 | 负责人回合遇到上游瞬态断连（例如 `There was a network issue connecting to the server`，或 503）且这一回合没有提交任何操作时，自动按 3 秒 → 10 秒 → 25 秒退避重试，最多 3 次；期间的半截草稿清掉，下一轮基于账本恢复材料重建干净上下文。只有重试都耗尽才落入「未完成」，通知里写明原因。已经提交过操作的回合绝不自动重放：「重试」按钮只在零副作用的未完成卡片上出现。 |
 | 检查机器 | 机器页分别列出 Host 托管途径、非系统服务托管在线提示与本机 CLI 登录。算力池「需处理」仅计换版失败与协议不兼容（兼容版本差降灰显示），成员未收口任务排除 `running` 且可点直达详情，退役实例可标记已销毁或保留外部实例；CLI 可更新项与常驻机版本矩阵逐项对应。 |
 | 退池后保留外部实例 | 负责人调用 `retire_pool_node` 时传 `keep_external: true`，节点注销时自动记为保留。已注销的节点可用 `confirm_machine_retained` 补记。 |
+| 休眠或唤醒算力池资源 | 算力池可选绑定中立的云资源提供方（`node_pool.provider_binding_json`；所有诊断与审计只输出 `describeBinding()` 脱敏摘要、绝不泄露 `secretRef`，未注册厂商 `kind` 明确报 `unsupported_kind` 而不伪造成功）。控制台可通过 `GET /api/pools/:id/compute` 查询只读状态，通过 `POST /api/pools/:id/compute/park`、`POST /api/pools/:id/compute/wake` 与 `POST /api/pools/:id/compute/reconcile` 驱动同一套事务化引擎（`compute_instance` + `compute_operation` 及每资源唯一未决部分唯一索引）：外部调用前先提交 `queued` 意图并释放 SQLite 锁，`confirmed` 分支在单事务内原子校验实例 revision CAS 与终态落账，同操作键同意图幂等重放、异意图冲突拒绝，重启仅按提供方 `status()` 核实未决操作不盲重发；休眠与销毁共同核实在跑轮次、未收口任务/远端会话、待传输出与近期待用调度，销毁另核明确授权与可重建证据；既有 `retire_pool_node` / `keep_external` / 人工确认事实完全独立，机器名或注销成功绝不冒充提供方资源确认。 |
 | 取得独立结论 | 跨模型独立复核默认关闭。代码、文件或非代码报告均可绑定复核；用 `review_focus` 写明要查的风险或证据，新会话会回避参与制作的执行器。 |
 | 拍板一个决策 | 答复以账本受理为准：卡片当场就地确认、不等整页重读，决策台随即切到下一条待定决策。服务拒绝的答复留在卡片里，可以直接再提交。 |
 | 交接产物 | 账本核对产物修订、所需裁决和验收授权，要求主人验收时保留待办。合入与发布分别按项目授权处理。 |
@@ -190,7 +191,7 @@ console.log(JSON.stringify({
 <details>
 <summary>Git Markdown Wiki、目录技能、零配置 MCP 与安全边界</summary>
 
-- **本地 Wiki 与恢复**。主机会在数据目录里零配置初始化一台 Git Wiki。绑定远端后，主机会在每次提交后非强制推送并核验远端 ref，启动时也会在后台补推积压的本地发布提交；没配远端的库只在本地提交、标成「仅本地」。每日备份为每个托管仓库保存 Git bundle。POSIX 上，日备份和迁移前的账本副本权限均为 0600。升级到账本 v67 会保留 `ledger.before-v67.db` 供回退，原地增量安装事件受理、熔断作用域、知识整理台账与通知路由表列，在升级事务内一次性关闭历史未决跨项目确认卡并移除启动扫描；`tycho wiki migrate-v66` 在 v67 账本上继续核实 Wiki 索引与发布指针，遇到未知未来版本（`> 67`）明确拒绝。见[生产运维手册](docs/guide/operations.md)。
+- **本地 Wiki 与恢复**。主机会在数据目录里零配置初始化一台 Git Wiki。绑定远端后，主机会在每次提交后非强制推送并核验远端 ref，启动时也会在后台补推积压的本地发布提交；没配远端的库只在本地提交、标成「仅本地」。每日备份为每个托管仓库保存 Git bundle。POSIX 上，日备份和迁移前的账本副本权限均为 0600。升级到账本 v68 会保留 `ledger.before-v68.db`（从 v66 跨级升级时为 `ledger.before-v67.db`）供回退，原地增量安装 Wave 3B 算力池持久化表（`compute_instance`、`compute_operation`、`idx_compute_operation_open_resource` 与 `node_pool.provider_binding_json`）并完整保留 Wave 2E 表列；`tycho wiki migrate-v66` 在 v67/v68 账本上继续核实 Wiki 索引与发布指针，遇到未知未来版本（`> 68`）明确拒绝。见[生产运维手册](docs/guide/operations.md)。
 - **按提交读取，单轨写入**：授权目录前缀决定默认上下文及可写范围。常规回合可显式查阅所在库的任意页面，外部入站回合留在项目范围内。校验通过的写入立即成为一次提交，控制台变更记录可一键回退，没配远端的库标成「仅本地」。巡检标出到期复核与断链，写入保留人类锁定区。见[知识与技能指南](docs/guide/knowledge-and-skills.md)。
 - **零配置每轮 MCP 与 Streamable HTTP**：派发给 Claude Code 与 Codex 的轮次自动注入本轮专属 `tycho-wiki` MCP（`0o600` 令牌文件，轮次结束自动吊销）；外部 CLI 可经 Streamable HTTP（`/api/wiki/mcp/stream`）或 Stdio（`tycho wiki-mcp --node`）接入。
 - **目录技能与 Git 技能源**：`<dataDir>/skills/<slug>/SKILL.md` 授权的全局技能默认投影到节点的原生目录，保留本机同名技能。项目限定技能和原生未确认的技能随授权轮次交付。Git 技能源按自己的间隔把仓库里的子目录同步进这个目录；只存在于某台机器上的技能按那台机器单列。主机依次检查到期的来源，等待远端 Git 时仍可处理聊天和节点请求。

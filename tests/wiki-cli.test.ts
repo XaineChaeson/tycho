@@ -274,6 +274,19 @@ test('migrate-v66 离线跑通：预检只列清单、不改账本；执行把 v
   const rerunReport = JSON.parse(again.out) as { status: string; schema_version: string };
   assert.equal(rerunReport.status, 'already_migrated');
   assert.equal(rerunReport.schema_version, String(SCHEMA_VERSION));
+
+  // Unknown future schema version (> SCHEMA_VERSION, e.g. v69+) is refused with exit 1 and zero writes.
+  const futureVersion = String(SCHEMA_VERSION + 1);
+  {
+    using bump = new DatabaseSync(ledger);
+    bump.prepare("UPDATE setting SET value_json = ? WHERE key = 'schema_version'").run(futureVersion);
+  }
+  const future = await run('migrate-v66', '--json');
+  assert.equal(future.code, 1, future.out);
+  const futureReport = JSON.parse(future.out) as { status: string; schema_version: string };
+  assert.equal(futureReport.status, 'unsupported');
+  assert.equal(futureReport.schema_version, futureVersion);
+  assert.equal(versionOf(), Number(futureVersion), '拒绝未来版本时不修改 schema_version');
 });
 
 test('本机通道的边界：错令牌 401、没带令牌不放行、经对外监听一律无效', async (t) => {

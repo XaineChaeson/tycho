@@ -85,13 +85,17 @@ export interface ComputeOperationQuery {
 
 // The narrow port Wave 3B implements on the ledger. Ordering is part of the contract: both
 // listings are deterministic (instances by pool then resource, operations by creation then id).
+// `settleOperation` and `transact` bind instance revision CAS and operation settlement into a
+// single synchronous write transaction — never held across any provider `await`.
 export interface ComputePoolStore {
   readInstance(resourceUid: string): ComputeInstanceRecord | null;
   listInstances(poolId?: string): ComputeInstanceRecord[];
   writeInstance(record: ComputeInstanceRecord): void;
   readOperation(operationId: string): ComputeOperationRecord | null;
   listOperations(query?: ComputeOperationQuery): ComputeOperationRecord[];
-  writeOperation(record: ComputeOperationRecord): void;
+  writeOperation(record: ComputeOperationRecord): ComputeOperationRecord | void;
+  settleOperation?(instance: ComputeInstanceRecord, terminal: ComputeOperationRecord): ComputeOperationRecord;
+  transact?<T>(fn: () => T): T;
 }
 
 // Values cross the port by value: `registerInstance`/`writeInstance` cannot hand out a mutable
@@ -135,7 +139,45 @@ export function createMemoryComputePoolStore(): ComputePoolStore {
         .sort(byOperationOrder);
     },
     writeOperation(record) {
-      operations.set(record.id, copyOperation(record));
+      const saved = copyOperation(record);
+      operations.set(record.id, saved);
+      return copyOperation(saved);
+    },
+    settleOperation(instance, terminal) {
+      if (!isTerminalComputeOpState(terminal.state) || terminal.resourceUid !== instance.resourceUid
+        || terminal.poolId !== instance.poolId) {
+        throw invalidComputeInput('settlement requires a terminal operation for the supplied instance');
+      }
+      const saved = operations.get(terminal.id);
+      if (!saved) {
+        throw new ComputePoolError('RESOURCE_NOT_FOUND', 'compute operation is missing', { operationId: terminal.id });
+      }
+      if (saved.intentHash !== terminal.intentHash || saved.resourceUid !== terminal.resourceUid
+        || saved.poolId !== terminal.poolId || saved.expectedRevision !== terminal.expectedRevision
+        || saved.action !== terminal.action) {
+        throw new ComputePoolError('OPERATION_CONFLICT', `operation "${terminal.id}" is bound to another intent`, { operationId: terminal.id });
+      }
+      if (isTerminalComputeOpState(saved.state)) return copyOperation(saved);
+      const current = instances.get(saved.resourceUid);
+      if (!current) {
+        throw new ComputePoolError('RESOURCE_NOT_FOUND', 'compute instance is missing', { resourceUid: saved.resourceUid });
+      }
+      if (current.poolId !== saved.poolId) throw invalidComputeInput('compute instance belongs to another pool');
+      if (terminal.state === 'confirmed' && current.revision !== saved.expectedRevision) {
+        throw new ComputePoolError('REVISION_CONFLICT', 'compute instance revision changed', {
+          resourceUid: current.resourceUid, expectedRevision: saved.expectedRevision, actualRevision: current.revision,
+        });
+      }
+      if (instance.revision !== current.revision + Number(instance.state !== current.state)) {
+        throw invalidComputeInput('a state change must advance the instance revision exactly once');
+      }
+      instances.set(instance.resourceUid, copyInstance(instance));
+      const settled = copyOperation(terminal);
+      operations.set(terminal.id, settled);
+      return copyOperation(settled);
+    },
+    transact<T>(fn: () => T): T {
+      return fn();
     },
   };
 }
@@ -291,11 +333,24 @@ export interface RegisterInstanceInput {
   readonly observedAt?: string;
 }
 
+export interface ComputePoolProviderDiagnosis {
+  readonly status: string;
+  readonly summary: {
+    readonly kind: string;
+    readonly hasSecret: boolean;
+    readonly configKeys: readonly string[];
+  };
+  readonly reason: string | null;
+}
+
 export interface ComputePoolOptions {
   readonly store: ComputePoolStore;
   // Resolves the provider bound to a pool. `null` is a legitimate answer: a pool adopted without
   // a provider keeps its known state readable and refuses writes.
   readonly providerFor: (poolId: string) => ComputeProvider | null;
+  // Optional redacted diagnostic hook so write refusals distinguish `no_binding`, `unknown_kind`,
+  // and `invalid_binding_json` without leaking secrets.
+  readonly describeProvider?: (poolId: string) => ComputePoolProviderDiagnosis | null;
   // Answers occupancy, or `null` when it cannot tell — both block a park or a destroy.
   readonly parkGuardFacts?: (input: { poolId: string; resourceUid: string }) => ComputePoolGuardFacts | null | Promise<ComputePoolGuardFacts | null>;
   readonly now?: () => number;
@@ -359,19 +414,31 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     store.writeInstance(record);
     return record;
   };
-  const writeOperation = (record: ComputeOperationRecord): ComputeOperationRecord => {
-    store.writeOperation(record);
-    return record;
-  };
+  const writeOperation = (record: ComputeOperationRecord): ComputeOperationRecord =>
+    store.writeOperation(record) ?? record;
+  const inStoreTx = <T>(fn: () => T): T => (store.transact ? store.transact(fn) : fn());
 
   const configuredProvider = (poolId: string): ComputeProvider | null => providerFor(poolId) ?? null;
 
   const requireProvider = (poolId: string): ComputeProvider => {
     const provider = configuredProvider(poolId);
-    if (!provider) {
-      throw new ComputePoolError('PROVIDER_UNCONFIGURED', `pool "${poolId}" has no bound compute provider`, { poolId, reason: 'no_binding' });
+    if (provider) return provider;
+    const diag = options.describeProvider?.(poolId) ?? null;
+    if (diag && diag.status === 'unsupported_kind') {
+      throw new ComputePoolError('PROVIDER_UNCONFIGURED', `compute provider kind "${diag.summary.kind}" for pool "${poolId}" is not supported`, {
+        poolId,
+        ...diag.summary,
+        reason: diag.reason ?? 'unknown_kind',
+      });
     }
-    return provider;
+    if (diag && diag.status === 'invalid_binding') {
+      throw new ComputePoolError('PROVIDER_UNCONFIGURED', `pool "${poolId}" has an invalid compute provider binding`, {
+        poolId,
+        ...diag.summary,
+        reason: diag.reason ?? 'invalid_binding_json',
+      });
+    }
+    throw new ComputePoolError('PROVIDER_UNCONFIGURED', `pool "${poolId}" has no bound compute provider`, { poolId, reason: 'no_binding' });
   };
 
   const requireInstance = (resourceUid: string): ComputeInstanceRecord => {
@@ -463,37 +530,61 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     return writeInstance({ ...instance, needsVerification: true, verificationReason: reason });
   };
 
-  const clearVerification = (instance: ComputeInstanceRecord, observedAt: string): ComputeInstanceRecord => {
+  const clearVerificationRecord = (instance: ComputeInstanceRecord, observedAt: string): ComputeInstanceRecord => {
     if (!instance.needsVerification && instance.verificationReason == null) {
-      return writeInstance({ ...instance, observedAt });
+      return { ...instance, observedAt };
     }
-    return writeInstance({ ...instance, observedAt, needsVerification: false, verificationReason: null });
+    return { ...instance, observedAt, needsVerification: false, verificationReason: null };
   };
 
-  // The one place a confirmed observation reaches the authoritative record. `revision` moves only
-  // when the state moves, so a repeated confirmation stays comparable.
-  const observe = (resourceUid: string, observed: ComputeInstanceState): ComputeInstanceRecord => {
-    const instance = requireInstance(resourceUid);
-    const observedAt = nowIso();
+  // Pure observation transition: computes the next authoritative instance record without mutating
+  // storage, so the caller can commit instance + operation settlement in one atomic transaction.
+  const nextInstanceForObservation = (
+    instance: ComputeInstanceRecord,
+    observed: ComputeInstanceState,
+    observedAt: string,
+  ): ComputeInstanceRecord => {
     if (isTerminalInstanceState(instance.state)) {
       // An out-of-band report that a destroyed resource is alive again cannot revive the
       // resourceUid: keep the terminal state and leave the conflict as verification evidence.
-      if (observed === instance.state) return clearVerification(instance, observedAt);
-      return writeInstance({ ...instance, observedAt, needsVerification: true, verificationReason: 'terminal_state_conflict' });
+      if (observed === instance.state) return clearVerificationRecord(instance, observedAt);
+      return { ...instance, observedAt, needsVerification: true, verificationReason: 'terminal_state_conflict' };
     }
-    if (observed === instance.state) return clearVerification(instance, observedAt);
+    if (observed === instance.state) return clearVerificationRecord(instance, observedAt);
     if (!canTransitionInstanceState(instance.state, observed)) {
-      return writeInstance({ ...instance, observedAt, needsVerification: true, verificationReason: 'illegal_transition' });
+      return { ...instance, observedAt, needsVerification: true, verificationReason: 'illegal_transition' };
     }
-    return writeInstance({
+    return {
       ...instance,
       state: observed,
       revision: instance.revision + 1,
       observedAt,
       needsVerification: false,
       verificationReason: null,
-    });
+    };
   };
+
+  // Atomic synchronous settlement boundary: commits the instance observation (with revision CAS
+  // on `confirmed`) and the terminal operation state in one SQLite write transaction.
+  const commitSettlement = (
+    operation: ComputeOperationRecord,
+    observed: ComputeInstanceState,
+    terminalBuilder: (nextInstance: ComputeInstanceRecord) => ComputeOperationRecord,
+  ): { operation: ComputeOperationRecord; instance: ComputeInstanceRecord } => inStoreTx(() => {
+    const current = requireInstance(operation.resourceUid);
+    const nextInstance = nextInstanceForObservation(current, observed, nowIso());
+    const terminalOp = terminalBuilder(nextInstance);
+    if (store.settleOperation) {
+      const settled = store.settleOperation(nextInstance, terminalOp);
+      return { operation: settled, instance: requireInstance(operation.resourceUid) };
+    }
+    if (terminalOp.state === 'confirmed' && current.revision !== operation.expectedRevision) {
+      throw revisionConflict(current, operation.expectedRevision);
+    }
+    const savedInstance = writeInstance(nextInstance);
+    const savedOperation = writeOperation(terminalOp);
+    return { operation: savedOperation, instance: savedInstance };
+  });
 
   const verificationReasonFor = (provider: ComputeProvider): string =>
     provider.capabilities.idempotentOps ? 'provider_status_not_authoritative' : 'idempotent_ops_unsupported';
@@ -502,7 +593,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     !provider.capabilities.idempotentOps || !provider.capabilities.authoritativeStatus;
 
   // Turns one provider answer into the operation's next state. `confirmed` is the only outcome
-  // allowed to move the authoritative resource state.
+  // allowed to move the authoritative resource state, committed atomically via `settleOperation`.
   const settle = (operation: ComputeOperationRecord, result: ProviderOpResult): ComputeOpHandle => {
     const outcome = isProviderOpOutcome(result?.outcome) ? result.outcome : 'unknown';
     const base: ComputeOperationRecord = {
@@ -514,8 +605,13 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     };
     if (outcome === 'confirmed') {
       const observed = isComputeInstanceState(result?.observedState) ? result.observedState : impliedStateForAction(operation.action);
-      const instance = observe(operation.resourceUid, observed);
-      return { operation: writeOperation({ ...base, state: 'confirmed' }), instance, replayed: false, merged: false };
+      const { operation: settled, instance } = commitSettlement(operation, observed, (nextInstance) => ({
+        ...base,
+        state: nextInstance.verificationReason === 'terminal_state_conflict' || nextInstance.verificationReason === 'illegal_transition'
+          ? 'refused'
+          : 'confirmed',
+      }));
+      return { operation: settled, instance, replayed: false, merged: false };
     }
     if (outcome === 'refused') {
       return { operation: writeOperation({ ...base, state: 'refused' }), instance: requireInstance(operation.resourceUid), replayed: false, merged: false };
@@ -526,10 +622,12 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // Unknown (or an unreadable outcome): never guess. When the provider cannot absorb a repeated
     // side effect, or cannot be asked authoritatively, the resource is flagged for a human instead.
     const provider = configuredProvider(operation.poolId);
-    const instance = provider && unsettledVerification(provider)
-      ? markVerification(operation.resourceUid, verificationReasonFor(provider))
-      : requireInstance(operation.resourceUid);
-    return { operation: writeOperation({ ...base, state: 'unknown' }), instance, replayed: false, merged: false };
+    return inStoreTx(() => {
+      const instance = provider && unsettledVerification(provider)
+        ? markVerification(operation.resourceUid, verificationReasonFor(provider))
+        : requireInstance(operation.resourceUid);
+      return { operation: writeOperation({ ...base, state: 'unknown' }), instance, replayed: false, merged: false };
+    });
   };
 
   const sendAttempt = (operation: ComputeOperationRecord, recovered: boolean, signal?: AbortSignal): Promise<ComputeOpHandle> => {
@@ -537,23 +635,31 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     if (recovered && !provider.capabilities.idempotentOps) {
       // The attempt was recorded but never acknowledged. A provider that cannot absorb a repeated
       // side effect is not asked again on a guess: the record waits, flagged for verification.
-      const instance = markVerification(operation.resourceUid, 'idempotent_ops_unsupported');
-      const held = writeOperation({
-        ...operation,
-        state: 'unknown',
-        reason: mergeReason(operation.reason, 'unsent_operation_unverifiable'),
-        nextAt: null,
-        updatedAt: nowIso(),
+      const heldHandle = inStoreTx(() => {
+        const instance = markVerification(operation.resourceUid, 'idempotent_ops_unsupported');
+        const held = writeOperation({
+          ...operation,
+          state: 'unknown',
+          reason: mergeReason(operation.reason, 'unsent_operation_unverifiable'),
+          nextAt: null,
+          updatedAt: nowIso(),
+        });
+        return { operation: held, instance, replayed: false, merged: false };
       });
-      return Promise.resolve({ operation: held, instance, replayed: false, merged: false });
+      return Promise.resolve(heldHandle);
     }
 
+    // Persist `queued` intent synchronously and release the SQLite transaction BEFORE awaiting
+    // any external provider call so no database lock is ever held across network I/O.
     const started = writeOperation({ ...operation, state: 'queued', nextAt: null, updatedAt: nowIso() });
+    if (started.state !== 'queued') {
+      return Promise.resolve(handleFor(started, { replayed: true }));
+    }
     const attempt = (async (): Promise<ComputeOpHandle> => {
       let result: ProviderOpResult;
       try {
-        const request = { resourceUid: operation.resourceUid, operationId: operation.id, expectedRevision: operation.expectedRevision };
-        result = await provider[operation.action](request, signal);
+        const request = { resourceUid: started.resourceUid, operationId: started.id, expectedRevision: started.expectedRevision };
+        result = await provider[started.action](request, signal);
       } catch (error) {
         result = { outcome: 'unknown', error: describeFailure(error) };
       }
@@ -790,6 +896,14 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
         reason: 'rebuildable_evidence_missing',
       });
     }
+    const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
+    const recorded = store.readOperation(intent.operationId);
+    if (recorded) {
+      assertSameIntent(recorded, intentHash, intent);
+      if (!isOpenComputeOpState(recorded.state)) return handleFor(recorded, { replayed: true });
+      if (inFlight.has(intent.resourceUid)) return mergeInto(intent.resourceUid, recorded);
+      if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
+    }
     const instance = requireInstance(intent.resourceUid);
     assertPoolMatch(instance, intent.poolId);
     if (isTerminalInstanceState(instance.state)) throw terminalError(instance, intent.action);
@@ -810,7 +924,10 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     return issueOperation(intent);
   };
 
-  const evaluatePark = async (input: { poolId: string; resourceUid: string }): Promise<ParkEligibility> => {
+  const evaluateParkFor = async (
+    input: { poolId: string; resourceUid: string },
+    excludeOperationId?: string,
+  ): Promise<ParkEligibility> => {
     const poolId = requireComputeId(input?.poolId, 'poolId');
     const resourceUid = requireComputeId(input?.resourceUid, 'resourceUid');
     const instance = requireInstance(resourceUid);
@@ -819,7 +936,9 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // that sound like the machine is merely busy.
     if (isTerminalInstanceState(instance.state)) throw terminalError(instance, 'sleep');
     const facts = await gatherFacts(poolId, resourceUid);
-    const openOperations = store.listOperations({ resourceUid, openOnly: true }).length;
+    const openOperations = store
+      .listOperations({ resourceUid, openOnly: true })
+      .filter((operation) => operation.id !== excludeOperationId).length;
     return evaluateParkEligibility({
       state: instance.state,
       lastIdleAt: instance.lastIdleAt,
@@ -830,9 +949,23 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     });
   };
 
+  const evaluatePark = (input: { poolId: string; resourceUid: string }): Promise<ParkEligibility> =>
+    evaluateParkFor(input);
+
   const requestPark = async (input: LifecycleRequest): Promise<ComputeOpHandle> => {
     const intent = validateRequest(input, 'sleep');
-    const eligibility = await evaluatePark({ poolId: intent.poolId, resourceUid: intent.resourceUid });
+    const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
+    const recorded = store.readOperation(intent.operationId);
+    if (recorded) {
+      assertSameIntent(recorded, intentHash, intent);
+      if (!isOpenComputeOpState(recorded.state)) return handleFor(recorded, { replayed: true });
+      if (inFlight.has(intent.resourceUid)) return mergeInto(intent.resourceUid, recorded);
+      if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
+    }
+    const eligibility = await evaluateParkFor(
+      { poolId: intent.poolId, resourceUid: intent.resourceUid },
+      recorded?.state === 'queued' ? intent.operationId : undefined,
+    );
     if (!eligibility.eligible) {
       throw new ComputePoolError('PARK_BLOCKED', `resource "${intent.resourceUid}" cannot be parked (${eligibility.blocks.join(', ')})`, {
         resourceUid: intent.resourceUid,
@@ -867,15 +1000,17 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     if (!provider) {
       // A pool whose provider is gone keeps its records: the operation is held open and the
       // resource is flagged, rather than silently cancelled or reopened.
-      const instance = markVerification(operation.resourceUid, 'provider_unconfigured');
-      const held = writeOperation({
-        ...operation,
-        state: 'unknown',
-        reason: mergeReason(operation.reason, 'provider_unconfigured'),
-        nextAt: null,
-        updatedAt: nowIso(),
+      return inStoreTx(() => {
+        const instance = markVerification(operation.resourceUid, 'provider_unconfigured');
+        const held = writeOperation({
+          ...operation,
+          state: 'unknown',
+          reason: mergeReason(operation.reason, 'provider_unconfigured'),
+          nextAt: null,
+          updatedAt: nowIso(),
+        });
+        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
       });
-      return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
     }
 
     let status: ProviderStatusResult;
@@ -887,75 +1022,76 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     const observed = status?.state;
     if (isProviderStatusFailure(status) || !isComputeInstanceState(observed)) {
       // A failed read is not a state. Keep the record open, say the read failed, flag the resource.
-      const instance = markVerification(operation.resourceUid, 'status_read_failed');
-      const held = writeOperation({
-        ...operation,
-        state: operation.state === 'queued' ? 'unknown' : operation.state,
-        reason: mergeReason(operation.reason, 'status_read_failed', status?.error),
-        nextAt: null,
-        updatedAt: nowIso(),
+      return inStoreTx(() => {
+        const instance = markVerification(operation.resourceUid, 'status_read_failed');
+        const held = writeOperation({
+          ...operation,
+          state: operation.state === 'queued' ? 'unknown' : operation.state,
+          reason: mergeReason(operation.reason, 'status_read_failed', status?.error),
+          nextAt: null,
+          updatedAt: nowIso(),
+        });
+        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
       });
-      return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
     }
     if (!provider.capabilities.authoritativeStatus) {
       // Evidence, not truth: record what was seen and leave the decision to a human.
-      const instance = markVerification(operation.resourceUid, 'provider_status_not_authoritative');
-      const held = writeOperation({
-        ...operation,
-        state: 'unknown',
-        reason: mergeReason(operation.reason, 'not_authoritative', describeObservation(status)),
-        nextAt: null,
-        updatedAt: nowIso(),
+      return inStoreTx(() => {
+        const instance = markVerification(operation.resourceUid, 'provider_status_not_authoritative');
+        const held = writeOperation({
+          ...operation,
+          state: 'unknown',
+          reason: mergeReason(operation.reason, 'not_authoritative', describeObservation(status)),
+          nextAt: null,
+          updatedAt: nowIso(),
+        });
+        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
       });
-      return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
     }
     if (observed === 'unknown') {
-      const instance = markVerification(operation.resourceUid, 'provider_status_unknown');
-      const held = writeOperation({
-        ...operation,
-        state: 'unknown',
-        reason: mergeReason(operation.reason, 'status_unknown', describeObservation(status)),
-        nextAt: null,
-        updatedAt: nowIso(),
+      return inStoreTx(() => {
+        const instance = markVerification(operation.resourceUid, 'provider_status_unknown');
+        const held = writeOperation({
+          ...operation,
+          state: 'unknown',
+          reason: mergeReason(operation.reason, 'status_unknown', describeObservation(status)),
+          nextAt: null,
+          updatedAt: nowIso(),
+        });
+        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
       });
-      return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
     }
 
-    const instance = observe(operation.resourceUid, observed);
-    if (observed === impliedStateForAction(operation.action)) {
-      const settled = writeOperation({
+    const { operation: settled, instance } = commitSettlement(operation, observed, (nextInstance) => {
+      const matchesIntent = observed === impliedStateForAction(operation.action)
+        && nextInstance.verificationReason !== 'terminal_state_conflict'
+        && nextInstance.verificationReason !== 'illegal_transition';
+      if (matchesIntent) {
+        return {
+          ...operation,
+          state: 'confirmed',
+          reason: mergeReason(operation.reason, 'reconciled_confirmed', describeObservation(status)),
+          nextAt: null,
+          updatedAt: nowIso(),
+        };
+      }
+      // The authoritative state is not what this operation asked for, so it can no longer take
+      // effect. Closing it (instead of leaving it open) frees the resource for the next operation.
+      return {
         ...operation,
-        state: 'confirmed',
-        reason: mergeReason(operation.reason, 'reconciled_confirmed', describeObservation(status)),
+        state: 'refused',
+        reason: mergeReason(operation.reason, 'observation_contradicts_intent', describeObservation(status)),
         nextAt: null,
         updatedAt: nowIso(),
-      });
-      return {
-        operationId: id,
-        resourceUid: operation.resourceUid,
-        operation: settled,
-        state: settled.state,
-        settled: true,
-        instance: requireInstance(operation.resourceUid),
-        error: null,
       };
-    }
-    // The authoritative state is not what this operation asked for, so it can no longer take
-    // effect. Closing it (instead of leaving it open) frees the resource for the next operation.
-    const refused = writeOperation({
-      ...operation,
-      state: 'refused',
-      reason: mergeReason(operation.reason, 'observation_contradicts_intent', describeObservation(status)),
-      nextAt: null,
-      updatedAt: nowIso(),
     });
     return {
       operationId: id,
       resourceUid: operation.resourceUid,
-      operation: refused,
-      state: refused.state,
+      operation: settled,
+      state: settled.state,
       settled: true,
-      instance: requireInstance(operation.resourceUid),
+      instance,
       error: null,
     };
   };

@@ -1095,3 +1095,58 @@ test('pool ids and resource ids live in separate namespaces', async () => {
     refuses('INVALID_INPUT', (error) => assert.equal(error.detail.actualPoolId, 'twin')),
   );
 });
+
+test('requestPark and requestDestroy replay confirmed intents idempotently and refuse conflicting intents', async () => {
+  const provider = fakeProvider();
+  const fix = fixture({ provider });
+  register(fix);
+
+  const parked = await fix.pool.requestPark(lifecycle('park-idem', 1));
+  assert.equal(parked.replayed, false);
+  assert.equal(parked.instance.state, 'parked');
+  const replayedPark = await fix.pool.requestPark(lifecycle('park-idem', 1));
+  assert.equal(replayedPark.replayed, true);
+  assert.equal(replayedPark.operation.state, 'confirmed');
+  assert.equal(provider.calls.length, 1);
+
+  await assert.rejects(
+    fix.pool.requestPark(lifecycle('park-idem', 2)),
+    refuses('OPERATION_CONFLICT'),
+  );
+
+  const destroyed = await fix.pool.requestDestroy({ ...lifecycle('destroy-idem', 2), authorization: AUTHORIZATION });
+  assert.equal(destroyed.replayed, false);
+  assert.equal(destroyed.instance.state, 'destroyed');
+  const replayedDestroy = await fix.pool.requestDestroy({ ...lifecycle('destroy-idem', 2), authorization: AUTHORIZATION });
+  assert.equal(replayedDestroy.replayed, true);
+  assert.equal(replayedDestroy.operation.state, 'confirmed');
+  assert.equal(provider.calls.length, 2);
+
+  await assert.rejects(
+    fix.pool.requestDestroy({ ...lifecycle('destroy-idem', 3), authorization: AUTHORIZATION }),
+    refuses('OPERATION_CONFLICT'),
+  );
+});
+
+test('describeProvider enriches PROVIDER_UNCONFIGURED refusals without leaking secrets', async () => {
+  const pool = createComputePool({
+    store: createMemoryComputePoolStore(),
+    providerFor: () => null,
+    describeProvider: () => ({
+      status: 'unsupported_kind',
+      summary: { kind: 'unknown-cloud', hasSecret: true, configKeys: ['region'] },
+      reason: 'unknown_kind',
+    }),
+    parkGuardFacts: () => EMPTY_FACTS,
+  });
+  pool.registerInstance({ poolId: POOL, resourceUid: RESOURCE, state: 'parked', revision: 1 });
+  await assert.rejects(
+    pool.requestWake(lifecycle('wake-unsupported', 1)),
+    refuses('PROVIDER_UNCONFIGURED', (error) => {
+      assert.equal(error.detail.reason, 'unknown_kind');
+      assert.equal(error.detail.kind, 'unknown-cloud');
+      assert.equal(error.detail.hasSecret, true);
+      assert.deepEqual(error.detail.configKeys, ['region']);
+    }),
+  );
+});

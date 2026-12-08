@@ -6,6 +6,8 @@ import { isTierId, type ResolvedLoginTiers } from '../shared/tiers.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Tier } from '../adapters/types.ts';
 import type { Login } from '../runner/snapshot.ts';
+import type { ProviderBinding } from '../shared/compute-provider.ts';
+import { isComputePoolError } from '../shared/compute-provider.ts';
 import {
   POOL_DESC_MAX,
   POOL_ID_RE,
@@ -15,6 +17,8 @@ import {
   type NodePoolRecord,
   type UnfinishedTaskRef,
 } from '../shared/node-pools.ts';
+import { parseProviderBinding, serializeProviderBinding } from './compute-provider-factory.ts';
+import { describeBinding } from './compute-providers.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
@@ -33,6 +37,7 @@ interface NodePoolRow {
   token_hash: string | null;
   token_prefix: string | null;
   token_expires_at: string | null;
+  provider_binding_json: string | null;
 }
 
 export type PoolTierDefaultsPatch = Record<string, Record<string, Tier | null>> | null;
@@ -46,6 +51,7 @@ export interface CreateNodePoolInput {
   trust_local_executors?: readonly string[] | null;
   tier_defaults?: PoolTierDefaultsPatch;
   token_ttl_ms?: number | null;
+  provider_binding?: ProviderBinding | null;
 }
 
 export interface UpdateNodePoolInput {
@@ -55,6 +61,7 @@ export interface UpdateNodePoolInput {
   max_nodes?: number | null;
   trust_local_executors?: readonly string[] | null;
   tier_defaults?: PoolTierDefaultsPatch;
+  provider_binding?: ProviderBinding | null;
 }
 
 const TOKEN_PREFIX = 'typ_';
@@ -225,6 +232,20 @@ function checkTokenExpires(ttlMs: unknown, at: string): string | null {
   return new Date(Date.parse(at) + num).toISOString();
 }
 
+function checkProviderBinding(raw: unknown): { json: string | null; binding: ProviderBinding | null } {
+  if (raw === undefined || raw === null) return { json: null, binding: null };
+  try {
+    const binding = parseProviderBinding(raw);
+    return { json: serializeProviderBinding(binding), binding };
+  } catch (error) {
+    if (isComputePoolError(error)) {
+      // Never echo raw `secretRef` or full input text into error messages.
+      throw new InputError(`算力池提供方绑定无效：${error.message}`);
+    }
+    throw error;
+  }
+}
+
 export function poolAllowedForProject(pool: NodePoolRecord, projectId: string | null): boolean {
   if (projectId === null) return false;
   return pool.projectIds === null || pool.projectIds.includes(projectId);
@@ -255,6 +276,16 @@ export function createNodePools(
     const row = loadRow(id);
     if (!row) return undefined;
     return { pool: poolOf(row), tokenHash: row.token_hash };
+  }
+
+  function getPoolProviderBindingRaw(id: string): string | null {
+    return db.get<{ provider_binding_json: string | null }>('SELECT provider_binding_json FROM node_pool WHERE id = ?', id)
+      ?.provider_binding_json ?? null;
+  }
+
+  function listProviderBindingsRaw(): Map<string, string | null> {
+    const rows = db.all<{ id: string; provider_binding_json: string | null }>('SELECT id, provider_binding_json FROM node_pool');
+    return new Map(rows.map((row) => [row.id, row.provider_binding_json]));
   }
 
   // Strictly read-only, constant-time check that `token` matches an active (non-revoked,
@@ -288,12 +319,13 @@ export function createNodePools(
       const maxNodes = checkMaxNodes(input.max_nodes);
       const trustLocal = checkExecutors(input.trust_local_executors, options.knownExecutors?.());
       const tiers = mergePoolDefaults(input.tier_defaults, undefined, options.checkTier);
+      const providerBinding = checkProviderBinding(input.provider_binding);
       const at = nowIso();
       const minted = mintPoolToken();
       const expiresAt = checkTokenExpires(input.token_ttl_ms, at);
       db.run(
-        `INSERT INTO node_pool (id, created_at, updated_at, name, description, project_ids_json, max_nodes, trust_local_executors_json, tier_defaults_json, token_hash, token_prefix, token_expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO node_pool (id, created_at, updated_at, name, description, project_ids_json, max_nodes, trust_local_executors_json, tier_defaults_json, token_hash, token_prefix, token_expires_at, provider_binding_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         at,
         at,
@@ -306,6 +338,7 @@ export function createNodePools(
         minted.hash,
         minted.prefix,
         expiresAt,
+        providerBinding.json,
       );
       writeChange(db, 'node_pool.create', ctx, {}, {
         pool_id: id,
@@ -313,6 +346,7 @@ export function createNodePools(
         project_ids: projectIds,
         max_nodes: maxNodes,
         trust_local_executors: trustLocal,
+        ...(providerBinding.binding ? { provider: describeBinding(providerBinding.binding) } : {}),
       });
       return { pool: getPool(id)!, token: minted.token };
     });
@@ -338,10 +372,12 @@ export function createNodePools(
           })()
         : existing.trust_local_executors_json;
       const tiers = mergePoolDefaults(patch.tier_defaults, existing, options.checkTier);
+      const providerPatch = patch.provider_binding !== undefined ? checkProviderBinding(patch.provider_binding) : null;
+      const providerBindingJson = providerPatch !== null ? providerPatch.json : existing.provider_binding_json;
       const at = nowIso();
       db.run(
         `UPDATE node_pool
-         SET updated_at = ?, name = ?, description = ?, project_ids_json = ?, max_nodes = ?, trust_local_executors_json = ?, tier_defaults_json = ?
+         SET updated_at = ?, name = ?, description = ?, project_ids_json = ?, max_nodes = ?, trust_local_executors_json = ?, tier_defaults_json = ?, provider_binding_json = ?
          WHERE id = ?`,
         at,
         name,
@@ -350,9 +386,15 @@ export function createNodePools(
         maxNodes,
         trustLocalJson,
         tiers,
+        providerBindingJson,
         id,
       );
-      writeChange(db, 'node_pool.update', ctx, {}, { pool_id: id, name, max_nodes: maxNodes });
+      writeChange(db, 'node_pool.update', ctx, {}, {
+        pool_id: id,
+        name,
+        max_nodes: maxNodes,
+        ...(providerPatch !== null ? { provider: describeBinding(providerPatch.binding) } : {}),
+      });
       return getPool(id)!;
     });
   }
@@ -520,6 +562,8 @@ export function createNodePools(
     listPools,
     getPool,
     getPoolTokenState,
+    getPoolProviderBindingRaw,
+    listProviderBindingsRaw,
     hasValidPoolToken,
     createPool,
     updatePool,

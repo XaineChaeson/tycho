@@ -501,7 +501,7 @@ test('热升级连续性：真实长任务跨 v66→v67 主机升级重启由旧
   {
     using liveRead = new DatabaseSync(ledgerPath, { readOnly: true });
     const row = liveRead.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get() as { value_json: string };
-    assert.equal(row.value_json, '67');
+    assert.equal(row.value_json, String(SCHEMA_VERSION));
   }
   assert.equal(existsSync(join(hostDataDir, 'ledger.before-v67.db')), true);
   assert.equal(verifySnapshot(join(hostDataDir, 'ledger.before-v67.db')).get('schema_version'), '66');
@@ -1024,7 +1024,7 @@ test('§11 故障 1–4：副本创建失败、DDL 中途失败、schema_version
     rmSync(blockingDir, { recursive: true, force: true });
     const recovered = new Db(v66Path, false, {}, { log: () => {} });
     recovered.close();
-    assert.equal(verifySnapshot(v66Path).get('schema_version'), '67');
+    assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
     assert.equal(verifySnapshot(join(dir, 'ledger.before-v67.db')).get('schema_version'), '66');
   }
 
@@ -1074,7 +1074,7 @@ test('§11 故障 1–4：副本创建失败、DDL 中途失败、schema_version
     }
     const ok = new Db(v66Path, false, {}, { log: () => {} });
     ok.close();
-    assert.equal(verifySnapshot(v66Path).get('schema_version'), '67');
+    assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
   }
 
   // Fault 3: Crash after `schema_version` is written to 67 inside transaction, before COMMIT.
@@ -1105,10 +1105,10 @@ test('§11 故障 1–4：副本创建失败、DDL 中途失败、schema_version
       assert.equal((check.prepare("SELECT count(*) AS n FROM change WHERE action = 'approval.close'").get() as { n: number }).n, 0);
     }
 
-    // Reopen recovers and commits v67 cleanly.
+    // Reopen recovers and commits cleanly.
     const ok = new Db(v66Path, false, {}, { log: () => {} });
     ok.close();
-    assert.equal(verifySnapshot(v66Path).get('schema_version'), '67');
+    assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
   }
 
   // Fault 4: Process exits immediately AFTER migration COMMIT (`afterMigrationCommit`).
@@ -1136,10 +1136,10 @@ test('§11 故障 1–4：副本创建失败、DDL 中途失败、schema_version
     assert.equal(verifySnapshot(backupPath).get('schema_version'), '66');
     const backupHashBeforeReopen = ledgerBytesHash(backupPath);
 
-    // Reopen is an idempotent no-op: backup copy untouched, retired approval still closed exactly once.
+    // Reopen finishes any remaining step cleanly while keeping ledger.before-v67.db untouched and retired approval closed once.
     const reopened = new Db(v66Path, false, {}, { log: () => {} });
     reopened.close();
-    assert.equal(verifySnapshot(v66Path).get('schema_version'), '67');
+    assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
     assert.equal(ledgerBytesHash(backupPath), backupHashBeforeReopen, '已提交后重启不得覆盖 ledger.before-v67.db');
     {
       using check = new DatabaseSync(v66Path, { readOnly: true });
@@ -1645,7 +1645,7 @@ test('§11 故障 7：旧包副本 ledger.before-v67.db 回退与 restoreBackup 
   {
     const restored = openLedger(liveLedgerPath);
     try {
-      assert.equal(verifySnapshot(liveLedgerPath).get('schema_version'), '67');
+      assert.equal(verifySnapshot(liveLedgerPath).get('schema_version'), String(SCHEMA_VERSION));
       assert.equal(restored.dispatchConditions().paused, true, '恢复后必须处于暂停状态');
       assert.ok(restored.getRestore() !== null, '恢复后必须带 setting.restore 清点标记');
       assert.equal(restored.getTask('t-v66-q').state, 'held');
@@ -1662,43 +1662,45 @@ test('§11 故障 7：旧包副本 ledger.before-v67.db 回退与 restoreBackup 
     }
   }
 
-  // 7C. Wiki `migrate-v66` convergence & rerun idempotency on v67 + explicit v68+ refusal.
+  // 7C. Wiki `migrate-v66` convergence & rerun idempotency on current schema + explicit future refusal.
+  const currentVer = String(SCHEMA_VERSION);
+  const futureVer = String(SCHEMA_VERSION + 1);
   const awayRepo = `${wikiRepo}.away`;
   renameSync(wikiRepo, awayRepo);
   try {
     const missing = await runV66Migration({ dbPath: liveLedgerPath, log: () => {} });
     assert.equal(missing.status, 'needs_convergence');
-    assert.equal(missing.schema_version, '67');
+    assert.equal(missing.schema_version, currentVer);
   } finally {
     renameSync(awayRepo, wikiRepo);
   }
 
   const converged = await runV66Migration({ dbPath: liveLedgerPath, log: () => {} });
   assert.equal(converged.status, 'done');
-  assert.equal(converged.schema_version, '67');
+  assert.equal(converged.schema_version, currentVer);
   assert.deepEqual(converged.convergence.map((c) => c.action), ['converged']);
 
   const hashAfterConverge = ledgerBytesHash(liveLedgerPath);
   const rerun = await runV66Migration({ dbPath: liveLedgerPath, log: () => {} });
   assert.equal(rerun.status, 'already_migrated');
-  assert.equal(rerun.schema_version, '67');
+  assert.equal(rerun.schema_version, currentVer);
   assert.equal(ledgerBytesHash(liveLedgerPath), hashAfterConverge, 'Wiki migrate-v66 幂等重跑一字节不写');
 
-  // Unknown future v68 ledger refused with zero writes.
-  const v68Path = join(root, 'future-v68.db');
-  copyFileSync(liveLedgerPath, v68Path);
+  // Unknown future ledger (> SCHEMA_VERSION) refused with zero writes.
+  const futurePath = join(root, `future-v${futureVer}.db`);
+  copyFileSync(liveLedgerPath, futurePath);
   {
-    using bump = new DatabaseSync(v68Path);
-    bump.prepare("UPDATE setting SET value_json = '68' WHERE key = 'schema_version'").run();
+    using bump = new DatabaseSync(futurePath);
+    bump.prepare("UPDATE setting SET value_json = ? WHERE key = 'schema_version'").run(futureVer);
   }
-  const v68Hash = ledgerBytesHash(v68Path);
-  const planFuture = await planV66Migration({ dbPath: v68Path, log: () => {} });
+  const futureHash = ledgerBytesHash(futurePath);
+  const planFuture = await planV66Migration({ dbPath: futurePath, log: () => {} });
   assert.equal(planFuture.status, 'unsupported');
-  assert.equal(planFuture.schema_version, '68');
-  const runFuture = await runV66Migration({ dbPath: v68Path, log: () => {} });
+  assert.equal(planFuture.schema_version, futureVer);
+  const runFuture = await runV66Migration({ dbPath: futurePath, log: () => {} });
   assert.equal(runFuture.status, 'unsupported');
-  assert.equal(ledgerBytesHash(v68Path), v68Hash, '拒绝 v68+ 时账本零写入');
-  assert.equal(SCHEMA_VERSION, 67);
+  assert.equal(ledgerBytesHash(futurePath), futureHash, '拒绝未来版本时账本零写入');
+  assert.ok(SCHEMA_VERSION >= 67);
 });
 
 // ---------------------------------------------------------------------------
