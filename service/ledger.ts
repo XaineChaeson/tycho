@@ -6,7 +6,8 @@ import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLab
 import type { MachineEnds } from '../shared/labels.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isTierId, resolveEffectiveTiers, resolveTaskTier, resolveTier, tierOverrides, TIER_IDS, tierOnlyText, type ResolvedLoginTiers, type TierId } from '../shared/tiers.ts';
-import type { TaskCreationIntent } from '../shared/review.ts';
+import type { ConsoleTaskCreationIntent } from '../shared/review.ts';
+import { resolveCreationDispatch, type FrozenTaskIntent } from './dispatch-intent.ts';
 import { taskCreationIntent } from './review.ts';
 import { codeCheckAdopted, type CodeCheck } from '../shared/historical-run.ts';
 import { ADAPTERS } from '../adapters/all.ts';
@@ -113,7 +114,7 @@ import {
   type NotificationFacade,
   type PushPolicy,
 } from './pushes.ts';
-import { inForce, dispatchOrderKey, hostDefaultTiersOf, SETTINGS, type SettingKey, type SettingValue } from './settings.ts';
+import { DISPATCH_PRESETS_KEY, inForce, dispatchOrderKey, hostDefaultTiersOf, SETTINGS, type SettingKey, type SettingValue } from './settings.ts';
 import { parseInstant } from './schedule.ts';
 import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './triggers.ts';
 import { TRIGGER_CHANNEL } from '../shared/triggers.ts';
@@ -5618,16 +5619,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ): TaskRow {
       return write(() => {
         if (isBlank(fields.title) || isBlank(fields.goal)) throw new InputError('标题和目标不能为空');
-        const intents = ctx.actor === 'router' ? [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))]
-          .flatMap((messageId) => db.all<{ actor: string; detail_json: string }>(
-            `SELECT change.actor, change.detail_json FROM change JOIN message ON message.id = change.message_id
-             WHERE change.message_id = ? AND change.action = 'message.task_intent'
-               AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
-          .map(({ detail_json }) => taskCreationIntent(JSON.parse(detail_json))) : [];
-        const intent = taskCreationIntent({ independent_review: fields.independentReview, review_focus: fields.reviewFocus });
-        const internal = fields.reviewOf !== undefined || fields.landing !== undefined;
-        const review = !internal && (intent.independent_review || intents.some(each => each.independent_review));
-        const focus = (intent.review_focus ?? intents.map(each => each.review_focus).filter(Boolean).join('\n')) || null;
         if (fields.ownerAcceptRequired !== undefined && typeof fields.ownerAcceptRequired !== 'boolean') {
           throw new InputError('owner_accept_required 必须为布尔值');
         }
@@ -5636,7 +5627,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           throw new InputError('on_ready 只能为 notify_owner');
         }
         if (fields.tier !== undefined && !isTierId(fields.tier)) throw new InputError(tierOnlyText(String(fields.tier)));
-        const prefer = preferOf(fields.prefer);
         if (fields.reviewOf !== undefined && fields.sourceId !== undefined) throw new InputError('审阅任务的代码来源跟着被审的任务，不能另选');
         const binding = fields.reviewOf === undefined ? null : bindReview(loadTask(fields.reviewOf.taskId), fields.reviewOf);
         if (binding !== null && loadTask(binding.task_id).project_id !== fields.projectId) throw new InputError('审阅任务要和被审的任务在同一个项目');
@@ -5680,6 +5670,26 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (lead.state === 'retired') throw new InputError(`分管负责人“${lead.name}”已退役，不能再创建任务`);
           leads.touchLeadActivity(effectiveLeadId, nowIso(), ctx);
         }
+        const intents: FrozenTaskIntent[] = ctx.actor === 'router' ? [...new Set(ctx.messageIds ?? (ctx.messageId ? [ctx.messageId] : []))]
+          .flatMap((messageId) => db.all<{ actor: string; detail_json: string }>(
+            `SELECT change.actor, change.detail_json FROM change JOIN message ON message.id = change.message_id
+             WHERE change.message_id = ? AND change.action = 'message.task_intent'
+               AND message.project_id IS ? AND message.lead_id IS ?`, messageId, fields.projectId, fields.leadId ?? null))
+          .map(({ actor, detail_json }) => {
+            const saved = JSON.parse(detail_json) as FrozenTaskIntent;
+            return actor === 'console' ? saved : taskCreationIntent(saved);
+          }) : [];
+        const intent = taskCreationIntent({ independent_review: fields.independentReview, review_focus: fields.reviewFocus });
+        const internal = fields.reviewOf !== undefined || fields.landing !== undefined;
+        const review = !internal && (intent.independent_review || intents.some(each => each.independent_review));
+        const focus = (intent.review_focus ?? intents.map(each => each.review_focus).filter(Boolean).join('\n')) || null;
+        // A child can inherit another lead from its parent. Its review obligations follow
+        // the creating turn, but the owner's placement selection belongs to that lead alone.
+        const placementIntents = !internal && effectiveLeadId === (fields.leadId ?? null) ? intents : [];
+        const ownerTier = placementIntents.findLast(each => each.tier !== undefined)?.tier;
+        const ownerExecutor = placementIntents.findLast(each => each.prefer_executor !== undefined)?.prefer_executor;
+        const tier = ownerTier ?? fields.tier ?? binding?.tier ?? 'standard';
+        const prefer = preferOf(ownerExecutor === undefined ? fields.prefer : { ...fields.prefer, executor: ownerExecutor });
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
@@ -5694,7 +5704,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           fields.scope ?? null,
           fields.acceptance ?? null,
           fields.loginId ?? null,
-          fields.tier ?? binding?.tier ?? 'standard',
+          tier,
           fields.tierReason ?? null,
           fields.priority ?? 0,
           ctx.actor,
@@ -5721,7 +5731,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(fields.onReady === undefined ? {} : { on_ready: fields.onReady }),
           ...(timeoutOverride === null ? {} : { timeout_ms: timeoutOverride }),
           ...(effectiveLeadId === null ? {} : { lead_id: effectiveLeadId }),
-          tier: fields.tier ?? binding?.tier ?? 'standard', independent_review: !!review,
+          tier, independent_review: !!review,
           ...(source === null ? {} : { source: source.source_id }),
           ...(machineId === null ? {} : { machine_id: machineId }),
           ...(poolId === null ? {} : { pool_id: poolId }),
@@ -7199,9 +7209,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    setMessageTaskIntent(messageId: string, intent: TaskCreationIntent): void {
+    setMessageTaskIntent(messageId: string, intent: ConsoleTaskCreationIntent): void {
       if (Object.keys(intent).length === 0) return;
-      write(() => writeChange(db, 'message.task_intent', { actor: 'console', messageId }, {}, intent));
+      write(() => {
+        const { tier, preferExecutor } = resolveCreationDispatch(intent, () => tuned(DISPATCH_PRESETS_KEY));
+        const frozen: FrozenTaskIntent = { ...intent, tier, prefer_executor: preferExecutor };
+        writeChange(db, 'message.task_intent', { actor: 'console', messageId }, {}, frozen);
+      });
     },
 
     dispatchSlots(): DispatchSlotsConfig | null {

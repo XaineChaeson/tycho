@@ -559,7 +559,6 @@
   "v1.chat.composerHint": "Enter 发送 · Shift+Enter 换行 · / 技能 · @ 引用",
   "v1.chat.attention": "待主人处理",
   "v1.chat.fileUnavailable": "此文件已不可用",
-  "v1.chat.preferencesUnavailable": "当前主机只接收独立复核和主人验收条件，尚未支持随消息发送预设和执行器偏好。",
   "v1.chat.railOpen": "展开伴随栏",
   "v1.chat.railClose": "收起伴随栏",
   "v1.chat.railWidth": "伴随栏宽度",

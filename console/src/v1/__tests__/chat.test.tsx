@@ -67,7 +67,7 @@ function baseMocks(
     if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
     if (call.path === '/api/settings') {
       return {
-        settings: [{ key: 'dispatch.presets', value: { fast: { tier: 'light', prefer_executor: 'codex' } } }],
+        settings: [{ key: 'dispatch.presets', value: { fast: { tier: 'light', prefer_executor: 'codex' }, codex: { tier: 'standard' } } }],
         deployment: [],
         wecom: { secret_set: false },
         router: IDLE_STATE.router,
@@ -202,8 +202,20 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
 
   // Configure Dispatch Intent (preset + prefer_executor + independent review) and send message.
   await user.click(screen.getByRole('button', { name: '派发意图' }));
-  expect(screen.getByLabelText('派发预设')).toBeDisabled();
-  expect(screen.getByLabelText('偏好执行器（软偏好）')).toBeDisabled();
+  await screen.findByRole('option', { name: /fast/ });
+  const preset = screen.getByLabelText('派发预设');
+  const executor = screen.getByLabelText('偏好执行器（软偏好）');
+  expect(preset).toBeEnabled();
+  expect(executor).toBeEnabled();
+  await user.selectOptions(preset, 'codex');
+  await user.selectOptions(executor, 'codex');
+  await user.click(screen.getByRole('button', { name: /移除条件：派发预设.*codex/ }));
+  expect(preset).toHaveValue('');
+  expect(executor).toHaveValue('codex');
+  await user.click(screen.getByRole('button', { name: /移除条件：偏好执行器.*codex/ }));
+  expect(executor).toHaveValue('');
+  await user.selectOptions(preset, 'fast');
+  await user.selectOptions(executor, 'claude');
   await user.click(screen.getByLabelText('要求跨执行器独立复核'));
 
   const textbox = screen.getByRole('textbox', { name: /发消息给「养生小天才」/ });
@@ -213,10 +225,9 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
   await waitFor(() => {
     const sent = calls.find((c) => c.path === '/api/messages' && c.method === 'POST');
     expect(sent).toBeDefined();
-    const body = sent!.body as { text: string; task_intent?: { independent_review?: boolean } };
+    const body = sent!.body as { text: string; task_intent?: unknown };
     expect(body.text).toBe('补充一份晚间拉伸指南');
-    expect(body.task_intent).toEqual({ independent_review: true });
-    expect(body.task_intent?.independent_review).toBe(true);
+    expect(body.task_intent).toEqual({ preset: 'fast', prefer_executor: 'claude', independent_review: true });
   });
 
   // Zero "项目" wording anywhere in the chat surface.
@@ -261,7 +272,7 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
     },
   ];
 
-  const { user } = open(
+  const { user, calls } = open(
     '#/v1/agents/p-ty/chat',
     baseMocks(
       {
@@ -288,9 +299,21 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
   expect(within(leadTab).getByText('远端离线')).toBeInTheDocument();
   expect(within(bar).getByRole('button', { name: '添加分管' })).toBeInTheDocument();
 
+  await user.click(screen.getByRole('button', { name: '派发意图' }));
+  await screen.findByRole('option', { name: /fast/ });
+  await user.selectOptions(screen.getByLabelText('派发预设'), 'fast');
+  await user.selectOptions(screen.getByLabelText('偏好执行器（软偏好）'), 'claude');
+  expect(screen.getByRole('button', { name: /移除条件：.*fast/ })).toBeInTheDocument();
   await user.click(leadTab);
   await waitFor(() => expect(window.location.hash).toContain('lead=lead-infra'));
   expect(leadTab).toHaveAttribute('aria-selected', 'true');
+  await user.type(await screen.findByRole('textbox', { name: /发消息给「集群运维」/ }), '只在此分管派发');
+  await user.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => {
+    const sent = calls.find(call => call.method === 'POST' && call.path === '/api/messages');
+    expect(sent?.body).toMatchObject({ project_id: 'p-ty', lead_id: 'lead-infra', text: '只在此分管派发' });
+    expect(sent?.body).not.toHaveProperty('task_intent');
+  });
   expect(within(document.querySelector<HTMLElement>('[data-slot=v1-topbar]')!).getByRole('link', { name: /^工作线/ })).toHaveAttribute('href', '#/agents/p-ty/work?lead=lead-infra');
 });
 

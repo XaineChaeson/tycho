@@ -131,6 +131,7 @@ import type { QuotaReads } from './quota-read.ts';
 import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.ts';
 import type { UsageQuery } from './usage.ts';
 import type { Machines } from './machines.ts';
+import { consoleTaskIntent } from './dispatch-intent.ts';
 import { executorOf, parseReviewOf, taskCreationIntent } from './review.ts';
 import { createLandingTask, landableOf } from './land.ts';
 import type { VerdictRecord } from '../shared/review.ts';
@@ -1944,7 +1945,7 @@ export function createHttp(options: HttpOptions) {
       if (lead.state === 'retired') throw new InputError(`分管负责人「${lead.name}」已退役，无法发送新消息`);
       leadId = lead.id;
     }
-    const taskIntent = taskCreationIntent(body.task_intent);
+    const taskIntent = consoleTaskIntent(body.task_intent);
     if (projectId === undefined && Object.keys(taskIntent).length > 0) throw new InputError("任务创建意图须指定项目");
     const rawAttachmentIds = body.attachment_ids;
     let attachmentIds: string[] = [];

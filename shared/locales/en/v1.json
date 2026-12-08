@@ -559,7 +559,6 @@
   "v1.chat.composerHint": "Enter to send · Shift+Enter newline · / skills · @ cite",
   "v1.chat.attention": "Needs your attention",
   "v1.chat.fileUnavailable": "This file is no longer available",
-  "v1.chat.preferencesUnavailable": "This host accepts review and owner approval requirements. It does not yet accept dispatch presets or executor preferences with messages.",
   "v1.chat.railOpen": "Open companion",
   "v1.chat.railClose": "Close companion",
   "v1.chat.railWidth": "Companion width",

@@ -31,7 +31,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { composerReferenceKey, MAX_MESSAGE_REFERENCES, type ComposerReference } from '@shared/composer-references.ts';
-import type { TaskCreationIntent } from '@shared/review.ts';
+import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import {
   ComposerReferenceMenu,
   ComposerReferenceTray,
@@ -210,7 +210,7 @@ export function V1ChatComposer({
 
   async function handleSend(): Promise<void> {
     if (locked || uploading) return;
-    const taskIntent: TaskCreationIntent | undefined = armedIntentCount > 0
+    const taskIntent: ConsoleTaskCreationIntent | undefined = armedIntentCount > 0
       ? {
         ...(preset ? { preset } : {}),
         ...(preferExecutor ? { prefer_executor: preferExecutor } : {}),
@@ -440,7 +440,7 @@ export function V1ChatComposer({
               </V1Button>
             </div>
 
-            <fieldset disabled aria-describedby="dispatch-preferences-support" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t('v1.chat.composerPreset')}</span>
                 <select
@@ -479,9 +479,7 @@ export function V1ChatComposer({
                   ))}
                 </select>
               </label>
-            </fieldset>
-
-            <p id="dispatch-preferences-support" className="text-xs text-[var(--fg-secondary)]">{t('v1.chat.preferencesUnavailable')}</p>
+            </div>
 
             <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-2.5">
               <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
@@ -591,8 +589,8 @@ export function V1ChatComposer({
           {armedIntentCount > 0 ? (
           <div className="flex min-w-0 flex-wrap gap-1 px-3 pt-2">
             {[
-              { label: preset, remove: () => setPreset('') },
-              { label: preferExecutor, remove: () => setPreferExecutor('') },
+              { label: preset && `${t('v1.chat.composerPreset')} · ${preset}`, remove: () => setPreset('') },
+              { label: preferExecutor && `${t('v1.chat.composerPreferExecutor')} · ${preferExecutor}`, remove: () => setPreferExecutor('') },
               { label: review ? t('v1.chat.composerReviewToggle') : '', remove: () => setReview(false) },
               { label: ownerAccept ? t('v1.chat.composerOwnerAccept') : '', remove: () => setOwnerAccept(false) },
             ].filter(condition => condition.label).map((condition, i) => (
