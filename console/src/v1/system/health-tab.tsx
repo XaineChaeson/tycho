@@ -2,6 +2,8 @@
 // - `/api/doctor` checks with v1 route remapping
 // - Two-step Host Upgrade precheck (with Schema delta confirmation in native `<dialog>`)
 // - Online backup (`POST /api/backup`) & restore confirmation (`POST /api/restore/confirm`)
+import { DirPickerDialog } from '@/components/dir-picker';
+import { SettingEditor } from './setting-editor';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -16,10 +18,10 @@ import {
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { formatTime, fullTime } from '@shared/time.ts';
-import { messageOf, post } from '@/lib/api';
+import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
-import { doctorQuery, hostUpdateQuery, overviewQuery, stateQuery } from '@/lib/queries';
+import { accountsQuery, doctorQuery, hostUpdateQuery, overviewQuery, settingsQuery, stateQuery } from '@/lib/queries';
 import type { HostUpdateApplyResult, HostUpdateStatus } from '@/lib/types';
 import {
   humanizeDisplayPath,
@@ -32,8 +34,7 @@ function remapFixHref(raw: string): string {
   if (clean.startsWith('/accounts')) return '/compute';
   if (clean.startsWith('/machines')) return '/compute?tab=machines';
   if (clean.startsWith('/inbound')) return '/system/channels';
-  if (clean.startsWith('/settings')) return '/system/settings';
-  if (clean.startsWith('/wiki')) return '/wiki';
+    if (clean.startsWith('/wiki')) return '/wiki';
   if (clean.startsWith('/decisions')) return '/inbox';
   return clean;
 }
@@ -152,11 +153,23 @@ function HostUpgradeDialog({
 export function SystemHealthTab() {
   const { t } = useI18n();
   const client = useQueryClient();
-  const { data: doctor, refetch: refetchDoctor } = useQuery(doctorQuery);
-  const { data: updateStatus } = useQuery(hostUpdateQuery);
+  const { data: doctor, error: doctorError, refetch: refetchDoctor } = useQuery(doctorQuery);
+  const { data: updateStatus, error: updateError } = useQuery(hostUpdateQuery);
   const { data: overview } = useQuery(overviewQuery);
   const { data: service } = useQuery(stateQuery);
 
+  const { data: devices, error: machineError } = useQuery(accountsQuery);
+  const { data: settings } = useQuery(settingsQuery);
+  const host = devices?.machines?.find(machine => machine.id === devices.host_machine);
+  const backupSetting = settings?.settings.find(s => s.key === 'backup.dir');
+  const desktop = useQuery({
+    queryKey: ['desktop-release-manifest'],
+    queryFn: ({signal}) => api<{version: string | null; platforms?: Record<string, {
+      filename: string; url: string; installer_filename?: string; installer_url?: string;
+    }>}>('/api/desktop/latest', {signal}),
+    enabled: false, retry: false,
+  });
+  const [pickDir, setPickDir] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
@@ -220,7 +233,7 @@ export function SystemHealthTab() {
     try {
       const res = await post<{ ok: boolean; ledger_bytes?: number; error?: string }>('/api/backup', {});
       if (!res.ok) {
-        setError(res.error ?? 'Backup failed');
+        setError(res.error ?? t('w3b.system.backupFailed'));
       } else {
         const kb = res.ledger_bytes ? `${Math.round(res.ledger_bytes / 1024)} KiB` : '—';
         setBackupNotice(t('v1b3.system.backupSuccess', { bytes: kb }));
@@ -247,12 +260,12 @@ export function SystemHealthTab() {
     }
   }
 
-  const canUpgrade = Boolean(updateStatus?.update_available && updateStatus.installed && updateStatus.autostart_managed && !updateStatus.upgrading);
+  const canUpgrade = Boolean(updateStatus?.update_available && !updateStatus.check_error && updateStatus.installed && updateStatus.autostart_managed && !updateStatus.upgrading);
   const canBackup = Boolean(backup?.configured && !backup.running && !service?.dispatch?.recovering && !restore);
 
   return (
     <div data-slot="v1-system-health" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[820px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
+      <div className="mx-auto flex w-full flex-col gap-8 px-4 py-6 wide:grid wide:grid-cols-2 wide:items-start wide:gap-x-10 wide:px-8">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -264,7 +277,7 @@ export function SystemHealthTab() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.doctorTitle')}</h2>
-              {failCount === 0 && warnCount === 0 ? (
+              {checks.length === 0 ? <V1Badge>{t('w3b.system.noChecks')}</V1Badge> : failCount === 0 && warnCount === 0 ? (
                 <V1Badge tone="success">{t('v1b3.system.doctorAllOk', { count: checks.length })}</V1Badge>
               ) : (
                 <V1Badge tone={failCount > 0 ? 'failed' : 'waiting'}>
@@ -278,7 +291,7 @@ export function SystemHealthTab() {
             </V1Button>
           </div>
 
-          {doctor && 'failure' in doctor && doctor.failure ? (
+          {doctorError ? <p role="alert">{messageOf(doctorError)}</p> : doctor && 'failure' in doctor && doctor.failure ? (
             <p role="alert" className="text-xs text-[var(--state-failed)]">{doctor.failure}</p>
           ) : (
             <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
@@ -342,17 +355,20 @@ export function SystemHealthTab() {
                   onClick={() => { setStep2(null); setError(null); setUpgradeDialogOpen(true); }}
                 >
                   <Download className="size-3.5" aria-hidden="true" />
-                  <span>{t('v1b3.system.upgradeStep1Btn')}</span>
+                  <span>{t('w3b.system.upgradeTo',{version:updateStatus.latest.version})}</span>
                 </V1Button>
               ) : null}
             </div>
           </div>
 
+          {updateError && <p role="alert">{messageOf(updateError)}</p>}
           {updateStatus ? (
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              {updateStatus.update_available && updateStatus.latest ? (
+              {updateStatus.check_error || !updateStatus.last_checked_at || !updateStatus.latest ? (
+                <span>{updateStatus.check_error || t('w3b.system.unverified')}</span>
+              ) : updateStatus.update_available ? (
                 <V1Badge tone="running">
-                  {t('v1b3.system.upgradeAvailable', { version: updateStatus.latest.version })}
+                  {t('v1b3.system.upgradeAvailable', { version: updateStatus.latest!.version })}
                 </V1Badge>
               ) : (
                 <V1Badge tone="success">{t('v1b3.system.upgradeUpToDate')}</V1Badge>
@@ -384,6 +400,35 @@ export function SystemHealthTab() {
           ) : null}
         </section>
 
+        <section className="grid gap-3 text-xs">
+          <h2 className="text-sm font-semibold">{t('w3b.system.nodes')}</h2>
+          {machineError ? <p role="alert">{messageOf(machineError)}</p> : !devices?.machines?.length ? <p>{t('w3b.system.noReports')}</p> : devices.machines.map(machine =>
+            <div key={machine.uid} className="flex flex-wrap justify-between gap-2 border-b py-2">
+              <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(machine.uid)}>{machine.id}</Link>
+              <span>{machine.node?.release?.version ?? t('w3b.system.noReports')}{machine.node?.release?.upgrade && ' · ' + machine.node.release.upgrade.detail}</span>
+            </div>)}
+          <h2 className="mt-3 text-sm font-semibold">{t('w3b.system.executors')}</h2>
+          {!devices?.machines?.some(m => m.node?.executors?.executors?.length) && <p>{t('w3b.system.noReports')}</p>}
+          {devices?.machines?.flatMap(m => (m.node?.executors?.executors ?? []).map(e => <div key={m.uid + e.executor} className="flex flex-wrap justify-between gap-2 border-b py-2">
+            <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(m.uid)}>{m.id} · {e.executor}</Link>
+            <span>{e.version ?? e.error ?? t('w3b.system.unverified')}</span>
+          </div>))}
+        </section>
+        <section className="grid gap-3 text-xs"><h2 className="text-sm font-semibold">{t('w3b.system.desktop')}</h2>
+          {desktop.data?.version ? <>
+            <span>{desktop.data.version}</span>
+            {Object.entries(desktop.data.platforms ?? {}).map(([platform, asset]) => <div key={platform} className="flex flex-wrap items-center gap-2">
+              <a className="break-all underline" href={asset.url}>{asset.filename}</a>
+              {asset.installer_url && <a className="break-all underline" href={asset.installer_url}>{asset.installer_filename}</a>}
+            </div>)}
+          </> : updateStatus?.desktop ? <>
+            <span>{updateStatus.desktop.shell_version}</span>
+            {Object.values(updateStatus.desktop.assets).map(asset => asset && <a key={asset.url} className="break-all underline" href={asset.url}>{asset.name}</a>)}
+          </> : <p>{t('w3b.system.unverified')}</p>}
+          {desktop.error && <p role="alert">{messageOf(desktop.error)}</p>}
+          {desktop.data && !desktop.data.version && <p role="status">{t('w3b.system.noDesktop')}</p>}
+          <V1Button size="xs" className="justify-self-start" disabled={desktop.isFetching} onClick={() => void desktop.refetch()}>{t('w3b.system.desktopLookup')}</V1Button>
+        </section>
         {/* Section 3: Online Backup & Restore */}
         <section data-slot="v1-system-backup" className="flex flex-col gap-3 pt-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -408,6 +453,11 @@ export function SystemHealthTab() {
             </V1Button>
           </div>
 
+          {!backup?.configured && backupSetting && <SettingEditor setting={backupSetting} />}
+          {!backup?.configured && host?.node?.connected && <V1Button size="sm" onClick={() => setPickDir(true)}>{t('w3b.system.pickDirectory')}</V1Button>}
+          {host && <DirPickerDialog open={pickDir} onOpenChange={setPickDir} machineUid={host.uid} machineName={host.id} onSelect={(path) => {
+            void put('/api/settings/backup.dir', {value:path}).then(() => invalidateDomains(client,['settings','overview'])).catch(err => setError(messageOf(err)));
+          }} />}
           {backupNotice ? (
             <p role="status" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 text-xs text-[var(--state-success)]">
               {backupNotice}

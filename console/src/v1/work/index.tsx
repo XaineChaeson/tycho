@@ -17,7 +17,6 @@ import {
   Clock,
   Ellipsis,
   ExternalLink,
-  GitFork,
   List,
   Pin,
   PinOff,
@@ -41,7 +40,6 @@ import type { Project, Task } from '@/lib/types';
 import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { DelegationTree } from '../dispatch/delegation-tree.tsx';
 import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
 import {
   isBareUlid,
@@ -54,14 +52,16 @@ import {
   V1StatusGlyph,
   moveTabFocus,
 } from '../primitives.tsx';
+import { useTaskHierarchy, ChildToggle } from './task-hierarchy';
 import { V1TimelinePanel } from '../timeline/index.tsx';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
+import { dateWindow, DateFields } from './date-window';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
-type WorkViewMode = 'list' | 'tree' | 'timeline';
+type WorkViewMode = 'list' | 'timeline';
 type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
@@ -134,7 +134,7 @@ function WorkInlineStream({ task }: { task: Task }) {
 }
 
 export default function V1AgentWorkPage() {
-  const { agentId, agent, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
+  const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
   const { locale, t } = useI18n();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -152,7 +152,7 @@ export default function V1AgentWorkPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const rawView = params.get('view');
-  const viewMode: WorkViewMode = rawView === 'tree' ? 'tree' : rawView === 'timeline' ? 'timeline' : 'list';
+  const viewMode: WorkViewMode = rawView === 'timeline' ? 'timeline' : 'list';
   const memberFilter = params.get('lead') || 'all';
   const selectedTaskId = params.get('task') || null;
   const rawTab = params.get('tab');
@@ -204,7 +204,8 @@ export default function V1AgentWorkPage() {
     return briefLeads;
   }, [teamData?.leads, briefLeads]);
 
-  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, historyOpen || Boolean(search.trim()) || memberFilter !== 'all');
+  const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
+  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, !invalidDates && (historyOpen || viewMode === 'timeline' || Boolean(search.trim()) || memberFilter !== 'all'), dateStart, dateEnd);
   const agentTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
@@ -248,16 +249,18 @@ export default function V1AgentWorkPage() {
   const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
+  const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
+  const hierarchy = useTaskHierarchy(visibleTasks.filter(task => !isSnoozed(task.id) && (history.enabled || taskGroup(task) !== 'history')));
   // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
   const groups = useMemo(() => {
     const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {
-      attention: [], active: [], pinned: [], history: [], snoozedList: [],
+      attention: [], active: [], pinned: [], history: [], snoozedList: snoozedTasks,
     };
-    for (const task of visibleTasks) {
+    for (const task of hierarchy.roots) {
       result[isSnoozed(task.id) ? 'snoozedList' : taskGroup(task)].push(task);
     }
     return result;
-  }, [visibleTasks, isSnoozed]);
+  }, [hierarchy.roots, isSnoozed, snoozedTasks]);
 
   function updateParam(key: string, value: string | null, clearSearch = false): void {
     const next = new URLSearchParams(params);
@@ -376,7 +379,7 @@ export default function V1AgentWorkPage() {
     [agentTasks, selectedTaskId],
   );
 
-  function renderWorkRow(task: Task, snoozed: boolean) {
+  function renderWorkRow(task: Task, snoozed: boolean): React.ReactNode {
     const selected = selectedTaskId === task.id;
     const expanded = expandedIds.has(task.id);
     const roundCount = task.run_spans?.length ?? (task.latest_run ? 1 : 0);
@@ -390,6 +393,7 @@ export default function V1AgentWorkPage() {
     return (
       <div key={task.id}>
         <div
+          style={{ paddingInlineStart: 16 + 12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0) }}
           data-slot="v1-work-row"
           data-selected={selected ? 'true' : undefined}
           className={cn(
@@ -411,6 +415,7 @@ export default function V1AgentWorkPage() {
             )}
           </button>
 
+          <ChildToggle task={task} hierarchy={hierarchy} />
           <V1StatusGlyph state={task.summary?.dot ?? task.state} />
 
           <button
@@ -495,6 +500,7 @@ export default function V1AgentWorkPage() {
           ) : null}
         </div>
         {expanded ? <WorkInlineStream task={task} /> : null}
+        {hierarchy.expanded.has(task.id) && hierarchy.children.get(task.id)?.map(child => renderWorkRow(child, isSnoozed(child.id)))}
       </div>
     );
   }
@@ -521,7 +527,7 @@ export default function V1AgentWorkPage() {
             >
               {([
                 { id: 'list' as const, label: t('v1.work.viewList'), icon: List },
-                { id: 'tree' as const, label: t('v1.work.viewTree'), icon: GitFork },
+
                 { id: 'timeline' as const, label: t('v1.work.viewTimeline'), icon: Clock },
               ]).map(({ id, label, icon: Icon }) => (
                 <button
@@ -664,30 +670,29 @@ export default function V1AgentWorkPage() {
           <summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary>
           <HistoryEvidence key={agentId} projectId={agentId} />
         </details>
+        {viewMode === 'timeline' && <div className="flex flex-wrap gap-3 border-b border-[var(--border-subtle)] px-4 py-2">
+          <DateFields from={from} to={to} change={updateParam} />
+        </div>}
         <EndedPageStatus history={history} />
-        {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
+        {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
               <V1Button size="xs" onClick={() => updateParam('lead', 'all', true)}>{t('v1.dispatch.filterClear')}</V1Button>
             </div>
           ) : viewMode === 'timeline' ? (
-          <V1TimelinePanel
+          <V1TimelinePanel fromMs={dateStart} toMs={dateEnd}
             tasks={visibleTasks}
             agentById={agentById}
-            agents={agent ? [agent] : []}
-            scopedAgentId={agentId}
+
+
             selectedTaskId={selectedTaskId}
-            onSelectTask={(id) => selectTask(id)}
+            onSelectTask={(taskId, runId) => {
+              const next = new URLSearchParams(params);
+              next.set('task', taskId);
+              if (runId) next.set('run', runId); else next.delete('run');
+              setParams(next);
+            }}
           />
-        ) : viewMode === 'tree' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-            <DelegationTree
-              tasks={visibleTasks}
-              agentById={agentById}
-              selectedTaskId={selectedTaskId}
-              onSelectTask={(id) => selectTask(id)}
-            />
-          </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             {!visibleTasks.length && !history.query.isFetching && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}

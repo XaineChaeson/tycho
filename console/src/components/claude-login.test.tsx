@@ -67,7 +67,15 @@ async function begin(p: Awaited<ReturnType<typeof page>>): Promise<void> {
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
 }
-const tierRows = () => within(dialog()).findAllByRole('group', { name: /^第 \d+ 个档位$/ }, { timeout: 3000 });
+async function tierRows(p: Awaited<ReturnType<typeof page>>) {
+  const summary = await within(dialog()).findByText('自定义档位、权限与并发', {}, { timeout: 3000 });
+  if (!summary.closest('details')?.open) await p.user.click(summary);
+  return within(dialog()).findAllByRole('group', { name: /^第 \d+ 个档位$/ });
+}
+async function gpuDetail(p: Awaited<ReturnType<typeof page>>) {
+  await p.user.click(screen.getByRole('button', { name: '账号详情 · gpu' }));
+  return dialog();
+}
 const changes = (p: { calls: Call[] }) => p.calls.filter((call) => call.path.startsWith(LOGINS));
 
 test('登录窗口和修改表单共用模型选择、随模型变化的强度、默认强度及高级设置', async () => {
@@ -77,7 +85,7 @@ test('登录窗口和修改表单共用模型选择、随模型变化的强度�
     { id: 'm-one', efforts: ['low', 'high'], defaultEffort: 'low' },
     { id: 'm-two', efforts: ['medium', 'max'], defaultEffort: 'medium' },
   ], at: '2026-11-10T00:00:00Z', refreshing: false, reason: null } });
-  const row = (await tierRows())[1]!;
+  const row = (await tierRows(p))[1]!;
   await p.user.selectOptions(within(row).getByLabelText('模型'), 'm-one');
   expect(within(row).getByLabelText('推理强度')).toHaveTextContent(modelText.defaultEffort('low'));
   expect(within(row).queryByRole('option', { name: 'max' })).toBeNull();
@@ -92,9 +100,10 @@ test('模型查询失败沿用修改表单的原因提示，仍可手填并保�
   const p = await page();
   await begin(p);
   p.move({ state: 'signed_in', ended: true, models: { list: [], at: null, refreshing: false, reason: 'fake timeout' } });
+  await tierRows(p);
   // Said once, where the model is picked: the same line the machines page says it in.
   expect(await within(dialog()).findByText(modelText.listMissing('fake timeout'), {}, { timeout: 3000 })).toBeInTheDocument();
-  fireEvent.change(within((await tierRows())[1]!).getByLabelText('模型'), { target: { value: 'hand' } });
+  fireEvent.change(within((await tierRows(p))[1]!).getByLabelText('模型'), { target: { value: 'hand' } });
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(changes(p).some((call) => call.path.endsWith('/save'))).toBe(true));
 });
@@ -118,7 +127,7 @@ test('认不出组织如实显示；查询中不能抢先保存；稍后发现�
   expect(within(dialog()).queryByRole('button', { name: '保存' })).toBeNull();
   p.move({ models: { list: [], at: null, refreshing: false, reason: null } });
   expect(await within(dialog()).findByText('认不出是哪个 Claude 账号', {}, { timeout: 3000 })).toBeInTheDocument();
-  expect(await within(dialog()).findByRole('button', { name: '保存' })).toBeEnabled();
+  expect(await within(dialog()).findByRole('button', { name: '用默认设置添加' })).toBeEnabled();
   p.move({ identity: { organizationId: 'org-fake' }, duplicate: 'gpu' });
   await within(dialog()).findByText(/这次授权拿到的账号和账号 gpu 属于同一个 Claude 组织/, {}, { timeout: 3000 });
   expect(within(dialog()).queryByRole('button', { name: '保存' })).toBeNull();
@@ -131,9 +140,8 @@ test('新账号：只有“添加账号”一个入口；选执行器、不用�
   expect(within(dialog()).getByRole('heading', { name: '添加账号' })).toBeInTheDocument();
   // Which executor, and how its login is obtained: signing in on its own page comes first.
   expect(within(dialog()).getByRole('radio', { name: /^claude/ })).toBeChecked();
-  expect(within(dialog()).getByRole('radio', { name: /^在官方页面授权/ })).toBeChecked();
+  expect(within(dialog()).queryByRole('group', { name: '怎么登录' })).toBeNull();
   // The one way there is: nothing is typed for a login of this executor.
-  expect(within(within(dialog()).getByRole('group', { name: '怎么登录' })).getAllByRole('radio')).toHaveLength(1);
   expect(within(dialog()).queryByLabelText('名字'), '不问名字').toBeNull();
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
   expect(await within(dialog()).findByText(/正在准备/)).toBeInTheDocument();
@@ -155,7 +163,7 @@ test('新账号：只有“添加账号”一个入口；选执行器、不用�
 
   // Who the login is, and the name the service will give the account for it: said, not asked.
   p.move({ state: 'signed_in', ended: true, name: 'claude 账号 2', identity: { organizationId: 'org-fake' } });
-  const rows = await tierRows();
+  const rows = await tierRows(p);
   expect(changes(p).some((call) => call.path.endsWith('/save'))).toBe(false);
   expect(within(dialog()).queryByLabelText(/登录令牌|API 密钥/)).toBeNull();
   expect(within(dialog()).queryByLabelText('名字')).toBeNull();
@@ -189,7 +197,7 @@ test('关窗口就是取消；失败只说固定原因，重新授权开一次�
 
 test('已有的 Claude 账号有“重新登录”，打开就开始，成功后说新令牌已换上', async () => {
   const p = await page();
-  const card = screen.getByRole('row', { name: /gpu/ });
+  const card = await gpuDetail(p);
   await p.user.click(within(card).getByRole('button', { name: '重新登录' }));
   expect(within(dialog()).getByRole('heading', { name: '重新登录 gpu' })).toBeInTheDocument();
   await waitFor(() => expect(changes(p)[0]).toMatchObject({ path: LOGINS, body: { account: 'gpu', mode: 'relogin' } }));
@@ -216,7 +224,7 @@ test('开始的答复还没回来就关窗口：答复一到就取消这一次�
 test('自动开始的重新登录，答复还没回来就关窗口：答复一到就取消', async () => {
   const gate = deferred();
   const p = await page({ gate: gate.promise });
-  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
   await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
   await p.user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -226,7 +234,7 @@ test('自动开始的重新登录，答复还没回来就关窗口：答复一�
 
 test('交换中关窗口：取消这一次', async () => {
   const p = await page();
-  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await p.user.type(await within(dialog()).findByLabelText('授权码', {}, { timeout: 3000 }), 'c#s');
   await p.user.click(within(dialog()).getByRole('button', { name: '提交授权码' }));
@@ -239,7 +247,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
   test(`开始答复迟到，期间${how}：仍取消服务端会话`, async () => {
     const gate = deferred();
     const p = await page({ gate: gate.promise });
-    await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
+    await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
     await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
     if (how === '组件卸载') p.unmount();
     else {
@@ -254,7 +262,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
 
 test('已拿到会话后组件卸载：取消正在进行的登录', async () => {
   const p = await page();
-  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await within(dialog()).findByRole('link', { name: '前往 Claude 授权' }, { timeout: 3000 });
   p.unmount();
@@ -265,7 +273,7 @@ test('等填档位时仍在问：服务到时限作废了令牌，页面如实�
   const p = await page();
   await begin(p);
   p.move({ state: 'signed_in', ended: true });
-  await tierRows();
+  await tierRows(p);
   p.move({ state: 'failed', reason: 'timeout' });
   expect(await within(dialog()).findByText(FAIL_TEXT.timeout, {}, { timeout: 3000 })).toBeInTheDocument();
   expect(within(dialog()).queryByRole('button', { name: '保存' })).toBeNull();
@@ -274,11 +282,10 @@ test('等填档位时仍在问：服务到时限作废了令牌，页面如实�
 
 test('主机不支持时：官方页面授权选不了并说明原因，没有别的方式就走不下去；重新登录不可用', async () => {
   const p = await page({ supported: false });
-  expect(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' })).toBeDisabled();
+  expect(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' })).toBeDisabled();
+  await p.user.keyboard('{Escape}');
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
-  const official = within(dialog()).getByRole('radio', { name: /^在官方页面授权/ });
-  expect(official).toBeDisabled();
-  expect(official.closest('label')).toHaveTextContent(UNSUPPORTED_TEXT);
+  expect(within(dialog()).getByText(UNSUPPORTED_TEXT)).toBeInTheDocument();
   expect(within(dialog()).queryByRole('button', { name: '开始登录' })).toBeNull();
   expect(within(dialog()).getByRole('button', { name: '下一步' }), '没有能做的方式').toBeDisabled();
   expect(changes(p)).toEqual([]);

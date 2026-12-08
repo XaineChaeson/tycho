@@ -92,11 +92,15 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
   await screen.findByRole('heading', { level: 1, name: '算力与模型' });
   const oauthCard = await screen.findByRole('row', { name: /codex-sub/ });
   // OAuth Codex account shows "重新登录", while API-key Codex account does not.
-  expect(within(oauthCard).getByRole('button', { name: '重新登录' })).toBeEnabled();
+  await p.user.click(within(oauthCard).getByRole('button', { name: /账号详情/ }));
+  expect(within(dialog()).getByRole('button', { name: '重新登录' })).toBeEnabled();
+  await p.user.keyboard('{Escape}');
   const keyCard = await screen.findByRole('row', { name: /codex-key/ });
-  expect(within(keyCard).queryByRole('button', { name: '重新登录' })).toBeNull();
-  expect(within(keyCard).getByRole('button', { name: '更换 API 密钥' })).toBeEnabled();
+  await p.user.click(within(keyCard).getByRole('button', { name: /账号详情/ }));
+  expect(within(dialog()).queryByRole('button', { name: '重新登录' })).toBeNull();
+  expect(within(dialog()).getByRole('button', { name: '更换 API 密钥' })).toBeEnabled();
 
+  await p.user.keyboard('{Escape}');
   // Add new Codex account via Host device-code flow.
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
   await p.user.click(within(dialog()).getByRole('radio', { name: /^codex/ }));
@@ -130,6 +134,7 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
   };
 
   await within(dialog()).findByText(/账号标识：dev\.owner/, {}, { timeout: 3_000 });
+  await p.user.click(within(dialog()).getByText('自定义档位、权限与并发'));
   await p.user.selectOptions(within(tierRow(1)).getAllByRole('combobox')[0]!, 'gpt-5.4');
   await p.user.click(within(dialog()).getByRole('button', { name: '保存' }));
 
@@ -140,7 +145,8 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
 
   // Trigger relogin on existing OAuth Codex account.
   const oauthCardAgain = await screen.findByRole('row', { name: /codex-sub/ });
-  await p.user.click(within(oauthCardAgain).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(oauthCardAgain).getByRole('button', { name: /账号详情/ }));
+  await p.user.click(within(dialog()).getByRole('button', { name: '重新登录' }));
   await within(dialog()).findByText(/新令牌已经换上/);
   expect(state.relogins).toEqual([{ account: 'cx-oauth', mode: 'relogin' }]);
   await p.user.click(within(dialog()).getByRole('button', { name: '完成' }));

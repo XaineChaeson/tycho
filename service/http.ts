@@ -591,6 +591,7 @@ export function createStream({
 }
 
 export interface TaskAssignment {
+  login_id: string | null;
   tier: string | null;
   login_name: string | null;
   executor: string | null;
@@ -1178,6 +1179,7 @@ export function createHttp(options: HttpOptions) {
 
     return {
       tier,
+      login_id: latestRun?.login_id ?? pinnedLoginId,
       login_name: loginName,
       executor,
       machine_name: machineName,

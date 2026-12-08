@@ -1,42 +1,49 @@
-// Adaptive Agent Settings (`#/v1/agents/:id/settings`):
-// Editorial `max-w-[760px]` `divide-y` layout (zero box-in-box cards) adapting automatically to `useV1Agent()`:
-// - Always visible at top level: Basic Info, Delivery Grants, Default Compute/Slot Overrides, Group Chats & Triggers, Pause/Archive/Delete.
-// - Adaptive "Advanced Collaboration & Code Engineering" (`<details>`):
-//   collapsed by default for direct personal agents (`leads.length === 0 && sources.length === 0`),
-//   expanded by default for orchestrated multi-lead / code-engineering agents.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
   ArrowUpRight,
   ChevronRight,
-  Clock,
-  MessageSquare,
   Pause,
   Play,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
-import type { DispatchSlotName, DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
+import { Link, useLocation } from 'react-router';
+import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import type { TierId } from '@shared/tiers.ts';
-import { ApiError, del, messageOf, post, put } from '@/lib/api';
+import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts } from '@/lib/logical-accounts';
+import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { isPermanentActiveMachine } from '@/lib/machines';
-import { changed, draftOf, projectBody, type ProjectDraft } from '@/lib/projects';
+import { draftOf, projectBody, type ProjectDraft } from '@/lib/projects';
 import { invalidateDomains } from '@/lib/query-bus';
-import { accountsQuery, projectGroupsQuery, triggersQuery } from '@/lib/queries';
+import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import {
-  V1Badge,
   V1Button,
   V1ConfirmDialog,
   V1Empty,
-  V1SectionLabel,
 } from '../primitives.tsx';
 import { AgentLeadsSection } from './leads-section.tsx';
 import { AgentSourcesSection } from './sources-section.tsx';
+
+import type { Project } from '@/lib/types';
+import { CategoryRename } from './category-rename';
+import { DeleteAgent } from './delete-agent';
+import { MemberSelection } from './member-selection';
+import { GroupBindings } from '../system/group-bindings';
+import { TriggerSettings } from './trigger-settings';
+
+interface SettingsDraft {
+  fields?: Partial<ProjectDraft>;
+  slots?: DispatchSlotsConfig | null;
+  slotVersion?: string;
+}
+function readDraft(key: string): SettingsDraft {
+  try { return JSON.parse(sessionStorage.getItem(key) ?? '{}') ?? {}; }
+  catch { return {}; }
+}
 
 const GRANT_SPECS = [
   { id: 'accept', labelKey: 'v1b3.agentSettings.grantAccept', hintKey: 'v1b3.agentSettings.grantAcceptHint' },
@@ -45,20 +52,34 @@ const GRANT_SPECS = [
 ] as const;
 
 export default function V1ProjectSettingsPage() {
-  const { agent, agentId, leads, hasSubLeads, hasCodeSources } = useV1Agent();
+  const { agent } = useV1Agent();
   const { t } = useI18n();
+  return agent ? <AgentSettings key={agent.id} agent={agent}/> : <V1Empty title={t('v1.shell.projectNotFound')} />;
+}
+
+function AgentSettings({agent}: {agent: Project}) {
+  const {agentId, hasSubLeads, hasCodeSources} = useV1Agent();
+  const {t} = useI18n();
   const client = useQueryClient();
-  const navigate = useNavigate();
-
-  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
-  const { data: groupsPage } = useQuery({ ...projectGroupsQuery(agentId), enabled: Boolean(agentId), retry: false });
-  const { data: triggersPage } = useQuery({ ...triggersQuery(agentId), enabled: Boolean(agentId), retry: false });
-
-  // Direct personal agent heuristic: zero active leads AND zero code sources.
+  const location = useLocation();
+  const { data: accountsPage } = useQuery({...accountsQuery, retry:false});
   const isDirectPersonalAgent = !hasSubLeads && !hasCodeSources;
-
-  const [draft, setDraft] = useState<ProjectDraft | null>(null);
-  const [customSlots, setCustomSlots] = useState<DispatchSlotsConfig | null | undefined>(undefined);
+  const storageKey = 'tycho.agent.settings.' + agentId;
+  const [draft, setDraft] = useState(() => readDraft(storageKey));
+  const [editingSlots, setEditingSlots] = useState(false);
+  useEffect(() => {
+    try {
+      if (Object.keys(draft).length) sessionStorage.setItem(storageKey, JSON.stringify(draft));
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* The in-memory draft remains editable when browser storage is unavailable. */ }
+  }, [storageKey, draft]);
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('section') === 'triggers') {
+      const region = document.getElementById('triggers');
+      region?.scrollIntoView({block:'start'});
+      region?.focus({preventScroll:true});
+    }
+  }, [location.search]);
   const [slotTier, setSlotTier] = useState<TierId>('standard');
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(() => !isDirectPersonalAgent);
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,21 +88,9 @@ export default function V1ProjectSettingsPage() {
 
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [forceDeleteNeeded, setForceDeleteNeeded] = useState(false);
-
-  // Reset form & adaptive collapse whenever switching agents or topology changes.
-  useEffect(() => {
-    setDraft(null);
-    setCustomSlots(undefined);
-    setError(null);
-    setNotice(null);
-    setForceDeleteNeeded(false);
-    setAdvancedOpen(!isDirectPersonalAgent);
-  }, [agentId, isDirectPersonalAgent]);
-
   const logicalAccounts = useMemo(
-    () => (accountsPage ? resolveLogicalAccounts(accountsPage) : []),
-    [accountsPage],
+    () => (accountsPage ? resolveLogicalAccounts(accountsPage, {projectId:agentId}) : []),
+    [accountsPage, agentId],
   );
 
   const routerAccounts = useMemo(() => {
@@ -101,22 +110,30 @@ export default function V1ProjectSettingsPage() {
   }, [accountsPage]);
 
   const permanentMachines = useMemo(
-    () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({ uid: m.uid, name: m.id })),
+    () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({ uid: m.uid, name: m.id, online: Boolean(m.node?.connected) })),
     [accountsPage?.machines],
   );
 
-  if (!agent) {
-    return <V1Empty title={t('v1.shell.projectNotFound')} />;
-  }
-
-  const shown = draft ?? draftOf(agent);
-  const shownSlots: DispatchSlotsConfig | null = customSlots !== undefined ? customSlots : (agent.dispatch_slots ?? null);
-  const slotsDirty = customSlots !== undefined;
-  const baseDirty = draft !== null && changed(agent, draft);
-  const dirty = baseDirty || slotsDirty;
-
+  const saved = draftOf(agent);
+  const shown = {...saved, ...draft.fields};
+  const effectiveSlots = useMemo(() => accountsPage ? {
+    standard: effectiveTierSlots(logicalAccounts, accountsPage, 'standard', agent.dispatch_slots, agent.dispatch_order),
+    light: effectiveTierSlots(logicalAccounts, accountsPage, 'light', agent.dispatch_slots, agent.dispatch_order),
+  } : undefined, [logicalAccounts, accountsPage, agent.dispatch_slots, agent.dispatch_order]);
+  const hasOverride = agent.dispatch_slots != null || agent.dispatch_order != null;
+  const custom = draft.slots !== null && (editingSlots || draft.slots !== undefined || hasOverride);
+  const shownSlots = custom && effectiveSlots ? {...effectiveSlots,...draft.slots} : null;
+  const slotChanges = Object.fromEntries(Object.entries(draft.slots ?? {}).filter(
+    ([tier,value])=>!sameTierSlots(value,effectiveSlots?.[tier as TierId])));
+  const slotsDirty = draft.slots === null ? hasOverride : Object.keys(slotChanges).length > 0;
+  const patchBody = projectBody(agent, shown);
+  const changeCount = Object.keys(patchBody).filter(key => !(key === 'login_mode' && shown.loginMode === agent.login_mode)).length + Number(slotsDirty);
   function edit(patch: Partial<ProjectDraft>): void {
-    setDraft({ ...shown, ...patch });
+    const fields = {...draft.fields, ...patch};
+    for (const key of Object.keys(patch) as (keyof ProjectDraft)[]) {
+      if (JSON.stringify(fields[key]) === JSON.stringify(saved[key])) delete fields[key];
+    }
+    setDraft({...draft, fields});
     setNotice(null);
   }
 
@@ -128,34 +145,37 @@ export default function V1ProjectSettingsPage() {
   }
 
   function setAgentSlot(slotKey: string, nextSlot: DispatchSlotName): void {
-    const base: DispatchSlotsConfig = shownSlots ?? {
-      standard: { p1: [], p2: logicalAccounts.map((a) => a.slotKey), off: [] },
-      light: { p1: [], p2: logicalAccounts.map((a) => a.slotKey), off: [] },
-    };
-    const tierCfg = base[slotTier] ?? { p1: [], p2: [], off: [] };
+    if (!shownSlots || !effectiveSlots) return;
+    const base = shownSlots;
+    const tierCfg = base[slotTier] ?? effectiveSlots[slotTier];
+    if (tierCfg[nextSlot].includes(slotKey)) return;
     const p1 = tierCfg.p1.filter((k) => k !== slotKey);
     const p2 = tierCfg.p2.filter((k) => k !== slotKey);
     const off = tierCfg.off.filter((k) => k !== slotKey);
     if (nextSlot === 'p1') p1.push(slotKey);
     else if (nextSlot === 'off') off.push(slotKey);
     else p2.push(slotKey);
-    setCustomSlots({ ...base, [slotTier]: { p1, p2, off } });
+    setDraft({...draft, slots:{ ...draft.slots, [slotTier]: { p1, p2, off } },
+      slotVersion: draft.slotVersion ?? agent.dispatch_config_version});
     setNotice(null);
   }
 
   async function handleSave(): Promise<void> {
-    if (!dirty || busy || !agent) return;
+    if (!changeCount || busy) return;
     setBusy('save');
     setError(null);
     setNotice(null);
     try {
+      if (slotsDirty && draft.slotVersion && draft.slotVersion !== agent.dispatch_config_version) {
+        throw new Error(t('w3b.agent.staleSlots'));
+      }
       const body: Record<string, unknown> = {
-        ...(draft ? projectBody(agent, draft) : {}),
-        ...(slotsDirty ? { dispatch_slots: shownSlots, dispatch_config_version: agent.dispatch_config_version } : {}),
+        ...patchBody,
+        ...(slotsDirty ? { dispatch_slots: draft.slots === null ? null : slotChanges, dispatch_config_version: draft.slotVersion ?? agent.dispatch_config_version } : {}),
       };
       await put(`/api/projects/${encodeURIComponent(agent.id)}`, body);
-      setDraft(null);
-      setCustomSlots(undefined);
+      setDraft({});
+      setEditingSlots(false);
       setNotice(t('v1b3.agentSettings.savedNotice'));
       await invalidateDomains(client, ['projects', 'overview'], { projectId: agent.id });
     } catch (err) {
@@ -194,76 +214,33 @@ export default function V1ProjectSettingsPage() {
     }
   }
 
-  async function handleConfirmDelete(): Promise<void> {
-    if (busy || !agent) return;
-    setBusy('delete');
-    setError(null);
-    try {
-      await del(`/api/projects/${encodeURIComponent(agent.id)}`, forceDeleteNeeded ? { force: true } : undefined);
-      setConfirmDeleteOpen(false);
-      await invalidateDomains(client, ['projects', 'overview', 'tasks']);
-      void navigate('/dispatch', { replace: true });
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.status === 400) && !forceDeleteNeeded) {
-        setForceDeleteNeeded(true);
-      } else {
-        setError(messageOf(err));
-      }
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleToggleTrigger(triggerId: string, enabled: boolean): Promise<void> {
-    if (busy || !agent) return;
-    setBusy(`trig:${triggerId}`);
-    setError(null);
-    try {
-      await put(`/api/projects/${encodeURIComponent(agent.id)}/triggers/${encodeURIComponent(triggerId)}`, { enabled });
-      await invalidateDomains(client, ['triggers'], { projectId: agent.id });
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  const boundGroups = groupsPage?.bindings ?? [];
-  const triggers = triggersPage?.triggers ?? [];
-
   return (
     <div
       data-slot="v1-agent-settings"
       data-agent-mode={isDirectPersonalAgent ? 'direct' : 'orchestrated'}
-      className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
+      className="flex min-h-0 flex-1 flex-col bg-[var(--surface-primary)]"
     >
-      <div className="mx-auto flex w-full max-w-[760px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
-        {error ? (
-          <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"><div className="mx-auto grid w-full max-w-[1600px] gap-x-12 px-4 py-5 sm:px-8 wide:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xwide:gap-x-20">
+        {error && !changeCount ? (
+          <p role="alert" className="col-span-full mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
           </p>
         ) : null}
         {notice ? (
-          <p role="status" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 text-xs text-[var(--state-success)]">
+          <p role="status" className="col-span-full mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 text-xs text-[var(--state-success)]">
             {notice}
           </p>
         ) : null}
 
-        {/* Section 1: Basic Information (always visible) */}
-        <section data-slot="v1-settings-basic" className="flex flex-col gap-4 pb-6">
+        <div className="min-w-0 divide-y divide-[var(--border-subtle)]">
+          <h2 className="pb-2 text-base font-semibold">{t('w3b.agent.editHeading')}</h2>
+        <section data-slot="v1-settings-basic" className="flex flex-col gap-4 py-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-0.5">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.basicTitle')}</h2>
               <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.basicDesc')}</p>
             </div>
-            <V1Button
-              size="sm"
-              variant="primary"
-              disabled={!dirty || Boolean(busy) || !shown.name.trim()}
-              onClick={() => void handleSave()}
-            >
-              {busy === 'save' ? t('common.saving') : t('v1b3.agentSettings.saveBtn')}
-            </V1Button>
+
           </div>
 
           <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
@@ -359,7 +336,7 @@ export default function V1ProjectSettingsPage() {
         {/* Section 2: Delivery Grants (always visible, flat divide-y switches) */}
         <section data-slot="v1-settings-grants" className="flex flex-col gap-3 py-6">
           <div className="flex flex-col gap-0.5">
-            <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.grantsTitle')}</h2>
+            <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('w3b.agent.grants')}</h2>
             <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.grantsDesc')}</p>
           </div>
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
@@ -389,7 +366,7 @@ export default function V1ProjectSettingsPage() {
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex flex-col gap-0.5">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.computeTitle')}</h2>
-              <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.computeDesc')}</p>
+              <p className="text-xs text-[var(--fg-secondary)]">{t('w3b.agent.slotDescription')}</p>
             </div>
             <Link
               to="/compute?tab=slots"
@@ -418,32 +395,8 @@ export default function V1ProjectSettingsPage() {
           </div>
 
           {shown.loginMode === 'selected' && logicalAccounts.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {logicalAccounts.map((acc) => {
-                const targetId = acc.centralAccount?.id ?? acc.refreshLoginId;
-                const checked = shown.logins.includes(targetId);
-                return (
-                  <label
-                    key={acc.key}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--fg-primary)]"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={Boolean(busy)}
-                      onChange={() => {
-                        const next = checked
-                          ? shown.logins.filter((id) => id !== targetId)
-                          : [...shown.logins, targetId];
-                        edit({ logins: next });
-                      }}
-                      className="accent-[var(--cta-bg)]"
-                    />
-                    <span>{acc.name}</span>
-                  </label>
-                );
-              })}
-            </div>
+            <MemberSelection accounts={logicalAccounts} selected={shown.logins} disabled={Boolean(busy)}
+              onChange={logins => edit({logins})} />
           ) : null}
 
           {/* Slot override mode */}
@@ -451,21 +404,15 @@ export default function V1ProjectSettingsPage() {
             <V1Button
               size="xs"
               variant={shownSlots === null ? 'primary' : 'secondary'}
-              onClick={() => setCustomSlots(null)}
+              onClick={() => { setEditingSlots(false); setDraft({...draft, slots: hasOverride ? null : undefined, slotVersion: agent.dispatch_config_version}); }}
             >
               {t('v1b3.agentSettings.slotInherit')}
             </V1Button>
             <V1Button
               size="xs"
               variant={shownSlots !== null ? 'primary' : 'secondary'}
-              onClick={() => {
-                if (shownSlots === null) {
-                  setCustomSlots({
-                    standard: { p1: [], p2: logicalAccounts.map((a) => a.slotKey), off: [] },
-                    light: { p1: [], p2: logicalAccounts.map((a) => a.slotKey), off: [] },
-                  });
-                }
-              }}
+              disabled={!effectiveSlots || Boolean(busy)}
+              onClick={() => { setEditingSlots(true); if (draft.slots === null) setDraft({...draft, slots: undefined}); }}
             >
               {t('v1b3.agentSettings.slotCustom')}
             </V1Button>
@@ -494,20 +441,22 @@ export default function V1ProjectSettingsPage() {
                       ? 'off'
                       : 'p2';
                   return (
-                    <div key={acc.key} className="flex items-center justify-between gap-3 py-2 text-xs">
+                    <div key={acc.key} role="group" aria-label={acc.name} className="flex items-center justify-between gap-3 py-2 text-xs">
                       <span className="text-[var(--fg-primary)]">{acc.name}</span>
                       <div className="inline-flex items-center rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] p-0.5">
                         {(['p1', 'p2', 'off'] as const).map((s) => (
                           <button
                             key={s}
                             type="button"
+                            aria-pressed={cur === s}
+                            disabled={Boolean(busy)}
                             onClick={() => setAgentSlot(acc.slotKey, s)}
                             className={cn(
                               'h-5.5 cursor-pointer rounded-[var(--radius-v1-xs)] px-2 text-[11px] font-medium',
                               cur === s ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]' : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                             )}
                           >
-                            {s === 'p1' ? t('v1.dispatch.slotP1') : s === 'p2' ? t('v1.dispatch.slotP2') : t('v1.dispatch.slotOff')}
+                            {s === 'p1' ? t('w3b.agent.primary') : s === 'p2' ? t('w3b.agent.fallback') : t('w3b.agent.off')}
                           </button>
                         ))}
                       </div>
@@ -519,66 +468,6 @@ export default function V1ProjectSettingsPage() {
           ) : null}
         </section>
 
-        {/* Section 4: Group Chats & Scheduled Triggers (always visible) */}
-        <section data-slot="v1-settings-channels" className="flex flex-col gap-4 py-6">
-          <div className="flex flex-col gap-0.5">
-            <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.channelsTitle')}</h2>
-            <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.channelsDesc')}</p>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <V1SectionLabel>{t('v1b3.agentSettings.groupsHeading', { count: boundGroups.length })}</V1SectionLabel>
-            {boundGroups.length === 0 ? (
-              <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.agentSettings.groupsEmpty')}</p>
-            ) : (
-              <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                {boundGroups.map((g) => (
-                  <div key={g.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                    <span className="inline-flex items-center gap-2 text-[var(--fg-primary)]">
-                      <MessageSquare className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-medium">{g.chat_name}</span>
-                      <V1Badge tone="neutral">{g.channel}</V1Badge>
-                    </span>
-                    <V1Badge tone={g.enabled ? 'success' : 'ended'}>
-                      {g.enabled ? t('set.inbound.badgeEnabled') : t('set.inbound.disableBtn')}
-                    </V1Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <V1SectionLabel>{t('v1b3.agentSettings.triggersHeading', { count: triggers.length })}</V1SectionLabel>
-            {triggers.length === 0 ? (
-              <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.agentSettings.triggersEmpty')}</p>
-            ) : (
-              <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                {triggers.map((trig) => (
-                  <div key={trig.id} className="flex items-center justify-between gap-3 py-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Clock className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="truncate font-medium text-[var(--fg-primary)]">{trig.name}</span>
-                      <span className="truncate text-[11px] text-[var(--fg-tertiary)]">{trig.schedule_text}</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      aria-label={trig.name}
-                      checked={trig.enabled}
-                      disabled={Boolean(busy)}
-                      onChange={(e) => void handleToggleTrigger(trig.id, e.target.checked)}
-                      className="size-4 cursor-pointer accent-[var(--cta-bg)]"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Section 5: Adaptive Advanced Collaboration & Code Engineering
-            Collapsed by default for direct personal agents (`leads.length === 0 && sources.length === 0`),
-            expanded by default for orchestrated multi-lead / code-engineering agents. */}
         <section className="py-6">
           <details
             data-slot="v1-agent-advanced-engineering"
@@ -594,27 +483,21 @@ export default function V1ProjectSettingsPage() {
                   aria-hidden="true"
                 />
                 <span className="text-sm font-semibold text-[var(--fg-primary)]">
-                  {t('v1b3.agentSettings.advancedTitle')}
+                  {t('w3b.agent.sourcesHeading')}
                 </span>
               </div>
               <span className="text-xs text-[var(--fg-tertiary)]">
-                {isDirectPersonalAgent
-                  ? t('v1b3.agentSettings.advancedDirectSummary')
-                  : t('v1b3.agentSettings.advancedOrchestratedSummary', {
-                    leads: leads.length,
-                    sources: agent.sources.length,
-                  })}
+                {t('w3b.agent.sourcesCount',{count:agent.sources.length})}
               </span>
             </summary>
 
             <div className="mt-5 flex flex-col divide-y divide-[var(--border-subtle)] pl-6">
-              <div className="pb-6">
-                <AgentLeadsSection agentId={agent.id} />
-              </div>
-              <div className="pt-6">
+              <div>
                 <AgentSourcesSection
                   sources={shown.sources}
                   machines={shown.machines}
+                  goneMachines={shown.clearGoneMachines ? 0 : agent.machines_gone ?? 0}
+                  onWiden={() => edit({machines:[], clearGoneMachines:true})}
                   allMachines={permanentMachines}
                   spawnMachines={shown.spawnMachines}
                   disabled={Boolean(busy)}
@@ -627,7 +510,20 @@ export default function V1ProjectSettingsPage() {
           </details>
         </section>
 
-        {/* Section 6: Pause, Archive & Delete (always visible) */}
+        </div>
+        <div className="min-w-0 divide-y divide-[var(--border-subtle)]">
+          <h2 className="pb-2 text-base font-semibold">{t('w3b.agent.immediate')}</h2>
+          <section className="min-w-0 py-6"><AgentLeadsSection agent={agent}/></section>
+          <div className="min-w-0 py-6"><TriggerSettings projectId={agent.id}/></div>
+          <section className="min-w-0 py-6" data-slot="v1-settings-channels">
+            <h3 className="mb-3 text-sm font-semibold">{t('w3b.agent.groupBindings')}</h3>
+            <GroupBindings projectId={agent.id} projectName={agent.name} />
+          </section>
+        {agent.category && <div className="flex items-center justify-between gap-2 py-5 text-sm">
+          <span>{t('v1b3.agentSettings.categoryLabel')} · {agent.category}</span>
+          <CategoryRename category={agent.category}/>
+        </div>}
+
         <section data-slot="v1-settings-lifecycle" className="flex flex-col gap-4 pt-6">
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.lifecycleTitle')}</h2>
 
@@ -673,7 +569,7 @@ export default function V1ProjectSettingsPage() {
                 size="sm"
                 variant="danger"
                 disabled={Boolean(busy)}
-                onClick={() => { setForceDeleteNeeded(false); setConfirmDeleteOpen(true); }}
+                onClick={() => setConfirmDeleteOpen(true)}
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
                 <span>{t('v1b3.agentSettings.deleteBtn')}</span>
@@ -681,8 +577,16 @@ export default function V1ProjectSettingsPage() {
             </div>
           </div>
         </section>
+        </div>
       </div>
-
+      </div>
+      {changeCount > 0 && <div className="flex min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8">
+        {error && <span role="alert" className="mr-auto text-xs">{error}</span>}
+        <V1Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={()=>{setDraft({});setEditingSlots(false);setError(null);}}>{t('w3b.agent.discard')}</V1Button>
+        <V1Button size="sm" variant="primary" disabled={Boolean(busy) || !shown.name.trim()} onClick={()=>void handleSave()}>
+          {busy === 'save' ? t('common.saving') : t('w3b.agent.apply',{count:changeCount})}
+        </V1Button>
+      </div>}
       <V1ConfirmDialog
         open={confirmArchiveOpen}
         title={t('v1b3.agentSettings.archiveTitle', { name: agent.name })}
@@ -693,16 +597,7 @@ export default function V1ProjectSettingsPage() {
         onClose={() => setConfirmArchiveOpen(false)}
       />
 
-      <V1ConfirmDialog
-        open={confirmDeleteOpen}
-        title={t('v1b3.agentSettings.deleteTitle', { name: agent.name })}
-        description={forceDeleteNeeded ? t('v1b3.agentSettings.deleteForceDesc') : t('v1b3.agentSettings.deleteDesc')}
-        confirmLabel={forceDeleteNeeded ? t('v1b3.agentSettings.deleteForceConfirm') : t('v1b3.agentSettings.deleteConfirm')}
-        destructive
-        busy={busy === 'delete'}
-        onConfirm={handleConfirmDelete}
-        onClose={() => { if (busy !== 'delete') { setConfirmDeleteOpen(false); setForceDeleteNeeded(false); } }}
-      />
+      {confirmDeleteOpen && <DeleteAgent agent={agent} onClose={()=>setConfirmDeleteOpen(false)}/>}
     </div>
   );
 }

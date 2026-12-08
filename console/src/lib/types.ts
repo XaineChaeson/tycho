@@ -284,6 +284,7 @@ export interface TaskRunSpan {
 }
 
 export interface TaskAssignment {
+  login_id?: string | null;
   tier: string | null;
   tier_source?: string | null;
   login_name: string | null;

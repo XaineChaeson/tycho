@@ -8,7 +8,7 @@
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock, Gauge, GitFork, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Clock, Gauge, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
@@ -25,16 +25,16 @@ import { moveTabFocus, V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
 import { useV1MobileNav } from '../shell.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
-import { DelegationTree } from './delegation-tree.tsx';
 import { TaskDetailPane } from '../task-detail-pane';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
+import { dateWindow, DateFields } from '../work/date-window';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
-type DispatchViewMode = 'list' | 'tree' | 'timeline';
+type DispatchViewMode = 'list' | 'timeline';
 
 const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
 const QUOTA_MATRIX_OPEN_KEY = 'tycho.v1.quotaMatrixOpen';
@@ -94,7 +94,7 @@ export default function V1DispatchPage() {
 
   const selectedTaskId = params.get('task') || null;
   const rawView = params.get('view');
-  const viewMode: DispatchViewMode = rawView === 'tree' ? 'tree' : rawView === 'timeline' ? 'timeline' : 'list';
+  const viewMode: DispatchViewMode = rawView === 'timeline' ? 'timeline' : 'list';
   const statusFilter = (params.get('status') as DispatchStatusFilter | null) ?? 'all';
   // Canonical `?agent=` with seamless fallback to legacy `?project=`.
   const agentFilter = params.get('agent') ?? params.get('project') ?? '';
@@ -102,14 +102,7 @@ export default function V1DispatchPage() {
   const machineFilter = params.get('machine') ?? '';
   const searchText = params.get('q') ?? '';
 
-  const from = params.get('from') ?? '';
-  const to = params.get('to') ?? '';
-  const dateStart = from ? new Date(from + 'T00:00:00').getTime() : undefined;
-  const endDate = to ? new Date(to + 'T00:00:00') : undefined;
-  if (endDate) endDate.setDate(endDate.getDate() + 1);
-  const dateEnd = endDate?.getTime();
-  const invalidDates = (from && !Number.isFinite(dateStart)) || (to && !Number.isFinite(dateEnd))
-    || (dateStart !== undefined && dateEnd !== undefined && dateStart >= dateEnd);
+  const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
   const hasFilterQuery = Boolean(from || to || agentFilter || executorFilter || machineFilter || searchText.trim());
   const historyOpen = params.get('history') === '1';
   const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
@@ -169,7 +162,7 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
-  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery), dateStart, dateEnd);
+  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery || viewMode === 'timeline'), dateStart, dateEnd);
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
@@ -429,23 +422,9 @@ export default function V1DispatchPage() {
                 )}
               >
                 <List className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewList')}</span>
+                <span className="sr-only sm:not-sr-only">{t('v1.dispatch.viewList')}</span>
               </button>
-              <button
-                type="button"
-                role="tab" tabIndex={viewMode === 'tree' ? 0 : -1}
-                aria-selected={viewMode === 'tree'}
-                onClick={() => updateParam('view', 'tree')}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                  viewMode === 'tree'
-                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                <GitFork className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewTree')}</span>
-              </button>
+
               <button
                 type="button"
                 role="tab" tabIndex={viewMode === 'timeline' ? 0 : -1}
@@ -459,7 +438,7 @@ export default function V1DispatchPage() {
                 )}
               >
                 <Clock className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewTimeline')}</span>
+                <span className="sr-only sm:not-sr-only">{t('v1.dispatch.viewTimeline')}</span>
               </button>
             </div>
 
@@ -553,13 +532,7 @@ export default function V1DispatchPage() {
               />
             </div>
 
-            {(['from', 'to'] as const).map(key => <label key={key} className="flex items-center gap-1 text-xs">
-              {t(key === 'from' ? 'w3.from' : 'w3.to')}
-              <input type="date" value={key === 'from' ? from : to} min={key === 'to' ? from : undefined}
-                max={key === 'from' ? to : undefined}
-                onChange={event => updateParam(key, event.target.value)}
-                className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-1" />
-            </label>)}
+            <DateFields from={from} to={to} change={updateParam} />
             <select
               aria-label={t('v1.dispatch.filterProjectAll')}
               value={agentFilter}
@@ -624,25 +597,21 @@ export default function V1DispatchPage() {
         {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && activeFilterCount > 0 ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
-          ) : viewMode === 'tree' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-            <DelegationTree
-              tasks={visibleTasks}
-              agentById={agentById}
-              selectedTaskId={selectedTaskId}
-              onSelectTask={(id) => updateParam('task', id)}
-            />
-          </div>
-        ) : viewMode === 'timeline' ? (
+          ) : viewMode === 'timeline' ? (
           <V1TimelinePanel
             fromMs={dateStart}
             toMs={dateEnd}
             tasks={visibleTasks}
             agentById={agentById}
-            agents={shownAgents}
-            scopedAgentId={agentFilter || null}
+
+
             selectedTaskId={selectedTaskId}
-            onSelectTask={(id) => updateParam('task', id)}
+            onSelectTask={(taskId, runId) => {
+              const next = new URLSearchParams(params);
+              next.set('task', taskId);
+              if (runId) next.set('run', runId); else next.delete('run');
+              setParams(next);
+            }}
           />
         ) : (
           <>

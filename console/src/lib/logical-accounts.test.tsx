@@ -10,7 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
 import { collectQuotaLogins } from '@/components/account-quota-popover';
-import { buildLogicalAccountEntries, DispatchSlotsPanel, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
+import { ComputeSlotsTab } from '@/v1/compute/slots-tab';
 import { resolveLogicalAccounts, unsignedPoolsForExecutor } from '@/lib/logical-accounts';
 import type { AccountsAndMachines, Machine, MachineLogin, PoolLoginView } from '@/lib/types';
 import { IDLE_STATE, open, serve, type Call, type Handler } from '@/test/harness';
@@ -294,16 +294,14 @@ test('Account logic is strictly decoupled from Machine/Pool surfaces: 4 real acc
   const page = buildRealisticMultiPoolFixture(0);
 
   const logical = resolveLogicalAccounts(page);
-  const slotEntries = buildLogicalAccountEntries(page);
   const popoverItems = collectQuotaLogins(page);
 
   // Hard Invariant: EVERY surface produces the EXACT SAME 4 canonical logical accounts!
   expect(logical).toHaveLength(4);
-  expect(slotEntries).toHaveLength(4);
   expect(popoverItems).toHaveLength(4);
 
   // Canonical dispatch slot keys contain ZERO `pool:*` bloat!
-  expect(slotEntries.map((e) => e.key)).toEqual([
+  expect(logical.map((e) => e.slotKey)).toEqual([
     'acc-codex',
     'executor:gemini',
     'executor:dsh:lan-gw',
@@ -344,7 +342,6 @@ test('Scale invariance: adding 10 more compute pools sharing the same subscripti
   const scaled = buildRealisticMultiPoolFixture(10);
 
   expect(resolveLogicalAccounts(scaled)).toHaveLength(resolveLogicalAccounts(baseline).length);
-  expect(buildLogicalAccountEntries(scaled)).toHaveLength(buildLogicalAccountEntries(baseline).length);
   expect(collectQuotaLogins(scaled)).toHaveLength(collectQuotaLogins(baseline).length);
 
   const codexScaled = resolveLogicalAccounts(scaled).find((a) => a.executor === 'codex')!;
@@ -384,7 +381,6 @@ test('Fail-closed separation: distinct pool subscription, mixed-identity pool, a
   const resolved = resolveLogicalAccounts(page);
   // 4 baseline + 1 distinct Gemini pool + 1 mixed Codex pool + 2 unlabeled Claude machines = 8
   expect(resolved).toHaveLength(8);
-  expect(buildLogicalAccountEntries(page)).toHaveLength(8);
   expect(collectQuotaLogins(page)).toHaveLength(8);
 
   // Two distinct Gemini accounts must receive distinct non-colliding slot keys!
@@ -395,25 +391,16 @@ test('Fail-closed separation: distinct pool subscription, mixed-identity pool, a
 
 test('DispatchSlotsPanel scrubs legacy absorbed pool:* keys when saving canonical account priority', async () => {
   const page = buildRealisticMultiPoolFixture(0);
-  const entries = buildLogicalAccountEntries(page);
-  const slots = effectiveSlotsByTier(page, entries);
   const saved: { tier: string; p1: string[]; p2: string[]; off: string[] }[] = [];
-
-  const { user } = renderWithQuery(
-    <DispatchSlotsPanel
-      page={page}
-      entries={entries}
-      slotsByTier={slots}
-      busy={false}
-      onSaveTier={(tier, next) => saved.push({ tier, ...next })}
-    />,
-    () => undefined,
-  );
-
-  // Move Gemini (`executor:gemini`) from P1 to P2 in decide tier.
-  const decideGroup = screen.getByRole('group', { name: '标准档 Gemini 优先级' });
-  await user.click(within(decideGroup).getByRole('button', { name: '把 Gemini 设为 P2' }));
-
+  const { user } = renderWithQuery(<ComputeSlotsTab accountsPage={page} onBack={() => undefined} />, call => {
+    if (call.path === '/api/dispatch/slots' && call.method === 'PUT') { saved.push(call.body as typeof saved[number]); return {}; }
+    if (call.path === '/api/accounts') return page;
+    if (call.path === '/api/machines') return { machines: page.machines, pools: page.pools, invites: [] };
+    return undefined;
+  });
+  const group = screen.getAllByRole('radiogroup').find(el => el.parentElement?.parentElement?.textContent?.includes('Gemini'))!;
+  await user.click(within(group).getByRole('radio', { name: '后备' }));
+  await user.click(screen.getByRole('button', { name: '应用 1 项更改' }));
   expect(saved).toHaveLength(1);
   expect(saved[0]!.tier).toBe('standard');
   expect(saved[0]!.p2).toContain('executor:gemini');

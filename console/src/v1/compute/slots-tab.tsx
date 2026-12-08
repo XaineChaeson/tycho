@@ -1,30 +1,25 @@
-// Dispatch Slots tab inside Compute & Models (`#/v1/compute?tab=slots`):
-// 1. Unified `standard / light` × `P1 / P2 / off` matrix (`PUT /api/dispatch/slots`) + concurrency & thresholds.
-// 2. Live Dispatch Simulator supporting soft `prefer_executor`.
-// 3. `dispatch.presets` (`?include_internal=1`) & `prefer_executor` CRUD management UI.
-// 4. Config Tuning Proposals approval, rejection, and rollback (`GET/POST /api/config-proposals*`).
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Play, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
+import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { deriveEffectiveTierSlots, type DispatchSlotName, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
-import { configProposalsQuery, PAGE } from '@/lib/queries';
+import { accountsQuery, configProposalsQuery, PAGE } from '@/lib/queries';
 import type { AccountsAndMachines, ConfigProposalRecord, SettingsPage } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
   V1Badge,
   V1Button,
   V1ConfirmDialog,
-  V1SectionLabel,
+
 } from '../primitives.tsx';
 
 const PRESET_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const CONCURRENCY_OPTIONS: readonly (number | null)[] = [null, 1, 2, 3, 4, 6, 8];
+const CONCURRENCY_OPTIONS = [null, ...Array.from({ length: 64 }, (_, i) => i + 1)];
 const MACHINE_CAP_OPTIONS = [0, 1, 2, 3, 4, 6] as const;
 
 export interface DispatchPresetEntry {
@@ -49,33 +44,40 @@ function parsePresetMap(raw: unknown): PresetMap {
   return out;
 }
 
-function slotOfAccount(
-  acc: ResolvedLogicalAccount,
-  slots: { p1: string[]; p2: string[]; off: string[] } | undefined,
-): DispatchSlotName {
-  if (!slots) return 'p2';
-  const keys = [acc.slotKey, ...acc.fallbackSlotKeys, ...acc.memberLoginIds];
-  if (keys.some((k) => slots.p1.includes(k))) return 'p1';
-  if (keys.some((k) => slots.off.includes(k))) return 'off';
-  return 'p2';
-}
-
-function peakUsedPct(acc: ResolvedLogicalAccount): number | null {
-  let peak: number | null = null;
-  for (const fig of acc.usage) {
-    if (fig.window.startsWith('gateway_unlimited')) continue;
-    if (Number.isFinite(fig.used)) {
-      // `fig.used` is a [0..1] fraction (see `remainingPercent` in `@shared/labels.ts`).
-      const pct = Math.round(fig.used * 100);
-      peak = peak === null ? pct : Math.max(peak, pct);
-    }
-  }
-  return peak;
+function MemberCaps({ account, draft, onEdit, disabled }: {
+  account: ResolvedLogicalAccount; draft: Record<string, number | null>; disabled: boolean;
+  onEdit(ids: string[], cap: number | null): void;
+}) {
+  const { t } = useI18n();
+  const members = accountMembers(account);
+  const [checked, setChecked] = useState<string[]>([]);
+  const caps = new Set(members.map(m => m.id in draft ? draft[m.id] : m.cap));
+  const cap = [...caps][0];
+  const targets = members.length === 1 ? [members[0]!.id] : checked;
+  const select = <select aria-label={t('w3b.compute.cap')} disabled={disabled || !targets.length}
+    value={members.length === 1 ? String(cap ?? '') : 'choose'}
+    onChange={e => onEdit(targets, e.target.value === '' ? null : Number(e.target.value))}>
+    {members.length > 1 && <option value="choose" disabled>{t('w3b.compute.checked', { n: checked.length })}</option>}
+    {[...new Set([...CONCURRENCY_OPTIONS, ...members.map(m => m.cap)])].map(n =>
+      <option key={String(n)} value={String(n ?? '')}>{n ?? t('v1b3.compute.slotsUnlimitedCap')}</option>)}
+  </select>;
+  if (members.length === 1) return select;
+  return <details className="min-w-0 text-xs">
+    <summary className="cursor-pointer">{caps.size > 1 ? t('w3b.compute.mixed', { n: members.length })
+      : t('w3b.compute.caps', { cap: cap ?? t('v1b3.compute.slotsUnlimitedCap'), n: members.length })}</summary>
+    <fieldset disabled={disabled} className="grid gap-2 py-3">
+      <label><input type="checkbox" checked={checked.length === members.length} onChange={e => setChecked(e.target.checked ? members.map(m => m.id) : [])} /> {t('w3b.compute.all')}</label>
+      {members.map(m => <label key={m.id}><input type="checkbox" aria-label={m.name} checked={checked.includes(m.id)}
+        onChange={e => setChecked(e.target.checked ? [...checked, m.id] : checked.filter(id => id !== m.id))} /> {m.name} · {String((m.id in draft ? draft[m.id] : m.cap) ?? t('v1b3.compute.slotsUnlimitedCap'))}</label>)}
+      {select}
+    </fieldset>
+  </details>;
 }
 
 export function ComputeSlotsTab({
-  accountsPage,
+  accountsPage, onBack,
 }: {
+  onBack(): void;
   accountsPage: AccountsAndMachines | undefined;
 }) {
   const { t } = useI18n();
@@ -100,8 +102,9 @@ export function ComputeSlotsTab({
   }, [accountsPage?.executors, logicalAccounts]);
 
   const [activeTier, setActiveTier] = useState<TierId>('standard');
-  const [slotDraft, setSlotDraft] = useState<Record<string, DispatchSlotName>>({});
-  const [simPrefer, setSimPrefer] = useState<string>('');
+  const [changes, setChanges] = useState<Partial<Record<TierId, Record<string, DispatchSlotName>>>>({});
+  const [resets, setResets] = useState<Partial<Record<TierId, boolean>>>({});
+  const [caps, setCaps] = useState<Record<string, number | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -115,14 +118,13 @@ export function ComputeSlotsTab({
   // Proposal revert confirmation
   const [revertProposal, setRevertProposal] = useState<ConfigProposalRecord | null>(null);
 
-  const savedTierSlots = accountsPage?.dispatch_slots?.[activeTier];
-  useEffect(() => {
-    const map: Record<string, DispatchSlotName> = {};
-    for (const acc of logicalAccounts) {
-      map[acc.slotKey] = slotOfAccount(acc, savedTierSlots);
-    }
-    setSlotDraft(map);
-  }, [activeTier, logicalAccounts, savedTierSlots]);
+  const saved = effectiveSlots(logicalAccounts, accountsPage, activeTier);
+  const effective = resets[activeTier] ? deriveEffectiveTierSlots(logicalAccounts.map(a => a.slotKey), undefined) : saved;
+  const slotOf = (slots: TierDispatchSlots, key: string) => slots.off.includes(key) ? 'off' : slots.p1.includes(key) ? 'p1' : 'p2';
+  const members = logicalAccounts.flatMap(accountMembers);
+  const capChanges = Object.entries(caps).filter(([id, cap]) => members.some(m => m.id === id && m.cap !== cap));
+  const changeCount = Object.values(changes).reduce((n, value) => n + Object.keys(value).length, 0)
+    + Object.values(resets).filter(Boolean).length + capChanges.length;
 
   const settings = internalSettingsQuery.data?.settings ?? [];
   const warnPercent = useMemo(() => {
@@ -138,101 +140,47 @@ export function ComputeSlotsTab({
     [settings],
   );
 
-  // Live 4-pass Dispatch Simulator with soft `prefer_executor` inside the winning active slot.
-  const simResult = useMemo(() => {
-    const p1 = logicalAccounts.filter((a) => (slotDraft[a.slotKey] ?? 'p2') === 'p1');
-    const p2 = logicalAccounts.filter((a) => (slotDraft[a.slotKey] ?? 'p2') === 'p2');
-    const passes: Array<{ slot: 'P1' | 'P2'; list: ResolvedLogicalAccount[]; freshOnly: boolean }> = [
-      { slot: 'P1', list: p1, freshOnly: true },
-      { slot: 'P2', list: p2, freshOnly: true },
-      { slot: 'P1', list: p1, freshOnly: false },
-      { slot: 'P2', list: p2, freshOnly: false },
-    ];
-    for (const pass of passes) {
-      const eligible = pass.list.filter((acc) => {
-        if (acc.needsRelogin || acc.resting) return false;
-        if (!acc.supportedTiers[activeTier]) return false;
-        const activeRuns = acc.status?.active_runs ?? 0;
-        if (acc.maxRuns !== null && activeRuns >= acc.maxRuns) return false;
-        const peak = peakUsedPct(acc);
-        if (pass.freshOnly && peak !== null && peak >= warnPercent) return false;
-        return true;
-      });
-      if (eligible.length === 0) continue;
-      const sortByLoad = (list: ResolvedLogicalAccount[]) => [...list].sort((a, b) => {
-        const diff = (a.status?.active_runs ?? 0) - (b.status?.active_runs ?? 0);
-        if (diff !== 0) return diff;
-        return (peakUsedPct(a) ?? 0) - (peakUsedPct(b) ?? 0);
-      });
-      if (simPrefer) {
-        const preferred = sortByLoad(eligible.filter((a) => a.executor === simPrefer));
-        if (preferred[0]) {
-          return {
-            winner: preferred[0],
-            slot: pass.slot,
-            reason: t('v1b3.compute.simMatchNote'),
-          };
-        }
-        const fallback = sortByLoad(eligible)[0]!;
-        return {
-          winner: fallback,
-          slot: pass.slot,
-          reason: t('v1b3.compute.simFallbackNote'),
-        };
-      }
-      const winner = sortByLoad(eligible)[0]!;
-      return {
-        winner,
-        slot: pass.slot,
-        reason: pass.freshOnly ? t('v1.dispatch.slotReason.configured') : t('v1.dispatch.quotaWarnMark', { pct: warnPercent }),
-      };
-    }
-    return null;
-  }, [logicalAccounts, slotDraft, activeTier, warnPercent, simPrefer, t]);
-
-  async function saveSlots(reset = false): Promise<void> {
-    if (busy) return;
-    setBusy('slots');
+  async function applyChanges() {
+    if (busy || !accountsPage) return;
+    setBusy('policy');
     setError(null);
     setNotice(null);
+    let version = accountsPage.dispatch_config_version;
     try {
-      const p1: string[] = [];
-      const p2: string[] = [];
-      const off: string[] = [];
-      for (const acc of logicalAccounts) {
-        const s = slotDraft[acc.slotKey] ?? 'p2';
-        if (s === 'p1') p1.push(acc.slotKey);
-        else if (s === 'off') off.push(acc.slotKey);
-        else p2.push(acc.slotKey);
+      for (const tier of ['standard', 'light'] as const) {
+        if (!resets[tier] && !Object.keys(changes[tier] ?? {}).length) continue;
+        const groups = effectiveSlots(logicalAccounts, accountsPage, tier);
+        for (const [key, slot] of Object.entries(changes[tier] ?? {})) {
+          for (const group of ['p1', 'p2', 'off'] as const) groups[group] = groups[group].filter(k => k !== key);
+          groups[slot].push(key);
+        }
+        const result = await put<{ dispatch_config_version: string }>('/api/dispatch/slots',
+          { tier, ...(resets[tier] ? { reset: true } : groups), config_version: version });
+        version = result.dispatch_config_version;
+        setChanges(prev => ({ ...prev, [tier]: {} }));
+        setResets(prev => ({ ...prev, [tier]: false }));
       }
-      await put('/api/dispatch/slots', reset
-        ? { tier: activeTier, reset: true, config_version: accountsPage?.dispatch_config_version }
-        : { tier: activeTier, p1, p2, off, config_version: accountsPage?.dispatch_config_version });
+      for (const [id, cap] of capChanges) {
+        const reply = await put<{ login_id: string; max_runs: number | null }>(`/api/logins/${encodeURIComponent(id)}/max-runs`, { max_runs: cap });
+        if (reply.login_id !== id || reply.max_runs !== cap) throw new Error(t('w3b.compute.readback'));
+      }
+      const refreshed = await client.fetchQuery({ ...accountsQuery, staleTime: 0 });
+      const read = resolveLogicalAccounts(refreshed).flatMap(accountMembers);
+      for (const [id, cap] of capChanges) {
+        if (!read.some(m => m.id === id && m.cap === cap)) throw new Error(t('w3b.compute.verify', { name: members.find(m => m.id === id)!.name }));
+      }
+      setCaps({});
       setNotice(t('v1b3.compute.slotsSaved'));
-      await invalidateDomains(client, ['accounts', 'settings']);
     } catch (err) {
       setError(messageOf(err));
     } finally {
-      setBusy(null);
-    }
-  }
-
-  async function updateMaxRuns(loginId: string, maxRuns: number | null): Promise<void> {
-    if (busy) return;
-    setBusy(`cap:${loginId}`);
-    setError(null);
-    try {
-      await put(`/api/logins/${encodeURIComponent(loginId)}/max-runs`, { max_runs: maxRuns });
       await invalidateDomains(client, ['accounts']);
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
       setBusy(null);
     }
   }
 
-  async function saveSettingValue(key: string, value: unknown): Promise<void> {
-    if (busy) return;
+  async function saveSettingValue(key: string, value: unknown): Promise<boolean> {
+    if (busy) return false;
     setBusy(`set:${key}`);
     setError(null);
     try {
@@ -241,8 +189,10 @@ export function ComputeSlotsTab({
         invalidateDomains(client, ['settings']),
         client.invalidateQueries({ queryKey: [PAGE, 'v1-settings-internal'] }),
       ]);
+      return true;
     } catch (err) {
       setError(messageOf(err));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -263,7 +213,7 @@ export function ComputeSlotsTab({
     };
     setError(null);
     setNotice(null);
-    await saveSettingValue('dispatch.presets', next);
+    if (!await saveSettingValue('dispatch.presets', next)) return;
     setPresetKey('');
     setPresetPrefer('');
     setNotice(t('v1b3.compute.presetsSaved'));
@@ -273,7 +223,7 @@ export function ComputeSlotsTab({
     if (!deletePresetKey) return;
     const next: PresetMap = { ...presets };
     delete next[deletePresetKey];
-    await saveSettingValue('dispatch.presets', next);
+    if (!await saveSettingValue('dispatch.presets', next)) return;
     setDeletePresetKey(null);
     setNotice(t('v1b3.compute.presetsSaved'));
   }
@@ -297,11 +247,6 @@ export function ComputeSlotsTab({
     }
   }
 
-  const slotsDirty = useMemo(
-    () => logicalAccounts.some((acc) => (slotDraft[acc.slotKey] ?? 'p2') !== slotOfAccount(acc, savedTierSlots)),
-    [logicalAccounts, slotDraft, savedTierSlots],
-  );
-
   const proposals = proposalsQuery.data?.proposals ?? [];
   const pendingProposals = proposals.filter((p) => p.status === 'pending');
   const recentProposals = proposals.filter((p) => p.status !== 'pending').slice(0, 6);
@@ -309,7 +254,8 @@ export function ComputeSlotsTab({
 
   return (
     <div data-slot="v1-compute-slots" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[1040px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+      <div className="mx-auto flex w-full flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+        <V1Button size="sm" variant="ghost" className="self-start" onClick={onBack}>{t('w3b.compute.back')}</V1Button>
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -351,10 +297,10 @@ export function ComputeSlotsTab({
                   </button>
                 ))}
               </div>
-              <V1Button size="sm" variant="primary" disabled={Boolean(busy) || !slotsDirty} onClick={() => void saveSlots(false)}>
-                {t('v1b3.compute.slotsSaveBtn')}
-              </V1Button>
-              <V1Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void saveSlots(true)}>
+              <V1Button size="sm" variant="ghost" disabled={Boolean(busy) || !accountsPage?.dispatch_slots?.[activeTier]} onClick={() => {
+                setResets(prev => ({ ...prev, [activeTier]: true }));
+                setChanges(prev => ({ ...prev, [activeTier]: {} }));
+              }}>
                 {t('v1b3.compute.slotsResetBtn')}
               </V1Button>
             </div>
@@ -362,8 +308,7 @@ export function ComputeSlotsTab({
 
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
             {logicalAccounts.map((acc) => {
-              const assigned = slotDraft[acc.slotKey] ?? 'p2';
-              const targetLoginId = acc.centralAccount?.id ?? acc.refreshLoginId;
+              const assigned = changes[activeTier]?.[acc.slotKey] ?? slotOf(effective, acc.slotKey);
               return (
                 <div key={acc.key} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                   <div className="flex min-w-[200px] flex-1 items-center gap-2">
@@ -386,7 +331,15 @@ export function ComputeSlotsTab({
                           type="button"
                           role="radio"
                           aria-checked={assigned === slot}
-                          onClick={() => setSlotDraft((prev) => ({ ...prev, [acc.slotKey]: slot }))}
+                          disabled={Boolean(busy)}
+                          onClick={() => {
+                            setResets(prev => ({ ...prev, [activeTier]: false }));
+                            setChanges(prev => {
+                              const next = { ...prev[activeTier], [acc.slotKey]: slot };
+                              if (slot === slotOf(saved, acc.slotKey)) delete next[acc.slotKey];
+                              return { ...prev, [activeTier]: next };
+                            });
+                          }}
                           className={cn(
                             'h-6 cursor-pointer rounded-[var(--radius-v1-xs)] px-2.5 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
                             assigned === slot
@@ -394,27 +347,13 @@ export function ComputeSlotsTab({
                               : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                           )}
                         >
-                          {slot === 'p1' ? t('v1.dispatch.slotP1') : slot === 'p2' ? t('v1.dispatch.slotP2') : t('v1.dispatch.slotOff')}
+                          {slot === 'p1' ? t('w3b.compute.p1') : slot === 'p2' ? t('w3b.compute.p2') : t('v1.dispatch.slotOff')}
                         </button>
                       ))}
                     </div>
 
-                    <select
-                      aria-label={t('v1b3.compute.slotsConcurrencyAria', { name: acc.name })}
-                      value={acc.maxRuns === null ? '' : String(acc.maxRuns)}
-                      disabled={Boolean(busy)}
-                      onChange={(event) => {
-                        const raw = event.target.value;
-                        void updateMaxRuns(targetLoginId, raw === '' ? null : Number(raw));
-                      }}
-                      className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 font-mono text-[11.5px] text-[var(--fg-primary)] tabular-nums"
-                    >
-                      {CONCURRENCY_OPTIONS.map((opt) => (
-                        <option key={String(opt)} value={opt === null ? '' : String(opt)}>
-                          {opt === null ? t('v1b3.compute.slotsUnlimitedCap') : `${opt}x`}
-                        </option>
-                      ))}
-                    </select>
+                    <MemberCaps account={acc} disabled={Boolean(busy)} draft={caps}
+                      onEdit={(ids, cap) => setCaps(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, cap])) }))} />
                   </div>
                 </div>
               );
@@ -425,7 +364,7 @@ export function ComputeSlotsTab({
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[var(--fg-secondary)] tabular-nums">
-                {t('v1b3.compute.slotsWarnLabel', { pct: warnPercent })}
+                {t('w3b.compute.threshold', { pct: 100 - warnPercent })}
               </span>
               {[75, 85, 95, 100].map((pct) => (
                 <V1Button
@@ -435,7 +374,7 @@ export function ComputeSlotsTab({
                   disabled={Boolean(busy)}
                   onClick={() => void saveSettingValue('quota.warnPercent', pct)}
                 >
-                  {pct}%
+                  {100 - pct}%
                 </V1Button>
               ))}
             </div>
@@ -461,46 +400,9 @@ export function ComputeSlotsTab({
           </div>
         </section>
 
-        {/* Section 2: Dispatch Simulator */}
-        <section data-slot="v1-compute-simulator" className="flex flex-col gap-3 py-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-0.5">
-              <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.simTitle')}</h2>
-              <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.compute.simDesc')}</p>
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <label htmlFor="v1-sim-prefer" className="text-[var(--fg-secondary)]">
-                {t('v1b3.compute.simPreferLabel')}
-              </label>
-              <select
-                id="v1-sim-prefer"
-                value={simPrefer}
-                onChange={(event) => setSimPrefer(event.target.value)}
-                className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-              >
-                <option value="">{t('v1b3.compute.simNoPrefer')}</option>
-                {availableExecutors.map((ex) => (
-                  <option key={ex} value={ex}>{ex}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs">
-            <Play className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-            {simResult ? (
-              <span className="text-[var(--fg-primary)]">
-                {t('v1b3.compute.simWinner', {
-                  name: simResult.winner.name,
-                  slot: simResult.slot,
-                  reason: simResult.reason,
-                })}
-              </span>
-            ) : (
-              <span className="text-[var(--state-waiting)]">{t('v1b3.compute.simNoWinner')}</span>
-            )}
-          </div>
-        </section>
+        <div className="sticky bottom-0 z-10 flex justify-end border-y border-[var(--border-section)] bg-[var(--surface-primary)] py-3">
+          <V1Button variant="primary" disabled={Boolean(busy) || changeCount === 0} onClick={() => void applyChanges()}>{t('w3b.compute.apply', { n: changeCount })}</V1Button>
+        </div>
 
         {/* Section 3: `dispatch.presets` & `prefer_executor` Management UI */}
         <section data-slot="v1-compute-presets" className="flex flex-col gap-4 py-6">
@@ -655,7 +557,7 @@ export function ComputeSlotsTab({
                                 : 'ended'
                           }
                         >
-                          {prop.status}
+                          {t(({ pending: 'set.proposals.statusPending', applied: 'set.proposals.statusApplied', auto_applied: 'set.proposals.statusAutoApplied', rejected: 'set.proposals.statusRejected', reverted: 'set.proposals.statusReverted' })[prop.status])}
                         </V1Badge>
                         <span className="font-medium text-[var(--fg-primary)]">{prop.summary}</span>
                         <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">

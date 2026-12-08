@@ -1,0 +1,10 @@
+.compute-account-table { container-type: inline-size; }
+@container (width < 44rem) {
+  .compute-account-table table, .compute-account-table tbody { display: block; }
+  .compute-account-table thead { display: none; }
+  .compute-account-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: .65rem; }
+  .compute-account-table tr > :is(th, td) { min-width: 0; padding: .25rem .5rem; text-align: start; overflow-wrap: anywhere; }
+  .compute-account-table tr > th, .compute-account-table tr > td:nth-child(2) { grid-column: 1 / -1; }
+  .compute-account-table tr > td:nth-child(3):not([colspan])::before { content: '5h'; }
+  .compute-account-table tr > td:nth-child(4):not(:last-child):nth-last-child(3)::before { content: '7d'; }
+}

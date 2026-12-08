@@ -1,11 +1,6 @@
-// Unique "Manage Triggers" drawer hosted inside Console v1 Timeline (`#/v1/dispatch?view=timeline`
-// and `#/v1/agents/:id/work?view=timeline`).
-// Uses native `<dialog>` (`showModal()` + `v1-drawer-dialog` right-aligned sheet) per
-// modern-web-guidance `dialog` contract: zero custom focus trap, zero `role="dialog"`,
-// `overscroll-behavior: contain`, visible close button, and destructive confirmation via `V1ConfirmDialog`.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bell, Clock, Pause, Pencil, Play, Plus, Radio, Trash2, X, Zap } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Bell, Clock, Pause, Pencil, Play, Plus, Radio, Trash2, Zap } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { INTERNAL_EVENT_KINDS, INTERNAL_EVENT_LABELS, type InternalEventKind } from '@shared/internal-events.ts';
 import {
   MISSED_LABELS,
@@ -35,73 +30,26 @@ import {
   type TriggerDraft,
   type TriggerSource,
 } from '@/lib/triggers';
-import type { Project, Trigger } from '@/lib/types';
+import type { Trigger } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Badge, V1Button, V1ConfirmDialog, V1Empty, V1SectionLabel } from '../primitives.tsx';
 
 export type TriggerDrawerTab = 'active' | 'disabled' | 'ended' | 'wakes';
 
-export interface V1TriggerDrawerProps {
-  open: boolean;
-  initialTab?: TriggerDrawerTab;
-  scopedAgentId: string | null;
-  agents: readonly Project[];
-  onClose: () => void;
-}
-
-export function V1TriggerDrawer({
-  open,
-  initialTab = 'active',
-  scopedAgentId,
-  agents,
-  onClose,
-}: V1TriggerDrawerProps) {
+export function TriggerSettings({ projectId: activeAgentId }: {projectId: string}) {
   const { t } = useI18n();
   const client = useQueryClient();
   const titleId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const pressedOutsideRef = useRef(false);
-
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(() => scopedAgentId ?? agents[0]?.id ?? '');
-  const [tab, setTab] = useState<TriggerDrawerTab>(initialTab);
+  const [tab, setTab] = useState<TriggerDrawerTab>('active');
   const [editing, setEditing] = useState<{ id: string | null; draft: TriggerDraft } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Trigger | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setTab(initialTab);
-    setEditing(null);
-    setError(null);
-  }, [open, initialTab, scopedAgentId]);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') {
-          el.showModal();
-        } else {
-          el.setAttribute('open', '');
-        }
-      }
-    } else if (el.open || el.hasAttribute('open')) {
-      if (typeof el.close === 'function') {
-        el.close();
-      } else {
-        el.removeAttribute('open');
-      }
-    }
-  }, [open]);
-
-  const activeAgentId = scopedAgentId ?? (agents.some(a => a.id === selectedAgentId) ? selectedAgentId : agents[0]?.id ?? '');
   const query = triggersQuery(activeAgentId);
   const { data, isPending, error: loadError } = useQuery({
     ...query,
-    enabled: open && Boolean(activeAgentId),
+    enabled: Boolean(activeAgentId),
     retry: false,
   });
 
@@ -171,27 +119,10 @@ export function V1TriggerDrawer({
     if (ok) setConfirmDelete(null);
   }
 
-  function isPointerOutsidePanel(clientX: number, clientY: number): boolean {
-    const rect = panelRef.current?.getBoundingClientRect();
-    if (!rect) return false;
-    return clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom;
-  }
-
   const updateDraft = (patch: Partial<TriggerDraft>) => {
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
   };
 
-  const agentSelect = !scopedAgentId && (
-    <select aria-label={t('v1.timeline.drawerAgentSelect')} value={activeAgentId}
-      disabled={busy || Boolean(editing?.id)}
-      onChange={event => {
-        setSelectedAgentId(event.target.value);
-        if (editing) updateDraft({ leadId: '', eventTask: '', broadcastGroups: false, broadcastGroupIds: [], held: {} });
-      }}
-      className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]">
-      {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-    </select>
-  );
   const rule = editing?.draft;
   const expiresField = rule && (
     <label className="flex flex-col gap-1 text-xs">
@@ -235,45 +166,16 @@ export function V1TriggerDrawer({
 
   useEffect(() => {
     const first = preview?.dates?.[0];
-    if (!open || !first) return;
+    if (!first) return;
     // Browser timers use a signed 32-bit delay. Rare schedules can be months away.
     const delay = Math.min(2_147_483_647, Math.max(0, first.at - Date.now()));
     const timer = window.setTimeout(() => setPreviewClock(Date.now()), delay);
     return () => window.clearTimeout(timer);
-  }, [open, preview]);
+  }, [preview]);
 
   return (
     <>
-      <dialog
-        ref={dialogRef}
-        aria-labelledby={titleId}
-        data-slot="v1-trigger-drawer"
-        className="v1-drawer-dialog justify-end"
-        onPointerDown={(event) => {
-          pressedOutsideRef.current = isPointerOutsidePanel(event.clientX, event.clientY);
-        }}
-        onPointerUp={(event) => {
-          if (pressedOutsideRef.current && !busy && isPointerOutsidePanel(event.clientX, event.clientY)) {
-            onClose();
-          }
-          pressedOutsideRef.current = false;
-        }}
-        onCancel={(event) => {
-          if (busy) {
-            event.preventDefault();
-            return;
-          }
-          onClose();
-        }}
-        onClose={(event) => {
-          event.currentTarget.returnValue = '';
-          if (open) onClose();
-        }}
-      >
-        <div
-          ref={panelRef}
-          className="flex h-full w-[min(560px,96vw)] flex-col border-l border-[var(--border-section)] bg-[var(--surface-primary)] text-[var(--fg-primary)] shadow-[var(--shadow-popover)]"
-        >
+      <section id="triggers" tabIndex={-1} aria-labelledby={titleId} className="min-w-0 scroll-mt-12">
           {/* 48px Drawer Header */}
           <header className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5">
             <div className="flex min-w-0 items-center gap-2">
@@ -297,22 +199,13 @@ export function V1TriggerDrawer({
                   <span>{t('v1.timeline.drawerCreate')}</span>
                 </V1Button>
               ) : null}
-              <V1Button
-                size="icon"
-                variant="ghost"
-                aria-label={t('v1.timeline.drawerClose')}
-                title={t('v1.timeline.drawerClose')}
-                disabled={busy}
-                onClick={onClose}
-              >
-                <X className="size-4" strokeWidth={1.65} aria-hidden="true" />
-              </V1Button>
+
             </div>
           </header>
 
           {/* Agent scope selector (global Dispatch mode) + filter tabs */}
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-2">
-            {!editing && (agentSelect || <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.timeline.drawerSubtitle')}</span>)}
+
 
             {!editing ? (
               <div role="group" className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5 text-xs">
@@ -371,9 +264,7 @@ export function V1TriggerDrawer({
                   </V1Button>
                 </div>
 
-                {agentSelect && <label className="flex flex-col gap-1 text-xs">
-                  <span>{t('v1.timeline.drawerAgentSelect')}</span>{agentSelect}
-                </label>}
+
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldName')}</span>
                   <input
@@ -674,7 +565,7 @@ export function V1TriggerDrawer({
                       const hasIssue = Boolean(trig.problem || trig.next_error || trig.rejected);
                       return (
                         <li key={trig.id} className="flex flex-col gap-2 py-3 text-xs">
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {meta.isEvent ? (
@@ -758,7 +649,7 @@ export function V1TriggerDrawer({
                       {t('v1.timeline.drawerRecentFires')} ({recent.length})
                     </h3>
                     <ul className="divide-y divide-[var(--border-subtle)] text-[11px]">
-                      {recent.slice(0, 8).map((fire) => {
+                      {recent.map((fire) => {
                         const bad = fire.outcome === 'missed' || fire.outcome === 'expired';
                         return (
                           <li key={fire.id} className="flex items-center justify-between gap-2 py-1.5">
@@ -784,8 +675,7 @@ export function V1TriggerDrawer({
               </div>
             )}
           </div>
-        </div>
-      </dialog>
+      </section>
 
       <V1ConfirmDialog
         open={confirmDelete !== null}

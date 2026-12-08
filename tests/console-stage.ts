@@ -106,7 +106,16 @@ try {
 } finally {
   initial.close();
 }
-seed(dataDir, { machines: { h1: MACHINE, h2: testMachine('h2') }, logins: { first: ownLogin, second: otherLogin } });
+const capacityMachines = process.env.TYCHO_WAVE3B_STAGE === '1'
+  ? Array.from({ length: 7 }, (_, i) => testMachine('worker-' + String(i + 1).padStart(2, '0')))
+  : [];
+const capacityLogins = capacityMachines.map((machine, i) =>
+  machineLogin(machine.id, 'codex', { tiers: {}, maxRuns: i % 2 + 1 }));
+seed(dataDir, {
+  machines: Object.fromEntries([MACHINE, testMachine('h2'), ...capacityMachines].map(machine => [machine.id, machine])),
+  logins: Object.fromEntries([ownLogin, otherLogin, ...capacityLogins].map(login => [login.id, login])),
+});
+
 
 const service = await startService({
   dataDir,
@@ -140,6 +149,14 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => vo
 
 try {
   const { ledger } = service;
+  for (const login of capacityLogins) {
+    ledger.noteMachineIdentity(login.id, { quotaOwner: 'v1:stage-capacity', accountLabel: '研发团队订阅' });
+    ledger.noteUsage(login.id, [
+      { window: 'five_hour', used: 0.28, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString() },
+      { window: 'seven_day', used: 0.16, resetsAt: new Date(Date.now() + 48 * 3600_000).toISOString() },
+    ]);
+  }
+
   // Two logins in the project, so its order is something the owner can see and change.
   const projectId = ledger.createProject({ name: '试跑', logins: [ownLogin.id, otherLogin.id] }, USER);
   const task = (title: string, parentId?: string) =>

@@ -187,12 +187,10 @@ test('Agent Worklines switches across Live List / Delegation Tree / Timeline, gr
   await user.click(within(dialog!).getByRole('button', { name: '确认中断' }));
   await waitFor(() => expect(calls).toContainEqual({ path: '/api/tasks/w-run/interrupt', method: 'POST', body: {} }));
 
-  // Switch cleanly to Delegation Tree and Timeline views.
-  await user.click(screen.getByRole('tab', { name: '委派树' }));
-  expect(document.querySelector('[data-slot="v1-delegation-tree"]')).not.toBeNull();
-
+  expect(screen.queryByRole('tab', { name: '委派树' })).toBeNull();
+  await user.click(screen.getByRole('tab', { name: '列表' }));
   await user.keyboard('{End}');
-  expect(screen.getByRole('tab', { name: '时间轴' })).toHaveFocus();
+  expect(screen.getByRole('tab', { name: '时间线' })).toHaveFocus();
   expect(document.querySelector('[data-slot="v1-timeline-panel"]')).not.toBeNull();
 });
 
@@ -412,7 +410,7 @@ test('workline search stays editable in every view and clears on switching agent
   const search = () => screen.getByRole('searchbox',{name:'搜索智能体工作线'});
   await screen.findByText('探针');
   await user.type(search(),'探针');
-  for (const view of ['委派树','时间轴']) {
+  for (const view of ['列表','时间线']) {
     await user.click(screen.getByRole('tab',{name:view}));
     expect(search()).toHaveValue('探针');
   }

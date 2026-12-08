@@ -40,6 +40,8 @@ import {
   V1StatusGlyph,
 } from '../primitives.tsx';
 
+import { ChildToggle, useTaskHierarchy } from '../work/task-hierarchy';
+
 export type QuickActionKind = 'interrupt' | 'resume' | 'accept';
 
 export interface PendingQuickAction {
@@ -102,7 +104,7 @@ function InlineRunStream({ task }: { task: Task }) {
 }
 
 export function DispatchTaskList({
-  tasks,
+  tasks: inputTasks,
   agentById,
   selectedTaskId,
   onSelectTask,
@@ -113,6 +115,8 @@ export function DispatchTaskList({
   onSelectTask: (taskId: string) => void;
 }) {
   const { locale, t } = useI18n();
+  const hierarchy = useTaskHierarchy(inputTasks);
+  const tasks = hierarchy.rows;
   const client = useQueryClient();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -220,6 +224,7 @@ export function DispatchTaskList({
     return (
       <>
         <div
+          style={{ paddingInlineStart: 16 + 12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0) }}
           data-slot="v1-dispatch-row"
           data-selected={selected ? 'true' : undefined}
           className={cn(
@@ -245,7 +250,7 @@ export function DispatchTaskList({
             )}
           </button>
 
-          {/* Fixed 16px state glyph slot */}
+          <ChildToggle task={task} hierarchy={hierarchy} />
           <V1StatusGlyph state={task.summary?.dot ?? task.state} />
 
           {/* Main clickable title + restrained inline badges */}

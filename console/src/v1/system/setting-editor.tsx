@@ -1,0 +1,91 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { TIER_IDS, tierDecl } from '@shared/tiers.ts';
+import { loginName } from '@shared/logins.ts';
+import { TierRowEditor } from '@/components/login-form';
+import { Input } from '@/components/ui/input';
+import { tierEditorOf } from '@/lib/accounts';
+import { del, messageOf, put } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { invalidateDomains } from '@/lib/query-bus';
+import { isNumber, sameSetting, settingField, settingShown, settingValue, unitLabel, type LoginChoice } from '@/lib/settings';
+import type { AccountsAndMachines, Setting } from '@/lib/types';
+import { V1Button } from '../primitives';
+
+type Value = Setting['value'];
+export function SettingEditor({ setting, showKey = false, logins = [], tierForms = {} }: {
+  setting: Setting; showKey?: boolean; logins?: LoginChoice[]; tierForms?: AccountsAndMachines['tier_forms'];
+}) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const [draft, setDraft] = useState<string | string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const remainingPercent = setting.key === 'quota.warnPercent';
+  const current = remainingPercent ? String(100 - Number(setting.value)) : Array.isArray(setting.value) ? setting.value : settingField(setting, setting.value);
+  const field = draft ?? current;
+  const ordered = Array.isArray(field) ? field : [];
+  const label = setting.title;
+  const parsed: Value = Array.isArray(field) ? field : settingValue(setting, field);
+  const value = remainingPercent && typeof parsed === 'number' ? 100 - parsed : parsed;
+  const tier = setting.tier && tierDecl(setting.tier);
+  const dirty = draft !== null && !sameSetting(setting.value, value);
+  const numberMissing = isNumber(setting) && typeof value !== 'number';
+
+  async function save(reset = false) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const url = '/api/settings/' + encodeURIComponent(setting.key);
+      if (reset) await del(url);
+      else await put(url, { value });
+      await invalidateDomains(client, ['settings', 'state', 'accounts', 'overview']);
+      setDraft(null);
+    } catch (err) { setError(messageOf(err)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.split('?')[1]);
+    if (params.get('setting') !== setting.key) return;
+    const row = document.getElementById('setting-' + setting.key);
+    row?.focus();
+    row?.scrollIntoView?.({ block: 'center' });
+  }, [setting.key]);
+  return <section id={'setting-' + setting.key} tabIndex={-1} aria-label={label} className="grid min-w-0 gap-2 border-b border-border py-3 text-xs focus-visible:outline-2">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <h3 className="font-medium">{label}</h3>
+      <span className="text-muted-foreground">{t('set.row.default', {value: remainingPercent ? `${100 - Number(setting.default)}%` : settingShown(setting, setting.default, logins)})} · {setting.restart ? t('v1b3.system.paramsRestartBadge') : t('w3b.system.immediate')}</span>
+    </div>
+    {showKey && <code>{setting.key}</code>}
+    <p className="text-muted-foreground">{remainingPercent ? t('w3b.system.remainingHelp') : setting.help}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      {setting.type === 'boolean' ? <input type="checkbox" aria-label={label} checked={value === true} onChange={e => setDraft(String(e.target.checked))} />
+      : setting.type === 'logins' ? <div className="grid gap-1">
+        {ordered.map((id, i) => <div key={id} className="flex items-center gap-2">
+          <span>{i+1}. {logins.find(l => l.id === id)?.name ?? t('set.value.deletedLogin')}</span>
+          <V1Button disabled={i === 0} size="xs" onClick={() => {
+            const next = [...ordered]; next.splice(i, 1); next.splice(i-1, 0, id); setDraft(next);
+          }}>{t('w3b.system.moveUp')}</V1Button>
+          <V1Button size="xs" onClick={() => setDraft(ordered.filter(v => v !== id))}>{t('common.delete')}</V1Button>
+        </div>)}
+        <select aria-label={label} value="" onChange={e => setDraft([...ordered, e.target.value])}>
+          <option value="">{t('w3b.system.addLogin')}</option>
+          {logins.filter(l => !ordered.includes(l.id)).map(login => <option value={login.id} key={login.id}>{loginName(login)}</option>)}
+        </select>
+      </div>
+      : tier && setting.executor ? <TierRowEditor compact owner={label} place={TIER_IDS.indexOf(tier.id)+1} decl={tier}
+        row={{name: tier.id, value: String(field), held: Boolean(field)}} editor={tierEditorOf(tierForms, setting.executor)} models={undefined}
+        problem={null} disabled={busy} onChange={({value: next}) => { if(next !== undefined) setDraft(next); }} />
+      : setting.choices ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}>
+        {setting.choices.map(choice => <option key={choice}>{choice}</option>)}
+      </select> : setting.key === 'router.account' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}>
+        <option value="">{t('w3b.system.inherit')}</option>{logins.map(login => <option key={login.id} value={login.id}>{loginName(login)}</option>)}
+      </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} type={isNumber(setting) ? 'number' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
+        value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
+      {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}
+      {setting.overridden && <V1Button size="xs" disabled={busy} onClick={() => void save(true)}>{t('v1b3.system.paramsReset')}</V1Button>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}

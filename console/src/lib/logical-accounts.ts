@@ -14,7 +14,7 @@ import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 //      NEVER phantom billing accounts; they are surfaced separately via `unsignedPoolsForExecutor()`.
 //   3. Two genuinely distinct identities (different email/org/route, mixed-identity pool, or two
 //      unverified route-less machines) NEVER silently collapse into one row.
-import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
+import { deriveEffectiveTierSlots, type DispatchSlotsConfig, effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, type LoginStatus } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -97,6 +97,32 @@ export interface ResolvedLogicalAccount {
   slotScopeShort: string;
   /** Union of supported tiers across covered logins (all true when none declared). */
   supportedTiers: Record<TierId, boolean>;
+}
+
+// The same concrete registrations back both the global concurrency editor and agent allowances.
+export function accountMembers(account: ResolvedLogicalAccount) {
+  return [
+    ...(account.centralAccount ? [{id:account.centralAccount.id, name:account.centralAccount.name, cap:account.centralAccount.max_runs ?? null}] : []),
+    ...account.machines.flatMap(({login,machine}) => login.id ? [{id:login.id, name:machine.note || machine.host || machine.id, cap:login.max_runs ?? null}] : []),
+    ...account.pools.map(pool=>({id:pool.id, name:pool.pool_name, cap:pool.max_runs ?? null})),
+  ];
+}
+
+type SlotAccount = Pick<ResolvedLogicalAccount, 'slotKey' | 'memberLoginIds' | 'fallbackSlotKeys'>;
+
+export function effectiveSlots(accounts: readonly SlotAccount[], page: AccountsAndMachines | undefined, tier: TierId,
+  overrideSlots?: DispatchSlotsConfig | null, overrideLegacyOrder?: Partial<Record<TierId, string[]>> | null) {
+  const idToKey = new Map<string,string>();
+  const fallbacks = new Map<string,string[]>();
+  for (const account of accounts) {
+    idToKey.set(account.slotKey, account.slotKey);
+    for (const member of account.memberLoginIds) idToKey.set(member, account.slotKey);
+    fallbacks.set(account.slotKey, [...account.memberLoginIds, ...account.fallbackSlotKeys]);
+  }
+  const configured = overrideSlots?.[tier] ?? (overrideLegacyOrder?.[tier] ? undefined : page?.dispatch_slots?.[tier]);
+  const order = [...(overrideLegacyOrder?.[tier] ?? []), ...(page?.dispatch_order?.[tier] ?? [])];
+  return deriveEffectiveTierSlots(accounts.map(account=>account.slotKey), configured,
+    order.flatMap(id=>idToKey.has(id) ? [idToKey.get(id)!] : []), fallbacks);
 }
 
 export interface ResolveLogicalAccountsOptions {

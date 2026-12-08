@@ -277,7 +277,8 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
-  await user.click(screen.getByRole('tab', { name: '调度槽位' }));
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '机器与算力池', '历史用量与性能']);
+  await user.click(screen.getByRole('button', { name: '调整顺序' }));
   expect(await screen.findByText('派发预设（dispatch.presets）与 prefer_executor')).toBeInTheDocument();
 
   await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
@@ -344,7 +345,7 @@ test('pool node retire dialog passes keep_external=true when recovery is confirm
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
   expect(document.activeElement).toBe(within(dialog!).getByRole('button', { name: '取消' }));
-  await user.click(within(dialog!).getByRole('checkbox'));
+  await user.click(within(dialog!).getByRole('radio', { name: /保留/ }));
   await user.click(within(dialog!).getByRole('button', { name: '确认退池' }));
 
   await waitFor(() => expect(calls).toContainEqual({
@@ -483,7 +484,6 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
   expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
-  await user.click(within(dialog!).getByRole('button', { name: '采用当前代次' }));
   await user.click(within(dialog!).getByRole('button', { name: '保存信任配置' }));
 
   await waitFor(() => expect(calls).toContainEqual({
@@ -694,20 +694,12 @@ test('Wave 3B compute-pool panel renders redacted provider, dual-gate park block
   expect(document.body.textContent ?? '').not.toContain(ULID_RES_PARKED);
   expect(document.body.textContent ?? '').not.toContain(ULID_OP);
 
-  // Park opens native `<dialog>` with initial focus strictly on Cancel, and renders localized 409 PARK_BLOCKED refusal.
+  // The server already reported an ineligible instance. Rechecking reads its gates again.
   const activeRow = panel.querySelector('[data-compute-instance="inst-gpu-01"]') as HTMLElement;
-  await user.click(within(activeRow).getByRole('button', { name: '休眠' }));
-  const parkDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
-  expect(parkDialog).not.toBeNull();
-  const parkCancelBtn = within(parkDialog!).getByRole('button', { name: '取消' });
-  expect(document.activeElement).toBe(parkCancelBtn);
-
-  await user.click(within(parkDialog!).getByRole('button', { name: '确认休眠' }));
-  expect(await within(parkDialog!).findByRole('alert')).toHaveTextContent(
-    '休眠已被安全门禁拒绝：存在在途运行、存在未确认待传输出、近期已有预约唤醒',
-  );
-  expect(parkDialog!.textContent ?? '').not.toContain('park blocked');
-  await user.click(parkCancelBtn);
+  expect(within(activeRow).getByRole('button', { name: '休眠' })).toBeDisabled();
+  expect(within(activeRow).getByText('还差约 11 分钟可休眠')).toBeInTheDocument();
+  await user.click(within(activeRow).getByRole('button', { name: '重新核实' }));
+  expect(document.querySelector('dialog[open]')).toBeNull();
 
   // Wake opens native `<dialog>` (Cancel focused first) and submits exact payload.
   const parkedRow = panel.querySelector(`[data-compute-instance="${ULID_RES_PARKED}"]`) as HTMLElement;
@@ -748,4 +740,38 @@ test.each([
     return undefined;
   });
   await waitFor(() => expect(document.activeElement).toHaveAttribute(attribute, value));
+});
+
+test('group concurrency targets selected physical members and retains priority in the same pending draft', async () => {
+  const machines = Array.from({ length: 7 }, (_, i) => ({
+    id: 'h' + i, uid: 'uid' + i, host: 'h' + i, node: { connected: i > 0 },
+    logins: [{ id: 'login' + i, name: 'h' + i + '/codex', configured: true, signed_in: true,
+      executor: 'codex', account_label: 'team@test', max_runs: i === 0 ? 1 : 2,
+      status: { active_runs: 0, rest: null, usage: [] } }],
+  }));
+  const { user, calls } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return { ...accountsFixture(), accounts: [], dispatch_slots: { standard: { p1: [], p2: [], off: [] } } };
+    if (call.path === '/api/machines') return { machines, pools: [], invites: [] };
+    if (call.path === '/api/quota') return { logins: [] };
+    if (call.path === '/api/dispatch/slots' && call.method === 'PUT') return { ok: true };
+    if (call.path.endsWith('/max-runs') && call.method === 'PUT') {
+      const id = call.path.split('/')[3]!;
+      const login = machines.flatMap(m => m.logins).find(l => l.id === id)!;
+      login.max_runs = (call.body as { max_runs: number }).max_runs;
+      return { login_id: id, max_runs: login.max_runs };
+    }
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: '调整顺序' }));
+  await user.click(await screen.findByRole('radio', { name: /首选/ }));
+  await user.click(screen.getByText(/混合值.*7/));
+  await user.click(screen.getByRole('checkbox', { name: 'h0' }));
+  await user.click(screen.getByRole('checkbox', { name: 'h3' }));
+  await user.selectOptions(screen.getByLabelText('选中成员的并发上限'), '6');
+  expect(calls.some(c => c.method === 'PUT')).toBe(false);
+  await user.click(screen.getByRole('button', { name: '应用 3 项更改' }));
+  await waitFor(() => expect(calls.filter(c => c.path.endsWith('/max-runs')).map(c => c.path)).toEqual([
+    '/api/logins/login0/max-runs', '/api/logins/login3/max-runs',
+  ]));
+  expect(calls.some(c => c.path === '/api/dispatch/slots' && c.method === 'PUT')).toBe(true);
 });

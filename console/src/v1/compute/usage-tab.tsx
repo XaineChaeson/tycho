@@ -1,0 +1,340 @@
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
+import type { UsageReport, TaskUsage } from '@shared/usage.ts';
+import { Empty, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
+import { Button } from '@/components/ui/button';
+import { Segmented } from '@/components/ui/segmented';
+import { api, messageOf } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { accountsQuery, PAGE } from '@/lib/queries';
+import { resolveLogicalAccounts } from '@/lib/logical-accounts';
+import { CompetencePanel } from './competence-panel';
+import { PerformancePanel } from './performance-panel';
+import {
+  DIMENSIONS, DRAWN, RANGES, axisLabel, dayLabel, daysOf, formatDuration, formatTokens, formatUsd, metricOf, niceMax, rangeOf, summarize, tokensOf, usagePath,
+  type Day, type Dimension, type Group, type Metric, type Range,
+} from '@/lib/usage';
+import { cn } from '@/lib/utils';
+
+const usageQuery = (days: Range) => ({
+  queryKey: [PAGE, 'usage', days],
+  queryFn: async () => {
+    const range = rangeOf(days);
+    return { range, report: await api<UsageReport>(usagePath(range)) };
+  },
+  placeholderData: keepPreviousData,
+});
+
+const SERIES = ['bg-[var(--fg-primary)]', 'bg-[var(--fg-secondary)]', 'bg-[var(--fg-tertiary)]', 'bg-[var(--border-section)]', 'bg-[var(--border-subtle)]'] as const;
+const OTHER = 'bg-ended';
+
+const showMetric = (value: number, metric: Metric): string => (metric === 'tokens' ? formatTokens(value) : formatUsd(value));
+
+export default function UsageTab() {
+  const { t } = useI18n();
+  const [view, setView] = useState<'spend' | 'performance' | 'competence'>('spend');
+  const [days, setDays] = useState<Range>(7);
+  const [dimension, setDimension] = useState<Dimension>('project');
+  const [metric, setMetric] = useState<Metric>('tokens');
+  const usage = useQuery({ ...usageQuery(days), enabled: view === 'spend' });
+  const accounts = useQuery(accountsQuery);
+  const aliases = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const account of resolveLogicalAccounts(accounts.data)) {
+      for (const id of account.memberLoginIds) map.set(id, account.memberLoginIds[0]!);
+    }
+    return map;
+  }, [accounts.data]);
+  const period = <Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)}
+    options={RANGES.map(n => ({ value: String(n), label: t('acct.usage.daysOption', { days: n }) }))}
+    onChange={v => setDays(Number(v) as Range)} />;
+  return <div className="min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-10">
+    <Segmented label={t('w3b.compute.usage')} value={view} options={[
+      { value: 'spend', label: t('acct.usage.tabSpend') }, { value: 'performance', label: t('acct.usage.tabPerformance') },
+      { value: 'competence', label: t('acct.usage.tabCompetence') }]} onChange={setView} />
+    {view === 'performance' ? <PerformancePanel days={days} onDays={setDays} />
+      : view === 'competence' ? <CompetencePanel days={days} action={period} /> : <>
+      <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
+      {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
+        <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
+          aliasToPrimary={aliases} onDimension={setDimension} onMetric={setMetric} /> : <p role="status">{t('acct.usage.loadingSpend')}</p>}
+    </>}
+  </div>;
+}
+
+function Spend({ report, days, dimension, metric, fetching = false, aliasToPrimary, onDimension, onMetric }: {
+  report: UsageReport;
+  days: readonly string[];
+  dimension: Dimension;
+  metric: Metric;
+  fetching?: boolean;
+  aliasToPrimary?: ReadonlyMap<string, string>;
+  onDimension: (value: Dimension) => void;
+  onMetric: (value: Metric) => void;
+}) {
+  const { t, locale } = useI18n();
+  const metrics = useMemo<readonly { value: Metric; label: string; title: string }[]>(() => [
+    { value: 'tokens', label: t('acct.usage.metricTokens'), title: t('acct.usage.metricTokensHint') },
+    { value: 'cost', label: t('acct.usage.metricCost'), title: t('acct.usage.metricCostHint') },
+  ], [t]);
+  const summary = useMemo(() => summarize(report, dimension, metric, aliasToPrimary), [report, dimension, metric, aliasToPrimary, locale]);
+  const drawn = useMemo(
+    () => summary.groups.filter((group) => metricOf(group, metric) > 0).slice(0, DRAWN).map((group) => group.key),
+    [summary, metric],
+  );
+  const chart = useMemo(() => daysOf(report, days, dimension, metric, drawn, aliasToPrimary), [report, days, dimension, metric, drawn, aliasToPrimary]);
+  const colorOf = (key: string): string => {
+    const at = drawn.indexOf(key);
+    return at < 0 ? OTHER : SERIES[at]!;
+  };
+  const { totals } = summary;
+  const nothing = totals.units === 0;
+  const noPricedData = metric === 'cost' && totals.list_cost_usd === 0;
+  const dimensionLabel = DIMENSIONS.find((each) => each.value === dimension)!.label;
+  return (
+    <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-5', fetching && 'opacity-70 transition-opacity')}>
+      <Tiles summary={summary} />
+      {nothing ? (
+        <Empty title={t('acct.usage.emptySpendTitle')}>{t('acct.usage.emptySpendBody')}</Empty>
+      ) : (
+        <>
+          <div className="rounded-xl bg-raised p-4 shadow-card">
+            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+              <Segmented label={t('acct.usage.groupByLabel')} value={dimension} options={DIMENSIONS} onChange={onDimension} />
+              <Segmented label={t('acct.usage.metricLabel')} value={metric} options={metrics} onChange={onMetric} />
+            </div>
+            {noPricedData ? (
+              <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-muted/35 px-4 py-5 text-sm text-muted-foreground">
+                <p className="wrap-anywhere">{t('acct.usage.costNoDataChart')}</p>
+                <Button type="button" size="sm" variant="secondary" onClick={() => onMetric('tokens')}>
+                  {t('acct.usage.switchToTokens')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Legend items={[...drawn.map((key) => ({ key, label: summary.groups.find((group) => group.key === key)!.label })), ...(chart.some((day) => day.values.some((value) => value.key === '@other')) ? [{ key: '@other', label: t('acct.usage.other') }] : [])]} colorOf={colorOf} />
+                <Chart days={chart} metric={metric} labelOf={(key) => (key === '@other' ? t('acct.usage.other') : summary.groups.find((group) => group.key === key)?.label ?? key)} colorOf={colorOf} caption={t('acct.usage.chartCaption', { metric: metrics.find((each) => each.value === metric)!.label, dimension: dimensionLabel })} />
+                {metric === 'cost' && totals.unpriced > 0 ? <Note className="mt-3 text-xs">{t('acct.usage.unpricedChartNote', { count: totals.unpriced })}</Note> : null}
+              </>
+            )}
+          </div>
+          <GroupTable groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
+          {summary.groups.some((group) => group.unpriced > 0 && group.list_cost_usd > 0) ? <Note className="-mt-2 text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
+          {totals.without_usage > 0 ? <Note className="-mt-2 text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
+          <TopTasks tasks={report.top_tasks} names={report.names.projects} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function Tiles({ summary: { totals } }: { summary: ReturnType<typeof summarize> }) {
+  const { t } = useI18n();
+  const priced = totals.list_cost_usd > 0;
+  const netTokens = totals.input + totals.output;
+  const cacheTokens = totals.cache_read + totals.cache_write;
+  const tiles = [
+    {
+      label: t('acct.usage.metricTokens'),
+      value: formatTokens(tokensOf(totals)),
+      detail: cacheTokens > 0
+        ? t('acct.usage.tileTokensNet', { net: formatTokens(netTokens), input: formatTokens(totals.input), output: formatTokens(totals.output), cache: formatTokens(cacheTokens) })
+        : t('acct.usage.tileTokensDetail', { input: formatTokens(totals.input), output: formatTokens(totals.output), cache: formatTokens(cacheTokens) }),
+    },
+    { label: t('acct.usage.metricCost'), value: priced ? formatUsd(totals.list_cost_usd) : t('acct.usage.noData'), detail: t('acct.usage.tileCostDetail') },
+    { label: t('acct.usage.tileExec'), value: t('acct.telemetry.runsCount', { count: totals.rounds }), detail: t('acct.usage.tileRouterTurns', { count: totals.turns }) },
+    { label: t('acct.usage.colDuration'), value: formatDuration(totals.duration_ms), detail: t('acct.usage.tileDurationDetail') },
+  ];
+  return (
+    <dl className="grid grid-cols-2 overflow-hidden rounded-xl bg-raised shadow-card wide:grid-cols-4">
+      {tiles.map((tile, at) => (
+        <div key={tile.label} className={cn('min-w-0 px-4 py-3.5', at % 2 === 1 && 'border-l border-border', at >= 2 && 'border-t border-border wide:border-t-0', at === 2 && 'wide:border-l')}>
+          <dt className="text-xs text-muted-foreground">{tile.label}</dt>
+          <dd className="mt-1 text-2xl font-semibold tracking-[-0.01em] tabular-nums">{tile.value}</dd>
+          <dd className="mt-0.5 text-xs text-faint wrap-anywhere">{tile.detail}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Legend({ items, colorOf }: { items: { key: string; label: string }[]; colorOf: (key: string) => string }) {
+  const { t } = useI18n();
+  return (
+    <ul aria-label={t('acct.usage.legendAria')} className="mb-3 flex flex-wrap gap-x-4 gap-y-1.5">
+      {items.map((item) => (
+        <li key={item.key} className="flex min-w-0 items-center gap-1.5 text-xs text-foreground">
+          <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', colorOf(item.key))} />
+          <span className="truncate">{item.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Daily bars, stacked by group, on one axis that starts at zero. Every day of the range is a
+// column, a day with nothing an empty one. Hovering a column says what is in it; the table
+// under the chart says the same in words for every group.
+function Chart({ days, metric, labelOf, colorOf, caption }: {
+  days: Day[];
+  metric: Metric;
+  labelOf: (key: string) => string;
+  colorOf: (key: string) => string;
+  caption: string;
+}) {
+  const { t } = useI18n();
+  const [hovered, setHovered] = useState<number | null>(null);
+  useEffect(() => {
+    setHovered(null);
+  }, [days.length, metric]);
+  const top = niceMax(Math.max(0, ...days.map((day) => day.total)));
+  const every = days.length <= 7 ? 1 : days.length <= 31 ? 5 : 15;
+  const shown = hovered !== null && hovered < days.length ? days[hovered] : undefined;
+  return (
+    <figure className="m-0">
+      <div className="relative flex h-[200px] gap-2" role="img" aria-label={caption}>
+        <div aria-hidden="true" className="flex w-12 flex-none flex-col justify-between text-right text-2xs text-faint tabular-nums">
+          <span className="-translate-y-1/2">{showMetric(top, metric)}</span>
+          <span>{showMetric(top / 2, metric)}</span>
+          <span className="translate-y-1/2">0</span>
+        </div>
+        <div className="relative min-w-0 flex-1" onMouseLeave={() => setHovered(null)}>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+            <span className="border-t border-dashed border-border" />
+            <span className="border-t border-dashed border-border" />
+            <span className="border-t border-border-strong" />
+          </div>
+          <div className={cn('relative flex h-full items-end', days.length > 31 ? 'gap-px' : 'gap-1')}>
+            {days.map((day, at) => (
+              <div
+                key={day.day}
+                data-day={day.day}
+                className={cn('flex h-full min-w-0 flex-1 items-end justify-center rounded-t-[4px]', hovered === at && 'bg-hover')}
+                onMouseEnter={() => setHovered(at)}
+              >
+                {day.total > 0 ? (
+                  <div className="flex w-full max-w-12 flex-col-reverse overflow-hidden rounded-t-[4px]" style={{ height: `${(day.total / top) * 100}%`, minHeight: 2 }}>
+                    {day.values.map((value, index) => (
+                      <span key={value.key} className={cn('block w-full flex-none', colorOf(value.key), index > 0 && 'border-b-2 border-raised')} style={{ height: `${(value.value / day.total) * 100}%` }} />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          {shown && hovered !== null ? (
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute top-1 z-10 w-max max-w-[min(16rem,calc(100vw-4rem))] rounded-lg border border-border bg-raised px-3 py-2 text-xs shadow-card"
+              style={hovered < days.length / 2
+                ? { left: `calc(${((hovered + 1) / days.length) * 100}% + 8px)` }
+                : { right: `calc(${((days.length - hovered) / days.length) * 100}% + 8px)` }}
+            >
+              <p className="mb-1 font-semibold">{dayLabel(shown.day)}</p>
+              {shown.values.length ? (
+                <ul className="grid gap-0.5">
+                  {[...shown.values].reverse().map((value) => (
+                    <li key={value.key} className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className={cn('size-2 flex-none rounded-[2px]', colorOf(value.key))} />
+                      <span className="min-w-0 truncate text-muted-foreground">{labelOf(value.key)}</span>
+                      <span className="ml-auto pl-3 tabular-nums">{showMetric(value.value, metric)}</span>
+                    </li>
+                  ))}
+                  <li className="mt-0.5 flex border-t border-border pt-0.5 font-medium"><span>{t('acct.usage.tooltipTotal')}</span><span className="ml-auto pl-3 tabular-nums">{showMetric(shown.total, metric)}</span></li>
+                </ul>
+              ) : <p className="text-muted-foreground">{t('acct.usage.tooltipEmpty')}</p>}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div aria-hidden="true" className={cn('mt-1.5 ml-14 flex text-2xs text-faint', days.length > 31 ? 'gap-px' : 'gap-1')}>
+        {days.map((day, at) => {
+          const showTick = at === 0 || at === days.length - 1 || (at % every === 0 && days.length - 1 - at >= Math.ceil(every / 2));
+          return (
+            <span key={day.day} className="min-w-0 flex-1 overflow-visible text-center whitespace-nowrap">{showTick ? axisLabel(day.day) : ''}</span>
+          );
+        })}
+      </div>
+    </figure>
+  );
+}
+
+function GroupTable({ groups, dimension, dimensionLabel, colorOf, drawn }: { groups: Group[]; dimension: Dimension; dimensionLabel: string; colorOf: (key: string) => string; drawn: string[] }) {
+  const { t } = useI18n();
+  // A group whose rounds reported nothing has no figure, which is not a figure of zero.
+  const none = (group: Group): boolean => tokensOf(group) === 0 && group.unpriced === 0 && group.list_cost_usd === 0;
+  const tokens = (group: Group, value: number): string => (none(group) ? '—' : formatTokens(value));
+  const cost = (group: Group): string => {
+    if (none(group)) return '—';
+    if (group.list_cost_usd === 0 && group.unpriced > 0) return t('acct.usage.noData');
+    return `${formatUsd(group.list_cost_usd)}${group.unpriced > 0 ? '*' : ''}`;
+  };
+  const head = 'px-3 py-2 text-right text-xs font-medium text-muted-foreground whitespace-nowrap';
+  const cell = 'px-3 py-2 text-right tabular-nums whitespace-nowrap';
+  return (
+    <div tabIndex={0} className="overflow-x-auto rounded-xl bg-raised shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+      <table className="w-full min-w-[720px] border-collapse text-sm">
+        <caption className="sr-only">{t('acct.usage.tableCaption', { dimension: dimensionLabel })}</caption>
+        <thead>
+          <tr className="border-b border-border">
+            <th scope="col" className={cn(head, 'text-left')}>{dimensionLabel}</th>
+            <th scope="col" className={head} title={t('acct.usage.colUnitsHint')}>{t('acct.usage.colUnits')}</th>
+            <th scope="col" className={head}>{t('acct.usage.colInput')}</th>
+            <th scope="col" className={head}>{t('acct.usage.colOutput')}</th>
+            <th scope="col" className={head}>{t('acct.usage.colCacheRead')}</th>
+            <th scope="col" className={head}>{t('acct.usage.colCacheWrite')}</th>
+            <th scope="col" className={head}>{t('acct.usage.colTokensTotal')}</th>
+            <th scope="col" className={head} title={t('acct.usage.colCostHint')}>{t('acct.usage.metricCost')}</th>
+            {dimension === 'model' ? null : <th scope="col" className={head}>{t('acct.usage.colDuration')}</th>}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {groups.map((group) => (
+            <tr key={group.key} className="hover:bg-hover/60">
+              <th scope="row" className="max-w-[18rem] px-3 py-2 text-left font-normal">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', drawn.includes(group.key) ? colorOf(group.key) : 'bg-transparent')} />
+                  <span className="truncate" title={group.label}>{group.label}</span>
+                </span>
+              </th>
+              <td className={cell}>{group.units}</td>
+              <td className={cell}>{tokens(group, group.input)}</td>
+              <td className={cell}>{tokens(group, group.output)}</td>
+              <td className={cell}>{tokens(group, group.cache_read)}</td>
+              <td className={cell}>{tokens(group, group.cache_write)}</td>
+              <td className={cn(cell, 'font-medium')}>{tokens(group, tokensOf(group))}</td>
+              <td className={cn(cell, group.list_cost_usd === 0 && group.unpriced > 0 && 'text-faint')}>{cost(group)}</td>
+              {dimension === 'model' ? null : <td className={cell}>{group.duration_ms ? formatDuration(group.duration_ms) : '—'}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, string> }) {
+  const { t } = useI18n();
+  const used = tasks.filter((task) => tokensOf(task) > 0);
+  if (used.length === 0) return null;
+  return (
+    <section aria-labelledby="top-tasks">
+      <SectionTitle id="top-tasks">{t('acct.usage.topTasksHeading')}</SectionTitle>
+      <Rows>
+        {used.map((task) => (
+          <Link key={task.task_id} to={`/task/${task.task_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 no-underline transition-colors duration-100 hover:bg-muted">
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium">{task.title}</span>
+              <span className="block truncate text-xs text-faint">{`${task.project_id ? names[task.project_id] ?? t('acct.usage.deletedProject') : t('acct.usage.noProject')} · ${t('acct.telemetry.runsCount', { count: task.rounds })}`}</span>
+            </span>
+            <span className="text-right text-sm tabular-nums">
+              {formatTokens(tokensOf(task))}
+              <span className="block text-xs text-faint">{task.list_cost_usd > 0 ? formatUsd(task.list_cost_usd) : task.unpriced > 0 ? t('acct.usage.unpriced') : ''}</span>
+            </span>
+          </Link>
+        ))}
+      </Rows>
+    </section>
+  );
+}

@@ -329,6 +329,7 @@ export interface V1ConfirmDialogProps {
   description: string;
   children?: ReactNode;
   confirmLabel: string;
+  confirmDisabled?: boolean;
   destructive?: boolean;
   busy?: boolean;
   error?: string | null;
@@ -341,6 +342,7 @@ export function V1ConfirmDialog({
   title,
   description,
   confirmLabel,
+  confirmDisabled = false,
   children,
   destructive = false,
   busy = false,
@@ -422,7 +424,7 @@ export function V1ConfirmDialog({
           <V1Button
             variant={destructive ? 'danger-solid' : 'primary'}
             size="sm"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={() => void onConfirm()}
           >
             {busy ? t('common.sending') : confirmLabel}

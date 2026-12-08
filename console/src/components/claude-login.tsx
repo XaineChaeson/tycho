@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { FAIL_TEXT, LOGIN_STATE_TEXT, UNCONFIRMED_TEXT, duplicateAccountText, loginLive, type LoginView } from '@shared/claude-login.ts';
 import { Callout, CopyButton, Details, Field, Note, PRE, Problem } from '@/components/bits';
-import { LoginEditor } from '@/components/login-form';
+import { AuthorizedLogin } from '@/components/authorized-login';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -148,17 +148,18 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
     }
   }
 
-  async function save(): Promise<void> {
+  async function save(useDefaults = false): Promise<void> {
     if (!login || !form) return;
     if (login.models.refreshing || login.duplicate !== null) return;
-    const problem = tierRefusal(form.tiers, tierEditorOf(page.tier_forms, EXECUTOR));
+    const chosen = useDefaults ? newAccountForm(EXECUTOR) : form;
+    const problem = tierRefusal(chosen.tiers, tierEditorOf(page.tier_forms, EXECUTOR));
     if (problem) {
       setTierProblem(problem.at === null ? null : problem);
       setError(problem.at === null ? problem.message : null);
       return;
     }
     // The name, the executor and the token are the login's: only the tiers and the limits go.
-    const { executor: _executor, name: _name, ...body } = accountBody(form, page.permission_modes[EXECUTOR] ?? []);
+    const { executor: _executor, name: _name, ...body } = accountBody(chosen, page.permission_modes[EXECUTOR] ?? []);
     setBusy(true);
     setError(null);
     try {
@@ -254,7 +255,8 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
             <Note className="mt-1 text-xs">{t('acct.oauth.ephemeralTokenNote')}</Note>
           </Callout>
           {login.duplicate !== null ? <DialogActions>{again}</DialogActions> : form ? (
-            <LoginEditor
+            <AuthorizedLogin
+              onDefault={() => void save(true)}
               signedIn
               models={login.models}
               form={form}
