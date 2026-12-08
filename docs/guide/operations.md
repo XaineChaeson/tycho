@@ -283,7 +283,7 @@ tycho update --from tycho.tar.gz
 
 从内网或门牌登录控制台后，请求 `GET /api/projects/:id/file-catalog`。目录按时间从新到旧列出项目文件、各轮产物和正式报告。用 `kind=ephemeral` 只看临时附件，用 `limit` 指定页大小。把响应的 `next_cursor` 作为下一次请求的 `cursor`，并沿用原来的筛选条件。同名交付可按任务、修订和轮次区分。目录保留缺失文件和未取回产物的记录。浏览时不会联系节点。临时附件的 `expires_at` 表示按当前保留天数最早可以清理的时间。仍被在途任务引用时会继续保留。
 
-## 默认控制台工作台（控制台）与算力池休眠/唤醒
+## 默认控制台工作台与算力池休眠/唤醒
 
 打开主机默认 `/` 即直接进入 **控制台**（规范顶层路径为 `#/dispatch`、`#/inbox`、`#/schedule`、`#/skills`、`#/wiki`、`#/compute`、`#/system` 与 `#/agents/:id/{chat,work,schedule,files,wiki,settings}`），保留所有既有书签与服务端通知链接（`/v1/*`、`/projects/:id/*`、`/task/:id`、`/machines`、`/accounts`、`/settings/:place` 等）的透明 `<Navigate replace>` 重定向与参数透传，无任何账本迁移或数据风险。
 

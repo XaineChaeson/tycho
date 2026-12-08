@@ -780,7 +780,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
 
     const freshTables = listTables(freshConn);
     if (JSON.stringify(v67Tables) !== JSON.stringify(freshTables)) {
-      errors.push('升级后表清单与全新 v67 账本不一致');
+      errors.push(`升级后表清单与全新 v${SCHEMA_VERSION} 账本不一致`);
     }
     for (const kept of PRESERVED_CORE_TABLES) {
       if (!v67Tables.includes(kept)) errors.push(`缺少保留核心表 ${kept}`);
@@ -797,7 +797,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       const frCols = listColumns(freshConn, table);
       comparedColumns += frCols.length;
       if (JSON.stringify(upCols) !== JSON.stringify(frCols)) {
-        errors.push(`表 ${table} 列定义/默认值/顺序与全新 v67 不一致`);
+        errors.push(`表 ${table} 列定义/默认值/顺序与全新 v${SCHEMA_VERSION} 不一致`);
       }
       if (upCols.some((c) => c.name === 'execution_mode')) {
         errors.push(`表 ${table} 出现禁止列 execution_mode`);
@@ -806,19 +806,19 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       const frFks = listForeignKeys(freshConn, table);
       comparedFks += frFks.length;
       if (JSON.stringify(upFks) !== JSON.stringify(frFks)) {
-        errors.push(`表 ${table} 外键约束与全新 v67 不一致`);
+        errors.push(`表 ${table} 外键约束与全新 v${SCHEMA_VERSION} 不一致`);
       }
       const upIdx = listIndexes(upConn, table);
       const frIdx = listIndexes(freshConn, table);
       comparedIndexes += frIdx.length;
       if (JSON.stringify(upIdx) !== JSON.stringify(frIdx)) {
-        errors.push(`表 ${table} 索引/部分唯一索引与全新 v67 不一致`);
+        errors.push(`表 ${table} 索引/部分唯一索引与全新 v${SCHEMA_VERSION} 不一致`);
       }
     }
     const upTriggers = listTriggers(upConn);
     const frTriggers = listTriggers(freshConn);
     if (JSON.stringify(upTriggers) !== JSON.stringify(frTriggers)) {
-      errors.push('触发器定义与全新 v67 不一致');
+      errors.push(`触发器定义与全新 v${SCHEMA_VERSION} 不一致`);
     }
 
     const runCols = listColumns(upConn, 'run');
@@ -1019,7 +1019,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       using checkConn = new DatabaseSync(rescanClone, { readOnly: true });
       const afterCloseCount = (checkConn.prepare("SELECT count(*) AS n FROM change WHERE action = 'approval.close'").get() as { n: number }).n;
       if (afterCloseCount !== beforeCloseCount) {
-        errors.push(`二次打开 v67 账本触发了重复旧卡关闭：before=${beforeCloseCount}, after=${afterCloseCount}`);
+        errors.push(`二次打开 v${SCHEMA_VERSION} 账本触发了重复旧卡关闭：before=${beforeCloseCount}, after=${afterCloseCount}`);
       }
       const ntfStore = createLedgerNotificationStore(checkConn);
       if (ntfStore.listNotifications().length !== 0) {

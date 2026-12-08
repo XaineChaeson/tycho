@@ -1,6 +1,8 @@
 # Bundled QR code encoder
 
-The web console uses [node-qrcode](https://github.com/soldair/node-qrcode) to display device setup codes. Its upstream license follows. The release includes this notice in `THIRD_PARTY_NOTICES.txt`.
+The web console uses [node-qrcode](https://github.com/soldair/node-qrcode) to render the WeChat sign-in code locally. Its upstream license follows. The release includes this notice in `THIRD_PARTY_NOTICES.txt`.
+
+The encoder includes QRCode for JavaScript, copyright (c) 2009 Kazuhiko Arase, modified for Node.js, copyright (c) 2011 Ryan Day. QR Code is a registered trademark of DENSO WAVE INCORPORATED.
 
 The MIT License (MIT)
 
