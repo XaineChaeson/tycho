@@ -1040,30 +1040,30 @@ mod tests {
         platforms.insert(
             "windows-x64".to_string(),
             HostArtifact {
-                filename: "Tycho-0.2.3-windows-x64-portable.exe".to_string(),
+                filename: "Tycho-0.2.5-windows-x64-portable.exe".to_string(),
                 sha256: hash.clone(),
-                url: "/api/desktop/download/Tycho-0.2.3-windows-x64-portable.exe".to_string(),
-                installer_url: Some("/api/desktop/download/Tycho-0.2.3-windows-x64-setup.exe".to_string()),
+                url: "/api/desktop/download/Tycho-0.2.5-windows-x64-portable.exe".to_string(),
+                installer_url: Some("/api/desktop/download/Tycho-0.2.5-windows-x64-setup.exe".to_string()),
                 installer_sha256: Some("c".repeat(64)),
             },
         );
         let manifest = HostLatestManifest {
-            version: Some("0.2.3".to_string()),
+            version: Some("0.2.5".to_string()),
             notes: Some("修复外链与一键更新".to_string()),
             artifact: None,
             platforms,
         };
         let found = resolve_host_update(
             &manifest,
-            "0.2.2",
+            "0.2.4",
             "https://tycho.example.com",
             "windows-x64",
         )
         .expect("should resolve newer host update");
-        assert_eq!(found.version, "0.2.3");
+        assert_eq!(found.version, "0.2.5");
         assert_eq!(
             found.download_url,
-            "https://tycho.example.com/api/desktop/download/Tycho-0.2.3-windows-x64-portable.exe"
+            "https://tycho.example.com/api/desktop/download/Tycho-0.2.5-windows-x64-portable.exe"
         );
         assert_eq!(found.sha256, hash);
         assert_eq!(found.installer_sha256.as_deref(), Some("c".repeat(64).as_str()));
@@ -1074,22 +1074,22 @@ mod tests {
         bad_inst_platforms.insert(
             "windows-x64".to_string(),
             HostArtifact {
-                filename: "Tycho-0.2.3-windows-x64-portable.exe".to_string(),
+                filename: "Tycho-0.2.5-windows-x64-portable.exe".to_string(),
                 sha256: hash.clone(),
-                url: "/api/desktop/download/Tycho-0.2.3-windows-x64-portable.exe".to_string(),
-                installer_url: Some("/api/desktop/download/Tycho-0.2.3-windows-x64-setup.exe".to_string()),
+                url: "/api/desktop/download/Tycho-0.2.5-windows-x64-portable.exe".to_string(),
+                installer_url: Some("/api/desktop/download/Tycho-0.2.5-windows-x64-setup.exe".to_string()),
                 installer_sha256: Some("not-a-sha".to_string()),
             },
         );
         let bad_inst_manifest = HostLatestManifest {
-            version: Some("0.2.3".to_string()),
+            version: Some("0.2.5".to_string()),
             notes: None,
             artifact: None,
             platforms: bad_inst_platforms,
         };
         let sanitized = resolve_host_update(
             &bad_inst_manifest,
-            "0.2.2",
+            "0.2.4",
             "https://tycho.example.com",
             "windows-x64",
         )
@@ -1100,7 +1100,7 @@ mod tests {
         // Same version returns None
         assert!(resolve_host_update(
             &manifest,
-            "0.2.3",
+            "0.2.5",
             "https://tycho.example.com",
             "windows-x64",
         )
@@ -1158,59 +1158,60 @@ mod tests {
         let h2 = "d".repeat(64);
         let releases = vec![
             GithubRelease {
-                tag_name: "v0.2.30".to_string(),
+                tag_name: "v1.2.0".to_string(),
                 draft: false,
                 prerelease: false,
                 body: Some("Unified server + carried-forward desktop release".to_string()),
                 assets: vec![
                     GithubAsset {
                         name: "tycho.tar.gz".to_string(),
-                        browser_download_url: "https://gh/v0.2.30/tycho.tar.gz".to_string(),
+                        browser_download_url: "https://gh/v1.2.0/tycho.tar.gz".to_string(),
                     },
                     GithubAsset {
-                        name: "Tycho-0.2.4-windows-x64-portable.exe".to_string(),
-                        browser_download_url: "https://gh/v0.2.30/portable.exe".to_string(),
+                        name: "Tycho-0.2.5-windows-x64-portable.exe".to_string(),
+                        browser_download_url: "https://gh/v1.2.0/portable.exe".to_string(),
                     },
                     GithubAsset {
-                        name: "Tycho-0.2.4-windows-x64-setup.exe".to_string(),
-                        browser_download_url: "https://gh/v0.2.30/setup.exe".to_string(),
+                        name: "Tycho-0.2.5-windows-x64-setup.exe".to_string(),
+                        browser_download_url: "https://gh/v1.2.0/setup.exe".to_string(),
                     },
                     GithubAsset {
                         name: "SHA256SUMS".to_string(),
-                        browser_download_url: "https://gh/v0.2.30/SHA256SUMS".to_string(),
+                        browser_download_url: "https://gh/v1.2.0/SHA256SUMS".to_string(),
                     },
                 ],
             },
             GithubRelease {
-                tag_name: "app-v0.2.3".to_string(),
+                tag_name: "app-v0.2.4".to_string(),
                 draft: false,
                 prerelease: false,
                 body: None,
                 assets: vec![
                     GithubAsset {
-                        name: "Tycho-0.2.3-windows-x64-portable.exe".to_string(),
-                        browser_download_url: "https://gh/app-v0.2.3/portable.exe".to_string(),
+                        name: "Tycho-0.2.4-windows-x64-portable.exe".to_string(),
+                        browser_download_url: "https://gh/app-v0.2.4/portable.exe".to_string(),
                     },
                     GithubAsset {
                         name: "SHA256SUMS.txt".to_string(),
-                        browser_download_url: "https://gh/app-v0.2.3/SHA256SUMS.txt".to_string(),
+                        browser_download_url: "https://gh/app-v0.2.4/SHA256SUMS.txt".to_string(),
                     },
                 ],
             },
         ];
         let sums = format!(
-            "{h1}  Tycho-0.2.4-windows-x64-portable.exe\n{h2}  Tycho-0.2.4-windows-x64-setup.exe\n"
+            "{h1}  Tycho-0.2.5-windows-x64-portable.exe\n{h2}  Tycho-0.2.5-windows-x64-setup.exe\n"
         );
-        // Older desktop 0.2.3 upgrades smoothly from unified v0.2.30 release
-        let found = resolve_github_update(&releases, "0.2.3", "windows-x64", |_| Some(sums.clone()))
-            .expect("should pick desktop 0.2.4 from unified v0.2.30 release");
-        assert_eq!(found.version, "0.2.4");
-        assert_eq!(found.download_url, "https://gh/v0.2.30/portable.exe");
+        // Older desktop 0.2.4 upgrades smoothly from unified v1.2.0 release
+        let found = resolve_github_update(&releases, "0.2.4", "windows-x64", |_| Some(sums.clone()))
+            .expect("should pick desktop 0.2.5 from unified v1.2.0 release");
+        assert_eq!(found.version, "0.2.5");
+        assert_eq!(found.download_url, "https://gh/v1.2.0/portable.exe");
         assert_eq!(found.sha256, h1);
-        assert_eq!(found.installer_url.as_deref(), Some("https://gh/v0.2.30/setup.exe"));
+        assert_eq!(found.installer_sha256.as_deref(), Some(h2.as_str()));
+        assert_eq!(found.installer_url.as_deref(), Some("https://gh/v1.2.0/setup.exe"));
 
-        // Desktop already on 0.2.4 must NOT be nagged by server v0.2.30 carrying forward 0.2.4
-        let none = resolve_github_update(&releases, "0.2.4", "windows-x64", |_| Some(sums.clone()));
+        // Desktop already on 0.2.5 must NOT be nagged by server v1.2.0 carrying forward 0.2.5
+        let none = resolve_github_update(&releases, "0.2.5", "windows-x64", |_| Some(sums.clone()));
         assert!(none.is_none(), "unchanged carried-forward shell must not nag");
     }
 

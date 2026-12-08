@@ -8,6 +8,7 @@
 // bare error or taking the interfaces down with it, a build replaced while the service
 // runs answering with a server error that spells out where the files are on this
 // machine, and a file's type left for the browser to guess.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -17,7 +18,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from './cli-helpers.ts';
 import { consoleApp } from './console-helpers.ts';
-import { USER } from './helpers.ts';
+import { fixture, USER } from './helpers.ts';
 
 const json = async (response: Response): Promise<any> => response.json();
 
@@ -176,6 +177,53 @@ test('POST /api/interrupt stops the running turn and records who did', async (t)
   assert.equal(JSON.parse(change!.detail_json).message_id, id);
   // It is not something the turn committed.
   assert.deepEqual(f.ledger.listChanges({ messageId: id }), []);
+});
+
+test('interrupt validates its entire scope before auditing or calling the driver', async (t) => {
+  const f = fixture(t);
+  const { ledger, projectId } = f;
+  const second = ledger.createProject({ name: '另一个项目' }, USER);
+  const lead = ledger.createLead(projectId, { name: '分管', charter: '测试' }, USER);
+  const scopes = [[projectId, null], [projectId, lead.id], [second, null]] as const;
+  const projects = scopes.map(([project_id, lead_id], index) => {
+    const { id } = ledger.receiveMessage({ projectId: project_id, leadId: lead_id, channel: 'console', actor: 'user', externalId: String(index), text: '处理中' });
+    assert.equal(ledger.takeNextTurn(project_id, undefined, lead_id)?.message.id, id);
+    return { project_id, lead_id, turn: id, alive: true, pid: 7, context_id: null, error: null, remote_notice: null };
+  });
+  const calls: unknown[][] = [];
+  const { post } = await consoleApp(t, { f, session: {
+    status: () => ({ projects, alive: true, pid: 7, turn: projects[0]!.turn, turns: projects.map(p => p.turn),
+      error: null, restarting: false, waiting: null, launched: null, host_error: null }),
+    interrupt: (...scope) => { calls.push(scope); return true; },
+  } });
+  const before = f.count('change');
+  for (const body of [
+    { project_id: null }, { project_id: 123 }, { project_id: '' }, { project_id: '   ' },
+    { lead_id: 'x' }, { lead_id: null }, { project_id: projectId, lead_id: 42 },
+    { project_id: projectId, lead_id: '' }, { project_id: projectId, lead_id: '  ' },
+    { project: projectId }, { project_id: projectId, extra: true },
+  ]) {
+    assert.equal((await post('/api/interrupt', body)).status, 400, JSON.stringify(body));
+    assert.equal(f.count('change'), before);
+    assert.deepEqual(calls, []);
+  }
+
+  const cases = [
+    [{}, [undefined, undefined], projects],
+    [{ project_id: projectId }, [projectId, undefined], projects.slice(0, 2)],
+    [{ project_id: projectId, lead_id: null }, [projectId, null], [projects[0]!]],
+    [{ project_id: projectId, lead_id: lead.id }, [projectId, lead.id], [projects[1]!]],
+    [{ project_id: second }, [second, undefined], [projects[2]!]],
+  ] as const;
+  let offset = 0;
+  for (const [body, driverScope, affected] of cases) {
+    assert.deepEqual(await json(await post('/api/interrupt', body)), { interrupted: true });
+    assert.deepEqual(calls.splice(0), [driverScope]);
+    const audit = f.peek<{ id: string }>(`SELECT json_extract(detail_json, '$.message_id') AS id
+      FROM change WHERE action = 'message.interrupt' ORDER BY rowid LIMIT -1 OFFSET ?`, String(offset));
+    assert.deepEqual(audit.map(row => row.id), affected.map(row => row.turn));
+    offset += audit.length;
+  }
 });
 
 test('POST /api/interrupt with no turn does nothing and writes nothing', async (t) => {

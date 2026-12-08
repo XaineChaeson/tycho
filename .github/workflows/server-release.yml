@@ -36,6 +36,24 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Require a new shell version when the published desktop tree changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          published=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$published" ]]; then
+            manifest=$(gh release download "$published" --pattern desktop-manifest.json --output -)
+            previous_tree=$(jq -er '.desktop_tree_sha | select(test("^[0-9a-f]{40}$"))' <<<"$manifest")
+            current_tree=$(git rev-parse --verify HEAD:desktop)
+            previous_version=$(jq -er '.shell_version | strings | select(length > 0)' <<<"$manifest")
+            current_version=$(jq -er '.version' desktop/src-tauri/tauri.conf.json)
+            if [[ "$current_tree" != "$previous_tree" && "$current_version" == "$previous_version" ]]; then
+              echo "::error::desktop/ changed since $published. Bump the published shell version $previous_version before releasing."
+              exit 1
+            fi
+          fi
+
       - name: Decide whether desktop shell needs rebuild or can be carried forward
         id: plan
         shell: bash

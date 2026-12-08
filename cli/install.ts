@@ -607,7 +607,7 @@ async function rollBack(cli: Cli, layout: Layout, input: Proving): Promise<{ sta
       return kept(`查不出还有没有负责人进程残留（${message(err)}）：不能确认旧程序拿回账本时没有第二个写它的人`);
     }
   }
-  const decision = rollbackDecision({ previous, candidate: { running: false, pid: null }, driver, ledger: { before: ledgerBefore, now } });
+  const decision = rollbackDecision({ previous, candidate: { running: false, pid: null }, driver, ledger: { before: ledgerBefore, now } }, dataDir);
   if (!decision.go) return kept(decision.why);
   if (projectHomeEnabled(dataDir)) {
     const fallback = previous === version ? placed.aside : previous === null ? null : join(layout.versions, previous);
