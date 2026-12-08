@@ -7,6 +7,20 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
+- **Work and dispatch.** Expand a parent task in either list to see its children, including completed ones. The execution timeline shows when each run queued, ran or went through review, with retries linked to the corresponding run. Schedule and event triggers now live in the owning agent’s settings. [Wave 3B](https://github.com/XaineChaeson/tycho/pull/93)
+- **Compute and reporting.** Managed and machine-local logins share one account view. Even when seven machines share a subscription, selecting a member reads and saves that login’s overrides. The historical usage, performance and delivery quality panels are back, with account and agent filters applied across the reports.
+- **Agent settings.** Each settings section keeps its own draft. Custom dispatch slots start with the inherited priorities for both tiers and save only the tiers edited. Removing the last allowed machine prompts for confirmation before widening access to all eligible resident machines.
+- **System and device access.** System now groups health and updates, connections and channels, devices and security, and advanced settings. The 125 standard and advanced settings use readable units and structured editors where applicable. A signed-in owner can enter a new browser’s six-digit code, check the device and grant temporary or long-term access. Standard Webhooks sources require an explicit destination agent.
+
+## [1.0.1] - 2026-12-09
+
+- **Faster reads.** On the Wave 1 benchmark ledger, median task-detail latency fell from 127.68 ms to 11.85 ms (10.8×). Two message indexes are added in place on ledger 68. Message pages batch their reads, scoped SSE updates refresh the affected views, and the Host serves static text with Brotli or gzip. [Wave 1 measurements](https://github.com/XaineChaeson/tycho/pull/90)
+- **Live conversations and dispatch briefs.** The main conversation streams Router tool activity as `router_step` events. Open the collapsed dispatch brief on a task to inspect its revision, attachments and source, then select a run to see its frozen inputs. [Wave 2](https://github.com/XaineChaeson/tycho/pull/91)
+- **Quota and memory.** Account quota is always within reach in the navigation. Each agent’s memory view shows the context its grants allow. The global skill catalogue has its own page for managing skills and their Git sources.
+- **Chat and mobile.** Chat and task follow-up inputs grow as you type. Preview draft or sent attachments in place, including PDFs in the bundled PDF.js reader. Use the arrow keys to switch attachments and Esc to close. Work, Wiki and diff views fit narrow screens, and inbox actions apply only to the visible selection after filtering. [Wave 3A](https://github.com/XaineChaeson/tycho/pull/92)
+
 ## [1.0.0] - 2026-12-08
 
 ### Console v1.0.0 — Default `/` workbench, Wave 3B pool controls & legacy shell retirement
