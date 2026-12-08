@@ -313,13 +313,13 @@ test('PWA manifest and console/index.html links are valid', () => {
   assert.equal(manifest.short_name, 'Tycho');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.start_url, '/');
-  assert.equal(manifest.theme_color, '#0D1322');
-  assert.equal(manifest.background_color, '#050811');
+  assert.equal(manifest.theme_color, '#171717');
+  assert.equal(manifest.background_color, '#171717');
 
   const html = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
   assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"[^>]*\/?>/);
-  assert.match(html, /<meta\s+name="theme-color"[^>]*content="#E9EDF4"\s*\/?>/);
-  assert.match(html, /<meta\s+name="theme-color"[^>]*content="#050811"\s*\/?>/);
+  assert.match(html, /<meta\s+name="theme-color"[^>]*content="#F7F7F7"\s*\/?>/);
+  assert.match(html, /<meta\s+name="theme-color"[^>]*content="#171717"\s*\/?>/);
 });
 
 test('readTaskDiff uses source_head.start as preferred base and reads source_head.head / remote_head for run commits', { skip: noGit }, async (t) => {

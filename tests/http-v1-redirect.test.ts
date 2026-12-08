@@ -14,10 +14,10 @@ test('both console listeners redirect v1 paths to the same-origin hash route', a
   for (const [origin, cookie] of [[app.url, app.cookie], [outside, outsideCookie]] as const) {
     const get = (path: string) => fetch(origin + path, { headers: { Cookie: cookie }, redirect: 'manual' });
     for (const [path, expected] of [
-      ['/v1', '/#/v1'],
-      ['/v1/files?project=x', '/#/v1/files?project=x'],
-      ['/v1/files?name=a%2Fb&tag=1&tag=2', '/#/v1/files?name=a%2Fb&tag=1&tag=2'],
-      ['/v1//evil.com', '/#/v1/evil.com'],
+      ['/v1', '/#/dispatch'],
+      ['/v1/files?project=x', '/#/files?project=x'],
+      ['/v1/files?name=a%2Fb&tag=1&tag=2', '/#/files?name=a%2Fb&tag=1&tag=2'],
+      ['/v1//evil.com', '/#/evil.com'],
     ] as const) {
       const response = await get(path);
       assert.equal(response.status, 302, path);
