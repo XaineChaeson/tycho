@@ -44,6 +44,7 @@ import type { Ctx, Db } from './db.ts';
 import { writeChange } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
 import { ulid } from './ids.ts';
+import { firstNonEmptyLine, parseJsonObject, safePathSegment } from './consolidation-utils.ts';
 import {
   REVERTED_DIGEST_SETTING_PREFIX,
   createLedgerConsolidationSourceReader,
@@ -332,32 +333,6 @@ interface ParsedTaskFeedback {
   readonly taskRevision: number | null;
   readonly runId: string | null;
   readonly runRevision: number | null;
-}
-
-function parseJsonObject(raw: string | null): Record<string, unknown> | null {
-  if (raw === null) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function firstNonEmptyLine(text: string, maxLen = 200): string {
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed !== '') return trimmed.slice(0, maxLen);
-  }
-  return text.trim().slice(0, maxLen);
-}
-
-function safePathSegment(id: string): string {
-  const cleaned = id.normalize('NFC').replace(/[^A-Za-z0-9._-]/g, '_');
-  if (cleaned === '' || cleaned === '.' || cleaned === '..') return 'item';
-  return cleaned;
 }
 
 function parseSourceRefKey(key: string): SourceRef | null {

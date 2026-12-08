@@ -28,7 +28,10 @@ import type { Account } from '../runner/snapshot.ts';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { createStream } from '../service/http.ts';
+import { ulid } from '../service/ids.ts';
+import { createMessages } from '../service/messages.ts';
 import { createNodes } from '../service/nodes.ts';
+import { createRouterCalls } from '../service/router-calls.ts';
 import { routerMaterial } from '../service/router-material.ts';
 import { collectSkillBundleFiles } from '../service/skill-bundles.ts';
 import { scanSkillDirectory } from '../service/skill-catalog.ts';
@@ -215,6 +218,101 @@ test('hot SQL queries use covering/targeted indexes and never full-scan run, cha
   }
 });
 
+// The statement a read path really runs, captured from the connection it prepares on: a query that
+// changes shape in `service/messages.ts` changes what this gate measures, which a copied SQL string
+// would not. `listMessages`/`countMessages` bracket the page in one statement each, so a plan that
+// falls back to a scan of `message` shows up here immediately.
+function captureSql<T>(db: Db, run: () => T): { statements: { sql: string; params: unknown[] }[]; result: T } {
+  const statements: { sql: string; params: unknown[] }[] = [];
+  const original = { all: db.all, get: db.get };
+  const record = (inner: (...args: never[]) => unknown) =>
+    function (this: Db, sql: string, ...params: unknown[]) {
+      statements.push({ sql, params });
+      return (inner as unknown as (this: Db, sql: string, ...rest: unknown[]) => unknown).call(this, sql, ...params);
+    };
+  db.all = record(original.all as (...args: never[]) => unknown) as typeof db.all;
+  db.get = record(original.get as (...args: never[]) => unknown) as typeof db.get;
+  try {
+    return { statements, result: run() };
+  } finally {
+    db.all = original.all;
+    db.get = original.get;
+  }
+}
+
+test('conversation and Router-call reads use their incremental indexes and never full-scan', (t) => {
+  const f = fixture(t);
+  const { peek, projectId } = f;
+  const segment = f.ledger.ensureSegment(projectId, null);
+  const lead = f.ledger.createLead(projectId, { name: '门禁分管', charter: '验证查询计划' }, USER);
+  const leadSegment = f.ledger.ensureSegment(projectId, lead.id);
+  f.ledger.receiveMessage({ channel: 'console', externalId: 'gate-pending', actor: 'console', text: '排队中', projectId });
+  f.ledger.receiveMessage({ channel: 'console', externalId: 'gate-lead-pending', actor: 'console', text: '分管排队', projectId, leadId: lead.id });
+  const taken = f.ledger.receiveMessage({ channel: 'console', externalId: 'gate-taken', actor: 'console', text: '已入段', projectId });
+  const callId = ulid();
+  f.ledger.startRouterCall({ id: callId, projectId, messageId: taken.id, messageIds: [taken.id], contextId: null, name: 'list_tasks', request: '{}' });
+  f.ledger.finishRouterCall(callId, 'returned', '{}');
+
+  const db = f.db();
+  t.after(() => db.close());
+  const messages = createMessages(db, (fn) => fn());
+  const calls = createRouterCalls(db, (fn) => fn());
+
+  const captured = captureSql(db, () => {
+    messages.listMessages({ segmentId: segment.id, limit: 50 });
+    messages.listMessages({ segmentId: leadSegment.id, limit: 50 });
+    messages.countMessages({ segmentId: segment.id });
+    messages.countMessages({ projectId, leadId: null });
+    messages.listChangesForMessages([taken.id]);
+    calls.routerCallSummaries([taken.id]);
+    calls.routerTurnSpans([taken.id]);
+    calls.routerStepRow(callId);
+    calls.routerTurnTrace(projectId, taken.id, null);
+  });
+
+  const planOf = (match: (sql: string) => boolean, name: string): string => {
+    const found = captured.statements.filter((statement) => match(statement.sql));
+    assert.ok(found.length > 0, `${name} prepared no statement this gate recognises`);
+    return found
+      .map((statement) => explainDetails(peek, statement.sql, ...(statement.params as string[])).join(' | '))
+      .join(' || ');
+  };
+
+  // A segment's page and its total are one mutual-exclusion UNION ALL each, and every branch is
+  // served by its own index: the filed rows by `idx_message_segment_id`, what waits for the scope
+  // by `idx_message_pending_scope`. Neither may fall back to reading `message` row by row.
+  const pagePlan = planOf((sql) => sql.includes('FROM message') && sql.includes('UNION ALL'), 'listMessages(segment)');
+  assert.match(pagePlan, /idx_message_segment_id/, `segment branch must use idx_message_segment_id; got: ${pagePlan}`);
+  assert.match(pagePlan, /idx_message_pending_scope/, `pending branch must use idx_message_pending_scope; got: ${pagePlan}`);
+  assert.doesNotMatch(pagePlan, /\bSCAN message\b/, `listMessages must not scan message; got: ${pagePlan}`);
+
+  const countPlan = planOf((sql) => sql.includes('COUNT(*)') && sql.includes('FROM message'), 'countMessages(segment)');
+  assert.match(countPlan, /idx_message_segment_id/, `count segment branch must use idx_message_segment_id; got: ${countPlan}`);
+  assert.match(countPlan, /idx_message_pending_scope/, `count pending branch must use idx_message_pending_scope; got: ${countPlan}`);
+  assert.doesNotMatch(countPlan, /\bSCAN message\b/, `countMessages must not scan message; got: ${countPlan}`);
+
+  // A page of turns reads `change` once per chunk, on the index that already orders it.
+  const changesPlan = planOf((sql) => sql.includes('FROM change') && sql.includes('message_id IN'), 'listChangesForMessages');
+  assert.match(changesPlan, /change_by_message_seq/, `listChangesForMessages must use change_by_message_seq; got: ${changesPlan}`);
+  assert.doesNotMatch(changesPlan, /\bSCAN change\b/, `listChangesForMessages must not scan change; got: ${changesPlan}`);
+
+  // The step stream's two readers hit `router_call_message`; the single-call row is a primary-key
+  // read; and a turn's exchanges hit `router_exchange_message`. None may read its whole table (the
+  // snapshots and the results behind it are what that would cost).
+  for (const [name, sql, index] of [
+    ['routerCallSummaries', 'COUNT(*) AS count', /router_call_message/],
+    ['routerTurnSpans', 'ORDER BY message_id, id', /router_call_message/],
+    ['routerStepRow', 'WHERE c.id = ?', /sqlite_autoindex_router_call_1|router_call_message/],
+  ] as const) {
+    const plan = planOf((text) => text.includes('router_call') && text.includes(sql), name);
+    assert.match(plan, index, `${name} must use ${index}; got: ${plan}`);
+    assert.doesNotMatch(plan, /\bSCAN router_call\b/, `${name} must not scan router_call; got: ${plan}`);
+  }
+  const exchangePlan = planOf((sql) => sql.includes('FROM router_exchange'), 'routerTurnTrace');
+  assert.match(exchangePlan, /router_exchange_message/, `routerTurnTrace must use router_exchange_message; got: ${exchangePlan}`);
+  assert.doesNotMatch(exchangePlan, /\bSCAN router_exchange\b/, `routerTurnTrace must not scan router_exchange; got: ${exchangePlan}`);
+});
+
 test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or roundsOn calls', async (t) => {
   const app = await consoleApp(t);
   const { f, get } = app;
@@ -262,8 +360,10 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
   let roundsOnCalls = 0;
   let unfinishedPerMachineCalls = 0;
   let lastActivityPerMachineCalls = 0;
+  let runExecutorPerRoundCalls = 0;
   const origListRuns = ledger.listRuns;
   const origRoundsOn = ledger.roundsOn;
+  const origRunExecutorOf = ledger.runExecutorOf;
   const origUnfinished = ledger.nodePools.unfinishedTasksOnMachine;
   const origLastActivity = ledger.nodePools.lastActivityOnMachine;
   ledger.listRuns = ((...args: Parameters<typeof origListRuns>) => {
@@ -274,6 +374,10 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
     roundsOnCalls += 1;
     return origRoundsOn(...args);
   }) as typeof origRoundsOn;
+  ledger.runExecutorOf = ((...args: Parameters<typeof origRunExecutorOf>) => {
+    runExecutorPerRoundCalls += 1;
+    return origRunExecutorOf(...args);
+  }) as typeof origRunExecutorOf;
   ledger.nodePools.unfinishedTasksOnMachine = ((...args: Parameters<typeof origUnfinished>) => {
     unfinishedPerMachineCalls += 1;
     return origUnfinished(...args);
@@ -288,6 +392,7 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
     roundsOnCalls = 0;
     unfinishedPerMachineCalls = 0;
     lastActivityPerMachineCalls = 0;
+    runExecutorPerRoundCalls = 0;
   };
 
   // 1. GET /api/accounts: completely decoupled from machineView() and run scans.
@@ -312,7 +417,8 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
   assert.equal(unfinishedPerMachineCalls, 0, '/api/machines must use unfinishedTasksByMachine');
   assert.equal(lastActivityPerMachineCalls, 0, '/api/machines must use lastActivityByMachine');
 
-  // 3. GET /api/tasks?top=1: zero SELECT * FROM run (`listRuns`) calls.
+  // 3. GET /api/tasks?top=1: zero SELECT * FROM run (`listRuns`) calls, and a Task whose latest
+  // round still has its login answers its executor from the login — never one snapshot read each.
   resetCounters();
   const tasksRes = await get('/api/tasks?top=1');
   assert.equal(tasksRes.status, 200);
@@ -321,6 +427,7 @@ test('hot HTTP endpoints stay decoupled and batched with zero N+1 listRuns or ro
   assert.ok(tasksBody.tasks.every((task) => task.assignment.executor === 'claude'));
   assert.ok(tasksBody.tasks.every((task) => task.run_spans.length === 1));
   assert.equal(listRunsCalls, 0, '/api/tasks?top=1 must not call listRuns (SELECT * FROM run)');
+  assert.equal(runExecutorPerRoundCalls, 0, '/api/tasks?top=1 must not read a round snapshot per Task for its executor');
 
   // 4. GET /api/overview: zero SELECT * FROM run (`listRuns`) calls.
   resetCounters();
@@ -433,7 +540,7 @@ test('nodes Event-Loop Lag Guard extends gapSlackMs during host stalls and remai
   assert.equal(nodes.connected(machine.id), false);
 });
 
-test('opening an existing ledger without hot-path indexes installs all 10 covering indexes idempotently', (t) => {
+test('opening an existing ledger without hot-path indexes installs every index its read paths need, idempotently', (t) => {
   const f = fixture(t);
   const dbPath = join(f.dir, 'ledger.db');
   f.ledger.close();
@@ -449,9 +556,14 @@ test('opening an existing ledger without hot-path indexes installs all 10 coveri
     'change_by_message_seq',
     'change_by_run_action_seq',
     'router_call_by_project',
+    // The two a conversation's page and total are served by (Wave 1): added in place, no schema
+    // version change, so an existing ledger picks them up on the next open and a new one has
+    // them from its own `message` DDL.
+    'idx_message_segment_id',
+    'idx_message_pending_scope',
   ];
 
-  // Simulate a database from before the fix by dropping all 10 indexes.
+  // Simulate a database from before the fix by dropping every one of them.
   {
     using raw = new DatabaseSync(dbPath);
     for (const name of expectedIndexes) raw.exec(`DROP INDEX IF EXISTS ${name}`);
@@ -461,7 +573,7 @@ test('opening an existing ledger without hot-path indexes installs all 10 coveri
     for (const name of expectedIndexes) assert.equal(remaining.has(name), false);
   }
 
-  // Reopening read-write automatically installs all 10 indexes while keeping the current schema version.
+  // Reopening read-write automatically installs them all while keeping the current schema version.
   const reopened = new Db(dbPath, false);
   try {
     const present = new Set(

@@ -14,6 +14,7 @@
 //     `service/ledger.ts`, with zero external delivery side effects.
 import type { DatabaseSync } from 'node:sqlite';
 import { ulid } from './ids.ts';
+import { migrateInTransaction as inTransaction, migrateReadSchemaVersion as readSchemaVersion } from './migrate-helpers.ts';
 
 export const V66_SCHEMA_VERSION = 66;
 export const V67_SCHEMA_VERSION = 67;
@@ -182,30 +183,6 @@ function requireIsoInstant(value: string): string {
     throw new Error(`无效的迁移时间戳：${String(value)}`);
   }
   return value;
-}
-
-function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  if (db.isTransaction) return fn();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw err;
-  }
-}
-
-function readSchemaVersion(db: DatabaseSync): number | undefined {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'").get()) {
-    return undefined;
-  }
-  const row = db.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get() as
-    | { value_json: string }
-    | undefined;
-  if (!row || !/^\d+$/.test(row.value_json)) return undefined;
-  return Number(row.value_json);
 }
 
 function hasColumn(db: DatabaseSync, table: V67AlteredTable, column: string): boolean {

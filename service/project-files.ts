@@ -370,9 +370,9 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-const TYCHO_PREVIEW_THEME_STYLE = `<style id="tycho-artifact-theme">
-:root {
-  color-scheme: light dark;
+// The preview's light and dark palettes, each written once: the explicit theme selectors and the
+// prefers-color-scheme media query all reuse them.
+const PREVIEW_LIGHT_TOKENS = `
   --canvas: #F2F4F8;
   --background: #FFFFFF;
   --raised: #FFFFFF;
@@ -386,11 +386,8 @@ const TYCHO_PREVIEW_THEME_STYLE = `<style id="tycho-artifact-theme">
   --series-3: #1BAF7A;
   --series-4: #EDA100;
   --series-5: #E87BA4;
-  --font-sans: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, 'Noto Sans SC Variable', 'Microsoft YaHei UI', monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+`;
+const PREVIEW_DARK_TOKENS = `
     --canvas: #090B0F;
     --background: #0F1218;
     --raised: #161A22;
@@ -404,40 +401,21 @@ const TYCHO_PREVIEW_THEME_STYLE = `<style id="tycho-artifact-theme">
     --series-3: #199E70;
     --series-4: #C98500;
     --series-5: #D55181;
+`;
+const TYCHO_PREVIEW_THEME_STYLE = `<style id="tycho-artifact-theme">
+:root {
+  color-scheme: light dark;${PREVIEW_LIGHT_TOKENS}
+  --font-sans: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, 'Noto Sans SC Variable', 'Microsoft YaHei UI', monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {${PREVIEW_DARK_TOKENS}
   }
 }
 :root[data-theme="light"] {
-  color-scheme: light;
-  --canvas: #F2F4F8;
-  --background: #FFFFFF;
-  --raised: #FFFFFF;
-  --muted: #F5F7FA;
-  --border: #E3E7EE;
-  --foreground: #0E1420;
-  --muted-foreground: #525D6F;
-  --primary: #2D5BE3;
-  --series-1: #2A78D6;
-  --series-2: #EB6834;
-  --series-3: #1BAF7A;
-  --series-4: #EDA100;
-  --series-5: #E87BA4;
-}
+  color-scheme: light;${PREVIEW_LIGHT_TOKENS}}
 :root[data-theme="dark"] {
-  color-scheme: dark;
-  --canvas: #090B0F;
-  --background: #0F1218;
-  --raised: #161A22;
-  --muted: #141820;
-  --border: #1F2530;
-  --foreground: #E9ECF2;
-  --muted-foreground: #9BA4B5;
-  --primary: #4A74F2;
-  --series-1: #3987E5;
-  --series-2: #D95926;
-  --series-3: #199E70;
-  --series-4: #C98500;
-  --series-5: #D55181;
-}
+  color-scheme: dark;${PREVIEW_DARK_TOKENS}}
 </style>`;
 
 const TYCHO_PREVIEW_BRIDGE_SCRIPT = `<script id="tycho-artifact-bridge">

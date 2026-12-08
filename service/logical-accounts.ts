@@ -5,6 +5,7 @@
 import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey } from '../shared/dispatch-slots.ts';
 import { quotaUsedUp, type LoginStatus } from '../shared/labels.ts';
 import {
+  mergeAccountTelemetry,
   selectPrimaryQuotaWindow,
   type FleetMachineCounts,
   type LogicalAccountStanding,
@@ -81,47 +82,6 @@ function poolHasEvidence(pl: BackendPoolLoginInput): boolean {
     || (pl.status?.usage?.length ?? 0) > 0
     || Boolean(pl.status?.rest)
     || pl.status?.rejected === true;
-}
-
-function mergeTelemetry(
-  list: readonly ({
-    five_hour_tokens: number;
-    five_hour_runs: number;
-    day_tokens: number;
-    day_runs: number;
-    week_tokens?: number;
-    week_runs?: number;
-    total_tokens?: number;
-    total_runs?: number;
-    last_at: string | null;
-  } | undefined)[],
-): LogicalAccountTelemetry | null {
-  let five_hour_tokens = 0;
-  let five_hour_runs = 0;
-  let day_tokens = 0;
-  let day_runs = 0;
-  let week_tokens = 0;
-  let week_runs = 0;
-  let total_tokens = 0;
-  let total_runs = 0;
-  let last_at: string | null = null;
-  let any = false;
-  for (const item of list) {
-    if (!item) continue;
-    any = true;
-    five_hour_tokens += item.five_hour_tokens;
-    five_hour_runs += item.five_hour_runs;
-    day_tokens += item.day_tokens;
-    day_runs += item.day_runs;
-    week_tokens += item.week_tokens ?? item.day_tokens;
-    week_runs += item.week_runs ?? item.day_runs;
-    total_tokens += item.total_tokens ?? item.week_tokens ?? item.day_tokens;
-    total_runs += item.total_runs ?? item.week_runs ?? item.day_runs;
-    if (item.last_at && (!last_at || item.last_at > last_at)) last_at = item.last_at;
-  }
-  return any
-    ? { five_hour_tokens, five_hour_runs, day_tokens, day_runs, week_tokens, week_runs, total_tokens, total_runs, last_at }
-    : null;
 }
 
 function providerLabelOf(executor: string): string {
@@ -388,7 +348,7 @@ export function resolveBackendLogicalAccounts(input: {
       || c.accountLabel
       || (c.route ? `${provider} · ${c.route}` : c.pools.length === 1 && c.machines.length === 0 ? `${c.pools[0]!.pool_name} · ${provider}` : provider);
 
-    const telemetry = mergeTelemetry(memberIds.map((id) => input.login_telemetry[id]));
+    const telemetry = mergeAccountTelemetry(memberIds.map((id) => input.login_telemetry[id]));
 
     const refreshLoginId = c.central?.id
       ?? c.machines.find((m) => m.machine.node.connected)?.login.id

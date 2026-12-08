@@ -145,6 +145,8 @@ const HOT_PATH_INDEX_NAMES = [
   'change_by_message_seq',
   'change_by_run_action_seq',
   'router_call_by_project',
+  'idx_message_segment_id',
+  'idx_message_pending_scope',
 ] as const;
 
 const HOT_PATH_INDEXES = `
@@ -158,6 +160,8 @@ CREATE INDEX IF NOT EXISTS change_by_task_seq ON change(task_id, seq, at) WHERE 
 CREATE INDEX IF NOT EXISTS change_by_message_seq ON change(message_id, seq) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS change_by_run_action_seq ON change(run_id, action, seq) WHERE run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS router_call_by_project ON router_call(project_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_segment_id ON message(segment_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_pending_scope ON message(project_id, coalesce(lead_id, ''), id) WHERE segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received');
 `;
 const PERF_STATE_TRIGGERS = `
 CREATE TRIGGER perf_task_state_insert AFTER INSERT ON task
@@ -378,6 +382,8 @@ CREATE TABLE IF NOT EXISTS message (
 
 CREATE INDEX IF NOT EXISTS message_by_project ON message(project_id, state);
 CREATE INDEX IF NOT EXISTS message_by_lead ON message(project_id, lead_id, state);
+CREATE INDEX IF NOT EXISTS idx_message_segment_id ON message(segment_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_pending_scope ON message(project_id, coalesce(lead_id, ''), id) WHERE segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received');
 
 CREATE TABLE IF NOT EXISTS input (
   id TEXT PRIMARY KEY,
@@ -3540,14 +3546,23 @@ interface DbOptions {
   copyBeforeUpgrade?: boolean;
 }
 
+// What a committed transaction tells a page: the changes it recorded (by action) and the scopes
+// they belong to, so a refresh can be narrowed to what moved. A commit with no change row carries
+// no scope, and a consumer must treat that as "everything".
+export interface CommitNews {
+  actions: readonly string[];
+  scopes: readonly { project_id: string; lead_id: string | null }[];
+}
+
 export class Db {
   #path: string;
   #conn: DatabaseSync;
   #hooks: DbHooks;
   #options: DbOptions;
   #actions: string[] = [];
+  #changeIds: string[] = [];
   #parts = 0;
-  #committed = new Set<() => void>();
+  #committed = new Set<(news: CommitNews) => void>();
   #news = false;
   #projectHomeGuard?: ReturnType<typeof bindProjectHomeGuard>;
 
@@ -3632,6 +3647,11 @@ export class Db {
     this.#actions.push(action);
   }
 
+  // The change row an action wrote, so the commit can say which scopes it touched.
+  noteChange(id: string): void {
+    this.#changeIds.push(id);
+  }
+
   // Inside a transaction, a part that may fail on its own without taking the rest with it: what
   // it wrote is undone up to here and its error goes on. Outside one, a transaction of its own.
   savepoint<T>(fn: () => T): T {
@@ -3659,6 +3679,7 @@ export class Db {
     const commit = (): T => {
       conn.exec('BEGIN IMMEDIATE');
       this.#actions = [];
+      this.#changeIds = [];
       this.#news = false;
       try {
         const result = fn();
@@ -3690,13 +3711,40 @@ export class Db {
     // the rest of learned state (when a machine was last heard from, a Run's progress, when a
     // console session was last used) is written often and tells no page anything.
     if (this.#actions.length > 0 || this.#news) {
+      const news: CommitNews = { actions: this.#actions, scopes: this.#scopesOfChangeIds() };
       for (const listener of this.#committed) {
         try {
-          listener();
+          listener(news);
         } catch {}
       }
     }
     return result;
+  }
+
+  // Which project/lead each change of the transaction belongs to, in one read. A change hangs on
+  // a Task or a message; a row of neither (a setting, a machine) has no scope and the caller
+  // treats the commit as spanning everything.
+  #scopesOfChangeIds(): { project_id: string; lead_id: string | null }[] {
+    if (this.#changeIds.length === 0) return [];
+    const scopes = new Map<string, { project_id: string; lead_id: string | null }>();
+    try {
+      for (let i = 0; i < this.#changeIds.length; i += 400) {
+        const chunk = this.#changeIds.slice(i, i + 400);
+        const rows = this.#conn.prepare(
+          `SELECT DISTINCT COALESCE(t.project_id, m.project_id) AS project_id,
+             CASE WHEN t.id IS NOT NULL THEN t.lead_id ELSE m.lead_id END AS lead_id
+           FROM change c
+           LEFT JOIN task t ON t.id = c.task_id
+           LEFT JOIN message m ON m.id = c.message_id
+           WHERE c.id IN (${chunk.map(() => '?').join(', ')}) AND COALESCE(t.project_id, m.project_id) IS NOT NULL`,
+        ).all(...chunk) as { project_id: string; lead_id: string | null }[];
+        for (const row of rows) scopes.set(`${row.project_id}\u0000${row.lead_id ?? ''}`, row);
+      }
+    } catch {
+      // A scope is an optimization of the refresh, never a fact anything rests on.
+      return [];
+    }
+    return [...scopes.values()];
   }
 
   // Learned state a page shows was written: its commit is news, though it records no change.
@@ -3704,8 +3752,8 @@ export class Db {
     this.#news = true;
   }
 
-  // Told after each committed transaction that is news. The answer stops it.
-  onCommit(listener: () => void): () => void {
+  // Told after each committed transaction that is news, with the changes and scopes it recorded.
+  onCommit(listener: (news: CommitNews) => void): () => void {
     this.#committed.add(listener);
     return () => this.#committed.delete(listener);
   }
@@ -3972,11 +4020,13 @@ export function writeChange(
   detail?: unknown,
 ): void {
   const at = nowIso();
+  const changeId = ulid();
   db.noteAction(action);
+  db.noteChange(changeId);
   db.run(
     `INSERT INTO change (id, created_at, at, actor, message_id, task_id, run_id, action, detail_json, tool_call_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ulid(),
+    changeId,
     at,
     at,
     ctx.actor,

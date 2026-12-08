@@ -65,7 +65,7 @@ import type { Executors, ModelInfo, Provider, Tier, Usage } from '../adapters/ty
 import { insertUsage, keepDroppedRuns, normalizeRunUsage, recentLoginTelemetry, usageReport, type LoginTelemetry, type UsageOwner, type UsageQuery, type UsageReport } from './usage.ts';
 import { competenceReport, type CompetenceQuery } from './competence.ts';
 import type { CompetenceReport } from '../shared/competence.ts';
-import type { Ctx, DbHooks } from './db.ts';
+import type { CommitNews, Ctx, DbHooks } from './db.ts';
 import { Db, LEAD_POLL_OUTCOMES, nowIso, TASK_SELECT, writeChange, type LeadPollOutcome } from './db.ts';
 
 import { createDegraded } from './degraded.ts';
@@ -3352,16 +3352,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return row ? (JSON.parse(row.value_json) as T) : fallback;
   }
 
-  // Who really set this turn going (project-sessions §4): the ledger's own inbound rows of the
-  // turn, never what a model says. A turn is a message plus the events taken with it, so a mixed
-  // batch is judged as a whole — anything from the internet outranks the owner's own words, which
-  // outrank the service's own.
-  function turnOriginOf(ctx: Ctx): ProjectMessageOrigin {
-    const ids = [...new Set([...(ctx.messageIds ?? []), ...(ctx.messageId === undefined ? [] : [ctx.messageId])])];
-    if (ids.length === 0) return 'internal';
-    return policy.resolveBatchPolicy(ids).origin;
-  }
-
   // Text cut to a byte budget, never in the middle of a code point; what is left out is named
   // by the answer's own note, which is inside the budget.
   function cutUtf8Bytes(text: string, maxBytes: number, note: string): { text: string; truncated: boolean } {
@@ -5404,6 +5394,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return typeof row?.executor === 'string' && row.executor !== '' ? row.executor : null;
     },
 
+    // The same reading for a page of rounds at once, over the ids a caller asks about: the answer
+    // holds one entry per id it found, and one of those may be `null` — a round that recorded no
+    // executor at all, which is a fact and not a miss. The snapshot is read here (that is the
+    // point of the fallback), so only a page's rounds whose login is gone are asked about.
+    runExecutorsOf(runIds: readonly string[]): Map<string, string | null> {
+      const result = new Map<string, string | null>();
+      const unique = [...new Set(runIds)];
+      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
+        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
+        for (const row of db.all<{ id: string; executor: string | null }>(
+          `SELECT id, json_extract(snapshot_json, '$.executor') AS executor FROM run WHERE id IN (${sqlMarks(chunk)})`,
+          ...chunk,
+        )) {
+          result.set(row.id, typeof row.executor === 'string' && row.executor !== '' ? row.executor : null);
+        }
+      }
+      return result;
+    },
+
     // The projects whose effective pool is empty, with why: the one derivation dispatch uses
     // (loginPool), so what the overview lists and what the dispatcher would refuse cannot
     // disagree (docs/design/project-sessions.md §5). A project swimming in logins is not here.
@@ -5441,7 +5450,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.close();
     },
     // That something the ledger keeps has changed: what a page shows may be out of date.
-    onChange: (listener: () => void): (() => void) => db.onCommit(listener),
+    onChange: (listener: (news: CommitNews) => void): (() => void) => db.onCommit(listener),
     onLedgerActions(listener: (actions: readonly string[]) => void): () => void {
       dispatchListeners.add(listener);
       return () => { dispatchListeners.delete(listener); };
@@ -5466,6 +5475,25 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     listActiveRuns(): RunRow[] {
       return db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' ORDER BY rowid`);
+    },
+
+    // How many rounds are under way, for a page that shows the number and not the rounds.
+    countActiveRuns(): number {
+      return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM run WHERE state != 'ended'`)?.count ?? 0;
+    },
+
+    // The round under way for each named Task, in one read: a listing does not look for it once
+    // per Task.
+    activeRunsByTask(taskIds: readonly string[]): Map<string, RunRow> {
+      const byTask = new Map<string, RunRow>();
+      const unique = [...new Set(taskIds)];
+      for (let i = 0; i < unique.length; i += 400) {
+        const chunk = unique.slice(i, i + 400);
+        for (const run of db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' AND task_id IN (${chunk.map(() => '?').join(', ')})`, ...chunk)) {
+          byTask.set(run.task_id, run);
+        }
+      }
+      return byTask;
     },
 
     listActiveRunsMeta(): RunMetaRow[] {
@@ -10112,6 +10140,35 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // The Task page's and the Router's read of the pin, projected in one place so the two cannot
     // say different things: the pin's id and label, and how it stands against the list now.
     taskSourceView: (task: { id: string; source_json?: string | null }) => taskSourceViewOf(task),
+
+    // The same projection for a whole page: each project's source list is read once, not once
+    // per Task pinned to it.
+    taskSourceViews(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[]): Map<string, TaskSourceView> {
+      const byProject = new Map<string, ReturnType<typeof projectSourcesOf>>();
+      const views = new Map<string, TaskSourceView>();
+      for (const task of tasks) {
+        if (task.source_json === null || task.source_json === undefined) {
+          views.set(task.id, { source: null, source_state: null, source_label: null });
+          continue;
+        }
+        const pinned = JSON.parse(task.source_json) as TaskSource;
+        const projectId = task.project_id ?? null;
+        let sources: ReturnType<typeof projectSourcesOf> | undefined;
+        if (projectId !== null) {
+          sources = byProject.get(projectId);
+          if (sources === undefined) {
+            sources = projectSourcesOf(projectId);
+            byProject.set(projectId, sources);
+          }
+        }
+        views.set(task.id, {
+          source: pinned,
+          source_state: projectId === null ? null : taskSourceState(sources!, pinned),
+          source_label: sourceLabelFor(pinned.pinned),
+        });
+      }
+      return views;
+    },
 
     // Why the Task may not run on its pin now, in the owner's words; undefined when it may.
     // The dispatcher and the Router's placement check read this one judgment.

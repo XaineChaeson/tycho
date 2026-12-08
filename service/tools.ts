@@ -881,27 +881,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         let effectiveScope: string | undefined = scope;
         if (file_ids !== undefined && file_ids.length > 0) {
           const projectId = requireProjectScope(here);
-          const uniqueIds = [...new Set(file_ids as string[])];
-          const maxFiles = effectiveMaxProjectFiles();
-          const maxBytes = effectiveMaxProjectFilesBytes();
-          if (uniqueIds.length > maxFiles) {
-            throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
-          }
-          const dir = requireFilesDataDir();
-          const resolvedFiles: { id: string; name: string }[] = [];
-          let totalBytes = 0;
-          for (const fileId of uniqueIds) {
-            const file = ledger.getProjectFile(projectId, fileId);
-            if (!file) throw new InputError(`项目里没有这个文件：${fileId}`);
-            const bytes = readProjectFileBytes(dir, projectId, file.id);
-            if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
-            totalBytes += bytes.length;
-            if (totalBytes > maxBytes) {
-              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
-            }
-            resolvedFiles.push({ id: file.id, name: file.name });
-          }
-          effectiveScope = formatTaskProjectFilesScope(scope, resolvedFiles);
+          effectiveScope = formatTaskProjectFilesScope(scope, resolveAttachedProjectFiles(projectId, file_ids as string[]));
         }
         // What the review is bound to is what the host takes over now from the reviewed
         // round; the ledger makes the binding from it and from the round it holds.
@@ -1424,27 +1404,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         let nextScope: string | undefined;
         if (file_ids !== undefined && file_ids.length > 0) {
           const projectId = requireProjectScope(here);
-          const uniqueIds = [...new Set(file_ids as string[])];
-          const maxFiles = effectiveMaxProjectFiles();
-          const maxBytes = effectiveMaxProjectFilesBytes();
-          if (uniqueIds.length > maxFiles) {
-            throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
-          }
-          const dir = requireFilesDataDir();
-          const resolvedFiles: { id: string; name: string }[] = [];
-          let totalBytes = 0;
-          for (const fileId of uniqueIds) {
-            const file = ledger.getProjectFile(projectId, fileId);
-            if (!file) throw new InputError(`项目里没有这个文件：${fileId}`);
-            const bytes = readProjectFileBytes(dir, projectId, file.id);
-            if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
-            totalBytes += bytes.length;
-            if (totalBytes > maxBytes) {
-              throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
-            }
-            resolvedFiles.push({ id: file.id, name: file.name });
-          }
-          nextScope = formatTaskProjectFilesScope(existing.scope ?? undefined, resolvedFiles);
+          nextScope = formatTaskProjectFilesScope(existing.scope ?? undefined, resolveAttachedProjectFiles(projectId, file_ids as string[]));
         }
         const res = ledger.continueTask(task_id, note, expected_revision, ctx, {
           ...(typeof title === 'string' && title.trim() !== '' ? { title: title.trim() } : {}),
@@ -2399,6 +2359,32 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     }
     return true;
   };
+
+  // The project files one Task may carry: membership, the per-Task count, the bytes on disk and
+  // the total. create_task and continue_task attach the same way through this one check.
+  function resolveAttachedProjectFiles(projectId: string, fileIds: readonly string[]): { id: string; name: string }[] {
+    const uniqueIds = [...new Set(fileIds)];
+    const maxFiles = effectiveMaxProjectFiles();
+    const maxBytes = effectiveMaxProjectFilesBytes();
+    if (uniqueIds.length > maxFiles) {
+      throw new InputError(`一次最多附带 ${maxFiles} 个项目文件给执行者`);
+    }
+    const dir = requireFilesDataDir();
+    const resolvedFiles: { id: string; name: string }[] = [];
+    let totalBytes = 0;
+    for (const fileId of uniqueIds) {
+      const file = ledger.getProjectFile(projectId, fileId);
+      if (!file) throw new InputError(`项目里没有这个文件：${fileId}`);
+      const bytes = readProjectFileBytes(dir, projectId, file.id);
+      if (bytes === null) throw new InputError(`文件 ${file.name}（${file.id}）在磁盘上不存在`);
+      totalBytes += bytes.length;
+      if (totalBytes > maxBytes) {
+        throw new InputError(`附带的项目文件总大小超过 ${Math.floor(maxBytes / (1024 * 1024))} MiB 上限，请精简后再传给执行者`);
+      }
+      resolvedFiles.push({ id: file.id, name: file.name });
+    }
+    return resolvedFiles;
+  }
 
   return {
     names: tools.map(({ name }) => name),

@@ -415,6 +415,78 @@ export function createMessages(
     });
   }
 
+  interface MessageQuery {
+    after?: string;
+    before?: string;
+    segmentId?: string;
+    legacy?: boolean;
+    projectId?: string;
+    leadId?: string | null;
+    direction?: 'in' | 'out';
+  }
+
+  // The conditions every branch of a conversation read shares: the page bounds, the project,
+  // the lead and (for counts) the direction.
+  function sharedMessageClauses(q: MessageQuery, bounds: boolean): { clauses: string[]; params: string[] } {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (bounds) {
+      if (q.after) {
+        clauses.push('id > ?');
+        params.push(q.after);
+      }
+      if (q.before) {
+        clauses.push('id < ?');
+        params.push(q.before);
+      }
+    }
+    if (q.legacy) clauses.push(`basis = 'legacy'`);
+    if (q.projectId !== undefined) {
+      clauses.push('project_id = ?');
+      params.push(q.projectId);
+      // A project's own conversation, not the part of the old record linked to it.
+      if (!q.legacy) clauses.push(`basis IS NOT 'legacy'`);
+    }
+    if (q.leadId !== undefined) {
+      if (q.leadId === null) clauses.push('lead_id IS NULL');
+      else {
+        clauses.push('lead_id = ?');
+        params.push(q.leadId);
+      }
+    }
+    if (q.direction !== undefined) {
+      clauses.push('direction = ?');
+      params.push(q.direction);
+    }
+    return { clauses, params };
+  }
+
+  // A segment's conversation is two mutually exclusive sets: the rows filed in the segment, and
+  // the rows still queued for the scope before they are taken. They are read as two branches of
+  // one UNION ALL so each branch can use its own index — `idx_message_segment_id` and
+  // `idx_message_pending_scope` — instead of one OR that scans every message.
+  function messageBranches(q: MessageQuery, bounds: boolean): { clauses: string[]; params: string[] }[] {
+    const shared = sharedMessageClauses(q, bounds);
+    if (q.segmentId === undefined) return [{ clauses: shared.clauses, params: shared.params }];
+    const segment = db.get<{ project_id: string; lead_id: string | null; state: string }>(
+      'SELECT project_id, lead_id, state FROM router_segment WHERE id = ?',
+      q.segmentId,
+    );
+    const branches = [{ clauses: ['segment_id = ?', ...shared.clauses], params: [q.segmentId, ...shared.params] }];
+    // What is queued for the scope belongs to its current segment until it is taken; a segment
+    // that is no longer current, and a legacy read, have no such rows.
+    if (segment?.state === 'current' && !q.legacy) {
+      branches.push({
+        clauses: [
+          'segment_id IS NULL', `basis IS NOT 'legacy'`, `state IN ('received')`,
+          'project_id = ?', `COALESCE(lead_id, '') = ?`, ...shared.clauses,
+        ],
+        params: [segment.project_id, segment.lead_id ?? '', ...shared.params],
+      });
+    }
+    return branches;
+  }
+
   return {
     getMessage: loadMessage,
 
@@ -984,67 +1056,26 @@ export function createMessages(
     // Without `after` this is the newest page (or older than `before`), still oldest first, for a
     // fresh view. `segment` narrows to one segment of a project; `legacy` to the old global record
     // (§6), and with a project to the part of it linked to that project.
-    listMessages({ after, before, limit, segmentId, legacy, projectId, leadId }: { after?: string; before?: string; limit: number; segmentId?: string; legacy?: boolean; projectId?: string; leadId?: string | null }): MessageRow[] {
-      const filters: string[] = [];
-      const params: string[] = [];
-      if (after) {
-        filters.push('id > ?');
-        params.push(after);
-      }
-      if (before) {
-        filters.push('id < ?');
-        params.push(before);
-      }
-      if (segmentId !== undefined) {
-        // What is queued for the scope belongs to its current segment until it is taken.
-        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND EXISTS (SELECT 1 FROM router_segment rs WHERE rs.id = ? AND rs.state = 'current' AND rs.project_id = message.project_id AND COALESCE(rs.lead_id, '') = COALESCE(message.lead_id, ''))))`);
-        params.push(segmentId, segmentId);
-      }
-      if (legacy) filters.push(`basis = 'legacy'`);
-      if (projectId !== undefined) {
-        filters.push('project_id = ?');
-        params.push(projectId);
-        // A project's own conversation, not the part of the old record linked to it.
-        if (!legacy) filters.push(`basis IS NOT 'legacy'`);
-      }
-      if (leadId !== undefined) {
-        if (leadId === null) filters.push('lead_id IS NULL');
-        else {
-          filters.push('lead_id = ?');
-          params.push(leadId);
-        }
-      }
-      const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
-      if (after) return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id LIMIT ?`, ...params, limit);
-      return db.all<MessageRow>(`SELECT * FROM message ${where} ORDER BY id DESC LIMIT ?`, ...params, limit).reverse();
+    listMessages(q: MessageQuery & { limit: number }): MessageRow[] {
+      const branches = messageBranches(q, true);
+      const descending = !q.after;
+      const order = descending ? 'DESC' : 'ASC';
+      // The page bounds and `limit` are pushed into each branch: the newest page over both
+      // branches is the newest page of each, merged and cut again.
+      const whereOf = (clauses: readonly string[]): string => (clauses.length ? `WHERE ${clauses.join(' AND ')}` : '');
+      const sql = `${branches.map((branch) => `SELECT * FROM (SELECT * FROM message ${whereOf(branch.clauses)} ORDER BY id ${order} LIMIT ?)`).join(' UNION ALL ')} ORDER BY id ${order} LIMIT ?`;
+      const rows = db.all<MessageRow>(sql, ...branches.flatMap((branch) => [...branch.params, q.limit]), q.limit);
+      return descending ? rows.reverse() : rows;
     },
 
-    countMessages({ segmentId, legacy, projectId, leadId, direction }: { segmentId?: string; legacy?: boolean; projectId?: string; leadId?: string | null; direction?: 'in' | 'out' }): number {
-      const filters: string[] = [];
-      const params: string[] = [];
-      if (segmentId !== undefined) {
-        filters.push(`(segment_id = ? OR (segment_id IS NULL AND basis IS NOT 'legacy' AND state IN ('received') AND EXISTS (SELECT 1 FROM router_segment rs WHERE rs.id = ? AND rs.state = 'current' AND rs.project_id = message.project_id AND COALESCE(rs.lead_id, '') = COALESCE(message.lead_id, ''))))`);
-        params.push(segmentId, segmentId);
+    countMessages(q: MessageQuery): number {
+      const branches = messageBranches(q, false);
+      const whereOf = (clauses: readonly string[]): string => (clauses.length ? `WHERE ${clauses.join(' AND ')}` : '');
+      if (branches.length === 1 && q.segmentId === undefined) {
+        return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM message ${whereOf(branches[0]!.clauses)}`, ...branches[0]!.params)?.count ?? 0;
       }
-      if (legacy) filters.push(`basis = 'legacy'`);
-      if (projectId !== undefined) {
-        filters.push('project_id = ?');
-        params.push(projectId);
-        if (!legacy) filters.push(`basis IS NOT 'legacy'`);
-      }
-      if (leadId !== undefined) {
-        if (leadId === null) filters.push('lead_id IS NULL');
-        else {
-          filters.push('lead_id = ?');
-          params.push(leadId);
-        }
-      }
-      if (direction !== undefined) {
-        filters.push('direction = ?');
-        params.push(direction);
-      }
-      const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
-      return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM message ${where}`, ...params)?.count ?? 0;
+      const sql = `${branches.map((branch) => `SELECT COUNT(*) AS count FROM message ${whereOf(branch.clauses)}`).join(' UNION ALL ')}`;
+      return db.all<{ count: number }>(sql, ...branches.flatMap((branch) => branch.params)).reduce((sum, row) => sum + row.count, 0);
     },
 
     listChanges(filter: { messageId: string } | { taskId: string }): ChangeRow[] {
@@ -1054,6 +1085,28 @@ export function createMessages(
          WHERE ${byMessage ? 'message_id' : 'task_id'} = ? ORDER BY seq`,
         byMessage ? filter.messageId : filter.taskId,
       ).map(reportAuditView);
+    },
+
+    // One page's turns at once: a conversation is drawn from one read per chunk, not one more
+    // per turn (`change_by_message_seq` serves every chunk).
+    listChangesForMessages(messageIds: readonly string[]): Map<string, ChangeRow[]> {
+      const grouped = new Map<string, ChangeRow[]>();
+      const unique = [...new Set(messageIds)];
+      for (let i = 0; i < unique.length; i += 400) {
+        const chunk = unique.slice(i, i + 400);
+        const rows = db.all<ChangeRow>(
+          `SELECT seq, at, actor, message_id, task_id, run_id, action, detail_json, tool_call_id FROM change
+           WHERE message_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY message_id, seq`,
+          ...chunk,
+        ).map(reportAuditView);
+        for (const row of rows) {
+          const key = row.message_id!;
+          const list = grouped.get(key);
+          if (list) list.push(row);
+          else grouped.set(key, [row]);
+        }
+      }
+      return grouped;
     },
 
     // Like the lifecycle rows, this is not something the turn itself committed.
@@ -1357,6 +1410,10 @@ export function createMessages(
     },
 
     listRuns: (taskId: string): RunRow[] => db.all<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid', taskId),
+
+    // The id and state of every Task, for the page's once-a-second comparison: nothing else of a
+    // Task is read to notice that one of them changed.
+    listTaskStates: (): { id: string; state: string }[] => db.all<{ id: string; state: string }>('SELECT id, state FROM task ORDER BY rowid'),
 
     listInputs: (taskId: string): InputRow[] =>
       db.all<InputRow>('SELECT * FROM input WHERE task_id = ? ORDER BY rowid', taskId),

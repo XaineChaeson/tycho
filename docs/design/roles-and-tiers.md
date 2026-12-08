@@ -22,7 +22,7 @@
 
 任务详情会显示偏好执行器，并说明同槽候选可能因此优先于按剩余额度排序的账号。
 
-派发预设是设置项 `dispatch.presets`（默认 `{}`，零内置预设）：`名字 → { tier, prefer_executor? }`。名字匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`，最多 32 条，`tier` 只能是 `light` / `standard`，`prefer_executor` 只能是已注册执行器、`null` 或省略；不满足的值在写入时被拒。`create_task` 的可选 `preset` 按它展开这两个字段，同一次调用里显式传入的 `tier` 或 `prefer_executor`（含 `null`）覆盖预设对应的字段；未登记的名字直接报错并列出已配置的名字，一条都没有时说明尚未配置。`get_dispatch_policy` 回显整张映射。
+派发预设是设置项 `dispatch.presets`（默认 `{}`，零内置预设）：`名字 → { tier, prefer_executor? }`。名字匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`，最多 32 条，`tier` 只能是 `light` / `standard`，`prefer_executor` 只能是已注册执行器、`null` 或省略；不满足的值在写入时被拒。`create_task` 的可选 `preset` 按它展开这两个字段，同一次调用里显式传入的 `tier` 或 `prefer_executor`（含 `null`）覆盖预设对应的字段；未登记的名字直接报错并列出已配置的名字，一条都没有时说明尚未配置。`get_dispatch_policy` 回显整张映射。它是常规（`advanced`）可见性：控制台的普通设置读取路径（`GET /api/settings`）就能读回整张映射，所以聊天页的「派发意图」在槽位页保存后立刻看得到；设置页按名字跳过这一项，编辑入口仍在「算力与模型」的槽位页。
 
 ## 独立复核与验收
 
