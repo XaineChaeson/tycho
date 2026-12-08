@@ -10,7 +10,7 @@ import type { OutboxFailureWithMeta } from '../types.ts';
 
 export type InboxItemKind = 'decision' | 'delivery' | 'outbox' | 'unassigned';
 
-export type InboxFilterKind = 'all' | 'decisions' | 'delivery' | 'outbox' | 'unassigned' | 'history';
+export type InboxFilterKind = 'all' | 'decisions' | 'delivery' | 'outbox' | 'unassigned' | 'ai_unreviewed' | 'overridden' | 'history';
 
 export type InboxSelection =
   | { kind: 'decision'; id: string; card: Approval }

@@ -608,6 +608,7 @@ test('file API distinguishes draft and drawer, pins in place and exposes missing
     assert.equal(pinned.message_id, msg.id);
     assert.equal(pinned.is_ephemeral, false);
   }
+  assert.equal((await fetch(`${url}${files}/${draft.id}?only=ephemeral`, { method: 'DELETE', headers: browser })).status, 409);
   f.force("UPDATE project_file SET created_at = '2000-01-01', updated_at = '2000-01-01' WHERE project_id = ?", pid);
   createAcceptor({ ledger: f.ledger, dataDir: f.dir }).sweep();
   assert.equal(f.ledger.getProjectFile(pid, abandoned.id), null);

@@ -182,13 +182,15 @@ test.each([
   ['#/machines', '#/compute?tab=machines'],
   ['#/accounts', '#/compute'],
   ['#/decisions', '#/inbox'],
-  ['#/usage', '#/compute'],
+  ['#/usage', '#/compute?tab=usage'],
   ['#/inbound', '#/system/channels'],
-  ['#/skills', '#/wiki'],
+  ['#/skills?skill=review', '#/skills?skill=review'],
+  ['#/decisions?id=d1&project=a1', '#/inbox?item=decision%3Ad1&agent=a1'],
+  ['#/task/t1?run=r2&tab=diff', '#/dispatch?run=r2&tab=diff&task=t1'],
   ['#/roles', '#/compute?tab=slots'],
   ['#/settings/dispatch', '#/compute?tab=slots'],
   ['#/settings/quota.warnPercent', '#/system/settings?setting=quota.warnPercent'],
-  ['#/legacy', '#/inbox'],
+  ['#/legacy', '#/legacy'],
 ] as const)('compatibility redirect %s -> %s', async (fromHash, expectedHash) => {
   open(fromHash, baseHandler((call) => {
     if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') return { projects: [agent('a1', '试跑甲')] };
@@ -418,4 +420,18 @@ test('SSE changed.domain invalidates only matching domain queries without unnece
   const tasksBurst = reads.slice(beforeTasks);
   expect(tasksBurst).not.toContain('/api/machines');
   expect(tasksBurst).not.toContain('/api/projects');
+});
+
+test('quota opens in place, restores focus, and links to a specific account while the title tracks navigation', async () => {
+  const { user } = open('#/dispatch', baseHandler());
+  const quota = await screen.findByRole('button', { name: /账号额度/ });
+  await user.click(quota);
+  expect(await screen.findByRole('link', { name: 'Primary Claude' })).toHaveAttribute('href', '#/compute?tab=accounts&account=acc-1');
+  expect(screen.getByRole('button', { name: '刷新全部额度' })).toBeEnabled();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(quota).toHaveFocus());
+  expect(window.location.hash).toBe('#/dispatch');
+  expect(document.title).toContain('派发态势');
+  await user.click(screen.getByRole('link', { name: /收件箱/ }));
+  await waitFor(() => expect(document.title).toContain('收件箱'));
 });

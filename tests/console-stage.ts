@@ -17,6 +17,7 @@ import { windowsCommandLine } from '../service/ptybridge.ts';
 import { createTools } from '../service/tools.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { fakeRemote } from './fake-remote.ts';
+import { seedWave3aKnowledge } from './wave3a-knowledge-stage.ts';
 import { seedComposerFixture } from './composer-seed.ts';
 import { machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
 import { LOGIN, MACHINE, until } from './stage.ts';
@@ -519,6 +520,19 @@ try {
     const wikiInput = { vault_id: vault.id, path: 'docs/shift.md', proposed_by: 'owner' as const, source: 'console' as const, rationale: '更新接班手册' };
     await ledger.wiki.submitUpdate({ ...wikiInput, new_content: '# 接班手册\n\n交接窗口为工作日。' }, USER);
     await ledger.wiki.submitUpdate({ ...wikiInput, new_content: '# 接班手册\n\n交接窗口为工作日 10:00–16:00。' }, USER);
+    if (process.env.TYCHO_WAVE3A_STAGE === '1') {
+      await seedWave3aKnowledge(ledger, dataDir, tyAgentId, directAgentId);
+      ledger.noteUsage(ownLogin.id, [
+        { window: 'five_hour', used: 0.28, resetsAt: new Date(Date.now() + 7_200_000).toISOString() },
+        { window: 'seven_day', used: 0.16, resetsAt: new Date(Date.now() + 172_800_000).toISOString() },
+      ]);
+      for (const [project_id, title] of [
+        [wave2.chatId, '交接清单已整理'], [wave2.chatId, '延迟采样已复核'], [wave2.historyId, '周末回退包待核对'],
+      ] as const) {
+        const row = ledger.outbox.enqueue('wecom', 'markdown', { project_id, title });
+        ledger.outbox.markUncertain(row.id, '网关未确认送达，请核对原聊天');
+      }
+    }
     ledger.setProjectName(neighbour, '排期协作', USER);
     ledger.queueTask(wave2.cardId, USER);
     const inspection = await launched(wave2.cardId);

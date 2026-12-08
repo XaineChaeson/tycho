@@ -3,7 +3,7 @@
 // Markdown (rendered GFM/KaTeX/Mermaid + source toggle), CSV/TSV (table + raw toggle),
 // JSON (pretty-printed + raw toggle), plain text / code, and PDF (blob iframe viewer).
 import { Code2, Download, ExternalLink, Eye, FileText, Paperclip, Table2, WrapText } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArtifactFrame, FilePlaceholder, ImageLightbox } from '@/components/artifact-preview';
 import { CopyButton, Note, Problem, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
@@ -370,6 +370,8 @@ export interface ProjectFilePreviewProps {
   projectId: string;
   file: ProjectFileSummary | null;
   onOpenChange: (open: boolean) => void;
+  footer?: ReactNode;
+  onCloseAutoFocus?: (event: Event) => void;
   onAttachToComposer?: (file: ProjectFileSummary) => void;
 }
 
@@ -377,6 +379,8 @@ export function ProjectFilePreview({
   projectId,
   file,
   onOpenChange,
+  footer,
+  onCloseAutoFocus,
   onAttachToComposer,
 }: ProjectFilePreviewProps) {
   const kind = file ? filePreviewKind(file) : null;
@@ -387,6 +391,7 @@ export function ProjectFilePreview({
       <ImageLightbox
         src={projectFileRawUrl(projectId, file.id)}
         alt={file.name}
+        onCloseAutoFocus={onCloseAutoFocus}
         open={true}
         onOpenChange={onOpenChange}
       />
@@ -398,6 +403,8 @@ export function ProjectFilePreview({
       <Sheet open={true} onOpenChange={onOpenChange}>
         <SheetContent
           title={file.name}
+          footer={footer}
+          onCloseAutoFocus={onCloseAutoFocus}
           className="w-[min(960px,95vw)] max-w-none"
           bodyClassName="flex flex-col p-0"
         >
@@ -417,6 +424,8 @@ export function ProjectFilePreview({
     <Sheet open={true} onOpenChange={onOpenChange}>
       <SheetContent
         title={file.name}
+        footer={footer}
+        onCloseAutoFocus={onCloseAutoFocus}
         className="w-[min(920px,95vw)] max-w-none"
         bodyClassName="flex min-h-0 flex-col p-0"
       >

@@ -11,7 +11,7 @@ import { messageOf, post } from '@/lib/api';
 import { conversationItems, isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import type { Message, Task } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
@@ -356,6 +356,16 @@ function AgentConversation() {
   }, []);
 
   const agentName = agent?.name ?? meta.data?.project.name ?? t('v1.project.defaultTitle');
+  const explicitAccount = activeLead?.router_account ?? agent?.router?.account;
+  const defaults = useQuery({ ...settingsQuery, enabled: Boolean(agent) && !explicitAccount, refetchInterval: false });
+  const quota = useQuery({ ...accountsOnlyQuery, refetchInterval: false });
+  const defaultValue = (key: string) => String(defaults.data?.settings?.find(row => row.key === key)?.value ?? '');
+  const accountId = explicitAccount ?? defaultValue('router.account');
+  const accountName = (agent?.router?.account === accountId ? agent.router.account_name : null)
+    || quota.data?.accounts?.find(row => row.id === accountId)?.name
+    || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
+  const tier = activeLead?.router_account ? activeLead.router_tier : agent?.router?.account ? agent.router.tier : defaultValue('router.tier');
+  const tierName = tier === 'light' ? t('v1.dispatch.tierLight') : tier === 'standard' ? t('v1.dispatch.tierStandard') : t('proj.settings.routerDefaultTier');
   const speakerName = activeLead?.name ?? agentName;
 
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
@@ -508,7 +518,7 @@ function AgentConversation() {
             ) : !writable && meta.data ? (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
                 <span>{t('v1.chat.readOnlyNotice')}</span>
-                <SegmentSelect segments={meta.data.segments} currentSegmentId={shownSegment}
+                <SegmentSelect agentId={agentId} legacyCount={meta.data.legacy} segments={meta.data.segments} currentSegmentId={shownSegment}
                   onSelectSegment={segment => setSegmentChoice({ lead: activeLeadId, segment })} />
               </div>
             ) : null}
@@ -617,6 +627,11 @@ function AgentConversation() {
               </div>
             ) : null}
 
+            <div className="mx-auto flex w-full max-w-[960px] items-center px-5 pt-1.5">
+              <Link to={`/agents/${encodeURIComponent(agentId)}/settings`} className="truncate text-[11px] text-[var(--fg-secondary)] hover:underline">
+                {t('w3a.chat.responding')} · {accountName || (accountId ? t('core.home.unknownLogin') : defaults.isPending ? t('common.loading') : defaults.isError ? t('core.home.unknownLogin') : t('acct.usage.hostLogin'))} · {tierName}
+              </Link>
+            </div>
             <V1ChatComposer
               agentId={agentId}
               agentName={agentName}
@@ -625,6 +640,7 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <RouterActivity {...activity} compact /> : null}
               focusSignal={focusSignal}
+              legacyCount={meta.data?.legacy}
               segments={meta.data?.segments ?? []}
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}

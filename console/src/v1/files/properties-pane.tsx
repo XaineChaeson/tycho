@@ -203,7 +203,7 @@ export function FilesPropertiesPane({
               </Link>
               {hasCodeSources ? (
                 <Link
-                  to={`/task/${encodeURIComponent(item.task_id)}`}
+                  to={`/dispatch?task=${encodeURIComponent(item.task_id)}&tab=diff${item.run_id ? `&run=${encodeURIComponent(item.run_id)}` : ''}`}
                   className="inline-flex h-7 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
                 >
                   <FileDiff className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />

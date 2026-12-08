@@ -441,3 +441,54 @@ test('closed segments keep the companion control and can return to the writable 
   await user.selectOptions(screen.getByLabelText('切换历史分段'), 'current');
   expect(await screen.findByRole('textbox')).toBeEnabled();
 });
+
+test.each([
+  ['in', 'brief.md', 'text/markdown'], ['out', 'table.csv', 'text/csv'],
+  ['out', 'settings.json', 'application/json'], ['in', 'print.pdf', 'application/pdf'],
+  ['out', 'script.ts', 'text/plain'],
+])('opens a %s attachment %s inside the conversation', async (direction, name, mime) => {
+  const project_id = 'reader';
+  const file = { id: 'f1', project_id, name, mime, size: 48, previewable: false, is_image: false };
+  const msg = { id: 'a', project_id, segment_id: 'seg-1', created_at: NOW_ISO, channel: 'console', direction: 'in', text: 'Check' };
+  const messages = direction === 'in' ? [{ ...msg, attachments: [file] }] : [msg, { ...msg, id: 'b', direction, external_id: 'reply:a', final: 1, text: 'Result', attachments: [file] }];
+  const { user } = open('#/agents/reader/chat', baseMocks({ id: project_id, name: 'Reader' }, [], messages));
+  const preview = await screen.findByRole('button', { name: `预览 ${name}` });
+  await user.click(preview);
+  const panel = await screen.findByRole('dialog', { name });
+  expect(within(panel).getByRole('link', { name: '在文件台打开' })).toHaveAttribute('href', '#/agents/reader/files?file=f1');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(panel).not.toBeInTheDocument());
+  expect(window.location.hash).toBe('#/agents/reader/chat');
+});
+
+test('draft preview preserves the typed text and independent remove action', async () => {
+  const file = { id: 'f2', name: 'draft.md', mime: 'text/markdown', size: 4, previewable: false, is_image: false };
+  const { user, container } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], [], call => {
+    if (call.path.startsWith('/api/projects/reader/files') && call.method === 'POST') return { file };
+    return undefined;
+  }));
+  const input = await screen.findByRole('textbox', { name: /消息/ });
+  await user.type(input, 'keep this');
+  await user.upload(container.querySelector('input[type=file]')!, new File(['note'], file.name, { type: file.mime }));
+  await user.click(await screen.findByRole('button', { name: '预览 draft.md' }));
+  const preview = await screen.findByRole('dialog', { name: file.name });
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(preview).not.toBeInTheDocument());
+  expect(input).toHaveValue('keep this');
+  await user.click(screen.getByRole('button', { name: /移除.*draft.md/ }));
+  expect(screen.queryByText(file.name)).not.toBeInTheDocument();
+});
+
+test('a legacy segment opens the read-only record for its agent and the response identity links to settings', async () => {
+  const agent = { id: 'reader', name: 'Reader', router: { account: 'acc-x', account_name: '订阅 A', tier: 'light' } };
+  const { user } = open('#/agents/reader/chat', baseMocks(agent, [], [], call => {
+    if (call.path.startsWith('/api/projects/reader/conversation')) return { project: agent, segment: 'seg', writable: true, legacy: 3, segments: [{ id: 'seg', state: 'current', seq: 1 }] };
+    return undefined;
+  }));
+  const identity = await screen.findByRole('link', { name: /订阅 A.*轻量档/ });
+  expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
+  await user.selectOptions(screen.getByRole('combobox', { name: /分段/ }), 'legacy');
+  await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
+  expect(await screen.findByRole('heading', { name: '旧全局记录' })).toBeInTheDocument();
+  expect(screen.queryByRole('textbox')).toBeNull();
+});

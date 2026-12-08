@@ -44,6 +44,8 @@ export interface V1TimelinePanelProps {
   onSelectTask: (taskId: string) => void;
   /** Optional explicit clock override for deterministic tests. */
   nowMs?: number;
+  fromMs?: number;
+  toMs?: number;
 }
 
 interface TimelineSpanBar {
@@ -139,7 +141,7 @@ export function V1TimelinePanel({
   scopedAgentId,
   selectedTaskId,
   onSelectTask,
-  nowMs: fixedNowMs,
+  nowMs: fixedNowMs, fromMs, toMs,
 }: V1TimelinePanelProps) {
   const { locale, t } = useI18n();
   const [range, setRange] = useState<TimelineRangeId>('24h');
@@ -214,8 +216,14 @@ export function V1TimelinePanel({
   }, [triggerAgentIds, triggerResults, tasks]);
 
   const halfSpanMs = TIMELINE_RANGES.find((r) => r.id === range)?.halfSpanMs ?? 24 * 3_600_000;
-  const windowStartMs = nowMs - halfSpanMs;
-  const windowEndMs = nowMs + halfSpanMs;
+  const bounded = fromMs !== undefined || toMs !== undefined;
+  const firstActivity = useMemo(() => tasks.reduce((earliest, task) => {
+    const at = Date.parse(task.created_at ?? '');
+    return Number.isFinite(at) ? Math.min(earliest, at) : earliest;
+  }, nowMs - halfSpanMs), [tasks, nowMs, halfSpanMs]);
+  const windowStartMs = fromMs ?? (toMs === undefined ? nowMs - halfSpanMs : Math.min(firstActivity, toMs - halfSpanMs));
+  const windowEndMs = toMs ?? Math.max(nowMs + halfSpanMs, windowStartMs + 2 * halfSpanMs);
+  const containsNow = nowMs >= windowStartMs && nowMs < windowEndMs;
 
   // Build track rows with past run spans strictly clamped <= nowMs.
   const { rows, pastInputs } = useMemo(() => {
@@ -229,7 +237,7 @@ export function V1TimelinePanel({
         const start = Date.parse(run.started_at ?? run.created_at);
         const live = !run.ended_at && run.state !== 'ended' && (task.state === 'running' || task.state === 'stopping');
         const end = Math.min(nowMs, live ? nowMs : Date.parse(run.ended_at ?? task.finished_at ?? ''));
-        if (!Number.isFinite(start) || !Number.isFinite(end) || end < windowStartMs || start > nowMs) continue;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end < windowStartMs || start >= windowEndMs || start > nowMs) continue;
         const span = { id: run.id, startMs: start, endMs: Math.max(start, end) };
         spans.push({ ...span, state: run.state === 'ended' ? task.state : run.state, isLive: live });
         inputs.push(span);
@@ -258,22 +266,22 @@ export function V1TimelinePanel({
     () => expandFutureOccurrences({
       triggers: allTriggers.map((item) => item.trigger),
       scheduledTasks: allScheduledWakes.map((item) => item.wake),
-      nowMs,
+      nowMs: Math.max(nowMs, windowStartMs),
       windowEndMs,
       agentId: scopedAgentId ?? undefined,
     }),
-    [allTriggers, allScheduledWakes, nowMs, windowEndMs, scopedAgentId],
+    [allTriggers, allScheduledWakes, nowMs, windowStartMs, windowEndMs, scopedAgentId],
   );
 
   const axis = useMemo(
     () => buildAdaptiveAxis({
-      nowMs,
+      nowMs, windowStartMs, windowEndMs,
       range,
       scale,
       pastSpans: pastInputs,
       futurePoints: futureExpanded.points,
     }),
-    [nowMs, range, scale, pastInputs, futureExpanded.points],
+    [nowMs, windowStartMs, windowEndMs, range, scale, pastInputs, futureExpanded.points],
   );
 
   const futureClusters = useMemo(
@@ -305,7 +313,7 @@ export function V1TimelinePanel({
       {/* Compact single-row timeline controls bar (h-10) */}
       <div className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Range Switcher: 2h / 6h / 24h / 7d */}
+          {!bounded && <>
           <div
             role="group"
             aria-label={t('v1.timeline.rangeAria')}
@@ -336,6 +344,7 @@ export function V1TimelinePanel({
             {t('v1.timeline.rangeCaption', { range })}
           </span>
 
+          </>}
           {/* Adaptive vs Linear toggle */}
           <div
             role="group"
@@ -445,7 +454,7 @@ export function V1TimelinePanel({
                       tick.x < 0.04 ? 'translate-x-1' : tick.x > 0.96 ? '-translate-x-full pr-1' : '-translate-x-1/2',
                     )}
                   >
-                    {tick.isNow ? (
+                    {tick.isNow && containsNow ? (
                       <span
                         data-slot="v1-timeline-now-label"
                         className="rounded-[var(--radius-v1-xs)] bg-[var(--cta-bg)] px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-[var(--cta-fg)]"
@@ -454,7 +463,7 @@ export function V1TimelinePanel({
                       </span>
                     ) : (
                       <span className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">
-                        {formatTickClock(tick.atMs, range)}
+                        {formatTickClock(tick.atMs, bounded ? '7d' : range)}
                       </span>
                     )}
                   </div>
@@ -488,6 +497,7 @@ export function V1TimelinePanel({
             <div className="relative">
               {/* Single vertical NOW alignment axis across all tracks */}
               <div
+                hidden={!containsNow}
                 data-slot="v1-timeline-now-line"
                 aria-hidden="true"
                 style={{ left: `calc(240px + (100% - 240px) * ${axis.nowX})` }}

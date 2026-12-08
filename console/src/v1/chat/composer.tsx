@@ -9,7 +9,6 @@
 // - Side-Ask drawer trigger, Companion rail toggle, Segment switcher, and New Topic via native `<dialog>`.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AppWindow,
   ArrowUp,
   Loader2,
   MessageCircleQuestion,
@@ -39,9 +38,10 @@ import {
   type ComposerReferenceMenuState,
 } from '@/components/composer-references';
 import { createPastedLogFile, LARGE_PASTE_THRESHOLD } from '@/components/composer-triggers';
-import { formatFileSize } from '@/components/project-files';
+import { ChatAttachment } from './attachment.tsx';
+import { useNavigate } from 'react-router';
 import { QuoteTray } from '@/components/quote-tray';
-import { messageOf, post, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
+import { messageOf, post, uploadProjectFile } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { accountsQuery, projectFilesQuery, settingsQuery } from '@/lib/queries';
@@ -89,6 +89,7 @@ export interface V1ChatComposerProps {
   focusSignal: number;
   segments: readonly Segment[];
   currentSegmentId: string | null;
+  legacyCount?: number;
   canStartNewTopic: boolean;
   sideAskOpen: boolean;
   onSelectSegment: (segmentId: string | null) => void;
@@ -96,14 +97,18 @@ export interface V1ChatComposerProps {
   onToggleSideAsk: () => void;
 }
 
-export function SegmentSelect({ segments, currentSegmentId, onSelectSegment }: Pick<V1ChatComposerProps, 'segments' | 'currentSegmentId' | 'onSelectSegment'>) {
+export function SegmentSelect({ agentId, segments, currentSegmentId, onSelectSegment, legacyCount = 0 }: Pick<V1ChatComposerProps, 'agentId' | 'legacyCount' | 'segments' | 'currentSegmentId' | 'onSelectSegment'>) {
   const { t } = useI18n();
-  if (segments.length < 2) return null;
+  const navigate = useNavigate();
+  if (!legacyCount && segments.length < 2) return null;
   return (
     <select
       aria-label={t('v1.chat.composerSegmentSelect')}
       value={currentSegmentId ?? ''}
-      onChange={(event) => onSelectSegment(event.target.value || null)}
+      onChange={(event) => {
+        if (event.target.value === 'legacy') void navigate(`/legacy?project=${encodeURIComponent(agentId)}`);
+        else onSelectSegment(event.target.value || null);
+      }}
       className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
     >
       {segments.map((seg, idx) => (
@@ -113,6 +118,7 @@ export function SegmentSelect({ segments, currentSegmentId, onSelectSegment }: P
             : t('v1.chat.composerSegmentClosed', { seq: seg.seq ?? idx + 1 })}
         </option>
       ))}
+      {legacyCount > 0 && <option value="legacy">{t('w3a.chat.legacySegment')} · {legacyCount}</option>}
     </select>
   );
 }
@@ -127,6 +133,7 @@ export function V1ChatComposer({
   focusSignal,
   segments,
   currentSegmentId,
+  legacyCount,
   canStartNewTopic,
   sideAskOpen,
   onSelectSegment,
@@ -544,21 +551,7 @@ export function V1ChatComposer({
                   key={file.id}
                   className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-1 pr-1 pl-1.5 text-xs"
                 >
-                  {file.is_image ? (
-                    <img
-                      src={projectFileRawUrl(agentId, file.id)}
-                      alt={file.name}
-                      className="size-8 flex-none rounded-[4px] object-cover"
-                    />
-                  ) : (
-                    <span className="flex size-6 flex-none items-center justify-center rounded-[4px] bg-[var(--surface-muted)] text-[var(--fg-secondary)]" aria-hidden="true">
-                      {file.previewable ? <AppWindow className="size-3.5" /> : <Paperclip className="size-3.5" />}
-                    </span>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-[var(--fg-primary)]" title={file.name}>{file.name}</div>
-                    <div className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">{formatFileSize(file.size)}</div>
-                  </div>
+                  <ChatAttachment projectId={agentId} file={file} draft />
                   <V1Button
                     size="icon"
                     variant="ghost"
@@ -720,7 +713,7 @@ export function V1ChatComposer({
                 <span className="hidden sm:inline">{t('v1.chat.composerSideAsk')}</span>
               </V1Button>
 
-              <SegmentSelect segments={segments} currentSegmentId={currentSegmentId} onSelectSegment={onSelectSegment} />
+              <SegmentSelect agentId={agentId} legacyCount={legacyCount} segments={segments} currentSegmentId={currentSegmentId} onSelectSegment={onSelectSegment} />
 
               {canStartNewTopic ? (
                 <V1Button size="xs" variant="ghost" aria-label={t('v1.chat.composerNewTopic')} onClick={onRequestNewTopic}>

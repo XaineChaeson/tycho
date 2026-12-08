@@ -66,6 +66,7 @@ function PanZoomLightbox({
   onOpenChange,
   title,
   slot,
+  onCloseAutoFocus,
   actions,
   children,
 }: {
@@ -73,6 +74,7 @@ function PanZoomLightbox({
   onOpenChange: (open: boolean) => void;
   title: string;
   slot: string;
+  onCloseAutoFocus?: (event: Event) => void;
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -137,6 +139,7 @@ function PanZoomLightbox({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-fade-in" />
         <DialogPrimitive.Content
           data-slot={slot}
+          onCloseAutoFocus={onCloseAutoFocus}
           aria-describedby={undefined}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex h-[92vh] w-[94vw] max-w-[94vw] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden',
@@ -230,9 +233,10 @@ export interface ImageLightboxProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImageError?: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
-export function ImageLightbox({ src, alt, open, onOpenChange, onImageError }: ImageLightboxProps) {
+export function ImageLightbox({ src, alt, open, onOpenChange, onImageError, onCloseAutoFocus }: ImageLightboxProps) {
   const { t } = useI18n();
   const label = alt?.trim() || t('proj.preview.imageFallbackTitle');
 
@@ -242,6 +246,7 @@ export function ImageLightbox({ src, alt, open, onOpenChange, onImageError }: Im
       onOpenChange={onOpenChange}
       title={label}
       slot="image-lightbox"
+      onCloseAutoFocus={onCloseAutoFocus}
       actions={(
         <Button variant="ghost" size="sm" asChild>
           <a href={src} download>

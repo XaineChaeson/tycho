@@ -13,13 +13,15 @@
 | 位置 | 地址 | 放什么 |
 |---|---|---|
 | 默认入口 / 派发态势 | `/`、`/dispatch` | 打开 `/` 即进入全局派发态势中心（`data-ui="v1"`）：`48px` 统一顶栏、默认折叠的 `32px` 单行额度摘要带、实时运行与等待列表、委派树、按需滑出的任务检视器（含 `dispatch-diagnostics` 派发预测与已登记轮次），以及在配置了 Wave 3B 弹性算力池时克制呈现的休眠/唤醒状态提示（未配置或全静默时零额外噪声）。 |
+| 旧对话 | `/legacy` | 按智能体只读查阅未分段的历史消息。 |
 | 待办信箱 | `/inbox` | 汇总全部等主人拍板的问题、待验收交付与通知，支持当场答复与验收。 |
-| 知识库与技能 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）与受管目录技能 / Git 技能源。 |
+| 资料库 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）。 |
+| 技能目录 | `/skills` | 查找技能、调整生效范围、维护和同步 Git 技能源。 |
 | 算力中心 | `/compute` | 统一承载账号池与用量（默认 Tab）、派发策略槽位（`?tab=slots`）与机器/算力池（`?tab=machines`）。机器与算力池页并列展示托管账号覆盖、本机 CLI 登录、算力池健康度及 Wave 3B 弹性算力池休眠/唤醒/对账面板（消费 `GET /api/pools/:id/compute` 与 `POST /api/pools/:id/compute/{park,wake,reconcile}`；脱敏展示 provider 摘要、实例状态与未决操作，危险/变更动作经原生 `<dialog>` 二次确认且默认焦点落「取消」，中文直白展示双门禁拒绝原因，绝不裸露 26 位 ULID）。 |
 | 系统 | `/system`（含 `/system/channels`、`/system/settings`） | 主机健康与升级中心、IM 渠道与入站来源、全局设置（支持 `?setting=<key>` 深度定位与筛选）以及备份/部署信息。 |
 | 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时工作线）、工作与触发器（`?view=timeline`）、三栏并排文件与产物工作台（`256px` 左目录、`74ch` 编辑级正文阅读排版与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（基础信息、代码源与远端目录浏览、分管、权限与机器/账号范围）。 |
 
-旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` → `work?view=timeline`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` 与 `/usage` → `/compute`、`/inbound` → `/system/channels`、`/skills` → `/wiki`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
+旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` → `work?view=timeline`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
 
 服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）可继续使用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`，由上述兼容路由无缝落到对应新视图。改地址要同时核对 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
 
@@ -38,6 +40,10 @@
 「设置 → 执行器默认档位」维护各执行器的两档默认。账号详情和机器登录详情显示每档有效值和来源，可按档恢复继承。算力池登录在账号详情中编辑。
 
 项目对话中的跨项目来件卡显示来源、状态和摘要。外部入站显示「外部入站」及「仅只读」，旧消息可以显示当时留下的只读标记。发起方的回执卡显示答复状态和截断提示。两端都能展开正文并跳转到对方项目。
+
+派发态势可暂停或恢复全站新派发。日期筛选按任务最近活动时间（完结工作取结束时间），列表、委派树与时间轴共用地址里的 `from`、`to`。收件箱的批量确认只作用于确认窗打开时列出的通知。智能体记忆从该智能体的授权投影读取页面与反链，管理员在全局资料库维护授权、审计和远端。
+
+任务详情按选中的轮次展示报告、诊断和交付物。重取历史交付物带 `run_id`，临时文件清理在删除时复核保留方式。合入入口绑定主人确认的 PR 与提交。原机在线且原生会话可恢复时，轮次详情显示执行器声明的续接命令。
 
 ## 视觉语言
 

@@ -26,8 +26,11 @@ import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { HashLink, ProjectMark } from '@/components/bits';
 import { NewProjectDialog } from '@/components/new-project';
+import { AccountQuotaPopover } from '@/components/account-quota-popover';
+import { ConsoleVersionNotice } from '@/components/console-version-notice';
+import type { DirectoryView } from '@shared/project-directory.ts';
 import { Palette } from '@/components/palette';
-import { messageOf, post, put } from '@/lib/api';
+import { api, messageOf, post, put } from '@/lib/api';
 import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { groupActiveProjects, archivedProjectIds } from '@/lib/projects';
@@ -154,7 +157,7 @@ function V1Banner({
     <div
       role="status"
       title={title}
-      className="flex flex-none flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--state-waiting-soft)] px-4 py-1 text-xs text-[var(--state-waiting)]"
+      className="flex flex-none flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1 text-xs text-[var(--fg-primary)]"
     >
       {notes.map(({ text, href, label }, index) => (
         <Fragment key={text}>
@@ -285,6 +288,11 @@ export function V1Shell() {
   const { data: service } = useQuery(stateQuery);
   const { data: approvals } = useQuery(approvalsQuery);
   const { data: projects } = useQuery(sidebarProjectsQuery);
+  const peers = useQuery({
+    queryKey: [PAGE, 'project-directory'],
+    queryFn: ({ signal }) => api<DirectoryView>('/api/project-directory', { signal }),
+    retry: false,
+  });
   const [browsingAgents, setBrowsingAgents] = useState(false);
   const { data: directory } = useQuery({ ...projectsQuery, enabled: browsingAgents || drawerOpen, refetchInterval: false });
   const directoryById = useMemo(() => new Map(directory?.map(agent => [agent.id, agent])), [directory]);
@@ -352,6 +360,21 @@ export function V1Shell() {
     const raw = new URLSearchParams(location.search).get('lead');
     return raw && raw !== 'root' && raw !== 'all' ? raw : null;
   }, [activeAgentId, location.search]);
+
+  useEffect(() => {
+    const [, area, , tab] = location.pathname.split('/');
+    const params = new URLSearchParams(location.search);
+    const agent = projects?.find(project => project.id === activeAgentId);
+    const lead = directoryById.get(activeAgentId ?? '')?.leads?.find(item => item.id === activeLeadId);
+    const taskId = params.get('task') || params.get('thread');
+    const task = taskId && allTasks.find(item => item.id === taskId);
+    const pages: Record<string, string> = { dispatch: 'v1.shell.navDispatch', inbox: 'v1.shell.navInbox', wiki: 'v1.shell.navWiki',
+      compute: 'v1.shell.navCompute', system: 'v1.shell.navSystem', skills: 'nav.skills', legacy: 'project.legacyRecord' };
+    const tabs: Record<string, string> = { chat: 'v1.project.tabChat', work: 'v1.project.tabWork', files: 'v1.project.tabFiles',
+      wiki: 'v1.project.tabWiki', settings: 'v1.project.tabSettings' };
+    const pageKey = area === 'agents' ? tabs[tab ?? 'chat'] : pages[area ?? ''];
+    document.title = [task && task.title, lead?.name, agent?.name, pageKey && t(pageKey), 'Tycho'].filter(Boolean).join(' · ');
+  }, [activeAgentId, activeLeadId, allTasks, directoryById, location.pathname, location.search, projects, t]);
 
   // Aggregate per-sub-lead live counts from shared tasks and approvals (zero N+1 calls).
   const leadActivity = useMemo(() => {
@@ -799,6 +822,15 @@ export function V1Shell() {
               })}
             </div>
           ))}
+          {(peers.data?.peers?.length ?? 0) > 0 && <details className="px-2 pt-2">
+            <summary className="cursor-pointer text-xs text-[var(--fg-secondary)]">{t('w3a.chat.peerAgents')}</summary>
+            {peers.data?.peers.map(peer => <section key={peer.service_id} className="mt-2 grid gap-1 text-xs">
+              <a className="font-medium hover:underline" href={peer.origin} target="_blank" rel="noreferrer">
+                {peer.environment} · {t(peer.status === 'online' ? 'common.online' : 'common.offline')}
+              </a>
+              {peer.projects.map(project => <a key={project.id} className="truncate hover:underline" href={new URL('/#/agents/' + encodeURIComponent(project.id) + '/chat', peer.origin).href} target="_blank" rel="noreferrer">{project.name}</a>)}
+            </section>)}
+          </details>}
           {archivedIds.size > 0 && <details className="px-2 pt-2">
             <summary className="cursor-pointer text-xs text-[var(--fg-secondary)]">{t('v1.project.archivedBadge')} ({archivedIds.size})</summary>
             {projects?.filter(agent => archivedIds.has(agent.id)).map(agent => <Link key={agent.id} to={smartAgentHref(location.pathname, agent.id)} className={NAV_ROW} onClick={() => setDrawerOpen(false)}>{agent.name}</Link>)}
@@ -821,6 +853,9 @@ export function V1Shell() {
           <Icon className="size-[15px] flex-none" strokeWidth={1.65} aria-hidden="true" />{label}
         </NavLink>)}
       </nav>
+      {(!inDrawer || drawerOpen) && <div className="flex-none px-2 pb-2">
+        <AccountQuotaPopover container={inDrawer ? drawerRef.current : undefined} onNavigate={() => setDrawerOpen(false)} />
+      </div>}
       {/* Streamlined chrome footer: borderless theme switcher & compact locale toggle */}
       <div className="flex h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
         <div
@@ -909,6 +944,7 @@ export function V1Shell() {
           data-slot="v1-main"
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
         >
+          <ConsoleVersionNotice pageVersion={typeof __TYCHO_VERSION__ === 'string' ? __TYCHO_VERSION__ : ''} serviceVersion={service?.version} onRefresh={() => window.location.reload()} />
           <V1Banner
             notes={bannerList}
             title={lastUpdate ? fullTime(lastUpdate) : ''}

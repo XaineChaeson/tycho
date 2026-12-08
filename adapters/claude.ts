@@ -724,6 +724,7 @@ export const claudeAdapter: Adapter = {
   loginStatus: ['auth', 'status'],
   loginIdentity,
   resumable: true,
+  manualResumePrefix: 'claude --resume',
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
   nativeSkills: { path: ['skills'], managed: true },

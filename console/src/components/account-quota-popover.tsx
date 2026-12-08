@@ -93,6 +93,7 @@ export interface QuotaLoginItem {
   status: LoginStatus | undefined;
   usage: readonly UsageFigure[];
   telemetry: LoginTelemetry | null;
+  unavailable?: boolean;
   needsRelogin: boolean;
   resting: boolean;
   restUntil: string | null;
@@ -432,6 +433,7 @@ function collectQuotaLoginsFromBackendSummary(
       status: centralAccount?.status ?? singlePool?.status,
       usage: acct.usage,
       telemetry: acct.telemetry,
+      unavailable: acct.standing === 'unavailable',
       needsRelogin,
       resting,
       restUntil: acct.rest_until,
@@ -528,6 +530,7 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
 export function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone } {
   if (item.needsRelogin) return { label: translate('acct.quota.badgeRelogin'), tone: 'failed' };
   if (item.resting) return { label: translate('acct.quota.badgeResting'), tone: 'waiting' };
+  if (item.unavailable) return { label: translate('w3a.chat.unavailableLogin'), tone: 'ended' };
   return { label: translate('acct.status.available'), tone: 'success' };
 }
 
@@ -648,7 +651,7 @@ export function QuotaMiniBars({
             {shownTelemetry}
           </p>
         ) : (
-          <p className="text-2xs text-faint">{t('acct.quota.noTelemetry')}</p>
+          <p className="text-2xs text-faint">{t('w3a.chat.unknownQuota')} · {t('acct.quota.noTelemetry')}</p>
         )}
       </div>
     );
@@ -709,14 +712,14 @@ export function selectPillQuota(item: QuotaLoginItem): { remaining: number; wind
   return null;
 }
 
-export function AccountQuotaPopover({ className }: { className?: string }) {
+export function AccountQuotaPopover({ className, container, onNavigate }: { className?: string; container?: HTMLElement | null; onNavigate?: () => void }) {
   const { t, locale } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   // Keep this observer active even while the popover is closed so SSE `changed` invalidations
   // always refresh sidebar quota/resting status across every route — using lightweight
   // `accountsOnlyQuery` so chrome never polls `/api/machines` when backend SSOT is present.
-  const { data, isError } = useQuery({
+  const { data, error, isPending } = useQuery({
     ...accountsOnlyQuery,
     retry: false,
     refetchInterval: open ? accountsOnlyQuery.refetchInterval : false,
@@ -776,26 +779,28 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
     return { text, hasCritical, hasLow };
   }, [logins, data?.login_groups, t]);
 
-  if (isError || !data || logins.length === 0) return null;
+  const triggerText = error ? t('w2.loadError') : isPending ? t('common.loading') : summary.text;
+  const closeForNavigation = () => { setOpen(false); onNavigate?.(); };
 
-  async function refreshAccount(item: QuotaLoginItem): Promise<void> {
-    if (inflightRef.current.has(item.key)) return;
-    inflightRef.current.add(item.key);
-    setRefreshing((prev) => ({ ...prev, [item.key]: true }));
-    setErrors(({ [item.key]: _gone, ...rest }) => rest);
+  async function refreshAccount(item?: QuotaLoginItem): Promise<void> {
+    const key = item?.key ?? 'all';
+    if (inflightRef.current.has(key)) return;
+    inflightRef.current.add(key);
+    setRefreshing((prev) => ({ ...prev, [key]: true }));
+    setErrors(({ [key]: _gone, ...rest }) => rest);
     try {
       // Every logical account kind (centralized account, permanent machine, group, or pool)
       // refreshes its quota via the single canonical `/api/quota/refresh` endpoint.
-      await post('/api/quota/refresh', { login_id: item.id });
+      await post('/api/quota/refresh', item ? { login_id: item.id } : { all: true });
       await Promise.all([
         client.invalidateQueries({ queryKey: accountsOnlyQuery.queryKey }),
         client.invalidateQueries({ queryKey: accountsQuery.queryKey }),
       ]);
     } catch (failure) {
-      setErrors((prev) => ({ ...prev, [item.key]: messageOf(failure) }));
+      setErrors((prev) => ({ ...prev, [key]: messageOf(failure) }));
     } finally {
-      inflightRef.current.delete(item.key);
-      setRefreshing(({ [item.key]: _done, ...rest }) => rest);
+      inflightRef.current.delete(key);
+      setRefreshing(({ [key]: _done, ...rest }) => rest);
     }
   }
 
@@ -807,7 +812,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
         <button
           type="button"
           data-slot="account-quota-trigger"
-          aria-label={t('acct.quota.triggerAria', { summary: summary.text })}
+          aria-label={t('acct.quota.triggerAria', { summary: triggerText })}
           className={cn(
             'flex min-h-7 w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors duration-100 focus-visible:-outline-offset-2',
             summary.hasCritical
@@ -819,7 +824,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
           )}
         >
           <Dot tone={dotTone} pulse={false} className="size-1.5" />
-          <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{summary.text}</span>
+          <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{triggerText}</span>
           <ChevronUp
             aria-hidden="true"
             className={cn('size-3 flex-none text-faint transition-transform duration-150 motion-reduce:transition-none', open && 'rotate-180')}
@@ -827,6 +832,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
         </button>
       </PopoverTrigger>
       <PopoverContent
+        container={container}
         side="top"
         align="start"
         sideOffset={8}
@@ -840,13 +846,14 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
           </span>
         </div>
 
+        {error && <p role="status" className="px-3 py-2 text-xs">{messageOf(error)}</p>}
         <div className="max-h-[340px] divide-y divide-border/70 overflow-x-hidden overflow-y-auto overscroll-contain">
           {logins.map((item) => {
             const standing = standingBadgeOf(item);
             const busy = Boolean(refreshing[item.key]);
             const rowError = errors[item.key];
             const restCountdown = formatResetCountdown(item.restUntil);
-            const isAlert = item.needsRelogin || item.resting;
+            const isAlert = item.needsRelogin || item.resting || item.unavailable;
             const showProviderTag = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
             const machineChip = item.coverageChip
               ? item.coverageChip
@@ -864,14 +871,14 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
               <div key={item.key} className="grid min-w-0 gap-1.5 px-3 py-2.5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <Dot
-                    tone={item.needsRelogin ? 'failed' : item.resting ? 'waiting' : 'success'}
+                    tone={item.needsRelogin ? 'failed' : item.resting ? 'waiting' : item.unavailable ? 'ended' : 'success'}
                     pulse={false}
                     title={standing.label}
                     className="size-1.5"
                   />
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={item.name}>
+                  <Link to={`/compute?tab=accounts&account=${encodeURIComponent(item.id)}`} onClick={closeForNavigation} className="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline" title={item.name}>
                     {item.name}
-                  </span>
+                  </Link>
                   {showProviderTag ? (
                     <Mono className="flex-none rounded bg-hover px-1 py-px text-2xs text-muted-foreground">
                       {item.providerLabel}
@@ -894,7 +901,7 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
                     type="button"
                     aria-label={t('acct.quota.refreshAria', { name: item.name })}
                     title={t('acct.quota.refreshTitle')}
-                    disabled={busy}
+                    disabled={busy || refreshing.all}
                     onClick={() => void refreshAccount(item)}
                     className="inline-flex size-6 flex-none items-center justify-center rounded-sm text-faint transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
                   >
@@ -924,10 +931,14 @@ export function AccountQuotaPopover({ className }: { className?: string }) {
           })}
         </div>
 
-        <div className="flex items-center justify-end border-t border-border bg-muted/40 px-3 py-2">
+        {errors.all && <p role="alert" className="px-3 text-xs">{errors.all}</p>}
+        <div className="flex items-center justify-between border-t border-border bg-muted/40 px-3 py-2">
+          <button type="button" disabled={isPending || logins.length === 0 || Object.keys(refreshing).length > 0} onClick={() => void refreshAccount()} className="text-xs font-medium disabled:opacity-50">
+            {t('v1b3.compute.refreshAllBtn')}
+          </button>
           <Link
-            to="/accounts"
-            onClick={() => setOpen(false)}
+            to="/compute?tab=accounts"
+            onClick={closeForNavigation}
             className="text-xs font-medium text-link no-underline hover:underline"
           >
             {t('acct.quota.manageAll')}

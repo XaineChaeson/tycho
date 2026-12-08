@@ -1,4 +1,10 @@
 {
+  "w3a.chat.unavailableLogin": "当前不可用",
+  "w3a.chat.responding": "当前响应",
+  "w3a.chat.peerAgents": "其他环境的智能体",
+  "w3a.chat.unsupportedPreview": "该格式暂不支持预览",
+  "w3a.chat.unknownQuota": "暂无额度读数",
+  "w3a.chat.legacySegment": "未分段的历史对话（只读）",
   "w2.shell.manage": "管理",
   "w2.shell.pinned": "置顶",
   "w2.shell.uncategorized": "未分类",

@@ -354,3 +354,38 @@ test('an unreadable decision inbox preserves the deep link without declaring the
   await screen.findByText(/收件箱暂时不可用/);
   expect(screen.queryByText('找不到链接指定的条目')).toBeNull();
 });
+
+test('filtered notification confirmation lists and submits the same two deliveries', async () => {
+  const failures = ['每日甲', '每日乙', '月度丙', '每日丁'].map((title, i) => ({
+    id: 'msg-' + i, project_id: i === 3 ? 'b' : 'a', task_title: title,
+    payload_json: '{}', created_at: '2026-01-01', error: 'unknown',
+  }));
+  const { user, calls } = open('#/inbox?filter=outbox&agent=a', call => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a','甲组'), makeAgent('b','乙组')] };
+    if (call.path === '/api/overview') return { counts: {}, outbox: { failures } };
+  });
+  await user.type(await screen.findByRole('searchbox'), '每日');
+  const queue = within(document.querySelector('[data-slot="v1-inbox-queue"]') as HTMLElement);
+  expect(queue.queryByText('每日丁')).toBeNull();
+  const first = queue.getByRole('button', {name:/每日甲/});
+  await user.click(queue.getByRole('button', {name:/每日乙/}));
+  await user.keyboard('{ArrowUp}');
+  expect(first).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  expect(window.location.hash).toContain('msg-1');
+  await user.click(screen.getByRole('button', { name: /确认.*2/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText('每日甲')).toBeVisible();
+  expect(dialog.getByText('每日乙')).toBeVisible();
+  await user.click(dialog.getByRole('button', { name: /确认/ }));
+  expect(calls).toContainEqual({ path: '/api/outbox/confirm-all', method: 'POST', body: { ids: ['msg-0','msg-1'] } });
+});
+
+test('infrastructure work links to the selected node request and tuning proposal', async () => {
+  open('#/inbox', call => {
+    if (call.path === '/api/node/joins') return { joins: [{ code:'join-a', name:'测试机', hostname:'test-host' }] };
+    if (call.path === '/api/config-proposals') return { proposals: [{id:'proposal-a', status:'pending', summary:'提高并发', scope:'global'}] };
+  });
+  expect(await screen.findByRole('link', {name:/测试机/})).toHaveAttribute('href', '#/compute?tab=machines&join=join-a');
+  expect(await screen.findByRole('link', {name:/提高并发/})).toHaveAttribute('href', '#/compute?tab=slots&proposal=proposal-a');
+});

@@ -250,7 +250,10 @@ export function FilesPreviewStage({
   });
 
   const fetchArtifactMutation = useMutation({
-    mutationFn: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/releases/fetch`, {}),
+    mutationFn: async ({ taskId, runId }: { taskId: string; runId: string }) => {
+      const result = await post<{ problem?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/artifacts`, { run_id: runId });
+      if (result?.problem) throw new Error(result.problem);
+    },
     onSuccess: async () => {
       await onMutated();
     },
@@ -586,16 +589,16 @@ export function FilesPreviewStage({
               icon={<CloudDownload className="size-7" strokeWidth={1.4} />}
               title={t('v1.files.notRetrievedTitle')}
               description={t('v1.files.notRetrievedDesc')}
-              action={item.task_id ? (
-                <V1Button
+              action={item.task_id && item.run_id ? (
+                <div><V1Button
                   variant="primary"
                   size="sm"
                   disabled={fetchArtifactMutation.isPending}
-                  onClick={() => fetchArtifactMutation.mutate(item.task_id!)}
+                  onClick={() => fetchArtifactMutation.mutate({taskId:item.task_id!, runId:item.run_id!})}
                 >
                   <CloudDownload className="size-3.5" aria-hidden="true" />
                   <span>{fetchArtifactMutation.isPending ? t('v1.files.fetchingArtifact') : t('v1.files.fetchArtifactBtn')}</span>
-                </V1Button>
+                </V1Button>{fetchArtifactMutation.error && <p role="alert">{messageOf(fetchArtifactMutation.error)}</p>}</div>
               ) : undefined}
               className="my-auto"
             />

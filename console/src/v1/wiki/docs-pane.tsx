@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   stripDuplicateLeadingH1,
   wikiCitation,
-  type WikiPage,
+  wikiPathRoom,
 } from '@shared/wiki.ts';
 import { Markdown, type WikiLinkResolver } from '@/components/markdown';
 import { api } from '@/lib/api';
@@ -35,7 +35,7 @@ import {
   V1ResizeHandle,
   V1SectionLabel,
 } from '../primitives.tsx';
-import { formatWikiPathForUi, groupWikiPages } from './wiki-helpers.ts';
+import { groupWikiPages, type WikiTreePage } from './wiki-helpers.ts';
 
 const TREE_WIDTH_KEY = 'tycho.v1.wikiTreeWidth';
 const DEFAULT_TREE_WIDTH = 256;
@@ -71,8 +71,8 @@ export function WikiDocsPane({
   agentNames,
   onSelectPage,
 }: {
-  vault: WikiVaultSummary;
-  pages: readonly WikiPage[];
+  vault: Pick<WikiVaultSummary, 'id' | 'name'>;
+  pages: readonly WikiTreePage[];
   selectedPageId: string | null;
   commit: string | null;
   agentId?: string | null;
@@ -90,6 +90,7 @@ export function WikiDocsPane({
     queryFn: async ({ signal }) => {
       const qs = new URLSearchParams({ q: trimmedQuery, vault_id: vault.id });
       if (agentId) qs.set('project_id', agentId);
+
       const res = await api<{ hits: WikiSearchHit[] }>(`/api/wiki/search?${qs.toString()}`, { signal });
       return res.hits;
     },
@@ -97,11 +98,19 @@ export function WikiDocsPane({
     retry: false,
   });
 
+  const searchHits = useMemo(() => {
+    if (!agentId) return searchQuery.data;
+    // The full-text index describes HEAD. Resolve its matching identities against the
+    // authorized projection and include metadata matches that exist only at the grant's pin.
+    const rankedIds = new Set(searchQuery.data?.filter(hit => !commit || hit.commit_sha.startsWith(commit)).map(hit => hit.page_id));
+    const word = trimmedQuery.toLocaleLowerCase();
+    return pages.filter(page => rankedIds.has(page.page_id) || [page.title, page.summary, page.path].some(value => value.toLocaleLowerCase().includes(word)));
+  }, [agentId, commit, pages, searchQuery.data, trimmedQuery]);
   const activePages = useMemo(() => pages.filter((p) => p.status !== 'deprecated'), [pages]);
   const deprecatedPages = useMemo(() => pages.filter((p) => p.status === 'deprecated'), [pages]);
 
   const pageById = useMemo(() => {
-    const map = new Map<string, WikiPage>();
+    const map = new Map<string, WikiTreePage>();
     for (const p of pages) {
       map.set(p.page_id, p);
       map.set(p.path, p);
@@ -135,7 +144,7 @@ export function WikiDocsPane({
     queryKey: [PAGE, 'v1-wiki-page', vault.id, agentId ?? '', effectivePageId ?? '', commit ?? ''],
     queryFn: ({ signal }) =>
       api<WikiPageDetail>(
-        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`,
+        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}${agentId ? '&project_id=' + encodeURIComponent(agentId) : ''}`,
         { signal },
       ),
     enabled: Boolean(effectivePageId),
@@ -143,20 +152,25 @@ export function WikiDocsPane({
   });
 
   const detail = pageDetailQuery.data;
+  const roomId = detail && wikiPathRoom(detail.path);
+  const roomName = roomId === agentId && roomId ? t('v1b3.wiki.groupCurrentRoom')
+    : roomId ? agentNames.get(roomId) ?? t('v1b3.wiki.scopeGlobal') : t('v1b3.wiki.scopeGlobal');
   const todayIso = new Date().toISOString().slice(0, 10);
   const isOverdue = Boolean(
     detail && detail.status !== 'deprecated' && detail.review_after && detail.review_after < todayIso,
   );
-  const replacementPage = !commit && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
-  const replacementId = commit ? detail?.superseded_by : replacementPage?.page_id;
+  const historicalGlobal = Boolean(commit && !agentId);
+  const visibleLinks = detail?.links.filter(id => !agentId || pageById.has(id)) ?? [];
+  const replacementPage = !historicalGlobal && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
+  const replacementId = historicalGlobal ? detail?.superseded_by : replacementPage?.page_id;
   const citation = detail ? wikiCitation(vault.id, detail.page_id, detail.commit_sha) : '';
 
   const resolveWikiLink: WikiLinkResolver = useMemo(() => {
     return ({ target, label }) => {
       // The index describes HEAD. At a pinned revision the page endpoint resolves its own IDs and paths.
-      const found = commit ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
-      if (!found && !commit) {
-        return { label: label || target, tone: 'missing' };
+      const found = commit && !agentId ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
+      if (!found && (!commit || agentId)) {
+        return { label: label || humanizeDisplayPath(target), tone: 'missing' };
       }
       const base = agentId
         ? `/agents/${encodeURIComponent(agentId)}/wiki`
@@ -201,12 +215,12 @@ export function WikiDocsPane({
   }
 
   return (
-    <div data-slot="v1-wiki-docs" className="flex min-h-0 min-w-0 flex-1 overflow-clip">
+    <div data-slot="v1-wiki-docs" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip shell:flex-row">
       {/* Left 256px Directory Tree */}
       <aside
         data-slot="v1-wiki-tree"
-        style={{ width: `${treeWidth}px` }}
-        className="flex min-h-0 flex-none flex-col overflow-clip bg-[var(--surface-subtle)]"
+        style={{ '--wiki-tree-width': `${treeWidth}px` } as React.CSSProperties}
+        className="flex max-h-48 min-h-0 w-full flex-none flex-col overflow-clip bg-[var(--surface-subtle)] shell:max-h-none shell:w-[var(--wiki-tree-width)]"
       >
         <div className="flex h-10 flex-none items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5">
           <div className="relative min-w-0 flex-1">
@@ -242,18 +256,18 @@ export function WikiDocsPane({
             <div className="flex flex-col gap-1">
               <div className="px-2 pb-1">
                 <V1SectionLabel>
-                  {searchQuery.error ? [searchQuery.data && t('w2.stale'), searchQuery.error.message].filter(Boolean).join(' · ') : searchQuery.isPending
+                  {searchQuery.error ? [searchQuery.data && t('w2.stale'), searchQuery.error.message].filter(Boolean).join(' · ') : !agentId && searchQuery.isPending
                     ? t('common.loading')
-                    : t('v1b3.wiki.searchHits', { count: searchQuery.data?.length ?? 0 })}
+                    : t('v1b3.wiki.searchHits', { count: searchHits?.length ?? 0 })}
                 </V1SectionLabel>
               </div>
-              {searchQuery.data && searchQuery.data.length === 0 ? (
+              {searchHits && searchHits.length === 0 ? (
                 <div className="grid justify-items-start gap-2 px-2 py-3 text-xs">
                   <p>{t('v1b3.wiki.searchEmpty')}</p>
                   <button type="button" className="underline" onClick={() => setSearchInput('')}>{t('w2.clear')}</button>
                 </div>
               ) : null}
-              {(searchQuery.data ?? []).map((hit) => {
+              {(searchHits ?? []).map((hit) => {
                 const active = hit.page_id === effectivePageId;
                 return (
                   <button
@@ -362,7 +376,7 @@ export function WikiDocsPane({
         </div>
       </aside>
 
-      <V1ResizeHandle
+      <div className="hidden shell:flex"><V1ResizeHandle
         side="right"
         value={treeWidth}
         min={MIN_TREE_WIDTH}
@@ -376,7 +390,7 @@ export function WikiDocsPane({
           setTreeWidth(DEFAULT_TREE_WIDTH);
           writeTreeWidth(DEFAULT_TREE_WIDTH);
         }}
-      />
+      /></div>
 
       {/* Right Editorial Reading Stage (`max-w-[74ch]` centered) */}
       <section
@@ -447,7 +461,7 @@ export function WikiDocsPane({
                     {detail.title}
                   </h2>
                   <p className="font-mono text-[11.5px] text-[var(--fg-tertiary)] truncate">
-                    {formatWikiPathForUi(detail.path, agentNames, agentId, t('v1b3.wiki.groupCurrentRoom'))}
+                    {roomName} · {detail.commit_sha.slice(0, 8)}
                   </p>
                 </div>
 
@@ -498,14 +512,14 @@ export function WikiDocsPane({
             </div>
 
             {/* Backlinks & Outbound Links */}
-            {(detail.backlinks.length > 0 || detail.links.length > 0) ? (
+            {(detail.backlinks.length > 0 || visibleLinks.length > 0) ? (
               <footer className="mt-4 flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5 text-xs">
                 {detail.backlinks.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
                     <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
                       {detail.backlinks.map((refId) => {
-                        const target = commit ? undefined : pageById.get(refId);
+                        const target = historicalGlobal ? undefined : pageById.get(refId);
                         return (
                           <button
                             key={refId}
@@ -521,13 +535,13 @@ export function WikiDocsPane({
                   </div>
                 ) : null}
 
-                {detail.links.length > 0 ? (
+                {visibleLinks.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
-                    <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: detail.links.length })}</V1SectionLabel>
+                    <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: visibleLinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
-                      {detail.links.map((refId) => {
-                        const target = commit ? undefined : pageById.get(refId);
-                        return commit || target ? (
+                      {visibleLinks.map((refId) => {
+                        const target = historicalGlobal ? undefined : pageById.get(refId);
+                        return historicalGlobal || target ? (
                           <button
                             key={refId}
                             type="button"

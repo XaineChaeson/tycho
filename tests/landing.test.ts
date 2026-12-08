@@ -298,6 +298,9 @@ test('landableOf 和 createLandingTask 统一判断可合入性并防重复合�
     reason: null,
   });
 
+  assert.throws(() => createLandingTask(f.ledger, task.id, USER, {
+    expected: { pr: PR, commit: 'different-head' },
+  }), /确认/);
   const first = createLandingTask(f.ledger, task.id, USER);
   assert.equal(first.made, true);
   assert.equal(first.pr, PR);

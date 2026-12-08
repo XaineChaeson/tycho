@@ -4,7 +4,7 @@
 // - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown in 74ch
 //   editorial stage, strictly sandboxed HTML ArtifactFrame without `allow-same-origin`, unretrieved
 //   artifact placeholder), and NEVER occludes the left catalog.
-// - Unretrieved artifacts trigger `POST /api/tasks/:taskId/releases/fetch` only on explicit click.
+// - Unretrieved artifacts trigger `POST /api/tasks/:taskId/artifacts` only on explicit click.
 // - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
@@ -155,7 +155,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
     if (call.path === '/api/projects/p1/files/f-md/raw') {
       return { text: async () => '# 设计标题\n\n正文内容可读。' };
     }
-    if (call.path === '/api/tasks/task-9/releases/fetch' && call.method === 'POST') {
+    if (call.path === '/api/tasks/task-9/artifacts' && call.method === 'POST') {
       return { ok: true };
     }
     if (call.path === '/api/projects/p1/files/f-md' && call.method === 'DELETE') {
@@ -213,9 +213,9 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
 
   await user.click(screen.getByRole('button', { name: '按需取回产物' }));
   await waitFor(() => expect(calls).toContainEqual({
-    path: '/api/tasks/task-9/releases/fetch',
+    path: '/api/tasks/task-9/artifacts',
     method: 'POST',
-    body: {},
+    body: { run_id: 'run-1' },
   }));
 
   // Switch back to file #1 and verify delete requires native `<dialog>` confirmation with Cancel focused.
@@ -266,4 +266,41 @@ test('a missing file link reports the unavailable target after the final page', 
   });
   expect(await screen.findByText('当前目录中找不到此文件。')).toHaveAttribute('role', 'alert');
   expect(screen.queryByRole('region', { name: 'architecture-notes.md' })).toBeNull();
+});
+
+// A filtered catalog cannot supply the all-project deletion set. One failed delete must stay visible.
+test('temporary cleanup confirms every project file and reports individual failures', async () => {
+  const files = ['a', 'b'].map(id => ({ id, project_id: 'p1', name: id + '.txt', is_ephemeral: true }));
+  const { user, calls } = open('#/agents/p1/files', call => {
+    if (call.path === '/api/projects') return { projects: [agent] };
+    if (call.path.includes('file-catalog')) return { items: [], ephemeral_count: 2, next_cursor: null };
+    if (call.path === '/api/projects/p1/files') return { files: [...files, { id:'fixed', is_ephemeral:false }] };
+    if (call.method === 'DELETE' && call.path.endsWith('/b?only=ephemeral')) throw refusal('文件正在使用');
+    if (call.method === 'DELETE') return { deleted: true };
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', {name:/临时待清理/}));
+  await user.click(await screen.findByRole('button', {name:/清理全部/}));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent('a.txt');
+  expect(dialog).toHaveTextContent('b.txt');
+  expect(calls).toHaveLength(0);
+  await user.click(within(dialog).getByRole('button', {name:/清理|删除/}));
+  await waitFor(() => expect(calls.filter(c=>c.method==='DELETE').map(c=>c.path)).toEqual(['/api/projects/p1/files/a?only=ephemeral','/api/projects/p1/files/b?only=ephemeral']));
+  expect(await screen.findByText(/b.txt.*文件正在使用/)).toBeVisible();
+});
+
+// File provenance must survive navigation through the dispatch inspector to the actual diff read.
+test('file Diff opens the specified task and round', async () => {
+  const item=PAGE1_ITEMS[2]!;
+  const {user,reads}=open('#/agents/p1/files',call=>{
+    if (call.path==='/api/projects') return {projects:[{...agent,sources:[{id:'repo'}]}]};
+    if (call.path.includes('file-catalog')) return {items:[item],next_cursor:null};
+    if (call.path==='/api/tasks/task-9') return {task:{id:'task-9',title:'历史任务',state:'done',project_id:'p1'},runs:[{id:'run-1',state:'ended'}],inputs:[]};
+    if (call.path.includes('/diff?')) return {source:'none',files:[]};
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button',{name:'属性与大纲'}));
+  await user.click(await screen.findByRole('link',{name:'查看任务 Diff'}));
+  await waitFor(()=>expect(reads).toContain('/api/tasks/task-9/diff?run=run-1'));
 });

@@ -36,7 +36,7 @@ test('the palette offers the host skills directory and opens one on the skills p
   expect(within(palette).getByRole('option', { name: /从库里带来的/ })).toBeInTheDocument();
   expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
   await user.click(option);
-  await waitFor(() => expect(window.location.hash).toBe('#/wiki?skill=deploy'));
+  await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
 });
 
 test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /task/:id', async () => {

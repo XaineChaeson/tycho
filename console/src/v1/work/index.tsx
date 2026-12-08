@@ -54,12 +54,13 @@ import {
   moveTabFocus,
 } from '../primitives.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
+import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
 type WorkViewMode = 'list' | 'tree' | 'timeline';
-type QuickActionKind = 'interrupt' | 'resume' | 'accept';
+type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
 const DEFAULT_INSPECTOR_WIDTH = 480;
@@ -307,7 +308,8 @@ export default function V1AgentWorkPage() {
     setActionBusy(true);
     setActionError(null);
     try {
-      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
+      const archive = confirmAction.action === 'archive';
+      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${archive ? 'thread' : confirmAction.action}`, archive ? { archived: true } : {});
       await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
         taskId: confirmAction.task.id,
         projectId: agentId,
@@ -323,6 +325,9 @@ export default function V1AgentWorkPage() {
   const confirmCopy = (() => {
     if (!confirmAction) return null;
     const title = confirmAction.task.title;
+    if (confirmAction.action === 'archive') return {
+      title: t('v1.work.archiveThread'), description: title, confirmLabel: t('v1.work.archiveThread'), destructive: false,
+    };
     if (confirmAction.action === 'interrupt') {
       return {
         title: t('v1.dispatch.confirmInterruptTitle'),
@@ -442,6 +447,8 @@ export default function V1AgentWorkPage() {
             </span>
           </div>
 
+          {task.state === 'done' && !task.thread_archived_at && <V1Button size="xs" variant="ghost"
+            onClick={() => { setActionError(null); setConfirmAction({ task, action: 'archive' }); }}>{t('v1.work.archiveThread')}</V1Button>}
           {/* Hover/focus row controls: Pin, Snooze, Quick action (hidden when center is compact; inspector carries actions) */}
           {showRowHoverActions ? (
             <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
@@ -652,6 +659,10 @@ export default function V1AgentWorkPage() {
 
         {/* Active View Body */}
         {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
+        <details className="max-h-[45%] overflow-auto border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
+          <summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary>
+          <HistoryEvidence key={agentId} projectId={agentId} />
+        </details>
         <EndedPageStatus history={history} />
         {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (

@@ -232,6 +232,7 @@ export interface Run {
   machine_id?: string | null;
   host: string;
   session_ref: string | null;
+  resume_command?: string | null;
   state: string;
   exit_kind: string | null;
   executor: string | null;
@@ -501,6 +502,7 @@ export interface TaskReleases {
   attempting: boolean;
   host_busy?: boolean;
   fetch: ReleaseFetch | null;
+  earlier_fetches?: ReleaseFetch[];
   packages: ReleasePackage[];
   // Rounds the retention rule cleared. Absent from an older service.
   dropped?: DroppedRelease[];
@@ -703,6 +705,7 @@ export interface ServiceState {
 }
 
 export interface OutboxFailure {
+  project_id?: string | null;
   id: string;
   payload_json: string;
   error?: string | null;

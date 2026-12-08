@@ -229,7 +229,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
         recent: [],
         zone: 'Asia/Shanghai',
         min_interval_ms: 60_000,
-        groups: [],
+        groups: [{id:'g1',chat_name:'研发讨论',chat_id:'chat',channel:'wecom',enabled:true,notify_events:true}],
         leads: [],
       };
     }
@@ -256,6 +256,13 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   const drawer = document.querySelector('dialog[data-slot="v1-trigger-drawer"][open]') as HTMLDialogElement | null;
   expect(drawer).not.toBeNull();
   await waitFor(() => expect(within(drawer!).getByText('每日巡检')).toBeInTheDocument());
+  await user.click(within(drawer!).getByRole('button', { name: '复制为草稿' }));
+  expect((within(drawer!).getByRole('textbox', { name: '规则名称' }) as HTMLInputElement).value).toContain('每日巡检');
+  await user.selectOptions(within(drawer!).getByLabelText('来源'), 'event');
+  await user.selectOptions(within(drawer!).getByLabelText('选择监听任务'), 't-1');
+  await user.click(within(drawer!).getByRole('checkbox',{ name: /播报到.*群|广播到.*群/ }));
+  await user.click(within(drawer!).getByLabelText('研发讨论'));
+  await user.click(within(drawer!).getAllByRole('button', { name: '取消' })[0]!);
   holdClock();
   vi.setSystemTime(new Date('2026-12-08T23:59:55Z')); // Five seconds before 08:00 in Shanghai.
   await user.click(within(drawer!).getByRole('button', {name:'新建触发器'}));

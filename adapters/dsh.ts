@@ -496,6 +496,7 @@ export const dshAdapter: Adapter = {
   // Recorded (resume.ndjson): `--session-id` adopts the session the previous round left,
   // and the one-shot runner accepts it in the same working directory.
   resumable: true,
+  manualResumePrefix: 'dsh --profile headless --session-id',
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
   nativeSkills: null,

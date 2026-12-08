@@ -16,11 +16,9 @@ import {
   Cpu,
   Download,
   ExternalLink,
-  FileText,
   Layers,
   ListTodo,
   Loader2,
-  Paperclip,
   Quote,
   Sparkles,
   Waypoints,
@@ -44,6 +42,8 @@ import { useI18n } from '@/lib/i18n';
 import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { ChatAttachment } from './attachment.tsx';
+import { isArtifactPreview } from '@/lib/file-preview';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { humanizeDisplayPath, isBareUlid, V1Badge, V1Button, V1StatusGlyph } from '../primitives.tsx';
 
@@ -66,15 +66,11 @@ function citedFileIds(text: string): Set<string> {
   return ids;
 }
 
-function isInteractiveArtifact(file: ProjectFileSummary): boolean {
-  return file.previewable && (!file.is_image || /svg/i.test(file.mime));
-}
-
 function v1ReferencePath(ref: ComposerReference, agentId: string): string | null {
   switch (ref.kind) {
     case 'skill':
       return ref.origin === 'directory' && ref.slug !== null
-        ? `/wiki?skill=${encodeURIComponent(ref.slug)}`
+        ? `/skills?skill=${encodeURIComponent(ref.slug)}`
         : null;
     case 'knowledge':
       return null;
@@ -186,9 +182,9 @@ function ReplyAttachmentsBlock({
   if (remaining.length === 0 && expired.length === 0) return null;
 
   const available = remaining.filter((f) => !f.unavailable);
-  const artifacts = available.filter(isInteractiveArtifact);
-  const images = available.filter((f) => f.is_image && !isInteractiveArtifact(f));
-  const others = available.filter((f) => !f.is_image && !isInteractiveArtifact(f));
+  const artifacts = available.filter(isArtifactPreview);
+  const images = available.filter((f) => f.is_image && !isArtifactPreview(f));
+  const others = available.filter((f) => !f.is_image && !isArtifactPreview(f));
 
   return (
     <div className="mt-3 flex flex-col gap-2">
@@ -214,18 +210,7 @@ function ReplyAttachmentsBlock({
       {others.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {others.map((file) => (
-            <Link
-              key={file.id}
-              to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
-              className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-              title={`${file.name} · ${t('v1.chat.artifactOpenFiles')}`}
-            >
-              <FileText className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-              <span className="min-w-0 truncate font-medium">{file.name}</span>
-              <span className="flex-none font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                {formatFileSize(file.size)}
-              </span>
-            </Link>
+            <ChatAttachment key={file.id} projectId={agentId} file={file} />
           ))}
         </div>
       ) : null}
@@ -326,6 +311,8 @@ export function V1MessageItem({
               {(item.attachments ?? []).map((file) => (
                 file.unavailable ? (
                   <FilePlaceholder key={file.id} name={file.name} />
+                ) : isArtifactPreview(file) ? (
+                  <EmbeddedArtifactCard key={file.id} agentId={agentId} file={file} />
                 ) : file.is_image ? (
                   <ConversationImage
                     key={file.id}
@@ -336,14 +323,7 @@ export function V1MessageItem({
                     imageClass="h-24 max-w-[200px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
                   />
                 ) : (
-                  <Link
-                    key={file.id}
-                    to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
-                    className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
-                  >
-                    <Paperclip className="size-3 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{file.name}</span>
-                  </Link>
+                  <ChatAttachment key={file.id} projectId={agentId} file={file} />
                 )
               ))}
             </div>

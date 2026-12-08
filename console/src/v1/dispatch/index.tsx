@@ -7,13 +7,14 @@
 //   Layer 2 (32px): Single-row collapsed quota summary ribbon (expands to borderless slot matrix on demand).
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Gauge, GitFork, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
-import { messageOf } from '@/lib/api';
+import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { invalidateDomains } from '@/lib/query-bus';
 import { isActiveMachine } from '@/lib/machines';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery, tasksQuery } from '@/lib/queries';
@@ -100,8 +101,16 @@ export default function V1DispatchPage() {
   const machineFilter = params.get('machine') ?? '';
   const [searchText, setSearchText] = useState(() => params.get('q') ?? '');
 
-  const hasFilterQuery = Boolean(agentFilter || executorFilter || machineFilter || searchText.trim());
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const from = params.get('from') ?? '';
+  const to = params.get('to') ?? '';
+  const dateStart = from ? new Date(from + 'T00:00:00').getTime() : undefined;
+  const endDate = to ? new Date(to + 'T00:00:00') : undefined;
+  if (endDate) endDate.setDate(endDate.getDate() + 1);
+  const dateEnd = endDate?.getTime();
+  const invalidDates = (from && !Number.isFinite(dateStart)) || (to && !Number.isFinite(dateEnd))
+    || (dateStart !== undefined && dateEnd !== undefined && dateStart >= dateEnd);
+  const hasFilterQuery = Boolean(from || to || agentFilter || executorFilter || machineFilter || searchText.trim());
+  const historyOpen = params.get('history') === '1';
   const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
 
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
@@ -139,6 +148,11 @@ export default function V1DispatchPage() {
   const { data: overview, error: overviewError } = useQuery(overviewQuery);
   const { data: projects } = useQuery(projectsQuery);
   const { data: service } = useQuery(stateQuery);
+  const client = useQueryClient();
+  const pause = useMutation({
+    mutationFn: (paused: boolean) => post('/api/pause', { paused }),
+    onSuccess: () => invalidateDomains(client, ['state', 'overview']),
+  });
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
   const { data: settingsPage } = useQuery({ ...settingsQuery, enabled: quotaMatrixOpen, retry: false });
@@ -151,7 +165,7 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
-  const history = useEndedTasks(agentFilter, '', searchText, statusFilter === 'all' && (historyOpen || hasFilterQuery));
+  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery), dateStart, dateEnd);
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
@@ -259,6 +273,8 @@ export default function V1DispatchPage() {
   const filteredTasks = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     return allTasks.filter((task) => {
+      const time = task.summary?.ended_at ? Date.parse(task.summary.ended_at) : taskRecencyMs(task);
+      if ((dateStart !== undefined && time < dateStart) || (dateEnd !== undefined && time >= dateEnd)) return false;
       if (statusFilter === 'running' && task.state !== 'running') return false;
       if (statusFilter === 'queued' && task.state !== 'queued') return false;
       if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
@@ -276,9 +292,9 @@ export default function V1DispatchPage() {
       }
       return true;
     });
-  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById]);
+  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, dateStart, dateEnd]);
 
-  const filterKey = `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
+  const filterKey = `${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
   function updateParam(key: string, value: string | null): void {
@@ -292,6 +308,7 @@ export default function V1DispatchPage() {
 
   const activeFilterCount =
     (statusFilter !== 'all' ? 1 : 0)
+    + (from || to ? 1 : 0)
     + (agentFilter ? 1 : 0)
     + (executorFilter ? 1 : 0)
     + (machineFilter ? 1 : 0)
@@ -304,6 +321,8 @@ export default function V1DispatchPage() {
 
   function clearFilters(): void {
     const next = new URLSearchParams(params);
+    next.delete('from');
+    next.delete('to');
     next.delete('status');
     next.delete('agent');
     next.delete('project');
@@ -375,6 +394,11 @@ export default function V1DispatchPage() {
               {t('v1.dispatch.title')}
             </h1>
 
+            <V1Button size="xs" disabled={typeof service?.dispatch?.paused !== 'boolean' || pause.isPending}
+              title={t(service?.dispatch?.paused ? 'w3.paused' : 'w3.running', { count: metrics.running })}
+              onClick={() => pause.mutate(!service?.dispatch?.paused)}>
+              {t(service?.dispatch?.paused ? 'w3.resume' : 'w3.pause')}
+            </V1Button>
             <DispatchInlineMetrics
               metrics={metrics}
               activeFilter={statusFilter}
@@ -497,6 +521,8 @@ export default function V1DispatchPage() {
         ) : null}
 
         {/* On-Demand Compact Filter Row (collapsed by default so default top chrome stays strictly 80px) */}
+        {pause.error && <p role="alert" className="px-4 text-xs">{messageOf(pause.error)}</p>}
+        {service?.dispatch?.paused && <p role="status" className="border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs">{t('w3.paused', { count: metrics.running })}</p>}
         {filterBarOpen ? (
           <div
             data-slot="v1-dispatch-filters"
@@ -520,6 +546,13 @@ export default function V1DispatchPage() {
               />
             </div>
 
+            {(['from', 'to'] as const).map(key => <label key={key} className="flex items-center gap-1 text-xs">
+              {t(key === 'from' ? 'w3.from' : 'w3.to')}
+              <input type="date" value={key === 'from' ? from : to} min={key === 'to' ? from : undefined}
+                max={key === 'from' ? to : undefined}
+                onChange={event => updateParam(key, event.target.value)}
+                className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-1" />
+            </label>)}
             <select
               aria-label={t('v1.dispatch.filterProjectAll')}
               value={agentFilter}
@@ -581,7 +614,7 @@ export default function V1DispatchPage() {
 
         {/* Live Task Stream (occupies 85%+ of viewport height at 1440x900) */}
         <EndedPageStatus history={history} />
-        {tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
+        {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && activeFilterCount > 0 ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
           ) : viewMode === 'tree' ? (
@@ -595,6 +628,8 @@ export default function V1DispatchPage() {
           </div>
         ) : viewMode === 'timeline' ? (
           <V1TimelinePanel
+            fromMs={dateStart}
+            toMs={dateEnd}
             tasks={visibleTasks}
             agentById={agentById}
             agents={shownAgents}
@@ -610,7 +645,7 @@ export default function V1DispatchPage() {
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}
           /> : null}
-          {!activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => setHistoryOpen(!historyOpen)}>
+          {!activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => updateParam('history', historyOpen ? null : '1')}>
             {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
           </button>}
           </>

@@ -6,7 +6,7 @@
 //   tabs and gating state writes behind native `<dialog>` confirmation with Cancel focused first.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { IDLE_STATE, open, shellStream } from '@/test/harness';
+import { IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
 
 const NOW_ISO = new Date(Date.now() - 15 * 60_000).toISOString();
 
@@ -255,4 +255,107 @@ test('opens and pages ended work that has aged out of the current work feed', as
   expect(await screen.findByText('历史甲')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '加载更多' }));
   expect(await screen.findByText('历史乙')).toBeInTheDocument();
+});
+
+// Keep pending input mutations, revision-bound dispatch, and multi-line drafts attached to their task.
+test('inspector edits pending input and dispatch with a revision and preserves a multiline continuation', async () => {
+  const task = makeWorkTask('w-draft', '核对发布条件', 'queued', { goal: '核对', revision: 3 });
+  const { user, calls } = open('#/agents/p1/work?task=w-draft', call => {
+    if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '产品研究', sources: [] }] };
+    if (call.path === '/api/tasks?top=1') return { tasks: [task], children: [] };
+    if (call.path === '/api/tasks/w-draft') return { task, work: task, runs: [], children: [], inputs: [
+      { id: 'input-1', text: '请检查历史轮次', state: 'queued', run_id: null },
+    ], approvals: [] };
+    if (call.method !== 'GET') return { ok:true };
+    return undefined;
+  });
+  const input = await screen.findByRole('textbox', { name: /补充指令/ });
+  expect(input.tagName).toBe('TEXTAREA');
+  await user.type(input, '第一段{Enter}第二段');
+  expect(input).toHaveValue('第一段\n第二段');
+  await user.click(screen.getByText('派发设置'));
+  await user.selectOptions(screen.getByLabelText(/算力档位/), 'light');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ method: 'PUT', path: '/api/tasks/w-draft/dispatch', body: { expected_revision: 3, tier: 'light' } })));
+  await user.click(screen.getByText('派发设置'));
+  expect(screen.getByText('请检查历史轮次')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '编辑' }));
+  const editor = screen.getByLabelText(/编辑排队指令/);
+  await user.clear(editor);
+  await user.type(editor, '请查第二轮');
+  await user.click(within(editor.parentElement!).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/tasks/w-draft/inputs/input-1', body: { text: '请查第二轮' } })));
+  await user.click(await screen.findByRole('button', { name: '撤回' }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/api/tasks/w-draft/inputs/input-1' })));
+});
+
+// A historical delivery remains bound to the selected round, even if a later round can land.
+test('historical deliveries download and retry by round, while PR and install confirm exact artifacts', async () => {
+  const task = makeWorkTask('delivered', '历史交付', 'done');
+  const pr = 'https://example.org/team/app/pull/12';
+  const run = (id: string, latest: boolean) => ({ id, state:'ended', task_id:task.id, task_revision:1, receipt: {
+    summary: '完成', artifacts: latest ? [{kind:'pr',ref:pr}] : [{kind:'file',ref:'old.txt'}],
+  }});
+  const { user, calls } = open('#/agents/p1/work?task=delivered&run=old', call => {
+    if (call.path === '/api/projects') return { projects: [{ id:'p1', name:'产品', sources:[] }] };
+    if (call.path === '/api/tasks/delivered') return { task, runs:[run('old',false),run('new',true)], inputs:[],
+      releases:{ earlier_fetches:[{run_id:'old', registered:{ files:['old.txt'] }, failed:{problem:'节点断开'}}],
+        packages:[{run_id:'new',file:'release.tgz',version:'1.2.3',bytes:42,sha256:'aa'}] },
+      landable:{landable:true,pr,commit:'deadbeef'}, approvals:[] };
+    if (call.method !== 'GET') return { ok:true };
+    return undefined;
+  });
+  expect(await screen.findByRole('link',{name:'old.txt'})).toHaveAttribute('href','/api/runs/old/artifact?name=old.txt');
+  expect(screen.queryByRole('button',{name:'合入 PR'})).toBeNull();
+  await user.click(screen.getByRole('button',{name:'重新取产物'}));
+  await waitFor(()=>expect(calls).toContainEqual(expect.objectContaining({path:'/api/tasks/delivered/artifacts',body:{run_id:'old'}})));
+  await user.selectOptions(screen.getByRole('combobox'), 'new');
+  await user.click(await screen.findByRole('button',{name:'合入 PR'}));
+  let confirm = await screen.findByRole('dialog');
+  expect(confirm).toHaveTextContent(pr);
+  expect(confirm).toHaveTextContent('deadbeef');
+  await user.click(within(confirm).getByRole('button',{name:'合入 PR'}));
+  await waitFor(()=>expect(calls).toContainEqual(expect.objectContaining({path:'/api/tasks/delivered/integrate',body:{expected:{pr,commit:'deadbeef'}}})));
+  await user.click(screen.getByRole('button',{name:'上线安装'}));
+  confirm = await screen.findByRole('dialog');
+  expect(confirm).toHaveTextContent('release.tgz');
+  await user.click(within(confirm).getByRole('button',{name:'上线安装'}));
+  await waitFor(()=>expect(calls).toContainEqual(expect.objectContaining({path:'/api/releases/new/launch?confirm=1',body:{name:'release.tgz',bytes:42,sha256:'aa'}})));
+});
+
+// The server records permanent thread archival and owns the history search and its round bindings.
+test('a completed thread can be archived and historical evidence opens its exact round', async () => {
+  const task = makeWorkTask('archivable', '月度报告', 'done', { thread_pinned:true });
+  const { user, calls, reads } = open('#/agents/p1/work', call => {
+    if (call.path === '/api/projects') return {projects:[{id:'p1', name:'研究',sources:[]}]};
+    if (call.path === '/api/tasks?top=1') return {tasks:[task], children:[]};
+    if (call.path.includes('/history-evidence?')) return {items:[{task_id:'archivable',task_revision:1,run_id:'feb',title:'二月结论',exit_kind:'completed',commits:[],ended_at:NOW_ISO}],next_cursor:null};
+    if (call.method === 'POST') return {ok:true};
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', {name:'归档线程'}));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent('月度报告');
+  await user.click(within(dialog).getByRole('button',{name:'归档线程'}));
+  await waitFor(()=>expect(calls).toContainEqual({method:'POST',path:'/api/tasks/archivable/thread',body:{archived:true}}));
+  await user.click(screen.getByText('按关键词、提交号或知识版本查历史证据'));
+  const form = screen.getByRole('search', {name:'搜索历史证据'});
+  await user.type(within(form).getByRole('searchbox'),'release');
+  await user.click(within(form).getByRole('button',{name:'搜索'}));
+  expect(await screen.findByRole('link',{name:/查看轮次/})).toHaveAttribute('href', '#/task/archivable?run=feb');
+  expect(reads).toContain('/api/projects/p1/history-evidence?query=release');
+});
+
+test('a refused run history never becomes the no-events state', async () => {
+  const task = makeWorkTask('t-log','故障审阅','done');
+  const { user } = open('#/agents/p1/work?task=t-log', call => {
+    if (call.path === '/api/projects') return {projects:[{id:'p1',name:'研究',sources:[]}]};
+    if (call.path === '/api/tasks/t-log') return {task, inputs:[], runs:[{id:'r-log',state:'ended',task_id:task.id}]};
+    if (call.path === '/api/runs/r-log/events') throw refusal('现场暂时不可读取');
+    if (call.path === '/api/runs/r-log/snapshot') return {snapshot:{}};
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button',{name:/实时执行流/}));
+  expect(await screen.findByText(/现场暂时不可读取/)).toBeVisible();
+  expect(screen.queryByText('暂无流式工具调用记录。')).toBeNull();
 });

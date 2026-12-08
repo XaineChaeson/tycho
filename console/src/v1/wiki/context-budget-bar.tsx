@@ -1,6 +1,7 @@
 // Agent Wiki Context Budget bar (`#/v1/agents/:id/wiki`):
 // Reads real `GET /api/projects/:id/context-preview` & `GET /api/projects/:id/collaboration`
 // showing readable shared prefixes, private room writability, byte/token budget, and fit diagnostics.
+import type { ContextEffectiveMode } from '@shared/collaboration.ts';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Gauge, Lock } from 'lucide-react';
 import { useState } from 'react';
@@ -10,6 +11,12 @@ import type { ProjectLeadBrief } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { humanizeDisplayPath, V1Badge } from '../primitives.tsx';
 import { formatBytesCompact } from './wiki-helpers.ts';
+
+const MODE_LABELS: Record<ContextEffectiveMode, string> = {
+  resident: 'proj.collab.modeResident', folded_to_catalog: 'proj.collab.modeFolded', catalog: 'proj.collab.modeCatalog',
+  snapshot_file: 'proj.collab.modeSnapshot', native_synced: 'proj.collab.modeNative',
+  clipped: 'proj.collab.modeClipped', dropped: 'proj.collab.modeDropped',
+};
 
 export function WikiContextBudgetBar({
   agentId,
@@ -26,14 +33,16 @@ export function WikiContextBudgetBar({
   const [diagOpen, setDiagOpen] = useState(false);
 
   const collabQuery = useQuery({ ...projectCollaborationQuery(agentId), retry: false });
-  const firstMachineId = collabQuery.data?.machines?.[0]?.id ?? null;
+  const machines = collabQuery.data?.machines ?? [];
+  const [machineId, setMachineId] = useState('');
+  const effectiveMachine = machines.find(m => m.id === machineId)?.id ?? machines[0]?.id ?? null;
 
   const effectiveLeadId = leadId || leads[0]?.id || null;
   const previewQuery = useQuery({
     ...projectContextPreviewQuery(agentId, {
       role,
       leadId: role === 'lead' ? effectiveLeadId : null,
-      machineId: role === 'worker' ? firstMachineId : null,
+      machineId: role === 'worker' ? effectiveMachine : null,
     }),
     retry: false,
   });
@@ -48,7 +57,7 @@ export function WikiContextBudgetBar({
   const readableSummary = primaryVault
     ? (primaryVault.all_shared_paths
       ? t('v1b3.wiki.budgetAllShared')
-      : primaryVault.effective_path_prefixes.filter((p) => !p.startsWith(`projects/${agentId}`)).join(', ') || t('v1b3.wiki.budgetNoShared'))
+      : primaryVault.effective_path_prefixes.filter((p) => !p.startsWith(`projects/${agentId}`)).map(humanizeDisplayPath).join(', ') || t('v1b3.wiki.budgetNoShared'))
     : null;
 
   return (
@@ -65,7 +74,7 @@ export function WikiContextBudgetBar({
 
           {/* Role selector */}
           <div className="inline-flex items-center rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] p-0.5">
-            {(['router', ...(leads.length > 0 ? (['lead'] as const) : []), ...(firstMachineId ? (['worker'] as const) : [])] as const).map((r) => (
+            {(['router', ...(leads.length > 0 ? (['lead'] as const) : []), ...(effectiveMachine ? (['worker'] as const) : [])] as const).map((r) => (
               <button
                 key={r}
                 type="button"
@@ -97,6 +106,12 @@ export function WikiContextBudgetBar({
               ))}
             </select>
           ) : null}
+
+          {role === 'worker' && <label className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)]">{t('proj.collab.previewMachine')}<select aria-label={t('proj.collab.previewMachine')} value={effectiveMachine ?? ''}
+            className="h-7 rounded border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs"
+            onChange={e => setMachineId(e.target.value)}>
+            {machines.map(m => <option key={m.id} value={m.id}>{m.host}</option>)}
+          </select></label>}
 
           {preview ? (
             <div className="flex items-center gap-2">
@@ -133,7 +148,14 @@ export function WikiContextBudgetBar({
               {primaryVault?.name} · {t('v1b3.wiki.budgetReadablePrefixes', { prefixes: readableSummary })}
             </span>
           ) : null}
-          {preview && preview.blocks.length > 0 ? (
+          {primaryVault && <details className="relative">
+            <summary className="cursor-pointer">{t('know.memory.effectiveAccess')}</summary>
+            <div className="absolute right-0 z-10 mt-1 w-60 rounded border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3 text-[var(--fg-secondary)]">
+              <p>{t('know.memory.writable')} · {primaryVault.write_path_prefixes.filter(p => !p.startsWith(`projects/${agentId}/`)).map(humanizeDisplayPath).join(', ') || t('know.memory.noWrite')}</p>
+              {primaryVault.effective_commit && <p className="mt-1 font-mono">{primaryVault.name} @ {primaryVault.effective_commit.slice(0, 8)}</p>}
+            </div>
+          </details>}
+          {preview ? (
             <button
               type="button"
               aria-expanded={diagOpen}
@@ -147,6 +169,7 @@ export function WikiContextBudgetBar({
         </div>
       </div>
 
+      {previewQuery.error && <p role="alert" className="px-4 py-2 text-xs">{previewQuery.error.message}</p>}
       {diagOpen && preview ? (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-2.5 text-xs">
           <div className="flex flex-wrap gap-4">
@@ -159,6 +182,12 @@ export function WikiContextBudgetBar({
               </div>
             ))}
           </div>
+          {(preview.diagnostics ?? []).flatMap(group => group.entries).map(entry =>
+            <div key={entry.kind + entry.id} className="mt-1 grid gap-1 sm:grid-cols-[minmax(9rem,1fr)_minmax(7rem,auto)_2fr]">
+              <span>{humanizeDisplayPath(entry.title)}</span>
+              <span>{t(MODE_LABELS[entry.effective_mode])}</span>
+              {entry.reason && <span className="text-[var(--fg-secondary)]">{humanizeDisplayPath(entry.reason)}</span>}
+            </div>)}
           {preview.warning ? (
             <p className="mt-1.5 text-[11px] text-[var(--state-waiting)]">{humanizeDisplayPath(preview.warning)}</p>
           ) : null}

@@ -205,7 +205,8 @@ test('wiki docs folds deprecated pages at bottom, shows overdue/deprecated banne
 });
 
 test('agent wiki room reads context-preview byte budget and prioritizes agent private room', async () => {
-  const { reads } = open(`#/v1/agents/${AGENT_ID}/wiki`, (call) => {
+  const filename = '01M8X2HPR83N9RZW8BZAJ74EZ6.md';
+  const { reads, user } = open(`#/v1/agents/${AGENT_ID}/wiki`, (call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [{
@@ -218,7 +219,7 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
           spawn_machines: false,
           moving: 0,
           waiting: 0,
-          leads: [],
+          leads: [{id:'lead-1', name:'工程分管', state:'active'}, {id:'lead-2', name:'复核分管', state:'active'}],
         }],
       };
     }
@@ -226,22 +227,23 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
     if (call.path === `/api/wiki/vaults/${VAULT_ID}/pages`) {
       return {
         pages: [
-          ...pagesFixture,
+          ...pagesFixture, { ...pagesFixture[0], title: '他人私有笔记', path: 'projects/other/secret.md' },
           {
             ...pagesFixture[0],
             page_id: `projects/${AGENT_ID}/notes`,
-            path: `projects/${AGENT_ID}/notes.md`,
+            path: `projects/${AGENT_ID}/${filename}`,
             title: '私有房间备忘',
             body: '# 私有房间备忘\n\n仅此智能体可写。',
           },
         ],
       };
     }
+    if (call.path.startsWith('/api/wiki/search?')) return {hits: []};
     if (call.path.startsWith(`/api/wiki/vaults/${VAULT_ID}/page?`)) {
       return {
         ...pagesFixture[0],
         page_id: `projects/${AGENT_ID}/notes`,
-        path: `projects/${AGENT_ID}/notes.md`,
+        path: `projects/${AGENT_ID}/${filename}`,
         title: '私有房间备忘',
         body: '# 私有房间备忘\n\n仅此智能体可写。',
         backlinks: [],
@@ -261,12 +263,12 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
           effective_path_prefixes: ['env/'],
           write_path_prefixes: ['env/'],
           own_room_writable: true,
-          resident: [],
-          on_demand_pages: [],
+          resident: [{...pagesFixture[0], page_id: 'notes', path: `projects/${AGENT_ID}/${filename}`, title: '私有房间备忘', cite: 'wiki:private' }],
+          on_demand_pages: [pagesFixture[0]], deprecated_pages: [pagesFixture[1]],
           sync_error: false,
           push_error: false,
         }],
-        machines: [],
+        machines: [{id: 'm1',host: '台式机'}, {id: 'm2',host: '研究机'}],
         skills: [],
         local_skills: [],
       };
@@ -281,7 +283,7 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
         limit_label: 'router.materialKb',
         blocks: [{ id: 'wiki_resident', label: '常驻知识', bytes: 4096, tokens: 1366 }],
         total: { bytes: 4096, tokens: 1366, over_limit: false },
-        diagnostics: [],
+        diagnostics: [{entries:[{id:'fit-1',kind:'page',title:'发布核验清单',effective_mode:'dropped',reason:'超过本轮材料预算'}]}],
         native_sync: [],
         text: '',
       };
@@ -289,9 +291,27 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
     return undefined;
   });
 
-  expect(await screen.findByText('本智能体私有房间')).toBeInTheDocument();
+  await screen.findByRole('heading', {name: '私有房间备忘'});
+  for (const name of ['变更审计','访问与授权','巡检与远端']) expect(screen.queryByRole('tab', {name})).toBeNull();
+  expect(screen.getByRole('link', {name:/到全局记忆库维护/})).toHaveAttribute('href', '#/wiki');
+  expect(document.body.textContent).not.toContain(filename);
+  expect(screen.queryByText('他人私有笔记')).toBeNull();
+  await user.type(screen.getByRole('searchbox', {name:'检索记忆库页面'}), '接入');
+  expect(await screen.findByRole('button', {name:/集群接入规范/})).toBeInTheDocument();
+  await waitFor(() => expect(reads.some(p => p.startsWith('/api/wiki/search?') && p.includes('project_id=' + AGENT_ID))).toBe(true));
+  expect(reads.some(p => p.endsWith('/pages'))).toBe(false);
+  expect(reads.some(p => p.includes('/page?') && p.includes('project_id=' + AGENT_ID))).toBe(true);
   expect(await screen.findByText(/4\.0 KiB \/ 32\.0 KiB/)).toBeInTheDocument();
   expect(screen.getByText('私有房间可写')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', {name:'分管'}));
+  await user.selectOptions(screen.getByRole('combobox', {name:'分管'}), 'lead-2');
+  await waitFor(() => expect(reads.some(p => p.includes('role=lead&lead_id=lead-2'))).toBe(true));
+  await user.click(screen.getByRole('button', {name:'Worker'}));
+  await user.selectOptions(screen.getByRole('combobox', {name:'目标机器'}), 'm2');
+  await waitFor(() => expect(reads.some(p => p.includes('role=worker&machine_id=m2'))).toBe(true));
+  await user.click(screen.getByRole('button', {name:'展开拟合明细'}));
+  expect(await screen.findByText('超过本轮材料预算')).toBeInTheDocument();
+  expect(screen.getByText('已丢弃')).toBeInTheDocument();
   expect(reads.some((r) => r.startsWith(`/api/projects/${AGENT_ID}/context-preview`))).toBe(true);
 });
 

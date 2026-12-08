@@ -1,4 +1,10 @@
 {
+  "w3a.chat.unavailableLogin": "Currently unavailable",
+  "w3a.chat.responding": "Responding now",
+  "w3a.chat.peerAgents": "Agents in other environments",
+  "w3a.chat.unsupportedPreview": "Preview unavailable for this format",
+  "w3a.chat.unknownQuota": "Quota not reported",
+  "w3a.chat.legacySegment": "Unsegmented history (read only)",
   "w2.shell.manage": "Management",
   "w2.shell.pinned": "Pinned",
   "w2.shell.uncategorized": "Uncategorized",

@@ -469,3 +469,25 @@ test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pool
   const verifyAnomaly = await screen.findByRole('link', { name: '1 台算力池实例待核实' });
   expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=machines');
 });
+
+test('past date window is shared by list, tree and timeline and global pause keeps running work', async () => {
+  let paused = false;
+  const { user, calls } = open('#/dispatch?from=2020-05-01&to=2020-05-12', call => {
+    if (call.path === '/api/state') return { ...IDLE_STATE, dispatch: {...IDLE_STATE.dispatch, paused} };
+    if (call.path === '/api/pause') { paused = !!(call.body as {paused:boolean}).paused; return {}; }
+    if (call.path === '/api/projects') return { projects: [agent('p1','研究')] };
+    if (call.path === '/api/tasks?top=1') return { tasks:[makeTask('new','本周任务','running')], children:[] };
+    if (call.path.startsWith('/api/tasks/ended?')) return { works:[makeTask('old','历史核查','done',{created_at:'2020-05-03',updated_at:'2020-05-04',run_spans:[{id:'old-run',state:'ended',started_at:'2020-05-03',ended_at:'2020-05-04'}]})], children:[], next:null,total:1 };
+  });
+  expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
+  expect(await screen.findByText('历史核查')).toBeVisible();
+  expect(screen.queryByText('本周任务')).toBeNull();
+  await user.click(screen.getByRole('tab',{name:'委派树'}));
+  expect(await screen.findByText('历史核查')).toBeVisible();
+  await user.click(screen.getByRole('tab',{name:'时间轴'}));
+  expect(await screen.findByText('历史核查')).toBeVisible();
+  await user.click(screen.getByRole('button',{name:'暂停全站派发'}));
+  expect(calls).toContainEqual({ path:'/api/pause',method:'POST',body:{paused:true} });
+  await user.click(await screen.findByRole('button',{name:'恢复全站派发'}));
+  expect(calls).toContainEqual({ path:'/api/pause',method:'POST',body:{paused:false} });
+});

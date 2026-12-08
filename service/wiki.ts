@@ -29,7 +29,6 @@ import {
   isGitHubHttpsUrl,
   wikiProjectMatches,
   wikiPageReadableByProject,
-  wikiPageVisibleToProject,
   wikiCitation,
   WIKI_BOUNDARY_FIELDS,
   WIKI_FORK_CONFLICT_MARK,
@@ -2108,7 +2107,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return projectVaultGrants(projectId).map(vault => {
         const { id, name, is_default, grant, effective_commit, effective_path_prefixes } = vault;
         const refs = trees.get(id + ':' + effective_commit);
-        const pages = refs?.filter(page => wikiPageVisibleToProject(page, projectId, effective_path_prefixes));
+        const readable = refs?.filter(page => wikiPageReadableByProject(page, projectId, effective_path_prefixes));
+        const pages = readable?.filter(page => page.status !== 'deprecated');
         // One page shape for both lists: resident and on-demand differ in how they reach a round,
         // not in what the owner can read about them. `machines` is the page's own frontmatter, null
         // when it names none (the same fact the brief's machine note carries).
@@ -2125,6 +2125,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           own_room_writable: vault.own_room_writable,
           write_path_prefixes: vault.write_path_prefixes,
           page_count: pages?.length ?? null, resident, on_demand_pages: onDemandPages,
+          deprecated_pages: (readable ?? []).filter(page => page.status === 'deprecated').map(contextPage),
           on_demand: pages ? onDemandPages.length : null,
           sync_error: vault.sync_error !== null, push_error: vault.push_error !== null,
         };

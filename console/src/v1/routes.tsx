@@ -23,6 +23,8 @@ const chunks = {
   work: () => import('./work/index.tsx'),
   inbox: () => import('./inbox/index.tsx'),
   wiki: () => import('./wiki/index.tsx'),
+  skills: () => import('./wiki/skills-page.tsx'),
+  legacy: () => import('./chat/legacy.tsx'),
   compute: () => import('./compute/index.tsx'),
   system: () => import('./system/index.tsx'),
   settings: () => import('./project-settings/index.tsx'),
@@ -31,6 +33,8 @@ const V1ChatPage = lazy(chunks.chat);
 const V1WorkPage = lazy(chunks.work);
 const V1InboxPage = lazy(chunks.inbox);
 const V1WikiPage = lazy(chunks.wiki);
+const SkillsPage = lazy(async () => ({ default: (await chunks.skills()).V1SkillsPage }));
+const LegacyConversation = lazy(chunks.legacy);
 const V1ProjectWikiRoomPage = lazy(async () => ({ default: (await chunks.wiki()).V1ProjectWikiRoomPage }));
 const V1ComputePage = lazy(chunks.compute);
 const V1SystemPage = lazy(chunks.system);
@@ -54,7 +58,7 @@ function prefetchRoute(client: QueryClient, href: string): void {
   if (view === 'work' || view === 'dispatch' || view === 'inbox') void client.prefetchQuery(tasksQuery);
   if (view === 'dispatch' || view === 'inbox') void client.prefetchQuery(overviewQuery);
   if (view === 'inbox') void client.prefetchQuery(approvalsQuery);
-  if (view === 'wiki') void client.prefetchQuery(wikiQuery);
+  if (area === 'wiki') void client.prefetchQuery(wikiQuery);
   if (view === 'compute') void client.prefetchQuery(accountsQuery);
   if (view === 'system' && encodedProject === 'settings') void client.prefetchQuery(settingsQuery);
   const task = searchParams.get('task') || searchParams.get('thread');
@@ -62,7 +66,7 @@ function prefetchRoute(client: QueryClient, href: string): void {
 }
 
 const VALID_AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
-const VALID_GLOBAL_TOP = new Set(['dispatch', 'inbox', 'wiki', 'compute', 'system']);
+const VALID_GLOBAL_TOP = new Set(['dispatch', 'inbox', 'wiki', 'skills', 'compute', 'system']);
 
 function LazySlot({ children }: { children: ReactNode }) {
   const { t } = useI18n();
@@ -104,6 +108,23 @@ function PreserveSearchRedirect({ to, extraParams }: { to: string; extraParams?:
   const location = useLocation();
   const search = extraParams ? mergeSearch(location.search, extraParams) : location.search;
   return <Navigate replace to={`${to}${search}`} />;
+}
+
+function LegacyListRedirect({ area }: { area: 'work' | 'decisions' }) {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const id = params.get('id');
+  const project = params.get('project');
+  params.delete('id');
+  params.delete('project');
+  if (id) params.set(area === 'work' ? 'task' : 'item', area === 'work' ? id : 'decision:' + id);
+  if (project) params.set('agent', project);
+  if (area === 'work' && params.get('show') === 'ended') {
+    params.delete('show');
+    params.set('history', '1');
+  }
+  if (area === 'decisions' && params.get('filter') === 'open') params.set('filter', 'decisions');
+  return <Navigate replace to={{ pathname: area === 'work' ? '/dispatch' : '/inbox', search: params.toString() }} />;
 }
 
 // Legacy `#/projects/:id/*` -> `#/agents/:id/{chat,work,files,wiki,settings}` preserving `?lead=`/`?file=`/etc.
@@ -213,18 +234,18 @@ export default function V1Routes() {
         <Route path="projects/:id" element={<LegacyProjectRedirect />} />
         <Route path="projects/:id/*" element={<LegacyProjectRedirect />} />
         <Route path="task/:id" element={<LegacyTaskRedirect />} />
-        <Route path="work" element={<PreserveSearchRedirect to="/dispatch" />} />
+        <Route path="work" element={<LegacyListRedirect area="work" />} />
         <Route path="work/:id" element={<LegacyTaskRedirect />} />
-        <Route path="decisions" element={<PreserveSearchRedirect to="/inbox" />} />
+        <Route path="decisions" element={<LegacyListRedirect area="decisions" />} />
         <Route path="machines" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'machines' }} />} />
         <Route path="accounts" element={<PreserveSearchRedirect to="/compute" />} />
-        <Route path="usage" element={<PreserveSearchRedirect to="/compute" />} />
+        <Route path="usage" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'usage' }} />} />
         <Route path="inbound" element={<PreserveSearchRedirect to="/system/channels" />} />
-        <Route path="skills" element={<PreserveSearchRedirect to="/wiki" />} />
+        <Route path="skills" element={<LazySlot><SkillsPage /></LazySlot>} />
         <Route path="roles" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'slots' }} />} />
         <Route path="settings/:place?" element={<LegacySettingsRedirect />} />
         <Route path="settings/:place/*" element={<LegacySettingsRedirect />} />
-        <Route path="legacy" element={<PreserveSearchRedirect to="/inbox" />} />
+        <Route path="legacy" element={<LazySlot><LegacyConversation /></LazySlot>} />
 
         <Route path="*" element={<Navigate replace to="/dispatch" />} />
       </Route>

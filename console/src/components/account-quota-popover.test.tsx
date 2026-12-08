@@ -35,12 +35,13 @@ function makeAccountsResponse(accounts: object[], machines: object[] = []): Hand
   };
 }
 
-test('degrades cleanly (renders nothing and no alert) when /api/accounts fails or returns empty', async () => {
-  const { container } = renderPopover((call) => {
+test('the permanent quota control reports a failed read inside its popover', async () => {
+  const { user } = renderPopover((call) => {
     if (call.path === '/api/accounts') throw refusal('未实现', 404);
     return undefined;
   });
-  await waitFor(() => expect(container.innerHTML).toBe(''));
+  await user.click(await screen.findByRole('button', { name: /账号额度/ }));
+  expect(await screen.findByText('未实现')).toBeVisible();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
@@ -115,7 +116,7 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   expect(within(dialog).getAllByRole('img', { name: '可用' })).toHaveLength(2);
   expect(within(dialog).getByText('剩 72%')).toBeInTheDocument();
   expect(within(dialog).getByText('剩 85%')).toBeInTheDocument();
-  expect(within(dialog).getByRole('link', { name: '管理全部账号 →' })).toHaveAttribute('href', '/accounts');
+  expect(within(dialog).getByRole('link', { name: '管理全部账号 →' })).toHaveAttribute('href', '/compute?tab=accounts');
 
   await user.click(within(dialog).getByRole('button', { name: '刷新 Codex 主力 额度' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'acc-codex' } }]));

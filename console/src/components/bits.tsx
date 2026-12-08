@@ -2,7 +2,7 @@
 // gray text, a value that can be copied, a section that folds, a list of rows, a pair of
 // label and value, and what a place says when it holds nothing.
 import { Check, ChevronRight, Copy, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { taskDotClasses, taskStateLabel } from '@shared/labels.ts';
 import { isTaskState } from '@shared/task-semantics.ts';
@@ -98,13 +98,9 @@ export function StatusDot({ state, className }: { state: string; className?: str
   );
 }
 
-// A project's own mark: the first character of its name on a tile whose hue is worked out
-// from the name, so a project is the same colour wherever it shows.
 export function ProjectMark({ name, className }: { name: string; className?: string }) {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360;
   return (
-    <span aria-hidden="true" style={{ '--hue': hash } as CSSProperties} className={cn('project-mark inline-flex size-5 flex-none items-center justify-center rounded-sm text-2xs leading-none font-semibold', className)}>
+    <span aria-hidden="true" className={cn('project-mark inline-flex size-5 flex-none items-center justify-center rounded-sm text-2xs leading-none font-semibold', className)}>
       {[...name.trim()][0]?.toUpperCase() ?? '·'}
     </span>
   );

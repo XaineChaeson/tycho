@@ -295,7 +295,7 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                     <CommandItem
                       key={item.id}
                       value={item.search}
-                      onSelect={go(`/wiki?skill=${encodeURIComponent(item.slug)}`)}
+                      onSelect={go(`/skills?skill=${encodeURIComponent(item.slug)}`)}
                     >
                       <Sparkles aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{item.title}</span>

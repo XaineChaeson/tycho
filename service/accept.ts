@@ -143,7 +143,7 @@ export interface Acceptor {
   accept(taskId: string, basis: string, ctx: Ctx, options?: { withoutReview?: boolean }): Promise<AcceptOutcome>;
   // Asking the machine again for a Task that was accepted while it was out of reach. Only
   // for a Task that is done: there is no release of one that was not accepted.
-  refetch(taskId: string): Promise<AcceptOutcome>;
+  refetch(taskId: string, runId?: string): Promise<AcceptOutcome>;
   // Taking a Task's latest round's artifacts over now, for a review to be bound to. A
   // machine that cannot be reached is a review that cannot be bound, said in its words.
   register(taskId: string): Promise<Registered>;
@@ -338,10 +338,13 @@ export function createAcceptor(options: {
       return { stored, problem };
     },
 
-    async refetch(taskId) {
+    async refetch(taskId, runId) {
       const task = ledger.getTask(taskId);
       if (task.state !== 'done') throw new InputError(`任务 ${taskId} 还没有验收，产物是在验收时取回的`);
-      const { stored, problem } = await take(ledger.listRuns(taskId).at(-1));
+      const runs = ledger.listRuns(taskId);
+      const run = runId === undefined ? runs.at(-1) : runs.find(item => item.id === runId);
+      if (runId !== undefined && run?.state !== 'ended') throw new InputError('所选轮次不属于这个任务或尚未结束');
+      const { stored, problem } = await take(run);
       return { stored, problem };
     },
 

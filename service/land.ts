@@ -249,9 +249,12 @@ export function createLandingTask(
   ledger: LandingWriteLedger,
   taskId: string,
   ctx: Ctx,
-  options?: { beforeQueue?: (created: TaskRow) => void; pr?: string },
+  options?: { beforeQueue?: (created: TaskRow) => void; pr?: string; expected?: { pr: string; commit: string } },
 ): CreateLandingResult {
   const { task, pr, commit } = resolveLandingTarget(ledger, taskId, options?.pr ? { pr: options.pr } : undefined);
+  if (options?.expected && (pr !== options.expected.pr || commit !== options.expected.commit)) {
+    throw new InputError('要合入的 PR 或提交已变化，请重新确认');
+  }
   if (task.project_id === null) throw new InputError('无项目的任务不能并入主线');
   const projectId = task.project_id;
   if (alreadyIntegratedCommit(ledger.listChanges({ taskId }), commit, pr)) {

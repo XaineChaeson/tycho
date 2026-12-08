@@ -1,20 +1,17 @@
-// Console v1 Wiki Workbench:
-// - Default export `V1WikiPage` (`#/v1/wiki`): Global shared + all agent private rooms.
-// - Named export `V1ProjectWikiRoomPage` (`#/v1/agents/:id/wiki`): Agent private room + context byte budget.
-// Both render the same 4 crisp `border-block-end` 1.5px ink Tabs: Docs, Audit Feed, Access & Grants, Lint & Remote.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Menu as MenuIcon, Plus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import type { WikiPage } from '@shared/wiki.ts';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { PAGE, projectsQuery, WIKI, wikiQuery } from '@/lib/queries';
+import { PAGE, projectCollaborationQuery, projectsQuery, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
 import { useV1MobileNav } from '../shell.tsx';
+import { KnowledgeNav } from './knowledge-nav.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';
 import { WikiContextBudgetBar } from './context-budget-bar.tsx';
@@ -190,13 +187,7 @@ function AddVaultDialog({
   );
 }
 
-function V1WikiWorkspace({
-  mode,
-  agentId,
-}: {
-  mode: 'global' | 'agent';
-  agentId?: string | null;
-}) {
+export default function V1WikiPage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
   const client = useQueryClient();
@@ -217,24 +208,14 @@ function V1WikiWorkspace({
     [agents],
   );
 
-  const currentAgent = agentId ? allProjects.find((p) => p.id === agentId) : undefined;
-  const currentLeads = useMemo(
-    () => (currentAgent?.leads ?? []).filter((l) => l.state !== 'retired'),
-    [currentAgent?.leads],
-  );
-
   const vaultParam = params.get('vault');
   const selectedVault: WikiVaultSummary | null = useMemo(() => {
     if (vaultParam) {
       const exact = vaults.find((v) => v.id === vaultParam);
       return exact ?? null;
     }
-    if (agentId) {
-      const granted = vaults.find((v) => v.grants.some((g) => g.project_id === agentId));
-      if (granted) return granted;
-    }
     return vaults.find((v) => v.is_default) ?? vaults[0] ?? null;
-  }, [vaultParam, vaults, agentId]);
+  }, [vaultParam, vaults]);
 
   const rawTab = params.get('tab');
   const activeTab: WikiTabId = rawTab === 'audit' || rawTab === 'access' || rawTab === 'patrol' ? rawTab : 'docs';
@@ -309,34 +290,24 @@ function V1WikiWorkspace({
   );
 
   return (
-    <div data-slot="v1-wiki-page" data-wiki-mode={mode} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
-      {/* Global mode owns the canonical 48px (`h-12`) top bar; Agent mode sits under V1AgentWorkspace's 48px bar with a crisp 40px sub-bar */}
+    <div data-slot="v1-wiki-page" data-wiki-mode="global" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
       <header
-        data-slot={mode === 'global' ? 'v1-topbar' : 'v1-wiki-subbar'}
-        className={cn(
-          'flex flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4',
-          mode === 'global' ? 'h-12' : 'h-10',
-        )}
+        data-slot="v1-topbar"
+        className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
       >
         <div className="flex h-full min-w-0 items-center gap-3">
-          {mode === 'global' ? (
-            <>
-              <button
-                type="button"
-                onClick={mobileNav.openDrawer}
-                aria-label={t('v1.shell.openNav')}
-                className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
-              >
-                <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
-              </button>
-              <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
-                {t('v1b3.wiki.title')}
-              </h1>
-              <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-section)]" />
-            </>
-          ) : null}
-
-          {tabBar}
+          <button
+            type="button"
+            onClick={mobileNav.openDrawer}
+            aria-label={t('v1.shell.openNav')}
+            className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
+          >
+            <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
+          </button>
+          <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+            {t('v1b3.wiki.title')}
+          </h1>
+          <KnowledgeNav />
         </div>
 
         <div className="flex flex-none items-center gap-2">
@@ -355,19 +326,14 @@ function V1WikiWorkspace({
             <span className="hidden text-xs text-[var(--fg-tertiary)] sm:inline">{selectedVault.name}</span>
           ) : null}
 
-          {mode === 'global' ? (
             <V1Button size="xs" variant="secondary" onClick={() => setAddVaultOpen(true)}>
               <Plus className="size-3" aria-hidden="true" />
               <span>{t('v1b3.wiki.addVaultBtn')}</span>
             </V1Button>
-          ) : null}
         </div>
       </header>
 
-      {/* Agent mode shows live context-preview byte budget strip */}
-      {mode === 'agent' && agentId ? (
-        <WikiContextBudgetBar key={agentId} vaultId={selectedVault?.id} agentId={agentId} leads={currentLeads} />
-      ) : null}
+      <div className="h-10 flex-none border-b border-[var(--border-subtle)] px-3">{tabBar}</div>
 
       {/* Main Workspace Body */}
       {(wikiError || pagesQuery.error) && <p role="alert" className="px-4 py-2 text-xs">{t((wikiError && wikiPage) || pagesQuery.data ? 'w2.stale' : 'w2.loadError')} · {String(wikiError || pagesQuery.error)}</p>}
@@ -380,12 +346,12 @@ function V1WikiWorkspace({
           icon={<BookOpen className="size-7" strokeWidth={1.4} />}
           title={t('v1b3.wiki.emptyVaultTitle')}
           description={t('v1b3.wiki.emptyVaultDesc')}
-          action={mode === 'global' ? (
+          action={(
             <V1Button size="sm" variant="primary" onClick={() => setAddVaultOpen(true)}>
               <Plus className="size-3.5" aria-hidden="true" />
               <span>{t('v1b3.wiki.addVaultBtn')}</span>
             </V1Button>
-          ) : undefined}
+          )}
           className="my-auto"
         />
       ) : activeTab === 'docs' ? (
@@ -394,25 +360,22 @@ function V1WikiWorkspace({
           pages={pagesQuery.data ?? []}
           selectedPageId={selectedPageId}
           commit={commit}
-          agentId={agentId}
           agentNames={agentNames}
           onSelectPage={(pageId) => updateParams({ page: pageId })}
         />
       ) : activeTab === 'audit' ? (
         <WikiAuditFeedPane
           vault={selectedVault}
-          agentId={agentId}
           agentNames={agentNames}
           onMutated={invalidateWiki}
         />
       ) : activeTab === 'access' ? (
         <WikiAccessPane
-          key={JSON.stringify([selectedVault.id, agentId])}
+          key={selectedVault.id}
           pages={pagesQuery.data}
           vault={selectedVault}
           agents={agents}
           agentNames={agentNames}
-          defaultAgentId={agentId}
           onMutated={invalidateWiki}
         />
       ) : (
@@ -436,10 +399,35 @@ function V1WikiWorkspace({
 }
 
 export function V1ProjectWikiRoomPage() {
-  const { agentId } = useV1Agent();
-  return <V1WikiWorkspace mode="agent" agentId={agentId} />;
-}
-
-export default function V1WikiPage() {
-  return <V1WikiWorkspace mode="global" />;
+  const { agentId, agent, leads } = useV1Agent();
+  const { t } = useI18n();
+  const [params, setParams] = useSearchParams();
+  const access = useQuery(projectCollaborationQuery(agentId));
+  const vaults = access.data?.wiki_vaults ?? [];
+  const vault = params.has('vault') ? vaults.find(v => v.id === params.get('vault'))
+    : vaults.find(v => v.is_default) ?? vaults[0];
+  const pages = useMemo(() => vault ? [...vault.resident, ...vault.on_demand_pages, ...(vault.deprecated_pages ?? [])] : [], [vault]);
+  const agentNames = useMemo(() => new Map([[agentId, agent?.name ?? '']]), [agentId, agent?.name]);
+  const setPage = (page: string) => {
+    const next = new URLSearchParams(params);
+    next.set('page', page);
+    setParams(next);
+  };
+  return <div data-slot="v1-wiki-page" data-wiki-mode="agent" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 text-xs">
+      {vaults.length > 1 ? <select aria-label={t('v1b3.wiki.vaultSelectAria')} value={vault?.id ?? ''}
+        onChange={e => setParams({vault:e.target.value})}>
+        {vaults.map(v => <option value={v.id} key={v.id}>{v.name}</option>)}
+      </select> : <span>{vault?.name}</span>}
+      <Link to="/wiki" className="text-[var(--fg-secondary)] hover:underline">{t('know.memory.manageGlobal')} ↗</Link>
+    </header>
+    <WikiContextBudgetBar key={agentId} vaultId={vault?.id} agentId={agentId} leads={leads} />
+    {access.error && <p role="alert" className="p-4 text-xs">{access.error.message}</p>}
+    {vault ? <>
+      {vault.page_count === null && <p role="status" className="px-4 py-2 text-xs">{t('know.memory.directoryUnavailable')}</p>}
+      <WikiDocsPane key={agentId + vault.id} vault={vault} pages={pages} selectedPageId={params.get('page')}
+        commit={params.get('commit') ?? vault.effective_commit} agentId={agentId} agentNames={agentNames} onSelectPage={setPage} />
+    </> : access.isPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p>
+      : !access.error && <V1Empty title={t(params.has('vault') ? 'w2.missing' : 'v1b3.wiki.emptyVaultTitle')} />}
+  </div>;
 }

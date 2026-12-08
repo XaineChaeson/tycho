@@ -145,13 +145,13 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     ['/#/decisions', /#\/inbox$/],
     ['/#/machines', /#\/compute\?tab=machines$/],
     ['/#/accounts', /#\/compute$/],
-    ['/#/usage', /#\/compute$/],
+    ['/#/usage', /#\/compute\?tab=usage$/],
     ['/#/inbound', /#\/system\/channels$/],
-    ['/#/skills', /#\/wiki$/],
+    ['/#/skills', /#\/skills$/],
     ['/#/roles', /#\/compute\?tab=slots$/],
     ['/#/settings/dispatch', /#\/compute\?tab=slots$/],
     ['/#/settings/quota.warnPercent', /#\/system\/settings\?setting=quota\.warnPercent$/],
-    ['/#/legacy', /#\/inbox$/],
+    ['/#/legacy', /#\/legacy$/],
   ];
 
   for (const [from, expected] of redirects) {

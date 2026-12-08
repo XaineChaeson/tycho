@@ -1,3 +1,4 @@
+import { TemporaryCleanup } from './temporary-cleanup';
 // Left Catalog Pane (`256px`, draggable `220–360px`, `--surface-subtle`).
 // Top 40px (`h-10`) search & grouping header aligns pixel-for-pixel with the center preview
 // toolbar and right properties header. Uses featherweight borderless filter tabs, muted icons,
@@ -454,6 +455,7 @@ export function FilesCatalogSidebar({
 
       {/* Sleek flush bottom upload bar (replaces bulky dashed box) */}
       <div className="flex flex-none flex-col gap-1 border-t border-[var(--border-subtle)] px-2.5 py-2">
+        {category === 'ephemeral' && <TemporaryCleanup projectId={projectId} count={ephemeralCount} onMutated={async () => { await onUploaded(); }} />}
         {uploadError ? (
           <p role="alert" className="text-[11px] text-[var(--state-failed)] wrap-anywhere">{uploadError}</p>
         ) : null}

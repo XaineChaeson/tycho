@@ -666,6 +666,7 @@ export const geminiAdapter: Adapter = {
   localIdentity: readGeminiLocalIdentity,
   installs: INSTALL_PLACES,
   resumable: true,
+  manualResumePrefix: 'agy --conversation',
   canRoute: true,
   // Measured on `agy 1.5.22` (`agy acp --stdio`, available since 1.5.0): a concurrent
   // `session/prompt` acquires the active turn lease (`Lease.Steer`), immediately settling the

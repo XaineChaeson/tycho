@@ -340,5 +340,18 @@
   "know.skills.machineOffline": "Offline",
   "know.skills.scopeGlobal": "Global",
   "know.catalog.skillRoundLoading": "Per-round loading",
-  "know.machine.localSkillsUnreported": "Waiting for the node to report its local skills."
+  "know.machine.localSkillsUnreported": "Waiting for the node to report its local skills.",
+  "know.memory.library": "Library",
+  "know.memory.skills": "Skills",
+  "know.memory.bindings": "Skills and scope",
+  "know.memory.sources": "Git sources",
+  "know.memory.manageGlobal": "Manage the global library",
+  "know.memory.directoryUnavailable": "The directory at this revision is unavailable.",
+  "know.memory.selectProjectHint": "Select at least one agent or choose global.",
+  "know.memory.scopeSelectedProjects": "Selected agents",
+  "know.memory.applicableProjects": "Agents",
+  "know.memory.effectiveAccess": "Access and frozen revision",
+  "know.memory.writable": "Writable shared paths",
+  "know.memory.noWrite": "None",
+  "know.memory.noAgents": "No agents yet."
 }
