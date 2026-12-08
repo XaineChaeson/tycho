@@ -326,3 +326,77 @@ test('switching to delegation tree groups agent hierarchy with Agent terminology
   expect(await screen.findByText('总控')).toBeInTheDocument();
   expect(screen.getByText('子任务拆解')).toBeInTheDocument();
 });
+
+test('dispatch surfaces Wave 2E breaker_open diagnostics callout, paused agent badge, and outbox unknown anomaly link', async () => {
+  const { user } = open('#/v1/dispatch', (call) => {
+    if (call.path === '/api/projects') {
+      return { projects: [{ ...agent('p1', '告警值守团队'), paused_at: '2026-12-08T00:00:00Z' }] };
+    }
+    if (call.path === '/api/tasks?top=1') {
+      return { tasks: [makeTask('t-brk', '熔断拦截中的队列任务', 'queued')], children: [] };
+    }
+    if (call.path === '/api/overview') {
+      return {
+        counts: { waiting: 0, moving: 0, ready: 0 },
+        approvals: [],
+        moving: [],
+        recent: [],
+        outbox: {
+          pending: 0,
+          given_up: 1,
+          failures: [{
+            id: 'ob-u1',
+            kind: 'breaker_open',
+            channel: 'wecom',
+            payload_json: JSON.stringify({ title: '熔断通知未确认' }),
+            error: 'send outcome indeterminate',
+            created_at: '2026-12-08T00:05:00Z',
+          }],
+        },
+        state: IDLE_STATE,
+      };
+    }
+    if (call.path === '/api/tasks/t-brk') {
+      return {
+        task: { ...makeTask('t-brk', '熔断拦截中的队列任务', 'queued'), goal: '目标' },
+        work: makeTask('t-brk', '熔断拦截中的队列任务', 'queued'),
+        children: [],
+        runs: [],
+        inputs: [],
+        approvals: [],
+        releases: { version: '0.2', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+      };
+    }
+    if (call.path === '/api/tasks/t-brk/dispatch-diagnostics') {
+      return {
+        as_of: '2026-12-08T00:05:00Z',
+        revision: 1,
+        tier: 'standard',
+        policy_source: 'global_slots',
+        blocked_by: 'breaker_open',
+        prediction: null,
+        registered_runs: [],
+        candidates: [],
+      };
+    }
+    if (call.path === '/api/accounts') return { accounts: [], executors: ['codex'], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
+    if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
+    if (call.path === '/api/quota') return { stale_ms: 60_000, logins: [] };
+    if (call.path === '/api/settings') return { settings: [], deployment: [], wecom: { secret_set: false }, router: IDLE_STATE.router };
+    return undefined;
+  });
+
+  // Top bar surfaces the Wave 2E-8 unconfirmed outbox anomaly linking to `#/v1/inbox?filter=outbox`.
+  const outboxPill = await screen.findByRole('link', { name: '1 通知未确认' });
+  expect(outboxPill).toHaveAttribute('href', '#/v1/inbox?filter=outbox');
+
+  // Queued row under a paused agent shows restrained `已暂停` badge.
+  expect(screen.getByText('已暂停')).toBeInTheDocument();
+
+  // Selecting the task renders the Wave 2E circuit breaker diagnostics callout without raw `breaker_open`.
+  await user.click(screen.getByRole('button', { name: /熔断拦截中的队列任务/ }));
+  const inspector = await screen.findByRole('complementary', { name: '派发诊断' });
+  expect(await within(inspector).findByText('熔断保护已触发')).toBeInTheDocument();
+  expect(within(inspector).getByText(/熔断已打开，冷却或复位后恢复派发/)).toBeInTheDocument();
+  expect(inspector.textContent).not.toContain('breaker_open');
+});

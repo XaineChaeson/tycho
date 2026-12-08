@@ -10,6 +10,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  AlertTriangle,
   Check,
   ExternalLink,
   FileDiff,
@@ -19,6 +20,7 @@ import {
   Pause,
   Play,
   Send,
+  ShieldAlert,
   Square,
   X,
 } from 'lucide-react';
@@ -32,7 +34,7 @@ import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
-import { PAGE, taskQuery, tasksQuery } from '@/lib/queries';
+import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { AccountsAndMachines, Run, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -63,6 +65,9 @@ const BLOCKED_REASON_KEYS: Record<string, string> = {
   busy: 'v1.dispatch.blocked.busy',
   no_candidate: 'v1.dispatch.blocked.no_candidate',
   paused: 'v1.dispatch.blocked.paused',
+  project_paused: 'v1.dispatch.blocked.project_paused',
+  breaker_open: 'v1.dispatch.blocked.breaker_open',
+  breaker_half_open_busy: 'v1.dispatch.blocked.breaker_half_open_busy',
   degraded: 'v1.dispatch.blocked.degraded',
   recovering: 'v1.dispatch.blocked.recovering',
   wake_at: 'v1.dispatch.blocked.wake_at',
@@ -205,7 +210,10 @@ export function V1WorkInspector({
     setActionError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: task.id });
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
+        taskId: task.id,
+        ...(task.project_id ? { projectId: task.project_id } : {}),
+      });
       await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
       setPendingAction(null);
     } catch (err) {
@@ -227,11 +235,8 @@ export function V1WorkInspector({
         await post(`/api/tasks/${encodeURIComponent(task.id)}/inputs`, { text });
       }
       setFollowUp('');
-      await Promise.all([
-        client.invalidateQueries({ queryKey: taskQuery(task.id).queryKey }),
-        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
-        client.invalidateQueries({ queryKey: [PAGE] }),
-      ]);
+      await invalidateDomains(client, ['tasks', 'overview'], { taskId: task.id });
+      await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
     } catch (err) {
       setFollowUpError(messageOf(err));
     } finally {
@@ -430,6 +435,32 @@ export function V1WorkInspector({
               </p>
             ) : diag ? (
               <>
+                {diag.blocked_by === 'breaker_open' || diag.blocked_by === 'breaker_half_open_busy' ? (
+                  <div
+                    role="status"
+                    data-slot="v1-work-diag-breaker-alert"
+                    className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]"
+                  >
+                    <ShieldAlert className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-semibold">{t('v1.dispatch.breakerCalloutTitle')}</span>
+                      <span>{t('v1.dispatch.breakerCalloutDesc')}</span>
+                    </div>
+                  </div>
+                ) : diag.blocked_by === 'paused' || diag.blocked_by === 'project_paused' ? (
+                  <div
+                    role="status"
+                    data-slot="v1-work-diag-paused-alert"
+                    className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2 text-xs text-[var(--state-waiting)]"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-semibold">{t('v1.dispatch.pausedCalloutTitle')}</span>
+                      <span>{t('v1.dispatch.pausedCalloutDesc')}</span>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <V1SectionLabel>{t('v1.dispatch.inspectorDiagSection')}</V1SectionLabel>
                   {diag.policy_source ? (

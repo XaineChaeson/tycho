@@ -4,12 +4,14 @@
 // section spacing (`gap-6`), and single ultra-fine 1px hairlines — zero nested box-in-box cards.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Check,
   ExternalLink,
   Maximize2,
   Minimize2,
   Pause,
   Play,
+  ShieldAlert,
   Square,
   X,
 } from 'lucide-react';
@@ -52,6 +54,9 @@ const BLOCKED_REASON_KEYS: Record<string, string> = {
   busy: 'v1.dispatch.blocked.busy',
   no_candidate: 'v1.dispatch.blocked.no_candidate',
   paused: 'v1.dispatch.blocked.paused',
+  project_paused: 'v1.dispatch.blocked.project_paused',
+  breaker_open: 'v1.dispatch.blocked.breaker_open',
+  breaker_half_open_busy: 'v1.dispatch.blocked.breaker_half_open_busy',
   degraded: 'v1.dispatch.blocked.degraded',
   recovering: 'v1.dispatch.blocked.recovering',
   wake_at: 'v1.dispatch.blocked.wake_at',
@@ -164,7 +169,10 @@ export function DispatchInspector({
     setActionError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(task.id)}/${pendingAction}`, {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: task.id });
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
+        taskId: task.id,
+        ...(task.project_id ? { projectId: task.project_id } : {}),
+      });
       await client.invalidateQueries({ queryKey: dispatchDiagnosticsQuery(task.id).queryKey });
       setPendingAction(null);
     } catch (err) {
@@ -385,6 +393,32 @@ export function DispatchInspector({
               </p>
             ) : diag ? (
               <>
+                {diag.blocked_by === 'breaker_open' || diag.blocked_by === 'breaker_half_open_busy' ? (
+                  <div
+                    role="status"
+                    data-slot="v1-diag-breaker-alert"
+                    className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]"
+                  >
+                    <ShieldAlert className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-semibold">{t('v1.dispatch.breakerCalloutTitle')}</span>
+                      <span>{t('v1.dispatch.breakerCalloutDesc')}</span>
+                    </div>
+                  </div>
+                ) : diag.blocked_by === 'paused' || diag.blocked_by === 'project_paused' ? (
+                  <div
+                    role="status"
+                    data-slot="v1-diag-paused-alert"
+                    className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2 text-xs text-[var(--state-waiting)]"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-semibold">{t('v1.dispatch.pausedCalloutTitle')}</span>
+                      <span>{t('v1.dispatch.pausedCalloutDesc')}</span>
+                    </div>
+                  </div>
+                ) : null}
+
                 {/* Split 2A: Next Placement Prediction vs Registered Runs — flat two-column editorial layout */}
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                   <div data-slot="v1-diag-prediction" className="flex min-w-0 flex-col gap-1.5">

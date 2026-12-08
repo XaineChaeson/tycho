@@ -62,6 +62,12 @@ export function InboxOutboxDetail({
           <V1Badge tone={uncertain ? 'waiting' : 'failed'}>
             {uncertain ? t('v1b3.inbox.outboxUncertainBadge') : t('v1b3.inbox.outboxFailedBadge')}
           </V1Badge>
+          {uncertain ? (
+            <V1Badge tone="waiting">{t('v1.inbox.outboxUnknownGuardBadge')}</V1Badge>
+          ) : null}
+          {parsed.isBreakerAlert ? (
+            <V1Badge tone="failed">{t('v1.inbox.outboxBreakerKind')}</V1Badge>
+          ) : null}
           <time
             dateTime={failure.first_failed_at ?? failure.created_at}
             title={fullTime(failure.first_failed_at ?? failure.created_at)}
@@ -87,9 +93,16 @@ export function InboxOutboxDetail({
       </header>
 
       {uncertain ? (
-        <div role="status" className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2.5 text-xs text-[var(--state-waiting)]">
+        <div
+          role="status"
+          data-slot="v1-outbox-unknown-guard"
+          className="flex items-start gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3 py-2.5 text-xs text-[var(--state-waiting)]"
+        >
           <AlertTriangle className="mt-0.5 size-3.5 flex-none" aria-hidden="true" />
-          <span>{t('v1b3.inbox.outboxUncertainHint')}</span>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-medium">{t('v1b3.inbox.outboxUncertainHint')}</span>
+            <span className="text-[11.5px] opacity-90">{t('v1.inbox.outboxUnknownProtection')}</span>
+          </div>
         </div>
       ) : null}
 
@@ -102,6 +115,29 @@ export function InboxOutboxDetail({
       <dl className="grid grid-cols-1 gap-3 border-b border-[var(--border-subtle)] pb-5 text-xs sm:grid-cols-[120px_1fr]">
         <dt className="text-[var(--fg-tertiary)]">{t('v1b3.inbox.outboxTargetLabel')}</dt>
         <dd className="text-[var(--fg-primary)] wrap-anywhere">{parsed.label}</dd>
+
+        {parsed.channel ? (
+          <>
+            <dt className="text-[var(--fg-tertiary)]">{t('v1.inbox.outboxChannelLabel')}</dt>
+            <dd className="font-mono text-[var(--fg-secondary)]">{parsed.channel}</dd>
+          </>
+        ) : null}
+
+        {parsed.deliveryTier ? (
+          <>
+            <dt className="text-[var(--fg-tertiary)]">{t('v1.inbox.outboxTierLabel')}</dt>
+            <dd className="text-[var(--fg-secondary)]">
+              {parsed.deliveryTier === 'interrupt' ? t('v1.inbox.outboxTierInterrupt') : t('v1.inbox.outboxTierDigest')}
+            </dd>
+          </>
+        ) : null}
+
+        {parsed.tries !== null ? (
+          <>
+            <dt className="text-[var(--fg-tertiary)]">{t('v1.inbox.outboxTriesLabel')}</dt>
+            <dd className="font-mono text-[var(--fg-secondary)] tabular-nums">{parsed.tries}</dd>
+          </>
+        ) : null}
 
         <dt className="text-[var(--fg-tertiary)]">{t('v1b3.inbox.outboxTimeLabel')}</dt>
         <dd className="font-mono text-[var(--fg-secondary)] tabular-nums">

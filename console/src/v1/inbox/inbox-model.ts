@@ -6,6 +6,7 @@ import {
 } from '@shared/task-semantics.ts';
 import type { Approval, Message, OutboxFailure, Task } from '@/lib/types';
 import { humanizeDisplayPath, isBareUlid, type V1Tone } from '../primitives.tsx';
+import type { OutboxFailureWithMeta } from '../types.ts';
 
 export type InboxItemKind = 'decision' | 'delivery' | 'outbox' | 'unassigned';
 
@@ -17,9 +18,9 @@ export type InboxSelection =
   | { kind: 'outbox'; id: string; failure: OutboxFailure }
   | { kind: 'unassigned'; id: string; message: Message };
 
-// Matches service/outbox.ts uncertain delivery markers.
+// Matches service/outbox.ts uncertain delivery markers (Wave 2E-8 `unknown` outcome).
 // i18n-ignore
-export const UNCERTAIN_DELIVERY_RE = /未确认|结果未知|uncertain|unknown/i;
+export const UNCERTAIN_DELIVERY_RE = /未确认|结果未知|uncertain|indeterminate|unknown/i;
 
 export function isUncertainDelivery(error: string | null | undefined): boolean {
   return Boolean(error && UNCERTAIN_DELIVERY_RE.test(error));
@@ -28,11 +29,18 @@ export function isUncertainDelivery(error: string | null | undefined): boolean {
 export interface ParsedOutboxPayload {
   taskId: string | null;
   label: string;
+  channel: string | null;
+  kind: string | null;
+  deliveryTier: 'interrupt' | 'digest' | null;
+  tries: number | null;
+  isBreakerAlert: boolean;
 }
 
 export function parseOutboxPayload(failure: OutboxFailure, fallbackLabel: string): ParsedOutboxPayload {
+  const extended = failure as OutboxFailureWithMeta;
   let taskId: string | null = null;
   let candidate = failure.task_title?.trim() || '';
+  let deliveryTier: 'interrupt' | 'digest' | null = null;
   try {
     const parsed = JSON.parse(failure.payload_json) as Record<string, unknown>;
     if (typeof parsed.task_id === 'string' && parsed.task_id.trim()) taskId = parsed.task_id.trim();
@@ -45,13 +53,24 @@ export function parseOutboxPayload(failure: OutboxFailure, fallbackLabel: string
     if (!candidate && typeof parsed.summary === 'string' && parsed.summary.trim()) {
       candidate = parsed.summary.trim();
     }
+    if (parsed.delivery_tier === 'interrupt' || parsed.delivery_tier === 'digest') {
+      deliveryTier = parsed.delivery_tier;
+    } else if (typeof parsed.batch_key === 'string' && parsed.batch_key.trim()) {
+      deliveryTier = 'digest';
+    }
   } catch {
     // Non-JSON payload falls back cleanly.
   }
   const clean = candidate ? humanizeDisplayPath(candidate) : '';
+  const kind = typeof extended.kind === 'string' && extended.kind.trim() ? extended.kind.trim() : null;
   return {
     taskId,
     label: clean && !isBareUlid(clean) ? clean : fallbackLabel,
+    channel: typeof extended.channel === 'string' && extended.channel.trim() ? extended.channel.trim() : null,
+    kind,
+    deliveryTier,
+    tries: typeof extended.tries === 'number' && Number.isFinite(extended.tries) ? extended.tries : null,
+    isBreakerAlert: kind === 'breaker_open',
   };
 }
 

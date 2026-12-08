@@ -34,7 +34,7 @@ import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
-import { accountsQuery, PAGE, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
+import { accountsQuery, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -306,10 +306,7 @@ export default function V1AgentWorkPage() {
   async function togglePin(task: Task): Promise<void> {
     try {
       await post(`/api/tasks/${encodeURIComponent(task.id)}/thread`, { pinned: !task.thread_pinned });
-      await Promise.all([
-        client.invalidateQueries({ queryKey: tasksQuery.queryKey }),
-        client.invalidateQueries({ queryKey: [PAGE] }),
-      ]);
+      await invalidateDomains(client, ['tasks', 'overview'], { taskId: task.id });
     } catch {
       // Ignore transient errors; user sees unchanged state.
     }
@@ -321,7 +318,10 @@ export default function V1AgentWorkPage() {
     setActionError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: confirmAction.task.id });
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
+        taskId: confirmAction.task.id,
+        projectId: agentId,
+      });
       setConfirmAction(null);
     } catch (err) {
       setActionError(messageOf(err));

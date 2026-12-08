@@ -176,6 +176,203 @@ try {
     replyText: '排期已同步：周三一个里程碑，唯一风险是登录页的改动。',
   });
 
+  // Phase B1 single-level vs two-level showcase seed (100% additive: preserves all existing
+  // `试跑` / `甲项目` smoke assertions and keeps `overview.counts.waiting === 1`).
+  const drainLeadInbox = (targetProjectId: string, targetLeadId: string | null): void => {
+    ledger.transaction(() => {
+      while (true) {
+        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
+        if (!taken) break;
+        ledger.finishMessage(taken.message.id, 'processed');
+      }
+    });
+  };
+
+  const seedSettledChat = (
+    targetProjectId: string,
+    targetLeadId: string | null,
+    externalId: string,
+    ownerText: string,
+    replyText: string,
+  ): void => {
+    ledger.transaction(() => {
+      const received = ledger.receiveMessage({
+        channel: 'console',
+        externalId,
+        actor: 'console',
+        text: ownerText,
+        projectId: targetProjectId,
+        ...(targetLeadId ? { leadId: targetLeadId } : {}),
+      });
+      while (true) {
+        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
+        if (!taken) break;
+        if (taken.message.id === received.id) {
+          ledger.writeOutbound({ channel: 'console', text: replyText, final: true, replyTo: taken.message.id });
+        }
+        ledger.finishMessage(taken.message.id, 'processed');
+      }
+    });
+  };
+
+  // Two-level orchestrated team #2: `cluster` (2 active sub-leads + 1 dormant sub-lead).
+  const clusterAgentId = ledger.createProject({ name: 'cluster', logins: [ownLogin.id, otherLogin.id] }, USER);
+  const clusterOfflineLead = ledger.createLead(clusterAgentId, {
+    name: '离线巡检',
+    charter: '定期巡检历史存储与清理策略',
+    dormant_after_days: 1,
+  }, USER);
+  const clusterOncallLead = ledger.createLead(clusterAgentId, {
+    name: '告警值守',
+    charter: '守护 GPU 节点健康、队列异常与熔断告警',
+    pinned: true,
+  }, USER);
+  const clusterScheduleLead = ledger.createLead(clusterAgentId, {
+    name: '实验调度',
+    charter: '编排批处理训练作业与弹性算力池',
+    pinned: true,
+  }, USER);
+
+  const clusterHeldTask = ledger.createTask({
+    projectId: clusterAgentId,
+    leadId: clusterOncallLead.id,
+    title: '核查 gpu-03 显存告警与熔断阈值',
+    goal: '核对 gpu-03 显存水位与熔断冷却配置，确认是否需要切换算力池。',
+    acceptance: '给出显存定位结论与恢复建议',
+    loginId: ownLogin.id,
+  }, USER);
+  ledger.queueTask(clusterHeldTask.id, USER);
+  ledger.holdTask(clusterHeldTask.id, '等待确认是否切换至备用弹性池', USER);
+
+  const clusterRunningTask = ledger.createTask({
+    projectId: clusterAgentId,
+    leadId: clusterScheduleLead.id,
+    title: '调优 Q4 因子批量回测队列',
+    goal: '按节点显存水位重排回测作业并发窗口，减少队列抖动。',
+    acceptance: '并发利用率提升且零 OOM',
+    loginId: ownLogin.id,
+  }, USER);
+  ledger.queueTask(clusterRunningTask.id, USER);
+  const clusterRunningRun = await launched(clusterRunningTask.id);
+  remote.runOf(clusterRunningRun.id).stdout = said('正在拉取最近 6 小时节点调度指标。')
+    + toolCall('cl-1', 'Read', { path: 'cluster/scheduler.toml' })
+    + toolDone('cl-1')
+    + toolCall('cl-2', 'Bash', { command: 'node scripts/check-queue-balance.ts' });
+
+  seedSettledChat(
+    clusterAgentId,
+    clusterOncallLead.id,
+    'demo-cluster-oncall-1',
+    '同步一下今天 GPU 池的健康状况和告警摘要。',
+    '当前 2 台常驻节点在线，主调度队列稳定；仅 `gpu-03` 在 11:40 触发一次显存水位预警，已挂起等待确认是否切到弹性算力池。',
+  );
+
+  // Two-level orchestrated team #1: `ty` (2 active sub-leads + 1 dormant sub-lead).
+  const tyAgentId = ledger.createProject({ name: 'ty', logins: [ownLogin.id, otherLogin.id] }, USER);
+  const tyReleaseLead = ledger.createLead(tyAgentId, {
+    name: '发布归档',
+    charter: '版本打包、回归校验与变更留档',
+    dormant_after_days: 1,
+  }, USER);
+  const tyFrontendLead = ledger.createLead(tyAgentId, {
+    name: '前端架构',
+    charter: '负责 Console v1 视觉语言、自适应侧栏与实时交互',
+    pinned: true,
+  }, USER);
+  const tyCoreLead = ledger.createLead(tyAgentId, {
+    name: '引擎核心',
+    charter: '负责账本迁移、调度槽位与 v7 执行隔离',
+    pinned: true,
+  }, USER);
+
+  seedSettledChat(
+    tyAgentId,
+    tyFrontendLead.id,
+    'demo-ty-frontend-1',
+    '把 Console v1 的自适应 1–2 层侧栏树落下来：单层助手不要箭头和多余缩进，双层团队展开后直接展示活跃分管并 1 键直达。',
+    '已按 `twenty × orca` 纯无彩色工艺收敛并开始推进：\n\n1. **单层直连助手（0 分管）**：保持 `28px` 清爽单行，零折叠箭头、零缩进占位；\n2. **双层团队智能体（≥1 分管）**：行首 `12px` 轻箭头，展开后用 `7%` 细竖线列出活跃分管（`26px` 行高 + 运行/待拍板计数），休眠分管折叠在尾部轻计数；\n3. **1 键直达与坐标高亮**：点击分管直接进入对应 `chat` 或 `work` 并携带 `?lead=`，侧栏精准高亮当前分管行。\n\n右侧实时工作线已同步挂载两项子任务进度，待验收项完成后即可合并。',
+  );
+
+  const tyReadyTask = ledger.createTask({
+    projectId: tyAgentId,
+    leadId: tyFrontendLead.id,
+    title: '校对暗浅纯无彩色对比度与 48px 基准线',
+    goal: '核验 Console v1 暗浅主题在 1440×900 下的对比度与顶栏 48px 对齐。',
+    acceptance: 'WCAG AA 达标且零横向溢出',
+    loginId: ownLogin.id,
+  }, USER);
+  ledger.queueTask(tyReadyTask.id, USER);
+  const tyReadyRun = await launched(tyReadyTask.id);
+  const tyReadyReceipt = {
+    status: 'done',
+    summary: '已完成暗浅两套无彩色阶梯与 `48px` 全站顶栏基准线核对，所有细线保持 `7%` 透明度。',
+    artifacts: [{ kind: 'commit', ref: 'f1a9c02' }],
+  };
+  Object.assign(remote.runOf(tyReadyRun.id), {
+    stdout: said('正在逐项检查 tokens.css 与 shell 顶栏高度。')
+      + toolCall('ty-r1', 'Read', { path: 'console/src/v1/tokens.css' })
+      + toolDone('ty-r1')
+      + line({
+        type: 'result',
+        is_error: false,
+        result: '对比度与基准线全部通过。\n\n```receipt\n' + JSON.stringify(tyReadyReceipt) + '\n```',
+        session_id: 'ty-frontend-ready',
+      }),
+    exit: 0,
+    pid_alive: false,
+    marked: false,
+    launcher_alive: false,
+  });
+  await until(() => ledger.getTask(tyReadyTask.id).state === 'ready', 'ty 前端待验收任务汇报');
+  // Mark the settled task notification processed so the stage's fake router does not echo a stub reply.
+  drainLeadInbox(tyAgentId, tyFrontendLead.id);
+
+  const tyFrontendRunning = ledger.createTask({
+    projectId: tyAgentId,
+    leadId: tyFrontendLead.id,
+    title: '实现自适应 1–2 层侧栏智能体树',
+    goal: '单层助手清爽零箭头，双层团队支持 7% 细竖线折叠展开与 1 键直达分管。',
+    acceptance: '单双层同屏清晰对照且通过单测',
+    loginId: ownLogin.id,
+  }, USER);
+  ledger.queueTask(tyFrontendRunning.id, USER);
+  const tyFrontendRunningRun = await launched(tyFrontendRunning.id);
+  remote.runOf(tyFrontendRunningRun.id).stdout = said('正在核对侧栏树折叠持久化与精确坐标高亮。')
+    + toolCall('ty-f1', 'Read', { path: 'console/src/v1/shell.tsx' })
+    + toolDone('ty-f1')
+    + toolCall('ty-f2', 'Grep', { pattern: 'smartLeadHref' })
+    + toolDone('ty-f2')
+    + toolCall('ty-f3', 'Bash', { command: 'npm --prefix console run test -- src/v1/__tests__/shell.test.tsx' });
+
+  const tyCoreRunning = ledger.createTask({
+    projectId: tyAgentId,
+    leadId: tyCoreLead.id,
+    title: '核验 v7 节点执行隔离探针与信任记录',
+    goal: '确认节点启动自检代次与主机外部隔离信任配置一致。',
+    acceptance: '隔离授权测试全绿',
+    loginId: ownLogin.id,
+  }, USER);
+  ledger.queueTask(tyCoreRunning.id, USER);
+  const tyCoreRunningRun = await launched(tyCoreRunning.id);
+  remote.runOf(tyCoreRunningRun.id).stdout = said('正在比对节点上报的启动代次与主机授信记录。')
+    + toolCall('ty-c1', 'Read', { path: 'service/execution-isolation.ts' })
+    + toolDone('ty-c1')
+    + toolCall('ty-c2', 'Bash', { command: 'node --test tests/execution-isolation.test.ts' });
+
+  // Transition the two unpinned dormant leads cleanly via the canonical ledger sweep.
+  ledger.dormantSweepLeads(new Date(Date.now() + 2 * 86_400_000));
+
+  // Single-level direct personal agent (0 leads): created last so it sits at the very top of
+  // the Agents list, immediately contrasting with the expanded two-level `ty` & `cluster` teams.
+  const directAgentId = ledger.createProject({ name: '养生小天才', logins: [ownLogin.id] }, USER);
+  seedSettledChat(
+    directAgentId,
+    null,
+    'demo-wellness-1',
+    '帮我安排今天下午的护眼和颈椎放松节奏，顺便提醒喝水。',
+    '已按你的下午专注时段排好三组轻提醒：\n\n- **14:30** 补水 250 ml，远眺窗外 20 秒\n- **16:00** 颈肩后缩与胸椎伸展 2 分钟\n- **17:30** 起身活动手腕与下背，准备收尾',
+  );
+
   console.log(JSON.stringify({
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
@@ -186,6 +383,17 @@ try {
     running: running.id,
     long: long.id,
     composer,
+    demo: {
+      directAgentId,
+      tyAgentId,
+      tyFrontendLeadId: tyFrontendLead.id,
+      tyCoreLeadId: tyCoreLead.id,
+      tyReleaseLeadId: tyReleaseLead.id,
+      clusterAgentId,
+      clusterOncallLeadId: clusterOncallLead.id,
+      clusterScheduleLeadId: clusterScheduleLead.id,
+      clusterOfflineLeadId: clusterOfflineLead.id,
+    },
   }));} catch (error) {
   console.error(error);
   await service.stop();

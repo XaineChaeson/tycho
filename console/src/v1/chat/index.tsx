@@ -12,7 +12,7 @@
 //   and `本轮产出` files), plus on-demand `V1WorkInspector` when clicking a task receipt,
 //   strictly preserving center pane width >= 420px.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleHelp, Play, RotateCcw } from 'lucide-react';
+import { CircleHelp, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
@@ -27,7 +27,8 @@ import { accountsQuery, approvalsQuery, PAGE, projectTeamQuery, stateQuery, task
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import type { Conversation, Message, Task } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { V1Button, V1ConfirmDialog } from '../primitives.tsx';
+import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives.tsx';
+import type { ProjectLeadRuntime } from '../types.ts';
 import { V1WorkInspector, type WorkInspectorTab } from '../work/inspector.tsx';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
 import { V1ChatComposer } from './composer.tsx';
@@ -124,8 +125,8 @@ export default function V1AgentChatPage() {
     [teamRes.data?.leads],
   );
   const rootRuntime = teamRes.data?.root ?? null;
-  const activeLead = useMemo(
-    () => (activeLeadId ? (teamRes.data?.leads ?? []).find((l) => l.id === activeLeadId) ?? null : null),
+  const activeLead = useMemo<ProjectLeadRuntime | null>(
+    () => (activeLeadId ? ((teamRes.data?.leads ?? []).find((l) => l.id === activeLeadId) as ProjectLeadRuntime | undefined) ?? null : null),
     [teamRes.data?.leads, activeLeadId],
   );
 
@@ -425,6 +426,17 @@ export default function V1AgentChatPage() {
               </p>
             ) : null}
 
+            {activeLead?.paused_at != null && activeLead.state !== 'retired' ? (
+              <div
+                role="status"
+                data-slot="v1-chat-lead-paused"
+                className="mb-4 flex items-center gap-2 rounded-[var(--radius-v1-md)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3.5 py-2.5 text-xs text-[var(--state-waiting)]"
+              >
+                <Pause className="size-3.5 flex-none" aria-hidden="true" />
+                <span>{t('v1.chat.leadPausedNotice', { name: activeLead.name })}</span>
+              </div>
+            ) : null}
+
             {activeLead?.state === 'dormant' ? (
               <div className="mb-4 flex items-center justify-between gap-3 rounded-[var(--radius-v1-md)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3.5 py-2.5 text-xs text-[var(--state-waiting)]">
                 <span>{t('v1.chat.leadDormantNotice', { name: activeLead.name })}</span>
@@ -492,9 +504,16 @@ export default function V1AgentChatPage() {
             {writable && fatalRouterError ? (
               <div className="mx-auto w-full max-w-[74ch] flex-none px-5 pt-2">
                 <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-md)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3.5 py-2 text-xs text-[var(--state-failed)]">
-                  <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    {/* i18n-ignore */}
+                    {/breaker_open|BREAKER_OPEN|熔断/i.test(fatalRouterError) ? (
+                      <V1Badge tone="failed">
+                        <ShieldAlert className="size-3" aria-hidden="true" />
+                        <span>{t('v1.chat.breakerNoticeBadge')}</span>
+                      </V1Badge>
+                    ) : null}
                     <span className="font-semibold">{t('v1.chat.routerStoppedTitle')}</span>
-                    <span className="ml-2 wrap-anywhere">{fatalRouterError}</span>
+                    <span className="wrap-anywhere">{fatalRouterError}</span>
                   </div>
                   <div className="flex flex-none items-center gap-2">
                     <V1Button
