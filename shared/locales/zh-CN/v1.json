@@ -4,7 +4,7 @@
   "w2.shell.uncategorized": "未分类",
   "w2.inbox.reason": "放弃原因（可选）",
   "w2.inbox.record": "将记录：{reason}",
-  "w2.inbox.noReason": "未填写原因",
+  "w2.inbox.noReason": "主人放弃",
   "w2.inbox.recommended": "采用推荐并提交",
   "w2.stale": "刷新失败，显示上次读取的内容",
   "w2.loadError": "读取失败",

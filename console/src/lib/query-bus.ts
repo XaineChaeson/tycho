@@ -10,6 +10,7 @@ import {
   PAGE,
   projectsQuery,
   settingsQuery,
+  sidebarProjectsQuery,
   SKILLS,
   stateQuery,
   taskQuery,
@@ -71,7 +72,7 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
       return ['project-files', 'v1-file-catalog'].map((name) => projectKey(name, scope));
     case 'tasks':
       return [
-        tasksQuery.queryKey, ...endedTaskKeys(scope),
+        tasksQuery.queryKey, sidebarProjectsQuery.queryKey, ...endedTaskKeys(scope),
         scope.taskId ? taskQuery(scope.taskId).queryKey : [PAGE, 'task'],
         scope.taskId ? [PAGE, 'v1-dispatch-diagnostics', scope.taskId] : [PAGE, 'v1-dispatch-diagnostics'],
         projectKey('v1-file-catalog', scope), projectKey('composer-references', scope),
@@ -84,8 +85,8 @@ function keysForDomain(domain: QueryDomain, scope: InvalidateScope): QueryKey[] 
       // A Worker's Task card also lives in the Task page read: the same decision is a fact
       // of one Task, so a scoped approval invalidation takes that one Task read with it.
       return scope.taskId
-        ? [approvalsQuery.queryKey, taskQuery(scope.taskId).queryKey]
-        : [approvalsQuery.queryKey];
+        ? [approvalsQuery.queryKey, sidebarProjectsQuery.queryKey, taskQuery(scope.taskId).queryKey]
+        : [approvalsQuery.queryKey, sidebarProjectsQuery.queryKey];
     case 'accounts':
       return [accountsQuery.queryKey, accountsOnlyQuery.queryKey, QUOTA_QUERY_KEY];
     case 'machines':

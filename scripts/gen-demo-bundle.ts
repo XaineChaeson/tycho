@@ -519,10 +519,11 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const reqMsg = ledger.receiveMessage({
       channel: 'console',
       externalId: 'demo-msg-root',
-      actor: 'owner',
+      actor: 'console',
       text: '排查 EU 集群 Webhook 重试抖动问题，修复退避上限溢出并补齐单测，完成后安排跨模型独立审阅。',
       projectId: p1,
     });
+    if (ledger.takeNextTurn(p1)?.message.id !== reqMsg.id) throw new Error('Demo owner message was not taken');
 
     const tc1 = 'demo-call-1';
     ledger.startRouterCall({
@@ -920,6 +921,12 @@ status: draft
         },
         output_survey_pending: true });
     }
+    ledger.writeOutbound({
+      channel: 'console', final: true, replyTo: reqMsg.id,
+      text: '退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。你可以打开任务查看交付，也可以去决策看板处理等待确认的事项。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。',
+    });
+    ledger.finishMessage(reqMsg.id, 'processed');
+
     const seedMap: Record<string, unknown> = {};
     // Use the Console's three supported windows against the isolated ledger. Keep the
     // service timestamps so the offline panel displays when the sample was captured.
@@ -1053,9 +1060,14 @@ status: draft
       return seedMap[path];
     }
 
+    await snapshot('/api/tasks/ended?limit=50');
     for (const project of [p1, p2, p3]) {
       const prefix = `/api/projects/${project}`;
       const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
+      for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
+        const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';
+        await snapshot(`/api/tasks/ended?limit=50&project=${project}${scope}`);
+      }
       for (const lead of [null, ...leads.map(({ id }) => id)]) {
         const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';
         const metaPath = `${prefix}/conversation?meta_only=1`;
@@ -1080,9 +1092,7 @@ status: draft
       }
     }
     await snapshot(`/api/messages/${reqMsg.id}/changes`);
-    const trajectoryPath = `/api/messages/${reqMsg.id}/trajectory`;
-    const trajectory = await apiGet(trajectoryPath);
-    if (trajectory !== null) seedMap[trajectoryPath] = trajectory;
+    await snapshot(`/api/messages/${reqMsg.id}/trajectory`);
 
     // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
     const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;
@@ -1167,40 +1177,6 @@ status: draft
       statePage.demo = true;
       const router = (statePage.router as Record<string, unknown> | undefined) ?? {};
       statePage.router = { ...router, alive: true };
-    }
-
-    // Replace the test router’s prompt echoes with the demo conversation in each API projection.
-    const conv1 = seedMap[`/api/projects/${p1}/conversation`] as { segment: string | null };
-    const replyMsg = {
-      id: '01J9RM0001REPLY00000000001',
-      created_at: now,
-      direction: 'out',
-      channel: 'console',
-      external_id: `reply:${reqMsg.id}`,
-      actor: 'router',
-      text: '退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。你可以打开任务查看交付，也可以去决策看板处理等待确认的事项。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。',
-      state: 'processed',
-      final: 1,
-      project_id: p1,
-      segment_id: conv1?.segment ?? null,
-    };
-    const requestRow = ledger.getMessage(reqMsg.id);
-    for (const k of [`/api/projects/${p1}/conversation`, `/api/messages?project=${p1}&limit=50`, '/api/messages?limit=50', ...(conv1?.segment ? [`/api/messages?segment=${conv1.segment}&limit=50`] : [])]) {
-      const box = seedMap[k] as { messages?: Record<string, unknown>[]; messages_total?: number } | undefined;
-      if (box?.messages) {
-        const originalCount = box.messages.length;
-        box.messages = box.messages.filter((m) => m.direction !== 'out' || !String(m.text).startsWith('回复：'));
-        if (!box.messages.some((m) => m.id === reqMsg.id)) {
-          box.messages.unshift({ ...requestRow, state: 'processed', segment_id: conv1?.segment ?? null });
-        }
-        box.messages.push(replyMsg);
-        if (box.messages_total !== undefined) box.messages_total += box.messages.length - originalCount;
-      }
-    }
-
-    const conv3 = seedMap[`/api/projects/${p3}/conversation`] as { segment?: string } | undefined;
-    if (conv3?.segment) {
-      seedMap[`/api/messages?segment=${conv3.segment}&limit=50`] = await apiGet(`/api/messages?segment=${conv3.segment}&limit=50`);
     }
 
     return { projectId: p1, workId: work.id, seedMap };
@@ -1736,7 +1712,23 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         return report ? jsonRes(report) : jsonRes({ error: 'No demo sample for this window' }, 404);
       }
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
-      if (parsed.pathname.endsWith('/conversation') || parsed.pathname.endsWith('/file-catalog')
+      if (parsed.pathname === '/api/tasks/ended' && parsed.searchParams.has('q')) {
+        const scope = new URLSearchParams(parsed.searchParams);
+        const words = scope.get('q').trim().toLowerCase();
+        scope.delete('q');
+        const page = db[parsed.pathname + '?' + scope];
+        if (!page || page.next) return jsonRes({ error: 'History unavailable for this offline filter' }, 404);
+        const works = page.works.filter(task => task.title.toLowerCase().includes(words) || task.id.toLowerCase() === words);
+        const parents = new Map(page.children.map(task => [task.id, task.parent_id]));
+        const matched = new Set(works.map(task => task.id));
+        const children = page.children.filter(task => {
+          let parent = task.parent_id;
+          while (parent && !matched.has(parent)) parent = parents.get(parent);
+          return Boolean(parent);
+        });
+        return jsonRes({ works, children, total: works.length, next: null });
+      }
+      if ((parsed.pathname === '/api/tasks/ended' && parsed.search) || parsed.pathname.endsWith('/conversation') || parsed.pathname.endsWith('/file-catalog')
           || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory')
           || (parsed.pathname.endsWith('/page') && parsed.searchParams.has('commit'))) {
         return jsonRes({ error: 'This view is unavailable in the offline demo' }, 404);

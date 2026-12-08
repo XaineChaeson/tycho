@@ -4,7 +4,7 @@
   "w2.shell.uncategorized": "Uncategorized",
   "w2.inbox.reason": "Reason for abandoning (optional)",
   "w2.inbox.record": "Will record: {reason}",
-  "w2.inbox.noReason": "No reason supplied",
+  "w2.inbox.noReason": "Abandoned by owner",
   "w2.inbox.recommended": "Submit recommended answers",
   "w2.stale": "Refresh failed. Showing the previous result",
   "w2.loadError": "Could not load",

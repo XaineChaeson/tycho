@@ -110,6 +110,17 @@ test('real workspaces keep every task, file, conversation and action reachable a
       await expect(receipt).toBeVisible();
     }
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/#/inbox?filter=delivery');
+    const delivery = page.locator('[data-inbox-group="delivery"]').getByRole('button', { name: /48px/ });
+    await delivery.click();
+    const inboxSheet = page.locator('dialog[data-slot="task-detail-sheet"]');
+    await expect(inboxSheet.getByRole('button', { name: '放弃任务' })).toBeVisible();
+    await expect(inboxSheet.getByLabel('返工说明')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(inboxSheet).toHaveCount(0);
+    await expect(delivery).toBeFocused();
+
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/#/agents/${historyId}/work?task=${reportId}`);

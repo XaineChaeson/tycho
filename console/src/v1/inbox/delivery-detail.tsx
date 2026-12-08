@@ -150,7 +150,7 @@ export function InboxDeliveryDetail({
     setError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(currentTask.id)}/abandon`, {
-        reason: abandonReason.trim(),
+        reason: abandonReason.trim() || t('w2.inbox.noReason'),
       });
       setConfirmAbandonOpen(false);
       await refresh();

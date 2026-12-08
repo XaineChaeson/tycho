@@ -196,7 +196,7 @@ export function InboxDecisionDetail({
   async function handleAbandonTask(): Promise<void> {
     if (!card.task_id) return;
     await runGuarded(async () => {
-      await post(`/api/tasks/${encodeURIComponent(card.task_id!)}/abandon`, { reason: abandonReason.trim() });
+      await post(`/api/tasks/${encodeURIComponent(card.task_id!)}/abandon`, { reason: abandonReason.trim() || t('w2.inbox.noReason') });
       setConfirmAbandonOpen(false);
     });
   }

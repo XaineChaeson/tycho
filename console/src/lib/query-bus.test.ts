@@ -4,7 +4,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { expect, test, vi } from 'vitest';
 import { collectDomainQueryKeys, invalidateDomains } from './query-bus';
-import { PAGE, accountsOnlyQuery, accountsQuery } from './queries';
+import { PAGE, accountsOnlyQuery, accountsQuery, sidebarProjectsQuery } from './queries';
 
 test('a key already under another collected key is not collected a second time', () => {
   // `allPage` is `[PAGE]`, which by prefix covers every `[PAGE, ...]` read.
@@ -23,8 +23,9 @@ test('a key already under another collected key is not collected a second time',
 });
 
 test('a scoped approval invalidation takes the one Task read with it', () => {
-  expect(collectDomainQueryKeys(['approvals'])).toEqual([['approvals']]);
-  expect(collectDomainQueryKeys(['approvals'], { taskId: 't1' })).toEqual([['approvals'], [PAGE, 'task', 't1']]);
+  expect(collectDomainQueryKeys(['tasks'])).toContainEqual(sidebarProjectsQuery.queryKey);
+  expect(collectDomainQueryKeys(['approvals'])).toEqual([['approvals'], sidebarProjectsQuery.queryKey]);
+  expect(collectDomainQueryKeys(['approvals'], { taskId: 't1' })).toEqual([['approvals'], sidebarProjectsQuery.queryKey, [PAGE, 'task', 't1']]);
 });
 
 test('one burst asks each read once, and never one already inside another', async () => {

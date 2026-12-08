@@ -292,6 +292,7 @@ test('delivery detail exposes artifact preview link and supports rework with opt
   const dialog = screen.getByRole('dialog');
   const reason = within(dialog).getByRole('textbox', { name: '放弃原因（可选）' });
   expect(reason).toHaveValue('');
+  expect(within(dialog).getByText('将记录：主人放弃')).toBeInTheDocument();
   await user.type(reason, '需求已撤回');
   expect(within(dialog).getByText('将记录：需求已撤回')).toBeInTheDocument();
   expect(dialog).not.toHaveTextContent('补充第 3 节图表来源');

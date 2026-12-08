@@ -40,7 +40,7 @@ import {
   V1StatusGlyph,
 } from '../primitives.tsx';
 import { useV1MobileNav } from '../shell.tsx';
-import { TaskDetailPane } from '../task-detail-pane.tsx';
+import { DetailSurface } from '../task-detail-pane.tsx';
 import { InboxDecisionDetail } from './decision-detail.tsx';
 import { InboxDeliveryDetail } from './delivery-detail.tsx';
 import {
@@ -105,7 +105,6 @@ export default function V1InboxPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const workspace = useRef<HTMLDivElement>(null);
-  const detailDialog = useRef<HTMLDialogElement>(null);
   const [compact, setCompact] = useState(false);
   useLayoutEffect(() => {
     const el = workspace.current;
@@ -247,13 +246,6 @@ export default function V1InboxPage() {
   }, [selectedParam, orderedItems, allApprovals, approvals, overview?.recent_decisions]);
 
   const modalItem = compact && !!selectedParam;
-  useEffect(() => {
-    const dialog = detailDialog.current;
-    if (!dialog || !modalItem) return;
-    dialog.showModal();
-    return () => dialog.close();
-  }, [modalItem, selectedItem?.kind]);
-
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
     if (!value || value === 'all') next.delete(key);
@@ -704,11 +696,16 @@ export default function V1InboxPage() {
           {detail}
 
         </section>}
-        {modalItem && selectedItem?.kind === 'delivery' && <TaskDetailPane sheet key={selectedItem.id} taskId={selectedItem.id} taskSummary={selectedItem.task} onClose={() => updateParam('item', null)} />}
-        {modalItem && selectedItem?.kind !== 'delivery' && <dialog ref={detailDialog} onCancel={() => updateParam('item', null)} className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none bg-[var(--surface-primary)] p-0 text-[var(--fg-primary)]" aria-label={t('v1b3.inbox.title')}>
-          <div className="sticky top-0 flex h-12 justify-end border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2"><V1Button onClick={() => updateParam('item', null)}>{t('common.close')}</V1Button></div>
-          {detail}
-        </dialog>}
+        {modalItem && (
+          <DetailSurface sheet key={selectedParam.id} title={t('v1b3.inbox.title')}
+            taskId={selectedItem?.kind === 'delivery' ? selectedItem.id : undefined}
+            onClose={() => updateParam('item', null)}>
+            <div className="sticky top-0 z-10 flex h-12 justify-end border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2">
+              <V1Button onClick={() => updateParam('item', null)}>{t('common.close')}</V1Button>
+            </div>
+            {detail}
+          </DetailSurface>
+        )}
       </div>
     </div>
   );

@@ -14,7 +14,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { canContinueTaskState, isTaskInReview } from '@shared/task-semantics.ts';
@@ -149,8 +149,21 @@ interface DetailProps {
 }
 
 export function TaskDetailPane(props: DetailProps) {
-  const { sheet, taskId, onClose } = props;
   const { t } = useI18n();
+  return (
+    <DetailSurface taskId={props.taskId} sheet={props.sheet} title={t('v1.work.inspectorTabsAria')} onClose={props.onClose}>
+      <Detail key={props.taskId} {...props} />
+    </DetailSurface>
+  );
+}
+
+export function DetailSurface({ sheet, taskId, title, onClose, children }: {
+  sheet?: boolean;
+  taskId?: string;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const opener = document.activeElement;
@@ -167,12 +180,11 @@ export function TaskDetailPane(props: DetailProps) {
       row?.scrollIntoView?.({ block: 'nearest' });
     };
   }, [sheet, taskId]);
-  const content = <Detail key={taskId} {...props} />;
   return sheet ? (
     <dialog
       data-slot="task-detail-sheet"
       ref={dialog}
-      aria-label={t('v1.work.inspectorTabsAria')}
+      aria-label={title}
       onCancel={event => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
@@ -180,9 +192,9 @@ export function TaskDetailPane(props: DetailProps) {
       }}
       className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none border-0 bg-[var(--surface-primary)] p-0 text-[var(--fg-primary)]"
     >
-      {content}
+      {children}
     </dialog>
-  ) : content;
+  ) : children;
 }
 
 function Detail({

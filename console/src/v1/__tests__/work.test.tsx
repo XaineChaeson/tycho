@@ -160,7 +160,7 @@ test('Agent Worklines switches across Live List / Delegation Tree / Timeline, gr
   expect(memberGroup).not.toBeNull();
   expect(within(memberGroup).getByRole('button', { name: '全部' })).toBeInTheDocument();
   expect(within(memberGroup).getByRole('button', { name: '主智能体' })).toBeInTheDocument();
-  expect(within(memberGroup).getByRole('button', { name: '前端分管' })).toBeInTheDocument();
+  expect(await within(memberGroup).findByRole('button', { name: '前端分管' })).toBeInTheDocument();
 
   // Trigger.dev non-jumping live refresh buffers brand-new workline behind pill.
   tasks = [
@@ -200,7 +200,6 @@ test('history stays collapsed until searched and reports stay bound to the selec
   const task = makeWorkTask('archive', '巡检记录 53', 'done', { resumable: true });
   const tasks = Array.from({ length: 53 }, (_, i) => i === 52 ? task : { ...task, id: 'old-' + i, title: '巡检记录 ' + i });
   const { user, reads } = open('#/agents/p1/work', ({ path }) => {
-    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [], leads: [] }] };
     if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
     if (path === '/api/tasks?top=1') return { tasks, children: [] };
     if (path === '/api/tasks/archive') return { task, runs: ['old', 'new'].map(id => ({
