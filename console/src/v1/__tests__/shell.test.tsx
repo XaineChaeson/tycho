@@ -370,7 +370,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   // 3. 1-click sub-lead navigation from Dispatch lands in `chat?lead=l-fe` and highlights ONLY the sub-lead row.
   await user.click(feLeadLink);
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/chat?lead=l-fe'));
-  expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page'));
   expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).not.toHaveAttribute('aria-current', 'page');
 
   // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
@@ -380,14 +380,15 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   );
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-fe'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
-  expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core');
+  // The URL changes before React commits the sidebar links for the new workspace.
+  await waitFor(() => expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core'));
   await user.click(coreLeadLink);
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-core'));
-  expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page'));
 
   await user.click(within(tyGroup).getByRole('link', { name: /^ty$/ }));
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
-  expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page'));
   expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).not.toHaveAttribute('aria-current', 'page');
 
   // Verify smartLeadHref directly across tabs.
