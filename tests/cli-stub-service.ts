@@ -77,6 +77,11 @@ const doctor = process.env.STUB_DOCTOR ?? JSON.stringify([{ id: 'router', level:
 
 const factSequence = JSON.parse(process.env.STUB_FACTS_SEQUENCE ?? '[]') as Record<string, unknown>[];
 let releaseChecks = 0;
+const coreResponses = new Map<string, object>([
+  ['/api/messages', { messages: [] }],
+  ['/api/tasks', { tasks: [] }],
+  ['/api/overview', { counts: {} }],
+]);
 
 const server = createServer((request, response) => {
   const route = `${request.method} ${request.url}`;
@@ -187,7 +192,8 @@ const server = createServer((request, response) => {
     return;
   }
   // What the console reads on every page, also behind the sign-in.
-  if (request.method === 'GET' && ['/api/messages?limit=1', '/api/tasks', '/api/overview'].includes(request.url ?? '')) {
+  const coreResponse = coreResponses.get(url.split('?')[0]);
+  if (request.method === 'GET' && coreResponse) {
     if (!signedIn) {
       response.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"需要登录"}');
       return;
@@ -196,9 +202,10 @@ const server = createServer((request, response) => {
       response.writeHead(500).end('读不了');
       return;
     }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ stub: request.url }));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(coreResponse));
     return;
-  }  // A service that does not say who it is: one from before it could, or one that hangs.
+  }
+  // A service that does not say who it is: one from before it could, or one that hangs.
   if (route === 'GET /api/instance' && !process.env.STUB_NO_IDENTITY) {
     const { port } = server.address() as { port: number };
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...identity, port, host: '127.0.0.1', data_dir: dataDir }));
