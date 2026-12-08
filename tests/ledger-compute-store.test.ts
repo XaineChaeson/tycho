@@ -131,7 +131,9 @@ for (const mode of ['memory', 'file'] as const) {
     assert.ok(store.readInstance('another'));
     const newer = { ...instance, revision: 8 };
     store.writeInstance(newer);
-    assert.throws(() => store.settleOperation(parked, confirmed), { code: 'REVISION_CONFLICT' });
+    for (const state of ['confirmed', 'refused'] as const) {
+      assert.throws(() => store.settleOperation({ ...parked, revision: newer.revision + 1 }, { ...confirmed, state }), { code: 'REVISION_CONFLICT' });
+    }
     assert.deepEqual(store.readInstance('res'), newer);
     assert.deepEqual(store.readOperation('op'), queued);
     store.writeInstance(instance);

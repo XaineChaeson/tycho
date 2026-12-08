@@ -636,7 +636,7 @@ test('markIdle restarts the clock the park gate reads', async () => {
 // 6. Wake against sleep: cancellation, reconciliation and merging
 // ---------------------------------------------------------------------------
 
-test('a demand cancels a sleep that was never sent and reports the resource as already awake', async () => {
+test('a demand reads provider status after a crash with an unacknowledged sleep', async () => {
   const provider = fakeProvider();
   const fix = fixture({ provider });
   register(fix);
@@ -647,14 +647,13 @@ test('a demand cancels a sleep that was never sent and reports the resource as a
   // The sleeping process died: a fresh engine no longer has that attempt in flight.
   provider.gate = null;
 
+  provider.statusOutcome = { state: 'parked', observedAt: iso(T0) };
   const wake = await fix.restart().requestWake(lifecycle('wake-1', 1));
-  assert.equal(wake.operation.state, 'cancelled');
-  assert.equal(wake.operation.reason, 'already_active');
+  assert.deepEqual(provider.statusCalls, [RESOURCE]);
+  assert.equal(wake.operation.state, 'confirmed');
   assert.equal(wake.instance.state, 'active');
-  const cancelled = fix.pool.getOperation('sleep-1')!;
-  assert.equal(cancelled.state, 'cancelled');
-  assert.match(cancelled.reason ?? '', /superseded_by_wake/);
-  assert.deepEqual(actionsOf(provider), ['sleep'], 'no wake is sent when nothing needs waking');
+  assert.equal(fix.pool.getOperation('sleep-1')!.state, 'confirmed');
+  assert.deepEqual(actionsOf(provider), ['sleep', 'wake']);
   void orphan;
 });
 
@@ -676,6 +675,32 @@ test('a wake reconciles a sleep already on the wire before sending its own opera
   assert.equal(wake.operation.expectedRevision, 2, 'issued against the revision the read established');
   assert.equal(wake.instance.state, 'active');
   assert.equal(wake.instance.revision, 3);
+  const replay = await fix.restart().requestWake(lifecycle('wake-1', 1));
+  assert.equal(replay.replayed, true);
+  await assert.rejects(fix.pool.requestWake(lifecycle('wake-1', 2)), refuses('OPERATION_CONFLICT'));
+  await assert.rejects(fix.pool.requestWake({ ...lifecycle('wake-1', 1), poolId: 'another-pool' }), refuses('OPERATION_CONFLICT'));
+  assert.deepEqual(actionsOf(provider), ['sleep', 'wake']);
+});
+
+test('two wake replays waiting on sleep both observe the winning wake even when the second status arrives late', async () => {
+  const provider = fakeProvider();
+  const fix = fixture({ provider });
+  register(fix);
+  provider.opOutcomes.sleep = { outcome: 'pending' };
+  await fix.pool.requestSleep(lifecycle('sleep-1', 1));
+  const oldRead = deferred();
+  const status = provider.status.bind(provider);
+  let reads = 0;
+  provider.status = async (uid) => {
+    if (++reads === 1) await oldRead.promise;
+    return status(uid);
+  };
+  provider.statusOutcome = { state: 'parked', observedAt: iso(T0) };
+  const lateWake = fix.pool.requestWake(lifecycle('wake-1', 1));
+  const winningWake = await fix.pool.requestWake(lifecycle('wake-1', 1));
+  oldRead.release();
+  assert.deepEqual((await lateWake).operation, winningWake.operation);
+  assert.deepEqual(actionsOf(provider), ['sleep', 'wake']);
 });
 
 test('a sleep nobody can account for keeps the resource: the wake waits instead of racing it', async () => {

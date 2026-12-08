@@ -1,4 +1,5 @@
 import { collectHandoffFiles, parseHandoffFiles, handoffFileWire, prepareHandoffFiles, verifyHandoffFiles, type HandoffFile } from './project-handoff-files.ts';
+import { hasSnapshotObjectRefs, readRunSnapshot } from './snapshot-objects.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -222,7 +223,11 @@ function exportBundle(db: Db, home: ProjectHome, projectId: string, installed: P
     rows.change!.sort((a,b)=>Number(a.seq)-Number(b.seq));
     files=collectHandoffFiles(dataDir,rows.run!,rows.change!);
   }
-  for(const row of rows.run??[]) row.capture_result_json=null;
+  for (const row of rows.run ?? []) {
+    row.capture_result_json = null;
+    const json = String(row.snapshot_json);
+    if (hasSnapshotObjectRefs(JSON.parse(json))) row.snapshot_json = JSON.stringify(readRunSnapshot(dataDir, json));
+  }
   // Output disposal and rehost release audits belong to the source service, never to the recipient.
   rows.change=(rows.change??[]).filter(row=>row.action!=='run.capture_release');
   const bytes = Buffer.from(JSON.stringify({
@@ -271,7 +276,12 @@ function parseBundle(db: Db, bytes: Buffer): Bundle {
             if (!validInt && !validToken) throw new InputError('项目移交包的列类型无效：' + table + '.' + column.name);
           }
           else if (column.type === 'INTEGER' ? !Number.isSafeInteger(cell) : column.type === 'REAL' ? typeof cell !== 'number' || !Number.isFinite(cell) : typeof cell !== 'string') throw new InputError('项目移交包的列类型无效：' + table + '.' + column.name);
-          if (cell !== null && column.name.endsWith('_json')) JSON.parse(String(cell));
+          if (cell !== null && column.name.endsWith('_json')) {
+            const parsed = JSON.parse(String(cell));
+            if (table === 'run' && column.name === 'snapshot_json' && hasSnapshotObjectRefs(parsed)) {
+              throw new InputError('移交包的冻结附件缺少正文');
+            }
+          }
         }
         const key = JSON.stringify(primary.map(column => value[column.name]));
         if (seen.has(key) || typeof value.id === 'string' && identifiers.has(value.id)) throw new InputError('项目移交包包含重复记录：' + table);

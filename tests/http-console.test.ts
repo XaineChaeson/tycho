@@ -134,11 +134,40 @@ test('an answer goes through the ledger as console, and only the first one count
   assert.deepEqual(await json(again), { error: '问题已关闭' });
 });
 
+test('force deletion releases its stop timer and reports an unconfirmed node stop', async (t) => {
+  const diagnostics: string[] = [];
+  const { f, send } = await consoleApp(t, {
+    runner: { interrupt: async () => { throw Error('transport unavailable'); } },
+    log: line => diagnostics.push(line),
+  });
+  f.runningRun();
+  const deadlines = new Set<NodeJS.Timeout>();
+  const cleared = new Set<NodeJS.Timeout>();
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn: (...args: unknown[]) => void, delay: number, ...args: unknown[]) => {
+    const timer = realSet(() => fn(...args), delay);
+    if (delay === 2500) deadlines.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (timer: NodeJS.Timeout) => { cleared.add(timer); realClear(timer); });
+  assert.equal((await send('DELETE', '/api/projects/' + f.projectId, { force: true })).status, 200);
+  assert.equal(deadlines.size, 1);
+  assert.ok([...deadlines].every(t => cleared.has(t)));
+  assert.ok(diagnostics.some(line => line.includes('transport unavailable')));
+});
+
 test('POST /api/interrupt stops the running turn and records who did', async (t) => {
-  const { f, post, state } = await consoleApp(t);
+  const { f, post, state, url, browser } = await consoleApp(t);
   const { id } = f.ledger.receiveMessage({ channel: 'console', externalId: 'm', actor: 'console', text: '长活' });
   state.current = id;
-  assert.deepEqual(await json(await post('/api/interrupt')), { interrupted: true });
+  const before = f.count('change');
+  for (const body of ['', '{', 'null', '[]', new Uint8Array([255])]) {
+    assert.equal((await fetch(url + '/api/interrupt', { method: 'POST', headers: browser, body })).status, 400);
+    assert.equal(state.interrupts, 0);
+    assert.equal(f.count('change'), before);
+  }
+  assert.deepEqual(await json(await post('/api/interrupt', {})), { interrupted: true });
   assert.equal(state.interrupts, 1);
   const [change] = f.peek<{ actor: string; detail_json: string }>(
     `SELECT actor, detail_json FROM change WHERE action = 'message.interrupt'`,
@@ -152,7 +181,7 @@ test('POST /api/interrupt stops the running turn and records who did', async (t)
 test('POST /api/interrupt with no turn does nothing and writes nothing', async (t) => {
   const { f, post } = await consoleApp(t);
   const before = f.count('change');
-  assert.deepEqual(await json(await post('/api/interrupt')), { interrupted: false });
+  assert.deepEqual(await json(await post('/api/interrupt', {})), { interrupted: false });
   assert.equal(f.count('change'), before);
 });
 

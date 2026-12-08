@@ -350,8 +350,9 @@ function failureReason(reading: Reading): string | undefined {
   if (!error) return undefined;
   // A used-up quota or a refused login is settled as what it is, not as a failure: these
   // words only show where something else decided how the Run ended.
+  if (error.code === 'upstream_history_incompatible') return `上游服务拒绝本轮推理历史：${error.message}`;
   if (error.kind === 'quota') return `额度用完：${error.message}`;
-  return error.kind === 'other' ? error.message : `登录失效：${error.message}`;
+  return error.kind !== 'auth' ? error.message : `登录失效：${error.message}`;
 }
 
 function snapshotOf(run: RunRow): Snapshot {
@@ -1163,6 +1164,7 @@ export function createRunner(options: RunnerOptions) {
       ...(captured?{captureResult:captured.evidence}:{outputProcessed:true as const}),
       ...opts,
       toolCalls,
+      ...(reading.error?.code ? { failureCode: reading.error.code, beforeWork: reading.error.beforeWork } : {}),
       ...kind,
       ...quota,
       ...(reason === undefined ? {} : { reason }),
@@ -1658,7 +1660,6 @@ export function createRunner(options: RunnerOptions) {
       const local = mkdtempSync(join(tmpdir(), 'tycho-snapshot-'));
       try {
         const evidence = options.reviewFiles?.(run) ?? [];
-        writeSnapshot(snapshotOf(run), local, evidence);
         let placed = run;
         // The target changed, or lost this machine, after the Run was created for it:
         // nothing more is sent, and the Run ends the way one on a removed machine does.
@@ -1670,7 +1671,7 @@ export function createRunner(options: RunnerOptions) {
         const tried = new Set<string>();
         for (;;) {
           try {
-            writeSnapshot(snapshotOf(placed),local,evidence);
+            writeSnapshot(ledger.readRunSnapshot(placed), local, evidence);
             // What the machine reports it wrote is checked against the bytes sent
             // (nodes.md §6, the last line of the table).
             const written = await hostOf(placed).place(dir, local);

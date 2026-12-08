@@ -50,6 +50,10 @@ export function reportAuditView(row: ChangeRow): ChangeRow {
 export function readRecordedReport(db: Pick<Db, 'get'>, run: Pick<RunRow, 'id' | 'task_id'>): RunReport | undefined {
   const row = db.get<ChangeRow>('SELECT * FROM change WHERE action = ? AND run_id = ? ORDER BY seq LIMIT 1', RUN_REPORT_ACTION, run.id);
   if (!row) return;
+  return checkedReport(row, run);
+}
+
+export function checkedReport(row: ChangeRow, run: Pick<RunRow, 'id' | 'task_id'>): RunReport {
   const report = reportFromChange(row);
   if (!report || report.run_id !== run.id || report.task_id !== run.task_id) throw new InputError('正式报告记录损坏或与这一轮任务不符');
   return report;

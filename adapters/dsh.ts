@@ -104,18 +104,23 @@ function lineOf(text: string): Json | undefined {
   }
 }
 
-// The code decides when it is one dsh named; the wording only catches provider errors that
-// arrive without one. A transient network wording is read last, after the code and after the
-// quota/auth wordings: a 401/403 or a 429 beside it is still that credential or that quota.
-function classify(code: unknown, message: string): ReadingError['kind'] {
+// Some gateways send the status only in the message. Match the upstream requirement
+// itself, not any mention of the field (type/length/unsupported errors are different).
+function historyRejected(message: string): boolean {
+  return /\b400\b/.test(message) && /\bthinking[ -]mode\b/i.test(message)
+    && (/\breasoning_content\b[\x22\x27\x60]?(?:\s+field)?(?:\s+in (?:the )?thinking[ -]mode)?\s+(?:must be passed back|(?:is )?(?:required|missing))\b/i.test(message)
+      || /\b(?:missing|requires?) (?:the )?[\x22\x27\x60]?reasoning_content\b/i.test(message));
+}
+
+function failure(message: string, code?: unknown): NonNullable<Reading['error']> {
   if (typeof code === 'string') {
-    if (QUOTA_CODES.has(code)) return 'quota';
-    if (AUTH_CODES.has(code)) return 'auth';
+    if (QUOTA_CODES.has(code)) return { kind: 'quota', message };
+    if (AUTH_CODES.has(code)) return { kind: 'auth', message };
   }
-  if (/\bquota\b|insufficient[\s_-]+(?:quota|balance|credits?)|out of[\s_-]+(?:credits?|budget)/i.test(message)) return 'quota';
-  if (/\b40[13]\b|no api key|not logged in|not authenticated|invalid api key|unauthorized|forbidden/i.test(message)) return 'auth';
-  if (isTransientNetworkError(message)) return 'network';
-  return 'other';
+  if (/\bquota\b|insufficient[\s_-]+(?:quota|balance|credits?)|out of[\s_-]+(?:credits?|budget)/i.test(message)) return { kind: 'quota', message };
+  if (/\b40[13]\b|no api key|not logged in|not authenticated|invalid api key|unauthorized|forbidden/i.test(message)) return { kind: 'auth', message };
+  if (historyRejected(message)) return { kind: 'other', message, code: 'upstream_history_incompatible' };
+  return { kind: isTransientNetworkError(message) ? 'network' : 'other', message };
 }
 
 // What a turn that did not complete, and did not fail with an error of its own, says for
@@ -135,18 +140,14 @@ function endingOf(reason: Json): string {
 
 // The failure a turn ended with, or nothing when it completed. `fallback` is what to say
 // when dsh's own record carries no message; its code alone still says something.
-function failureOf(reason: Json | undefined, fallback = ''): ReadingError | undefined {
+function failureOf(reason: Json | undefined, fallback = ''): Reading['error'] {
   if (!reason || typeof reason.kind !== 'string' || reason.kind === 'completed') return undefined;
   if (reason.kind !== 'error') return { kind: 'other', message: endingOf(reason) };
   const error = object(reason.error);
   const code = error?.code;
   const said = typeof error?.message === 'string' ? error.message : '';
   const message = said || fallback || (typeof code === 'string' ? code : '这一轮出错');
-  return { kind: classify(code, message), message };
-}
-
-function failure(message: string): ReadingError {
-  return { kind: classify(undefined, message), message };
+  return failure(message, code);
 }
 
 // One step reports what it spent; a turn is the sum of its steps.
@@ -387,11 +388,29 @@ function createDshResultReader(limits?: ResultLimits): ResultReader {
   let sessionRef: string | undefined;
   let usage: Usage[] = [];
   let last: Json | undefined;
+  // Only this complete, work-free sequence is positive evidence. Unknown records, missing
+  // prefixes, later steps and output gaps can still explain a failure but never permit replay.
+  const firstRequest = ['session', 'turn_start', 'step_start', 'step_end', 'turn_end', 'final'];
+  let position = 0;
+  let turn: number | undefined;
   // What a run that never ended a turn said for itself, before it exited.
   let said: string | undefined;
   return createResultReader({
     line(text) {
       const line = lineOf(text);
+      if (position >= 0 && text.trim()) {
+        const phase = line?.type === 'status' ? line.phase : line?.type;
+        if (phase === 'turn_start' && typeof line?.turn === 'number') turn = line.turn;
+        let safe = false;
+        if (line?.type === 'session') safe = typeof line.sessionId === 'string' && line.sessionId !== '';
+        if (line?.type === 'final') safe = line.sessionId === sessionRef && line.text === '';
+        if (line?.type === 'status' && turn !== undefined && line.turn === turn && !('usage' in line)) {
+          safe = phase === 'turn_start'
+            || ((phase === 'step_start' || phase === 'step_end') && line.step === 1)
+            || (phase === 'turn_end' && failureOf(object(line.reason))?.code === 'upstream_history_incompatible');
+        }
+        position = safe && phase === firstRequest[position] ? position + 1 : -1;
+      }
       if (!line) return false;
       let changed = false;
       // The session line comes first, and an interrupted run may have no final.
@@ -433,7 +452,8 @@ function createDshResultReader(limits?: ResultLimits): ResultReader {
       }
 
       const error = failureOf(object(last.reason), observed);
-      if (error) return { ...reading, error };
+      if (error) return { ...reading, error: error.code && position === firstRequest.length
+        ? { ...error, beforeWork: true } : error };
       if (exitCode !== null && exitCode !== 0) return { ...reading, error: failure(observed) };
       return reading;
     },

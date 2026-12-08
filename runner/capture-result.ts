@@ -11,7 +11,20 @@ export function readingOf(value:unknown,hide:(text:string)=>string):Reading{
  const text=(key:string):string|undefined=>{const v=given[key];if(v===undefined)return undefined;if(typeof v!=='string')throw new InputError('节点结果字段不可读：'+key);return hide(v);};
  const output:Reading={finished:given.finished};
  const body=text('text'),session=text('sessionRef');if(body!==undefined)output.text=body;if(session!==undefined)output.sessionRef=session;
- if(given.error!==undefined){const e=object(given.error);if(!['quota','auth','other'].includes(e.kind as string)||typeof e.message!=='string'||(e.resetsAt!==undefined&&typeof e.resetsAt!=='string'))throw new InputError('节点错误分类不可读');output.error={kind:e.kind as 'quota'|'auth'|'other',message:hide(e.message),...(typeof e.resetsAt==='string'?{resetsAt:hide(e.resetsAt)}:{})};}
+ if (given.error !== undefined) {
+   const error = object(given.error);
+   const {kind, message, resetsAt} = error;
+   if ((kind !== 'quota' && kind !== 'auth' && kind !== 'network' && kind !== 'other')
+     || typeof message !== 'string' || (resetsAt !== undefined && typeof resetsAt !== 'string')) {
+     throw new InputError('节点错误分类不可读');
+   }
+   output.error = {kind, message: hide(message)};
+   if (typeof resetsAt === 'string') output.error.resetsAt = hide(resetsAt);
+   if (kind === 'other' && error.code === 'upstream_history_incompatible') {
+     output.error.code = error.code;
+     if (given.finished && error.beforeWork === true) output.error.beforeWork = true;
+   }
+ }
  if(given.usage!==undefined){
   if(!Array.isArray(given.usage))throw new InputError('节点用量不可读');
   output.usage=given.usage.map(item=>{

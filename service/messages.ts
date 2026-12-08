@@ -1411,10 +1411,6 @@ export function createMessages(
 
     listRuns: (taskId: string): RunRow[] => db.all<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid', taskId),
 
-    // The id and state of every Task, for the page's once-a-second comparison: nothing else of a
-    // Task is read to notice that one of them changed.
-    listTaskStates: (): { id: string; state: string }[] => db.all<{ id: string; state: string }>('SELECT id, state FROM task ORDER BY rowid'),
-
     listInputs: (taskId: string): InputRow[] =>
       db.all<InputRow>('SELECT * FROM input WHERE task_id = ? ORDER BY rowid', taskId),
 

@@ -65,7 +65,8 @@ import { createProjectHome } from '../service/project-home.ts';
 import { startService } from '../service/main.ts';
 import { readSchemaV66Sql } from './v67-store-fixture.ts';
 import { consoleApp } from './console-helpers.ts';
-import { fixture, USER } from './helpers.ts';
+import { signIn, stage, until } from './stage.ts';
+import { fixture, OUTPUT_AVAILABLE, USER } from './helpers.ts';
 
 const SCHEMA_V67_URL = new URL('./fixtures/ledger/schema-v67.sql', import.meta.url);
 const readSchemaV67Sql = (): string => readFileSync(SCHEMA_V67_URL, 'utf8');
@@ -702,6 +703,98 @@ test('service restart reconciles open pending/unknown operations via provider st
   }
 });
 
+test('Host crash during sleep, HTTP wake after inventory, replay and dispatcher share one resource fence', async t => {
+  const host = stage(t, {});
+  const provider = makeProvider({ capabilities: { authoritativeStatus: true, idempotentOps: true } });
+  const registry = createComputeProviderRegistry();
+  registry.register({ kind: provider.kind, create: () => provider });
+  const first = await host.start({ computeProviders: registry });
+  const browser = await signIn(first);
+  const projectId = first.ledger.createProject({ name: 'Recovery', loginMode: 'all' }, USER);
+  const poolId = 'workers';
+  const resourceUid = 'resource-1';
+  const { token } = first.ledger.nodePools.createPool({
+    id: poolId, name: 'Workers', project_ids: [projectId], trust_local_executors: ['claude'],
+    provider_binding: { kind: provider.kind, config: {} },
+  }, USER);
+  const facts = { node_id: '1'.repeat(32), name: 'worker', hostname: 'worker', platform: 'linux' };
+  const machine = first.ledger.redeemPoolJoin({
+    poolId, poolToken: token, claimHash: hashOf('claim'), facts, machineId: 'worker',
+    tokenHash: hashOf('token'), ephemeral: true, externalId: resourceUid,
+  }, USER);
+  first.computePool.registerInstance({ poolId, resourceUid, machineUid: machine.uid,
+    state: 'active', lastIdleAt: iso(Date.now() - DEFAULT_IDLE_PARK_MS * 2) });
+  const pollAbort = new AbortController();
+  const poll = first.nodes.poll(machine.id, { facts, runs: [], bounded_output: 1,
+    output: { capacity: OUTPUT_AVAILABLE.capacity, references: { items: [] }, legacy: { items: [] } },
+  }, pollAbort.signal);
+  const entered = deferred();
+  const answer = deferred();
+  provider.onCall = async (action) => {
+    if (action === 'sleep') {
+      entered.release();
+      await answer.promise;
+    }
+  };
+  const sleep = first.computePool.requestPark({ poolId, resourceUid, operationId: 'sleep', expectedRevision: 1 });
+  await entered.promise;
+  const loginId = first.ledger.listPoolLocalLogins()[0]!.id;
+  const task = first.ledger.createTask({ projectId, poolId, loginId, title: 'Recovery test', goal: 'Run' }, USER);
+  first.ledger.queueTask(task.id, USER);
+  const diagnostics = '/api/tasks/' + task.id + '/dispatch-diagnostics';
+  const before = await (await browser.get(diagnostics)).json() as { prediction: unknown };
+  assert.equal(before.prediction, null);
+  assert.deepEqual(first.ledger.listRunsMeta(task.id), []);
+  pollAbort.abort();
+  await poll;
+  await host.stop(first);
+  // The first host never records an acknowledgement. Its old provider call completes after shutdown.
+  const obsolete = assert.rejects(sleep);
+  answer.release();
+  await obsolete;
+
+  provider.statusOutcome = { state: 'unknown', observedAt: iso(Date.now()) };
+  const second = await host.start({ computeProviders: registry });
+  assert.deepEqual(provider.statusCalls, [resourceUid]);
+  assert.deepEqual(provider.calls.map(op => op.action), ['sleep']);
+  assert.equal(second.computePool.getOperation('sleep')!.state, 'unknown');
+  const client = await signIn(second);
+  const probe = deferred();
+  const finishProbe = deferred();
+  provider.onStatus = async () => {
+    if (provider.statusCalls.length === 2) {
+      probe.release();
+      await finishProbe.promise;
+    }
+  };
+  const path = '/api/pools/' + poolId + '/compute/';
+  const oldRead = client.post(path + 'reconcile', { operation_id: 'sleep' });
+  await probe.promise;
+  const wake = { resource_uid: resourceUid, operation_id: 'wake', expected_revision: 1 };
+  provider.statusOutcome = { state: 'parked', observedAt: iso(Date.now()) };
+  try {
+    const response = await client.post(path + 'wake', wake);
+    assert.equal(response.status, 200);
+    const handle = await response.json() as { operation: { state: string }; instance: { revision: number } };
+    assert.equal(handle.operation.state, 'confirmed');
+    assert.equal(handle.instance.revision, 3);
+    assert.deepEqual(provider.statusCalls, [resourceUid, resourceUid, resourceUid]);
+  } finally {
+    // A later failure from an older probe cannot undo the newer confirmed observation.
+    provider.statusOutcome = new Error('old status read failed');
+    finishProbe.release();
+    await oldRead;
+  }
+  const replay = await client.post(path + 'wake', wake);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json() as { replayed: boolean }).replayed, true);
+  assert.equal(second.computePool.getInstance(resourceUid)!.instance.needsVerification, false);
+  assert.equal(second.computePool.getOperation('sleep')!.state, 'confirmed');
+  assert.deepEqual(provider.calls.map(op => op.action), ['sleep', 'wake']);
+  const run = await until(() => second.ledger.listRunsMeta(task.id)[0], '恢复后派发');
+  assert.equal(run.machine_id, machine.id);
+});
+
 // ---------------------------------------------------------------------------
 // 5. Real Ledger Dual-Gate Protection (`requestPark` + `requestDestroy`)
 // ---------------------------------------------------------------------------
@@ -781,6 +874,8 @@ test('requestPark and requestDestroy enforce all four real ledger occupancy gate
     assert.equal(provider.calls.length, 0, `${label}: provider must not be called while blocked`);
   };
 
+  await assertBlockedBy('guard_facts_unavailable', 'unknown-live-occupancy');
+  liveFacts = { aliveRuns: 0, pendingOutputs: 0 };
   // Gate 1: Active Run blocks both park & destroy.
   const task1 = ledger.createTask({ projectId, title: 'Active task', goal: 'Run', poolId: 'gate-pool' }, USER);
   ledger.queueTask(task1.id, USER);
@@ -840,7 +935,7 @@ test('requestPark and requestDestroy enforce all four real ledger occupancy gate
   // Gate 3b: Live node unreleased spool output via `computeLiveMachineFacts` also blocks both!
   liveFacts = { aliveRuns: 0, pendingOutputs: 1 };
   await assertBlockedBy('pending_outputs', 'live-node-spool');
-  liveFacts = null;
+  liveFacts = { aliveRuns: 0, pendingOutputs: 0 };
 
   // Gate 4a: Imminent `waiting_timer` task (10 min ahead <= 15 min lookahead) blocks both!
   const task3 = ledger.createTask({ projectId, title: 'Soon timer task', goal: 'Wait', poolId: 'gate-pool' }, USER);
@@ -873,12 +968,35 @@ test('requestPark and requestDestroy enforce all four real ledger occupancy gate
   );
 
   // Now all gates are clear -> park succeeds, wake succeeds, and authorized destroy succeeds!
-  const parked = await ledger.computePool.requestPark({
+  const sleepEntered = deferred();
+  const sleepAck = deferred();
+  provider.onCall = async (action) => {
+    if (action === 'sleep') {
+      sleepEntered.release();
+      await sleepAck.promise;
+    }
+  };
+  const parking = ledger.computePool.requestPark({
     poolId: 'gate-pool',
     resourceUid: 'res-gate-1',
     operationId: 'park-ok',
     expectedRevision: 1,
   });
+  await sleepEntered.promise;
+  const late = ledger.createTask({ projectId, title: 'Arrived during park', goal: 'Run', poolId: 'gate-pool' }, USER);
+  ledger.queueTask(late.id, USER);
+  const allocate = () => ledger.createRun(late.id, {
+    login: poolLogin, machine, snapshot: { executor: 'claude' }, expectedRevision: late.revision,
+  }, USER);
+  try {
+    assert.throws(allocate, /机器已停止接收派发/);
+  } finally {
+    sleepAck.release();
+    await parking;
+  }
+  const parked = await parking;
+  assert.throws(allocate, /机器已停止接收派发/);
+  ledger.abandonTask(late.id, 'cancelled', USER);
   assert.equal(parked.instance.state, 'parked');
   assert.equal(parked.instance.revision, 2);
 
@@ -904,7 +1022,9 @@ test('retirePoolNode keep_external, leaveMachine, confirmMachineDestroyed, and m
   const provider = makeProvider({ kind: 'retire-cloud' });
   registry.register({ kind: 'retire-cloud', create: () => provider });
 
-  const ledger = track(openLedger(join(dir, 'ledger.db'), { computeProviders: registry, clock: () => T0 }));
+  const ledger = track(openLedger(join(dir, 'ledger.db'), {
+    computeProviders: registry, clock: () => T0, computeLiveMachineFacts: () => ({ aliveRuns: 0, pendingOutputs: 0 }),
+  }));
 
   const projectId = ledger.createProject({ name: 'Retire Project', loginMode: 'all' }, USER);
   const { token } = ledger.nodePools.createPool({

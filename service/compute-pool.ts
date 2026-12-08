@@ -163,7 +163,7 @@ export function createMemoryComputePoolStore(): ComputePoolStore {
         throw new ComputePoolError('RESOURCE_NOT_FOUND', 'compute instance is missing', { resourceUid: saved.resourceUid });
       }
       if (current.poolId !== saved.poolId) throw invalidComputeInput('compute instance belongs to another pool');
-      if (terminal.state === 'confirmed' && current.revision !== saved.expectedRevision) {
+      if ((terminal.state === 'confirmed' || instance.state !== current.state) && current.revision !== saved.expectedRevision) {
         throw new ComputePoolError('REVISION_CONFLICT', 'compute instance revision changed', {
           resourceUid: current.resourceUid, expectedRevision: saved.expectedRevision, actualRevision: current.revision,
         });
@@ -352,7 +352,7 @@ export interface ComputePoolOptions {
   // and `invalid_binding_json` without leaking secrets.
   readonly describeProvider?: (poolId: string) => ComputePoolProviderDiagnosis | null;
   // Answers occupancy, or `null` when it cannot tell — both block a park or a destroy.
-  readonly parkGuardFacts?: (input: { poolId: string; resourceUid: string }) => ComputePoolGuardFacts | null | Promise<ComputePoolGuardFacts | null>;
+  readonly parkGuardFacts?: (input: { poolId: string; resourceUid: string }) => ComputePoolGuardFacts | null;
   readonly now?: () => number;
   readonly idleParkMs?: number;
 }
@@ -497,9 +497,9 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
   const assertSameIntent = (
     existing: ComputeOperationRecord,
     intentHash: string,
-    requested: { resourceUid: string; action: ComputeOpAction; expectedRevision: number },
+    requested: NormalizedIntent,
   ): void => {
-    if (existing.intentHash === intentHash) return;
+    if (existing.intentHash === intentHash && existing.poolId === requested.poolId) return;
     // The detail is exactly the intent triple the hash is built from — never the binding, never a
     // secret, and never the caller's AbortSignal.
     const intentOf = (source: { resourceUid: string; action: ComputeOpAction; expectedRevision: number }) => ({
@@ -565,7 +565,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
   };
 
   // Atomic synchronous settlement boundary: commits the instance observation (with revision CAS
-  // on `confirmed`) and the terminal operation state in one SQLite write transaction.
+  // on the observation) and the terminal operation state in one SQLite write transaction.
   const commitSettlement = (
     operation: ComputeOperationRecord,
     observed: ComputeInstanceState,
@@ -578,7 +578,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
       const settled = store.settleOperation(nextInstance, terminalOp);
       return { operation: settled, instance: requireInstance(operation.resourceUid) };
     }
-    if (terminalOp.state === 'confirmed' && current.revision !== operation.expectedRevision) {
+    if ((terminalOp.state === 'confirmed' || nextInstance.state !== current.state) && current.revision !== operation.expectedRevision) {
       throw revisionConflict(current, operation.expectedRevision);
     }
     const savedInstance = writeInstance(nextInstance);
@@ -630,7 +630,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     });
   };
 
-  const sendAttempt = (operation: ComputeOperationRecord, recovered: boolean, signal?: AbortSignal): Promise<ComputeOpHandle> => {
+  const sendAttempt = (operation: ComputeOperationRecord, recovered: boolean, signal?: AbortSignal, admit?: () => void): Promise<ComputeOpHandle> => {
     const provider = requireProvider(operation.poolId);
     if (recovered && !provider.capabilities.idempotentOps) {
       // The attempt was recorded but never acknowledged. A provider that cannot absorb a repeated
@@ -651,7 +651,12 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
 
     // Persist `queued` intent synchronously and release the SQLite transaction BEFORE awaiting
     // any external provider call so no database lock is ever held across network I/O.
-    const started = writeOperation({ ...operation, state: 'queued', nextAt: null, updatedAt: nowIso() });
+    const started = inStoreTx(() => {
+      const current = requireInstance(operation.resourceUid);
+      if (current.revision !== operation.expectedRevision) throw revisionConflict(current, operation.expectedRevision);
+      admit?.();
+      return writeOperation({ ...operation, state: 'queued', nextAt: null, updatedAt: nowIso() });
+    });
     if (started.state !== 'queued') {
       return Promise.resolve(handleFor(started, { replayed: true }));
     }
@@ -695,8 +700,13 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     return { poolId, resourceUid, operationId, expectedRevision, action, signal: input?.signal };
   };
 
-  const issueOperation = async (intent: NormalizedIntent): Promise<ComputeOpHandle> => {
+  const issueOperation = async (
+    intent: NormalizedIntent,
+    executionRevision = intent.expectedRevision,
+    admit?: () => void,
+  ): Promise<ComputeOpHandle> => {
     if (!isComputeOpAction(intent.action)) throw invalidComputeInput('action must be wake, sleep or destroy', { field: 'action' });
+    // Keep the caller's identity stable even if reconciling a sleep advances the provider CAS.
     const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
 
     const recorded = store.readOperation(intent.operationId);
@@ -708,13 +718,13 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
       if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
       // `queued` and not under way: the attempt was written but never acknowledged, so a provider
       // that can absorb a repeat is asked again and one that cannot is flagged by `sendAttempt`.
-      return sendAttempt(recorded, true, intent.signal);
+      return sendAttempt(recorded, true, intent.signal, admit);
     }
 
     const instance = requireInstance(intent.resourceUid);
     assertPoolMatch(instance, intent.poolId);
     if (isTerminalInstanceState(instance.state)) throw terminalError(instance, intent.action);
-    if (instance.revision !== intent.expectedRevision) throw revisionConflict(instance, intent.expectedRevision);
+    if (instance.revision !== executionRevision) throw revisionConflict(instance, executionRevision);
     const provider = requireProvider(intent.poolId);
     if (!providerSupportsAction(provider, intent.action)) {
       throw new ComputePoolError('PROVIDER_UNSUPPORTED_ACTION', `provider "${provider.kind}" cannot ${intent.action} a resource`, {
@@ -731,7 +741,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
       id: intent.operationId,
       poolId: intent.poolId,
       resourceUid: intent.resourceUid,
-      expectedRevision: intent.expectedRevision,
+      expectedRevision: executionRevision,
       action: intent.action,
       state: 'queued',
       intentHash,
@@ -741,7 +751,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
       createdAt,
       updatedAt: createdAt,
     };
-    return sendAttempt(fresh, false, intent.signal);
+    return sendAttempt(fresh, false, intent.signal, admit);
   };
 
   const requestSleep = (input: LifecycleRequest): Promise<ComputeOpHandle> =>
@@ -751,13 +761,9 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     const intent = validateRequest(input, 'wake');
     const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
 
-    const recorded = store.readOperation(intent.operationId);
-    if (recorded) {
-      assertSameIntent(recorded, intentHash, intent);
-      if (!isOpenComputeOpState(recorded.state)) return handleFor(recorded, { replayed: true });
-      if (inFlight.has(intent.resourceUid)) return mergeInto(intent.resourceUid, recorded);
-      if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
-    }
+    if (store.readOperation(intent.operationId)) return issueOperation(intent);
+    const instance = requireInstance(intent.resourceUid);
+    assertPoolMatch(instance, intent.poolId);
 
     const open = store
       .listOperations({ resourceUid: intent.resourceUid, openOnly: true })
@@ -768,8 +774,6 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // A demand that arrives while a wake is already under way IS that wake.
     if (wakening) return mergeInto(intent.resourceUid, wakening);
 
-    const instance = requireInstance(intent.resourceUid);
-    assertPoolMatch(instance, intent.poolId);
     if (isTerminalInstanceState(instance.state)) throw terminalError(instance, intent.action);
     if (instance.revision !== intent.expectedRevision) throw revisionConflict(instance, intent.expectedRevision);
 
@@ -783,20 +787,12 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
         } catch {
           // The attempt reports its own failure through the record; the wake decides from state.
         }
-      } else if (sleeping.state === 'queued') {
-        // Never sent: the new demand cancels it outright, without asking the provider anything.
-        writeOperation({
-          ...sleeping,
-          state: 'cancelled',
-          reason: mergeReason(sleeping.reason, 'superseded_by_wake'),
-          nextAt: null,
-          updatedAt: nowIso(),
-        });
-      } else {
-        // Already on the wire (or its fate is unknown): ask for the authoritative state first, so
-        // the wake never races a sleep nobody can account for.
+      }
+      // Even a queued intent may already have reached the provider before the process died.
+      if (isOpenComputeOpState(store.readOperation(sleeping.id)!.state)) {
         await reconcileOperation(sleeping.id, intent.signal);
       }
+      if (store.readOperation(intent.operationId)) return issueOperation(intent);
     }
 
     const current = requireInstance(intent.resourceUid);
@@ -806,7 +802,16 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     const stillOpen = store
       .listOperations({ resourceUid: intent.resourceUid, openOnly: true })
       .filter((operation) => operation.id !== intent.operationId);
-    if (stillOpen.length > 0) throw operationInFlight(intent.resourceUid, stillOpen);
+    if (stillOpen.length > 0) {
+      const waking = stillOpen.find((op) => op.action === 'wake');
+      if (waking) return mergeInto(intent.resourceUid, waking);
+      throw operationInFlight(intent.resourceUid, stillOpen);
+    }
+    if (current.revision !== intent.expectedRevision && !(sleeping
+      && store.readOperation(sleeping.id)?.state === 'confirmed'
+      && sleeping.expectedRevision === intent.expectedRevision && current.revision === intent.expectedRevision + 1)) {
+      throw revisionConflict(current, intent.expectedRevision);
+    }
     if (current.state === 'active') {
       // The demand is already satisfied. Record why no wake reached the provider, so a caller can
       // tell "nothing to do" apart from "we asked and it failed".
@@ -834,7 +839,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // The engine's own reconcile may have advanced the revision since the request arrived; the
     // wake is then issued against the state just observed, which is what a correct caller would do
     // after noticing it moved. An unrelated revision change still fails the CAS above.
-    return issueOperation({ ...intent, expectedRevision: current.revision });
+    return issueOperation(intent, current.revision);
   };
 
   const requestWakeForPool = async (input: PoolWakeRequest): Promise<PoolWakeOutcome[]> => {
@@ -868,10 +873,10 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     });
   };
 
-  const gatherFacts = async (poolId: string, resourceUid: string): Promise<ComputePoolGuardFacts | null> => {
+  const gatherFacts = (poolId: string, resourceUid: string): ComputePoolGuardFacts | null => {
     if (!parkGuardFacts) return null;
     try {
-      return await parkGuardFacts({ poolId, resourceUid });
+      return parkGuardFacts({ poolId, resourceUid });
     } catch {
       // An unreadable occupancy source blocks a park or a destroy; it never opens one.
       return null;
@@ -896,38 +901,27 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
         reason: 'rebuildable_evidence_missing',
       });
     }
-    const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
-    const recorded = store.readOperation(intent.operationId);
-    if (recorded) {
-      assertSameIntent(recorded, intentHash, intent);
-      if (!isOpenComputeOpState(recorded.state)) return handleFor(recorded, { replayed: true });
-      if (inFlight.has(intent.resourceUid)) return mergeInto(intent.resourceUid, recorded);
-      if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
-    }
-    const instance = requireInstance(intent.resourceUid);
-    assertPoolMatch(instance, intent.poolId);
-    if (isTerminalInstanceState(instance.state)) throw terminalError(instance, intent.action);
-
-    const facts = await gatherFacts(intent.poolId, intent.resourceUid);
-    // The destroy's own retry is not occupancy: an operation with this very id is the same intent.
-    const openOperations = store
-      .listOperations({ resourceUid: intent.resourceUid, openOnly: true })
-      .filter((operation) => operation.id !== intent.operationId).length;
-    const blocks = orderBlocks(occupancyBlocks(facts, openOperations));
-    if (blocks.length > 0) {
-      throw new ComputePoolError('PARK_BLOCKED', `resource "${intent.resourceUid}" is still occupied (${blocks.join(', ')})`, {
-        resourceUid: intent.resourceUid,
-        poolId: intent.poolId,
-        blocks,
-      });
-    }
-    return issueOperation(intent);
+    return issueOperation(intent, intent.expectedRevision, () => {
+      const facts = gatherFacts(intent.poolId, intent.resourceUid);
+      // The destroy's own retry is not occupancy: an operation with this very id is the same intent.
+      const openOperations = store
+        .listOperations({ resourceUid: intent.resourceUid, openOnly: true })
+        .filter((operation) => operation.id !== intent.operationId).length;
+      const blocks = orderBlocks(occupancyBlocks(facts, openOperations));
+      if (blocks.length > 0) {
+        throw new ComputePoolError('PARK_BLOCKED', `resource "${intent.resourceUid}" is still occupied (${blocks.join(', ')})`, {
+          resourceUid: intent.resourceUid,
+          poolId: intent.poolId,
+          blocks,
+        });
+      }
+    });
   };
 
-  const evaluateParkFor = async (
+  const evaluateParkFor = (
     input: { poolId: string; resourceUid: string },
     excludeOperationId?: string,
-  ): Promise<ParkEligibility> => {
+  ): ParkEligibility => {
     const poolId = requireComputeId(input?.poolId, 'poolId');
     const resourceUid = requireComputeId(input?.resourceUid, 'resourceUid');
     const instance = requireInstance(resourceUid);
@@ -935,7 +929,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // A destroyed resource can never be parked again: say so instead of reporting gate reasons
     // that sound like the machine is merely busy.
     if (isTerminalInstanceState(instance.state)) throw terminalError(instance, 'sleep');
-    const facts = await gatherFacts(poolId, resourceUid);
+    const facts = gatherFacts(poolId, resourceUid);
     const openOperations = store
       .listOperations({ resourceUid, openOnly: true })
       .filter((operation) => operation.id !== excludeOperationId).length;
@@ -949,33 +943,26 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     });
   };
 
-  const evaluatePark = (input: { poolId: string; resourceUid: string }): Promise<ParkEligibility> =>
+  const evaluatePark = async (input: { poolId: string; resourceUid: string }): Promise<ParkEligibility> =>
     evaluateParkFor(input);
 
   const requestPark = async (input: LifecycleRequest): Promise<ComputeOpHandle> => {
     const intent = validateRequest(input, 'sleep');
-    const intentHash = intentHashFor(intent.resourceUid, intent.action, intent.expectedRevision);
-    const recorded = store.readOperation(intent.operationId);
-    if (recorded) {
-      assertSameIntent(recorded, intentHash, intent);
-      if (!isOpenComputeOpState(recorded.state)) return handleFor(recorded, { replayed: true });
-      if (inFlight.has(intent.resourceUid)) return mergeInto(intent.resourceUid, recorded);
-      if (recorded.state !== 'queued') return handleFor(recorded, { replayed: true });
-    }
-    const eligibility = await evaluateParkFor(
-      { poolId: intent.poolId, resourceUid: intent.resourceUid },
-      recorded?.state === 'queued' ? intent.operationId : undefined,
-    );
-    if (!eligibility.eligible) {
-      throw new ComputePoolError('PARK_BLOCKED', `resource "${intent.resourceUid}" cannot be parked (${eligibility.blocks.join(', ')})`, {
-        resourceUid: intent.resourceUid,
-        poolId: intent.poolId,
-        blocks: eligibility.blocks,
-        idleMs: eligibility.idleMs,
-        requiredIdleMs: eligibility.requiredIdleMs,
-      });
-    }
-    return issueOperation(intent);
+    return issueOperation(intent, intent.expectedRevision, () => {
+      const eligibility = evaluateParkFor(
+        { poolId: intent.poolId, resourceUid: intent.resourceUid },
+        intent.operationId,
+      );
+      if (!eligibility.eligible) {
+        throw new ComputePoolError('PARK_BLOCKED', `resource "${intent.resourceUid}" cannot be parked (${eligibility.blocks.join(', ')})`, {
+          resourceUid: intent.resourceUid,
+          poolId: intent.poolId,
+          blocks: eligibility.blocks,
+          idleMs: eligibility.idleMs,
+          requiredIdleMs: eligibility.requiredIdleMs,
+        });
+      }
+    });
   };
 
   const reconcileOperation = async (operationId: string, signal?: AbortSignal): Promise<ReconcileOutcome> => {
@@ -1019,81 +1006,65 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     } catch (error) {
       status = { state: 'unknown', observedAt: nowIso(), error: describeFailure(error) };
     }
-    const observed = status?.state;
-    if (isProviderStatusFailure(status) || !isComputeInstanceState(observed)) {
-      // A failed read is not a state. Keep the record open, say the read failed, flag the resource.
-      return inStoreTx(() => {
-        const instance = markVerification(operation.resourceUid, 'status_read_failed');
-        const held = writeOperation({
-          ...operation,
-          state: operation.state === 'queued' ? 'unknown' : operation.state,
-          reason: mergeReason(operation.reason, 'status_read_failed', status?.error),
-          nextAt: null,
-          updatedAt: nowIso(),
-        });
-        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
-      });
-    }
-    if (!provider.capabilities.authoritativeStatus) {
-      // Evidence, not truth: record what was seen and leave the decision to a human.
-      return inStoreTx(() => {
-        const instance = markVerification(operation.resourceUid, 'provider_status_not_authoritative');
-        const held = writeOperation({
-          ...operation,
-          state: 'unknown',
-          reason: mergeReason(operation.reason, 'not_authoritative', describeObservation(status)),
-          nextAt: null,
-          updatedAt: nowIso(),
-        });
-        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
-      });
-    }
-    if (observed === 'unknown') {
-      return inStoreTx(() => {
-        const instance = markVerification(operation.resourceUid, 'provider_status_unknown');
-        const held = writeOperation({
-          ...operation,
-          state: 'unknown',
-          reason: mergeReason(operation.reason, 'status_unknown', describeObservation(status)),
-          nextAt: null,
-          updatedAt: nowIso(),
-        });
-        return { operationId: id, resourceUid: operation.resourceUid, operation: held, state: held.state, settled: false, instance, error: null };
-      });
-    }
+    return inStoreTx(() => {
+      // The read can finish behind a wake or a second reconcile that already settled this operation.
+      const latest = store.readOperation(id)!;
+      if (isTerminalComputeOpState(latest.state)) {
+        return { operationId: id, resourceUid: latest.resourceUid, operation: latest, state: latest.state,
+          settled: true, instance: requireInstance(latest.resourceUid), error: null };
+      }
+      const observed = status?.state;
+      const hold = (reason: string, evidence: string | null, state: ComputeOpState = 'unknown'): ReconcileOutcome => {
+        const instance = markVerification(latest.resourceUid, reason);
+        const held = writeOperation({ ...latest, state, reason: mergeReason(latest.reason, evidence),
+          nextAt: null, updatedAt: nowIso() });
+        return { operationId: id, resourceUid: latest.resourceUid, operation: held, state: held.state,
+          settled: false, instance, error: null };
+      };
+      if (isProviderStatusFailure(status) || !isComputeInstanceState(observed)) {
+        return hold('status_read_failed', mergeReason('status_read_failed', status?.error),
+          latest.state === 'queued' ? 'unknown' : latest.state);
+      }
+      if (!provider.capabilities.authoritativeStatus) {
+        return hold('provider_status_not_authoritative', mergeReason('not_authoritative', describeObservation(status)));
+      }
+      if (observed === 'unknown') {
+        return hold('provider_status_unknown', mergeReason('status_unknown', describeObservation(status)));
+      }
 
-    const { operation: settled, instance } = commitSettlement(operation, observed, (nextInstance) => {
-      const matchesIntent = observed === impliedStateForAction(operation.action)
-        && nextInstance.verificationReason !== 'terminal_state_conflict'
-        && nextInstance.verificationReason !== 'illegal_transition';
-      if (matchesIntent) {
+      const { operation: settled, instance } = commitSettlement(latest, observed, (nextInstance) => {
+        const matchesIntent = observed === impliedStateForAction(operation.action)
+          && nextInstance.verificationReason !== 'terminal_state_conflict'
+          && nextInstance.verificationReason !== 'illegal_transition';
+        if (matchesIntent) {
+          return {
+            ...latest,
+            state: 'confirmed',
+            reason: mergeReason(latest.reason, 'reconciled_confirmed', describeObservation(status)),
+            nextAt: null,
+            updatedAt: nowIso(),
+          };
+        }
+        // The authoritative state is not what this operation asked for, so it can no longer take
+        // effect. Closing it (instead of leaving it open) frees the resource for the next operation.
         return {
-          ...operation,
-          state: 'confirmed',
-          reason: mergeReason(operation.reason, 'reconciled_confirmed', describeObservation(status)),
+          ...latest,
+          state: 'refused',
+          reason: mergeReason(latest.reason, 'observation_contradicts_intent', describeObservation(status)),
           nextAt: null,
           updatedAt: nowIso(),
         };
-      }
-      // The authoritative state is not what this operation asked for, so it can no longer take
-      // effect. Closing it (instead of leaving it open) frees the resource for the next operation.
+      });
       return {
-        ...operation,
-        state: 'refused',
-        reason: mergeReason(operation.reason, 'observation_contradicts_intent', describeObservation(status)),
-        nextAt: null,
-        updatedAt: nowIso(),
+        operationId: id,
+        resourceUid: operation.resourceUid,
+        operation: settled,
+        state: settled.state,
+        settled: true,
+        instance,
+        error: null,
       };
     });
-    return {
-      operationId: id,
-      resourceUid: operation.resourceUid,
-      operation: settled,
-      state: settled.state,
-      settled: true,
-      instance,
-      error: null,
-    };
   };
 
   const reconcilePool = async (poolId: string, signal?: AbortSignal): Promise<ReconcileOutcome[]> => {

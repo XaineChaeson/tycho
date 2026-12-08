@@ -79,3 +79,12 @@ export function runMetaOfSnapshotJson(snapshotJson: string): RunMeta {
     return ABSENT;
   }
 }
+
+// Older cards used SQLite's top-level scalar, while reviews accepted only a string and
+// fell back to the login. The usage column deliberately coalesces different values.
+// Store these two historical projections in one covering index, including on older ledgers.
+export const CARD_EXECUTOR_SQL = "CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.executor') END";
+export const REVIEW_EXECUTOR_SQL = `CASE WHEN json_valid(snapshot_json) THEN CASE
+  WHEN json_type(snapshot_json, '$.executor') = 'text' THEN json_extract(snapshot_json, '$.executor')
+  WHEN json_type(snapshot_json, '$.login.executor') = 'text' THEN json_extract(snapshot_json, '$.login.executor')
+  END END`;
