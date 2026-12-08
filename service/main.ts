@@ -98,6 +98,7 @@ import { createCodexAuthBroker } from './codex-auth.ts';
 import { createCodexLogin, type CodexLoginOptions } from './codex-login.ts';
 import { createLogins } from './logins.ts';
 import { createMachines } from './machines.ts';
+import type { ComputeProviderRegistry } from './compute-providers.ts';
 import { createModels } from './models.ts';
 import { createQuotaReads } from './quota-read.ts';
 import { createNodes } from './nodes.ts';
@@ -197,6 +198,9 @@ export interface ServiceOptions {
   // signs in with a stand-in CLI.
   claudeLogin?: Pick<ClaudeLoginOptions, 'commandLine' | 'env' | 'bridge'>;
   codexLogin?: Pick<CodexLoginOptions, 'resolveLaunch' | 'spawn' | 'readCatalog' | 'env' | 'platform'>;
+  // Optional compute-pool provider registry and idle park threshold (Wave 3B-b).
+  computeProviders?: ComputeProviderRegistry;
+  computeIdleParkMs?: number;
 }
 
 
@@ -389,10 +393,14 @@ export async function startService(options: ServiceOptions) {
     let weixinLoaded = false;
     let github: GitHubService | undefined;
     let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
+    let computeLiveMachineFacts: LedgerOptions['computeLiveMachineFacts'];
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
+      computeLiveMachineFacts: (machineId) => computeLiveMachineFacts?.(machineId) ?? null,
+      ...(options.computeProviders ? { computeProviders: options.computeProviders } : {}),
+      ...(options.computeIdleParkMs === undefined ? {} : { computeIdleParkMs: options.computeIdleParkMs }),
       noticeTargets: () => (weixinLoaded && imPermissions('weixin').notify ? weixin?.noticeTargets() ?? [] : []),
       onOAuthLeaseAuthFailure: (loginId, ref) => onOAuthLeaseAuthFailure?.(loginId, ref),
       githubToken: () => github?.readToken() ?? null,
@@ -597,6 +605,20 @@ export async function startService(options: ServiceOptions) {
     nodes.onSignIns(signIns.reported);
     teardown.unshift(['收尾机器上的登录', () => signIns.close()]);
     const outputReady=(machineId:string):boolean=>{const held=options.reportedOutput?.(machineId);return held?held.bounded_output===1&&!held.capacity.issue&&held.capacity.available_runs>0:nodes.outputReady(machineId);};
+    computeLiveMachineFacts = (machineId: string) => {
+      if (!nodes.connected(machineId)) return null;
+      const runs = nodes.reportedRuns(machineId);
+      const aliveRuns = runs.filter((run) => run.alive === true || run.alive === null).length;
+      const output = nodes.reportedOutput(machineId);
+      let pendingOutputs = 0;
+      if (output) {
+        if (output.capacity.issue) pendingOutputs += 1;
+        pendingOutputs += output.references.items.filter((ref) => ref.phase !== 'released').length;
+        if (output.references.next) pendingOutputs += 1;
+        pendingOutputs += output.legacy.items.length;
+      }
+      return { aliveRuns, pendingOutputs };
+    };
     const nodeChannel = createNodeChannel({ nodes });
     // A machine is reached through its own client, over the node channel (nodes.md §5.2).
     const connect = options.connect ?? ((target: Machine): RemoteHost => nodeChannel.for(target.id));
@@ -2118,16 +2140,36 @@ export async function startService(options: ServiceOptions) {
       });
       if (unfinished.length > 0) log(`${unfinished.length} 条消息处理中断，已置为待核实`);
     }
+    async function reconcileOpenComputeOperations(signal: AbortSignal): Promise<void> {
+      if (stopping() || ledger.dispatchConditions().degraded) return;
+      const open = ledger.computePool.listOperations({ openOnly: true });
+      if (open.length === 0) return;
+      const poolIds = [...new Set(open.map((op) => op.poolId))];
+      for (const poolId of poolIds) {
+        if (stopping()) return;
+        try {
+          const outcomes = await ledger.computePool.reconcilePool(poolId, signal);
+          for (const outcome of outcomes) {
+            if (outcome.error) {
+              log(`算力池 ${poolId} 操作 ${outcome.operationId} 恢复核实失败：${outcome.error.message}`);
+            }
+          }
+        } catch (err) {
+          log(`算力池 ${poolId} 恢复核实异常：${String(err)}`);
+        }
+      }
+    }
     async function inventory(): Promise<void> {
       for (const result of await runner.recover(stopRequest.signal)) {
         if ('error' in result) log(`Run ${result.runId} 核实失败：${result.error}`);
       }
+      await reconcileOpenComputeOperations(stopRequest.signal);
       if (!stopping() && ledger.getRestore()) orphans = await runner.inventoryOrphans();
       if (!stopping()) dispatcher.watchActive();
     }
     // A stop that arrives during a start has taken the service down already: the start
     // adds nothing more and hands back what is stopping, not an error.
-    const handle = () => ({ ledger, session, auth, settings, accounts, claudeLogin, codexLogin, codexAuth, machines, nodes, runner, tools, gateway, dataDir, port, stop, stopped: stopped.promise });
+    const handle = () => ({ ledger, computePool: ledger.computePool, session, auth, settings, accounts, claudeLogin, codexLogin, codexAuth, machines, nodes, runner, tools, gateway, dataDir, port, stop, stopped: stopped.promise });
 
     // §11: a Router that cannot be cleared stops the Router. The service stays up to
     // say so; only what would start a second driver is refused.

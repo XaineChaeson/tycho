@@ -39,7 +39,7 @@ export interface ProviderBindingSummary {
 // The only shape in which a binding may reach a log, an error or the console.
 export function describeBinding(binding: ProviderBinding | null | undefined): ProviderBindingSummary {
   if (!binding) return { kind: '', hasSecret: false, configKeys: [] };
-  const config = binding.config && typeof binding.config === 'object' ? binding.config : {};
+  const config = binding.config && typeof binding.config === 'object' && !Array.isArray(binding.config) ? binding.config : {};
   return {
     kind: typeof binding.kind === 'string' ? binding.kind : '',
     hasSecret: binding.secretRef != null && String(binding.secretRef).length > 0,

@@ -40,6 +40,12 @@ tycho node service install --takeover
 
 项目负责人要退池并保留外部实例时，在编排 MCP 调用 `retire_pool_node(machine_id, keep_external: true)`。节点有运行中轮次或未收口任务时，默认拒绝，先处理列出的任务。请求通过后开始排空，`retained_at` 在节点完成注销时才有值。已注销且仍保留的实例可直接调用 `confirm_machine_retained(machine_id)`，重复调用返回首次确认时间。已经实际销毁的实例使用 `confirm_machine_destroyed`。
 
+### 算力池休眠/唤醒引擎与提供方绑定（账本 v68）
+
+算力池可在 `POST /api/pools` / `PUT /api/pools/:id` 中保存可选的中立提供方绑定（`provider_binding`，落账至 `node_pool.provider_binding_json`，仅存 `kind`、非秘密 `config` 与指向秘密存储的 `secretRef`）。对外诊断、审计日志和 `GET /api/pools` / `GET /api/pools/:id/compute` 响应一律只输出 `describeBinding()` 脱敏摘要（`kind`、`has_secret`、`config_keys`），严禁回显 `secretRef`；尚未注册对应云厂商实现的 `kind` 会诚实显示 `unsupported_kind` 并拒绝休眠/唤醒写入，绝不伪造成功。
+
+`POST /api/pools/:id/compute/park`、`POST /api/pools/:id/compute/wake` 与 `POST /api/pools/:id/compute/reconcile` 均接入同一持久化引擎：调用外部提供方前先提交 `queued` 意图并释放 SQLite 锁，`confirmed` 结算在单事务内完成实例 `revision` CAS 与终态落账，主机重启只通过 `status()` 核实未决操作而不盲重发。休眠与销毁同时核实四项占用门禁（无在跑轮次、无未收口依赖任务或远端分管会话、无待传输出、无近期待用调度），销毁还要求显式授权与可重建证据；既有 `retire_pool_node`、`keep_external` 与人工确认记录继续独立生效，机器名或节点注销成功绝不充当外部资源确认。
+
 ### 外部执行隔离与机器信任配置
 
 节点通过协议 v7 可选字段上报本机当前启动代次的执行隔离声明与 `startupProbe`；在尚未具备实测 OS 沙箱后端的平台与内置执行器适配器上，节点与适配器均诚实报告 `supported: false`（不支持隔离）。节点自报本身不授予任何外部隔离信任——只有主人在主机侧通过 `PUT /api/machines/:id`（`external_isolation_trust` 字段，存入 `machine.external_isolation_trust_json`）显式配置允许机制与期望 `bootId`，且当次启动探测全部通过且在有效期内时，外部需要原生工具的请求才会走 `isolated_native_readonly`（强制只读过滤挂载、空 HOME、环境变量白名单且不下发任何宿主凭据）。

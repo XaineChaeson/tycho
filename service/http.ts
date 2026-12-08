@@ -95,6 +95,17 @@ import { readTaskDiff } from './diff.ts';
 import { quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
+import {
+  ComputePoolError,
+  type ProviderBinding,
+} from '../shared/compute-provider.ts';
+import type {
+  ComputeInstanceView,
+  ComputeOperationRecord,
+  ParkEligibility,
+  PoolWakeItem,
+} from './compute-pool.ts';
+import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
 import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
@@ -4705,15 +4716,112 @@ export function createHttp(options: HttpOptions) {
     }, options.releases.version);
   }
 
+  const presentProviderDiagnostic = (diag: PoolProviderDiagnostic) => ({
+    status: diag.status,
+    configured: diag.configured,
+    supported: diag.supported,
+    kind: diag.summary.kind,
+    has_secret: diag.summary.hasSecret,
+    config_keys: [...diag.summary.configKeys],
+    capabilities: diag.capabilities,
+    reason: diag.reason,
+  });
+
+  const presentComputeOperation = (op: ComputeOperationRecord) => ({
+    id: op.id,
+    pool_id: op.poolId,
+    resource_uid: op.resourceUid,
+    expected_revision: op.expectedRevision,
+    action: op.action,
+    state: op.state,
+    intent_hash: op.intentHash,
+    provider_op_ref: op.providerOpRef ?? null,
+    reason: op.reason ?? null,
+    next_at: op.nextAt ?? null,
+    created_at: op.createdAt,
+    updated_at: op.updatedAt,
+  });
+
+  const presentComputeInstance = (view: ComputeInstanceView, parkEligibility?: ParkEligibility | null) => ({
+    pool_id: view.instance.poolId,
+    resource_uid: view.instance.resourceUid,
+    machine_uid: view.instance.machineUid,
+    state: view.instance.state,
+    revision: view.instance.revision,
+    last_idle_at: view.instance.lastIdleAt,
+    observed_at: view.instance.observedAt,
+    needs_verification: view.instance.needsVerification,
+    verification_reason: view.instance.verificationReason ?? null,
+    provider_configured: view.providerConfigured,
+    open_operation: view.openOperation ? presentComputeOperation(view.openOperation) : null,
+    ...(parkEligibility === undefined
+      ? {}
+      : {
+          park_eligibility: parkEligibility === null
+            ? null
+            : {
+                eligible: parkEligibility.eligible,
+                blocks: [...parkEligibility.blocks],
+                idle_ms: parkEligibility.idleMs,
+                required_idle_ms: parkEligibility.requiredIdleMs,
+              },
+        }),
+  });
+
+  const computePoolSummaryOf = (
+    poolId: string,
+    instances?: readonly ComputeInstanceView[],
+    openOps?: readonly ComputeOperationRecord[],
+  ) => {
+    const poolInstances = instances
+      ? instances.filter((entry) => entry.instance.poolId === poolId)
+      : (typeof ledger.computePool?.listInstances === 'function' ? ledger.computePool.listInstances(poolId) : []);
+    const poolOpenOps = openOps
+      ? openOps.filter((op) => op.poolId === poolId)
+      : (typeof ledger.computePool?.listOperations === 'function'
+          ? ledger.computePool.listOperations({ poolId, openOnly: true })
+          : []);
+    let active = 0;
+    let parked = 0;
+    let destroyed = 0;
+    let unknown = 0;
+    let needsVerification = 0;
+    for (const entry of poolInstances) {
+      if (entry.instance.state === 'active') active += 1;
+      else if (entry.instance.state === 'parked') parked += 1;
+      else if (entry.instance.state === 'destroyed') destroyed += 1;
+      else unknown += 1;
+      if (entry.instance.needsVerification) needsVerification += 1;
+    }
+    return {
+      instances: poolInstances.length,
+      active,
+      parked,
+      destroyed,
+      unknown,
+      needs_verification: needsVerification,
+      open_operations: poolOpenOps.length,
+    };
+  };
+
   const buildPoolView = (
     pool: ReturnType<NonNullable<Ledger['nodePools']>['listPools']>[number],
     allMachines: readonly MachineRecord[] = options.machines.list(),
     roundsByMachine?: ReadonlyMap<string, { active: number; unread: number }>,
     versionOfMember = memberVersion,
+    computeBatch?: {
+      providerByPool?: ReadonlyMap<string, PoolProviderDiagnostic>;
+      instances?: readonly ComputeInstanceView[];
+      openOps?: readonly ComputeOperationRecord[];
+    },
   ) => {
     const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
     const online = members.filter((m) => options.nodes.connected(m.id) && m.drainAt === undefined);
     const busy = online.filter((m) => (roundsByMachine ? (roundsByMachine.get(m.id)?.active ?? 0) : ledger.roundsOn(m.id).active) > 0);
+    const providerDiag = computeBatch?.providerByPool?.get(pool.id)
+      ?? (typeof ledger.describePoolProvider === 'function'
+        ? ledger.describePoolProvider(pool.id)
+        : inspectPoolProvider(null));
     return {
       id: pool.id,
       name: pool.name,
@@ -4733,6 +4841,8 @@ export function createHttp(options: HttpOptions) {
       idle_nodes: online.length - busy.length,
       busy_nodes: busy.length,
       queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
+      provider: presentProviderDiagnostic(providerDiag),
+      compute: computePoolSummaryOf(pool.id, computeBatch?.instances, computeBatch?.openOps),
     };
   };
 
@@ -6395,8 +6505,13 @@ export function createHttp(options: HttpOptions) {
 
         const mappedMachines = allMachines.map((machine) => machineView(machine, fleetBatch));
         const versions = new Map(mappedMachines.map(m => [m.id, m.pool_version]));
+        const computeBatch = {
+          providerByPool: typeof ledger.describePoolProviders === 'function' ? ledger.describePoolProviders() : undefined,
+          instances: typeof ledger.computePool?.listInstances === 'function' ? ledger.computePool.listInstances() : undefined,
+          openOps: typeof ledger.computePool?.listOperations === 'function' ? ledger.computePool.listOperations({ openOnly: true }) : undefined,
+        };
         const pools = (ledger.nodePools?.listPools() ?? []).map(pool =>
-          buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null));
+          buildPoolView(pool, allMachines, fleetBatch.roundsByMachine, m => versions.get(m.id) ?? null, computeBatch));
         sendJson(response, 200, {
           machines: mappedMachines,
           fleet_counts: computeFleetMachineCounts(mappedMachines),
@@ -6413,8 +6528,13 @@ export function createHttp(options: HttpOptions) {
       handle: ({ request, response }) => {
         const allMachines = options.machines.list();
         const roundsByMachine = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
+        const computeBatch = {
+          providerByPool: typeof ledger.describePoolProviders === 'function' ? ledger.describePoolProviders() : undefined,
+          instances: typeof ledger.computePool?.listInstances === 'function' ? ledger.computePool.listInstances() : undefined,
+          openOps: typeof ledger.computePool?.listOperations === 'function' ? ledger.computePool.listOperations({ openOnly: true }) : undefined,
+        };
 
-        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines, roundsByMachine));
+        const pools = ledger.nodePools.listPools().map((pool) => buildPoolView(pool, allMachines, roundsByMachine, memberVersion, computeBatch));
         sendJson(response, 200, { pools });
       },
     },
@@ -6432,6 +6552,7 @@ export function createHttp(options: HttpOptions) {
           trust_local_executors: body.trust_local_executors as string[] | null | undefined,
           tier_defaults: body.tier_defaults as PoolTierDefaultsPatch | undefined,
           token_ttl_ms: body.token_ttl_ms as number | null | undefined,
+          ...(body.provider_binding !== undefined ? { provider_binding: body.provider_binding as ProviderBinding | null } : {}),
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 201, {
@@ -6453,10 +6574,187 @@ export function createHttp(options: HttpOptions) {
           ...(body.max_nodes !== undefined ? { max_nodes: body.max_nodes as number | null } : {}),
           ...(body.trust_local_executors !== undefined ? { trust_local_executors: body.trust_local_executors as string[] | null } : {}),
           ...(body.tier_defaults !== undefined ? { tier_defaults: body.tier_defaults as PoolTierDefaultsPatch } : {}),
+          ...(body.provider_binding !== undefined ? { provider_binding: body.provider_binding as ProviderBinding | null } : {}),
         }, { actor: CONSOLE_ACTOR });
         stream.publish('changed', {});
         sendJson(response, 200, {
           pool: buildPoolView(pool),
+        });
+      },
+    },
+    {
+      method: 'GET', path: '/api/pools/:id/compute', outside: true,
+      handle: async ({ response, params, url }) => {
+        const poolId = accountId(params[0]!);
+        const pool = ledger.nodePools.getPool(poolId);
+        if (!pool) throw new NotFoundError(`算力池不存在：${poolId}`);
+        const resourceUidFilter = url.searchParams.get('resource_uid') ?? undefined;
+        const openOnly = url.searchParams.get('open_only') === '1';
+        const includeParkEligibility = url.searchParams.get('include_park_eligibility') === '1';
+
+        const provider = presentProviderDiagnostic(ledger.describePoolProvider(poolId));
+        const views = ledger.computePool.listInstances(poolId)
+          .filter((entry) => resourceUidFilter === undefined || entry.instance.resourceUid === resourceUidFilter);
+        const instances = includeParkEligibility
+          ? await Promise.all(views.map(async (view) => {
+              if (view.instance.state === 'destroyed') return presentComputeInstance(view, null);
+              const eligibility = await ledger.computePool.evaluatePark({
+                poolId,
+                resourceUid: view.instance.resourceUid,
+              });
+              return presentComputeInstance(view, eligibility);
+            }))
+          : views.map((view) => presentComputeInstance(view));
+        const openOperations = ledger.computePool.listOperations({
+          poolId,
+          ...(resourceUidFilter !== undefined ? { resourceUid: resourceUidFilter } : {}),
+          openOnly: true,
+        }).map(presentComputeOperation);
+        const operations = openOnly
+          ? openOperations
+          : ledger.computePool.listOperations({
+              poolId,
+              ...(resourceUidFilter !== undefined ? { resourceUid: resourceUidFilter } : {}),
+            }).map(presentComputeOperation);
+
+        sendJson(response, 200, {
+          pool_id: poolId,
+          provider,
+          instances,
+          open_operations: openOperations,
+          operations,
+        });
+      },
+    },
+    {
+      method: 'POST', path: '/api/pools/:id/compute/park', outside: true,
+      handle: async ({ request, response, params }) => {
+        requireSteady('休眠算力池实例');
+        const poolId = accountId(params[0]!);
+        if (!ledger.nodePools.getPool(poolId)) throw new NotFoundError(`算力池不存在：${poolId}`);
+        const body = await readJson(request);
+        const operationId = body.operation_id === undefined ? ulid() : (body.operation_id as string);
+        const handle = await ledger.computePool.requestPark({
+          poolId,
+          resourceUid: body.resource_uid as string,
+          operationId,
+          expectedRevision: body.expected_revision as number,
+        });
+        stream.publish('changed', {});
+        const view = ledger.computePool.getInstance(handle.instance.resourceUid);
+        sendJson(response, 200, {
+          ok: true,
+          operation: presentComputeOperation(handle.operation),
+          instance: view ? presentComputeInstance(view) : presentComputeInstance({
+            instance: handle.instance,
+            providerConfigured: ledger.computePool.providerConfigured(poolId),
+            openOperation: null,
+          }),
+          replayed: handle.replayed,
+          merged: handle.merged,
+        });
+      },
+    },
+    {
+      method: 'POST', path: '/api/pools/:id/compute/wake', outside: true,
+      handle: async ({ request, response, params }) => {
+        requireSteady('唤醒算力池实例');
+        const poolId = accountId(params[0]!);
+        if (!ledger.nodePools.getPool(poolId)) throw new NotFoundError(`算力池不存在：${poolId}`);
+        const body = await readJson(request);
+        if (Array.isArray(body.requests)) {
+          const requests: PoolWakeItem[] = body.requests.map((raw) => {
+            const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+            return {
+              resourceUid: item.resource_uid as string,
+              operationId: item.operation_id === undefined ? ulid() : (item.operation_id as string),
+              expectedRevision: item.expected_revision as number,
+            };
+          });
+          const outcomes = await ledger.computePool.requestWakeForPool({ poolId, requests });
+          stream.publish('changed', {});
+          sendJson(response, 200, {
+            ok: true,
+            outcomes: outcomes.map((entry) => ({
+              resource_uid: entry.resourceUid,
+              handle: entry.handle
+                ? {
+                    operation: presentComputeOperation(entry.handle.operation),
+                    instance: presentComputeInstance(
+                      ledger.computePool.getInstance(entry.handle.instance.resourceUid) ?? {
+                        instance: entry.handle.instance,
+                        providerConfigured: ledger.computePool.providerConfigured(poolId),
+                        openOperation: null,
+                      },
+                    ),
+                    replayed: entry.handle.replayed,
+                    merged: entry.handle.merged,
+                  }
+                : null,
+              error: entry.error,
+            })),
+          });
+          return;
+        }
+        const operationId = body.operation_id === undefined ? ulid() : (body.operation_id as string);
+        const handle = await ledger.computePool.requestWake({
+          poolId,
+          resourceUid: body.resource_uid as string,
+          operationId,
+          expectedRevision: body.expected_revision as number,
+        });
+        stream.publish('changed', {});
+        const view = ledger.computePool.getInstance(handle.instance.resourceUid);
+        sendJson(response, 200, {
+          ok: true,
+          operation: presentComputeOperation(handle.operation),
+          instance: view ? presentComputeInstance(view) : presentComputeInstance({
+            instance: handle.instance,
+            providerConfigured: ledger.computePool.providerConfigured(poolId),
+            openOperation: null,
+          }),
+          replayed: handle.replayed,
+          merged: handle.merged,
+        });
+      },
+    },
+    {
+      method: 'POST', path: '/api/pools/:id/compute/reconcile', outside: true,
+      handle: async ({ request, response, params }) => {
+        requireSteady('核实算力池操作');
+        const poolId = accountId(params[0]!);
+        if (!ledger.nodePools.getPool(poolId)) throw new NotFoundError(`算力池不存在：${poolId}`);
+        const body = await readJson(request).catch(() => ({} as Record<string, unknown>));
+        let outcomes;
+        if (typeof body.operation_id === 'string' && body.operation_id.length > 0) {
+          const existing = ledger.computePool.getOperation(body.operation_id);
+          if (!existing || existing.poolId !== poolId) {
+            throw new NotFoundError(`算力池 ${poolId} 不存在操作：${body.operation_id}`);
+          }
+          outcomes = [await ledger.computePool.reconcileOperation(body.operation_id)];
+        } else {
+          outcomes = await ledger.computePool.reconcilePool(poolId);
+        }
+        stream.publish('changed', {});
+        sendJson(response, 200, {
+          ok: true,
+          outcomes: outcomes.map((entry) => ({
+            operation_id: entry.operationId,
+            resource_uid: entry.resourceUid,
+            state: entry.state,
+            settled: entry.settled,
+            operation: presentComputeOperation(entry.operation),
+            instance: entry.instance
+              ? presentComputeInstance(
+                  ledger.computePool.getInstance(entry.instance.resourceUid) ?? {
+                    instance: entry.instance,
+                    providerConfigured: ledger.computePool.providerConfigured(poolId),
+                    openOperation: null,
+                  },
+                )
+              : null,
+            error: entry.error,
+          })),
         });
       },
     },
@@ -7622,26 +7920,49 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
+  function computePoolErrorStatus(err: ComputePoolError): number {
+    switch (err.code) {
+      case 'INVALID_INPUT':
+        return 400;
+      case 'DESTROY_FORBIDDEN':
+        return 403;
+      case 'RESOURCE_NOT_FOUND':
+        return 404;
+      case 'PROVIDER_UNSUPPORTED_ACTION':
+        return 501;
+      case 'PROVIDER_UNCONFIGURED':
+      case 'RESOURCE_TERMINAL':
+      case 'REVISION_CONFLICT':
+      case 'OPERATION_IN_FLIGHT':
+      case 'OPERATION_CONFLICT':
+      case 'PARK_BLOCKED':
+        return 409;
+    }
+  }
+
   function report(response: ServerResponse, err: unknown): void {
     const unavailable = err instanceof DegradedError || ledger.dispatchConditions().paused === null;
     const confirm = err instanceof ConfirmationRequired;
     const policy = err instanceof PolicyError;
-    const expected = err instanceof HttpError || err instanceof NotFoundError || err instanceof InputError || confirm || unavailable || policy;
+    const compute = err instanceof ComputePoolError;
+    const expected = err instanceof HttpError || err instanceof NotFoundError || err instanceof InputError || confirm || unavailable || policy || compute;
     const status = err instanceof HttpError
       ? err.status
       : err instanceof NotFoundError
         ? 404
         : policy
           ? policyErrorStatus(err)
-          : err instanceof RevisionConflict || err instanceof ConfigConflict
-            ? 409
-            : err instanceof InputError
-              ? 400
-              : confirm
-                ? 409
-                : unavailable
-                  ? 503
-                  : 500;
+          : compute
+            ? computePoolErrorStatus(err)
+            : err instanceof RevisionConflict || err instanceof ConfigConflict
+              ? 409
+              : err instanceof InputError
+                ? 400
+                : confirm
+                  ? 409
+                  : unavailable
+                    ? 503
+                    : 500;
     if (!expected) {
       const requestId = randomBytes(6).toString('hex');
       const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
@@ -7652,7 +7973,12 @@ export function createHttp(options: HttpOptions) {
     }
     if (status === 500) log(`HTTP 处理失败：${String(err)}`);
     if (response.headersSent) response.end();
-    else sendJson(response, status, { error: (err as Error).message, ...(policy ? { code: err.code } : {}), ...(confirm ? { needs_confirm: true, ...err.detail } : {}) });
+    else sendJson(response, status, {
+      error: (err as Error).message,
+      ...(policy ? { code: err.code } : {}),
+      ...(compute ? { code: err.code, detail: err.detail } : {}),
+      ...(confirm ? { needs_confirm: true, ...err.detail } : {}),
+    });
   }
 
   // Two listeners, one set of routes: what differs is which of them can be reached.

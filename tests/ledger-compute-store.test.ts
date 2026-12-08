@@ -8,6 +8,7 @@ import { providerCapabilities } from '../shared/compute-provider.ts';
 import type { ComputeProvider, ComputeInstanceState } from '../shared/compute-provider.ts';
 import { createComputePool, createMemoryComputePoolStore } from '../service/compute-pool.ts';
 import type { ComputeInstanceRecord, ComputeOperationRecord, ComputePoolStore } from '../service/compute-pool.ts';
+import { Db } from '../service/db.ts';
 import {
   COMPUTE_POOL_TABLES_AND_INDEXES_DDL,
   createLedgerComputePoolStore,
@@ -210,4 +211,23 @@ test('competing connections contend on the same write lock and retry against the
   assert.throws(() => challenger.writeOperation(other), { code: 'OPERATION_IN_FLIGHT' });
   assert.deepEqual(challenger.writeOperation(queued), queued);
   assert.deepEqual(challenger.listOperations(), [queued]);
+});
+
+test('store bound to Db rebinds prepared statements seamlessly across Db.reopen()', () => {
+  using fixture = createV67StoreFixture({ mode: 'file' });
+  fixture.db.close();
+  const db = new Db(fixture.path, false, {}, { log: () => {} });
+  try {
+    const store = createLedgerComputePoolStore(db);
+    store.writeInstance(instance);
+    store.writeOperation(queued);
+
+    db.reopen();
+    assert.deepEqual(store.readInstance(instance.resourceUid), instance);
+    assert.deepEqual(store.readOperation(queued.id), queued);
+    assert.deepEqual(store.settleOperation(parked, confirmed), confirmed);
+    assert.deepEqual(store.readInstance(instance.resourceUid), parked);
+  } finally {
+    db.close();
+  }
 });

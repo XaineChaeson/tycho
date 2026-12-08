@@ -173,14 +173,14 @@ function git(repo: string, args: readonly string[]): string {
   return execFileSync('git', ['-C', repo, ...GIT_AUTHOR, ...args], { encoding: 'utf8', windowsHide: true }).trim();
 }
 
-test('real v66 fixture upgraded through Db is isomorphic to a fresh v67 Db, preserves pre-upgrade copy, and rolls back cleanly on crash', (t) => {
-  assert.equal(SCHEMA_VERSION, 67);
-  assert.equal(SCHEMA_VERSION, V67_SCHEMA_VERSION);
+test('real v66 fixture upgraded through Db is isomorphic to a fresh latest Db, preserves pre-upgrade copy, and rolls back cleanly on crash', (t) => {
+  assert.equal(SCHEMA_VERSION, 68);
+  assert.equal(V67_SCHEMA_VERSION, 67);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     tycho: { ledger: number; basis: string };
   };
-  assert.equal(pkg.tycho.ledger, 67);
-  assert.ok(pkg.tycho.basis.includes('66 → 67'));
+  assert.equal(pkg.tycho.ledger, SCHEMA_VERSION);
+  assert.ok(pkg.tycho.basis.includes('67 → 68'));
 
   const { dir, path: v66Path } = makeV66File(t, (conn) => {
     conn.prepare('INSERT INTO project (id, created_at, name) VALUES (?, ?, ?)').run('01J00000000000000000000001', AT, 'Crash Check');
@@ -192,7 +192,7 @@ test('real v66 fixture upgraded through Db is isomorphic to a fresh v67 Db, pres
 
   // Read-only open refuses v66 without touching it.
   const beforeBytes = ledgerBytes(v66Path);
-  assert.throws(() => new Db(v66Path, true), /比程序的 67 旧/);
+  assert.throws(() => new Db(v66Path, true), new RegExp(`比程序的 ${SCHEMA_VERSION} 旧`));
   assert.equal(ledgerBytes(v66Path), beforeBytes);
   assert.equal(existsSync(join(dir, 'ledger.before-v67.db')), false);
 
@@ -216,16 +216,16 @@ test('real v66 fixture upgraded through Db is isomorphic to a fresh v67 Db, pres
     assert.equal((afterCrash.prepare('SELECT count(*) AS n FROM change').get() as { n: number }).n, 0);
   }
 
-  // Subsequent open completes 66 → 67 cleanly.
+  // Subsequent open completes 66 → 67 → 68 cleanly.
   const upgraded = new Db(v66Path, false, {}, { log: () => {} });
   upgraded.close();
-  assert.equal(verifySnapshot(v66Path).get('schema_version'), '67');
+  assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
 
-  // Fresh v67 database built from SCHEMA.
-  const freshPath = join(dir, 'fresh-v67.db');
+  // Fresh latest database built from SCHEMA.
+  const freshPath = join(dir, 'fresh-latest.db');
   const fresh = new Db(freshPath, false, {}, { log: () => {} });
   fresh.close();
-  assert.equal(verifySnapshot(freshPath).get('schema_version'), '67');
+  assert.equal(verifySnapshot(freshPath).get('schema_version'), String(SCHEMA_VERSION));
 
   // Full schema isomorphism across tables, columns, indexes, triggers, and PRAGMAs.
   using upConn = new DatabaseSync(v66Path, { readOnly: true });
@@ -635,11 +635,11 @@ test('all three Wave 2E SQLite stores operate end-to-end and roll back atomicall
   }
 });
 
-test('migrate-v66 CLI and API verify/converge v67 ledgers faithfully and explicitly refuse v68+', async (t) => {
+test('migrate-v66 CLI and API verify/converge v67 and v68 ledgers faithfully and explicitly refuse v69+', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-v67-wiki-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
-  // Build a real Git repo for a v67 ledger with a historical migrate-v66 commit.
+  // Build a real Git repo for a latest ledger with a historical migrate-v66 commit.
   const repo = join(dir, 'wiki');
   mkdirSync(repo, { recursive: true });
   git(repo, ['init', '-q', '-b', 'main']);
@@ -677,7 +677,10 @@ test('migrate-v66 CLI and API verify/converge v67 ledgers faithfully and explici
     return { code, out: s.out.slice(outStart).join('\n'), err: s.err.slice(errStart).join('\n') };
   };
 
-  // Case 1: v67 ledger with missing repo while behind -> needs_convergence (exit 1) reporting schema_version = '67'.
+  const currentVer = String(SCHEMA_VERSION);
+  const futureVer = String(SCHEMA_VERSION + 1);
+
+  // Case 1: v68 ledger with missing repo while behind -> needs_convergence (exit 1) reporting actual version.
   const away = repo + '.away';
   renameSync(repo, away);
   try {
@@ -685,22 +688,22 @@ test('migrate-v66 CLI and API verify/converge v67 ledgers faithfully and explici
     assert.equal(missing.code, 1, missing.out);
     const report = JSON.parse(missing.out) as V66MigrationReport;
     assert.equal(report.status, 'needs_convergence');
-    assert.equal(report.schema_version, '67');
-    assert.equal(report.from_schema_version, '67');
+    assert.equal(report.schema_version, currentVer);
+    assert.equal(report.from_schema_version, currentVer);
     assert.deepEqual(report.convergence.map((c) => c.action), ['unavailable']);
   } finally {
     renameSync(away, repo);
   }
 
-  // Case 2: v67 ledger with repo back -> converges page index & published_commit to migratedSha (exit 0).
+  // Case 2: v68 ledger with repo back -> converges page index & published_commit to migratedSha (exit 0).
   const converged = await runWikiCli('migrate-v66', '--json');
   assert.equal(converged.code, 0, converged.err);
   const convReport = JSON.parse(converged.out) as V66MigrationReport;
   assert.equal(convReport.status, 'done');
-  assert.equal(convReport.schema_version, '67');
-  assert.equal(convReport.from_schema_version, '67');
+  assert.equal(convReport.schema_version, currentVer);
+  assert.equal(convReport.from_schema_version, currentVer);
   assert.deepEqual(convReport.convergence.map((c) => c.action), ['converged']);
-  assert.match(formatV66MigrationReport(convReport).join('\n'), /v67/);
+  assert.match(formatV66MigrationReport(convReport).join('\n'), new RegExp(`v${currentVer}`));
   {
     using read = new DatabaseSync(ledgerPath, { readOnly: true });
     const vault = read.prepare("SELECT published_commit FROM wiki_vault WHERE id = 'v1'").get() as { published_commit: string };
@@ -710,34 +713,34 @@ test('migrate-v66 CLI and API verify/converge v67 ledgers faithfully and explici
     assert.equal(page.commit_sha, migratedSha);
   }
 
-  // Case 3: Settled v67 ledger -> already_migrated (exit 0), zero bytes written.
+  // Case 3: Settled v68 ledger -> already_migrated (exit 0), zero bytes written.
   const settledHash = ledgerBytes(ledgerPath);
   const settled = await runWikiCli('migrate-v66', '--json');
   assert.equal(settled.code, 0, settled.err);
   const settledReport = JSON.parse(settled.out) as V66MigrationReport;
   assert.equal(settledReport.status, 'already_migrated');
-  assert.equal(settledReport.schema_version, '67');
+  assert.equal(settledReport.schema_version, currentVer);
   assert.equal(ledgerBytes(ledgerPath), settledHash);
 
-  // Case 4: Unknown future v68 ledger -> explicitly refused by plan, run, and CLI (exit 1, zero writes).
+  // Case 4: Unknown future v69 ledger -> explicitly refused by plan, run, and CLI (exit 1, zero writes).
   {
     using bump = new DatabaseSync(ledgerPath);
-    bump.prepare("UPDATE setting SET value_json = '68' WHERE key = 'schema_version'").run();
+    bump.prepare("UPDATE setting SET value_json = ? WHERE key = 'schema_version'").run(futureVer);
   }
-  const v68Hash = ledgerBytes(ledgerPath);
+  const futureHash = ledgerBytes(ledgerPath);
   const planFuture = await planV66Migration({ dbPath: ledgerPath, log: () => {} });
   assert.equal(planFuture.status, 'unsupported');
-  assert.equal(planFuture.schema_version, '68');
-  assert.match(planFuture.warnings.join('\n'), /v68.*高于.*v67/);
+  assert.equal(planFuture.schema_version, futureVer);
+  assert.match(planFuture.warnings.join('\n'), new RegExp(`v${futureVer}.*高于.*v${currentVer}`));
 
   const runFuture = await runV66Migration({ dbPath: ledgerPath, log: () => {} });
   assert.equal(runFuture.status, 'unsupported');
-  assert.equal(runFuture.schema_version, '68');
+  assert.equal(runFuture.schema_version, futureVer);
 
   const cliFuture = await runWikiCli('migrate-v66', '--json');
   assert.equal(cliFuture.code, 1);
   assert.equal((JSON.parse(cliFuture.out) as V66MigrationReport).status, 'unsupported');
-  assert.equal(ledgerBytes(ledgerPath), v68Hash, '拒绝未来版本时账本一字节不改');
+  assert.equal(ledgerBytes(ledgerPath), futureHash, '拒绝未来版本时账本一字节不改');
 });
 
 test('project handoff and project-home guard handle all v67 tables and columns without silent loss, FK errors, or host leakage', (t) => {
@@ -963,7 +966,7 @@ test('project handoff and project-home guard handle all v67 tables and columns w
     schema: number;
     rows: Record<string, Record<string, unknown>[]>;
   };
-  assert.equal(wire.schema, 67);
+  assert.equal(wire.schema, SCHEMA_VERSION);
   for (const excluded of ['machine', 'consolidation_cursor', 'consolidation_attempt', 'notification_batch']) {
     assert.equal(Object.hasOwn(wire.rows, excluded), false, `${excluded} must stay host-local`);
   }

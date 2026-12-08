@@ -129,3 +129,25 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
   - 机器页 Pets / Node Pools 分层视图、池创建/编辑/凭据轮换/一键复制接入命令、活跃成员观测与一键退役、历史折叠；
   - 总控通过工具选择目标机器或池；
   - 后端单测 + 前端 Vitest + `check:i18n` + `check:hygiene` + `typecheck` + `build:console` 全绿。
+
+---
+
+## 7. 算力池持久化休眠引擎与资源恢复（账本 v68，Wave 3B-b）
+
+在既有零厂商耦合 `NodePool` 基础上，账本 `v67 → v68` 原地增量接入可插拔算力提供方（`ComputeProvider`）的持久化生命周期状态机与重启恢复：
+
+1. **账本持久化与物理约束（`service/migrate-compute-pool.ts` + `service/ledger-compute-store.ts`）**：
+   - 复用 `COMPUTE_POOL_TABLES_AND_INDEXES_DDL` 建表：`compute_instance`（按不透明 `resource_uid` 主键记录 `pool_id`、可选 `machine_uid`、`state`、`revision`、`last_idle_at`、`observed_at`、`needs_verification`、`verification_reason`）与 `compute_operation`（记录 `id`、`pool_id`、`resource_uid`、`expected_revision`、`action`、`state`、`intent_hash`、`provider_op_ref`、`reason`、`next_at`）；
+   - 部分唯一索引 `idx_compute_operation_open_resource` 在数据库层硬保证每个 `resource_uid` 至多一条未决操作（`state IN ('queued', 'pending', 'unknown')`），另建 `idx_compute_instance_pool` 与 `idx_compute_operation_pool_created` 服务池级窄查询；
+   - `node_pool` 增可空列 `provider_binding_json`（仅保存归一化 `{ kind, config, secretRef }`），所有诊断、错误详情与 `change` 审计只输出 `describeBinding()` 脱敏摘要（`kind` / `hasSecret` / `configKeys`），严禁暴露 `secretRef` 或原始 JSON；
+   - `LedgerComputePoolStore` 随 `Db.sqlite` 按需重绑预编译语句，完整兼容 `Db.reopen()` 与降级恢复；两表在 `service/project-home-guard.ts` 中归类为宿主级服务表（同 `node_pool`）。
+2. **事务边界、CAS 与崩溃恢复（`service/compute-pool.ts` + `service/compute-provider-factory.ts` + `service/main.ts`）**：
+   - 任何外部 `provider.{wake,sleep,destroy}()` 调用前，先同步提交 `queued` 意图并结束 SQLite 写事务，严禁跨网络 `await` 持有数据库锁；
+   - `confirmed` 分支经 `store.settleOperation` 在同一 SQLite 事务内原子校验 `current.revision === saved.expectedRevision`、单步推进 `revision` 并提交操作终态，任意一侧失败整体回滚；
+   - 同 `operationId` + 同意图幂等返回原结果（含已确认态重放），异意图显式抛 `OPERATION_CONFLICT`；`unknown` 仅按提供方能力（`idempotentOps` / `authoritativeStatus`）经 `provider.status()` 核实，绝不猜测或盲重发；
+   - `service/compute-provider-factory.ts` 统一解析与校验 `provider_binding_json`，对尚未注册真实云厂商实现的 `kind` 诚实返回 `unsupported_kind` 并拒绝写操作，绝不伪造成功或硬编码凭据；
+   - Host 启动与降级恢复期间，`inventory()` 仅通过只读 `provider.status()` 对齐未决操作（`reconcilePool`），按资源隔离错误且零副作用重发。
+3. **真实双门禁、既有退池保真与 Console API（`service/ledger.ts` + `service/http.ts`）**：
+   - `requestPark` 与 `requestDestroy` 共用真实账本与在线节点占用探测（`computeGuardFacts`）：必须同时满足无在跑 Run（账本 + 在线节点上报）、无依赖现场的未收口任务或远端 `router_context`、无未读/待核实/节点未释放输出、无近期待用调度（含队列中或窗口内到期的 `waiting_timer` 任务及分管 `default_pool_id`）；`requestPark` 另校验 `idleParkMs` 阈值，`requestDestroy` 另校验显式销毁授权与非空可重建证据；
+   - `ledger.retirePoolNode`、`keep_external`、`confirm_machine_retained` 与 `confirm_machine_destroyed` 语义保持完全独立：节点注销或机器名复用绝不充当 `ComputeProvider` 资源状态确认；
+   - `service/http.ts` 在既有 `GET /api/pools`、`GET /api/machines` 返回脱敏 `provider` 摘要与 `compute` 汇总计数，并新增 `GET /api/pools/:id/compute`（只读状态与可选 `include_park_eligibility=1`）、`POST /api/pools/:id/compute/park`、`POST /api/pools/:id/compute/wake` 与 `POST /api/pools/:id/compute/reconcile`，全部走同一双门禁引擎与 `ComputePoolError` 状态码映射。
