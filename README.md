@@ -97,6 +97,8 @@ tycho run --open
 tycho node join --to http://127.0.0.1:8787
 ```
 
+Run `tycho update` to download and verify the latest stable release from GitHub. Nodes with automatic updates enabled switch versions when idle. Use `tycho status --json` to check the local Host and node services.
+
 To remove the installed program and keep your data, run `tycho uninstall`. On Windows, the installer-provided Node may be removed after the command exits. See the [operations guide](docs/guide/operations.md#五卸载).
 
 ### Public Cloud Server / VPS (24×7 multi-machine hub)
