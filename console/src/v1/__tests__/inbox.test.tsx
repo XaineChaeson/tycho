@@ -288,6 +288,14 @@ test('delivery detail exposes artifact preview link and supports rework with opt
   expect(screen.getByRole('link', { name: /在文件工作台预览/ })).toHaveAttribute('href', '#/agents/a-1/files?file=f-report');
 
   await user.type(screen.getByLabelText('返工说明'), '补充第 3 节图表来源');
+  await user.click(screen.getByRole('button', { name: '放弃任务' }));
+  const dialog = screen.getByRole('dialog');
+  const reason = within(dialog).getByRole('textbox', { name: '放弃原因（可选）' });
+  expect(reason).toHaveValue('');
+  await user.type(reason, '需求已撤回');
+  expect(within(dialog).getByText('将记录：需求已撤回')).toBeInTheDocument();
+  expect(dialog).not.toHaveTextContent('补充第 3 节图表来源');
+  await user.click(within(dialog).getByRole('button', { name: '取消' }));
   await user.click(screen.getByRole('button', { name: '打回返工' }));
   await waitFor(() => expect(calls).toContainEqual({
     path: '/api/tasks/t-ready/rework',

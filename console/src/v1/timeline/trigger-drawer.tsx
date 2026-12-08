@@ -181,15 +181,15 @@ export function V1TriggerDrawer({
   const rule = editing?.draft;
   const expiresField = rule && (
     <label className="flex flex-col gap-1 text-xs">
-                  <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldExpires')}</span>
-                  <input
-                    type="datetime-local"
-                    value={rule.expires}
-                    disabled={busy}
-                    onChange={(event) => updateDraft({ expires: event.target.value })}
-                    className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-                  />
-                </label>
+      <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldExpires')}</span>
+      <input
+        type="datetime-local"
+        value={rule.expires}
+        disabled={busy}
+        onChange={(event) => updateDraft({ expires: event.target.value })}
+        className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+      />
+    </label>
   );
   const simple = rule?.kind === 'cron' && /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(rule.cron);
   const weekday = simple ? simple[3]! : '*';

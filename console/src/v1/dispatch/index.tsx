@@ -30,6 +30,7 @@ import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
+import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
 type DispatchViewMode = 'list' | 'tree' | 'timeline';
@@ -150,9 +151,10 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
+  const history = useEndedTasks(agentFilter, '', searchText, statusFilter === 'all' && (historyOpen || hasFilterQuery));
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? [])]) {
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
       if (item.project_id && archivedIds.has(item.project_id)) continue;
       if (!map.has(item.id)) map.set(item.id, item);
     }
@@ -161,7 +163,7 @@ export default function V1DispatchPage() {
       if (diff !== 0) return diff;
       return taskRecencyMs(b) - taskRecencyMs(a);
     });
-  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, archivedIds]);
+  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, history.tasks, archivedIds]);
 
   // Active concurrency map by login_id for QuotaSlotHeatmap.
   const activeRunsByLogin = useMemo(() => {
@@ -269,14 +271,14 @@ export default function V1DispatchPage() {
       if (machineFilter && mach !== machineFilter) return false;
       if (kw) {
         const agentName = task.project_id ? (agentById.get(task.project_id)?.name ?? '') : '';
-        const haystack = `${task.title} ${agentName} ${ex} ${mach} ${task.assignment?.login_name ?? ''}`.toLowerCase();
+        const haystack = `${task.id} ${task.title} ${agentName} ${ex} ${mach} ${task.assignment?.login_name ?? ''}`.toLowerCase();
         if (!haystack.includes(kw)) return false;
       }
       return true;
     });
   }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById]);
 
-  const filterKey = `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
+  const filterKey = `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
   function updateParam(key: string, value: string | null): void {
@@ -578,8 +580,9 @@ export default function V1DispatchPage() {
         ) : null}
 
         {/* Live Task Stream (occupies 85%+ of viewport height at 1440x900) */}
+        <EndedPageStatus history={history} />
         {tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && activeFilterCount > 0 ? (
+          : !visibleTasks.length && !history.query.isFetching && activeFilterCount > 0 ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
           ) : viewMode === 'tree' ? (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
@@ -607,8 +610,8 @@ export default function V1DispatchPage() {
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}
           /> : null}
-          {historyCount > 0 && !activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => setHistoryOpen(!historyOpen)}>
-            {t('v1.w2.history')} ({historyCount}) {showHistory ? '▾' : '▸'}
+          {!activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => setHistoryOpen(!historyOpen)}>
+            {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
           </button>}
           </>
         )}

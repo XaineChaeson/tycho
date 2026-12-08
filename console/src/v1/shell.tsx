@@ -514,7 +514,6 @@ export function V1Shell() {
               <span className="min-w-0 flex-1 truncate">{label}</span>
               {badge ? (
                 <span
-
                   className={cn(
                     'inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10.5px] leading-none font-medium tabular-nums',
                     badge.tone === 'running'

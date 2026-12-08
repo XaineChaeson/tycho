@@ -303,7 +303,7 @@ export function createLive({
       const project = payload?.project_id ?? undefined;
       const lead = payload?.lead_id;
       const keys = [...collectDomainQueryKeys(domains, { projectId: project, leadId: lead }), ...v1DomainExtraKeys(domains)];
-      pendingChanges.set(JSON.stringify([domains, project, lead]), { keys, project, lead });
+      pendingChanges.set(JSON.stringify({ domains, project, lead }), { keys, project, lead });
     }
     if (gathering) return;
     gathering = true;

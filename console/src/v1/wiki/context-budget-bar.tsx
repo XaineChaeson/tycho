@@ -129,8 +129,8 @@ export function WikiContextBudgetBar({
             </V1Badge>
           ) : null}
           {readableSummary ? (
-            <span className="hidden wide:inline">
-              {t('v1b3.wiki.budgetReadablePrefixes', { prefixes: readableSummary })}
+            <span className="break-words">
+              {primaryVault?.name} · {t('v1b3.wiki.budgetReadablePrefixes', { prefixes: readableSummary })}
             </span>
           ) : null}
           {preview && preview.blocks.length > 0 ? (

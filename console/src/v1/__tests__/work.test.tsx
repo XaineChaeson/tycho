@@ -200,6 +200,7 @@ test('history stays collapsed until searched and reports stay bound to the selec
   const task = makeWorkTask('archive', '巡检记录 53', 'done', { resumable: true });
   const tasks = Array.from({ length: 53 }, (_, i) => i === 52 ? task : { ...task, id: 'old-' + i, title: '巡检记录 ' + i });
   const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [], leads: [] }] };
     if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
     if (path === '/api/tasks?top=1') return { tasks, children: [] };
     if (path === '/api/tasks/archive') return { task, runs: ['old', 'new'].map(id => ({
@@ -243,13 +244,15 @@ test('a task link from another lead cannot expose its interrupt control', async 
 test('opens and pages ended work that has aged out of the current work feed', async () => {
   const first = makeWorkTask('old-1', '历史甲', 'done');
   const second = makeWorkTask('old-2', '历史乙', 'done');
-  const { user } = open('#/agents/p1/work', ({ path }) => {
+  const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [], leads: [] }] };
     if (path === '/api/tasks?top=1') return { tasks: [], children: [] };
     if (path === '/api/tasks/ended?limit=50&project=p1') return { total: 2, works: [first], children: [], next: 'cursor' };
     if (path === '/api/tasks/ended?limit=50&project=p1&after=cursor') return { total: 2, works: [second], children: [], next: null };
     return undefined;
   });
   await user.click(await screen.findByRole('button', { name: /已结束的工作线/ }));
+  await waitFor(() => expect(reads.filter(path => path.includes('ended'))).toContain('/api/tasks/ended?limit=50&project=p1'));
   expect(await screen.findByText('历史甲')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '加载更多' }));
   expect(await screen.findByText('历史乙')).toBeInTheDocument();

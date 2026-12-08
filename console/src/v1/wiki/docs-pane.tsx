@@ -225,7 +225,7 @@ export function WikiDocsPane({
             {trimmedQuery ? (
               <button
                 type="button"
-                aria-label={t('common.cancel')}
+                aria-label={t('w2.clear')}
                 onClick={() => setSearchInput('')}
                 className="absolute top-1/2 right-1.5 inline-flex size-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]"
               >
@@ -240,13 +240,16 @@ export function WikiDocsPane({
             <div className="flex flex-col gap-1">
               <div className="px-2 pb-1">
                 <V1SectionLabel>
-                  {searchQuery.error ? searchQuery.error.message : searchQuery.isPending
+                  {searchQuery.error ? [searchQuery.data && t('w2.stale'), searchQuery.error.message].filter(Boolean).join(' · ') : searchQuery.isPending
                     ? t('common.loading')
                     : t('v1b3.wiki.searchHits', { count: searchQuery.data?.length ?? 0 })}
                 </V1SectionLabel>
               </div>
               {searchQuery.data && searchQuery.data.length === 0 ? (
-                <p className="px-2 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1b3.wiki.searchEmpty')}</p>
+                <div className="grid justify-items-start gap-2 px-2 py-3 text-xs">
+                  <p>{t('v1b3.wiki.searchEmpty')}</p>
+                  <button type="button" className="underline" onClick={() => setSearchInput('')}>{t('w2.clear')}</button>
+                </div>
               ) : null}
               {(searchQuery.data ?? []).map((hit) => {
                 const active = hit.page_id === effectivePageId;

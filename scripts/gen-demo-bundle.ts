@@ -556,7 +556,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const receipt1 = {
       status: 'done',
       summary: '已修复 `webhooks/retry.ts:84` 退避抖动上限截断并补齐 18 项边界单测，全部通过。',
-      artifacts: [{ kind: 'commit', ref: 'e4a91bc' }, { kind: 'report', ref: FINAL_MESSAGE_REF }],
+      artifacts: [{ kind: 'commit', ref: 'e4a91bc' }],
     };
     Object.assign(remote.runOf(run1.id), {
       stdout: said('读取 `src/webhooks/retry.ts` 并复现 attempt > 12 时的指数退避溢出。')
@@ -583,7 +583,10 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     Object.assign(remote.runOf(runDone.id), {
       stdout: said('运行 10,000 并发 Webhook 压测基线，P99 = 42ms，内存曲线平稳。')
         + toolCall('b1', 'Bash', { command: 'node scripts/bench-webhook.ts --concurrency=10000' }) + toolDone('b1')
-        + ndjson({ type: 'result', is_error: false, result: '压测通过：P99 = 42ms。\n\n```receipt\n{"status":"done","summary":"10k 并发压测通过（P99 42ms），基线已固化。"}\n```', session_id: 'demo-s2' }),
+        + ndjson({ type: 'result', is_error: false, result: 'Webhook 压测通过：P99 = 42ms。\n\n```receipt\n' + JSON.stringify({
+          status: 'done', summary: '10k 并发压测通过（P99 42ms），基线已固化。',
+          artifacts: [{ kind: 'report', ref: FINAL_MESSAGE_REF }],
+        }) + '\n```', session_id: 'demo-s2' }),
       exit: 0, pid_alive: false, marked: false, launcher_alive: false,
     });
     await until(() => ledger.getTask(doneTask.id).state === 'ready', 'doneTask ready');
@@ -1077,7 +1080,9 @@ status: draft
       }
     }
     await snapshot(`/api/messages/${reqMsg.id}/changes`);
-    await snapshot(`/api/messages/${reqMsg.id}/trajectory`);
+    const trajectoryPath = `/api/messages/${reqMsg.id}/trajectory`;
+    const trajectory = await apiGet(trajectoryPath);
+    if (trajectory !== null) seedMap[trajectoryPath] = trajectory;
 
     // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
     const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;
@@ -1165,6 +1170,7 @@ status: draft
     }
 
     // Replace the test router’s prompt echoes with the demo conversation in each API projection.
+    const conv1 = seedMap[`/api/projects/${p1}/conversation`] as { segment: string | null };
     const replyMsg = {
       id: '01J9RM0001REPLY00000000001',
       created_at: now,

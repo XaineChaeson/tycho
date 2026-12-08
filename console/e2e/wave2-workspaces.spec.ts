@@ -33,10 +33,10 @@ async function capture(page: Page, name: string): Promise<void> {
 
 test('real workspaces keep every task, file, conversation and action reachable across seven viewport widths', async ({ playwright }) => {
   test.setTimeout(180_000);
+  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: repo, env: { ...process.env, TYCHO_WAVE2_STAGE: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
   });
-  const browser = await playwright.chromium.launch(process.platform === 'win32' ? { channel: 'msedge' } : {});
   try {
     let stage: Stage | undefined;
     for await (const line of createInterface({ input: child.stdout })) {
@@ -65,7 +65,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
     await expect(activity.first()).toContainText('已 1 步');
     const header = page.locator('[data-slot="v1-topbar"]');
     for (const width of [1920, 1728]) {
-      await page.setViewportSize({ width, height: 1000 });
+      await page.setViewportSize({ width, height: width === 1920 ? 1080 : 1000 });
       const rail = page.locator('[data-slot="v1-chat-companion"]');
       await expect(rail).toBeVisible();
       const railBox = await rail.boundingBox();
@@ -121,6 +121,20 @@ test('real workspaces keep every task, file, conversation and action reachable a
     await inspector.getByRole('button', { name: /查看报告/ }).click();
     await expect(inspector.getByRole('heading', { name: '核验记录' })).toBeVisible();
     await capture(page, 'w2-work-1440-dark.png');
+    await inspector.getByRole('combobox', { name: '切换执行轮次' }).selectOption({ index: 0 });
+    await expect(inspector).toContainText('部署记录、回退版本与交接时间已核对');
+    await expect(inspector).not.toContainText('交接窗口内 12 项探针全部通过');
+    await history.getByRole('button').click();
+    const nextEnded = page.getByRole('button', { name: '加载更多', exact: true });
+    await expect(nextEnded).toBeVisible();
+    const extra = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/tasks/ended' && Boolean(url.searchParams.get('after')) && response.ok();
+    });
+    await nextEnded.click();
+    await extra;
+    await expect(nextEnded).toHaveCount(0);
+    await expect(history).toContainText('发布窗口复盘 · 第 1 期');
 
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width: 1024, height: 768 });

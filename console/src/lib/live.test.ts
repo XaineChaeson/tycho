@@ -832,6 +832,11 @@ test('changed frames preserve each project and lead scope throughout a burst', a
   f.stream().emit('changed', { domains: ['projects'], project_id: 'p2', lead_id: null });
   f.gather();
   expect(keys.map((key) => f.client.getQueryState(key)?.isInvalidated)).toEqual([true, false, true, false, false]);
+  // A missing lead applies to the entire project; an explicit null names only its root.
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p1' });
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p1', lead_id: null });
+  f.gather();
+  expect(f.client.getQueryState(keys[1]!)?.isInvalidated).toBe(true);
   f.stream().emit('changed', { domains: ['projects', 'new-domain'] });
   f.gather();
   expect(keys.every((key) => f.client.getQueryState(key)?.isInvalidated)).toBe(true);

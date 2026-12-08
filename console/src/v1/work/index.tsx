@@ -55,6 +55,7 @@ import {
 } from '../primitives.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
+import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
 type WorkViewMode = 'list' | 'tree' | 'timeline';
@@ -196,9 +197,10 @@ export default function V1AgentWorkPage() {
     return briefLeads;
   }, [teamData?.leads, briefLeads]);
 
+  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, historyOpen || Boolean(search.trim()) || memberFilter !== 'all');
   const agentTasks = useMemo(() => {
     const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? [])]) {
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
       if (item.project_id !== agentId) continue;
       if (!map.has(item.id)) map.set(item.id, item);
     }
@@ -207,7 +209,7 @@ export default function V1AgentWorkPage() {
       if (diff !== 0) return diff;
       return taskRecencyMs(b) - taskRecencyMs(a);
     });
-  }, [listing?.tasks, listing?.children, agentId]);
+  }, [listing?.tasks, listing?.children, history.tasks, agentId]);
 
   const hasSubLeads = workspaceHasLeads || liveLeads.length > 0 || agentTasks.some((task) => Boolean(task.lead_id));
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(agentTasks);
@@ -229,14 +231,14 @@ export default function V1AgentWorkPage() {
       if (kw) {
         const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
         const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
-        const hay = `${task.title} ${ex} ${mach} ${task.lead_name ?? ''}`.toLowerCase();
+        const hay = `${task.id} ${task.title} ${ex} ${mach} ${task.lead_name ?? ''}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
   }, [agentTasks, hasSubLeads, memberFilter, search]);
 
-  const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}`;
+  const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
   // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
@@ -650,8 +652,9 @@ export default function V1AgentWorkPage() {
 
         {/* Active View Body */}
         {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
+        <EndedPageStatus history={history} />
         {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && (search.trim() || memberFilter !== 'all') ? (
+          : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
               <V1Button size="xs" onClick={() => { setSearch(''); updateParam('lead', 'all'); }}>{t('v1.dispatch.filterClear')}</V1Button>
             </div>
@@ -673,14 +676,13 @@ export default function V1AgentWorkPage() {
               onSelectTask={(id) => selectTask(id)}
             />
           </div>
-        ) : visibleTasks.length === 0 ? (
-          <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            {!visibleTasks.length && !history.query.isFetching && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
               const items = groups[group];
-              if (!items.length) return null;
-              const open = group !== 'history' || historyOpen || Boolean(search.trim());
+              if (!items.length && group !== 'history') return null;
+              const open = group !== 'history' || history.enabled;
               const label = t({ attention: 'v1.w2.attention', active: 'v1.w2.active', pinned: 'v1.work.groupPinned', history: 'v1.w2.history' }[group]);
               return <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
                 <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
@@ -689,7 +691,7 @@ export default function V1AgentWorkPage() {
                       {open ? <ChevronDown className="size-3"/> : <ChevronRight className="size-3"/>}{label}
                     </button>
                   ) : <V1SectionLabel>{label}</V1SectionLabel>}
-                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{items.length}</span>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{group !== 'history' || items.length > 0 ? items.length : ''}</span>
                 </div>
                 {open && <div className="divide-y divide-[var(--border-subtle)]">{items.map(task => renderWorkRow(task, false))}</div>}
               </section>;
