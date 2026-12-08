@@ -7,6 +7,8 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
 ### Console v1.0.0 — Default `/` workbench, Wave 3B pool controls & legacy shell retirement
 
 - **Default `/` cutover to Console v1.0.0.** Opening `/` lands directly in `V1Shell` (`#/dispatch`) with permanent `data-ui="v1"` and canonical top-level routes (`#/dispatch`, `#/inbox`, `#/wiki`, `#/compute`, `#/system/:tab?`, and `#/agents/:id/{chat,work,files,wiki,settings}`), removing the temporary classic/preview switcher. Every `#/v1/*` preview bookmark and classic URL (`/projects/:id/*`, `/task/:id`, `/work/:id`, `/decisions`, `/machines`, `/accounts`, `/usage`, `/inbound`, `/skills`, `/settings/:place`, `/legacy`) redirects transparently via `<Navigate replace>` while preserving query parameters, aligned with `service/http.ts` `/v1*` 302 redirects.
@@ -57,7 +59,7 @@ All notable changes to Tycho are documented in this file.
 ### Highlights (Single-Track Git Markdown Wiki, Four Unified Wiki Tools — Ledger 60 → 61)
 
 <!-- historical -->
-- **One store of knowledge (ledger 61).** Knowledge is a Git Markdown Wiki under `<dataDir>/wiki/`: created with zero configuration on first use, optionally bound to a remote, read at a commit the project is granted, written through a directory-level `write_policy` (longest matching prefix wins) and page-scoped CAS, with `## My Notes` and human-locked sections protected, a lint/patrol pass, one-click `Revert` of a committed revision, and `git bundle` backups. Skills stay orthogonal: `<dataDir>/skills/<slug>/SKILL.md` plus a ledger binding, and Git-backed skill sources of their own. The directory write policy and its `auto_push` switch were retired in ledger 66; see the [Unreleased](#unreleased) entry.
+- **One store of knowledge (ledger 61).** Knowledge is a Git Markdown Wiki under `<dataDir>/wiki/`: created with zero configuration on first use, optionally bound to a remote, read at a commit the project is granted, written through a directory-level `write_policy` (longest matching prefix wins) and page-scoped CAS, with `## My Notes` and human-locked sections protected, a lint/patrol pass, one-click `Revert` of a committed revision, and `git bundle` backups. Skills stay orthogonal: `<dataDir>/skills/<slug>/SKILL.md` plus a ledger binding, and Git-backed skill sources of their own. The directory write policy and its `auto_push` switch were retired in ledger 66; see the `1.0.0` entry above.
 <!-- /historical -->
 <!-- historical -->
   The SQLite library is gone: `knowledge`, `knowledge_revision`, `knowledge_proposal`, `knowledge_evidence` and `knowledge_client` are dropped, together with `cross_project_ref` and `task.knowledge_json`; the retired MCP/KB tool names were `get_working_context`, `search_library`, `read_library`, `propose_learning`, `propose_wiki_update`, `list_project_refs`, `read_project_ref` and `curate_knowledge`.
