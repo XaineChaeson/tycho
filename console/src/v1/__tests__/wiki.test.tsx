@@ -7,7 +7,7 @@
 // - Patrol & Remote tab surfaces two-step recovery guidance on fork/sync errors.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open } from '@/test/harness';
+import { open, refusal } from '@/test/harness';
 
 const VAULT_ID = '01M99VAULT1111111111111111';
 const AGENT_ID = '01M99AGENT2222222222222222';
@@ -293,6 +293,29 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
   expect(await screen.findByText(/4\.0 KiB \/ 32\.0 KiB/)).toBeInTheDocument();
   expect(screen.getByText('私有房间可写')).toBeInTheDocument();
   expect(reads.some((r) => r.startsWith(`/api/projects/${AGENT_ID}/context-preview`))).toBe(true);
+});
+
+test('pinned paths and outgoing links resolve against the historical commit after HEAD replaced or removed the pages', async () => {
+  const commit = 'abcdef0';
+  const { user } = open('#/wiki?vault=' + VAULT_ID + '&page=env%2Fcluster.md&commit=' + commit, call => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [] };
+    if (call.path.endsWith('/pages')) return { pages: [pagesFixture[0]] };
+    if (call.path.includes('/page?')) {
+      const params = new URL(call.path, 'http://localhost').searchParams;
+      const pageId = params.get('page_id');
+      if (params.get('commit') === commit && pageId === 'env/cluster.md') {
+        return { ...pagesFixture[0], page_id: 'previous-id', title: '历史集群手册', body: '[[retired-id|旧流程]]', links: ['retired-id'], backlinks: [], commit_sha: commit };
+      }
+      if (params.get('commit') === commit && pageId === 'retired-id') {
+        return { ...pagesFixture[1], page_id: pageId, title: '历史流程', body: '旧提交里的流程正文', links: [], backlinks: [], commit_sha: commit };
+      }
+      throw refusal('missing at commit', 404);
+    }
+    return undefined;
+  });
+  await screen.findByRole('heading', { name: '历史集群手册' });
+  await user.click(screen.getByRole('link', { name: '旧流程' }));
+  expect(await screen.findByText('旧提交里的流程正文')).toBeInTheDocument();
 });
 
 test('a pinned citation reads the requested revision even when the current index no longer lists that page', async () => {

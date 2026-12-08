@@ -199,24 +199,34 @@ export function V1TriggerDrawer({
     const [hour, minute] = time.split(':').map(Number);
     updateDraft({ kind:'cron', cron:minute + ' ' + hour + ' * * ' + day });
   }
+  const [previewClock, setPreviewClock] = useState(Date.now);
   const preview = useMemo(() => {
     if (!rule || rule.source !== 'schedule') return null;
     try {
       const body = triggerBody(rule);
       const schedule = parseSchedule(body.schedule);
-      const result: string[] = [];
+      const result: { at: number; label: string }[] = [];
       let cursor = new Date();
       for (let i = 0; i < 3; i++) {
         const next = nextMoment(schedule, cursor);
         if (!next || (body.expires_at && next.getTime() > Date.parse(body.expires_at))) break;
-        result.push(next.toLocaleString(undefined, { timeZone: rule.zone, timeZoneName: 'short' }));
+        result.push({ at: next.getTime(), label: next.toLocaleString(undefined, { timeZone: rule.zone, timeZoneName: 'short' }) });
         cursor = next;
       }
       return { dates: result };
     } catch (err) {
       return { error: messageOf(err) };
     }
-  }, [rule]);
+  }, [rule, previewClock]);
+
+  useEffect(() => {
+    const first = preview?.dates?.[0];
+    if (!open || !first) return;
+    // Browser timers use a signed 32-bit delay. Rare schedules can be months away.
+    const delay = Math.min(2_147_483_647, Math.max(0, first.at - Date.now()));
+    const timer = window.setTimeout(() => setPreviewClock(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [open, preview]);
 
   return (
     <>
@@ -577,7 +587,9 @@ export function V1TriggerDrawer({
                 {preview && <div className="text-xs text-[var(--fg-secondary)]">
                   <V1SectionLabel>{t('w2.schedule.next')}</V1SectionLabel>
                   {preview.error ? <p role="status">{preview.error}</p> : preview.dates?.length
-                    ? <ol aria-label={t('w2.schedule.next')}>{preview.dates.map(date => <li key={date}>{date}</li>)}</ol>
+                    ? <ol aria-label={t('w2.schedule.next')}>{preview.dates.map(date =>
+                      <li key={date.at}>{date.label}</li>
+                    )}</ol>
                     : <p>{t('w2.schedule.none')}</p>}
                 </div>}
                 <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
