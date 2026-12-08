@@ -2,11 +2,12 @@
 // Manages vault default shared visibility (`granted_only` vs `all_projects`) and per-Agent read/write prefixes.
 import { Shield, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { WikiDefaultAccess, WikiGrant } from '@shared/wiki.ts';
+import { wikiPageReadableByProject, type WikiPage, type WikiDefaultAccess, type WikiGrant } from '@shared/wiki.ts';
 import { del, messageOf, patch, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { WikiVaultSummary } from '@/lib/types';
 import {
+  humanizeDisplayPath,
   V1Badge,
   V1Button,
   V1ConfirmDialog,
@@ -14,19 +15,23 @@ import {
 } from '../primitives.tsx';
 import { parsePrefixInput } from './wiki-helpers.ts';
 
-export function WikiAccessPane({
-  vault,
-  agents,
-  agentNames,
-  defaultAgentId,
-  onMutated,
-}: {
+interface AccessProps {
   vault: WikiVaultSummary;
   agents: readonly { id: string; name: string }[];
   agentNames: ReadonlyMap<string, string>;
+  pages?: readonly WikiPage[];
   defaultAgentId?: string | null;
   onMutated: () => Promise<void>;
-}) {
+}
+
+export function WikiAccessPane(props: AccessProps) {
+  const [selected, setSelected] = useState(props.defaultAgentId ?? props.agents[0]?.id ?? '');
+  return <VaultAccessEditor key={JSON.stringify([props.vault.id, selected])} {...props}
+    targetAgentId={selected} setTargetAgentId={setSelected} />;
+}
+
+function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetAgentId, setTargetAgentId}:
+  AccessProps & { targetAgentId: string; setTargetAgentId: (id: string) => void }) {
   const { t } = useI18n();
 
   // Vault default visibility draft
@@ -35,11 +40,11 @@ export function WikiAccessPane({
   const [policyBusy, setPolicyBusy] = useState(false);
 
   // Per-agent grant upsert draft
-  const [targetAgentId, setTargetAgentId] = useState<string>(defaultAgentId ?? agents[0]?.id ?? '');
-  const [readMode, setReadMode] = useState<'dir' | 'all'>('dir');
-  const [readPrefixesText, setReadPrefixesText] = useState('env/, playbooks/');
-  const [writePrefixesText, setWritePrefixesText] = useState('');
-  const [pinnedCommit, setPinnedCommit] = useState('');
+  const existing = vault.grants.find(grant => grant.project_id === targetAgentId);
+  const [readMode, setReadMode] = useState<'dir' | 'all'>(existing?.path_prefixes.length === 0 ? 'all' : 'dir');
+  const [readPrefixesText, setReadPrefixesText] = useState(existing?.path_prefixes.join(', ') ?? '');
+  const [writePrefixesText, setWritePrefixesText] = useState(existing?.write_path_prefixes.join(', ') ?? '');
+  const [pinnedCommit, setPinnedCommit] = useState(existing?.pinned_commit ?? '');
   const [grantBusy, setGrantBusy] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
@@ -51,17 +56,9 @@ export function WikiAccessPane({
     setDefaultPrefixesText(vault.default_path_prefixes.join(', '));
   }, [vault.id, vault.default_access, vault.default_path_prefixes]);
 
-  useEffect(() => {
-    if (!targetAgentId) return;
-    const existing = vault.grants.find((g) => g.project_id === targetAgentId);
-    if (existing) {
-      setReadMode(existing.path_prefixes.length === 0 ? 'all' : 'dir');
-      setReadPrefixesText(existing.path_prefixes.join(', '));
-      setWritePrefixesText(existing.write_path_prefixes.join(', '));
-      setPinnedCommit(existing.pinned_commit ?? '');
-    }
-  }, [targetAgentId, vault.grants]);
-
+  const prefixes = parsePrefixInput(readPrefixesText);
+  const matching = pages?.filter(page => (readMode === 'all' || prefixes.length > 0)
+    && wikiPageReadableByProject(page, targetAgentId, readMode === 'all' ? [] : prefixes));
   async function handleSavePolicy(): Promise<void> {
     if (policyBusy) return;
     setPolicyBusy(true);
@@ -342,6 +339,10 @@ export function WikiAccessPane({
               </div>
             </div>
 
+            <details className="text-xs text-[var(--fg-secondary)]">
+              <summary className="cursor-pointer">{t('w2.wiki.matches', {count: matching?.length ?? '—'})}</summary>
+              <ul className="mt-2 space-y-1">{matching?.map(page => <li key={page.page_id}>{humanizeDisplayPath(page.path)}</li>)}</ul>
+            </details>
             <div>
               <V1Button
                 size="sm"

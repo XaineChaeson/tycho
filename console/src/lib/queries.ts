@@ -8,7 +8,7 @@ import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { ContextPreview } from '@shared/collaboration.ts';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
-import type { AccountsAndMachines, Approval, ConfigProposalsPage, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
+import type { AccountsAndMachines, Approval, ConfigProposalsPage, Conversation, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
 // How often a read of what no event tells of is made again.
 export const POLL_MS = 15_000;
@@ -128,6 +128,25 @@ export const projectsQuery = {
   queryKey: [PAGE, 'projects'],
   queryFn: async (): Promise<Project[]> => (await api<{ projects: Project[] }>('/api/projects')).projects,
   refetchInterval: POLL_MS,
+};
+
+export type SidebarProject = Pick<Project, 'id' | 'name' | 'category' | 'pinned' | 'sort_order' | 'paused_at' | 'archived_at' | 'moving' | 'waiting' | 'unfinished'>;
+
+export const sidebarProjectsQuery = {
+  queryKey: [...projectsQuery.queryKey, 'sidebar'],
+  queryFn: async ({ signal }: { signal: AbortSignal }) =>
+    (await api<{ projects: SidebarProject[] }>('/api/projects?view=sidebar', { signal })).projects,
+};
+
+export const conversationMetaQuery = (project: string, lead: string | null = null, segment: string | null = null) => {
+  const params = new URLSearchParams({ meta_only: '1' });
+  if (segment) params.set('segment', segment);
+  if (lead) params.set('lead', lead);
+  return {
+    queryKey: [PAGE, 'conversation', project, lead, segment],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api<Conversation>(`/api/projects/${encodeURIComponent(project)}/conversation?${params}`, { signal }),
+  };
 };
 
 // With why a queued Task waits, which comes from which machines are connected now: on the clock too.

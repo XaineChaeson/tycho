@@ -241,7 +241,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   });
 
   await screen.findByText('构建自适应时间轴');
-  await user.click(screen.getByRole('button', { name: '时间轴' }));
+  await user.click(screen.getByRole('tab', { name: '时间轴' }));
 
   expect(await screen.findByText('过去 24h · 未来 24h')).toBeInTheDocument();
   expect(document.querySelector('[data-slot="v1-timeline-now-line"]')).not.toBeNull();
@@ -256,4 +256,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   const drawer = document.querySelector('dialog[data-slot="v1-trigger-drawer"][open]') as HTMLDialogElement | null;
   expect(drawer).not.toBeNull();
   await waitFor(() => expect(within(drawer!).getByText('每日巡检')).toBeInTheDocument());
+  await user.click(within(drawer!).getByRole('button', {name:'新建触发器'}));
+  expect(within(drawer!).getByLabelText('重复周期')).toHaveValue('*');
+  expect(within(drawer!).getByRole('list', {name:'未来三次触发'}).children).toHaveLength(3);
 });

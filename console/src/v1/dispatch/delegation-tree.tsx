@@ -8,7 +8,8 @@ import { ProjectMark } from '@/components/bits';
 import { useI18n } from '@/lib/i18n';
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { formatElapsedCompact, V1Badge, V1Empty, V1StatusGlyph } from '../primitives.tsx';
+import { taskElapsed } from '../task-presentation';
+import { V1Badge, V1Empty, V1StatusGlyph } from '../primitives.tsx';
 
 interface TreeNode {
   task: Task;
@@ -136,7 +137,7 @@ function TreeTaskRow({
   const { task, children, isReview } = node;
   const selected = selectedTaskId === task.id;
   const run = task.latest_run;
-  const elapsed = formatElapsedCompact(run?.started_at ?? task.created_at, run?.ended_at ?? null);
+  const elapsed = taskElapsed(task, Date.now());
   const executor = task.assignment?.executor ?? run?.executor;
   const machine = task.assignment?.machine_name ?? run?.machine_id ?? run?.host;
 
@@ -151,6 +152,7 @@ function TreeTaskRow({
         ) : null}
         <button
           type="button"
+          data-task-open={task.id}
           onClick={() => onSelectTask(task.id)}
           aria-current={selected ? 'true' : undefined}
           className={cn(

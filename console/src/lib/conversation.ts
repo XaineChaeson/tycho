@@ -1,3 +1,4 @@
+import type { RouterStepSummary } from '@shared/trajectory.ts';
 // The conversation as the rows to draw, from what the ledger holds: the owner's
 // messages, the Router's replies under the message they answer, internal events and triggers'
 // messages as one gray line, what an unfinished request had committed, the Tasks a turn created, and
@@ -31,10 +32,10 @@ export type Item =
   // The receipt of a cross-project message this project sent, back in this project's own inbox:
   // a compact card.
   | { key: string; kind: 'project_message_reply'; meta: ProjectMessageReplyMeta; body: string; at?: string }
-  | { key: string; kind: 'reply'; id: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
+  | { key: string; kind: 'reply'; id: string; steps?: RouterStepSummary; turnMessageId?: string; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; incomplete: boolean; at?: string }
   // `changes` null: what it committed has not been read, so nothing can be said about it.
   // `messageId` is the row this card speaks for, so a retry can be asked for by name.
-  | { key: string; kind: 'unverified'; messageId: string; changes: Change[] | null; at?: string }
+  | { key: string; kind: 'unverified'; messageId: string; steps?: RouterStepSummary; turnMessageId?: string; changes: Change[] | null; at?: string }
   | { key: string; kind: 'capsules'; tasks: TaskCapsule[] }
   | { key: string; kind: 'card'; card: Approval; at?: string }
   | { key: string; kind: 'empty' };
@@ -104,10 +105,10 @@ export function buildTurnChangesMap(
 
 export const processing = (messages: Iterable<Message>): Message | undefined => [...messages].find((row) => row.state === 'processing');
 
-function replyItem(row: Message, turnActive = false): Item {
+function replyItem(row: Message, turnActive = false, steps?: RouterStepSummary): Item {
   // A reply still being written belongs to a turn under way; anything else that never
   // got its last word was cut off.
-  return { key: `out:${row.id}`, kind: 'reply', id: row.id, text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
+  return { key: `out:${row.id}`, kind: 'reply', id: row.id, ...(steps?.count ? { steps, turnMessageId: row.external_id.slice(REPLY.length) } : {}), text: row.text, ...attachmentsOf(row.attachments, row.expired_attachment_ids), incomplete: row.final === 0 && !turnActive, ...at(row.created_at) };
 }
 
 // The metadata line the retired read-only ask wrote (shared/triggers.ts
@@ -333,7 +334,7 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     if (row.direction === 'out') {
       // Drawn under the last confirmed visible message of the turn it answers; orphan replies stay put.
       if (anchoredReplyIds.has(row.id)) return [];
-      return [replyItem(row, false)];
+      return [replyItem(row, false, row.external_id.startsWith(REPLY) ? changes.get(row.external_id.slice(REPLY.length))?.steps : undefined)];
     }
     if (!isVisibleInbound(row)) return [];
     const trajectory = row.project_id && ['processing', 'processed', 'unverified'].includes(row.state ?? '') ? { messageId: row.id } : {};
@@ -343,13 +344,13 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
       const turnActive = head?.state === 'processing' || row.state === 'processing';
       for (const reply of repliesByTurn.get(turnId) ?? []) {
         if (!anchoredReplyIds.has(reply.id)) continue;
-        const rendered = replyItem(reply, turnActive);
+        const rendered = replyItem(reply, turnActive, changes.get(turnId)?.steps);
         paired.add(rendered.key);
         drawn.push(rendered);
       }
       const turn = changes.get(turnId);
       if (turnId === row.id && row.state === 'unverified') {
-        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', messageId: row.id, changes: turn ? turn.changes : null, ...at(row.created_at) });
+        drawn.push({ key: `unverified:${row.id}`, kind: 'unverified', messageId: row.id, ...(turn?.steps?.count ? { steps: turn.steps, turnMessageId: turnId } : {}), changes: turn ? turn.changes : null, ...at(row.created_at) });
       }
       if (turn?.tasks.length) drawn.push({ key: `tasks:${turnId}`, kind: 'capsules', tasks: turn.tasks });
     }

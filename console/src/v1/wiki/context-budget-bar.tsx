@@ -13,9 +13,11 @@ import { formatBytesCompact } from './wiki-helpers.ts';
 
 export function WikiContextBudgetBar({
   agentId,
+  vaultId,
   leads,
 }: {
   agentId: string;
+  vaultId?: string;
   leads: readonly ProjectLeadBrief[];
 }) {
   const { t } = useI18n();
@@ -36,7 +38,7 @@ export function WikiContextBudgetBar({
     retry: false,
   });
 
-  const primaryVault = collabQuery.data?.wiki_vaults?.[0] ?? null;
+  const primaryVault = collabQuery.data?.wiki_vaults?.find(vault => vault.id === vaultId) ?? null;
   const preview = previewQuery.data;
   const usedBytes = preview?.total.bytes ?? 0;
   const limitBytes = preview?.limit_bytes ?? 0;

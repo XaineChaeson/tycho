@@ -1,5 +1,5 @@
 // Console v1.0 Shell (IA v2.1 + twenty × dub × orca pure achromatic craft).
-// Physically divides Global Command (5 items) and Agents (adaptive 1–2 level tree, zero task-list duplication)
+// Separates frequent actions, Agents and management (adaptive 1–2 level tree, zero task-list duplication)
 // with a 14% translucent hairline, locks the left header strictly to the site-wide 48px baseline,
 // and holds `:root[data-ui="v1"]` as the sole Console design language.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -30,13 +30,12 @@ import { Palette } from '@/components/palette';
 import { messageOf, post, put } from '@/lib/api';
 import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { activeProjects, archivedProjectIds } from '@/lib/projects';
-import { accountsQuery, doctorQuery, overviewQuery, PAGE, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { groupActiveProjects, archivedProjectIds } from '@/lib/projects';
+import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
-import type { Project, ServiceState } from '@/lib/types';
+import type { ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
-import { quotaQuery } from './queries.ts';
 import type { ProjectLeadBriefWithSignals } from './types.ts';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
@@ -284,13 +283,12 @@ export function V1Shell() {
 
   // Live service & badge queries (real APIs only).
   const { data: service } = useQuery(stateQuery);
-  const { data: overview } = useQuery(overviewQuery);
-  const { data: projects } = useQuery(projectsQuery);
+  const { data: approvals } = useQuery(approvalsQuery);
+  const { data: projects } = useQuery(sidebarProjectsQuery);
+  const [browsingAgents, setBrowsingAgents] = useState(false);
+  const { data: directory } = useQuery({ ...projectsQuery, enabled: browsingAgents || drawerOpen, refetchInterval: false });
+  const directoryById = useMemo(() => new Map(directory?.map(agent => [agent.id, agent])), [directory]);
   const { data: listing } = useQuery(tasksQuery);
-  const { data: accountsAndMachines } = useQuery({ ...accountsQuery, retry: false });
-  const { data: quota } = useQuery({ ...quotaQuery, retry: false });
-  const { data: doctor } = useQuery(doctorQuery);
-
   const lastServerLocale = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!service?.locale) return;
@@ -300,21 +298,20 @@ export function V1Shell() {
     }
   }, [service?.locale, locale, setLocale]);
 
-  const shownAgents = useMemo(() => activeProjects(projects ?? []), [projects]);
+  const groups = useMemo(() => groupActiveProjects(projects ?? []), [projects]);
   const archivedIds = useMemo(() => archivedProjectIds(projects ?? []), [projects]);
 
-  // Real badge counts for the 5 Global Command items.
+  // Count owner actions using the same task and approval facts as the inbox.
   const allTasks = useMemo(
     () => [...(listing?.tasks ?? []), ...(listing?.children ?? [])],
     [listing?.tasks, listing?.children],
   );
   const runningCount = useMemo(() => {
-    const fromTasks = allTasks.filter((task) => task.state === 'running' && (task.project_id == null || !archivedIds.has(task.project_id))).length;
-    return fromTasks || (overview?.counts.moving ?? 0);
-  }, [allTasks, archivedIds, overview?.counts.moving]);
+    return allTasks.filter(task => task.state === 'running' && (task.project_id == null || !archivedIds.has(task.project_id))).length;
+  }, [allTasks, archivedIds]);
 
   const inboxCount = useMemo(() => {
-    const openApprovals = (overview?.approvals ?? []).filter(
+    const openApprovals = (approvals ?? []).filter(
       (card) => card.state === 'open' && (card.project_id == null || !archivedIds.has(card.project_id)),
     );
     const openProjectDecisions = openApprovals.filter((card) => card.task_id == null).length;
@@ -330,28 +327,7 @@ export function V1Shell() {
         && (task.project_id == null || !archivedIds.has(task.project_id)),
     ).length;
     return waitingTasks + openProjectDecisions;
-  }, [overview?.approvals, allTasks, archivedIds]);
-
-  const computeIssuesCount = useMemo(() => {
-    let issues = overview?.counts.pool_outdated_nodes ?? 0;
-    const reloginAccounts = (accountsAndMachines?.accounts ?? []).filter(
-      (a) => a.credential === 'missing' || a.credential === 'rejected' || a.status?.rejected === true,
-    ).length;
-    const reloginQuota = (quota?.logins ?? []).filter((l) => l.status?.rejected === true).length;
-    issues += Math.max(reloginAccounts, reloginQuota);
-    for (const pool of accountsAndMachines?.pools ?? []) {
-      issues += pool.compute?.needs_verification ?? 0;
-      if (pool.provider?.status === 'invalid_binding' || pool.provider?.status === 'unsupported_kind') {
-        issues += 1;
-      }
-    }
-    return issues;
-  }, [overview?.counts.pool_outdated_nodes, accountsAndMachines?.accounts, accountsAndMachines?.pools, quota?.logins]);
-
-  const doctorIssuesCount = useMemo(() => {
-    if (!doctor || !doctor.checks) return 0;
-    return doctor.checks.filter((check) => check.level === 'fail' || check.level === 'warn').length;
-  }, [doctor]);
+  }, [approvals, allTasks, archivedIds]);
 
   const bannerList = useMemo<BannerNote[]>(() => [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),
@@ -377,7 +353,7 @@ export function V1Shell() {
     return raw && raw !== 'root' && raw !== 'all' ? raw : null;
   }, [activeAgentId, location.search]);
 
-  // Aggregate per-sub-lead live counts from existing `tasksQuery` and `overviewQuery` snapshots (zero N+1 calls).
+  // Aggregate per-sub-lead live counts from shared tasks and approvals (zero N+1 calls).
   const leadActivity = useMemo(() => {
     const running = new Map<string, number>();
     const waiting = new Map<string, number>();
@@ -396,14 +372,14 @@ export function V1Shell() {
         waiting.set(key, (waiting.get(key) ?? 0) + 1);
       }
     }
-    for (const card of overview?.approvals ?? []) {
+    for (const card of approvals ?? []) {
       if (card.state !== 'open' || card.task_id != null || !card.project_id || !card.lead_id) continue;
       if (archivedIds.has(card.project_id)) continue;
       const key = `${card.project_id}::${card.lead_id}`;
       waiting.set(key, (waiting.get(key) ?? 0) + 1);
     }
     return { running, waiting };
-  }, [allTasks, archivedIds, overview?.approvals]);
+  }, [allTasks, archivedIds, approvals]);
 
   function toggleAgentExpanded(agentId: string, currentlyExpanded: boolean): void {
     setExpandedOverrides((prev) => {
@@ -460,32 +436,11 @@ export function V1Shell() {
       icon: Inbox,
       badge: inboxCount > 0 ? { text: String(inboxCount), tone: 'waiting' as const } : null,
     },
-    {
-      to: '/wiki',
-      label: t('v1.shell.navWiki'),
-      icon: BookOpen,
-      badge: null,
-    },
-    {
-      to: '/compute',
-      label: t('v1.shell.navCompute'),
-      icon: Cpu,
-      badge: computeIssuesCount > 0 ? {
-        text: String(computeIssuesCount),
-        tone: 'failed' as const,
-        title: t('v1.shell.computeIssues', { count: computeIssuesCount }),
-      } : null,
-    },
-    {
-      to: '/system',
-      label: t('v1.shell.navSystem'),
-      icon: Settings,
-      badge: doctorIssuesCount > 0 ? {
-        text: String(doctorIssuesCount),
-        tone: 'waiting' as const,
-        title: t('v1.shell.doctorIssues', { count: doctorIssuesCount }),
-      } : null,
-    },
+  ];
+  const management = [
+    { to: '/wiki', label: t('v1.shell.navWiki'), icon: BookOpen },
+    { to: '/compute', label: t('v1.shell.navCompute'), icon: Cpu },
+    { to: '/system', label: t('v1.shell.navSystem'), icon: Settings },
   ];
 
   const renderSidebarBody = (inDrawer: boolean) => (
@@ -541,8 +496,8 @@ export function V1Shell() {
       </div>
 
       {/* Scrollable nav region */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-3">
-        {/* Upper zone: Global Command (strictly 5 items, 28px rows) */}
+      <div className="flex min-h-0 flex-1 flex-col px-2 py-3">
+
         <nav aria-label={t('v1.shell.sectionGlobal')} className="flex flex-col gap-0.5">
           <div className="px-2.5 pb-1">
             <V1SectionLabel>{t('v1.shell.sectionGlobal')}</V1SectionLabel>
@@ -559,14 +514,12 @@ export function V1Shell() {
               <span className="min-w-0 flex-1 truncate">{label}</span>
               {badge ? (
                 <span
-                  title={badge.title}
+
                   className={cn(
                     'inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] px-1 font-mono text-[10.5px] leading-none font-medium tabular-nums',
                     badge.tone === 'running'
-                      ? 'bg-[var(--state-running-soft)] text-[var(--state-running)]'
-                      : badge.tone === 'failed'
-                        ? 'bg-[var(--state-failed-soft)] text-[var(--state-failed)]'
-                        : 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
+                      ? 'text-[var(--fg-secondary)]'
+                      : 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
                   )}
                 >
                   {badge.text}
@@ -580,7 +533,7 @@ export function V1Shell() {
         <div role="separator" className="my-3.5 mx-1 border-t border-[var(--border-section)]" />
 
         {/* Lower zone: Adaptive 1–2 level Personal Agents tree (strictly capped at Agent -> Sub-lead; zero tasks) */}
-        <nav aria-label={t('v1.shell.sectionProjects')} className="group/agentsec flex flex-col gap-0.5">
+        <nav onFocusCapture={() => setBrowsingAgents(true)} onPointerEnter={() => setBrowsingAgents(true)} aria-label={t('v1.shell.sectionProjects')} className="group/agentsec flex min-h-0 flex-col gap-0.5 overflow-y-auto [scrollbar-gutter:stable] [&>*]:shrink-0">
           <div className="flex h-6 items-center justify-between px-2.5 pb-0.5">
             <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
             <button
@@ -593,10 +546,16 @@ export function V1Shell() {
               <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
-          {shownAgents.length > 0 ? (
-            shownAgents.map((agent: Project) => {
+          {[
+            { category: t('w2.shell.pinned'), projects: groups.pinned },
+            ...groups.groups,
+            { category: groups.hasOrganization ? t('w2.shell.uncategorized') : '', projects: groups.uncategorized },
+          ].filter(group => group.projects.length).map((group, i) => (
+            <div key={i}>
+              {group.category && <div className="px-2.5 pt-2 pb-1"><V1SectionLabel>{group.category}</V1SectionLabel></div>}
+              {group.projects.map(agent => {
               const target = smartAgentHref(location.pathname, agent.id);
-              const nonRetiredLeads = ((agent.leads ?? []) as readonly ProjectLeadBriefWithSignals[]).filter(
+              const nonRetiredLeads = ((directoryById.get(agent.id)?.leads ?? []) as readonly ProjectLeadBriefWithSignals[]).filter(
                 (lead) => lead.state !== 'retired',
               );
               const activeLeads = nonRetiredLeads.filter((lead) => lead.state === 'active');
@@ -838,8 +797,14 @@ export function V1Shell() {
                   ) : null}
                 </div>
               );
-            })
-          ) : projects ? (
+              })}
+            </div>
+          ))}
+          {archivedIds.size > 0 && <details className="px-2 pt-2">
+            <summary className="cursor-pointer text-xs text-[var(--fg-secondary)]">{t('v1.project.archivedBadge')} ({archivedIds.size})</summary>
+            {projects?.filter(agent => archivedIds.has(agent.id)).map(agent => <Link key={agent.id} to={smartAgentHref(location.pathname, agent.id)} className={NAV_ROW} onClick={() => setDrawerOpen(false)}>{agent.name}</Link>)}
+          </details>}
+          {projects && projects.length === 0 ? (
             <button
               type="button"
               onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
@@ -852,6 +817,11 @@ export function V1Shell() {
         </nav>
       </div>
 
+      <nav aria-label={t('w2.shell.manage')} className="flex flex-none flex-col gap-0.5 border-t border-[var(--border-subtle)] px-2 py-2">
+        {management.map(({to, label, icon: Icon}) => <NavLink key={to} to={to} className={NAV_ROW} data-v1-nav-row="management" onClick={() => setDrawerOpen(false)}>
+          <Icon className="size-[15px] flex-none" strokeWidth={1.65} aria-hidden="true" />{label}
+        </NavLink>)}
+      </nav>
       {/* Streamlined chrome footer: borderless theme switcher & compact locale toggle */}
       <div className="flex h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
         <div
@@ -958,8 +928,8 @@ export function V1Shell() {
           ) : null}
         </main>
 
-        <Palette open={paletteOpen} onOpenChange={setPaletteOpen} onNewProject={() => setCreatingAgent(true)} />
-        <NewProjectDialog
+        {paletteOpen && <Palette open={paletteOpen} onOpenChange={setPaletteOpen} onNewProject={() => setCreatingAgent(true)} />}
+        {creatingAgent && <NewProjectDialog
           open={creatingAgent}
           onOpenChange={setCreatingAgent}
           title={t('v1.shell.newAgent')}
@@ -967,7 +937,7 @@ export function V1Shell() {
           onCreated={(created) => {
             void navigate(`/agents/${encodeURIComponent(created.id)}/chat`);
           }}
-        />
+        />}
       </div>
     </V1MobileNavContext>
   );

@@ -1,7 +1,7 @@
 // Guards Console v1 shell isolation, Personal Agent mental model, and IA v2.1 navigation contracts:
 // - Entering `#/v1/*` sets `:root[data-ui="v1"]` and strips classic `data-skin`, while returning to `#/`
 //   completely clears `data-ui` and restores the classic skin.
-// - Global Command renders strictly 5 links with real badges; Agents lists all active agents without
+// - Global Command shows Dispatch and Inbox. The agent tree omits
 //   nested task-list duplication and uses `#/v1/agents/:id/*` canonical routes.
 // - Legacy `#/v1/projects/:id/*` routes transparently `<Navigate replace>` to `#/v1/agents/:id/*`
 //   while preserving sub-tabs and query strings (`?file=`, `?lead=`).
@@ -81,13 +81,13 @@ test('default root `/` mounts V1Shell at `#/dispatch` with permanent data-ui="v1
   expect(screen.queryByRole('link', { name: /体验新版/ })).toBeNull();
 });
 
-test('v1 sidebar renders strictly 5 Global Command links and all active Agents under canonical top-level routes', async () => {
+test('v1 sidebar keeps frequent actions above categorized agents and management below and all active Agents under canonical top-level routes', async () => {
   open('#/dispatch', baseHandler((call) => {
-    if (call.path === '/api/projects') {
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') {
       return {
         projects: [
           agent('a1', '核心平台', { moving: 2, waiting: 1 }),
-          agent('a2', '养生小天才', { moving: 0, waiting: 0 }),
+          agent('a2', '养生小天才', { moving: 0, waiting: 0, category: '生活' }),
           agent('a3', '运维值守', { moving: 1, waiting: 0 }),
         ],
       };
@@ -113,21 +113,19 @@ test('v1 sidebar renders strictly 5 Global Command links and all active Agents u
   expect(globalLinks.map((a) => a.getAttribute('href'))).toEqual([
     '#/dispatch',
     '#/inbox',
-    '#/wiki',
-    '#/compute',
-    '#/system',
   ]);
-
-  expect(within(globalNav).getByTitle('1 项算力异常')).toHaveTextContent('1');
-  expect(within(globalNav).getByTitle('1 项系统检查告警')).toHaveTextContent('1');
+  const management = screen.getByRole('navigation', { name: '管理' });
+  expect(within(management).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/wiki', '#/compute', '#/system']);
+  expect(within(management).getByRole('link', { name: /^系统$/ })).toBeInTheDocument();
 
   const agentNav = screen.getByRole('navigation', { name: '智能体' });
+  expect(within(agentNav).getByText('生活')).toBeVisible();
   expect(within(agentNav).getByRole('button', { name: '新建智能体' })).toBeInTheDocument();
   const agentLinks = within(agentNav).getAllByRole('link');
   expect(agentLinks).toHaveLength(3);
   expect(agentLinks.map((a) => a.getAttribute('href'))).toEqual([
-    '#/agents/a1/chat',
     '#/agents/a2/chat',
+    '#/agents/a1/chat',
     '#/agents/a3/chat',
   ]);
   expect(within(agentNav).queryByText('不应该出现在左栏的任务')).toBeNull();
@@ -135,7 +133,7 @@ test('v1 sidebar renders strictly 5 Global Command links and all active Agents u
 
 test('legacy `#/v1/*` preview bookmarks and classic bookmarks redirect cleanly with query params preserved', async () => {
   const { user } = open('#/v1/projects/a1/files?lead=lead-9&file=f-1', baseHandler((call) => {
-    if (call.path === '/api/projects') {
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') {
       return {
         projects: [
           agent('a1', '试跑甲'),
@@ -193,7 +191,7 @@ test.each([
   ['#/legacy', '#/inbox'],
 ] as const)('compatibility redirect %s -> %s', async (fromHash, expectedHash) => {
   open(fromHash, baseHandler((call) => {
-    if (call.path === '/api/projects') return { projects: [agent('a1', '试跑甲')] };
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') return { projects: [agent('a1', '试跑甲')] };
     return undefined;
   }));
   await waitFor(() => expect(window.location.hash).toBe(expectedHash));
@@ -201,7 +199,7 @@ test.each([
 
 test('agent workspace distinguishes direct personal agents from orchestrated multi-lead team agents', async () => {
   const { user } = open('#/v1/agents/direct-1/files', baseHandler((call) => {
-    if (call.path === '/api/projects') {
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') {
       return {
         projects: [
           agent('direct-1', '养生小天才', { sources: [], leads: [], active_leads: 0 }),
@@ -259,7 +257,7 @@ test('three-state theme switch updates data-theme, color-scheme meta, and localS
 
 test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and multi-lead teams collapsible with 1-click lead navigation, exact highlight, dormant disclosure, persistence, and zero N+1 requests', async () => {
   const { user, reads } = open('#/v1/dispatch', baseHandler((call) => {
-    if (call.path === '/api/projects') {
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') {
       return {
         projects: [
           agent('direct-1', '养生小天才', { leads: [], active_leads: 0, moving: 0, waiting: 0 }),
@@ -341,9 +339,9 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
 
   // 2. Active multi-lead team (`ty`) auto-expands, shows active leads with running/waiting counts,
   //    and folds dormant leads behind `已休眠 1`; idle multi-lead team starts collapsed.
+  const feLeadLink = await within(agentNav).findByRole('link', { name: /前端架构/ });
   const tyGroup = agentNav.querySelector('[data-v1-agent-group="team-ty"]') as HTMLElement;
   expect(tyGroup).toHaveAttribute('data-expanded', 'true');
-  const feLeadLink = within(tyGroup).getByRole('link', { name: /前端架构/ });
   expect(feLeadLink).toHaveAttribute('href', '#/agents/team-ty/chat?lead=l-fe');
   expect(within(feLeadLink).getByTitle('1 项运行中')).toHaveTextContent('1');
   expect(within(feLeadLink).getByTitle('1 项待拍板')).toHaveTextContent('1');
@@ -373,7 +371,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   await user.click(
     within(screen.getByRole('navigation', { name: '智能体工作区导航' })).getByRole('link', { name: /^工作线/ }),
   );
-  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-fe'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
   expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core');
   await user.click(coreLeadLink);
@@ -393,7 +391,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
 
 test('SSE changed.domain invalidates only matching domain queries without unnecessary full refetch', async () => {
   const { reads } = open('#/v1/dispatch', baseHandler((call) => {
-    if (call.path === '/api/projects') return { projects: [agent('a1', '养生小天才')] };
+    if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') return { projects: [agent('a1', '养生小天才')] };
     if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
     return undefined;
   }));

@@ -231,8 +231,19 @@ export function V1DiffPanel({
   });
 
   const scopeKey = annotationScopeKey(taskId, selectedRunId, taskRevision);
-  const [treeOpen, setTreeOpen] = useState(defaultTreeOpen);
-  const [mode, setMode] = useState<'unified' | 'split'>(defaultMode);
+  const panel = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const element = panel.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const [treeOverride, setTreeOpen] = useState<boolean | null>(null);
+  const treeOpen = treeOverride ?? (width === null ? defaultTreeOpen : width >= 800);
+  const [modeOverride, setMode] = useState<'unified' | 'split' | null>(null);
+  const mode = modeOverride ?? (width === null ? defaultMode : width - (treeOpen ? 256 : 0) >= 660 ? 'split' : 'unified');
   const [search, setSearch] = useState('');
   const [activePath, setActivePath] = useState<string | null>(null);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
@@ -591,6 +602,7 @@ export function V1DiffPanel({
 
   return (
     <div
+      ref={panel}
       data-slot="v1-diff-panel"
       data-scope={scopeKey}
       className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]', className)}
@@ -605,7 +617,7 @@ export function V1DiffPanel({
             aria-expanded={treeOpen}
             aria-label={t('v1.diff.toggleTree')}
             title={t('v1.diff.toggleTree')}
-            onClick={() => setTreeOpen((prev) => !prev)}
+            onClick={() => setTreeOpen(!treeOpen)}
           >
             <PanelLeft className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
           </V1Button>

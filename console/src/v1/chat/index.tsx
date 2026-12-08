@@ -1,42 +1,33 @@
-// Agent Chat (`#/v1/agents/:id/chat`) — Batch 2 complete rewrite.
-// Replaces the classic `ProjectPage` bridge shell with twenty × orca pure achromatic craft:
-// - Personal Agent adaptive chrome:
-//   - Direct personal agent (`leads.length === 0`): ZERO sub-lead capsule bar noise,
-//     straight into centered editorial conversation (`max-w-[74ch]`).
-//   - Multi-lead orchestrated agent (`leads.length > 0`): crisp 38px horizontal capsule bar
-//     flush below the 48px agent topbar (`[主智能体] [分管 A ●] [分管 B] [+ 添加分管]`),
-//     URL-synced via `?lead=`.
-// - Reuses canonical `useLive` / `useLiveState`, `conversationItems` (`turn_message_id` anchoring,
-//   `pendingSends`, `x-tycho-message-request`), `SelectionQuotePopover`, and `SideAskDrawer`.
-// - Collapsible 340px right Companion Rail (`实时工作线` with single-line streaming step + Snooze,
-//   and `本轮产出` files), plus on-demand `V1WorkInspector` when clicking a task receipt,
-//   strictly preserving center pane width >= 420px.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleHelp, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { CircleHelp, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
 import { PageScroll } from '@/components/page-scroll';
 import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/selection-quote-popover';
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
-import { api, messageOf, post } from '@/lib/api';
+import { messageOf, post } from '@/lib/api';
 import { conversationItems, isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { accountsQuery, approvalsQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
-import type { Conversation, Message, Task } from '@/lib/types';
+import type { Message, Task } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives.tsx';
+import { V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import type { ProjectLeadRuntime } from '../types.ts';
-import { V1WorkInspector, type WorkInspectorTab } from '../work/inspector.tsx';
+import { TaskDetailPane } from '../task-detail-pane.tsx';
+import { RouterActivity } from './router-activity.tsx';
+import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
-import { V1ChatComposer } from './composer.tsx';
+import { SegmentSelect, V1ChatComposer } from './composer.tsx';
 import { V1LeadCapsuleBar } from './lead-capsule-bar.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
 const MIN_CENTER_WIDTH = 420;
-const COMPANION_WIDTH = 340;
+const COMPANION_MIN = 320;
+const COMPANION_STORAGE = 'tycho.chat.companion.width';
 const INSPECTOR_WIDTH = 520;
 const INSPECTOR_MAX_WIDTH = 840;
 
@@ -77,16 +68,28 @@ function inView(
 }
 
 export default function V1AgentChatPage() {
-  const { agentId, agent } = useV1Agent();
+  const { agentId } = useV1Agent();
+  return <AgentConversation key={agentId} />;
+}
+
+function AgentConversation() {
+  const { agentId, agent, headerActions } = useV1Agent();
   const { t } = useI18n();
   const live = useLive();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
-  const [askedSegment, setAskedSegment] = useState<string | null>(null);
+  const [segmentChoice, setSegmentChoice] = useState<{ lead: string | null; segment: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [companionOpen, setCompanionOpen] = useState(true);
+  const [railChoice, setRailChoice] = useState<boolean | null>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const [railWidth, setRailWidth] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(COMPANION_STORAGE));
+      return Number.isFinite(saved) && saved >= COMPANION_MIN ? saved : null;
+    } catch { return null; }
+  });
   const [sideAskOpen, setSideAskOpen] = useState(false);
   const [sideAskQuote, setSideAskQuote] = useState<SideAskQuote | null>(null);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -96,17 +99,12 @@ export default function V1AgentChatPage() {
   const [retryingLead, setRetryingLead] = useState(false);
   const [retryingMsgId, setRetryingMsgId] = useState<string | null>(null);
   const [restartingRouter, setRestartingRouter] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<WorkInspectorTab>('live');
   const [inspectorMax, setInspectorMax] = useState(false);
 
   const rawLead = params.get('lead');
   const activeLeadId = rawLead && rawLead !== 'root' ? rawLead : null;
+  const askedSegment = segmentChoice?.lead === activeLeadId ? segmentChoice.segment : null;
   const selectedTaskId = params.get('thread') || params.get('task') || null;
-
-  useEffect(() => {
-    setAskedSegment(null);
-    setProblem(null);
-  }, [agentId, activeLeadId]);
 
   useEffect(() => {
     const el = workspaceRef.current;
@@ -131,10 +129,14 @@ export default function V1AgentChatPage() {
   );
 
   const selectLead = useCallback((nextLeadId: string | null) => {
-    setAskedSegment(null);
+    setSegmentChoice(null);
+    setSideAskOpen(false);
+    setSideAskQuote(null);
     setProblem(null);
     setParams((prev) => {
       const next = new URLSearchParams(prev);
+      next.delete('task');
+      next.delete('thread');
       if (nextLeadId) next.set('lead', nextLeadId);
       else next.delete('lead');
       return next;
@@ -142,7 +144,6 @@ export default function V1AgentChatPage() {
   }, [setParams]);
 
   const selectTask = useCallback((taskId: string | null) => {
-    setInspectorTab('live');
     setInspectorMax(false);
     setParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -153,18 +154,7 @@ export default function V1AgentChatPage() {
     }, { replace: true });
   }, [setParams]);
 
-  const conversationUrl = useMemo(() => {
-    const sp = new URLSearchParams();
-    if (askedSegment) sp.set('segment', askedSegment);
-    if (activeLeadId) sp.set('lead', activeLeadId);
-    const qs = sp.toString();
-    return `/api/projects/${encodeURIComponent(agentId)}/conversation${qs ? `?${qs}` : ''}`;
-  }, [agentId, askedSegment, activeLeadId]);
-
-  const meta = useQuery({
-    queryKey: [PAGE, 'conversation', agentId, activeLeadId, askedSegment],
-    queryFn: () => api<Conversation>(conversationUrl),
-  });
+  const meta = useQuery(conversationMetaQuery(agentId, activeLeadId, askedSegment));
 
   const shownSegment = meta.data?.segment ?? null;
   const writable = meta.data?.writable ?? false;
@@ -181,7 +171,7 @@ export default function V1AgentChatPage() {
   const { data: listing } = useQuery(tasksQuery);
   const { data: approvals } = useQuery(approvalsQuery);
   const { data: serviceState } = useQuery(stateQuery);
-  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
+  const { data: accountsPage } = useQuery({ ...accountsQuery, enabled: Boolean(selectedTaskId), retry: false });
 
   const liveTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -205,7 +195,7 @@ export default function V1AgentChatPage() {
     [approvals, agentId],
   );
 
-  const { messages, changes, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
+  const { messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;
   const ready = loaded && meta.data !== undefined && focused;
 
@@ -226,7 +216,24 @@ export default function V1AgentChatPage() {
     [rows, changes, scopedApprovals, sending, sendingAttachments, sendingReferences, writable],
   );
 
-  const busy = useMemo(() => rows.some((row) => row.state === 'processing'), [rows]);
+  const visibleRows = useMemo(() => {
+    const groups: (typeof items)[] = [];
+    for (const item of items) {
+      const previous = groups.at(-1);
+      if (item.kind === 'note' && item.messageId && messages.get(item.messageId)?.channel === 'internal'
+        && previous?.[0]?.kind === 'note' && previous[0].messageId && messages.get(previous[0].messageId)?.channel === 'internal') previous.push(item);
+      else groups.push([item]);
+    }
+    return groups;
+  }, [items, messages]);
+  const processing = ready ? rows.find(row => row.direction === 'in' && row.state === 'processing') : undefined;
+  const busy = processing !== undefined;
+  const turnId = processing?.turn_message_id || processing?.id;
+  const activity = turnId ? {
+    messageId: turnId, steps: routerSteps.get(turnId),
+    count: changes.get(turnId)?.steps?.count ?? 0,
+    since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
+  } : null;
   const canStartNewTopic = Boolean(meta.data) && writable && !archived && !busy && rows.length > 0;
 
   const projectRouter = serviceState?.router.projects?.find(
@@ -246,7 +253,7 @@ export default function V1AgentChatPage() {
     setProblem(null);
     try {
       await post(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
-      setAskedSegment(null);
+      setSegmentChoice(null);
       setConfirmNewTopic(false);
       await client.invalidateQueries({ queryKey: [PAGE, 'conversation', agentId] });
     } catch (err) {
@@ -352,10 +359,44 @@ export default function V1AgentChatPage() {
   const speakerName = activeLead?.name ?? agentName;
 
   // Enforce center >= 420px strictly whenever showing right inspector or 340px companion rail.
-  const canFitCompanion = workspaceWidth >= MIN_CENTER_WIDTH + COMPANION_WIDTH;
+  const canFitCompanion = workspaceWidth >= MIN_CENTER_WIDTH + COMPANION_MIN + 8;
+  const companionOpen = !selectedTaskId && (railChoice ?? canFitCompanion);
+  const maxRailWidth = Math.min(520, workspaceWidth - MIN_CENTER_WIDTH - 8);
+  const effectiveRailWidth = Math.max(COMPANION_MIN, Math.min(maxRailWidth, railWidth ?? Math.round(workspaceWidth * 0.3)));
+  function saveRailWidth(next: number | null) {
+    setRailWidth(next);
+    try {
+      if (next === null) localStorage.removeItem(COMPANION_STORAGE);
+      else localStorage.setItem(COMPANION_STORAGE, String(next));
+    } catch { /* Storage can be unavailable in private browsing. */ }
+  }
+  const toggleCompanion = useCallback(() => {
+    if (selectedTaskId) selectTask(null);
+    setRailChoice(!companionOpen);
+  }, [companionOpen, selectedTaskId, selectTask]);
+  const closeCompanion = () => {
+    setRailChoice(false);
+    toggleRef.current?.focus();
+  };
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyB') {
+        e.preventDefault();
+        toggleCompanion();
+        toggleRef.current?.focus();
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [toggleCompanion]);
   const maxInspector = Math.max(360, workspaceWidth - MIN_CENTER_WIDTH);
   const canFitInspector = Boolean(selectedTaskId) && workspaceWidth >= MIN_CENTER_WIDTH + 360;
   const effectiveInspectorW = Math.min(inspectorMax ? INSPECTOR_MAX_WIDTH : INSPECTOR_WIDTH, maxInspector);
+
+  const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
+    selectedTaskId={selectedTaskId} onSelectTask={selectTask}
+    onAttachFile={writable && !archived ? file => live.addAttachment(file, activeLeadId) : undefined}
+    onClose={closeCompanion} />;
 
   return (
     <div
@@ -364,8 +405,17 @@ export default function V1AgentChatPage() {
       data-topology={leads.length > 0 ? 'orchestrated' : 'direct'}
       className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
+      {headerActions && createPortal(
+        <button type="button" ref={toggleRef} aria-expanded={companionOpen} aria-controls="chat-companion"
+          aria-label={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
+          title={t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}
+          aria-keyshortcuts="Control+Alt+B Meta+Alt+B" onClick={toggleCompanion}
+          className="inline-flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
+          {companionOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+          <span className="hidden shell:inline">{t(companionOpen ? 'v1.chat.railClose' : 'v1.chat.railOpen')}</span>
+        </button>, headerActions)}
       {/* Center Primary Conversation Column (strictly >= 420px) */}
-      <div className="flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Adaptive 38px Sub-Lead Capsule Strip (ZERO DOM when leads.length === 0!) */}
         <V1LeadCapsuleBar
           agentId={agentId}
@@ -412,9 +462,9 @@ export default function V1AgentChatPage() {
           </div>
         ) : null}
 
-        {/* Editorial Scrollable Transcript (`max-w-[74ch]`) */}
+        {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
         <PageScroll follow opens="latest" resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
-          <div className="mx-auto w-full max-w-[74ch] px-5 pt-6 pb-8">
+          <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
               <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
                 {problem}
@@ -422,9 +472,13 @@ export default function V1AgentChatPage() {
             ) : null}
             {meta.error ? (
               <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
-                {meta.error.message}
+                {t(meta.data ? 'w2.stale' : 'w2.loadError')} · {meta.error.message}
+                <V1Button size="xs" className="ml-2" onClick={() => void meta.refetch()}>{t('common.retry')}</V1Button>
               </p>
             ) : null}
+
+            {teamRes.error && <p role="alert" className="mb-3 text-xs">{t(teamRes.data ? 'w2.stale' : 'w2.loadError')} · {teamRes.error.message}
+              <V1Button size="xs" className="ml-2" onClick={() => void teamRes.refetch()}>{t('common.retry')}</V1Button></p>}
 
             {activeLead?.paused_at != null && activeLead.state !== 'retired' ? (
               <div
@@ -452,20 +506,35 @@ export default function V1AgentChatPage() {
                 {t('v1.chat.leadRetiredNotice', { name: activeLead.name })}
               </p>
             ) : !writable && meta.data ? (
-              <p className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
-                {t('v1.chat.readOnlyNotice')}
-              </p>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
+                <span>{t('v1.chat.readOnlyNotice')}</span>
+                <SegmentSelect segments={meta.data.segments} currentSegmentId={shownSegment}
+                  onSelectSegment={segment => setSegmentChoice({ lead: activeLeadId, segment })} />
+              </div>
             ) : null}
 
-            <div role="log" aria-label={t('v1.project.tabChat')} className="flex flex-col gap-6">
+            <div role="log" aria-label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
               {writable && summary ? (
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>
               ) : null}
 
-              {ready ? items.map((item) => (
+              {ready ? visibleRows.map(group => {
+                const item = group[0]!;
+                if (group.length > 1) return (
+                  <details key={item.key} className="text-xs text-[var(--fg-secondary)]">
+                    <summary className="cursor-pointer py-1">{t('v1.chat.stateEvents', { n: group.length })}</summary>
+                    <div className="grid gap-1 pt-1">{group.map(note => (
+                      <V1MessageItem key={note.key} item={note} agentId={agentId} speakerName={speakerName} liveTasks={liveTasks} />
+                    ))}</div>
+                  </details>
+                );
+                return (
                 <V1MessageItem
                   key={item.key}
                   item={item}
+                  processingTurn={turnId}
+                  activity={activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
+                    ? <RouterActivity {...activity} /> : undefined}
                   agentId={agentId}
                   speakerName={speakerName}
                   liveTasks={liveTasks}
@@ -484,7 +553,8 @@ export default function V1AgentChatPage() {
                     </div>
                   )}
                 />
-              )) : (
+                );
+              }) : meta.error ? null : (
                 <div className="flex flex-col gap-5 py-8" aria-hidden="true">
                   <div className="ml-auto h-10 w-2/5 rounded-xl bg-[var(--surface-muted)]" />
                   <div className="h-20 w-4/5 rounded-xl bg-[var(--surface-subtle)]" />
@@ -502,7 +572,7 @@ export default function V1AgentChatPage() {
         ) : meta.data?.writable !== false ? (
           <>
             {writable && fatalRouterError ? (
-              <div className="mx-auto w-full max-w-[74ch] flex-none px-5 pt-2">
+              <div className="mx-auto w-full max-w-[960px] flex-none px-5 pt-2">
                 <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-md)] border border-[var(--failed-border)] bg-[var(--state-failed-soft)] px-3.5 py-2 text-xs text-[var(--state-failed)]">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                     {/* i18n-ignore */}
@@ -537,7 +607,7 @@ export default function V1AgentChatPage() {
             ) : null}
 
             {writable && machineLead && remoteNotice ? (
-              <div className="mx-auto w-full max-w-[74ch] flex-none px-5 pt-2">
+              <div className="mx-auto w-full max-w-[960px] flex-none px-5 pt-2">
                 <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-md)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-3.5 py-2 text-xs text-[var(--state-waiting)]">
                   <span className="min-w-0 flex-1 wrap-anywhere">{remoteNotice.message}</span>
                   <V1Button size="xs" variant="secondary" disabled={retryingLead} onClick={() => void retryRemoteLead()}>
@@ -553,45 +623,39 @@ export default function V1AgentChatPage() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              busy={writable && busy}
+              activity={writable && activity ? <RouterActivity {...activity} compact /> : null}
               focusSignal={focusSignal}
               segments={meta.data?.segments ?? []}
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
-              companionOpen={companionOpen}
-              onSelectSegment={(seg) => setAskedSegment(seg)}
+              onSelectSegment={(seg) => setSegmentChoice({ lead: activeLeadId, segment: seg })}
               onRequestNewTopic={() => setConfirmNewTopic(true)}
               onToggleSideAsk={() => setSideAskOpen((prev) => !prev)}
-              onToggleCompanion={() => setCompanionOpen((prev) => !prev)}
             />
           </>
         ) : null}
       </div>
 
       {/* On-Demand Task Inspector (when clicking a receipt card or companion workline) OR 340px Companion Rail */}
-      {canFitInspector && selectedTaskId ? (
-        <V1WorkInspector
-          taskId={selectedTaskId}
-          taskSummary={liveTasks.get(selectedTaskId)}
-          accountsPage={accountsPage}
-          width={effectiveInspectorW}
-          maximized={inspectorMax}
-          activeTab={inspectorTab}
-          onTabChange={setInspectorTab}
-          onToggleMaximize={() => setInspectorMax((prev) => !prev)}
-          onClose={() => selectTask(null)}
-        />
-      ) : companionOpen && canFitCompanion ? (
-        <V1ChatCompanionRail
-          agentId={agentId}
-          leadId={activeLeadId}
-          selectedTaskId={selectedTaskId}
-          onSelectTask={(tid) => selectTask(tid)}
-          onAttachFile={writable && !archived ? (file) => live.addAttachment(file, activeLeadId) : undefined}
-          onClose={() => setCompanionOpen(false)}
-        />
-      ) : null}
+      {selectedTaskId ? (
+        <TaskDetailPane key={selectedTaskId} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId} sheet={!canFitInspector}
+          taskSummary={liveTasks.get(selectedTaskId)} accountsPage={accountsPage}
+          width={effectiveInspectorW} maximized={inspectorMax}
+          onToggleMaximize={() => setInspectorMax(previous => !previous)} onClose={() => selectTask(null)} />
+      ) : companionOpen ? (canFitCompanion ? (
+        <>
+          <V1ResizeHandle side="left" value={effectiveRailWidth} min={COMPANION_MIN} max={maxRailWidth}
+            label={t('v1.chat.railWidth')} onResize={saveRailWidth} onReset={() => saveRailWidth(null)} className="mx-0 touch-none" />
+          <div id="chat-companion" className="min-w-0 flex-none" style={{ width: effectiveRailWidth }}>{companion}</div>
+        </>
+      ) : (
+        <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>
+          <SheetContent title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => { e.preventDefault(); toggleRef.current?.focus(); }}>
+            <div id="chat-companion" className="h-full">{companion}</div>
+          </SheetContent>
+        </Sheet>
+      )) : null}
 
       <SelectionQuotePopover
         rootRef={workspaceRef}

@@ -11,7 +11,7 @@ import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { ProjectLead, ProjectRootRuntime } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { V1Button } from '../primitives.tsx';
+import { moveTabFocus, V1Button } from '../primitives.tsx';
 import type { ProjectLeadRuntime } from '../types.ts';
 
 type CapsulePresence = 'error' | 'offline' | 'paused' | 'thinking' | 'running' | 'attention' | 'idle';
@@ -237,7 +237,7 @@ export function V1LeadCapsuleBar({
     <>
       <div
         data-slot="v1-lead-capsule-bar"
-        role="tablist"
+        role="tablist" onKeyDown={moveTabFocus}
         aria-label={t('v1.chat.leadsBarAria')}
         className="flex h-[38px] flex-none items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 [scrollbar-width:none]"
       >
@@ -245,7 +245,7 @@ export function V1LeadCapsuleBar({
         <button
           type="button"
           role="tab"
-          aria-selected={activeLeadId === null}
+          aria-selected={activeLeadId === null} tabIndex={activeLeadId === null ? 0 : -1}
           onClick={() => onSelectLead(null)}
           className={cn(
             'inline-flex h-[26px] flex-none cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[75ms]',
@@ -279,7 +279,7 @@ export function V1LeadCapsuleBar({
               key={lead.id}
               type="button"
               role="tab"
-              aria-selected={selected}
+              aria-selected={selected} tabIndex={selected ? 0 : -1}
               data-presence={kind}
               onClick={() => onSelectLead(lead.id)}
               title={lead.offline_reason || lead.charter || lead.name}

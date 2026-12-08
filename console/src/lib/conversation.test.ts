@@ -515,3 +515,16 @@ test('a legacy ask with no owner message behind it is internal, and a statusless
     meta: { status: 'unverified', truncated: false, reason: null, reply_message_id: null },
   });
 });
+
+test('the last batch reply takes the trajectory of the head even across a page boundary', () => {
+  const steps = { count: 3, started_at: 'a', finished_at: 'z' };
+  const common = { project_id: 'p', segment_id: 's' };
+  const items = conversationItems({
+    messages: [
+      { ...common, id: 'm2', channel: 'console', direction: 'in', external_id: 'x', state: 'processed', text: 'steer', turn_message_id: 'm1' },
+      { ...common, id: 'r', direction: 'out', external_id: 'reply:m1', state: null, final: 1, text: 'done' },
+    ],
+    changes: new Map([['m1', { changes: [], tasks: [], steps }]]), approvals: [], sending: null,
+  });
+  expect(items.find((item) => item.kind === 'reply')).toMatchObject({ turnMessageId: 'm1', steps });
+});

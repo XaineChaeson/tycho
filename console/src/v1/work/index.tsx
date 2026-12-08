@@ -28,7 +28,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
-import { isTaskInReview, taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { isTaskInReview, taskRecencyMs } from '@shared/task-semantics.ts';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
@@ -37,12 +37,12 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
+import { taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { DelegationTree } from '../dispatch/delegation-tree.tsx';
 import { useStableTasks } from '../dispatch/use-stable-tasks.ts';
 import {
-  formatElapsedCompact,
   isBareUlid,
   V1Badge,
   V1Button,
@@ -51,9 +51,10 @@ import {
   V1ResizeHandle,
   V1SectionLabel,
   V1StatusGlyph,
+  moveTabFocus,
 } from '../primitives.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
-import { V1WorkInspector, type WorkInspectorTab } from './inspector.tsx';
+import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
 import { useSnoozedTasks } from './snooze.ts';
 
 type WorkViewMode = 'list' | 'tree' | 'timeline';
@@ -85,15 +86,6 @@ function writeWidth(w: number): void {
   } catch {
     // Ignore storage refusal.
   }
-}
-
-function priorityRank(task: Task): number {
-  if (task.thread_pinned) return 0;
-  if (task.state === 'running' || task.state === 'stopping') return 1;
-  if (taskNeedsOwnerAttention(task)) return 2;
-  if (task.state === 'queued' || task.state === 'waiting_timer') return 3;
-  if (task.state === 'done') return 4;
-  return 5;
 }
 
 function WorkInlineStream({ task }: { task: Task }) {
@@ -142,6 +134,7 @@ export default function V1AgentWorkPage() {
   const [containerWidth, setContainerWidth] = useState(1200);
   const [inspectorWidth, setInspectorWidth] = useState<number>(readWidth);
   const [maximized, setMaximized] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
@@ -178,6 +171,7 @@ export default function V1AgentWorkPage() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
       const next = new URLSearchParams(params);
       next.delete('task');
+      next.delete('run');
       next.delete('tab');
       setParams(next, { replace: true });
     };
@@ -185,7 +179,7 @@ export default function V1AgentWorkPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedTaskId, params, setParams]);
 
-  const { data: listing } = useQuery(tasksQuery);
+  const { data: listing, error: listingError, isPending: listingPending } = useQuery(tasksQuery);
   const { data: projects } = useQuery(projectsQuery);
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
   const { data: teamData } = useQuery({ ...projectTeamQuery(agentId), retry: false });
@@ -209,7 +203,7 @@ export default function V1AgentWorkPage() {
       if (!map.has(item.id)) map.set(item.id, item);
     }
     return [...map.values()].sort((a, b) => {
-      const diff = priorityRank(a) - priorityRank(b);
+      const diff = taskGroupOrder.indexOf(taskGroup(a)) - taskGroupOrder.indexOf(taskGroup(b));
       if (diff !== 0) return diff;
       return taskRecencyMs(b) - taskRecencyMs(a);
     });
@@ -247,31 +241,23 @@ export default function V1AgentWorkPage() {
 
   // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
   const groups = useMemo(() => {
-    const pinned: Task[] = [];
-    const active: Task[] = [];
-    const recent: Task[] = [];
-    const snoozedList: Task[] = [];
-
+    const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {
+      attention: [], active: [], pinned: [], history: [], snoozedList: [],
+    };
     for (const task of visibleTasks) {
-      if (isSnoozed(task.id)) {
-        snoozedList.push(task);
-        continue;
-      }
-      if (task.thread_pinned) {
-        pinned.push(task);
-        continue;
-      }
-      if (task.state === 'done' || task.state === 'abandoned') {
-        recent.push(task);
-      } else {
-        active.push(task);
-      }
+      result[isSnoozed(task.id) ? 'snoozedList' : taskGroup(task)].push(task);
     }
-    return { pinned, active, recent, snoozedList };
+    return result;
   }, [visibleTasks, isSnoozed]);
 
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
+    if (key === 'lead') {
+      next.delete('task');
+      next.delete('run');
+      next.delete('thread');
+      next.delete('tab');
+    }
     if (!value || (key === 'view' && value === 'list') || (key === 'lead' && value === 'all')) {
       next.delete(key);
     } else {
@@ -282,6 +268,7 @@ export default function V1AgentWorkPage() {
 
   function selectTask(taskId: string, tab?: WorkInspectorTab): void {
     const next = new URLSearchParams(params);
+    next.delete('run');
     next.set('task', taskId);
     if (tab) next.set('tab', tab);
     setParams(next, { replace: true });
@@ -290,6 +277,7 @@ export default function V1AgentWorkPage() {
   function closeInspector(): void {
     const next = new URLSearchParams(params);
     next.delete('task');
+    next.delete('run');
     next.delete('tab');
     setParams(next, { replace: true });
   }
@@ -382,11 +370,7 @@ export default function V1AgentWorkPage() {
     const rawLogin = task.assignment?.login_name ?? task.latest_run?.login_name ?? null;
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
-    const elapsed = formatElapsedCompact(
-      task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at,
-      task.state === 'running' ? null : (task.latest_run?.ended_at ?? task.finished_at ?? null),
-      nowMs,
-    );
+    const elapsed = taskElapsed(task, nowMs);
     const isRunning = task.state === 'running';
     const canResume = task.state === 'held' || task.state === 'waiting_person';
     const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
@@ -419,6 +403,7 @@ export default function V1AgentWorkPage() {
 
           <button
             type="button"
+            data-task-open={task.id}
             onClick={() => selectTask(task.id)}
             aria-current={selected ? 'true' : undefined}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
@@ -509,7 +494,7 @@ export default function V1AgentWorkPage() {
       className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
       {/* Center Primary Pane (strictly >= 420px) */}
-      <div className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
         {/* Compact Single-Row Secondary Toolbar (h-10) */}
         <div
           data-slot="v1-work-toolbar"
@@ -518,7 +503,7 @@ export default function V1AgentWorkPage() {
           <div className="flex flex-wrap items-center gap-2">
             {/* Three-View Switch: List / Tree / Timeline */}
             <div
-              role="group"
+              role="tablist" onKeyDown={moveTabFocus}
               aria-label={t('v1.work.viewSwitchAria')}
               className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
             >
@@ -530,7 +515,8 @@ export default function V1AgentWorkPage() {
                 <button
                   key={id}
                   type="button"
-                  aria-pressed={viewMode === id}
+                  role="tab" tabIndex={viewMode === id ? 0 : -1}
+                  aria-selected={viewMode === id}
                   onClick={() => updateParam('view', id)}
                   className={cn(
                     'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
@@ -663,7 +649,13 @@ export default function V1AgentWorkPage() {
         ) : null}
 
         {/* Active View Body */}
-        {viewMode === 'timeline' ? (
+        {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
+        {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
+          : !visibleTasks.length && (search.trim() || memberFilter !== 'all') ? (
+            <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
+              <V1Button size="xs" onClick={() => { setSearch(''); updateParam('lead', 'all'); }}>{t('v1.dispatch.filterClear')}</V1Button>
+            </div>
+          ) : viewMode === 'timeline' ? (
           <V1TimelinePanel
             tasks={visibleTasks}
             agentById={agentById}
@@ -685,52 +677,23 @@ export default function V1AgentWorkPage() {
           <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-            {/* 1. Pinned Persistent Threads */}
-            {groups.pinned.length > 0 ? (
-              <section data-slot="v1-work-pinned" className="border-b border-[var(--border-section)]">
+            {taskGroupOrder.map(group => {
+              const items = groups[group];
+              if (!items.length) return null;
+              const open = group !== 'history' || historyOpen || Boolean(search.trim());
+              const label = t({ attention: 'v1.w2.attention', active: 'v1.w2.active', pinned: 'v1.work.groupPinned', history: 'v1.w2.history' }[group]);
+              return <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
                 <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
-                  <Pin className="size-3 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                  <V1SectionLabel>{t('v1.work.groupPinned')}</V1SectionLabel>
-                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                    {groups.pinned.length}
-                  </span>
+                  {group === 'history' ? (
+                    <button type="button" aria-expanded={open} onClick={() => setHistoryOpen(!historyOpen)} className="inline-flex items-center gap-1 text-xs">
+                      {open ? <ChevronDown className="size-3"/> : <ChevronRight className="size-3"/>}{label}
+                    </button>
+                  ) : <V1SectionLabel>{label}</V1SectionLabel>}
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{items.length}</span>
                 </div>
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {groups.pinned.map((task) => renderWorkRow(task, false))}
-                </div>
-              </section>
-            ) : null}
-
-            {/* 2. Active & Waiting */}
-            {groups.active.length > 0 ? (
-              <section className="border-b border-[var(--border-subtle)]">
-                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
-                  <V1SectionLabel>{t('v1.work.groupActive')}</V1SectionLabel>
-                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                    {groups.active.length}
-                  </span>
-                </div>
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {groups.active.map((task) => renderWorkRow(task, false))}
-                </div>
-              </section>
-            ) : null}
-
-            {/* 3. Recent Completed */}
-            {groups.recent.length > 0 ? (
-              <section className="border-b border-[var(--border-subtle)]">
-                <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
-                  <V1SectionLabel>{t('v1.work.groupRecent')}</V1SectionLabel>
-                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                    {groups.recent.length}
-                  </span>
-                </div>
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {groups.recent.map((task) => renderWorkRow(task, false))}
-                </div>
-              </section>
-            ) : null}
-
+                {open && <div className="divide-y divide-[var(--border-subtle)]">{items.map(task => renderWorkRow(task, false))}</div>}
+              </section>;
+            })}
             {/* 4. Snoozed (collapsible) */}
             {showSnoozed && groups.snoozedList.length > 0 ? (
               <section data-slot="v1-work-snoozed">
@@ -751,9 +714,9 @@ export default function V1AgentWorkPage() {
       </div>
 
       {/* On-Demand Right Task Inspector (`实时流` / `派发诊断` / `变更 Diff`) */}
-      {showInspector && selectedTaskId ? (
+      {selectedTaskId ? (
         <>
-          <V1ResizeHandle
+          {showInspector && <V1ResizeHandle
             side="left"
             value={effectiveInspectorWidth}
             min={MIN_INSPECTOR_WIDTH}
@@ -769,9 +732,10 @@ export default function V1AgentWorkPage() {
               setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
               writeWidth(DEFAULT_INSPECTOR_WIDTH);
             }}
-          />
-          <V1WorkInspector
+          />}
+          <TaskDetailPane key={selectedTaskId} sheet={!showInspector}
             taskId={selectedTaskId}
+            projectId={agentId} leadId={memberFilter === 'all' ? undefined : memberFilter === 'root' ? null : memberFilter}
             taskSummary={selectedTaskSummary}
             accountsPage={accountsPage}
             width={effectiveInspectorWidth}

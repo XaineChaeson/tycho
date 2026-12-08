@@ -5,17 +5,17 @@ import type { TaskCreationIntent } from '@shared/review.ts';
 // screen is read again, the rest is marked stale). The stream is best effort: after a
 // break the page reads the snapshot again and says when it last heard anything; it keeps
 // no cursor.
-import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
-import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
+import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, post, postMessage } from './api.ts';
 import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
-import { PAGE } from './queries.ts';
+import { PAGE, POLL_MS } from './queries.ts';
 import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import type { Message, ProjectFileSummary, TurnChanges } from './types.ts';
+import type { Message, NormalizedEvent, ProjectFileSummary, Task, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
@@ -48,7 +48,7 @@ const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
   state: ['state'],
   usage: ['usage'],
   outbox: ['overview', 'state'],
-  files: ['projects'],
+  files: ['files'],
   dispatch: ['tasks', 'overview', 'quota', 'state'],
   breakers: ['tasks', 'overview', 'state'],
 };
@@ -63,8 +63,8 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
   const resolved: QueryDomain[] = [];
   for (const token of tokens) {
     if (token === 'all' || token === 'allpage') return null;
-    const mapped = SSE_DOMAIN_MAP[token];
-    if (!mapped) return null;
+    if (!Object.hasOwn(SSE_DOMAIN_MAP, token)) return null;
+    const mapped = SSE_DOMAIN_MAP[token]!;
     for (const domain of mapped) {
       if (!resolved.includes(domain)) resolved.push(domain);
     }
@@ -74,9 +74,7 @@ function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | n
 
 function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
   const extra: QueryKey[] = [];
-  if (domains.includes('tasks')) extra.push([PAGE, 'v1-dispatch-diagnostics']);
   if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
-  if (domains.includes('projects')) extra.push([PAGE, 'v1-file-catalog']);
   return extra;
 }
 
@@ -121,6 +119,8 @@ interface Focus {
 
 export interface LiveState {
   focus: Focus | null;
+  subscriptionReady: boolean;
+  routerSteps: ReadonlyMap<string, { events: readonly NormalizedEvent[]; count: number }>;
   // Whether the conversation in view has been read since the console opened. Until it has,
   // the page shows the shape of what is coming. Each conversation keeps what was last read of
   // it: one shown again starts from that, and is read again behind it.
@@ -201,7 +201,9 @@ export function createLive({
   streamIdleMs = STREAM_IDLE_MS,
   gather = (fn) => setTimeout(fn, GATHER_MS),
 }: LiveOptions) {
-  let state: LiveState = { focus: null, loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
+  const defaults = client.getDefaultOptions();
+  client.setDefaultOptions({ ...defaults, queries: { staleTime: POLL_MS, ...defaults.queries } });
+  let state: LiveState = { focus: null, subscriptionReady: false, routerSteps: new Map(), loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
   const listeners = new Set<() => void>();
   // The round under way, if the console is connected or connecting. A read that comes
   // back to find another round, or none, belongs to a connection that is over: all of
@@ -235,7 +237,9 @@ export function createLive({
   const kept = new Map<string, Pick<LiveState, 'messages' | 'changes'>>();
   let gathering = false;
   let pendingAll = false;
-  const pendingDomains = new Set<QueryDomain>();
+  const pendingChanges = new Map<string, { keys: QueryKey[]; project?: string; lead?: string | null }>();
+  let subscribedBefore = false;
+  let openingSummary: Promise<void> = Promise.resolve();
 
   const rememberConversation = (key: string, entry: Pick<LiveState, 'messages' | 'changes'>): void => {
     kept.delete(key);
@@ -280,7 +284,7 @@ export function createLive({
   const snapshotUrl = (focus: Focus | null): string =>
     focus?.segment ? `/api/messages?segment=${encodeURIComponent(focus.segment)}&limit=${SNAPSHOT_SIZE}`
       : focus ? `/api/messages?project=${encodeURIComponent(focus.project)}${focus.lead ? `&lead=${encodeURIComponent(focus.lead)}` : ''}&limit=${SNAPSHOT_SIZE}`
-        : `/api/messages?limit=${SNAPSHOT_SIZE}`;
+        : '/api/messages?limit=1';
 
   function set(patch: Partial<LiveState>): void {
     state = { ...state, ...patch };
@@ -292,30 +296,33 @@ export function createLive({
   // screen now, the rest when it is next shown. When `changed.domain` names known domain(s),
   // only the matching queries are invalidated; empty or unknown signals fall back to full
   // non-lasting invalidation so nothing ever stays stale.
-  function invalidate(rawDomain?: string): void {
-    const resolved = resolveChangedDomains(rawDomain);
-    if (resolved === null) {
-      pendingAll = true;
-    } else {
-      for (const domain of resolved) pendingDomains.add(domain);
+  function invalidate(payload?: SseChangedPayload): void {
+    const domains = resolveChangedDomains(payload?.domains?.join(',') ?? payload?.domain);
+    if (domains === null) pendingAll = true;
+    else {
+      const project = payload?.project_id ?? undefined;
+      const lead = payload?.lead_id;
+      const keys = [...collectDomainQueryKeys(domains, { projectId: project, leadId: lead }), ...v1DomainExtraKeys(domains)];
+      pendingChanges.set(JSON.stringify([domains, project, lead]), { keys, project, lead });
     }
     if (gathering) return;
     gathering = true;
     gather(() => {
       gathering = false;
       const full = pendingAll;
-      const domains = [...pendingDomains];
+      const changes = [...pendingChanges.values()];
       pendingAll = false;
-      pendingDomains.clear();
-      // What never changes once read (a Run that is over, read whole) is not read again.
-      if (full || domains.length === 0) {
-        void client.invalidateQueries({ predicate: (query) => query.meta?.lasting !== true });
-        return;
-      }
-      const keys = [...collectDomainQueryKeys(domains), ...v1DomainExtraKeys(domains)];
-      for (const queryKey of keys) {
-        void client.invalidateQueries({ queryKey, predicate: (query) => query.meta?.lasting !== true });
-      }
+      pendingChanges.clear();
+      void client.invalidateQueries({ predicate: (query) => {
+        if (query.meta?.lasting === true) return false;
+        if (full) return true;
+        const [page, name, id] = query.queryKey;
+        const detail = page === PAGE && (name === 'task' || name === 'v1-dispatch-diagnostics');
+        const task = detail ? client.getQueryData<{ task: Task }>([PAGE, 'task', id])?.task : undefined;
+        return changes.some(({ keys, project, lead }) =>
+          (!project || !task || (task.project_id === project && (lead === undefined || (task.lead_id ?? null) === lead)))
+          && keys.some((key) => key.every((part, index) => part === query.queryKey[index])));
+      } });
     });
   }
 
@@ -331,7 +338,7 @@ export function createLive({
   // False when the round ended while its snapshot was read: nothing of it was kept. Once the
   // stream is (re)connected, everything else is read again too; a conversation brought into
   // view reads only its own messages.
-  async function snapshot(mine: Round, connecting: boolean): Promise<boolean> {
+  async function snapshot(mine: Round, connecting: boolean, priorReads?: Set<Query>): Promise<boolean> {
     mine.reading = true;
     const url = snapshotUrl(state.focus);
     try {
@@ -343,7 +350,7 @@ export function createLive({
       if (snapshotUrl(state.focus) !== url) {
         if (sending) set(sending);
         mine.reading = false;
-        return await snapshot(mine, connecting);
+        return await snapshot(mine, connecting, priorReads);
       }
       // With no conversation in view the read is only what tells the service the owner has seen
       // the picture ("since you last opened"); its rows are nobody's to show.
@@ -354,13 +361,18 @@ export function createLive({
           ...sending,
           messages: withAcknowledged(state.focus, rows),
           changes: buildTurnChangesMap(messages, committed),
+          routerSteps: new Map([...state.routerSteps].filter(([id]) => messages.some((row) => row.state === 'processing' && (row.turn_message_id ?? row.id) === id))),
           loaded: true,
           lastUpdate: now(),
         });
       }
       // Also the first time: what changed between the page's own read and this stream
       // being opened was pushed to nobody.
-      if (connecting) invalidate();
+      if (connecting && priorReads) {
+        gather(() => {
+          if (mine === round) void client.invalidateQueries({ predicate: (query) => priorReads.has(query) && query.meta?.lasting !== true });
+        });
+      } else if (connecting) invalidate();
       return true;
     } catch (err) {
       if (mine !== round) return false;
@@ -368,7 +380,7 @@ export function createLive({
       // leave the new conversation stranded on a skeleton — read the new conversation instead.
       if (snapshotUrl(state.focus) !== url) {
         mine.reading = false;
-        return await snapshot(mine, connecting);
+        return await snapshot(mine, connecting, priorReads);
       }
       throw err;
     } finally {
@@ -453,7 +465,19 @@ export function createLive({
     };
     if (acknowledged.has(row.id)) acknowledged.set(row.id, merged);
     const messages = withBoundedMessage(state.messages, merged);
-    set({ ...reconcileSending([merged]), messages });
+    let routerSteps = state.routerSteps;
+    const turnId = merged.turn_message_id ?? merged.id;
+    if (merged.direction === 'in' && merged.state !== 'processing' && routerSteps.has(turnId)
+      && ![...messages.values()].some((row) => row.state === 'processing' && (row.turn_message_id ?? row.id) === turnId)) {
+      const next = new Map(routerSteps);
+      next.delete(turnId);
+      routerSteps = next;
+    }
+    set({ ...reconcileSending([merged]), messages, routerSteps });
+    if (merged.project_id && state.focus?.project === merged.project_id && (state.focus.lead ?? null) === (merged.lead_id ?? null)
+      && merged.state !== existing?.state && (merged.state === 'processing' || existing?.state === 'processing')) {
+      void client.invalidateQueries({ queryKey: [PAGE, 'project-leads', merged.project_id] });
+    }
     if (hasTurn(merged)) {
       const changeTarget = merged.turn_message_id && isConfirmedTurnState(merged.state)
         ? merged.turn_message_id
@@ -548,10 +572,25 @@ export function createLive({
     );
     on('message', (data) => onMessage(data as Message));
     on('task', onTask);
-    on('changed', (data) => invalidate(data?.domain), (data) => (data?.domain ? `changed:${data.domain}` : 'changed'));
+    on('changed', invalidate, (data) => `changed:${JSON.stringify(data)}`);
+    on('router_step', ({ project_id, lead_id, message_id, event, turn_count }) => {
+      if (!state.focus || state.focus.project !== project_id || (state.focus.lead ?? null) !== lead_id) return;
+      const belongs = [...state.messages.values()].some((row) => row.state === 'processing'
+        && (row.turn_message_id ?? row.id) === message_id && (row.project_id ?? project_id) === project_id
+        && (row.lead_id ?? null) === lead_id && (row.segment_id ?? null) === state.focus?.segment);
+      if (!belongs) return;
+      const prev = state.routerSteps.get(message_id);
+      const count = Math.max(turn_count ?? 0, (prev?.count ?? state.changes.get(message_id)?.steps?.count ?? 0) + (event.kind === 'tool.start' && turn_count === undefined ? 1 : 0));
+      const events = [...prev?.events ?? [], event].slice(-64);
+      set({ routerSteps: new Map(state.routerSteps).set(message_id, { events, count }) });
+    });
     mine.source.onopen = () => {
       if (!heard()) return;
-      snapshot(mine, true).then(
+      const priorReads = subscribedBefore ? undefined : new Set(client.getQueryCache().getAll());
+      subscribedBefore = true;
+      if (!state.subscriptionReady) set({ subscriptionReady: true });
+      mine.reading = true;
+      openingSummary.then(() => mine === round ? snapshot(mine, true, priorReads) : false).then(
         (keptSnapshot) => {
           if (!keptSnapshot || mine !== round) return;
           backoff = BACKOFF_START_MS;
@@ -578,7 +617,7 @@ export function createLive({
     clearWatchdog();
     round = undefined;
     failed.source.close();
-    set({ connected: false });
+    set({ connected: false, subscriptionReady: true });
     timer = schedule(() => {
       timer = undefined;
       // EventSource hides the status; this is how an expired login is noticed.
@@ -600,9 +639,9 @@ export function createLive({
       const token = ++run;
       document.addEventListener('visibilitychange', checkStream);
       // Before the first snapshot: reading one is what moves "last opened" forward.
-      api<{ delivered: number; running: number; waiting: number }>('/api/summary')
-        .then((counts) => { if (token === run) set({ summary: summaryLine(counts) }); }, (err: unknown) => { if (token === run) showError(messageOf(err)); })
-        .finally(() => connect(token));
+      openingSummary = api<{ delivered: number; running: number; waiting: number }>('/api/summary')
+        .then((counts) => { if (token === run) set({ summary: summaryLine(counts) }); }, (err: unknown) => { if (token === run) showError(messageOf(err)); });
+      queueMicrotask(() => connect(token));
     },
 
     stop(): void {
@@ -910,6 +949,7 @@ export function createLive({
         loaded: back !== undefined,
         messages: focus ? withAcknowledged(focus, back?.messages ?? new Map()) : new Map(),
         changes: back?.changes ?? new Map(),
+        routerSteps: new Map(),
       });
       const mine = round;
       if (focus && mine && !mine.reading) snapshot(mine, false).catch((err: unknown) => showError(messageOf(err)));

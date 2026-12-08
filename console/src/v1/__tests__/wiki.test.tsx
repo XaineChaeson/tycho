@@ -294,3 +294,14 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
   expect(screen.getByText('私有房间可写')).toBeInTheDocument();
   expect(reads.some((r) => r.startsWith(`/api/projects/${AGENT_ID}/context-preview`))).toBe(true);
 });
+
+test('a pinned citation reads the requested revision even when the current index no longer lists that page', async () => {
+  const { reads } = open('#/wiki?vault=' + VAULT_ID + '&page=retired-page&commit=abcdef0', call => {
+    if (call.path === '/api/wiki') return {vaults:[baseVault()], projects:[]};
+    if (call.path.endsWith('/pages')) return { pages:pagesFixture };
+    if (call.path.includes('/page?')) return { ...pagesFixture[0], title:'固定版本', body:'历史正文', backlinks:[], links:[] };
+    return undefined;
+  });
+  await screen.findByText('历史正文');
+  expect(reads).toContain('/api/wiki/vaults/' + VAULT_ID + '/page?page_id=retired-page&commit=abcdef0');
+});

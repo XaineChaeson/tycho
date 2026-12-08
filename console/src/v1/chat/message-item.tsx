@@ -29,7 +29,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { composerReferenceDisplayName, composerReferenceKey, type ComposerReference } from '@shared/composer-references.ts';
-import { ACTION_TEXT, taskLine, taskStateLabel } from '@shared/labels.ts';
+import { ACTION_TEXT, taskStateLabel } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, ConversationImage, FilePlaceholder } from '@/components/artifact-preview';
@@ -45,7 +45,7 @@ import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { wikiPagePath } from '@/lib/wiki-path';
-import { isBareUlid, V1Badge, V1Button, V1StatusGlyph } from '../primitives.tsx';
+import { humanizeDisplayPath, isBareUlid, V1Badge, V1Button, V1StatusGlyph } from '../primitives.tsx';
 
 const MARKDOWN_TYCHO_FILE_LINK = /!?\[[^\]]*\]\(\s*tycho-file:\/\/([A-Za-z0-9_-]{1,64})\s*\)|<tycho-file:\/\/([A-Za-z0-9_-]{1,64})>/g;
 const MARKDOWN_PROJECT_FILE_LINK = /!?\[[^\]]*\]\(\s*\/api\/projects\/[^/]+\/files\/([A-Za-z0-9_-]{1,64})\/raw(?:\?[^)\s]*)?\s*\)|<\/api\/projects\/[^/]+\/files\/([A-Za-z0-9_-]{1,64})\/raw(?:\?[^>\s]*)?>/g;
@@ -251,6 +251,8 @@ export interface V1MessageItemProps {
   onQuote?: (quote: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }) => void;
   onRetry?: (messageId: string) => void;
   retryingMessageId?: string | null;
+  activity?: ReactNode;
+  processingTurn?: string;
   empty?: ReactNode;
 }
 
@@ -263,6 +265,8 @@ export function V1MessageItem({
   onQuote,
   onRetry,
   retryingMessageId,
+  activity,
+  processingTurn,
   empty,
 }: V1MessageItemProps) {
   const { locale, t } = useI18n();
@@ -368,8 +372,8 @@ export function V1MessageItem({
               </button>
             ) : null}
             <MessageStamp at={item.at} />
-            {item.messageId ? <RouterTrajectory messageId={item.messageId} /> : null}
           </div>
+          {activity}
         </div>
       );
 
@@ -378,7 +382,7 @@ export function V1MessageItem({
         <article
           id={`reply-${item.id}`}
           data-slot="v1-msg-agent"
-          className="group/msg flex flex-col gap-1.5 bg-transparent"
+          className="group/msg flex min-w-0 max-w-full flex-col gap-1.5 bg-transparent"
         >
           <div className="flex items-center gap-2 text-xs">
             <span className="font-semibold text-[var(--fg-primary)]">{speakerName}</span>
@@ -389,7 +393,7 @@ export function V1MessageItem({
             data-quotable
             data-quote-source={speakerName}
             data-quote-source-key="router"
-            className="text-[14px] leading-[1.7] text-[var(--fg-primary)]"
+            className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"
           >
             <Markdown text={item.text} projectId={agentId} files={item.attachments} />
           </div>
@@ -403,6 +407,7 @@ export function V1MessageItem({
             />
           ) : null}
 
+          {item.turnMessageId && item.turnMessageId !== processingTurn && <RouterTrajectory messageId={item.turnMessageId} steps={item.steps} />}
           {item.incomplete ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
           ) : null}
@@ -433,16 +438,16 @@ export function V1MessageItem({
             const state = live?.state ?? cap.state;
             const dotState = live?.summary?.dot ?? state;
             const title = live?.title || cap.title;
-            const summaryText = live?.latest_run?.receipt?.summary || (live ? taskLine(live) : '');
+            const summaryText = live?.latest_run?.receipt?.summary;
             const executor = live?.assignment?.executor ?? live?.latest_run?.executor ?? null;
-            const machine = live?.assignment?.machine_name ?? live?.latest_run?.machine_id ?? null;
+            const machine = live?.assignment?.machine_name ?? null;
 
             const inner = (
-              <div className="flex w-full flex-col gap-1 px-3 py-2.5 text-left">
-                <div className="flex items-center gap-2">
+              <div className="flex w-full min-w-0 max-w-full flex-col gap-1 px-3 py-2.5 text-left">
+                <div className="flex min-w-0 items-center gap-2">
                   <V1StatusGlyph state={dotState} />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--fg-primary)]">
-                    {title}
+                    {humanizeDisplayPath(title)}
                   </span>
                   {executor ? (
                     <span className="hidden font-mono text-[10.5px] text-[var(--fg-tertiary)] sm:inline">
@@ -466,6 +471,7 @@ export function V1MessageItem({
                 <button
                   key={cap.id}
                   type="button"
+                  data-task-open={cap.id}
                   onClick={() => onSelectTask(cap.id)}
                   className="block w-full cursor-pointer transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
                 >
@@ -541,7 +547,6 @@ export function V1MessageItem({
             </details>
           </div>
           <div className="flex items-center gap-2">
-            {item.messageId ? <RouterTrajectory messageId={item.messageId} /> : null}
             <MessageStamp at={item.at} />
           </div>
         </div>
@@ -618,6 +623,7 @@ export function V1MessageItem({
               </V1Button>
             ) : null}
           </div>
+          <RouterTrajectory messageId={item.turnMessageId ?? item.messageId} steps={item.steps} />
           {item.changes === null ? (
             <p className="mt-1.5 text-[var(--fg-secondary)]">{t('proj.conv.unverifiedUnread')}</p>
           ) : item.changes.length > 0 ? (
@@ -640,7 +646,6 @@ export function V1MessageItem({
         <div className="group/msg flex items-start gap-2 text-xs text-[var(--fg-tertiary)] wrap-anywhere">
           <Zap className="mt-0.5 size-3 flex-none text-[var(--fg-faint)]" aria-hidden="true" />
           <span className="min-w-0 flex-1">{item.text}</span>
-          {item.messageId ? <RouterTrajectory messageId={item.messageId} /> : null}
           <MessageStamp at={item.at} />
         </div>
       );

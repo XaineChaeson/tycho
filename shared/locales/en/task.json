@@ -558,5 +558,14 @@
   "tsk.review.focus": "Review focus (optional)",
   "tsk.review.newTaskSettings": "New task settings",
   "tsk.dispatch.title": "Dispatch settings",
-  "tsk.dispatch.tier": "Compute tier"
+  "tsk.dispatch.tier": "Compute tier",
+  "v1.w2.history": "Completed history",
+  "v1.w2.attention": "Needs your action",
+  "v1.w2.active": "In progress",
+  "v1.w2.noMatches": "No matching tasks",
+  "v1.w2.stale": "Refresh failed. Showing the last reading. {reason}",
+  "v1.w2.fileMissing": "This file is unavailable in this catalog.",
+  "v1.w2.quote": "Quote selected output",
+  "v1.w2.taskOutsideScope": "This task belongs to another agent or lead.",
+  "v1.w2.missingRun": "The linked run is unavailable."
 }

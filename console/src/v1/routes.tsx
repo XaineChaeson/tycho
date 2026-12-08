@@ -6,25 +6,60 @@
 // bookmarks and every classic bookmark (`/projects/:id/*`, `/task/:id`, `/work/:id`,
 // `/machines`, `/accounts`, `/decisions`, `/usage`, `/inbound`, `/skills`, `/roles`,
 // `/settings/:place`, `/legacy`) without dropping query parameters.
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useLive } from '@/lib/live-context';
+import { accountsQuery, approvalsQuery, conversationMetaQuery, overviewQuery, projectTeamQuery, settingsQuery, taskQuery, tasksQuery, wikiQuery } from '@/lib/queries';
+import { fileCatalogPages } from './files/use-file-catalog.ts';
 import { V1AgentWorkspace } from './agent-workspace.tsx';
 import V1DispatchPage from './dispatch/index.tsx';
 import V1ProjectFilesPage from './files/index.tsx';
 import { V1Shell } from './shell.tsx';
 
-const V1ChatPage = lazy(() => import('./chat/index.tsx'));
-const V1WorkPage = lazy(() => import('./work/index.tsx'));
-const V1InboxPage = lazy(() => import('./inbox/index.tsx'));
-const V1WikiPage = lazy(() => import('./wiki/index.tsx'));
-const V1ProjectWikiRoomPage = lazy(async () => {
-  const mod = await import('./wiki/index.tsx');
-  return { default: mod.V1ProjectWikiRoomPage };
-});
-const V1ComputePage = lazy(() => import('./compute/index.tsx'));
-const V1SystemPage = lazy(() => import('./system/index.tsx'));
-const V1ProjectSettingsPage = lazy(() => import('./project-settings/index.tsx'));
+const chunks = {
+  chat: () => import('./chat/index.tsx'),
+  work: () => import('./work/index.tsx'),
+  inbox: () => import('./inbox/index.tsx'),
+  wiki: () => import('./wiki/index.tsx'),
+  compute: () => import('./compute/index.tsx'),
+  system: () => import('./system/index.tsx'),
+  settings: () => import('./project-settings/index.tsx'),
+};
+const V1ChatPage = lazy(chunks.chat);
+const V1WorkPage = lazy(chunks.work);
+const V1InboxPage = lazy(chunks.inbox);
+const V1WikiPage = lazy(chunks.wiki);
+const V1ProjectWikiRoomPage = lazy(async () => ({ default: (await chunks.wiki()).V1ProjectWikiRoomPage }));
+const V1ComputePage = lazy(chunks.compute);
+const V1SystemPage = lazy(chunks.system);
+const V1ProjectSettingsPage = lazy(chunks.settings);
+
+function prefetchRoute(client: QueryClient, href: string): void {
+  const { pathname, searchParams } = new URL(href, location.origin);
+  const [, area, encodedProject, tab] = pathname.split('/');
+  const view = area === 'agents' ? tab : area;
+  if (!view) return;
+  if (Object.hasOwn(chunks, view)) void chunks[view as keyof typeof chunks]().catch(() => undefined);
+  if (area === 'agents' && encodedProject) {
+    const project = decodeURIComponent(encodedProject);
+    if (tab === 'chat') {
+      const lead = searchParams.get('lead');
+      void client.prefetchQuery(conversationMetaQuery(project, lead === 'root' ? null : lead, searchParams.get('segment')));
+      void client.prefetchQuery(projectTeamQuery(project));
+    }
+    if (tab === 'files') void client.prefetchInfiniteQuery(fileCatalogPages(project, 'all'));
+  }
+  if (view === 'work' || view === 'dispatch' || view === 'inbox') void client.prefetchQuery(tasksQuery);
+  if (view === 'dispatch' || view === 'inbox') void client.prefetchQuery(overviewQuery);
+  if (view === 'inbox') void client.prefetchQuery(approvalsQuery);
+  if (view === 'wiki') void client.prefetchQuery(wikiQuery);
+  if (view === 'compute') void client.prefetchQuery(accountsQuery);
+  if (view === 'system' && encodedProject === 'settings') void client.prefetchQuery(settingsQuery);
+  const task = searchParams.get('task') || searchParams.get('thread');
+  if (task) void client.prefetchQuery(taskQuery(task));
+}
 
 const VALID_AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
 const VALID_GLOBAL_TOP = new Set(['dispatch', 'inbox', 'wiki', 'compute', 'system']);
@@ -126,6 +161,25 @@ function LegacyV1PrefixRedirect() {
 }
 
 export default function V1Routes() {
+  const client = useQueryClient();
+  const live = useLive();
+  const ready = useSyncExternalStore(live.subscribe, () => live.getState().subscriptionReady);
+  const { t } = useI18n();
+  useEffect(() => {
+    if (!ready) return;
+    const prepare = (event: Event) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(link instanceof HTMLAnchorElement) || link.origin !== location.origin || link.pathname !== location.pathname
+        || !link.hash.startsWith('#/') || link.hash === location.hash) return;
+      if (event instanceof MouseEvent && event.relatedTarget instanceof Node && link.contains(event.relatedTarget)) return;
+      prefetchRoute(client, link.hash.slice(1));
+    };
+    for (const type of ['focusin', 'pointerover', 'pointerdown', 'click']) document.addEventListener(type, prepare, true);
+    return () => {
+      for (const type of ['focusin', 'pointerover', 'pointerdown', 'click']) document.removeEventListener(type, prepare, true);
+    };
+  }, [client, ready]);
+  if (!ready) return <div role="status" className="p-4 text-sm text-muted-foreground">{t('v1.shell.loadingView')}</div>;
   return (
     <Routes>
       <Route element={<V1Shell />}>

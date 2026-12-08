@@ -327,6 +327,7 @@ export interface V1ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
+  children?: ReactNode;
   confirmLabel: string;
   destructive?: boolean;
   busy?: boolean;
@@ -340,6 +341,7 @@ export function V1ConfirmDialog({
   title,
   description,
   confirmLabel,
+  children,
   destructive = false,
   busy = false,
   error = null,
@@ -400,6 +402,7 @@ export function V1ConfirmDialog({
         <p id={descId} className="text-xs leading-5 text-[var(--fg-secondary)] wrap-anywhere">
           {description}
         </p>
+        {children}
         {error ? (
           <p role="alert" className="rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2.5 py-1.5 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -471,4 +474,16 @@ export function formatElapsedCompact(startIso: string | null | undefined, endIso
   if (hrs < 24) return `${hrs}h ${remMins}m`;
   const days = Math.floor(hrs / 24);
   return `${days}d ${hrs % 24}h`;
+}
+
+export function moveTabFocus(event: KeyboardEvent<HTMLElement>) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not(:disabled)'));
+  const index = tabs.indexOf(document.activeElement as HTMLElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[next]?.focus();
+  tabs[next]?.click();
 }

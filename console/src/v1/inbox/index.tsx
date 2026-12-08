@@ -14,7 +14,7 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   decisionAttribution,
@@ -31,6 +31,8 @@ import type { Approval, Message, OutboxFailure, Project, Task } from '@/lib/type
 import { cn } from '@/lib/utils';
 import {
   humanizeDisplayPath,
+  moveTabFocus,
+  V1Button,
   V1Badge,
   V1Empty,
   V1ResizeHandle,
@@ -38,6 +40,7 @@ import {
   V1StatusGlyph,
 } from '../primitives.tsx';
 import { useV1MobileNav } from '../shell.tsx';
+import { TaskDetailPane } from '../task-detail-pane.tsx';
 import { InboxDecisionDetail } from './decision-detail.tsx';
 import { InboxDeliveryDetail } from './delivery-detail.tsx';
 import {
@@ -101,6 +104,16 @@ export default function V1InboxPage() {
   const [bulkAgentId, setBulkAgentId] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const workspace = useRef<HTMLDivElement>(null);
+  const detailDialog = useRef<HTMLDialogElement>(null);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const el = workspace.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setCompact(entry!.contentRect.width < 720));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const filterKind = (params.get('filter') as InboxFilterKind | null) ?? 'all';
   const agentFilter = params.get('agent') ?? '';
   const selectedParam = parseSelectionParam(params.get('item'));
@@ -110,11 +123,20 @@ export default function V1InboxPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const { data: approvals = [] } = useQuery(approvalsQuery);
-  const { data: overview } = useQuery(overviewQuery);
-  const { data: tasksPage } = useQuery(tasksQuery);
-  const { data: projects = [] } = useQuery(projectsQuery);
-  const { data: unassigned = [] } = useQuery({ ...unassignedQuery, retry: false });
+  const approvalsResult = useQuery(approvalsQuery);
+  const { data: approvals = [] } = approvalsResult;
+  const overviewResult = useQuery(overviewQuery);
+  const { data: overview } = overviewResult;
+  const tasksPageResult = useQuery(tasksQuery);
+  const { data: tasksPage } = tasksPageResult;
+  const projectsResult = useQuery(projectsQuery);
+  const { data: projects = [] } = projectsResult;
+  const unassignedResult = useQuery({ ...unassignedQuery, retry: false });
+  const { data: unassigned = [] } = unassignedResult;
+
+  const sources = [approvalsResult, overviewResult, tasksPageResult, projectsResult, unassignedResult];
+  const pending = sources.some(q => q.isPending);
+  const problem = sources.find(q => q.error);
 
   const shownAgents = useMemo(() => activeProjects(projects), [projects]);
   const archivedIds = useMemo(() => archivedProjectIds(projects), [projects]);
@@ -216,12 +238,21 @@ export default function V1InboxPage() {
       if (exact) return exact;
       // Fallback search across all records in case filter changed after selecting.
       if (selectedParam.kind === 'decision') {
-        const card = allApprovals.find((c) => c.id === selectedParam.id);
+        const card = [...approvals, ...(overview?.recent_decisions ?? []), ...allApprovals].find((c) => c.id === selectedParam.id);
         if (card) return { kind: 'decision', id: card.id, card };
       }
+      return null;
     }
     return orderedItems[0] ?? null;
-  }, [selectedParam, orderedItems, allApprovals]);
+  }, [selectedParam, orderedItems, allApprovals, approvals, overview?.recent_decisions]);
+
+  const modalItem = compact && !!selectedParam;
+  useEffect(() => {
+    const dialog = detailDialog.current;
+    if (!dialog || !modalItem) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [modalItem, selectedItem?.kind]);
 
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
@@ -246,6 +277,30 @@ export default function V1InboxPage() {
     ...(unassigned.length > 0 ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: unassigned.length }] : []),
     { id: 'history', label: t('v1b3.inbox.filterHistory'), count: historyDecisions.length || undefined },
   ];
+
+  const detail = selectedItem?.kind === 'decision' ? (
+      <InboxDecisionDetail key={selectedItem.id} card={selectedItem.card} agentById={agentById} />
+    ) : selectedItem?.kind === 'delivery' ? (
+      <InboxDeliveryDetail key={selectedItem.id} task={selectedItem.task} agentById={agentById} />
+    ) : selectedItem?.kind === 'outbox' ? (
+      <InboxOutboxDetail failure={selectedItem.failure} totalFailures={outboxFailures.length} />
+    ) : selectedItem?.kind === 'unassigned' ? (
+      <InboxUnassignedDetail
+        message={selectedItem.message}
+        allUnassigned={unassigned}
+        agents={shownAgents}
+        chosenByMsg={chosenByMsg}
+        onChooseForMsg={(msgId, agentId) => setChosenByMsg((prev) => ({ ...prev, [msgId]: agentId }))}
+        bulkAgentId={bulkAgentId}
+        onChooseBulk={setBulkAgentId}
+      />
+    ) : (
+      <V1Empty
+        icon={<Inbox className="size-7" strokeWidth={1.4} />}
+        title={t(selectedParam && !pending ? 'w2.missing' : 'v1b3.inbox.selectPrompt')}
+        className="my-auto"
+      />
+    );
 
   return (
     <div data-slot="v1-inbox-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
@@ -277,7 +332,7 @@ export default function V1InboxPage() {
           <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-section)] sm:inline-block" />
 
           <div
-            role="tablist"
+            role="tablist" onKeyDown={moveTabFocus}
             aria-label={t('v1b3.inbox.title')}
             className="flex h-12 min-w-0 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
           >
@@ -288,7 +343,7 @@ export default function V1InboxPage() {
                   key={chip.id}
                   type="button"
                   role="tab"
-                  aria-selected={active}
+                  aria-selected={active} tabIndex={active ? 0 : -1}
                   onClick={() => updateParam('filter', chip.id)}
                   className={cn(
                     'relative inline-flex h-full flex-none cursor-pointer items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
@@ -324,12 +379,13 @@ export default function V1InboxPage() {
         </div>
       </header>
 
+      {problem && <p className="px-4 py-2 text-xs" role="alert">{t(problem.data ? 'w2.stale' : 'w2.loadError')} · {problem.error?.message} <V1Button size="xs" onClick={() => void Promise.all(sources.filter(q => q.error).map(q => q.refetch()))}>{t('common.retry')}</V1Button></p>}
       {/* Master-Detail Split: Left Queue (340-400px) + Right Editorial Detail (`max-w-[74ch]`) */}
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-clip">
+      <div ref={workspace} className="flex min-h-0 min-w-0 flex-1 overflow-clip">
         <aside
           data-slot="v1-inbox-queue"
           aria-label={t('v1b3.inbox.queueAria')}
-          style={{ width: `${queueWidth}px` }}
+          style={{ width: compact ? '100%' : `${queueWidth}px` }}
           className="flex min-h-0 flex-none flex-col overflow-clip bg-[var(--surface-subtle)]"
         >
           {/* Search bar aligned 40px */}
@@ -353,11 +409,11 @@ export default function V1InboxPage() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
-            {orderedItems.length === 0 ? (
+            {orderedItems.length === 0 && (pending || problem) ? (pending && <p className="p-4 text-xs" role="status">{t('common.loading')}</p>) : orderedItems.length === 0 ? (
               <V1Empty
                 icon={<Inbox className="size-6" strokeWidth={1.4} />}
-                title={t('v1b3.inbox.emptyTitle')}
-                description={t('v1b3.inbox.emptyDesc')}
+                title={t(kw || agentFilter || filterKind !== 'all' ? 'w2.noMatch' : 'v1b3.inbox.emptyTitle')}
+                action={kw || agentFilter || filterKind !== 'all' ? <V1Button onClick={() => { setSearch(''); setParams({}, {replace:true}); }}>{t('w2.clear')}</V1Button> : undefined}
                 className="my-auto"
               />
             ) : (
@@ -439,6 +495,7 @@ export default function V1InboxPage() {
                         <button
                           key={task.id}
                           type="button"
+                          data-task-open={task.id}
                           onClick={() => selectItem({ kind: 'delivery', id: task.id, task })}
                           className={cn(
                             'flex w-full cursor-pointer items-start gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5 text-left transition-[background-color] duration-[75ms]',
@@ -623,7 +680,7 @@ export default function V1InboxPage() {
           </div>
         </aside>
 
-        <V1ResizeHandle
+        {!compact && <V1ResizeHandle
           side="right"
           value={queueWidth}
           min={MIN_QUEUE_WIDTH}
@@ -637,37 +694,21 @@ export default function V1InboxPage() {
             setQueueWidth(DEFAULT_QUEUE_WIDTH);
             writeQueueWidth(DEFAULT_QUEUE_WIDTH);
           }}
-        />
+        />}
 
         {/* Right Detail Canvas (`flex-1`, centered `max-w-[74ch]`) */}
-        <section
+        {!compact && <section
           data-slot="v1-inbox-detail"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
         >
-          {selectedItem?.kind === 'decision' ? (
-            <InboxDecisionDetail card={selectedItem.card} agentById={agentById} />
-          ) : selectedItem?.kind === 'delivery' ? (
-            <InboxDeliveryDetail task={selectedItem.task} agentById={agentById} />
-          ) : selectedItem?.kind === 'outbox' ? (
-            <InboxOutboxDetail failure={selectedItem.failure} totalFailures={outboxFailures.length} />
-          ) : selectedItem?.kind === 'unassigned' ? (
-            <InboxUnassignedDetail
-              message={selectedItem.message}
-              allUnassigned={unassigned}
-              agents={shownAgents}
-              chosenByMsg={chosenByMsg}
-              onChooseForMsg={(msgId, agentId) => setChosenByMsg((prev) => ({ ...prev, [msgId]: agentId }))}
-              bulkAgentId={bulkAgentId}
-              onChooseBulk={setBulkAgentId}
-            />
-          ) : (
-            <V1Empty
-              icon={<Inbox className="size-7" strokeWidth={1.4} />}
-              title={t('v1b3.inbox.selectPrompt')}
-              className="my-auto"
-            />
-          )}
-        </section>
+          {detail}
+
+        </section>}
+        {modalItem && selectedItem?.kind === 'delivery' && <TaskDetailPane sheet key={selectedItem.id} taskId={selectedItem.id} taskSummary={selectedItem.task} onClose={() => updateParam('item', null)} />}
+        {modalItem && selectedItem?.kind !== 'delivery' && <dialog ref={detailDialog} onCancel={() => updateParam('item', null)} className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none bg-[var(--surface-primary)] p-0 text-[var(--fg-primary)]" aria-label={t('v1b3.inbox.title')}>
+          <div className="sticky top-0 flex h-12 justify-end border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2"><V1Button onClick={() => updateParam('item', null)}>{t('common.close')}</V1Button></div>
+          {detail}
+        </dialog>}
       </div>
     </div>
   );

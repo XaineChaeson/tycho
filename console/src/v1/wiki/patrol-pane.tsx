@@ -228,15 +228,15 @@ export function WikiPatrolPane({
             >
               <div className="flex items-center gap-2 font-semibold">
                 <AlertTriangle className="size-4 flex-none" aria-hidden="true" />
-                <span>{t('v1b3.wiki.patrolRecoveryTitle')}</span>
+                <span>{t((vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) ? 'v1b3.wiki.patrolRecoveryTitle' : 'w2.wiki.syncFailed')}</span>
               </div>
               {vault.sync_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{vault.sync_error}</p> : null}
               {vault.push_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{vault.push_error}</p> : null}
-              <p className="text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRecoveryDesc')}</p>
+              {(vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) && <><p className="text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRecoveryDesc')}</p>
               <ol className="flex list-decimal flex-col gap-1 pl-4 text-[var(--fg-primary)]">
                 <li>{t('v1b3.wiki.patrolRecoveryStep1')}</li>
                 <li>{t('v1b3.wiki.patrolRecoveryStep2')}</li>
-              </ol>
+              </ol></>}
             </div>
           ) : null}
         </section>
@@ -246,8 +246,8 @@ export function WikiPatrolPane({
           <V1SectionLabel>{t('v1b3.wiki.patrolLintTitle')}</V1SectionLabel>
           {lintQuery.isPending ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
-          ) : lint ? (
-            lint.issues.length === 0 ? (
+          ) : lintQuery.error ? <p role="alert">{lintQuery.error.message}</p> : lint ? (
+            lint.checked_pages === 0 ? <p role="status" className="text-xs text-[var(--fg-secondary)]">{t('w2.wiki.unchecked')}</p> : lint.issues.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-[var(--state-success)]">
                 <CheckCircle2 className="size-4 flex-none" aria-hidden="true" />
                 <span>{t('v1b3.wiki.patrolLintClean', { checked: lint.checked_pages })}</span>

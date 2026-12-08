@@ -224,42 +224,15 @@ export function V1TimelinePanel({
 
     for (const task of tasks) {
       const spans: TimelineSpanBar[] = [];
-      if (task.run_spans && task.run_spans.length > 0) {
-        for (const sp of task.run_spans) {
-          const s = Date.parse(sp.started_at ?? sp.created_at);
-          if (!Number.isFinite(s)) continue;
-          const rawEnd = sp.ended_at ? Date.parse(sp.ended_at) : nowMs;
-          const e = Math.min(nowMs, Number.isFinite(rawEnd) ? rawEnd : nowMs);
-          if (e < windowStartMs || s > nowMs) continue;
-          spans.push({
-            id: sp.id,
-            startMs: s,
-            endMs: Math.max(s, e),
-            state: sp.state === 'ended' ? (task.state === 'done' ? 'done' : sp.exit_kind === 'error' ? 'held' : task.state) : sp.state,
-            isLive: !sp.ended_at && task.state === 'running',
-          });
-          inputs.push({ id: sp.id, startMs: s, endMs: Math.max(s, e) });
-        }
-      } else {
-        const startIso = task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at;
-        const endIso = task.state === 'running'
-          ? null
-          : (task.latest_run?.ended_at ?? task.finished_at ?? task.updated_at ?? null);
-        const s = startIso ? Date.parse(startIso) : NaN;
-        if (Number.isFinite(s)) {
-          const rawEnd = endIso ? Date.parse(endIso) : nowMs;
-          const e = Math.min(nowMs, Number.isFinite(rawEnd) ? rawEnd : nowMs);
-          if (e >= windowStartMs && s <= nowMs) {
-            spans.push({
-              id: task.latest_run?.id ?? `task:${task.id}`,
-              startMs: s,
-              endMs: Math.max(s, e),
-              state: task.state,
-              isLive: task.state === 'running',
-            });
-            inputs.push({ id: `task:${task.id}`, startMs: s, endMs: Math.max(s, e) });
-          }
-        }
+      const runs = task.run_spans ?? (task.latest_run ? [task.latest_run] : []);
+      for (const run of runs) {
+        const start = Date.parse(run.started_at ?? run.created_at);
+        const live = !run.ended_at && run.state !== 'ended' && (task.state === 'running' || task.state === 'stopping');
+        const end = Math.min(nowMs, live ? nowMs : Date.parse(run.ended_at ?? task.finished_at ?? ''));
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end < windowStartMs || start > nowMs) continue;
+        const span = { id: run.id, startMs: start, endMs: Math.max(start, end) };
+        spans.push({ ...span, state: run.state === 'ended' ? task.state : run.state, isLive: live });
+        inputs.push(span);
       }
 
       const wakeMs = task.state === 'waiting_timer' && task.wake_at ? Date.parse(task.wake_at) : NaN;

@@ -104,6 +104,8 @@ test('decision cards render countdown, attribution, run-lock write gate, and nat
   // First card selected automatically: shows default_timeout countdown and zero Unassigned group.
   const detail = await screen.findByRole('heading', { name: '是否开启夜间自动巡检？' });
   expect(detail).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '提交决定' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '采用推荐并提交' })).toBeEnabled();
   expect(screen.getAllByText(/分钟后按推荐推进/).length).toBeGreaterThan(0);
   expect(document.querySelector('[data-inbox-group="unassigned"]')).toBeNull();
 

@@ -2,7 +2,7 @@
 // Auto-expanded at >= 1920px, auto-collapsed at 1280–1919px with toolbar toggle button.
 // Features a 40px header aligned flush with the catalog and preview toolbars, an editorial
 // left-rail guide for the document outline, and crisp borderless key-value typography.
-import { ExternalLink, FileDiff, ListTree } from 'lucide-react';
+import { ExternalLink, FileDiff, ListTree, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { formatTime, fullTime } from '@shared/time.ts';
@@ -18,11 +18,13 @@ import { inferMimeFromName } from './use-file-catalog.ts';
 export function FilesPropertiesPane({
   item,
   outline,
+  onClose,
   hasCodeSources = false,
 }: {
   item: ProjectFileCatalogItem | null;
   outline: readonly OutlineHeading[];
   hasCodeSources?: boolean;
+  onClose: () => void;
 }) {
   const { locale, t } = useI18n();
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
@@ -80,6 +82,7 @@ export function FilesPropertiesPane({
       >
         <ListTree className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
         <h2 className="text-xs font-medium text-[var(--fg-primary)]">{t('v1.files.propsTitle')}</h2>
+        <button type="button" aria-label={t('common.close')} onClick={onClose} className="ml-auto inline-flex size-7 items-center justify-center"><X className="size-4" /></button>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto [scrollbar-gutter:stable] p-5 text-xs">

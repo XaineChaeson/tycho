@@ -1,10 +1,4 @@
-// Collapsible Right Companion Rail (`340px`, parent guarantees center >= `420px`) for Agent Chat.
-// Displays:
-// 1. Live Worklines (`实时工作线`): scoped to current agent/sub-lead with single-line live streaming
-//    tool step preview (`useRunStreams` + `projectSite`) and Snooze mute toggle.
-// 2. Round Outputs (`本轮产出`): files, interactive artifacts, and reports with 1-click jump to
-//    `#/v1/agents/:id/files?file=...` or attach into Composer.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AppWindow,
@@ -21,15 +15,16 @@ import {
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { taskLine } from '@shared/labels.ts';
-import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { formatFileSize } from '@/components/project-files';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
+import { taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { projectSite } from '@/lib/timeline';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { formatElapsedCompact, V1Button, V1SectionLabel, V1StatusGlyph } from '../primitives.tsx';
+import { moveTabFocus, V1Button, V1SectionLabel, V1StatusGlyph } from '../primitives.tsx';
 import { projectFileCatalogQuery } from '../queries.ts';
 import { useSnoozedTasks } from '../work/snooze.ts';
 
@@ -89,9 +84,9 @@ export function V1ChatCompanionRail({
   const [tab, setTab] = useState<CompanionTab>('work');
   const [snoozedOpen, setSnoozedOpen] = useState(false);
 
-  const { data: listing } = useQuery(tasksQuery);
-  const catalogRes = useQuery({ ...projectFileCatalogQuery(agentId, { limit: 40 }), retry: false });
-  const filesRes = useQuery({ ...projectFilesQuery(agentId), retry: false });
+  const [filter, setFilter] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const { data: listing, error: tasksError, isPending: loadingTasks } = useQuery(tasksQuery);
 
   const scopedTasks = useMemo(() => {
     const raw = (listing?.tasks ?? []).filter((task) => {
@@ -99,59 +94,21 @@ export function V1ChatCompanionRail({
       if (leadId !== null) return task.lead_id === leadId;
       return true;
     });
-    return [...raw].sort((a, b) => {
-      const rank = (x: Task) => (x.state === 'running' ? 0 : taskNeedsOwnerAttention(x) ? 1 : x.thread_pinned ? 2 : 3);
-      const diff = rank(a) - rank(b);
-      return diff !== 0 ? diff : taskRecencyMs(b) - taskRecencyMs(a);
-    });
+    return raw.sort((a, b) => taskRecencyMs(b) - taskRecencyMs(a));
   }, [listing?.tasks, agentId, leadId]);
 
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(scopedTasks);
-
-  const { activeTasks, recentTasks, snoozedTasks } = useMemo(() => {
-    const active: Task[] = [];
-    const recent: Task[] = [];
-    const snoozed: Task[] = [];
-    for (const task of scopedTasks) {
-      if (isSnoozed(task.id)) {
-        snoozed.push(task);
-      } else if (task.state === 'done' || task.state === 'abandoned') {
-        if (task.thread_pinned || task.resumable || recent.length < 6) recent.push(task);
-      } else {
-        active.push(task);
-      }
-    }
-    return { activeTasks: active, recentTasks: recent, snoozedTasks: snoozed };
-  }, [scopedTasks, isSnoozed]);
-
-  const outputFiles = useMemo(() => {
-    const catalogItems = catalogRes.data?.items ?? [];
-    if (catalogItems.length > 0) {
-      return catalogItems.filter((item) => !item.is_ephemeral).slice(0, 24);
-    }
-    return (filesRes.data?.files ?? []).map((f) => ({
-      id: f.id,
-      file_id: f.id,
-      name: f.name,
-      size: f.size,
-      kind: f.kind,
-      source: 'project_file' as const,
-      summary: f.summary,
-      rawSummary: f,
-    }));
-  }, [catalogRes.data?.items, filesRes.data?.files]);
-
-  const rawFileById = useMemo(
-    () => new Map((filesRes.data?.files ?? []).map((f) => [f.id, f])),
-    [filesRes.data?.files],
-  );
-
+  const groups = { attention: [], active: [], pinned: [], history: [] } as Record<ReturnType<typeof taskGroup>, Task[]>;
+  const snoozedTasks: Task[] = [];
+  for (const task of scopedTasks) {
+    if (isSnoozed(task.id)) snoozedTasks.push(task);
+    else groups[taskGroup(task)].push(task);
+  }
+  const activeCount = groups.attention.length + groups.active.length;
+  const labels = { attention: 'v1.chat.attention', active: 'v1.work.groupActive', pinned: 'v1.work.groupPinned', history: 'v1.chat.history' } as const;
   function renderWorkItem(task: Task, snoozed: boolean) {
     const selected = selectedTaskId === task.id;
-    const elapsed = formatElapsedCompact(
-      task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at,
-      task.state === 'running' ? null : (task.latest_run?.ended_at ?? task.finished_at ?? null),
-    );
+    const elapsed = taskElapsed(task, Date.now());
     return (
       <div
         key={task.id}
@@ -163,6 +120,7 @@ export function V1ChatCompanionRail({
       >
         <button
           type="button"
+          data-task-open={task.id}
           onClick={() => onSelectTask(task.id)}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
         >
@@ -179,17 +137,13 @@ export function V1ChatCompanionRail({
             </span>
             {task.state === 'running' ? (
               <SingleLineLiveStep task={task} />
-            ) : (
-              <span className="block truncate text-[11px] text-[var(--fg-tertiary)]">
-                {taskLine(task)}
-              </span>
-            )}
+            ) : null}
           </span>
         </button>
         <V1Button
           size="icon"
           variant="ghost"
-          className="size-6 flex-none opacity-0 transition-opacity duration-[75ms] group-hover/item:opacity-100 focus-visible:opacity-100"
+          className="size-6 flex-none opacity-0 transition-opacity duration-[75ms] group-hover/item:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
           aria-label={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
           title={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
           onClick={() => toggleSnooze(task)}
@@ -204,15 +158,15 @@ export function V1ChatCompanionRail({
     <aside
       data-slot="v1-chat-companion"
       aria-label={t('v1.chat.companionTabWork')}
-      className="flex h-full w-[340px] min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+      className="flex h-full w-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
       {/* Compact 38px Header matching lead capsule strip */}
       <header className="flex h-[38px] flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
-        <div role="tablist" className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5">
+        <div role="tablist" aria-label={t('v1.chat.companionToggle')} onKeyDown={moveTabFocus} className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5">
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'work'}
+            aria-selected={tab === 'work'} tabIndex={tab === 'work' ? 0 : -1}
             onClick={() => setTab('work')}
             className={cn(
               'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11.5px] font-medium transition-colors duration-[75ms]',
@@ -223,14 +177,14 @@ export function V1ChatCompanionRail({
           >
             <Activity className="size-3" strokeWidth={1.65} aria-hidden="true" />
             <span>{t('v1.chat.companionTabWork')}</span>
-            {activeTasks.length > 0 ? (
-              <span className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">{activeTasks.length}</span>
+            {activeCount > 0 ? (
+              <span className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">{activeCount}</span>
             ) : null}
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'files'}
+            aria-selected={tab === 'files'} tabIndex={tab === 'files' ? 0 : -1}
             onClick={() => setTab('files')}
             className={cn(
               'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-[11.5px] font-medium transition-colors duration-[75ms]',
@@ -241,9 +195,7 @@ export function V1ChatCompanionRail({
           >
             <FolderOpen className="size-3" strokeWidth={1.65} aria-hidden="true" />
             <span>{t('v1.chat.companionTabFiles')}</span>
-            {outputFiles.length > 0 ? (
-              <span className="font-mono text-[10px] text-[var(--fg-tertiary)] tabular-nums">{outputFiles.length}</span>
-            ) : null}
+
           </button>
         </div>
 
@@ -260,31 +212,30 @@ export function V1ChatCompanionRail({
 
       {/* Scrollable Rail Body */}
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2.5">
+        {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{listing ? t('v1.w2.stale', { reason: tasksError.message }) : tasksError.message}</p>}
         {tab === 'work' ? (
-          activeTasks.length === 0 && recentTasks.length === 0 && snoozedTasks.length === 0 ? (
-            <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">
-              {t('v1.chat.companionWorkEmpty')}
-            </p>
+          loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 ? (
+            tasksError ? null : <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">{t('v1.chat.companionWorkEmpty')}</p>
           ) : (
             <div className="flex flex-col gap-4">
-              {activeTasks.length > 0 ? (
-                <section className="flex flex-col gap-1">
-                  <div className="px-2 pb-0.5">
-                    <V1SectionLabel>{t('v1.work.groupActive')} ({activeTasks.length})</V1SectionLabel>
-                  </div>
-                  {activeTasks.map((task) => renderWorkItem(task, false))}
-                </section>
-              ) : null}
-
-              {recentTasks.length > 0 ? (
-                <section className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-3">
-                  <div className="px-2 pb-0.5">
-                    <V1SectionLabel>{t('v1.work.groupRecent')} ({recentTasks.length})</V1SectionLabel>
-                  </div>
-                  {recentTasks.map((task) => renderWorkItem(task, false))}
-                </section>
-              ) : null}
-
+              {taskGroupOrder.map(group => {
+                const tasks = groups[group];
+                if (!tasks.length) return null;
+                return group === 'history' ? (
+                  <details key={group} onToggle={event => setHistoryOpen(event.currentTarget.open)} className="border-t border-[var(--border-subtle)] pt-2">
+                    <summary className="cursor-pointer px-2 py-1 text-xs text-[var(--fg-secondary)]">{t(labels.history)} ({tasks.length})</summary>
+                    <input aria-label={t('v1.chat.historyFilter')} placeholder={t('v1.chat.historyFilter')}
+                      value={filter} onChange={e => setFilter(e.target.value)}
+                      className="m-1 w-[calc(100%-8px)] rounded border border-[var(--border-input)] px-2 py-1 text-xs" />
+                    {historyOpen && tasks.filter(task => task.title.toLowerCase().includes(filter.toLowerCase())).map(task => renderWorkItem(task, false))}
+                  </details>
+                ) : (
+                  <section key={group} className="flex flex-col gap-1">
+                    <div className="px-2"><V1SectionLabel>{t(labels[group])} ({tasks.length})</V1SectionLabel></div>
+                    {tasks.map(task => renderWorkItem(task, false))}
+                  </section>
+                );
+              })}
               {snoozedTasks.length > 0 ? (
                 <section className="border-t border-[var(--border-subtle)] pt-2">
                   <button
@@ -306,7 +257,52 @@ export function V1ChatCompanionRail({
               ) : null}
             </div>
           )
-        ) : outputFiles.length === 0 ? (
+        ) : <CompanionFiles agentId={agentId} onAttachFile={onAttachFile} />}
+      </div>
+
+      {/* Footer shortcuts */}
+      <footer className="flex flex-none items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
+        <Link
+          to={`/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`}
+          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
+        >
+          <span>{t('v1.chat.companionOpenWork')}</span>
+          <ArrowUpRight className="size-3" aria-hidden="true" />
+        </Link>
+        <Link
+          to={`/agents/${encodeURIComponent(agentId)}/files`}
+          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
+        >
+          <span>{t('v1.chat.companionOpenFiles')}</span>
+          <ArrowUpRight className="size-3" aria-hidden="true" />
+        </Link>
+      </footer>
+    </aside>
+  );
+}
+
+function CompanionFiles({ agentId, onAttachFile }: { agentId: string; onAttachFile?: (file: ProjectFileSummary) => void }) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const [fileError, setFileError] = useState('');
+  const catalogRes = useQuery({ ...projectFileCatalogQuery(agentId, { limit: 50 }), retry: false });
+  const outputFiles = catalogRes.data?.items ?? [];
+  async function attach(fileId: string) {
+    setFileError('');
+    try {
+      const { files } = await client.fetchQuery(projectFilesQuery(agentId));
+      const file = files.find(f => f.id === fileId);
+      if (!file) throw new Error(t('v1.chat.fileUnavailable'));
+      onAttachFile?.(file);
+    } catch (err) { setFileError(err instanceof Error ? err.message : String(err)); }
+  }
+
+  return (
+    <>
+      <p className="mb-2 px-2 text-xs text-[var(--fg-secondary)]">{t('v1.chat.filesScope')}</p>
+      {fileError && <p role="alert" className="p-2 text-xs">{fileError}</p>}
+      {catalogRes.error && <p role="alert" className="p-2 text-xs">{catalogRes.data ? t('v1.w2.stale', {reason: catalogRes.error.message}) : catalogRes.error.message}</p>}
+      {catalogRes.isPending ? <p role="status">{t('v1.shell.loadingView')}</p> : catalogRes.isError && !catalogRes.data ? null : outputFiles.length === 0 ? (
           <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">
             {t('v1.chat.companionFilesEmpty')}
           </p>
@@ -314,7 +310,6 @@ export function V1ChatCompanionRail({
           <ul className="flex flex-col gap-1">
             {outputFiles.map((item) => {
               const fileId = item.file_id ?? item.id;
-              const rawSummary = rawFileById.get(fileId);
               const isArt = item.kind === 'artifact';
               return (
                 <li
@@ -338,14 +333,14 @@ export function V1ChatCompanionRail({
                       </span>
                     ) : null}
                   </Link>
-                  {onAttachFile && rawSummary ? (
+                  {onAttachFile && item.source === 'project_file' ? (
                     <V1Button
                       size="icon"
                       variant="ghost"
-                      className="size-6 opacity-0 transition-opacity duration-[75ms] group-hover/file:opacity-100 focus-visible:opacity-100"
+                      className="size-6 opacity-0 transition-opacity duration-[75ms] group-hover/file:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                       aria-label={t('v1.chat.composerAttach')}
                       title={t('v1.chat.composerAttach')}
-                      onClick={() => onAttachFile(rawSummary)}
+                      onClick={() => void attach(fileId)}
                     >
                       <Paperclip className="size-3" aria-hidden="true" />
                     </V1Button>
@@ -355,25 +350,6 @@ export function V1ChatCompanionRail({
             })}
           </ul>
         )}
-      </div>
-
-      {/* Footer shortcuts */}
-      <footer className="flex flex-none items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
-        <Link
-          to={`/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`}
-          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
-        >
-          <span>{t('v1.chat.companionOpenWork')}</span>
-          <ArrowUpRight className="size-3" aria-hidden="true" />
-        </Link>
-        <Link
-          to={`/agents/${encodeURIComponent(agentId)}/files`}
-          className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
-        >
-          <span>{t('v1.chat.companionOpenFiles')}</span>
-          <ArrowUpRight className="size-3" aria-hidden="true" />
-        </Link>
-      </footer>
-    </aside>
+    </>
   );
 }

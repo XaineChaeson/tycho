@@ -13,7 +13,7 @@ import { PAGE, projectsQuery, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { V1Button, V1Empty } from '../primitives.tsx';
+import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
 import { useV1MobileNav } from '../shell.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';
@@ -203,7 +203,7 @@ function V1WikiWorkspace({
   const [params, setParams] = useSearchParams();
   const [addVaultOpen, setAddVaultOpen] = useState(false);
 
-  const { data: wikiPage, isPending: wikiPending } = useQuery(wikiQuery);
+  const { data: wikiPage, isPending: wikiPending, error: wikiError } = useQuery(wikiQuery);
   const { data: allProjects = [] } = useQuery(projectsQuery);
 
   const vaults = wikiPage?.vaults ?? [];
@@ -227,7 +227,7 @@ function V1WikiWorkspace({
   const selectedVault: WikiVaultSummary | null = useMemo(() => {
     if (vaultParam) {
       const exact = vaults.find((v) => v.id === vaultParam);
-      if (exact) return exact;
+      return exact ?? null;
     }
     if (agentId) {
       const granted = vaults.find((v) => v.grants.some((g) => g.project_id === agentId));
@@ -279,7 +279,7 @@ function V1WikiWorkspace({
 
   const tabBar = (
     <div
-      role="tablist"
+      role="tablist" onKeyDown={moveTabFocus}
       aria-label={t('v1b3.wiki.tabsAria')}
       className="flex h-full min-w-0 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
     >
@@ -290,7 +290,7 @@ function V1WikiWorkspace({
             key={tab.id}
             type="button"
             role="tab"
-            aria-selected={active}
+            aria-selected={active} tabIndex={active ? 0 : -1}
             onClick={() => updateParams({ tab: tab.id === 'docs' ? null : tab.id })}
             className={cn(
               'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
@@ -342,7 +342,7 @@ function V1WikiWorkspace({
             <select
               aria-label={t('v1b3.wiki.vaultSelectAria')}
               value={selectedVault.id}
-              onChange={(event) => updateParams({ vault: event.target.value, page: null })}
+              onChange={(event) => updateParams({ vault: event.target.value, page: null, commit: null })}
               className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
             >
               {vaults.map((v) => (
@@ -364,15 +364,16 @@ function V1WikiWorkspace({
 
       {/* Agent mode shows live context-preview byte budget strip */}
       {mode === 'agent' && agentId ? (
-        <WikiContextBudgetBar agentId={agentId} leads={currentLeads} />
+        <WikiContextBudgetBar key={agentId} vaultId={selectedVault?.id} agentId={agentId} leads={currentLeads} />
       ) : null}
 
       {/* Main Workspace Body */}
-      {wikiPending ? (
+      {(wikiError || pagesQuery.error) && <p role="alert" className="px-4 py-2 text-xs">{t((wikiError && wikiPage) || pagesQuery.data ? 'w2.stale' : 'w2.loadError')} · {String(wikiError || pagesQuery.error)}</p>}
+      {wikiPending || (activeTab === 'docs' && selectedVault && pagesQuery.isPending) ? (
         <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-xs text-[var(--fg-tertiary)]">
           {t('common.loading')}
         </div>
-      ) : !selectedVault ? (
+      ) : (wikiError && !wikiPage) || (activeTab === 'docs' && pagesQuery.error && !pagesQuery.data) ? null : !selectedVault && vaultParam ? <V1Empty title={t('w2.missing')} /> : !selectedVault ? (
         <V1Empty
           icon={<BookOpen className="size-7" strokeWidth={1.4} />}
           title={t('v1b3.wiki.emptyVaultTitle')}
@@ -390,6 +391,7 @@ function V1WikiWorkspace({
           vault={selectedVault}
           pages={pagesQuery.data ?? []}
           selectedPageId={selectedPageId}
+          commit={params.get('commit')}
           agentId={agentId}
           agentNames={agentNames}
           onSelectPage={(pageId) => updateParams({ page: pageId })}
@@ -403,6 +405,8 @@ function V1WikiWorkspace({
         />
       ) : activeTab === 'access' ? (
         <WikiAccessPane
+          key={JSON.stringify([selectedVault.id, agentId])}
+          pages={pagesQuery.data}
           vault={selectedVault}
           agents={agents}
           agentNames={agentNames}

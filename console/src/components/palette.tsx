@@ -1,7 +1,7 @@
 // Ctrl K: one box that goes to any page, any project, any active work, and any skill the host
 // may dispatch.
 import { useQuery } from '@tanstack/react-query';
-import { FolderPlus, Gauge, GitBranch, Sparkles } from 'lucide-react';
+import { FolderPlus, Gauge, GitBranch, Settings, Sparkles } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -13,7 +13,7 @@ import { PLACES } from '@/components/nav';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { useI18n } from '@/lib/i18n';
 import { activeProjects } from '@/lib/projects';
-import { projectsQuery, skillsQuery, tasksQuery } from '@/lib/queries';
+import { projectsQuery, settingsQuery, skillsQuery, tasksQuery } from '@/lib/queries';
 import type { Task } from '@/lib/types';
 
 const MAX_QUICK_JUMP = 6;
@@ -73,10 +73,11 @@ function altDigitIndex(event: KeyboardEvent): number | null {
 export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; onOpenChange: (open: boolean) => void; onNewProject: () => void }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { data: projects } = useQuery(projectsQuery);
+  const { data: projects } = useQuery({ ...projectsQuery, enabled: open });
   const shown = activeProjects(projects ?? []);
-  const { data: listing } = useQuery(tasksQuery);
+  const { data: listing } = useQuery({ ...tasksQuery, enabled: open });
   const { data: skills } = useQuery({ ...skillsQuery, enabled: open, retry: false });
+  const { data: configuration } = useQuery({ ...settingsQuery, enabled: open, refetchInterval: false });
   const [search, setSearch] = useState('');
   const [frozenTaskIds, setFrozenTaskIds] = useState<string[] | null>(null);
   const [frozenChildIds, setFrozenChildIds] = useState<string[] | null>(null);
@@ -279,6 +280,15 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   );
                 })}
               </CommandGroup>
+              {search.trim() && configuration?.settings?.length ? (
+                <CommandGroup heading={t('v1b3.system.tabSettings')}>
+                  {configuration.settings.filter((setting) => setting.visibility !== 'internal').map((setting) => (
+                    <CommandItem key={setting.key} value={`${setting.key} ${setting.title} ${setting.help}`} onSelect={go(`/system/settings?setting=${encodeURIComponent(setting.key)}`)}>
+                      <Settings aria-hidden="true" />{setting.title}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ) : null}
               {skillItems.length ? (
                 <CommandGroup heading={t('core.palette.skillsGroup')}>
                   {skillItems.map((item) => (

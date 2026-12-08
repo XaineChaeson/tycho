@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { ProjectKnowledgeAccess } from '../shared/collaboration.ts';
 import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
@@ -555,7 +556,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     const receipt1 = {
       status: 'done',
       summary: '已修复 `webhooks/retry.ts:84` 退避抖动上限截断并补齐 18 项边界单测，全部通过。',
-      artifacts: [{ kind: 'commit', ref: 'e4a91bc' }, { kind: 'report', ref: '交付报告' }],
+      artifacts: [{ kind: 'commit', ref: 'e4a91bc' }, { kind: 'report', ref: FINAL_MESSAGE_REF }],
     };
     Object.assign(remote.runOf(run1.id), {
       stdout: said('读取 `src/webhooks/retry.ts` 并复现 attempt > 12 时的指数退避溢出。')
@@ -938,6 +939,8 @@ status: draft
       [`/api/tasks/ended?limit=20&offset=0&project=${p2}`, false],
       ['/api/approvals', true],
       ['/api/projects', true],
+      ['/api/projects?view=sidebar', true],
+      ['/api/messages?limit=1', true],
       ['/api/project-directory', false],
       ['/api/accounts', true],
       ['/api/machines', true],
@@ -1018,17 +1021,15 @@ status: draft
     ]);
     const allRunIds = new Set<string>([run1.id, runDone.id, runRev.id]);
     for (const tid of allTaskIds) {
-      const detail = await apiGet(`/api/tasks/${tid}`, false) as { runs?: { id: string; artifacts?: { kind?: string; ref?: string }[] }[] } | null;
+      const detail = await apiGet(`/api/tasks/${tid}`, false) as { runs?: { id: string; report_files?: { ref: string }[] }[] } | null;
       if (detail) {
         seedMap[`/api/tasks/${tid}`] = detail;
         for (const r of detail.runs ?? []) {
           allRunIds.add(r.id);
-          for (const a of r.artifacts ?? []) {
-            if (a.kind === 'report' && a.ref) {
-              const repPath = `/api/runs/${r.id}/report?ref=${encodeURIComponent(a.ref)}`;
-              const rep = await apiGet(repPath, false);
-              if (rep !== null) seedMap[repPath] = rep;
-            }
+          for (const a of r.report_files ?? []) {
+            const repPath = `/api/runs/${r.id}/report?ref=${encodeURIComponent(a.ref)}`;
+            const rep = await apiGet(repPath, false);
+            if (rep !== null) seedMap[repPath] = rep;
           }
         }
       }
@@ -1044,12 +1045,39 @@ status: draft
       }
     }
 
-    // Also snapshot segment messages & turn changes for p1
-    const conv1 = seedMap[`/api/projects/${p1}/conversation`] as { segment?: string } | undefined;
-    if (conv1?.segment) {
-      seedMap[`/api/messages?segment=${conv1.segment}&limit=50`] = await apiGet(`/api/messages?segment=${conv1.segment}&limit=50`);
+    async function snapshot(path: string) {
+      if (!(path in seedMap)) seedMap[path] = await apiGet(path, true);
+      return seedMap[path];
     }
-    seedMap[`/api/messages/${reqMsg.id}/changes`] = await apiGet(`/api/messages/${reqMsg.id}/changes`);
+
+    for (const project of [p1, p2, p3]) {
+      const prefix = `/api/projects/${project}`;
+      const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
+      for (const lead of [null, ...leads.map(({ id }) => id)]) {
+        const scope = lead ? `&lead=${encodeURIComponent(lead)}` : '';
+        const metaPath = `${prefix}/conversation?meta_only=1`;
+        const meta = await snapshot(metaPath + scope) as { segments: { id: string }[] };
+        await snapshot(`/api/messages?project=${project}${scope}&limit=50`);
+        for (const segment of meta.segments) {
+          const id = encodeURIComponent(segment.id);
+          await snapshot(`${metaPath}&segment=${id}${scope}`);
+          await snapshot(`/api/messages?segment=${id}&limit=50`);
+        }
+      }
+      for (const kind of [null, 'report', 'ephemeral']) {
+        let cursor: string | null = null;
+        do {
+          const params = new URLSearchParams();
+          if (kind) params.set('kind', kind);
+          if (cursor) params.set('cursor', cursor);
+          params.set('limit', '50');
+          const page = await snapshot(`${prefix}/file-catalog?${params}`) as { next_cursor: string | null };
+          cursor = page.next_cursor;
+        } while (cursor);
+      }
+    }
+    await snapshot(`/api/messages/${reqMsg.id}/changes`);
+    await snapshot(`/api/messages/${reqMsg.id}/trajectory`);
 
     // Dynamically snapshot every Wiki page body for our seeded Domain LLM Wiki vault!
     const wikiPagesBox = seedMap[`/api/wiki/vaults/${encodeURIComponent(demoVault.id)}/pages`] as { pages?: { page_id: string }[] } | undefined;
@@ -1298,9 +1326,9 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   }
 
   function appendMessage(projectId, msg) {
-    const conv = db['/api/projects/' + projectId + '/conversation'];
-    const keys = ['/api/messages?project=' + projectId + '&limit=50', '/api/messages?limit=50'];
-    if (conv && conv.segment) keys.push('/api/messages?segment=' + conv.segment + '&limit=50');
+    const scope = msg.lead_id ? '&lead=' + encodeURIComponent(msg.lead_id) : '';
+    const keys = ['/api/messages?project=' + projectId + scope + '&limit=50', '/api/messages?limit=50'];
+    if (msg.segment_id) keys.push('/api/messages?segment=' + msg.segment_id + '&limit=50');
     for (const k of keys) {
       if (!db[k]) db[k] = { messages: [], changes: {} };
       const arr = db[k].messages || [];
@@ -1314,14 +1342,16 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   function handleSendMessage(body, externalId) {
     const projectId = body.project_id || DEFAULT_PROJECT;
     const text = String(body.text || '').trim();
-    const conv = db['/api/projects/' + projectId + '/conversation'];
+    const leadId = body.lead_id || null;
+    const scope = leadId ? '&lead=' + encodeURIComponent(leadId) : '';
+    const conv = db['/api/projects/' + projectId + '/conversation?meta_only=1' + scope];
     const segId = conv?.segment || null;
     const now = new Date().toISOString();
     const inId = uid('msg_in');
     const inMsg = {
       id: inId, created_at: now, direction: 'in', channel: 'console',
       external_id: externalId || ('demo:' + inId), actor: 'owner', text, references: body.references || [], state: 'processing', final: 1,
-      project_id: projectId, segment_id: segId,
+      project_id: projectId, lead_id: leadId, segment_id: segId,
     };
     appendMessage(projectId, inMsg);
 
@@ -1334,7 +1364,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     ];
 
     setTimeout(() => {
-      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, segment_id: segId, text: replySteps[0] });
+      emitSSE('delta', { message_id: outId, reply_to: inId, project_id: projectId, lead_id: leadId, segment_id: segId, text: replySteps[0] });
     }, 260);
 
     setTimeout(() => {
@@ -1377,7 +1407,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       const outMsg = {
         id: outId, created_at: new Date().toISOString(), direction: 'out', channel: 'console',
         external_id: 'reply:' + inId, actor: 'router', text: replySteps[1], state: 'processed', final: 1,
-        project_id: projectId, segment_id: segId,
+        project_id: projectId, lead_id: leadId, segment_id: segId,
       };
       inMsg.state = 'processed';
       appendMessage(projectId, inMsg);
@@ -1700,9 +1730,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         return report ? jsonRes(report) : jsonRes({ error: 'No demo sample for this window' }, 404);
       }
       if (pathWithQuery in db) return jsonRes(deepClone(db[pathWithQuery]));
+      if (parsed.pathname.endsWith('/conversation') || parsed.pathname.endsWith('/file-catalog')
+          || parsed.pathname.endsWith('/report') || parsed.pathname.endsWith('/trajectory')
+          || (parsed.pathname.endsWith('/page') && parsed.searchParams.has('commit'))) {
+        return jsonRes({ error: 'This view is unavailable in the offline demo' }, 404);
+      }
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
-      if (/^\/api\/wiki\/vaults\/[^/]+\/commits$/.test(parsed.pathname)) {
+      if (parsed.pathname.startsWith('/api/wiki/vaults/') && parsed.pathname.endsWith('/commits')) {
         const key = Object.keys(db).find(k => k.startsWith(parsed.pathname + '?'));
         return jsonRes(key ? deepClone(db[key]) : { commits: [], next_cursor: null });
       }
@@ -1737,9 +1772,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname.startsWith('/api/messages/') && parsed.pathname.endsWith('/changes')) {
         return jsonRes({ changes: [], tasks: [] });
       }
-      if (parsed.pathname.startsWith('/api/messages/') && parsed.pathname.endsWith('/trajectory')) {
-        return jsonRes({ calls: [], events: [], has_more: false });
-      }
       if (parsed.pathname.startsWith('/api/messages')) {
         return jsonRes({ messages: [], changes: {} });
       }
@@ -1747,7 +1779,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname.endsWith('/facts')) return jsonRes({ facts: [], runs: [] });
       if (parsed.pathname.endsWith('/diff')) return jsonRes({ files: [], stat: '', diff: '', empty: true });
       if (parsed.pathname.endsWith('/deliverables')) return jsonRes({ deliverables: [] });
-      if (parsed.pathname.endsWith('/file-catalog')) return jsonRes({ items: [], next_cursor: null });
       if (parsed.pathname.endsWith('/leads')) return jsonRes({ leads: [], root: null });
       if (parsed.pathname.endsWith('/dispatch-diagnostics')) return jsonRes({ as_of: new Date().toISOString(), revision: 1, tier: 'standard', policy_source: 'global_slots', candidates: [], blocked_by: null, prediction: null, registered_runs: [] });
       if (parsed.pathname.includes('/history-evidence')) return jsonRes({ items: [], total: 0 });
@@ -1758,7 +1789,6 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname.includes('/runs/') && parsed.pathname.endsWith('/snapshot')) return jsonRes({ snapshot: null });
       if (parsed.pathname.includes('/runs/') && parsed.pathname.endsWith('/diagnostics')) return jsonRes({ checks: [], notes: [] });
       if (parsed.pathname.includes('/runs/') && parsed.pathname.endsWith('/trace')) return jsonRes({ events: [] });
-      if (parsed.pathname.includes('/runs/') && parsed.pathname.endsWith('/report')) return jsonRes({ content: '# 交付报告\\n\\n任务已通过验证。', ref: 'report' });
       if (parsed.pathname.includes('/runs/')) return jsonRes({ events: [], text: '', report: null });
       return jsonRes({});
     }

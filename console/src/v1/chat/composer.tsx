@@ -14,7 +14,6 @@ import {
   Loader2,
   MessageCircleQuestion,
   MessageSquarePlus,
-  PanelRight,
   Paperclip,
   SlidersHorizontal,
   Square,
@@ -25,6 +24,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type ChangeEvent,
   type ClipboardEvent,
   type DragEvent,
@@ -85,17 +85,36 @@ export interface V1ChatComposerProps {
   leadId: string | null;
   leadName: string | null;
   enabled: boolean;
-  busy: boolean;
+  activity: ReactNode;
   focusSignal: number;
   segments: readonly Segment[];
   currentSegmentId: string | null;
   canStartNewTopic: boolean;
   sideAskOpen: boolean;
-  companionOpen: boolean;
   onSelectSegment: (segmentId: string | null) => void;
   onRequestNewTopic: () => void;
   onToggleSideAsk: () => void;
-  onToggleCompanion: () => void;
+}
+
+export function SegmentSelect({ segments, currentSegmentId, onSelectSegment }: Pick<V1ChatComposerProps, 'segments' | 'currentSegmentId' | 'onSelectSegment'>) {
+  const { t } = useI18n();
+  if (segments.length < 2) return null;
+  return (
+    <select
+      aria-label={t('v1.chat.composerSegmentSelect')}
+      value={currentSegmentId ?? ''}
+      onChange={(event) => onSelectSegment(event.target.value || null)}
+      className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
+    >
+      {segments.map((seg, idx) => (
+        <option key={seg.id} value={seg.id}>
+          {seg.state === 'current'
+            ? t('v1.chat.composerSegmentCurrent', { seq: seg.seq ?? idx + 1 })
+            : t('v1.chat.composerSegmentClosed', { seq: seg.seq ?? idx + 1 })}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 export function V1ChatComposer({
@@ -104,17 +123,15 @@ export function V1ChatComposer({
   leadId,
   leadName,
   enabled,
-  busy,
+  activity,
   focusSignal,
   segments,
   currentSegmentId,
   canStartNewTopic,
   sideAskOpen,
-  companionOpen,
   onSelectSegment,
   onRequestNewTopic,
   onToggleSideAsk,
-  onToggleCompanion,
 }: V1ChatComposerProps) {
   const { t } = useI18n();
   const live = useLive();
@@ -125,8 +142,10 @@ export function V1ChatComposer({
     : { sending: null, draft: '', attachments: [], references: [], quotes: [], refused: null };
   const locked = !enabled || sending !== null;
 
-  const { data: settingsPage } = useQuery({ ...settingsQuery, retry: false });
-  const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
+  const [intentOpen, setIntentOpen] = useState(false);
+  const intentTrigger = useRef<HTMLButtonElement>(null);
+  const { data: settingsPage } = useQuery({ ...settingsQuery, enabled: intentOpen, retry: false });
+  const { data: accountsPage } = useQuery({ ...accountsQuery, enabled: intentOpen, retry: false });
 
   const presets = useMemo(() => {
     const raw = settingsPage?.settings?.find((s) => s.key === 'dispatch.presets')?.value;
@@ -154,7 +173,6 @@ export function V1ChatComposer({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Dispatch intent state (`preset`, `prefer_executor`, independent review, owner accept).
-  const [intentOpen, setIntentOpen] = useState(false);
   const [preset, setPreset] = useState('');
   const [preferExecutor, setPreferExecutor] = useState('');
   const [review, setReview] = useState(false);
@@ -192,27 +210,14 @@ export function V1ChatComposer({
 
   async function handleSend(): Promise<void> {
     if (locked || uploading) return;
-    const taskIntent: TaskCreationIntent | undefined = review || ownerAccept
+    const taskIntent: TaskCreationIntent | undefined = armedIntentCount > 0
       ? {
+        ...(preset ? { preset } : {}),
+        ...(preferExecutor ? { prefer_executor: preferExecutor } : {}),
         ...(review ? { independent_review: true, ...(reviewFocus.trim() ? { review_focus: reviewFocus.trim() } : {}) } : {}),
         ...(ownerAccept ? { owner_accept_required: true } : {}),
       }
       : undefined;
-
-    // Attach soft dispatch preference directive (`preset` / `prefer_executor`) cleanly to the
-    // outgoing turn text so the Router honors it directly in `create_task`.
-    const prefParts: string[] = [];
-    if (preset) prefParts.push(`preset=${preset}`);
-    if (preferExecutor) prefParts.push(`prefer_executor=${preferExecutor}`);
-    if (prefParts.length > 0) {
-      const current = live.getState().draft.trimEnd();
-      const directive = t('v1.chat.composerIntentPrefix', { details: prefParts.join(', ') });
-      if (current && !current.includes(directive)) {
-        live.type(`${current}\n\n${directive}`);
-      } else if (!current) {
-        live.type(directive);
-      }
-    }
 
     const ok = await live.send(taskIntent);
     const target = live.getState().focus;
@@ -359,13 +364,20 @@ export function V1ChatComposer({
   return (
     <form
       data-slot="v1-chat-composer"
-      className="flex-none px-5 pt-2 pb-[max(16px,env(safe-area-inset-bottom))]"
+      className="min-w-0 flex-none px-3 pt-2 sm:px-5 pb-[max(16px,env(safe-area-inset-bottom))]"
+      onKeyDown={e => {
+        if (e.key === 'Escape' && intentOpen) {
+          e.preventDefault();
+          setIntentOpen(false);
+          intentTrigger.current?.focus();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!uploading) void handleSend();
       }}
     >
-      <div className="relative mx-auto w-full max-w-[74ch]">
+      <div className="relative mx-auto w-full min-w-0 max-w-[920px]">
         {refused ? (
           <p role="alert" className="mb-2 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-1.5 text-xs text-[var(--state-failed)]">
             {refused}
@@ -378,17 +390,14 @@ export function V1ChatComposer({
         ) : null}
         {notice ? <p role="status" className="mb-1.5 text-xs text-[var(--fg-secondary)]">{notice}</p> : null}
 
-        {busy ? (
+        {activity ? (
           <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--fg-secondary)]">
-            <span role="status" className="inline-flex items-center gap-2">
-              <span className="size-2 rounded-full bg-[var(--state-running)] motion-safe:animate-pulse" aria-hidden="true" />
-              <span>{t('v1.chat.composerRouterBusy')}</span>
-            </span>
+            {activity}
             <V1Button
               size="xs"
               variant="secondary"
               onClick={() => {
-                post('/api/interrupt', { project_id: agentId, ...(leadId ? { lead_id: leadId } : {}) })
+                post('/api/interrupt', { project_id: agentId, lead_id: leadId })
                   .catch((err: unknown) => live.showError(messageOf(err)));
               }}
             >
@@ -426,12 +435,12 @@ export function V1ChatComposer({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--fg-primary)]">{t('v1.chat.composerIntent')}</span>
-              <V1Button size="icon" variant="ghost" className="size-6" aria-label={t('common.close')} onClick={() => setIntentOpen(false)}>
+              <V1Button size="icon" variant="ghost" className="size-6" aria-label={t('common.close')} onClick={() => { setIntentOpen(false); intentTrigger.current?.focus(); }}>
                 <X className="size-3.5" aria-hidden="true" />
               </V1Button>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <fieldset disabled aria-describedby="dispatch-preferences-support" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t('v1.chat.composerPreset')}</span>
                 <select
@@ -470,7 +479,9 @@ export function V1ChatComposer({
                   ))}
                 </select>
               </label>
-            </div>
+            </fieldset>
+
+            <p id="dispatch-preferences-support" className="text-xs text-[var(--fg-secondary)]">{t('v1.chat.preferencesUnavailable')}</p>
 
             <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-2.5">
               <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
@@ -577,6 +588,23 @@ export function V1ChatComposer({
             onRemove={(ref) => live.removeReference(ref)}
           />
 
+          {armedIntentCount > 0 ? (
+          <div className="flex min-w-0 flex-wrap gap-1 px-3 pt-2">
+            {[
+              { label: preset, remove: () => setPreset('') },
+              { label: preferExecutor, remove: () => setPreferExecutor('') },
+              { label: review ? t('v1.chat.composerReviewToggle') : '', remove: () => setReview(false) },
+              { label: ownerAccept ? t('v1.chat.composerOwnerAccept') : '', remove: () => setOwnerAccept(false) },
+            ].filter(condition => condition.label).map((condition, i) => (
+              <button key={i} type="button" disabled={locked} onClick={condition.remove}
+                aria-label={t('v1.chat.removeCondition', { name: condition.label })}
+                className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-xs">
+                <span className="truncate">{condition.label}</span><X size={12} />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
           {/* Main Input Row */}
           <div className="flex items-end gap-2 px-3 pt-2.5 pb-1.5">
             <div
@@ -667,13 +695,16 @@ export function V1ChatComposer({
 
               <V1Button
                 size="xs"
+                ref={intentTrigger}
+                aria-label={t('v1.chat.composerIntent')}
+                aria-expanded={intentOpen}
                 variant={intentOpen || armedIntentCount > 0 ? 'secondary' : 'ghost'}
                 disabled={locked}
                 title={t('v1.chat.composerIntentTitle')}
                 onClick={() => setIntentOpen((prev) => !prev)}
               >
                 <SlidersHorizontal className="size-3" aria-hidden="true" />
-                <span>{t('v1.chat.composerIntent')}</span>
+                <span className="hidden sm:inline">{t('v1.chat.composerIntent')}</span>
                 {armedIntentCount > 0 ? (
                   <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cta-bg)] px-1 font-mono text-[10px] leading-none text-[var(--cta-fg)] tabular-nums">
                     {armedIntentCount}
@@ -684,32 +715,17 @@ export function V1ChatComposer({
               <V1Button
                 size="xs"
                 variant={sideAskOpen ? 'secondary' : 'ghost'}
-                title={t('v1.chat.composerSideAskTitle')}
+                aria-label={t('v1.chat.composerSideAsk')} title={t('v1.chat.composerSideAskTitle')}
                 onClick={onToggleSideAsk}
               >
                 <MessageCircleQuestion className="size-3" aria-hidden="true" />
-                <span>{t('v1.chat.composerSideAsk')}</span>
+                <span className="hidden sm:inline">{t('v1.chat.composerSideAsk')}</span>
               </V1Button>
 
-              {segments.length > 1 ? (
-                <select
-                  aria-label={t('v1.chat.composerSegmentSelect')}
-                  value={currentSegmentId ?? ''}
-                  onChange={(event) => onSelectSegment(event.target.value || null)}
-                  className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
-                >
-                  {segments.map((seg, idx) => (
-                    <option key={seg.id} value={seg.id}>
-                      {seg.state === 'current'
-                        ? t('v1.chat.composerSegmentCurrent', { seq: idx + 1 })
-                        : t('v1.chat.composerSegmentClosed', { seq: idx + 1 })}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
+              <SegmentSelect segments={segments} currentSegmentId={currentSegmentId} onSelectSegment={onSelectSegment} />
 
               {canStartNewTopic ? (
-                <V1Button size="xs" variant="ghost" onClick={onRequestNewTopic}>
+                <V1Button size="xs" variant="ghost" aria-label={t('v1.chat.composerNewTopic')} onClick={onRequestNewTopic}>
                   <MessageSquarePlus className="size-3" aria-hidden="true" />
                   <span className="hidden sm:inline">{t('v1.chat.composerNewTopic')}</span>
                 </V1Button>
@@ -722,17 +738,7 @@ export function V1ChatComposer({
                   ? t('v1.chat.composerRecipientLead', { name: leadName })
                   : t('v1.chat.composerRecipientMain')}
               </span>
-              <V1Button
-                size="icon"
-                variant={companionOpen ? 'secondary' : 'ghost'}
-                className="size-6"
-                aria-pressed={companionOpen}
-                aria-label={t('v1.chat.companionToggle')}
-                title={t('v1.chat.companionToggle')}
-                onClick={onToggleCompanion}
-              >
-                <PanelRight className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              </V1Button>
+
             </div>
           </div>
         </div>

@@ -66,6 +66,7 @@ export function WikiDocsPane({
   vault,
   pages,
   selectedPageId,
+  commit,
   agentId,
   agentNames,
   onSelectPage,
@@ -73,6 +74,7 @@ export function WikiDocsPane({
   vault: WikiVaultSummary;
   pages: readonly WikiPage[];
   selectedPageId: string | null;
+  commit: string | null;
   agentId?: string | null;
   agentNames: ReadonlyMap<string, string>;
   onSelectPage: (pageId: string) => void;
@@ -113,7 +115,7 @@ export function WikiDocsPane({
   );
 
   const effectivePageId = useMemo(() => {
-    if (selectedPageId && pageById.has(selectedPageId)) return pageById.get(selectedPageId)!.page_id;
+    if (selectedPageId) return pageById.get(selectedPageId)?.page_id ?? selectedPageId;
     // In agent mode, prefer first page in agent's own private room if available.
     const ownGroup = groups.find((g) => g.isCurrentRoom);
     if (ownGroup?.pages[0]) return ownGroup.pages[0].page_id;
@@ -130,10 +132,10 @@ export function WikiDocsPane({
   }, [selectedIsDeprecated]);
 
   const pageDetailQuery = useQuery({
-    queryKey: [PAGE, 'v1-wiki-page', vault.id, effectivePageId ?? ''],
+    queryKey: [PAGE, 'v1-wiki-page', vault.id, agentId ?? '', effectivePageId ?? '', commit ?? ''],
     queryFn: ({ signal }) =>
       api<WikiPageDetail>(
-        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}`,
+        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`,
         { signal },
       ),
     enabled: Boolean(effectivePageId),
@@ -157,7 +159,7 @@ export function WikiDocsPane({
       const base = agentId
         ? `/agents/${encodeURIComponent(agentId)}/wiki`
         : '/wiki';
-      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found.page_id)}`;
+      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found.page_id)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`;
       const rep = found.superseded_by ? pageById.get(found.superseded_by) : null;
       return {
         label: label || found.title,
@@ -170,7 +172,7 @@ export function WikiDocsPane({
           : undefined,
       };
     };
-  }, [pageById, pages, agentId, vault.id, t]);
+  }, [pageById, pages, agentId, vault.id, t, commit]);
 
   async function handleCopyCite(): Promise<void> {
     if (!citation) return;
@@ -238,7 +240,7 @@ export function WikiDocsPane({
             <div className="flex flex-col gap-1">
               <div className="px-2 pb-1">
                 <V1SectionLabel>
-                  {searchQuery.isPending
+                  {searchQuery.error ? searchQuery.error.message : searchQuery.isPending
                     ? t('common.loading')
                     : t('v1b3.wiki.searchHits', { count: searchQuery.data?.length ?? 0 })}
                 </V1SectionLabel>
@@ -376,6 +378,7 @@ export function WikiDocsPane({
         data-slot="v1-wiki-reader"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
       >
+        {pageDetailQuery.error && <p role="alert" className="p-3 text-xs">{t(detail ? 'w2.stale' : 'w2.loadError')} · {pageDetailQuery.error.message}</p>}
         {!effectivePageId ? (
           <V1Empty
             icon={<BookOpen className="size-7" strokeWidth={1.4} />}

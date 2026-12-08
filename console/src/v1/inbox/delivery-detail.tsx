@@ -20,11 +20,11 @@ import { pullRequestReading } from '@shared/pull-request.ts';
 import { isTaskInReview, isTaskReviewHeld } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { Markdown } from '@/components/markdown';
-import { api, messageOf, post, projectFileRawUrl } from '@/lib/api';
+import { messageOf, post, projectFileRawUrl } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
-import type { Project, ReportContent, Task } from '@/lib/types';
+import type { Project, Task } from '@/lib/types';
 import {
   humanizeDisplayPath,
   V1Badge,
@@ -33,6 +33,8 @@ import {
   V1SectionLabel,
   V1StatusGlyph,
 } from '../primitives.tsx';
+
+import { RunReports } from '../task-detail-pane.tsx';
 
 export function InboxDeliveryDetail({
   task,
@@ -50,17 +52,12 @@ export function InboxDeliveryDetail({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmAcceptOpen, setConfirmAcceptOpen] = useState(false);
+  const [abandonReason, setAbandonReason] = useState('');
   const [confirmAbandonOpen, setConfirmAbandonOpen] = useState(false);
-  const [openReportRef, setOpenReportRef] = useState<string | null>(null);
-  const [reportText, setReportText] = useState<string | null>(null);
-  const [reportLoading, setReportLoading] = useState(false);
-
   useEffect(() => {
     setBasis('');
     setReworkNote('');
     setError(null);
-    setOpenReportRef(null);
-    setReportText(null);
   }, [task.id]);
 
   const currentTask = detail.data?.task ?? task;
@@ -85,28 +82,6 @@ export function InboxDeliveryDetail({
       taskId: currentTask.id,
       projectId: currentTask.project_id ?? undefined,
     });
-  }
-
-  async function handleToggleReport(runId: string, ref: string): Promise<void> {
-    if (openReportRef === ref) {
-      setOpenReportRef(null);
-      setReportText(null);
-      return;
-    }
-    setOpenReportRef(ref);
-    setReportLoading(true);
-    setError(null);
-    try {
-      const payload = await api<ReportContent>(
-        `/api/runs/${encodeURIComponent(runId)}/report?ref=${encodeURIComponent(ref)}`,
-      );
-      setReportText(payload.text);
-    } catch (err) {
-      setError(messageOf(err));
-      setOpenReportRef(null);
-    } finally {
-      setReportLoading(false);
-    }
   }
 
   async function handleAccept(): Promise<void> {
@@ -175,7 +150,7 @@ export function InboxDeliveryDetail({
     setError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(currentTask.id)}/abandon`, {
-        reason: reworkNote.trim() || basis.trim() || undefined,
+        reason: abandonReason.trim(),
       });
       setConfirmAbandonOpen(false);
       await refresh();
@@ -392,43 +367,7 @@ export function InboxDeliveryDetail({
           </ul>
         ) : null}
 
-        {latestRun && reports.length > 0 ? (
-          <div className="flex flex-col gap-2">
-            {reports.map((report) => {
-              const expanded = openReportRef === report.ref;
-              return (
-                <div key={report.ref} className="rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)]">
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <span className="inline-flex min-w-0 items-center gap-2">
-                      <FileText className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="truncate font-medium text-[var(--fg-primary)]">
-                        {humanizeDisplayPath(report.name)}
-                      </span>
-                    </span>
-                    <V1Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void handleToggleReport(latestRun.id, report.ref)}
-                    >
-                      {expanded ? t('v1b3.inbox.deliveryHideReport') : t('v1b3.inbox.deliveryReadReport')}
-                    </V1Button>
-                  </div>
-                  {expanded ? (
-                    <div className="border-t border-[var(--border-subtle)] px-4 py-3">
-                      {reportLoading ? (
-                        <p className="text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
-                      ) : reportText ? (
-                        <div className="v1-doc-prose">
-                          <Markdown text={reportText} projectId={currentTask.project_id ?? undefined} />
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
+        {latestRun && <RunReports key={latestRun.id} run={latestRun} projectId={currentTask.project_id ?? undefined} />}
 
         {latestRun && registeredFiles.length > 0 ? (
           <ul className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
@@ -498,7 +437,7 @@ export function InboxDeliveryDetail({
                 size="sm"
                 className="text-[var(--state-failed)] hover:text-[var(--state-failed)]"
                 disabled={writeDisabled}
-                onClick={() => setConfirmAbandonOpen(true)}
+                onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
               >
                 {t('v1b3.inbox.deliveryAbandonBtn')}
               </V1Button>
@@ -511,7 +450,7 @@ export function InboxDeliveryDetail({
               size="sm"
               className="text-[var(--state-failed)] hover:text-[var(--state-failed)]"
               disabled={writeDisabled}
-              onClick={() => setConfirmAbandonOpen(true)}
+              onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
             >
               {t('v1b3.inbox.deliveryAbandonBtn')}
             </V1Button>
@@ -564,7 +503,12 @@ export function InboxDeliveryDetail({
         busy={busy}
         onConfirm={handleAbandon}
         onClose={() => setConfirmAbandonOpen(false)}
-      />
+      >
+        <label className="grid gap-1 text-xs">{t('w2.inbox.reason')}
+          <textarea rows={2} value={abandonReason} onChange={event => setAbandonReason(event.target.value)} className="rounded border border-[var(--border-input)] p-2" />
+        </label>
+        <p className="text-xs text-[var(--fg-secondary)]">{t('w2.inbox.record', {reason: abandonReason.trim() || t('w2.inbox.noReason')})}</p>
+      </V1ConfirmDialog>
     </div>
   );
 }

@@ -4,8 +4,8 @@
 // agents carry zero engineering/delegation noise while team agents expose rich context.
 import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
-import { useMemo } from 'react';
-import { Link, NavLink, Outlet, useOutletContext, useParams } from 'react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useOutletContext, useParams } from 'react-router';
 import { ProjectMark } from '@/components/bits';
 import { useProjectFlag } from '@/hooks/use-project-flag';
 import { useI18n } from '@/lib/i18n';
@@ -18,6 +18,7 @@ import { useV1MobileNav } from './shell.tsx';
 export type AgentTopologyMode = 'direct' | 'orchestrated';
 
 export interface V1AgentContext {
+  headerActions: HTMLDivElement | null;
   agentId: string;
   agent: Project | undefined;
   /** Compatibility aliases for Batch 2/3 subviews reading backend `/api/projects/:id/*`. */
@@ -61,6 +62,13 @@ export function V1AgentWorkspace() {
   const { id = '' } = useParams();
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
+  const { pathname, search } = useLocation();
+  const lead = new URLSearchParams(search).get('lead');
+  const nav = useRef<HTMLElement>(null);
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [pathname]);
   const { data: projects, isPending } = useQuery(projectsQuery);
   const agent = projects?.find((p) => p.id === id);
 
@@ -70,6 +78,7 @@ export function V1AgentWorkspace() {
     const hasSubLeads = leadCount > 0;
     const hasCodeSources = (agent?.sources?.length ?? 0) > 0;
     return {
+      headerActions,
       agentId: id,
       agent,
       projectId: id,
@@ -79,12 +88,13 @@ export function V1AgentWorkspace() {
       hasCodeSources,
       topologyMode: hasSubLeads ? 'orchestrated' : 'direct',
     };
-  }, [id, agent]);
+  }, [id, agent, headerActions]);
 
   const encodedId = encodeURIComponent(id);
+  const leadSearch = lead ? new URLSearchParams({ lead }).toString() : undefined;
   const tabs = [
-    { to: `/agents/${encodedId}/chat`, label: t('v1.project.tabChat') },
-    { to: `/agents/${encodedId}/work`, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
+    { to: `/agents/${encodedId}/chat`, search: leadSearch, label: t('v1.project.tabChat') },
+    { to: `/agents/${encodedId}/work`, search: leadSearch, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
     { to: `/agents/${encodedId}/files`, label: t('v1.project.tabFiles') },
     { to: `/agents/${encodedId}/wiki`, label: t('v1.project.tabWiki') },
     { to: `/agents/${encodedId}/settings`, label: t('v1.project.tabSettings') },
@@ -104,7 +114,7 @@ export function V1AgentWorkspace() {
       {/* Single-row 48px header bar sharing exact horizontal baseline with left rail */}
       <header
         data-slot="v1-topbar"
-        className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+        className="flex h-12 min-w-0 flex-none items-center gap-1 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-1.5 sm:px-4"
       >
         <button
           type="button"
@@ -115,7 +125,7 @@ export function V1AgentWorkspace() {
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
 
-        <div className="flex min-w-0 flex-none items-center gap-2">
+        <div className="hidden min-w-0 max-w-[28%] items-center gap-2 sm:flex">
           <ProjectMark name={agent?.name ?? '·'} className="size-4 rounded-[4px] text-[10px]" />
           <h1 className="max-w-[220px] truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {agent?.name ?? t('v1.project.defaultTitle')}
@@ -129,20 +139,21 @@ export function V1AgentWorkspace() {
           {!agent?.archived_at && agent?.paused_at ? <V1Badge tone="waiting">{t('v1.project.pausedBadge')}</V1Badge> : null}
         </div>
 
-        <span aria-hidden="true" className="h-3.5 w-px flex-none bg-[var(--border-section)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px flex-none sm:block bg-[var(--border-section)]" />
 
         {/* Page navigation tabs (<nav> + <NavLink>, NOT ARIA tablist — per modern-web-guidance `tabs` rule) */}
         <nav
+          ref={nav}
           aria-label={t('v1.project.tabsAria')}
           className="flex h-full min-w-0 flex-1 flex-nowrap items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
         >
           {tabs.map((tab) => (
             <NavLink
               key={tab.to}
-              to={tab.to}
+              to={{ pathname: tab.to, search: tab.search }}
               data-v1-agent-tab=""
               className={cn(
-                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1.5 px-2.5 text-[13px] whitespace-nowrap no-underline',
+                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1.5 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
                 'text-[var(--fg-secondary)] transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]',
                 'aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
               )}
@@ -156,6 +167,7 @@ export function V1AgentWorkspace() {
             </NavLink>
           ))}
         </nav>
+        <div ref={setHeaderActions} className="flex flex-none items-center" />
       </header>
 
       {agent && !agent.archived_at && agent.paused_at ? (
