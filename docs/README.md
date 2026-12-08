@@ -9,6 +9,8 @@
 
 在命令面板中搜索 `dispatch.presets` 可直接编辑派发预设。机器接入与额度核对见[账号池、档位与执行机器](guide/accounts-and-nodes.md)。
 
+手机上可以直接打开高级系统参数，并从收件箱右上角选择智能体。[查看 360px 实机界面](assets/wave2b-03-mobile-360.png)
+
 ## 使用指南
 
 | 文档 | 内容 |
