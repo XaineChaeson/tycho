@@ -20,6 +20,16 @@
 
 项目负责人和每个分管分别处理自己的消息队列。分管可以托管在指定节点上，消息和上下文记录仍归主机。节点尚未领到回合时，主机会重新排队；节点可能已经开工时，主机会继续核实原回合。两种情况都只影响这个分管。具体操作见[托管机器未收到分管消息时](operations.md#托管机器未收到分管消息时)。
 
+### 后端代码的维护入口
+
+| 改动内容 | 实现位置 | 由谁协调 |
+| --- | --- | --- |
+| Run 摘要、状态判定和只取所需列的查询 | `service/run-summary.ts`、`service/run-state.ts`、`service/ledger-run-queries.ts` | `service/ledger.ts` 负责写入和结算事务 |
+| SSE 事件流、任务与文件的只读视图、共用 HTTP 响应 | `service/http-stream.ts`、`service/http-task-views.ts`、`service/http-file-views.ts`、`service/http-response.ts` | `service/http.ts` 按路由表顺序匹配请求并鉴权 |
+| 节点身份、请求传输和本机轮次调查 | `node/client-identity.ts`、`node/client-transport.ts`、`node/run-survey.ts` | `node/client.ts` 管理长轮询、在途命令和停止 |
+
+提交前可运行 `npm run check:arch`。门禁检查拆出的模块是否在运行时直接或间接依赖原入口，并对 `service/`、`node/`、`shared/`、`cli/` 和 `console/src/` 下新增的手写运行逻辑文件执行 **800 SLOC** 上限。计数按物理行扣除空行和纯注释行。已有超限文件的上限记在 `scripts/architecture-sloc-baseline.json`，文件缩短时须同步下调，降至 800 行以内即可移出基线。历史迁移、协议和设置等例外及其原因列在 `scripts/check-architecture.ts`。
+
 ### 原生执行器能力契约（`ADAPTERS`）
 
 所有跨执行器通用能力（例如是否可作负责人 `canRoute`、是否支持负责人回合内实时插入 `routerSteer`）都必须在 `adapters/` 的 `Adapter` 契约中为全部 4 个执行器显式声明，由核心编排层（`service/`、`node/`）统一读取，禁止硬编码执行器名称；`npm run check:arch` 与共享一致性测试在 CI 中对此做机械门禁。

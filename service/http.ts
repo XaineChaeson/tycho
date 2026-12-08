@@ -1,9 +1,15 @@
+import type { Stream } from './http-stream.ts';
+export { createStream } from './http-stream.ts';
+import { HttpError, sendJson } from './http-response.ts';
+import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
+export { hydrateMessageEvent } from './http-file-views.ts';
+import { createTaskViews, type AttentionContext } from './http-task-views.ts';
+export type { TaskAssignment } from './http-task-views.ts';
+
 import {outputReport,releasesFor,policyOf} from './node-output.ts';
-import { manualResumeCommand } from '../adapters/all.ts';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
-import type { SseChangedPayload, SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { Tier } from '../shared/adapter-types.ts';
-import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, RECENT_ENDED, WORK_GROUPS, workGroup } from '../shared/labels.ts';
+import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, WORK_GROUPS, workGroup } from '../shared/labels.ts';
 import { grantsOf } from '../shared/grants.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
@@ -44,7 +50,7 @@ import { fitWikiForRound } from './wiki-brief.ts';
 import { fitSkillsForRound, nativeSkillSlugs } from './skill-catalog.ts';
 import { wikiLimits } from './service-settings.ts';
 import { estimateContextTokens, type ContextFitDiagnostics, type ContextPreview, type ContextPreviewBlock } from '../shared/collaboration.ts';
-import { composerRequestReferences, countComposerReferences, groupComposerReferences, parseMessageReferences, type ComposerReference, type ComposerReferences } from '../shared/composer-references.ts';
+import { composerRequestReferences, type ComposerReference } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
 import type { createProjectDirectory } from './project-directory.ts';
@@ -66,18 +72,15 @@ import { createStreamState } from './stream-state.ts';
 import { changedPayloadOf } from './change-domains.ts';
 import { isCompressibleType, StaticCompressionCache } from './static-compression.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
-import type { TaskSourceView } from '../shared/sources.ts';
-import { parseTaskPrefer, type PlacedBy } from '../shared/tasks.ts';
 import { NO_PAGE_LOGIN_TEXT, UNSUPPORTED_TEXT } from '../shared/claude-login.ts';
 import { NO_DEVICE_LOGIN_TEXT } from '../shared/codex-login.ts';
 import { NO_MACHINE_SIGN_IN_TEXT } from '../shared/sign-in.ts';
 import { isCodexOAuthLease, isCodexOAuthSecret } from '../adapters/codex-auth.ts';
 import type { Login, Snapshot } from '../runner/snapshot.ts';
-import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskRow } from './ledger.ts';
+import type { ConsoleSession, Ctx, InviteRow, Ledger, AccountRecord, MachineRecord, RunRow, TaskRow } from './ledger.ts';
 import { createReportReader, performanceQuery } from './performance.ts';
-import type { LoginMode, MessageRow, ProjectRow } from './messages.ts';
+import type { LoginMode, ProjectRow } from './messages.ts';
 import {
-  buildSandboxedPreviewHtml,
   isPreviewableArtifactMime,
   isProjectFileKind,
   isRasterImageMime,
@@ -85,20 +88,15 @@ import {
   MAX_PROJECT_FILE_BYTES,
   normalizeProjectFileMime,
   normalizeProjectFileName,
-  parseAttachmentIds,
-  projectFilePath,
-  readProjectFileBytes,
   removeProjectFileBytes,
   stageRemoveProjectFileBytes,
   isEphemeralProjectFile,
   toProjectFileSummary,
-  workerDeliverableMatcher,
   writeProjectFileBytes,
   type ProjectFileKind,
-  type ProjectFileRow,
   type ProjectFileSummary,
 } from './project-files.ts';
-import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason, usageNow, type MachineRetainedFact } from './ledger.ts';
+import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
@@ -116,7 +114,7 @@ import type {
 } from './compute-pool.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
 import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
-import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
+import { classifyMachine, isUnreviewedAiDecision, type AttentionOwner } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
 import { taskCandidates } from './pick.ts';
@@ -137,9 +135,8 @@ import { latestQuota, type QuotaAlias, type QuotaLogin } from '../shared/usage.t
 import type { UsageQuery } from './usage.ts';
 import type { Machines } from './machines.ts';
 import { consoleTaskIntent } from './dispatch-intent.ts';
-import { executorOf, parseReviewOf, taskCreationIntent } from './review.ts';
-import { createLandingTask, landableOf } from './land.ts';
-import type { VerdictRecord } from '../shared/review.ts';
+import { executorOf, taskCreationIntent } from './review.ts';
+import { createLandingTask } from './land.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
@@ -157,8 +154,7 @@ import { traceRun } from './trace.ts';
 import { buildRunDiagnostics } from './run-diagnostics.ts';
 import { extractTaskFacts } from './run-facts.ts';
 import type { NormalizedEvent } from '../adapters/types.ts';
-import { runErrorView } from './run-view.ts';
-import { readRunReport, reportFilesOf } from './reports.ts';
+import { readRunReport } from './reports.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch, strictGitHubRepo } from '../shared/github-remote.ts';
@@ -174,7 +170,6 @@ const MAX_BODY_BYTES = 1024 * 1024;
 // request is read whole, then judged by the much smaller `triggers.dataLimitKb` before anything
 // is stored. This is GitHub's protocol fact, not a behaviour of this service to tune.
 const MAX_INBOUND_BODY_BYTES = 25 * 1024 * 1024;
-const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 // A project's conversation page reads this many of a segment's messages at once.
@@ -182,7 +177,6 @@ const CONVERSATION_LIMIT = 500;
 // How many of a project's latest trigger occurrences its page shows.
 const RECENT_FIRES = 30;
 const TASK_POLL_MS = 1000;
-const KEEPALIVE_MS = 15_000;
 const CONSOLE_ACTOR = 'console';
 // The console as its own toolchain builds it. The page is at "/" and nowhere else.
 const CONSOLE_DIST = join(import.meta.dirname, '..', 'console', 'dist');
@@ -195,9 +189,6 @@ const HASHED_CACHE = 'private, max-age=31536000, immutable';
 // and a style attribute written in markup is refused. A <style> element is allowed:
 // the console's component library adds one of its own when a dialog opens.
 const CONSOLE_POLICY = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:";
-const ARTIFACT_PREVIEW_POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
-const RAW_FILE_POLICY = "default-src 'none'; sandbox";
-const SAFE_INLINE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain']);
 const MAX_MESSAGE_ATTACHMENTS = 8;
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -362,247 +353,6 @@ function requireConfigVersion(version: unknown, current: string | undefined): vo
   if (version !== current) throw new HttpError(409, "配置已变更，请重新读取后再保存");
 }
 
-class HttpError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-interface Stream {
-  publish<K extends SseEventName>(event: K, data: SseEventMap[K]): void;
-  // A stream opened under a login ends with it; `owner` is what detach() finds it by.
-  attach(response: ServerResponse, owner?: string, runs?: readonly string[], valid?: () => boolean): void;
-  detach(owner: string): void;
-  readonly size: number;
-  close(): void;
-}
-
-function fileBytesMissing(dataDir: string, row: ProjectFileRow): boolean {
-  return statSync(projectFilePath(dataDir, row.project_id, row.id), { throwIfNoEntry: false }) === undefined;
-}
-
-function fileSummaryWithAvailability(row: ProjectFileRow, dataDir?: string): ProjectFileSummary {
-  const summary = toProjectFileSummary(row);
-  if (dataDir && fileBytesMissing(dataDir, row)) summary.unavailable = true;
-  return summary;
-}
-
-function messageAttachments(ids: readonly string[], byId?: ReadonlyMap<string, ProjectFileSummary>) {
-  const attachments: ProjectFileSummary[] = [];
-  const expired: string[] = [];
-  for (const id of ids) {
-    const file = byId?.get(id);
-    if (file) attachments.push(file);
-    else expired.push(id);
-  }
-  return {
-    ...(attachments.length ? { attachments } : {}),
-    ...(expired.length ? { expired_attachment_ids: expired } : {}),
-  };
-}
-
-// What a message's stored `attachments_json` adds to an answer: the ids it names, the files the
-// reader still has (when the caller looked them up) with the ones it no longer does, and the
-// grouped citation references. One conversion serves the single live event and a whole page.
-function messagePayloadOf(
-  raw: string | null,
-  files?: ReadonlyMap<string, ProjectFileSummary>,
-): { ids: string[]; payload: Record<string, unknown> } {
-  const ids = parseAttachmentIds(raw);
-  const references = groupComposerReferences(parseMessageReferences(raw));
-  return {
-    ids,
-    payload: {
-      ...(files === undefined ? {} : messageAttachments(ids, files)),
-      ...(countComposerReferences(references) > 0 ? { references } : {}),
-    },
-  };
-}
-
-// Best effort by design: a client that missed something reads the snapshot again.
-export function hydrateMessageEvent(
-  ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds'>,
-  payload: unknown,
-  dataDir?: string,
-): unknown {
-  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
-  const record = payload as Record<string, unknown>;
-  const messageId = typeof record.id === 'string' ? record.id : null;
-  const needsTurn = record.direction === 'in'
-    && messageId !== null
-    && !Object.hasOwn(record, 'turn_message_id');
-  const turnPatch = needsTurn
-    ? {
-        turn_message_id: ledger.confirmedTurnMessageIds([
-          record as unknown as Pick<MessageRow, 'id' | 'direction' | 'state' | 'project_id' | 'segment_id' | 'lead_id'>,
-        ]).get(messageId) ?? null,
-      }
-    : undefined;
-  if (Array.isArray(record.attachments)) return turnPatch ? { ...record, ...turnPatch } : payload;
-  const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
-  const ids = parseAttachmentIds(raw);
-  const files = typeof record.project_id === 'string' && ids.length > 0
-    ? new Map(ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]))
-    : undefined;
-  const { payload: extra } = messagePayloadOf(raw, files);
-  return Object.keys(extra).length > 0 || turnPatch ? { ...record, ...(turnPatch ?? {}), ...extra } : payload;
-}
-
-const CHANGED_COALESCE_MS = 200;
-
-export function createStream({
-  keepaliveMs = KEEPALIVE_MS,
-  changedCoalesceMs = CHANGED_COALESCE_MS,
-}: { keepaliveMs?: number; changedCoalesceMs?: number } = {}): Stream {
-  const clients = new Map<ServerResponse, { owner: string | undefined; runs: Set<string>; valid?: () => boolean }>();
-  let changedTimer: ReturnType<typeof setTimeout> | undefined;
-  // What the coalescing window has heard so far. The domains are a union; the scope survives
-  // only while every signal names the same project and lead. A signal that names neither is
-  // "unknown", and the frame goes out without narrowing anything.
-  let pendingDomains: Set<string> | undefined;
-  let pendingDomainWildcard = false;
-  let pendingScopes = new Set<string>();
-  let pendingScopeWildcard = false;
-
-  function resetPendingChanged(): void {
-    pendingDomains = undefined;
-    pendingDomainWildcard = false;
-    pendingScopes = new Set();
-    pendingScopeWildcard = false;
-  }
-
-  function absorbChanged(payload: SseChangedPayload): void {
-    const domains = payload.domains ?? (payload.domain ? payload.domain.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean) : []);
-    if (domains.length === 0) pendingDomainWildcard = true;
-    else {
-      pendingDomains ??= new Set();
-      for (const domain of domains) pendingDomains.add(domain);
-    }
-    if (payload.project_id === undefined || payload.project_id === null) pendingScopeWildcard = true;
-    else pendingScopes.add(JSON.stringify([payload.project_id, payload.lead_id ?? null]));
-  }
-
-  function pendingChangedFrame(): string {
-    const frame: { domains?: string[]; domain?: string; project_id?: string | null; lead_id?: string | null } = {};
-    if (!pendingDomainWildcard && pendingDomains !== undefined && pendingDomains.size > 0) {
-      const domains = [...pendingDomains];
-      Object.assign(frame, { domains, domain: domains.join(',') });
-    }
-    if (!pendingScopeWildcard && pendingScopes.size === 1) {
-      const [projectId, leadId] = JSON.parse([...pendingScopes][0]!) as [string, string | null];
-      Object.assign(frame, { project_id: projectId, lead_id: leadId });
-    }
-    return `event: changed\ndata: ${JSON.stringify(frame)}\n\n`;
-  }
-
-  // Whatever a slow reader has not taken stays in this process. Cut off, it reads the
-  // snapshot again when it reconnects, which is the same as having missed an event.
-  function send(client: ServerResponse, frame: string): void {
-    client.write(frame);
-    if (client.writableLength <= MAX_STREAM_BUFFER_BYTES) return;
-    clients.delete(client);
-    client.destroy();
-  }
-
-  function broadcast(frame: string, runId?: string): void {
-    for (const [client, subscription] of clients) {
-      if (runId !== undefined && !subscription.runs.has(runId)) continue;
-      send(client, frame);
-    }
-  }
-
-  function flushChanged(): void {
-    changedTimer = undefined;
-    if (clients.size === 0) {
-      resetPendingChanged();
-      return;
-    }
-    const frame = pendingChangedFrame();
-    resetPendingChanged();
-    broadcast(frame);
-  }
-
-  function heartbeat(): void {
-    for (const [client, subscription] of clients) {
-      if (subscription.valid && !subscription.valid()) {
-        clients.delete(client);
-        client.end();
-      } else send(client, ': keepalive\n\nevent: ping\ndata: {}\n\n');
-    }
-  }
-  const keepalive = setInterval(heartbeat, keepaliveMs);
-  keepalive.unref();
-
-  return {
-    get size() {
-      return clients.size;
-    },
-    publish(event, data) {
-      // Fixed-window coalescing for invalidation-only `changed` signals: a rapid burst of
-      // ledger writes collapses into one frame per window, with the domains unioned and the
-      // scope kept only while every signal names the same one. Live `message`, `delta`, `task`,
-      // `run_event` and `router_step` frames are never delayed.
-      if (event === 'changed') {
-        if (clients.size === 0) return;
-        absorbChanged(data as SseChangedPayload);
-        if (changedCoalesceMs > 0) {
-          if (changedTimer === undefined) {
-            changedTimer = setTimeout(flushChanged, changedCoalesceMs);
-            changedTimer.unref?.();
-          }
-          return;
-        }
-        flushChanged();
-        return;
-      }
-      const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-      broadcast(frame, event === 'run_event' ? (data as { run_id: string }).run_id : undefined);
-    },
-    attach(response, owner, runs = [], valid) {
-      response.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-store',
-        Connection: 'keep-alive',
-        // For the gateway's reverse proxy: nginx holds a response back until its buffer
-        // fills unless the response itself says not to.
-        'X-Accel-Buffering': 'no',
-      });
-      response.write(': connected\n\n');
-      clients.set(response, { owner, runs: new Set(runs), valid });
-      response.on('close', () => clients.delete(response));
-    },
-    detach(owner) {
-      for (const [client, subscription] of clients) {
-        if (subscription.owner !== owner) continue;
-        clients.delete(client);
-        client.end();
-      }
-    },
-    close() {
-      clearInterval(keepalive);
-      if (changedTimer !== undefined) {
-        clearTimeout(changedTimer);
-        changedTimer = undefined;
-      }
-      for (const client of clients.keys()) client.end();
-      clients.clear();
-    },
-  };
-}
-
-export interface TaskAssignment {
-  login_id: string | null;
-  tier: string | null;
-  login_name: string | null;
-  executor: string | null;
-  machine_name: string | null;
-  placed_by: string | null;
-  is_live: boolean;
-}
-
 type ProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 type EffectiveProjectDispatchOrder = Partial<Record<TierId, string[]>>;
 
@@ -761,15 +511,6 @@ export interface HttpOptions {
   log?: (line: string) => void;
 }
 
-function sendJson(response: ServerResponse, status: number, body: unknown, indent?: number): void {
-  const bytes = Buffer.from(JSON.stringify(body, null, indent) ?? '', 'utf8');
-  response.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': String(bytes.byteLength),
-  });
-  response.end(bytes);
-}
 
 function sendPage(response: ServerResponse, status: number, html: string): void {
   response.writeHead(status, {
@@ -890,443 +631,18 @@ export function createHttp(options: HttpOptions) {
     };
   };
 
-  interface AttentionContext {
-    handoffs: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
-    ownerRequested: ReadonlySet<string>;
-    readySince: ReadonlyMap<string, string>;
-    nowMs: number;
-    isScopeHealthy: (projectId: string | null, leadId: string | null) => boolean;
-    isScopeBusy: (projectId: string | null, leadId: string | null) => boolean;
-    isDelegatedReady: (task: { id: string; state: string; project_id?: string | null; lead_id?: string | null; created_at?: string }) => boolean;
-    isDelegatedReadyById: (taskId: string) => boolean;
-  }
-
-  function buildAttentionContext(allTasks?: readonly TaskRow[]): AttentionContext {
-    const tasks = allTasks ?? ledger.listTasks();
-    const byId = new Map(tasks.map((task) => [task.id, task]));
-    const handoffs = ledger.readyAcceptanceHandoffs();
-    const ownerRequested = ledger.readyOwnerRequestedIds();
-    const readySince = ledger.readySinceByTaskId();
-    const nowMs = (options.now ?? Date.now)();
-    const router = session.status() as {
-      error?: string | null;
-      projects?: { project_id: string; lead_id?: string | null; turn?: string | null; error?: string | null; offline_reason?: string | null }[];
-    };
-    const scopeOf = (projectId: string | null, leadId: string | null) =>
-      projectId === null
-        ? undefined
-        : router.projects?.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
-    const isScopeHealthy = (projectId: string | null, leadId: string | null): boolean => {
-      if (projectId === null) return false;
-      if (router.error) return false;
-      const scope = scopeOf(projectId, leadId);
-      if (scope?.error || scope?.offline_reason) return false;
-      return true;
-    };
-    const isScopeBusy = (projectId: string | null, leadId: string | null): boolean =>
-      Boolean(scopeOf(projectId, leadId)?.turn);
-    const delegatedCache = new Map<string, boolean>();
-    const isDelegatedReady = (task: { id: string; state: string; project_id?: string | null; lead_id?: string | null; created_at?: string }): boolean => {
-      const cached = delegatedCache.get(task.id);
-      if (cached !== undefined) return cached;
-      if (task.state !== 'ready') {
-        delegatedCache.set(task.id, false);
-        return false;
-      }
-      const gate = ledger.reviewGateInfo(task.id);
-      if (gate?.kind === 'in_review' || gate?.kind === 'review_held') {
-        delegatedCache.set(task.id, false);
-        return false;
-      }
-      const projectId = task.project_id ?? null;
-      const leadId = task.lead_id ?? null;
-      const delegated = ledger.isReadyDelegatedToCoordinator(
-        { id: task.id, state: task.state, project_id: projectId, lead_id: leadId, created_at: task.created_at ?? '' },
-        {
-          handoffs,
-          ownerRequested,
-          readySince,
-          scopeHealthy: isScopeHealthy(projectId, leadId),
-          scopeBusy: isScopeBusy(projectId, leadId),
-          nowMs,
-        },
-      );
-      delegatedCache.set(task.id, delegated);
-      return delegated;
-    };
-    const isDelegatedReadyById = (taskId: string): boolean => {
-      const task = byId.get(taskId);
-      return task ? isDelegatedReady(task) : false;
-    };
-    return { handoffs, ownerRequested, readySince, nowMs, isScopeHealthy, isScopeBusy, isDelegatedReady, isDelegatedReadyById };
-  }
-
-  // Every top-level work with its summary, over one reading of the ledger. A work has ended
-  // when its summary says so; the ledger keeps every ended one, and the listings that are
-  // read on every change carry only the most recent (`RECENT_ENDED`). The others are read a
-  // page at a time from the ended list.
-  function listWorks() {
-    const all = ledger.listTasks();
-    const attentionCtx = buildAttentionContext(all);
-    const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
-    const projectOf = new Map(all.map((task) => [task.id, task.project_id]));
-    const works = ledger.listTaskSummaries({ top: true }).map((row) => ({ ...row, summary: summarize(row.id) }));
-    return { all, works, projectOf, attentionCtx };
-  }
-
-  const ended = (work: { summary: WorkSummary }): boolean => work.summary.dot === 'done' || work.summary.dot === 'abandoned';
-  // The most recently ended first; the id keeps works that ended at the same moment in one order.
-  const byEnding = (a: { id: string; summary: WorkSummary }, b: { id: string; summary: WorkSummary }): number =>
-    (b.summary.ended_at ?? '').localeCompare(a.summary.ended_at ?? '') || b.id.localeCompare(a.id);
-
-  const recentEndedLimit = (): number => {
-    const raw = options.settings.get('work.recentEndedPreviewLimit');
-    return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : RECENT_ENDED;
-  };
-  const warmThreadTtlMs = (): number => {
-    const raw = options.settings.get('thread.warmTtlHours');
-    const hours = typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : 36;
-    return hours * 60 * 60 * 1000;
-  };
-
-  // Every work still open, and the most recent ended ones globally, in the order they came.
-  function currentWorks<T extends { id: string; summary: WorkSummary }>(works: T[]): T[] {
-    const recent = new Set(works.filter(ended).sort(byEnding).slice(0, recentEndedLimit()).map(({ id }) => id));
-    return works.filter((work) => !ended(work) || recent.has(work.id));
-  }
-
-  // Every work still open, plus every pinned/warm resumable thread, plus up to `work.recentEndedPreviewLimit`
-  // most recently ended works per project so history remains accessible without evicting active threads.
-  function currentWorksPerProject<T extends {
-    id: string;
-    project_id: string | null;
-    state: string;
-    closed_at: string | null;
-    created_at: string;
-    thread_pinned?: number;
-    thread_archived_at?: string | null;
-    summary: WorkSummary;
-  }>(works: T[]): T[] {
-    const byProject = new Map<string, T[]>();
-    const keptThreads = new Set<string>();
-    const nowMs = Date.now();
-    const ttlMs = warmThreadTtlMs();
-    for (const work of works) {
-      if (!ended(work)) continue;
-      const lifecycle = threadLifecycleOf(work, ledger.isTaskResumable(work.id), nowMs, ttlMs);
-      if (lifecycle === 'pinned' || lifecycle === 'warm') keptThreads.add(work.id);
-      const key = work.project_id ?? '';
-      const bucket = byProject.get(key);
-      if (bucket) bucket.push(work);
-      else byProject.set(key, [work]);
-    }
-    const recent = new Set<string>();
-    const limit = recentEndedLimit();
-    for (const bucket of byProject.values()) {
-      for (const work of bucket.sort(byEnding).slice(0, limit)) recent.add(work.id);
-    }
-    return works.filter((work) => !ended(work) || keptThreads.has(work.id) || recent.has(work.id));
-  }
-
-  function endedCountsByProject<T extends { project_id: string | null; summary: WorkSummary }>(works: readonly T[]): Record<string, number> {
-    const counts: Record<string, number> = {};
-    for (const work of works) {
-      if (!ended(work)) continue;
-      const key = work.project_id ?? '';
-      counts[key] = (counts[key] ?? 0) + 1;
-    }
-    return counts;
-  }
-
-  // The tasks under the given works, at any depth, in the ledger's order.
-  function descendants<T extends { id: string; parent_id: string | null }>(all: T[], works: { id: string }[]): T[] {
-    const under = new Set(works.map(({ id }) => id));
-    const byParent = new Map<string, T[]>();
-    for (const task of all) {
-      if (!task.parent_id) continue;
-      const siblings = byParent.get(task.parent_id);
-      if (siblings) siblings.push(task);
-      else byParent.set(task.parent_id, [task]);
-    }
-    for (const id of under) for (const child of byParent.get(id) ?? []) under.add(child.id);
-    return all.filter((task) => task.parent_id !== null && under.has(task.id));
-  }
+  const { buildAttentionContext, listWorks, ended, byEnding, currentWorks, descendants, batchPresentContext, present, runMetaView, taskPage, listTasks } = createTaskViews({
+    ledger, session, releaseView, restingUntil, logins: options.logins, machines: options.machines,
+    settings: options.settings, taskWait: options.taskWait, lostGraceMs: options.lostGraceMs, now: options.now,
+  });
 
   const waitingLogins = (): WaitingLogin[] => options.waitingLogins?.() ?? [];
 
-  // What keeps a Task whose Run is past its grace period from going on right now. Null
-  // when nothing does and the next round of dispatch takes it up.
-  function continuationBlock(taskId: string, noMachine: boolean): 'recovering' | 'paused' | 'project_paused' | 'project_archived' | 'no_machine' | 'limit' | null {
-    const { paused, recovering } = ledger.dispatchConditions();
-    if (recovering || ledger.getRestore()) return 'recovering';
-    if (paused) return 'paused';
-    const held = ledger.projectStopped(ledger.getTask(taskId).project_id);
-    if (held === 'archived') return 'project_archived';
-    if (held === 'paused') return 'project_paused';
-    if (noMachine) return 'no_machine';
-    return ledger.lostLimitReached(taskId) ? 'limit' : null;
-  }
 
   function activeReview(taskId: string) {
     return ledger.activeReview(taskId);
   }
 
-  interface PresentBatch {
-    latestAssignments?: ReadonlyMap<string, RunAssignmentRow>;
-    placements?: ReadonlyMap<string, PlacedBy>;
-    resumableIds?: ReadonlySet<string>;
-    sourceViews?: ReadonlyMap<string, TaskSourceView>;
-    activeRuns?: ReadonlyMap<string, RunMetaRow>;
-    runExecutors?: ReadonlyMap<string, string | null>;
-    loginsById?: ReadonlyMap<string, Login | undefined>;
-    machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
-  }
-
-  // The logins of a page's rounds, each asked for once: reading one is three queries of its own,
-  // so a listing never asks twice for the same one. Null for a round whose login is gone.
-  function loginsOf(runs: readonly { login_id: string | null }[]): Map<string, Login | undefined> {
-    const logins = new Map<string, Login | undefined>();
-    for (const run of runs) {
-      if (run.login_id === null || logins.has(run.login_id)) continue;
-      logins.set(run.login_id, options.logins.get(run.login_id));
-    }
-    return logins;
-  }
-
-  // The same for the machines a page's rounds ran on: one registration read each, not one per row.
-  function machinesOf(runs: readonly { machine_id: string | null }[]): Map<string, MachineRecord | undefined> {
-    const machines = new Map<string, MachineRecord | undefined>();
-    for (const run of runs) {
-      if (run.machine_id === null || machines.has(run.machine_id)) continue;
-      machines.set(run.machine_id, options.machines.get(run.machine_id));
-    }
-    return machines;
-  }
-
-  // The executor of each of a page's rounds as the ledger's own fallback reads it, for the rounds
-  // whose login is gone: one read for the page. A round whose login is still there answers from
-  // the login, and one that recorded no executor says `null` without being read again.
-  function runExecutorsFor(
-    runs: readonly { id: string; login_id: string | null }[],
-    logins: ReadonlyMap<string, Login | undefined>,
-  ): Map<string, string | null> {
-    const orphaned = runs.filter((run) => run.login_id === null || logins.get(run.login_id) === undefined).map((run) => run.id);
-    return ledger.runExecutorsOf(orphaned);
-  }
-
-  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>): PresentBatch {
-    if (tasks.length === 0) {
-      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
-    }
-    const taskIds = tasks.map((task) => task.id);
-    const latestAssignments = latest ?? ledger.latestRunAssignments(taskIds);
-    const runIds = [...latestAssignments.values()].map((run) => run.id);
-    const placements = ledger.placementsOf(runIds);
-    const resumableIds = ledger.resumableTaskIds(taskIds);
-    // The page's Tasks' pins and rounds, read once for the page rather than once per Task.
-    const sourceViews = ledger.taskSourceViews(tasks);
-    const activeRuns = ledger.activeRunsByTask(taskIds);
-    const loginsById = loginsOf([...latestAssignments.values()]);
-    const machinesById = machinesOf([...latestAssignments.values()]);
-    const runExecutors = runExecutorsFor([...latestAssignments.values()], loginsById);
-    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById };
-  }
-
-  function assignmentOf(
-    task: {
-      id: string;
-      state: string;
-      tier?: string | null;
-      login_id?: string | null;
-      machine_id?: string | null;
-    },
-    batch?: PresentBatch,
-  ): TaskAssignment {
-    const tier = task.tier ?? null;
-    const pinnedLoginId = task.login_id ?? null;
-    const latestRun = batch?.latestAssignments !== undefined
-      ? batch.latestAssignments.get(task.id)
-      : ledger.latestRunAssignments([task.id]).get(task.id);
-
-    let loginName: string | null = null;
-    let executor: string | null = null;
-    let machineName: string | null = null;
-    let placedBy: string | null = null;
-
-    if (latestRun) {
-      const runLogin = latestRun.login_id
-        ? (batch?.loginsById !== undefined ? batch.loginsById.get(latestRun.login_id) : options.logins.get(latestRun.login_id))
-        : undefined;
-      loginName = runLogin?.name ?? latestRun.login_name ?? latestRun.login_id ?? null;
-      // Login executor is immutable; only fall back to PK json_extract when the login was deleted.
-      // A page read that fallback for all of its rounds at once, so the per-round read is only
-      // reached where the page did not ask about this round.
-      const runExecutor = batch?.runExecutors?.get(latestRun.id);
-      executor = runLogin?.executor ?? (runExecutor !== undefined ? runExecutor : ledger.runExecutorOf(latestRun.id)) ?? null;
-      const machine = latestRun.machine_id
-        ? (batch?.machinesById !== undefined && batch.machinesById.has(latestRun.machine_id)
-          ? batch.machinesById.get(latestRun.machine_id)
-          : options.machines.get(latestRun.machine_id))
-        : undefined;
-      machineName = machine?.id ?? latestRun.machine_id ?? (latestRun.host || null);
-      placedBy = batch?.placements !== undefined
-        ? (batch.placements.get(latestRun.id) ?? null)
-        : (ledger.placementOf(latestRun.id) ?? null);
-    } else {
-      if (pinnedLoginId !== null) {
-        const pinnedLogin = batch?.loginsById !== undefined && batch.loginsById.has(pinnedLoginId)
-          ? batch.loginsById.get(pinnedLoginId)
-          : options.logins.get(pinnedLoginId);
-        loginName = pinnedLogin?.name ?? null;
-        executor = pinnedLogin?.executor ?? null;
-        machineName = pinnedLogin?.machine ?? null;
-      }
-      if (task.machine_id) machineName = task.machine_id;
-    }
-
-    return {
-      tier,
-      login_id: latestRun?.login_id ?? pinnedLoginId,
-      login_name: loginName,
-      executor,
-      machine_name: machineName,
-      placed_by: placedBy,
-      is_live: task.state === 'running' || task.state === 'queued',
-    };
-  }
-
-  // What the pages say about a Task and the ledger does not hold: what a Task in the
-  // queue waits for when none of its logins can take it (a quota to come back, a login
-  // to free up, a machine to answer); and, for a Run nobody can speak for, since when the
-  // wait that decides its fate has run (out of contact, or answering with no trace of the
-  // start), when that wait has lasted the grace period, and what then still stands in the
-  // way. That moment is when the Task may go on, never a promise that it will by then.
-  // `prefer` is left out of listings that only need a Task's place in the queue: the
-  // side column's works and their children never show it.
-  function present<T extends {
-    id: string; state: string; project_id?: string | null; lead_id?: string | null; source_json?: string | null;
-    target_labels_json?: string | null; tier?: string | null;
-    revision?: number;
-    login_id?: string | null; machine_id?: string | null; thread_pinned?: number | boolean | null;
-    thread_archived_at?: string | null; created_at?: string; summary?: WorkSummary;
-  }>(
-    task: T,
-    { prefer: withPrefer = true, leadNames, handoffs, attentionCtx, batch }: {
-      prefer?: boolean;
-      leadNames?: ReadonlyMap<string, string>;
-      handoffs?: ReadonlyMap<string, 'router_processing' | 'router_queued'>;
-      attentionCtx?: AttentionContext;
-      batch?: PresentBatch;
-    } = {},
-  ) {
-    const loginId = (task as { login_id?: string | null }).login_id;
-    const leadId = task.lead_id ?? null;
-    const leadName = leadId === null
-      ? null
-      : (leadNames ? (leadNames.get(leadId) ?? null) : (ledger.findLead(leadId)?.name ?? null));
-    const parsed = parseTaskPrefer((task as { prefer_json?: string | null }).prefer_json);
-    const prefer = parsed === null
-      ? null
-      : { login_ids: parsed.login_ids.map((id) => options.logins.get(id)?.name ?? '（已删除的登录）'), reason: parsed.reason };
-    // The stored pin is the ledger's; a page gets its projection (source, state, label) only.
-    const { source_json: _stored, target_labels_json: rawTargetLabels, thread_pinned: rawPinned, thread_archived_at: rawArchivedAt,
-      ...row } = task;
-    let targetLabels: string[] | undefined;
-    if (typeof rawTargetLabels === 'string' && rawTargetLabels.trim() !== '') {
-      try {
-        const parsedLabels = JSON.parse(rawTargetLabels);
-        if (Array.isArray(parsedLabels)) targetLabels = parsedLabels.filter((x): x is string => typeof x === 'string');
-      } catch { /* ignore malformed legacy json */ }
-    }
-    const resumable = batch?.resumableIds !== undefined
-      ? batch.resumableIds.has(task.id)
-      : ledger.isTaskResumable(task.id);
-    const threadPinned = Boolean(rawPinned);
-    const threadArchivedAt = rawArchivedAt ?? null;
-    const threadLifecycle = threadLifecycleOf(
-      {
-        state: task.state,
-        closed_at: (task as { closed_at?: string | null }).closed_at ?? null,
-        created_at: (task as { created_at?: string }).created_at,
-        thread_pinned: threadPinned,
-        thread_archived_at: threadArchivedAt,
-      },
-      resumable,
-      Date.now(),
-      warmThreadTtlMs(),
-    );
-    const reviewGate = task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null;
-    const activeReviewId = task.state === 'ready' ? (ledger.activeReview(task.id)?.id ?? null) : null;
-    const attCtx = attentionCtx ?? (task.state === 'ready' ? buildAttentionContext() : undefined);
-    let acceptanceHandoff: 'router_processing' | 'router_queued' | 'owner' | null = null;
-    let attentionOwner: AttentionOwner = 'none';
-    if (task.state === 'waiting_person' || task.state === 'held') {
-      attentionOwner = 'owner';
-    } else if (task.state === 'ready') {
-      if (reviewGate?.kind === 'in_review') {
-        attentionOwner = 'none';
-      } else if (reviewGate?.kind === 'review_held') {
-        attentionOwner = 'owner';
-        acceptanceHandoff = 'owner';
-      } else {
-        const inFlight = (handoffs ?? attCtx?.handoffs)?.get(task.id);
-        const delegated = attCtx ? attCtx.isDelegatedReady(task) : false;
-        if (delegated) {
-          attentionOwner = leadId ? 'lead' : 'router';
-          acceptanceHandoff = inFlight ?? 'router_queued';
-        } else {
-          attentionOwner = 'owner';
-          acceptanceHandoff = 'owner';
-        }
-      }
-    }
-    const displayBucket: TaskBucket = taskBucketOf({
-      state: task.state,
-      summary: task.summary ?? null,
-      review_gate: reviewGate,
-      active_review: activeReviewId,
-      attention_owner: attentionOwner,
-      acceptance_handoff: acceptanceHandoff,
-    });
-    const shown = {
-      ...row,
-      lead_name: leadName,
-      ...(batch?.sourceViews?.get(task.id) ?? ledger.taskSourceView(task)),
-      ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
-      assignment: assignmentOf(task, batch),
-      resumable,
-      thread_pinned: threadPinned,
-      thread_archived_at: threadArchivedAt,
-      thread_lifecycle: threadLifecycle,
-      review_gate: reviewGate,
-      attention_owner: attentionOwner,
-      display_bucket: displayBucket,
-      ...(task.state === 'ready' ? {
-        accept_blocked: reviewGate?.message ?? null,
-        active_review: activeReviewId,
-        acceptance_handoff: acceptanceHandoff,
-      } : {}),
-      ...(loginId === undefined ? {} : { login_name: loginId === null ? null : options.logins.get(loginId)?.name ?? '（已删除的登录）' }),
-      ...(withPrefer ? { prefer } : {}),
-    };
-    if (task.state !== 'queued' && task.state !== 'needs_verification') return shown;
-    const waiting = options.taskWait?.(ledger.getTask(task.id)) ?? null;
-    if (task.state === 'queued') return waiting ? { ...shown, waiting } : shown;
-    const run = batch?.activeRuns ? batch.activeRuns.get(task.id) : ledger.listActiveRunsMeta().find((active) => active.task_id === task.id);
-    const since = run && (unreachableSince(run) ?? unconfirmedSince(run));
-    return {
-      ...shown,
-      lost: {
-        since: since ?? null,
-        eligible_at: since ? new Date(Date.parse(since) + options.lostGraceMs()).toISOString() : null,
-        stopping: run !== undefined && unknownFrom(run) === 'stopping',
-        blocked: continuationBlock(task.id, waiting !== null),
-        waiting,
-        missing_login: run !== undefined && loginMissing(run) ? run.login_name : null,
-        unverifiable: (run && unverifiableReason(run)) ?? null,
-      },
-    };
-  }
 
   // These routes serve this machine's own processes, whatever address the service is
   // bound to. Checked before the token: from anywhere else there is nothing to discuss.
@@ -1697,53 +1013,7 @@ export function createHttp(options: HttpOptions) {
     });
   }
 
-  function hydrateMessages(messages: readonly MessageRow[]): (MessageRow & { turn_message_id?: string | null; attachments?: ProjectFileSummary[]; references?: ComposerReferences })[] {
-    const turns = ledger.confirmedTurnMessageIds(messages);
-    const byProject = new Map<string, Set<string>>();
-    const parsed = messages.map((msg) => {
-      const ids = parseAttachmentIds(msg.attachments_json);
-      if (ids.length > 0 && msg.project_id !== null) {
-        let set = byProject.get(msg.project_id);
-        if (!set) {
-          set = new Set();
-          byProject.set(msg.project_id, set);
-        }
-        for (const id of ids) set.add(id);
-      }
-      return { msg, ids };
-    });
-    const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
-    for (const [projectId, idSet] of byProject) {
-      const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
-      filesByProject.set(projectId, new Map(rows.map((row) => [row.id, fileSummaryWithAvailability(row, requireDataDir())])));
-    }
-    return parsed.map(({ msg, ids }) => {
-      const files = ids.length > 0 && msg.project_id !== null
-        ? filesByProject.get(msg.project_id)
-        : undefined;
-      const { payload: extra } = messagePayloadOf(msg.attachments_json, files);
-      const isInbound = msg.direction === 'in';
-      if (!isInbound && Object.keys(extra).length === 0) return msg;
-      return {
-        ...msg,
-        ...(isInbound ? { turn_message_id: turns.get(msg.id) ?? null } : {}),
-        ...extra,
-      };
-    });
-  }
-
-  function attachmentDisposition(name: string): string {
-    const ascii = name.replace(/[^A-Za-z0-9._ -]+/g, '_');
-    const fallback = artifactNameIsUsable(ascii) ? ascii : 'download';
-    const encoded = encodeURIComponent(name.toWellFormed()).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
-    return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
-  }
-
-  function listProjectFiles(response: ServerResponse, projectId: string): void {
-    ledger.getProject(projectId);
-    const files = ledger.listProjectFiles(projectId).map(row => fileSummaryWithAvailability(row, requireDataDir()));
-    sendJson(response, 200, { files });
-  }
+  const { hydrateMessages, listProjectFiles, getProjectFileRaw, getProjectFilePreview } = createFileViews(ledger, requireDataDir);
 
   async function uploadProjectFile(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('上传项目文件');
@@ -1850,59 +1120,6 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 201, { file: toProjectFileSummary(row) });
   }
 
-  function getProjectFileRaw(request: IncomingMessage, response: ServerResponse, projectId: string, fileId: string, url: URL): void {
-    ledger.getProject(projectId);
-    const file = ledger.getProjectFile(projectId, fileId);
-    if (!file) throw new HttpError(404, '项目文件不存在');
-    const dataDir = requireDataDir();
-    const etag = `"${file.sha256}"`;
-    const ifNoneMatch = request.headers['if-none-match'];
-    const matchesEtag = typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((tag) => tag.trim() === etag || tag.trim() === `W/${etag}`);
-    if (matchesEtag) {
-      if (fileBytesMissing(dataDir, file)) throw new HttpError(404, '项目文件内容缺失');
-      response.writeHead(304, {
-        'Content-Security-Policy': RAW_FILE_POLICY,
-        'Cache-Control': 'private, no-cache',
-        ETag: etag,
-      });
-      response.end();
-      return;
-    }
-    const bytes = readProjectFileBytes(dataDir, projectId, file.id);
-    if (bytes === null) throw new HttpError(404, '项目文件内容缺失');
-    const forceDownload = url.searchParams.get('download') === '1';
-    const headers: Record<string, string> = {
-      'Content-Type': file.mime,
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': RAW_FILE_POLICY,
-      'Cache-Control': 'private, no-cache',
-      ETag: etag,
-    };
-    if (forceDownload || !SAFE_INLINE_MIMES.has(file.mime)) {
-      headers['Content-Disposition'] = attachmentDisposition(file.name);
-    }
-    response.writeHead(200, headers);
-    response.end(bytes);
-  }
-
-  function getProjectFilePreview(response: ServerResponse, projectId: string, fileId: string, url: URL): void {
-    ledger.getProject(projectId);
-    const file = ledger.getProjectFile(projectId, fileId);
-    if (!file) throw new HttpError(404, '项目文件不存在');
-    if (!isPreviewableArtifactMime(file.mime)) throw new HttpError(400, '该文件类型不支持沙箱预览');
-    const bytes = readProjectFileBytes(requireDataDir(), projectId, file.id);
-    if (bytes === null) throw new HttpError(404, '项目文件内容缺失');
-    const themeParam = url.searchParams.get('theme');
-    const themeHint = themeParam === 'light' || themeParam === 'dark' ? themeParam : undefined;
-    const html = buildSandboxedPreviewHtml(bytes.toString('utf8'), file.mime, file.name, themeHint);
-    response.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-      'Content-Security-Policy': ARTIFACT_PREVIEW_POLICY,
-    });
-    response.end(html);
-  }
 
   function pinProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
     requireSteady('固定为项目文件');
@@ -2238,188 +1455,6 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { status: 'closed' });
   }
 
-  // The four narrow columns are the storage behind the usage report and a task card's executor,
-  // not a second report of the round: they are left out of this answer so that the ledger learning
-  // to file a run without reading its snapshot (schema v65) changes no response body.
-  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>) {
-    const executorId = executorOf(snapshot_json) ?? null;
-    return {
-      ...run,
-      executor: executorId,
-      resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
-      placed_by: options.ledger.placementOf(run.id) ?? null,
-      receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
-      report_files: reportFilesOf(run, ledger.runReport(run.id)),
-      error: runErrorView(run, (id) => options.logins.get(id)?.name),
-    };
-  }
-
-  function runMetaView(run: RunMetaRow, batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>) {
-    const runLogin = run.login_id ? batch.loginsById?.get(run.login_id) : undefined;
-    return {
-      ...run,
-      executor: runLogin?.executor ?? batch.runExecutors?.get(run.id) ?? null,
-      placed_by: batch.placements?.get(run.id) ?? null,
-      receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
-      report_files: reportFilesOf(run, reports.get(run.id)),
-      error: runErrorView(run, id => batch.loginsById?.has(id) ? batch.loginsById.get(id)?.name : options.logins.get(id)?.name),
-    };
-  }
-
-  // Review on a Task's page (roles-and-tiers.md): for a review, what it is bound to
-  // and what it concluded; for any Task, the reviews of it, why it cannot be accepted yet,
-  // and the times a rejection moved it up a tier. All as the ledger holds it.
-  function reviewView(task: ReturnType<Ledger['getTask']>) {
-    const verdictOf = (row: ReturnType<Ledger['getTask']>): VerdictRecord | null => (row.verdict_json === null ? null : JSON.parse(row.verdict_json));
-    const binding = parseReviewOf(task.review_of_json);
-    const reviewed = binding === null ? null : ledger.getTask(binding.task_id);
-    return {
-      of: binding === null ? null : { ...binding, reviewed_title: reviewed!.title, reviewed_state: reviewed!.state },
-      verdict: verdictOf(task),
-      reviews: ledger.reviewsOf(task.id).map((review) => ({ id: review.id, title: review.title, state: review.state, reason: review.reason, verdict: verdictOf(review) })),
-      // What the round that made the current product ran as asks, not what the Task is now.
-      needs_review: ledger.currentProduct(task.id).needsReview,
-      blocked: task.state === 'ready' ? ledger.reviewGate(task.id) : null,
-      gate: task.state === 'ready' ? ledger.reviewGateInfo(task.id) : null,
-      escalations: ledger.listChanges({ taskId: task.id }).filter(({ action }) => action === 'task.escalate')
-        .map(({ at, detail_json }) => ({ at, ...(JSON.parse(detail_json ?? '{}') as { review_task_id: string; from: string; to: string }) })),
-    };
-  }
-
-  function taskDeliverables(task: TaskRow, runs: readonly RunRow[]): ProjectFileSummary[] {
-    if (!task.project_id) return [];
-    return ledger
-      .listProjectFiles(task.project_id)
-      .filter(workerDeliverableMatcher([task.id], runs.map(run => run.id)))
-      .map(toProjectFileSummary);
-  }
-
-  function dispatchInfoOf(task: TaskRow, runs: readonly RunRow[]): {
-    latest_login: string | null;
-    latest_machine: string | null;
-    failover_note: string | null;
-  } {
-    const latestRun = runs.at(-1);
-    const loginDisplay = (run: RunRow | undefined): string | null => {
-      if (!run) return null;
-      if (run.login_name) return run.login_name;
-      if (run.login_id) return options.logins.get(run.login_id)?.name ?? run.login_id;
-      return null;
-    };
-    const isQuotaRun = (run: RunRow): boolean => {
-      if (run.exit_kind === 'quota') return true;
-      if (run.error_json) {
-        try {
-          const parsed = JSON.parse(run.error_json) as { quota?: unknown; reason?: unknown };
-          if (parsed?.quota) return true;
-          if (typeof parsed?.reason === 'string' && /quota|rate.?limit|额度|限流|429/i.test(parsed.reason)) return true;
-        } catch {
-          // ignore malformed json
-        }
-      }
-      return false;
-    };
-    const loginKey = (run: RunRow): string | null => run.login_id ?? run.login_name ?? null;
-
-    const latest_login = loginDisplay(latestRun);
-    const latest_machine = latestRun?.machine_id ?? (latestRun?.host ? latestRun.host : null);
-    let failover_note: string | null = null;
-
-    if (latestRun) {
-      if (isQuotaRun(latestRun) && task.state !== 'done' && task.state !== 'abandoned') {
-        const oldName = loginDisplay(latestRun) ?? '当前账号';
-        failover_note = `上一轮因账号 ${oldName} 触达额度上限，正在等待额度恢复或切换可用账号`;
-      } else if (runs.length >= 2) {
-        const prevQuotaRun = runs.slice(0, -1).findLast(isQuotaRun);
-        if (prevQuotaRun) {
-          const oldKey = loginKey(prevQuotaRun);
-          const newKey = loginKey(latestRun);
-          if (oldKey !== null && newKey !== null && oldKey !== newKey) {
-            const oldName = loginDisplay(prevQuotaRun) ?? oldKey;
-            const newName = loginDisplay(latestRun) ?? newKey;
-            failover_note = `上一轮因账号 ${oldName} 触达额度上限，已自动切换至 ${newName} 继续执行`;
-          }
-        }
-      }
-    }
-    return { latest_login, latest_machine, failover_note };
-  }
-
-  function taskPage(taskId: string): unknown {
-    const task = ledger.getTask(taskId);
-    const runs = ledger.listRuns(taskId);
-    // One reading of the ledger serves the Task, its root work and every direct child: the
-    // summaries and the child list used to re-read every Task once per row.
-    const all = ledger.listTasks();
-    const byId = new Map(all.map((row) => [row.id, row]));
-    let work = task;
-    while (work.parent_id !== null) work = byId.get(work.parent_id) ?? ledger.getTask(work.parent_id);
-    const leadNames = ledger.leadNamesById();
-    const attentionCtx = buildAttentionContext(all);
-    const { handoffs } = attentionCtx;
-    const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
-    const routerStatus = session.status() as {
-      turn?: string | null;
-      resting_until?: string | null;
-      projects?: { project_id: string; lead_id?: string | null; turn?: string | null; resting_until?: string | null }[];
-    };
-    const scopeLeadId = task.lead_id ?? null;
-    const projectRouter = task.project_id === null
-      ? undefined
-      : routerStatus.projects?.find((each) => each.project_id === task.project_id && (each.lead_id ?? null) === scopeLeadId);
-    const leadAccount = scopeLeadId ? (ledger.findLead(scopeLeadId)?.router_account ?? null) : null;
-    const projectAccount = task.project_id === null ? null : (leadAccount ?? ledger.getProject(task.project_id).router_account);
-    const fallbackRestingMs = projectAccount ? restingUntil(ledger.loginState(projectAccount), Date.now()) : undefined;
-    const resting_until = projectRouter?.resting_until
-      ?? routerStatus.resting_until
-      ?? (fallbackRestingMs !== undefined ? new Date(fallbackRestingMs).toISOString() : null);
-    const activeRev = task.state === 'ready' ? ledger.activeReview(task.id) : null;
-    const taskSum = summarize(task.id);
-    const workSum = summarize(work.id);
-    const childrenRows = all.filter(({ parent_id }) => parent_id === taskId);
-    const family = [task, work, ...childrenRows];
-    const childLatestMeta = ledger.latestRunsMeta(family.map(row => row.id));
-    const childBatch = batchPresentContext(family, childLatestMeta);
-    const reports = ledger.reportsOfRuns(childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []));
-    return {
-      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
-      review: reviewView(task),
-      landable: landableOf(ledger, task),
-      dispatch_info: dispatchInfoOf(task, runs),
-      automation: {
-        router_busy: Boolean(projectRouter?.turn ?? (task.project_id === null ? routerStatus.turn : null)),
-        resting_until,
-        active_review_id: activeRev?.id ?? null,
-        active_review_state: activeRev?.state ?? null,
-      },
-      summary: taskSum,
-      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: workSum },
-      children: childrenRows.map((child) => {
-        const childSum = summarize(child.id);
-        const latestMeta = childLatestMeta.get(child.id);
-        return {
-          ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }),
-          summary: childSum,
-          latest_run: latestMeta ? runMetaView(latestMeta, childBatch, reports) : null,
-        };
-      }),
-      runs: runs.map(runView),
-      inputs: ledger.listInputs(taskId),
-      releases: releaseView(task, runs),
-      deliverables: taskDeliverables(task, runs),
-      approvals: ledger.listApprovals(taskId).map((approval) => ({
-        ...approval,
-        default_answers: approval.default_answers_json === null ? null : JSON.parse(approval.default_answers_json),
-        questions: JSON.parse(approval.questions_json),
-        answers: approval.answers_json === null ? null : JSON.parse(approval.answers_json),
-        prior_answers: approval.prior_answers_json === null ? null : JSON.parse(approval.prior_answers_json),
-        action: approval.action_json ? JSON.parse(approval.action_json) : null,
-        reviewed_at: approval.reviewed_at ?? null,
-        reviewed_by: approval.reviewed_by ?? null,
-        next_step: approval.next_step ?? null,
-      })),
-    };
-  }
 
   function overview(): unknown {
     const archived = archivedProjectIds();
@@ -6102,64 +5137,6 @@ export function createHttp(options: HttpOptions) {
     if (!after && !before) markSeen(visitor.id);
   }
 
-  function listTasks({ request, response, url }: Asked): void {
-
-    const leadNames = ledger.leadNamesById();
-    if (url.searchParams.get('top') !== '1') {
-      const all = ledger.listTasks();
-      const attentionCtx = buildAttentionContext(all);
-      const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
-      const summaries = ledger.listTaskSummaries();
-      const batch = batchPresentContext(summaries);
-      sendJson(response, 200, {
-        tasks: summaries.map((task) => {
-          const sum = summarize(task.id);
-          return { ...present({ ...task, summary: sum }, { leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), summary: sum };
-        }),
-      });
-      return;
-    }
-    // The side column's listing, read again on every change: every open work plus up to
-    // `RECENT_ENDED` most recently ended works per project, together with true per-project
-    // ended totals and all descendants under the returned works.
-    const { all, works, attentionCtx } = listWorks();
-    const shown = currentWorksPerProject(works);
-    const kids = descendants(all, shown);
-    const taskIds = [...shown.map((t) => t.id), ...kids.map((t) => t.id)];
-    const spansByTask = ledger.listRunSpans(taskIds);
-    // `?view=summary`: the rail's own projection (a capsule per work), optionally narrowed to
-    // one project and lead. The default answer is every field it always had.
-    if (url.searchParams.get('view') === 'summary') {
-      const project = url.searchParams.get('project');
-      const rawLead = url.searchParams.get('lead');
-      const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
-      const matches = (task: { project_id: string | null; lead_id?: string | null }): boolean =>
-        (project === null || task.project_id === project)
-        && (leadId === undefined || (task.lead_id ?? null) === leadId);
-      const capsule = (task: { id: string; title: string; state: string; project_id: string | null; lead_id?: string | null; summary?: WorkSummary }) => ({
-        id: task.id,
-        title: task.title,
-        state: task.state,
-        project_id: task.project_id,
-        lead_id: task.lead_id ?? null,
-        summary: task.summary ?? null,
-        run_spans: spansByTask.get(task.id) ?? [],
-      });
-      const visible = shown.filter(matches);
-      sendJson(response, 200, {
-        tasks: visible.map(capsule),
-        children: kids.filter(matches).map(capsule),
-        ended_counts: endedCountsByProject(works),
-      });
-      return;
-    }
-    const batch = batchPresentContext([...shown, ...kids]);
-    sendJson(response, 200, {
-      tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
-      children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
-      ended_counts: endedCountsByProject(works),
-    });
-  }
 
   // Ended works, the most recently ended first, a page at a time: by project, optional lead,
   // and by words in the title or the work's id.
