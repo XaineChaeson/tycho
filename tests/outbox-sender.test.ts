@@ -269,3 +269,24 @@ test('the limit for giving up is read at each failure, so a change reaches rows 
   f.force(`UPDATE outbox SET next_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`, row.id);
   await until(() => stateOf(row.id).state === 'given_up', '按新时限放弃');
 });
+
+test('multi-channel delivery settles each channel independently when one is uncertain and the other succeeds', async (t) => {
+  let wecomCalls = 0;
+  let weixinCalls = 0;
+  const { f, sender, stateOf } = setup(t, {
+    wecom: async () => {
+      wecomCalls += 1;
+      throw new DeliveryUncertainError('gateway connection dropped mid-response');
+    },
+    weixin: async () => {
+      weixinCalls += 1;
+    },
+  });
+  const rowWecom = f.ledger.outbox.enqueue('wecom', 'markdown', { external_id: 'mc-ind-1', content: 'hi' });
+  const rowWeixin = f.ledger.outbox.enqueue('weixin', 'markdown', { external_id: 'mc-ind-1', content: 'hi' });
+  sender.start();
+  await until(() => stateOf(rowWecom.id).state === 'given_up' && stateOf(rowWeixin.id).state === 'sent', '多渠道各自结算');
+  await sleep(30);
+  assert.equal(wecomCalls, 1, 'uncertain wecom row must not retry');
+  assert.equal(weixinCalls, 1, 'succeeded weixin row must not resend');
+});

@@ -76,9 +76,17 @@ import { IN_SIGHT } from './messages.ts';
 import type { ApprovalCard, ApprovalRow as FullApprovalRow, DecisionMode, InputRow, LoginMode, ProjectRow } from './messages.ts';
 export type { DecisionMode } from './messages.ts';
 import { bindingKey, PENDING_MACHINE_UID, defaultSource, parseSources, snapshotSourceOf, sourceLabel, taskSourceState, type Delivery, type ReviewedCommit, type SnapshotSource, type Source, type SourceView, type TaskSource, type TaskSourceState, type TaskSourceView } from '../shared/sources.ts';
-import { createOutbox } from './outbox.ts';
+import { createOutbox, type OutboxRow } from './outbox.ts';
 import { createFrontDesk } from './front-desk.ts';
-import { createPushes, DAILY_BRIEF_KEY, DEFAULT_PUSH_POLICY, PUSH_LEVELS, type BriefMark, type PushPolicy } from './pushes.ts';
+import {
+  createPushes,
+  DAILY_BRIEF_KEY,
+  parseClockMinute,
+  PUSH_LEVELS,
+  type BriefMark,
+  type NotificationFacade,
+  type PushPolicy,
+} from './pushes.ts';
 import { inForce, dispatchOrderKey, hostDefaultTiersOf, SETTINGS, type SettingKey, type SettingValue } from './settings.ts';
 import { parseInstant } from './schedule.ts';
 import { createTriggers, DEFAULT_TRIGGER_POLICY, type TriggerPolicy } from './triggers.ts';
@@ -1436,7 +1444,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const db = new Db(path, options.readOnly ?? false, hooks, options);
   const degraded = createDegraded(db, join(dirname(path), 'degraded.log'));
-  const outbox = createOutbox(db, degraded, { beforeMarkSent: () => options.testHooks?.beforeOutboxMarkSent?.(db) });
+  const outbox = createOutbox(db, degraded, {
+    beforeMarkSent: () => options.testHooks?.beforeOutboxMarkSent?.(db),
+    beforeRetry: (row) => pushes.beforeOutboxRetry(row),
+    onSettled: (row, outcome) => pushes.onOutboxSettled(row, outcome),
+  });
   let channels = new Set(['console', NOTICE_CHANNEL]);
 
   const { write } = degraded;
@@ -1471,7 +1483,24 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
   // What reaches the owner is decided by the event's kind (project-sessions §2.1): a result may
   // wait for its project's window, a waiting item is kept for its reminders.
-  function noticeDestinations(channel: string, payload: unknown): { channel: string; payload: unknown }[] {
+  function noticeDestinations(
+    channel: string,
+    payload: unknown,
+    explicitChannels?: readonly string[],
+  ): { channel: string; payload: unknown }[] {
+    if (explicitChannels !== undefined) {
+      const targets = options.noticeTargets?.() ?? [];
+      const out: { channel: string; payload: unknown }[] = [];
+      for (const each of new Set(explicitChannels)) {
+        if (!channels.has(each)) continue;
+        const targetMatch = targets.find((dest) => dest.channel === each);
+        const withTarget = targetMatch && !(payload as { target?: unknown } | null)?.target
+          ? { ...(payload as object), target: targetMatch.target }
+          : payload;
+        out.push({ channel: each, payload: withTarget });
+      }
+      return out;
+    }
     const destinations = channels.has(channel) ? [{ channel, payload }] : [];
     // Explicit chat replies stay in that chat; only owner-directed business notices fan out.
     if (channel === NOTICE_CHANNEL && !(payload as { target?: unknown } | null)?.target) {
@@ -1481,8 +1510,33 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     }
     return destinations;
   }
-  function enqueueNoticeOutbox(channel: string, kind: string, payload: unknown): void {
-    for (const destination of noticeDestinations(channel, payload)) outbox.enqueue(destination.channel, kind, destination.payload);
+  function enqueueNoticeOutbox(
+    channel: string,
+    kind: string,
+    payload: unknown,
+    explicitChannels?: readonly string[],
+  ): OutboxRow[] {
+    const queued: OutboxRow[] = [];
+    for (const destination of noticeDestinations(channel, payload, explicitChannels)) {
+      queued.push(outbox.enqueue(destination.channel, kind, destination.payload));
+    }
+    return queued;
+  }
+  function tunedPushPolicy(): PushPolicy {
+    return {
+      remindMs: tuned('push.remindMs'),
+      remindMax: tuned('push.remindMax'),
+      resultWindowMs: tuned('push.resultWindowMs'),
+      digestWindowMs: tuned('push.digestWindowMs'),
+      quietHours: tuned('push.quietHoursEnabled')
+        ? {
+            startMinute: parseClockMinute(tuned('push.quietHoursStart')),
+            endMinute: parseClockMinute(tuned('push.quietHoursEnd')),
+          }
+        : null,
+      utcOffsetMinutes: tuned('push.quietHoursUtcOffsetMinutes'),
+      allowUrgentBypass: tuned('push.quietHoursAllowUrgentBypass'),
+    };
   }
   const policy = createLedgerPolicy(db, {
     clock: options.clock,
@@ -1511,8 +1565,22 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
   });
   const pushes = createPushes(db, {
-    enqueue: (kind, payload) => enqueueNoticeOutbox(NOTICE_CHANNEL, kind, payload),
-    policy: options.pushPolicy ?? (() => DEFAULT_PUSH_POLICY),
+    enqueue: (kind, payload, explicitChannels) => enqueueNoticeOutbox(NOTICE_CHANNEL, kind, payload, explicitChannels),
+    hasDestinations: (explicitChannels) => noticeDestinations(NOTICE_CHANNEL, {}, explicitChannels).length > 0,
+    clock: options.clock,
+    policy: () => {
+      const live = tunedPushPolicy();
+      if (!options.pushPolicy) return live;
+      const custom = options.pushPolicy();
+      return {
+        ...live,
+        ...custom,
+        quietHours: 'quietHours' in custom ? custom.quietHours : live.quietHours,
+        utcOffsetMinutes: custom.utcOffsetMinutes !== undefined ? custom.utcOffsetMinutes : live.utcOffsetMinutes,
+        allowUrgentBypass: custom.allowUrgentBypass !== undefined ? custom.allowUrgentBypass : live.allowUrgentBypass,
+        digestWindowMs: custom.digestWindowMs !== undefined ? custom.digestWindowMs : live.digestWindowMs,
+      };
+    },
     // Bound late: the triggers are made below.
     triggerProblem: (payload) => triggers.problemHolds({
       ...(typeof payload.trigger_id === 'string' ? { trigger_id: payload.trigger_id } : {}),
@@ -1534,17 +1602,27 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return peek !== null && peek.state === 'open' && peek.generation === payload.generation;
     },
   });
+  const notifications: NotificationFacade = {
+    enqueue: (input) => write(() => pushes.notifications.enqueue(input)),
+    commitDigestBatch: (input) => write(() => pushes.notifications.commitDigestBatch(input)),
+    reconcileBatch: (batchKey, input, ctx) => write(() => pushes.notifications.reconcileBatch(batchKey, input, ctx)),
+    get: (id) => pushes.notifications.get(id),
+    findByDedupeKey: (dedupeKey) => pushes.notifications.findByDedupeKey(dedupeKey),
+    list: (filter) => pushes.notifications.list(filter),
+    getBatch: (batchKey) => pushes.notifications.getBatch(batchKey),
+    listBatches: (filter) => pushes.notifications.listBatches(filter),
+    getBreakerEpoch: (scopeKey, breakerEpoch) => pushes.notifications.getBreakerEpoch(scopeKey, breakerEpoch),
+    listSuppressions: () => pushes.notifications.listSuppressions(),
+    classify: (event, policyOverride) => pushes.notifications.classify(event, policyOverride),
+  };
   function enqueueNotification(channel: string, kind: string, payload: unknown): void {
     if (noticeDestinations(channel, payload).length === 0) return;
     write(() => {
-      const level = channel === NOTICE_CHANNEL ? PUSH_LEVELS[kind] : undefined;
-      const keyed = payload as { external_id: string } & Record<string, unknown>;
-      if (level === 'result') {
-        pushes.result(kind, keyed);
+      if (channel === NOTICE_CHANNEL && PUSH_LEVELS[kind] !== undefined) {
+        pushes.enqueueLegacy(kind, payload as { external_id?: string } & Record<string, unknown>);
         return;
       }
       enqueueNoticeOutbox(channel, kind, payload);
-      if (level === 'wait') pushes.waiting(kind, keyed);
     });
   }
   // A trigger message taken leaves room in its project's trigger queue (docs/design/triggers.md §8).
@@ -4013,6 +4091,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(`DELETE FROM machine_invite WHERE project_id = ?`, projectId);
       }
       db.run('DELETE FROM push WHERE project_id = ?', projectId);
+      db.run('DELETE FROM notification_batch WHERE recipient_key = ?', `owner:project:${projectId}`);
       const taskSet = new Set(taskIds);
       const runSet = new Set(runIds);
       const messageSet = new Set(messageIds);
@@ -4025,6 +4104,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (typeof payload.message_id === 'string' && messageSet.has(payload.message_id)) return true;
         if (typeof payload.approval_id === 'string' && approvalSet.has(payload.approval_id)) return true;
         if (payload.payload && typeof payload.payload === 'object' && referencesDeleted(payload.payload as Record<string, unknown>)) return true;
+        if (Array.isArray(payload.items) && payload.items.some((item) => referencesDeleted(item as Record<string, unknown>))) return true;
         return false;
       };
       const orphanOutboxIds: string[] = [];
@@ -4857,8 +4937,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     expiryReminders(now: Date = new Date()): void {
       write(() => {
         for (const account of expiringAccountsOf(now)) {
+          const externalId = `account-expiry:${account.id}:${account.credentialAt}`;
+          if (db.get('SELECT 1 FROM push WHERE key = ?', externalId)) continue;
           enqueueNotification(NOTICE_CHANNEL, 'account_expiry', {
-            external_id: `account-expiry:${account.id}:${account.credentialAt}`,
+            external_id: externalId,
             account_id: account.id,
             account_name: account.name,
             credential_at: account.credentialAt,
@@ -5122,15 +5204,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
 
     outbox,
+    notifications,
     enqueueNotification,
 
     setChannels(enabled: readonly string[]): void {
       const next = new Set(enabled);
       write(() => {
-        const disabled = db.all<{ id: string; channel: string }>(`SELECT id, channel FROM outbox WHERE state = 'pending'`)
+        const disabled = db.all<OutboxRow>(`SELECT * FROM outbox WHERE state = 'pending' ORDER BY rowid`)
           .filter((row) => !next.has(row.channel));
         for (const row of disabled) {
           db.run(`UPDATE outbox SET state = 'given_up', error = '通道未启用' WHERE id = ?`, row.id);
+          const updated = db.get<OutboxRow>('SELECT * FROM outbox WHERE id = ?', row.id);
+          if (updated) pushes.onOutboxSettled(updated, 'disabled');
         }
         if (disabled.length) writeChange(db, 'outbox.disable_channels', { actor: 'service' }, {}, {
           outbox_ids: disabled.map((row) => row.id), channels: [...new Set(disabled.map((row) => row.channel))],

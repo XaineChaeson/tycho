@@ -543,6 +543,37 @@ export const SETTINGS = {
     help: '本机时间，24 小时制。服务在这个时刻没在运行，下次启动后补发一次。',
     default: '09:00',
   },
+  // ---- Logical notification routing & quiet-hours tunables (Wave 2D/2E-8) ----
+  'push.quietHoursEnabled': {
+    group: NOTICES, title: '启用夜间免打扰窗口', type: 'boolean', visibility: 'internal',
+    help: '开启后，免打扰时段内的非紧急中断通知降级进入汇总批次，窗口结束后统一发送；默认关闭。',
+    default: false,
+  },
+  'push.quietHoursStart': {
+    group: NOTICES, title: '免打扰开始时间', type: 'clock', visibility: 'internal',
+    help: '24 小时制 HH:MM（含起点），按显式 UTC 偏移换算本地分钟；开始时间大于结束时间表示跨午夜，与结束时间相同表示空窗口。',
+    default: '23:00',
+  },
+  'push.quietHoursEnd': {
+    group: NOTICES, title: '免打扰结束时间', type: 'clock', visibility: 'internal',
+    help: '24 小时制 HH:MM（不含终点），到达该时刻即恢复即时中断并放行积压汇总。',
+    default: '08:00',
+  },
+  'push.quietHoursUtcOffsetMinutes': {
+    group: NOTICES, title: '免打扰本地时区偏移（分钟）', type: 'integer', visibility: 'internal',
+    help: '相对 UTC 的显式东偏分钟数（如北京时间填 480，UTC 填 0），用于免打扰窗口换算，不隐式读取宿主机时区。',
+    default: 0, min: -1440, max: 1440,
+  },
+  'push.quietHoursAllowUrgentBypass': {
+    group: NOTICES, title: '允许紧急通知穿越免打扰窗口', type: 'boolean', visibility: 'internal',
+    help: '仅当本策略开启且事件自身显式声明 urgent 为真时，中断通知才允许在免打扰时段即时送出；默认关闭。',
+    default: false,
+  },
+  'push.digestWindowMs': {
+    group: NOTICES, title: '汇总通知合并窗口', type: 'duration', unit: 'minutes', visibility: 'internal',
+    help: '非即时汇总类通知在出站批次提交前的合并等待时长；填 0 表示在下一个推送扫描周期立即成批。',
+    default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
+  },
   'triggers.graceMs': {
     group: TRIGGERS, title: '定时触发容差窗口', type: 'duration', unit: 'seconds',
     help: '定时触发器的时刻到了之后，服务在这段时间内受理就算准时；过了这段时间才受理（比如服务停着、电脑时钟往前跳了），就按触发器的“错过怎么办”处理。调大容得下更慢的扫描，调小更早把迟到当作错过。',

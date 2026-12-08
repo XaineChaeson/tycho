@@ -267,3 +267,25 @@ test('forceResend revives a given-up item with an incremented force_resend_seq a
 
   assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'outbox.force_resend'`).length, 2);
 });
+
+test('takeDue prioritizes blocking/interrupt rows ahead of digest batches, deduplicates by batch_key, and blocks retry on English uncertain errors', (t) => {
+  const f = fixture(t);
+  const digest = f.ledger.outbox.enqueue('wecom', 'results', { batch_key: 'b-prio-1', external_id: 'b-prio-1', items: [] });
+  assert.equal(
+    f.ledger.outbox.enqueue('wecom', 'results', { batch_key: 'b-prio-1', external_id: 'b-prio-1', items: [] }).id,
+    digest.id,
+    'same channel + batch_key deduplicates cleanly',
+  );
+  const normal = f.ledger.outbox.enqueue('wecom', 'markdown', { external_id: 'm-prio-1', content: '普通消息' });
+  const blocking = f.ledger.outbox.enqueue('wecom', 'approval', { external_id: 'ap-prio-1', approval_id: 'a1' });
+
+  assert.deepEqual(
+    f.ledger.outbox.takeDue().map((r) => r.id),
+    [blocking.id, normal.id, digest.id],
+    'blocking interrupt > normal operational message > digest batch',
+  );
+
+  // Even an English-only uncertain error is normalized and blocks ordinary retry.
+  f.ledger.outbox.markUncertain(normal.id, 'socket reset after write');
+  assert.throws(() => f.ledger.outbox.retry(normal.id, USER), InputError);
+});

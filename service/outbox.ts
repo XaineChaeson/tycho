@@ -8,6 +8,26 @@ import { ulid } from './ids.ts';
 // retry policy must not turn that uncertainty into another external side effect.
 export class DeliveryUncertainError extends Error {}
 
+const UNCERTAIN_ERROR_RE = /未确认|结果未知|uncertain|indeterminate|unknown/i;
+
+export function isUncertainOutboxError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && UNCERTAIN_ERROR_RE.test(error);
+}
+
+export function normalizeUncertainReason(reason: string): string {
+  const trimmed = reason.trim();
+  if (trimmed === '') return '发送结果未确认';
+  return UNCERTAIN_ERROR_RE.test(trimmed) ? trimmed : `发送结果未确认：${trimmed}`;
+}
+
+export type OutboxSettlementOutcome = 'sent' | 'failed' | 'unknown' | 'disabled';
+
+export interface OutboxHooks {
+  beforeMarkSent?: () => void;
+  beforeRetry?: (row: OutboxRow) => void;
+  onSettled?: (row: OutboxRow, outcome: OutboxSettlementOutcome) => void;
+}
+
 // How a failed notification is retried: the settings outbox.giveUpAfterMs,
 // outbox.retryFirstMs and outbox.retryMaxMs, as they stand at that failure.
 interface RetryPolicy {
@@ -34,7 +54,7 @@ function delayAfterFailure(tries: number, { firstDelayMs, maxDelayMs }: RetryPol
   return Math.min(firstDelayMs * 2 ** (tries - 1), Math.max(firstDelayMs, maxDelayMs));
 }
 
-export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent?: () => void } = {}) {
+export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}) {
   function load(id: string): OutboxRow {
     const row = db.get<OutboxRow>('SELECT * FROM outbox WHERE id = ?', id);
     if (!row) throw new InputError(`出站消息不存在：${id}`);
@@ -48,16 +68,23 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
   }
 
   return {
-    // A payload with an external_id names what it notifies about, once per channel,
-    // whatever state the first copy has reached by now.
+    // A payload with a batch_key names one digest batch per channel; otherwise an external_id
+    // names what it notifies about, once per channel, whatever state the first copy has reached.
     enqueue(channel: string, kind: string, payload: unknown): OutboxRow {
       return degraded.write(() => {
-        const key = (payload as { external_id?: unknown } | null)?.external_id;
-        if (typeof key === 'string') {
+        const record = payload as { batch_key?: unknown; external_id?: unknown } | null;
+        if (typeof record?.batch_key === 'string') {
+          const known = db.get<OutboxRow>(
+            `SELECT * FROM outbox WHERE channel = ? AND json_extract(payload_json, '$.batch_key') = ?`,
+            channel,
+            record.batch_key,
+          );
+          if (known) return known;
+        } else if (typeof record?.external_id === 'string') {
           const known = db.get<OutboxRow>(
             `SELECT * FROM outbox WHERE channel = ? AND json_extract(payload_json, '$.external_id') = ?`,
             channel,
-            key,
+            record.external_id,
           );
           if (known) return known;
         }
@@ -78,11 +105,29 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
     },
 
     // Taking an item licenses a send, and a send that cannot be recorded would
-    // be repeated, so this read is refused in degraded mode too.
+    // be repeated, so this read is refused in degraded mode too. Blocking / interrupt
+    // notifications take priority ahead of normal operational messages and digest batches.
     takeDue(now: Date = new Date()): OutboxRow[] {
       degraded.assertHealthy();
       return db.all<OutboxRow>(
-        `SELECT * FROM outbox WHERE state = 'pending' AND next_at <= ? ORDER BY next_at, rowid`,
+        `SELECT * FROM outbox
+         WHERE state = 'pending' AND next_at <= ?
+         ORDER BY
+           CASE
+             WHEN kind IN (
+               'approval', 'held', 'verify', 'breaker_open',
+               'account_credential_rejected', 'machine_login_refused',
+               'no_machine', 'trigger_problem', 'account_expiry'
+             ) OR (json_valid(payload_json) AND json_extract(payload_json, '$.delivery_tier') = 'interrupt') THEN 0
+             WHEN kind IN ('results', 'brief')
+               OR (json_valid(payload_json) AND (
+                 json_extract(payload_json, '$.batch_key') IS NOT NULL
+                 OR json_extract(payload_json, '$.delivery_tier') = 'digest'
+               )) THEN 2
+             ELSE 1
+           END ASC,
+           next_at ASC,
+           rowid ASC`,
         now.toISOString(),
       );
     },
@@ -98,9 +143,11 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
     // Called inside the transaction that seals a restored backup.
     giveUpPending(reason: string): number {
       return degraded.write(() => {
-        const { n } = db.get<{ n: number }>(`SELECT count(*) AS n FROM outbox WHERE state = 'pending'`)!;
+        const pending = db.all<{ id: string }>(`SELECT id FROM outbox WHERE state = 'pending' ORDER BY rowid`);
+        if (pending.length === 0) return 0;
         db.run(`UPDATE outbox SET state = 'given_up', error = ? WHERE state = 'pending'`, reason);
-        return n;
+        for (const { id } of pending) hooks.onSettled?.(load(id), 'failed');
+        return pending.length;
       });
     },
 
@@ -118,6 +165,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
         loadPending(id);
         hooks.beforeMarkSent?.();
         db.run(`UPDATE outbox SET state = 'sent', error = ?, first_failed_at = NULL WHERE id = ?`, note ?? null, id);
+        hooks.onSettled?.(load(id), 'sent');
       });
     },
 
@@ -128,6 +176,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
         const firstFailedAt = row.first_failed_at ?? now.toISOString();
         if (now.getTime() - new Date(firstFailedAt).getTime() >= retry.giveUpAfterMs) {
           db.run(`UPDATE outbox SET state = 'given_up', tries = ?, error = ? WHERE id = ?`, tries, error, id);
+          hooks.onSettled?.(load(id), 'failed');
           return;
         }
         const nextAt = new Date(now.getTime() + delayAfterFailure(tries, retry)).toISOString();
@@ -145,7 +194,15 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
     markUncertain(id: string, reason: string): void {
       degraded.write(() => {
         const row = loadPending(id);
-        db.run(`UPDATE outbox SET state = 'given_up', tries = ?, error = ?, first_failed_at = COALESCE(first_failed_at, ?) WHERE id = ?`, row.tries + 1, reason, nowIso(), id);
+        const normalized = normalizeUncertainReason(reason);
+        db.run(
+          `UPDATE outbox SET state = 'given_up', tries = ?, error = ?, first_failed_at = COALESCE(first_failed_at, ?) WHERE id = ?`,
+          row.tries + 1,
+          normalized,
+          nowIso(),
+          id,
+        );
+        hooks.onSettled?.(load(id), 'unknown');
       });
     },
 
@@ -156,15 +213,17 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
         if (row.state !== 'given_up') throw new InputError('只能确认已停止自动重试的通知，请先核对原聊天');
         db.run(`UPDATE outbox SET state = 'sent', error = '主人已确认收到' WHERE id = ?`, id);
         writeChange(db, 'outbox.confirm_received', ctx, {}, { outbox_id: id, kind: row.kind });
+        hooks.onSettled?.(load(id), 'sent');
       });
     },
 
     confirmAllReceived(ctx: Ctx): number {
       return degraded.write(() => {
-        const rows = db.all<{ id: string; kind: string }>(`SELECT id, kind FROM outbox WHERE state = 'given_up'`);
+        const rows = db.all<{ id: string; kind: string }>(`SELECT id, kind FROM outbox WHERE state = 'given_up' ORDER BY rowid`);
         if (rows.length === 0) return 0;
         db.run(`UPDATE outbox SET state = 'sent', error = '主人已确认收到' WHERE state = 'given_up'`);
         writeChange(db, 'outbox.confirm_all_received', ctx, {}, { count: rows.length });
+        for (const row of rows) hooks.onSettled?.(load(row.id), 'sent');
         return rows.length;
       });
     },
@@ -173,9 +232,10 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: { beforeMarkSent
       degraded.write(() => {
         const row = load(id);
         if (row.state === 'sent') throw new InputError(`出站消息 ${id} 已发送，不能重试`);
-        if (row.state === 'given_up' && typeof row.error === 'string' && /未确认|结果未知/.test(row.error)) {
+        if (row.state === 'given_up' && isUncertainOutboxError(row.error)) {
           throw new InputError('该通知送达结果未确认，不能走普通重试；请先在原聊天核对，再选择“已确认收到”或“强制补发”');
         }
+        hooks.beforeRetry?.(row);
         db.run(
           `UPDATE outbox SET state = 'pending', tries = 0, next_at = ?, error = NULL, first_failed_at = NULL WHERE id = ?`,
           nowIso(),
