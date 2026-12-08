@@ -1,4 +1,4 @@
-import { localeMap } from './i18n.ts';
+import { localeMap, t } from './i18n.ts';
 import type { NormalizedEvent } from './adapter-types.ts';
 import type { SseRouterStepPayload } from './contracts/sse.ts';
 
@@ -111,21 +111,25 @@ export function routerStepTitle(name: string, request: string | null): string {
   const args = stepArguments(request);
   if (name === 'create_task') {
     const title = typeof args.title === 'string' ? args.title.trim() : '';
-    return title === '' ? '派发任务' : `派发任务 · ${title}`;
+    return title === '' ? t('sh.trajectory.step.createTaskPlain') : t('sh.trajectory.step.createTask', { title });
   }
   if (name === 'read_wiki' || name === 'write_wiki') {
     const source = name === 'read_wiki' ? args.cite : args.path;
     const tail = typeof source === 'string' ? stepTail(source) : '';
-    const verb = name === 'read_wiki' ? '查阅 Wiki' : '更新 Wiki';
-    return tail === '' ? verb : `${verb} · ${tail}`;
+    const read = name === 'read_wiki';
+    if (tail === '') return read ? t('sh.trajectory.step.readWikiPlain') : t('sh.trajectory.step.writeWikiPlain');
+    return read ? t('sh.trajectory.step.readWiki', { tail }) : t('sh.trajectory.step.writeWiki', { tail });
   }
   for (const field of STEP_FIELDS) {
     const value = args[field];
     if (typeof value !== 'string' || value.trim() === '') continue;
     const text = value.trim();
-    return `调用 ${name} · ${text.length > STEP_FIELD_MAX ? `${text.slice(0, STEP_FIELD_MAX)}…` : text}`;
+    return t('sh.trajectory.step.call', {
+      name,
+      detail: text.length > STEP_FIELD_MAX ? `${text.slice(0, STEP_FIELD_MAX)}…` : text,
+    });
   }
-  return `调用 ${name}`;
+  return t('sh.trajectory.step.callPlain', { name });
 }
 
 // The `router_step` payload for one call, at its start or its end. `input` is the redacted

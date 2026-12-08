@@ -34,6 +34,14 @@
 
 对于开轮合并批次或回合内已确认吸收的实时插入（`steer`）消息，服务端统一基于最新有效 `message.take` 与 `processing` / `processed` 状态（校验同项目、同段、同分管及主消息状态）派生 `turn_message_id`，通过 `/api/messages`、`/api/projects/:id/conversation` 与 SSE `message` 事件共享；退队、拒收或超时 `unverified` 消息返回 `null`。控制台保持入站消息与审批卡原位，将同一回合的回复与任务卡锚定在当前页最后一条已确认可见输入之后；主消息滑出分页窗口但从属消息仍在页内时，`/api/messages` 的 `changes` 一并附带该回合主消息的提交记录。
 
+## 控制台怎么保持新
+
+账本每提交一笔带审计记录的事务，服务在事件流上发一条 `changed`，帧里只带这次提交碰到的域名（`domains`）和它落在哪个项目/分管（`project_id`、`lead_id`）：服务端在 200 毫秒的窗口里把域名取并集，只有窗口里每一笔都落在同一个项目/分管时才收窄作用域，说不清或不认识的一律退回空对象（整刷），绝不漏推。控制台按域名只重读在屏的那部分，空帧仍整刷；额度读取结束、总控停摆与重启结束也发这一条。
+
+总控与分管每调用一个工具，服务在写完 `router_call` 的开始行与结束行后各广播一条 `router_step`（`id` 就是 `router_call.id`，`input` 复用账本已脱敏且截到 4 KB 的请求，绝不带结果正文；开始帧附带本回合的步数 `turn_count`，结束帧按 `result_state` 标 `isError`）。步骤不写 `change` 表，「这一回合什么都没提交」的自动重试判定不变；`/api/messages` 与 `/api/messages/:id/changes` 的一次读取里同时带该回合的步骤摘要（只有步数、首末时间），**有步骤但没有 change 的回合也在里面**，没有调用的回合不带这个键。
+
+列表与详情各读各的，轻投影都是可选参数，不带就与原来逐字节一致：侧栏 `GET /api/projects?view=sidebar`（只有层级、归档态与活跃/待办计数，不读 11 张表的删除影响面）、工作线胶囊 `GET /api/tasks?top=1&view=summary`（可按 `project`/`lead` 收窄）、切分管前 `GET /api/projects/:id/conversation?meta_only=1`（只要分段元数据，不拉这一页正文）、文件抽屉 `GET /api/projects/:id/file-catalog`（顺带返回同口径的 `ephemeral_count`）。同一个请求里每个登录、每台机器、每个已删登录的回合 executor 各只读一次；有客户端在看的时候，任务状态的秒级比较只读 `id, state`，活跃回合数走 `COUNT(*)`。静态文本按 `Accept-Encoding` 走 brotli 或 gzip（按内容哈希在内存里缓存一份），原 URL、`Cache-Control`、安全头不变，字体与已压缩资源原样透传。
+
 ## 一项任务怎样通过验收
 
 一次性交付用 `create_task`。同一职责有后续工作时，负责人可在 `create_task` 或 `update_task` 传 `pin_thread: true` 置顶线程。下一次用 `continue_task` 把要求追加到原任务，原生会话可用时接着做，每轮给一份简明回执。`ready` 和 `done` 都能续接。置顶线程在恢复材料里排在普通可续接线程前面。
