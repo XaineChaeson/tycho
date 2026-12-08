@@ -1845,5 +1845,5 @@ test('隔离副本演练脚本：严格拒绝默认生产路径/TYCHO_DATA/在�
   const mdText = readFileSync(reportMdPath, 'utf8');
   assert.equal(jsonText.includes('SampleAlpha'), false, '脱敏报告不得泄露项目名');
   assert.equal(jsonText.includes(fakeHome), false, '脱敏报告不得泄露用户主目录路径');
-  assert.equal(mdText.includes('# Ledger v66 → v67 隔离副本演练报告（GO）'), true);
+  assert.equal(mdText.includes(`# Ledger v66 → v${SCHEMA_VERSION} 隔离副本演练报告（GO）`), true);
 });

@@ -3,7 +3,7 @@
 - 想在自己电脑 90 秒跑通 → [5 分钟快速上手](guide/quickstart.md)
 - 想部署在公网云服务器 24×7 串联多台电脑与手机 → [部署拓扑与公网云服务器](guide/remote-access.md)
 
-[在线文档站](https://xainechaeson.github.io/tycho/docs/) 对应 v0.2.62（账本 v60）。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
+[在线文档站](https://xainechaeson.github.io/tycho/docs/) 随主线发布。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
 
 在控制台打开「定时」可查看跨智能体的下次触发时间。进入「智能体 → 定时」可编辑规则、核对未来三次触发或立即唤醒预约任务。
 

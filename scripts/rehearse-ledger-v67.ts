@@ -684,7 +684,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     preStartup = collectStartupSummary(preConn);
   }
 
-  // ---- Execute REAL v66 → v67 upgrade in `<workdir>/upgrade/ledger.db` ----
+  // ---- Execute the real v66 → current upgrade in `<workdir>/upgrade/ledger.db` ----
   const tUpgradeStart = performance.now();
   const upgradedDb = new Db(upgradedPath, false, {}, { log: () => {}, ...stagingDbOpts });
   const totalUpgradeMs = Number((performance.now() - tUpgradeStart).toFixed(3));
@@ -715,7 +715,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     }
   }
 
-  // Build fresh v67 ledger for 100% isomorphism comparison.
+  // Build a fresh current ledger for 100% isomorphism comparison.
   const freshV67Path = join(freshDir, 'ledger.db');
   {
     const freshDb = new Db(freshV67Path, false, {}, { log: () => {} });
@@ -757,7 +757,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       title: '规模对账',
       status: errors.length === 0 ? 'pass' : 'fail',
       summary: errors.length === 0
-        ? `v66 ${v66Tables.length} 表（${totalBefore} 行）→ v67 ${v67Tables.length} 表（${totalAfter} 行），关闭旧确认卡 ${expectedRetiredApprovalIds.length} 张`
+        ? `v66 ${v66Tables.length} 表（${totalBefore} 行）→ v${SCHEMA_VERSION} ${v67Tables.length} 表（${totalAfter} 行），关闭旧确认卡 ${expectedRetiredApprovalIds.length} 张`
         : errors.join('；'),
       metrics: {
         v66_tables: v66Tables.length,
@@ -1647,7 +1647,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     gitRun(wikiRepo, ['commit', '-q', '-m', 'v66 converge']);
     const sha2 = gitRun(wikiRepo, ['rev-parse', 'HEAD']);
 
-    // Run on a clean fresh v67 DB inside `wiki-idempotency/` so any host-specific paths inside the
+    // Run on a clean fresh current DB inside `wiki-idempotency/` so any host-specific paths inside the
     // input copy's `wiki_vault` are never touched!
     const wDb = new Db(wikiDbPath, false, {}, { log: () => {} });
     wDb.run(
