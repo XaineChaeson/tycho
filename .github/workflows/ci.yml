@@ -58,13 +58,9 @@ jobs:
         run: |
           npm run check:arch
           npm run check:i18n
-          if [ -f scripts/check-oss-hygiene.ts ]; then
-            node scripts/check-oss-hygiene.ts
-          fi
+          node scripts/check-oss-hygiene.ts
           npm run docs:check
-          if [ -f scripts/gen-third-party-notices.ts ]; then
-            node scripts/gen-third-party-notices.ts --check
-          fi
+          node scripts/gen-third-party-notices.ts --check
 
       - name: Build Pages site and exercise the interactive demo seed
         if: github.event_name == 'pull_request'

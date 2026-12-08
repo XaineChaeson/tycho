@@ -37,13 +37,31 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 ```bash
 # Linux / macOS
-sha256sum -c SHA256SUMS && bash install.sh --from tycho.tar.gz
+(
+  set -eu
+  for file in install.sh tycho.tar.gz; do
+    line=$(awk -v file="$file" '$2 == file && length($1) == 64 {print; n++} END {if (n != 1) exit 1}' SHA256SUMS)
+    printf '%s\n' "$line" | shasum -a 256 -c -
+  done
+  bash install.sh --from tycho.tar.gz
+)
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash -Algorithm SHA256 tycho.tar.gz
+$ErrorActionPreference = 'Stop'
+$manifest = Get-Content -LiteralPath SHA256SUMS
+foreach ($file in 'install.ps1', 'tycho.tar.gz') {
+    $pattern = '^([0-9a-fA-F]{64})  ' + [regex]::Escape($file) + '$'
+    $rows = @($manifest | Where-Object { $_ -match $pattern })
+    if ($rows.Count -ne 1) { throw "清单缺项或重名：$file" }
+    $expected = [regex]::Match($rows[0], $pattern).Groups[1].Value
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
+        throw "摘要不符：$file"
+    }
+}
 powershell -ExecutionPolicy Bypass -File install.ps1 -From tycho.tar.gz
+exit $LASTEXITCODE
 ```
 
 </details>

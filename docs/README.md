@@ -12,7 +12,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [5 分钟快速上手](guide/quickstart.md) | 安装、登录控制台、接入本机节点到跑通首条任务 |
-| [部署拓扑与公网云服务器](guide/remote-access.md) | 公网 VPS + Nginx HTTPS、Tailscale、NAT 反向隧道（含 WSS `:443`） |
+| [部署拓扑与公网云服务器](guide/remote-access.md) | 可信通道初始化、专用反代端口、HTTPS 六位码放行、Tailscale、NAT 反向隧道（含 WSS `:443`） |
 | [核心架构与安全边界](guide/architecture.md) | SQLite 账本、项目总控、主动外连节点与真实信任边界 |
 | [账号池、档位与执行机器](guide/accounts-and-nodes.md) | 集中托管 vs 单机登录、轻量与标准档、P1/P2 路由派发、统一剩余额度与多机 CLI 升级 |
 | [扩展与插件开发指南](guide/extensibility.md) | 自定义 IM 双向签名协议、HMAC Webhook、额度探针插件与主题包 |

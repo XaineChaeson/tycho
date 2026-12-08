@@ -6,7 +6,7 @@
 
 在「收件箱」选择智能体，输入关键词，点「确认这几条」核对清单。确认后，仅清单中的通知记为已收到，其他智能体的通知继续待处理。在同一队列选中节点加入申请可核对机器并放行或拒绝。选中配置调优提案可先比较变更前后的值，再批准或拒绝。
 
-在「派发态势」点「暂停全站派发」后，正在运行的任务继续执行。可用起止日期查找历史任务，列表中可展开子任务。切换到时间线后日期保留，点执行段即可打开该轮详情。要调整定时或事件规则，进入该智能体的「设置 → 自动化与触发器」。完成核对后点「恢复全站派发」。
+在「派发态势」点「暂停全站派发」后，正在运行的任务继续执行。可用起止日期查找历史任务，列表中可展开子任务。切换到时间线后日期保留，点执行段即可打开该轮详情。要调整定时或事件规则，打开该智能体的「定时」页签。完成核对后点「恢复全站派发」。
 
 未归属来件需要先选目标智能体。批量指派前，核对目标名称和当前筛选出的数量。切换筛选后，已移出清单的来件会关闭详情。
 
@@ -214,7 +214,7 @@ v67 是原地增量升级（`setting.schema_version = 67`、`PRAGMA user_version
 
 **与 `tycho wiki migrate-v66` 及项目移交的边界：**
 
-- 在 v67 账本上运行 `tycho wiki migrate-v66` 仍会按 `wiki_commit` 核实并补齐未完成的 Wiki 页面索引与发布指针收敛；全部已到位时零写入并返回 `already_migrated`（`schema_version: "67"`）；遇到高于当前程序支持的未知未来版本（`> 67`）会明确拒绝并退出 1。
+- 在 v67 账本上运行 `tycho wiki migrate-v66` 仍会按 `wiki_commit` 核实并补齐未完成的 Wiki 页面索引与发布指针收敛；全部已到位时零写入并返回 `already_migrated`（`schema_version: "67"`）；遇到高于当前程序支持的未知未来版本（当前为 69 及以上）会明确拒绝并退出 1。
 - 离线项目移交（`export` → `stage` → `freeze` → `import`）会完整搬运项目的 `pause_epoch`、便携领域分管（含 `pause_epoch`/`paused_at`）、`accepted_event`、`approval.{origin_event_id, answer_revision}`、`breaker_scope` 及项目归属的已结清 `push` 路由记录；若存在在途熔断探针、未结清的汇总通知批次、待发送的路由通知或本项目房间未确认的知识整理提交，导出前会明确拒绝而不静默丢数。宿主本地的 `notification_batch`、`consolidation_cursor`/`consolidation_attempt` 与 `machine.external_isolation_trust_json` 留在各自宿主机，不随项目包复制。
 
 **升级前隔离副本演练（14 项 GO 线）。** 正式升级生产账本前，先取一份脱机副本（最新已验证备份的 `ledger.db`，或停服后经 `VACUUM INTO` 导出的独立文件）放到 `~/.tycho` 与 `TYCHO_DATA` 之外的路径，在一个空隔离目录内运行演练脚本：
@@ -230,6 +230,12 @@ node scripts/rehearse-ledger-v67.ts \
 脚本严格拒绝操作默认生产目录（`~/.tycho`、`TYCHO_DATA`、`TYCHO_PREFIX`）、含 `lock` / `service.json` 的在线目录及原地/重叠目录，全程离线不连外部渠道或模型服务，演练后复核输入副本 SHA-256 零改写，并输出脱敏的 JSON 与 Markdown 报告（覆盖 14 项 GO / NO-GO 判据、schema 100% 同形、存量列按主键有序 SHA-256 保真、回退副本与 Wiki 重跑幂等，以及峰值磁盘/写锁耗时/窄读延迟实测；建议维护窗预留 ≥ 2.5× 账本体积的磁盘空间）。完整落地与样本演练记录见 [Wave 2E 内核集成与发布证明](../notes/wave-2e-integration.md)。
 
 **回退。** 停服（`tycho stop`），把 `<dataDir>/ledger.before-v67.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回 v66 发布包（`tycho update --from <旧版发布包>`）：旧程序拒绝打开 v67 账本，升级过的账本不是回退路径。
+
+### 从 v66 或 v67 升到当前账本
+
+在 kr 的 Linux 安装上，`app/current` 是权限为 `0600` 的纯文本版本文件。以安装用户执行 `cat ~/.tycho/app/current` 核对实际版本，程序位于 `app/versions/<版本>/`。升级时分别计时停旧服务、等候选启动及启动后的健康观察窗；停服用时不会扣减候选的启动预算。健康检查通过后再核对控制台与节点状态。
+
+v66 经 v67 迁到 v68，回到 v66 用 `ledger.before-v67.db`；从 v67 出发回到 v67 用 `ledger.before-v68.db`。先停服，保留整个已验证备份及同级 `snapshot-objects/`，恢复时让对象摘要校验通过，再用对应旧版启动。
 
 ### 控制台自动检测与安全一键升级（推荐）
 
@@ -277,9 +283,9 @@ tycho update --from tycho.tar.gz
 
 从内网或门牌登录控制台后，请求 `GET /api/projects/:id/file-catalog`。目录按时间从新到旧列出项目文件、各轮产物和正式报告。用 `kind=ephemeral` 只看临时附件，用 `limit` 指定页大小。把响应的 `next_cursor` 作为下一次请求的 `cursor`，并沿用原来的筛选条件。同名交付可按任务、修订和轮次区分。目录保留缺失文件和未取回产物的记录。浏览时不会联系节点。临时附件的 `expires_at` 表示按当前保留天数最早可以清理的时间。仍被在途任务引用时会继续保留。
 
-## 默认控制台工作台（Console v1.0.0）与算力池休眠/唤醒
+## 默认控制台工作台（控制台）与算力池休眠/唤醒
 
-打开主机默认 `/` 即直接进入 **Console v1.0.0**（规范顶层路径为 `#/dispatch`、`#/inbox`、`#/wiki`、`#/compute`、`#/system` 与 `#/agents/:id/{chat,work,files,wiki,settings}`），保留所有既有书签与服务端通知链接（`/v1/*`、`/projects/:id/*`、`/task/:id`、`/machines`、`/accounts`、`/settings/:place` 等）的透明 `<Navigate replace>` 重定向与参数透传，无任何账本迁移或数据风险。
+打开主机默认 `/` 即直接进入 **控制台**（规范顶层路径为 `#/dispatch`、`#/inbox`、`#/schedule`、`#/skills`、`#/wiki`、`#/compute`、`#/system` 与 `#/agents/:id/{chat,work,schedule,files,wiki,settings}`），保留所有既有书签与服务端通知链接（`/v1/*`、`/projects/:id/*`、`/task/:id`、`/machines`、`/accounts`、`/settings/:place` 等）的透明 `<Navigate replace>` 重定向与参数透传，无任何账本迁移或数据风险。
 
 对绑定了弹性云资源提供方（`node_pool.provider_binding_json`）的算力池，在控制台 **「算力 → 机器与算力池」**（`#/compute?tab=machines`）可直接查看脱敏后的 provider 状态、受管实例实时状态（活跃 / 休眠 / 过渡 / 待核实）与未决操作，并执行 **休眠**、**唤醒** 与 **对账**（每次变更动作均经原生 `<dialog>` 二次确认且默认焦点落于「取消」）。若命中账本占用门禁（例如在跑轮次、未收口任务、待传输出、闲置窗口不足或主机处于恢复/降级期），界面会以中文直白标出阻塞原因；全局派发态势页（`#/dispatch`）仅在存在已配置池的休眠、过渡或待核实实例时显示克制摘要提示，未配置时零额外干扰。
 
@@ -317,7 +323,7 @@ Worker 轮次在启动窗口内遇到同样的断连且零产出时，会自动�
 
 在「账号与机器 → 历史用量与性能」选择统计期间。筛选智能体和账号会同时更新消耗明细和高耗任务排行。性能页按样本数读取阶段耗时的 P50 与 P90，交付质量页可查看首过率和返工。
 
-打开「用量 → 耗时诊断」，选最近 7、30 或 90 天，可限定单个项目。刷新会以主人会话读取 `GET /api/usage/performance?from=…&to=…`，可加 `project_id`。服务在只读账本快照中聚合 UTC 半开区间。先看每个根任务拆出多少任务和轮次，再查执行、复核、挂起与等人各占多少时间。并行任务的阶段用时会相加，不能直接当成需求墙钟。P50/P90 只计已开工并在窗口内结束的轮次；样本不足、未知池和采集缺口单列。详见[诊断口径](../design/usage.md)。
+打开「账号与机器 → 历史用量与性能 → 耗时诊断」，选最近 7、30 或 90 天，可限定单个项目。刷新会以主人会话读取 `GET /api/usage/performance?from=…&to=…`，可加 `project_id`。服务在只读账本快照中聚合 UTC 半开区间。先看每个根任务拆出多少任务和轮次，再查执行、复核、挂起与等人各占多少时间。并行任务的阶段用时会相加，不能直接当成需求墙钟。P50/P90 只计已开工并在窗口内结束的轮次；样本不足、未知池和采集缺口单列。详见[诊断口径](../design/usage.md)。
 
 用量和耗时报表在后台线程读取只读快照。聚合期间可以继续打开其他页面或提交审批答复。相同的并发查询共用一次读取。
 

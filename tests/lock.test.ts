@@ -82,6 +82,12 @@ test('the system says when this process began, the same every time it is asked, 
   const own = processStart(process.pid);
   assert.ok(own, '这个平台上应当问得出进程的启动时刻');
   assert.equal(processStart(process.pid), own);
+  // Darwin lstart has one-second resolution. Start the second process in a
+  // different observable clock bucket, even when the test process just began.
+  if (process.platform === 'darwin') {
+    const nextSecond = (Math.floor(Date.now() / 1000) + 1) * 1000;
+    await until('下一秒', () => Date.now() >= nextSecond);
+  }
   const other = await idle(t);
   assert.ok(processStart(other));
   assert.notEqual(processStart(other), own);

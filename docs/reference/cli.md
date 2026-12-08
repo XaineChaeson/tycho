@@ -25,6 +25,8 @@
 | `TYCHO_KNOWLEDGE_TOKEN_FILE` | Knowledge MCP | 从只读权限文件（`0o600`）读取知识访问令牌；执行器每轮自动注入内置 MCP 时使用，避免令牌出现在命令行参数中 |
 | `TYCHO_KNOWLEDGE_URL` | Knowledge MCP | 可选，覆盖 `tycho wiki-mcp` 连接的主机或节点服务地址 |
 
+公网部署先从可信通道登录，在系统中配置 HTTPS 地址与专用反代端口，再重启服务。设备放行见[远程访问指南](../guide/remote-access.md)。
+
 ## 主命令（`tycho help`）
 
 ```text

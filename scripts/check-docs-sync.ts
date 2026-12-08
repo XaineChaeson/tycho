@@ -183,11 +183,16 @@ export function checkReadmeDefaults(file: string, doc: string, tier: string, rev
   return errors;
 }
 
+export function checkAgentInstructions(source: string): string[] {
+  const bytes = Buffer.byteLength(source);
+  return bytes > 26000 ? [`AGENTS.md: ${bytes} bytes exceeds the 26000 byte limit`] : [];
+}
+
 export function checkContracts(): string[] {
   const files = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).filter(file => isUserDoc(file) && existsSync(resolve(root, file)));
   const { canonical, all } = consoleRoutes();
   const tabs = [...read('console/src/v1/agent-workspace.tsx').matchAll(/to:\s*`\/agents\/\$\{encodedId\}\/([\w-]+)`/g)].map(m => m[1]!);
-  const errors: string[] = [];
+  const errors = checkAgentInstructions(read('AGENTS.md'));
   for (const file of files) {
     const source = read(file);
     errors.push(...checkTerms(file, source), ...checkRoutes(file, visibleDoc(file, source, []), all, tabs));

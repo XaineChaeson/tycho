@@ -1,7 +1,7 @@
 import './guard.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { closeSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, closeSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -207,13 +207,24 @@ export function realApp(appRoot: string, version: string, { source, mutate }: { 
   return appRoot;
 }
 
+// Darwin uses these OS tools for the machine identity and process table.
+export function isolatedProcessPath(own: string): string {
+  const bin = join(own, 'system-bin');
+  mkdirSync(bin, { recursive: true });
+  if (process.platform === 'darwin') {
+    for (const [name, target] of [['ioreg', '/usr/sbin/ioreg'], ['ps', '/bin/ps']] as const) {
+      if (!existsSync(join(bin, name))) symlinkSync(target, join(bin, name));
+    }
+  }
+  return bin;
+}
+
 // The environment a real service of a test is started with: this machine's, less
 // everything that would make it reach outside the test — the Claude Code on PATH or
 // in a native install under the owner's home, which would start a Router. `own` is a
 // directory of the test's, removed with it.
 export function serviceEnv(own: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const bare = join(tmpdir(), 'tycho-no-path');
-  mkdirSync(bare, { recursive: true });
+  const bare = isolatedProcessPath(own);
   return {
     ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
     ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),

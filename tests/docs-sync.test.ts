@@ -1,6 +1,8 @@
+// Guards reader-facing terminology, routes and the byte budget for repository instructions.
+import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkChangedSurfaces, checkContracts, checkGuideRetiredSwitch, checkLibraryGuide, checkReadmeDefaults, checkRoutes, checkTerms, isUserDoc } from '../scripts/check-docs-sync.ts';
+import { checkAgentInstructions, checkChangedSurfaces, checkContracts, checkGuideRetiredSwitch, checkLibraryGuide, checkReadmeDefaults, checkRoutes, checkTerms, isUserDoc } from '../scripts/check-docs-sync.ts';
 
 test('all current reader entry points, nested READMEs and Pages templates are checked', () => {
   for (const file of ['README.zh-CN.md', 'desktop/README.md', 'tests/fixtures/x/README.md',
@@ -121,4 +123,10 @@ test('the knowledge guide cannot teach the retired Wiki approval flow or cross-r
     '修订提议', '待审批的修订', '在「修订提案」页一次「全部通过」',
     'a pending Wiki proposal waits for approval', 'the owner approves the revision'])
     assert.ok(checkGuideRetiredSwitch(gone).length, gone);
+});
+
+test('repository instructions fit the byte budget, including multibyte text', () => {
+  const boundary = '文'.repeat(8666) + 'ab';
+  assert.deepEqual(checkAgentInstructions(boundary), []);
+  assert.match(checkAgentInstructions(boundary + 'c').join(), /AGENTS.md.*26001.*26000/);
 });

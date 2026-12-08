@@ -103,16 +103,11 @@ test('signing in lands directly in Console v1.0.0 (`#/dispatch`) with 48px basel
   await expect(page.getByRole('link', { name: /经典版|体验新版/ })).toHaveCount(0);
 
   // Verify exact 48px top baseline alignment between sidebar header and workspace topbar.
-  const heights = await page.evaluate(() => {
-    const topbar = document.querySelector<HTMLElement>('[data-slot="v1-topbar"]');
-    const sidebarHeader = document.querySelector<HTMLElement>('[data-slot="v1-sidebar-topbar"]');
-    return {
-      topbar: topbar ? Math.round(topbar.getBoundingClientRect().height) : null,
-      sidebarHeader: sidebarHeader ? Math.round(sidebarHeader.getBoundingClientRect().height) : null,
-    };
-  });
-  expect(heights.topbar).toBe(48);
-  if (heights.sidebarHeader !== null) expect(heights.sidebarHeader).toBe(48);
+  for (const slot of ['v1-topbar', 'v1-sidebar-topbar']) {
+    const bar = page.locator(`[data-slot="${slot}"]`).filter({ visible: true });
+    await expect(bar).toBeVisible();
+    expect((await bar.boundingBox())?.height, slot).toBe(48);
+  }
 
   // Single-level direct personal agent (`养生小天才`) sits flat; two-level `ty` & `cluster` expand cleanly.
   const agentsNav = page.getByRole('navigation', { name: '智能体' });

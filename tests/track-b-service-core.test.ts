@@ -143,8 +143,7 @@ test('strict owner priority defaults and router-prompt task-title guidance', () 
   assert.equal(SETTINGS['config.agentAutoApply'].default, false);
   assert.equal(SETTINGS['router.contextTokens'].default, 0);
   const prompt = readFileSync(new URL('../service/router-prompt.md', import.meta.url), 'utf8');
-  assert.match(prompt, /标题/);
-  assert.match(prompt, /26/);
+  assert.match(prompt, /用可读标题提任务，不输出 26 位 ID/);
 });
 
 test('plain-prose completion settles gracefully without receipt for ordinary tasks, but not reviews or knowledge gates', (t) => {

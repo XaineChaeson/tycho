@@ -1,5 +1,8 @@
 # 部署与日常使用指南（已拆分为专题文档）
 
+同机公网 HTTPS 反代使用回环监听 `http.reverseProxyPort`。先经本机或 SSH 本地转发登录，在「系统 → 高级系统参数」保存 HTTPS 对外地址和专用端口，重启 Host 后配置 Nginx；在已登录控制台放行新浏览器的六位码。下文的 SSH 门牌使用自己的 `gateway.localPort`。[同机 Nginx 配置与首次登录](guide/remote-access.md)
+
+
 为了让你能更快找到对应场景的操作步骤，原 `docs/deploy.md` 已按任务阶段拆分为结构化的专题文档：
 
 - **首次安装与 5 分钟跑通首条任务** → [快速上手指南](guide/quickstart.md)

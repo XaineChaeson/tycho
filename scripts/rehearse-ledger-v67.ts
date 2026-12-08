@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Isolated-copy v66 → v67 ledger rehearsal & GO/NO-GO verifier (Wave 2E-10).
+// Isolated-copy v66 → current ledger rehearsal (including the v67 transition) & GO/NO-GO verifier (Wave 2E-10).
 //
 // Strictly operates ONLY on an explicitly provided independent copy (`--source` / `--copy`) inside
 // an explicitly provided empty/new isolated working directory (`--workdir`). Explicitly refuses:
@@ -840,7 +840,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     checks.push({
       id: 2,
       key: 'schema_isomorphism',
-      title: '与新建 v67 同形（schema_version=67, user_version=0）',
+      title: `与新建 v${SCHEMA_VERSION} 同形（schema_version=${SCHEMA_VERSION}, user_version=0）`,
       status: errors.length === 0 ? 'pass' : 'fail',
       summary: errors.length === 0
         ? `全部 ${freshTables.length} 张表、${comparedColumns} 列、${comparedFks} 外键、${comparedIndexes} 索引及 ${frTriggers.length} 触发器 100% 同形`
@@ -1495,7 +1495,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     }
     const postBackup = join(postCommitDir, 'ledger.before-v67.db');
     const postBackupHash = existsSync(postBackup) ? sha256File(postBackup) : '';
-    if (!postCommitThrew || verifySnapshot(postCommitDb).get('schema_version') !== '67') {
+    if (!postCommitThrew || verifySnapshot(postCommitDb).get('schema_version') !== String(V67_SCHEMA_VERSION)) {
       errors.push('提交后进程退出未能保持 v67 已提交状态');
     } else {
       const idemp = new Db(postCommitDb, false, {}, { log: () => {}, ...stagingDbOpts });
@@ -1599,7 +1599,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
     });
   }
 
-  // ---- Check 13: `ledger.before-v67.db` rollback/restore + Wiki migrate-v66 idempotency & v68+ refusal ----
+  // ---- Check 13: `ledger.before-v67.db` rollback/restore + Wiki migrate-v66 idempotency & future-schema refusal ----
   {
     const errors: string[] = [];
     if (!existsSync(beforeV67CopyPath)) {
@@ -1631,7 +1631,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       }
     }
 
-    // Wiki migrate-v66 convergence & idempotency + v68+ refusal on isolated scratch copy.
+    // Wiki migrate-v66 convergence & idempotency + future-schema refusal on isolated scratch copy.
     const wikiDir = join(probesDir, 'wiki-idempotency');
     const wikiRepo = join(wikiDir, 'repo');
     const wikiDbPath = join(wikiDir, 'ledger.db');
@@ -1704,14 +1704,14 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       title: '旧包恢复 ledger.before-v67.db 与 Wiki 重跑幂等',
       status: errors.length === 0 ? 'pass' : 'fail',
       summary: errors.length === 0
-        ? 'ledger.before-v67.db 校验为独立 v66 且 restoreBackup 封存恢复正常；Wiki migrate-v66 收敛、重跑零写入幂等与 v68+ 拒绝全部通过'
+        ? 'ledger.before-v67.db 校验为独立 v66 且 restoreBackup 封存恢复正常；Wiki migrate-v66 收敛、重跑零写入幂等与未来版本拒绝全部通过'
         : errors.join('；'),
       metrics: {
         before_v67_exists: existsSync(beforeV67CopyPath),
         before_v67_bytes: backupCopyBytes,
         wiki_converge_status: conv.status,
         wiki_rerun_status: rerun.status,
-        wiki_v68_status: futureRun.status,
+        wiki_future_status: futureRun.status,
       },
       errors,
     });
@@ -1728,7 +1728,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
       key: 'maintenance_window_measurements',
       title: '维护窗峰值磁盘 / 迁移持锁 / 耗时 / 窄读延迟实测',
       status: errors.length === 0 ? 'pass' : 'fail',
-      summary: `总升级耗时 ${totalUpgradeMs.toFixed(1)} ms（事务写锁 ${migrationTxLockMs.toFixed(1)} ms），峰值磁盘 ${(peakDiskBytes / 1024).toFixed(1)} KiB（${peakDiskMultiplier}× 源副本），usageReport P50 v66=${preUsageMetrics.usageP50} ms → v67=${postUsageMetrics.usageP50} ms`,
+      summary: `总升级耗时 ${totalUpgradeMs.toFixed(1)} ms（事务写锁 ${migrationTxLockMs.toFixed(1)} ms），峰值磁盘 ${(peakDiskBytes / 1024).toFixed(1)} KiB（${peakDiskMultiplier}× 源副本），usageReport P50 v66=${preUsageMetrics.usageP50} ms → v${SCHEMA_VERSION}=${postUsageMetrics.usageP50} ms`,
       metrics: {
         source_bytes: sourceBytes,
         backup_copy_bytes: backupCopyBytes,
@@ -1820,7 +1820,7 @@ export async function rehearseLedgerV67(options: RehearsalOptions): Promise<{
 
 export function formatRehearsalMarkdown(report: RehearsalReport): string {
   const lines: string[] = [
-    `# Ledger v66 → v67 隔离副本演练报告（${report.verdict}）`,
+    `# Ledger v66 → v${report.target_schema_version} 隔离副本演练报告（${report.verdict}）`,
     '',
     `- **结论**：\`${report.verdict}\`（通过 ${report.passed_count}/${report.checks.length}，失败 ${report.failed_count}）`,
     `- **演练标签**：\`${report.label}\``,
@@ -1853,8 +1853,8 @@ export function formatRehearsalMarkdown(report: RehearsalReport): string {
     `| 升级目录峰值磁盘 | ${t.peak_disk_bytes} bytes (${(t.peak_disk_bytes / 1024).toFixed(1)} KiB，${t.peak_disk_multiplier}× 源副本) |`,
     `| 完整升级打开耗时（含 \`VACUUM INTO\` 留存副本） | ${t.total_upgrade_ms.toFixed(2)} ms |`,
     `| 纯 SQLite 迁移事务写锁耗时 (\`applyV67Migration\`) | ${t.migration_tx_lock_ms.toFixed(2)} ms |`,
-    `| \`usageReport\` 窄读延迟 P50 / P95（v66 → v67，${t.narrow_read_samples} 次采样） | ${t.usage_report_v66_p50_ms} / ${t.usage_report_v66_p95_ms} ms → ${t.usage_report_v67_p50_ms} / ${t.usage_report_v67_p95_ms} ms |`,
-    `| \`run\` 窄列扫描 P50（v66 → v67） | ${t.run_narrow_scan_v66_p50_ms} ms → ${t.run_narrow_scan_v67_p50_ms} ms |`,
+    `| \`usageReport\` 窄读延迟 P50 / P95（v66 → v${report.target_schema_version}，${t.narrow_read_samples} 次采样） | ${t.usage_report_v66_p50_ms} / ${t.usage_report_v66_p95_ms} ms → ${t.usage_report_v67_p50_ms} / ${t.usage_report_v67_p95_ms} ms |`,
+    `| \`run\` 窄列扫描 P50（v66 → v${report.target_schema_version}） | ${t.run_narrow_scan_v66_p50_ms} ms → ${t.run_narrow_scan_v67_p50_ms} ms |`,
     '',
   );
 
