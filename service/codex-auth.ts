@@ -105,12 +105,12 @@ export function createCodexAuthBroker(options: CodexAuthBrokerOptions) {
   let stopped = false;
 
   function withLock<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
-    const next = (locks.get(accountId) ?? Promise.resolve()).then(fn, fn);
-    const settled = next.then(() => undefined, () => undefined);
-    locks.set(accountId, settled);
-    void settled.finally(() => {
-      if (locks.get(accountId) === settled) locks.delete(accountId);
-    });
+    const next = (locks.get(accountId) ?? Promise.resolve()).then(fn);
+    const release = () => {
+      if (locks.get(accountId) === tail) locks.delete(accountId);
+    };
+    const tail = next.then(release, release);
+    locks.set(accountId, tail);
     return next;
   }
 
@@ -247,7 +247,7 @@ export function createCodexAuthBroker(options: CodexAuthBrokerOptions) {
       const held = options.accounts.credentialOf(accountId);
       if (!held || held.ref !== expectedRef) return 'valid';
       if (!isCodexOAuthSecret(held.value)) {
-        try { options.ledger.rejectCredential(accountId, expectedRef); } catch { /* ignore */ }
+        options.ledger.rejectCredential(accountId, expectedRef);
         return 'rejected';
       }
       if (loginRefused(options.ledger.loginState(accountId), expectedRef)) return 'rejected';
@@ -291,7 +291,7 @@ export function createCodexAuthBroker(options: CodexAuthBrokerOptions) {
     if (stopped || proactiveIntervalMs <= 0) return;
     timer = setTimeout(() => {
       timer = undefined;
-      void runProactivePass().finally(() => {
+      void runProactivePass().catch((err: unknown) => log(`后台凭据检查失败：${String(err)}`)).finally(() => {
         if (!stopped) armProactiveTimer();
       });
     }, proactiveIntervalMs);

@@ -60,6 +60,9 @@ import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
 import { ROUTER_RECEIPT, routerCallReceipt, routerStepEvent, type RouterCallTrace } from '../shared/trajectory.ts';
+import { debuglog } from 'node:util';
+import { hostOperationTimer } from './host-timing.ts';
+import { createStreamState } from './stream-state.ts';
 import { changedPayloadOf } from './change-domains.ts';
 import { isCompressibleType, StaticCompressionCache } from './static-compression.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
@@ -867,16 +870,17 @@ export function createHttp(options: HttpOptions) {
   const { ledger, tools, auth, session, stream, loginToken, shutdownToken, onShutdown } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const loginLimit = createLoginLimit(options.loginLimit, options.now);
+  const timing = debuglog('tycho-host-timing');
+  const measure = hostOperationTimer(() => timing.enabled, log);
   const reports = createReportReader();
   let closing = false;
-  const taskStates = new Map<string, string>();
   const runSubscriptions = new Map<string, { count: number; stop: () => void }>();
   const skillsManifestCache = createSkillsManifestCache({
     ...(options.now ? { now: options.now } : {}),
     refreshMs: () => options.settings.get('node.skillsManifestRefreshMs'),
     ...(options.skillsManifestOps ? { ops: options.skillsManifestOps } : {}),
   });
-  let baselined = false;
+  const streamState = createStreamState(ledger, runSubscriptions, row => stream.publish('task', row));
 
   const imLoginChannels = (): { wecom: boolean; weixin: boolean } => {
     const ch = options.channels?.() as { wecom?: unknown; weixin?: { state?: unknown } | null } | undefined;
@@ -1072,7 +1076,7 @@ export function createHttp(options: HttpOptions) {
     placements?: ReadonlyMap<string, PlacedBy>;
     resumableIds?: ReadonlySet<string>;
     sourceViews?: ReadonlyMap<string, TaskSourceView>;
-    activeRuns?: ReadonlyMap<string, RunRow>;
+    activeRuns?: ReadonlyMap<string, RunMetaRow>;
     runExecutors?: ReadonlyMap<string, string | null>;
     loginsById?: ReadonlyMap<string, Login | undefined>;
     machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
@@ -1110,12 +1114,12 @@ export function createHttp(options: HttpOptions) {
     return ledger.runExecutorsOf(orphaned);
   }
 
-  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[]): PresentBatch {
+  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>): PresentBatch {
     if (tasks.length === 0) {
       return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
     }
     const taskIds = tasks.map((task) => task.id);
-    const latestAssignments = ledger.latestRunAssignments(taskIds);
+    const latestAssignments = latest ?? ledger.latestRunAssignments(taskIds);
     const runIds = [...latestAssignments.values()].map((run) => run.id);
     const placements = ledger.placementsOf(runIds);
     const resumableIds = ledger.resumableTaskIds(taskIds);
@@ -1308,7 +1312,7 @@ export function createHttp(options: HttpOptions) {
     if (task.state !== 'queued' && task.state !== 'needs_verification') return shown;
     const waiting = options.taskWait?.(ledger.getTask(task.id)) ?? null;
     if (task.state === 'queued') return waiting ? { ...shown, waiting } : shown;
-    const run = batch?.activeRuns?.get(task.id) ?? ledger.listActiveRuns().find((active) => active.task_id === task.id);
+    const run = batch?.activeRuns ? batch.activeRuns.get(task.id) : ledger.listActiveRunsMeta().find((active) => active.task_id === task.id);
     const since = run && (unreachableSince(run) ?? unconfirmedSince(run));
     return {
       ...shown,
@@ -2021,23 +2025,8 @@ export function createHttp(options: HttpOptions) {
   }
 
   function pushTaskChanges(): void {
-    for (const [id, subscription] of runSubscriptions) {
-      if (ledger.getRun(id).state !== 'ended') continue;
-      subscription.stop();
-      runSubscriptions.delete(id);
-    }
-    if (stream.size === 0) {
-      taskStates.clear();
-      baselined = false;
-      return;
-    }
-    if (ledger.dispatchConditions().paused === null) return;
-    for (const { id, state } of ledger.listTaskStates()) {
-      if (taskStates.get(id) === state) continue;
-      taskStates.set(id, state);
-      if (baselined) stream.publish('task', { id, state });
-    }
-    baselined = true;
+    if (stream.size) streamState.tick(performance.now());
+    else streamState.reset();
   }
 
   // A start that was never confirmed can still arrive, whatever the Run is called now.
@@ -2265,15 +2254,15 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function runMetaView(run: RunMetaRow, placements?: ReadonlyMap<string, PlacedBy>) {
-    const runLogin = run.login_id ? options.logins.get(run.login_id) : undefined;
+  function runMetaView(run: RunMetaRow, batch: PresentBatch, reports: ReturnType<Ledger['reportsOfRuns']>) {
+    const runLogin = run.login_id ? batch.loginsById?.get(run.login_id) : undefined;
     return {
       ...run,
-      executor: runLogin?.executor ?? ledger.runExecutorOf(run.id) ?? null,
-      placed_by: placements !== undefined ? (placements.get(run.id) ?? null) : (options.ledger.placementOf(run.id) ?? null),
+      executor: runLogin?.executor ?? batch.runExecutors?.get(run.id) ?? null,
+      placed_by: batch.placements?.get(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
-      report_files: reportFilesOf(run, ledger.runReport(run.id)),
-      error: runErrorView(run, (id) => options.logins.get(id)?.name),
+      report_files: reportFilesOf(run, reports.get(run.id)),
+      error: runErrorView(run, id => batch.loginsById?.has(id) ? batch.loginsById.get(id)?.name : options.logins.get(id)?.name),
     };
   }
 
@@ -2388,9 +2377,10 @@ export function createHttp(options: HttpOptions) {
     const taskSum = summarize(task.id);
     const workSum = summarize(work.id);
     const childrenRows = all.filter(({ parent_id }) => parent_id === taskId);
-    const childIds = childrenRows.map((child) => child.id);
-    const childBatch = batchPresentContext([task, work, ...childrenRows]);
-    const childLatestMeta = ledger.latestRunsMeta(childIds);
+    const family = [task, work, ...childrenRows];
+    const childLatestMeta = ledger.latestRunsMeta(family.map(row => row.id));
+    const childBatch = batchPresentContext(family, childLatestMeta);
+    const reports = ledger.reportsOfRuns(childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []));
     return {
       task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
       review: reviewView(task),
@@ -2410,7 +2400,7 @@ export function createHttp(options: HttpOptions) {
         return {
           ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }),
           summary: childSum,
-          latest_run: latestMeta ? runMetaView(latestMeta, childBatch.placements) : null,
+          latest_run: latestMeta ? runMetaView(latestMeta, childBatch, reports) : null,
         };
       }),
       runs: runs.map(runView),
@@ -2466,14 +2456,15 @@ export function createHttp(options: HttpOptions) {
     const { handoffs } = attentionCtx;
     const shownWorks = currentWorks(activeListed);
     const shownWorkIds = shownWorks.map((work) => work.id);
-    const workBatch = batchPresentContext(shownWorks.map((work) => tasks.get(work.id)!));
     const latestWorkRuns = ledger.latestRunsMeta(shownWorkIds);
+    const workBatch = batchPresentContext(shownWorks.map(work => tasks.get(work.id)!), latestWorkRuns);
+    const reports = ledger.reportsOfRuns([...latestWorkRuns.values()]);
     const works = shownWorks.map((work) => {
       const latestMeta = latestWorkRuns.get(work.id);
       return {
         ...tasks.get(work.id)!,
         ...present(work, { leadNames, handoffs, attentionCtx, batch: workBatch }),
-        latest_run: latestMeta ? runMetaView(latestMeta, workBatch.placements) : null,
+        latest_run: latestMeta ? runMetaView(latestMeta, workBatch, reports) : null,
       };
     });
     const moving = works.filter(({ summary }) => [...MOVING].some((state) => summary.counts[state]) || Boolean(summary.counts.in_review) || Boolean(summary.counts.router_ready));
@@ -3990,14 +3981,21 @@ export function createHttp(options: HttpOptions) {
         const stopReason = '删除项目时由主人立即中止';
         const activeTaskIds = [...new Set(activeRuns.map((run) => run.task_id))];
         const stopSignals = Promise.allSettled([
-          ...activeRuns.map(async (run) => {
-            try { await options.runner!.interrupt(run, { actor: CONSOLE_ACTOR }); } catch { /* ignore */ }
-          }),
-          ...activeTaskIds.map(async (taskId) => {
-            try { await options.runner!.abandon(taskId, stopReason, { actor: CONSOLE_ACTOR }); } catch { /* ignore */ }
-          }),
-        ]);
-        await Promise.race([stopSignals, new Promise((resolve) => setTimeout(resolve, 2_500))]);
+          ...activeRuns.map(async run => options.runner!.interrupt(run, { actor: CONSOLE_ACTOR })),
+          ...activeTaskIds.map(async id => options.runner!.abandon(id, stopReason, { actor: CONSOLE_ACTOR })),
+        ]).then(results => {
+          for (const result of results) {
+            if (result.status === 'rejected') log(`删除项目时停止执行未确认：${String(result.reason)}`);
+          }
+        });
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([stopSignals, new Promise<void>(resolve => {
+            timer = setTimeout(() => { log('删除项目时等待停止确认超时'); resolve(); }, 2_500);
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
       }
       ledger.forceEndProjectRuns(projectId, '删除项目时由主人立即中止', { actor: CONSOLE_ACTOR });
     }
@@ -5254,7 +5252,7 @@ export function createHttp(options: HttpOptions) {
     });
     const output=body.bounded_output===1?outputReport(body.output):undefined;
     const output_releases=releasesFor(ledger,node.id,node.nodeId!,output);
-    const command = await options.nodes.poll(node.id, {
+    const command = await measure('node_poll', () => options.nodes.poll(node.id, {
       service_manager:body.service_manager, bounded_output:body.bounded_output,output,output_ready:output_releases.length>0,
       output_survey_pending: body.output_survey_pending === true,
       runs,
@@ -5275,7 +5273,7 @@ export function createHttp(options: HttpOptions) {
       // The machine learns the hold from the poll itself, before it waits it out.
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', [NODE_HOLD_HEADER]: String(holdMs) });
       response.flushHeaders();
-    });
+    }));
     if (response.writableEnded || response.destroyed) return;
     const saidSkills = body.skills as { digest?: unknown } | undefined;
     let skillsManifest: NodeSkillsManifest | undefined;
@@ -5919,9 +5917,18 @@ export function createHttp(options: HttpOptions) {
 
   function attachStream({ request, response, url, outside, visitor }: Asked & { visitor: Visitor }): void {
     const cookie = request.headers.cookie;
-    const runs = [...new Set((url.searchParams.get('runs') ?? '').split(',').filter(Boolean))].filter((id) => ledger.getRun(id).state !== 'ended');
+    const ids = [...new Set((url.searchParams.get('runs') ?? '').split(',').filter(Boolean))];
+    const states = new Map(ledger.runStates(ids).map(row => [row.id, row.state]));
+    const runs = ids.filter(id => {
+      if (!states.has(id)) throw new InputError(`Run 不存在：${id}`);
+      return states.get(id) !== 'ended';
+    });
     // The filter validates every requested Run before attaching any listener.
     if (runs.length && !options.runner) throw new HttpError(503, '执行服务不可用');
+    if (!stream.size) {
+      streamState.reset();
+      streamState.tick(performance.now());
+    }
     stream.attach(response, visitor.id, runs, () => Boolean(auth.authenticate(cookie, outside)));
     for (const id of runs) {
       let subscription = runSubscriptions.get(id);
@@ -5948,7 +5955,10 @@ export function createHttp(options: HttpOptions) {
 
   // One scope's turn, one project's turns, or every turn under way.
   async function interrupt(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const body = await readJson(request).catch(() => ({}) as Record<string, unknown>);
+    const body = await readJson(request).catch((error: unknown) => {
+      if (error instanceof HttpError && error.status === 400) throw error;
+      throw new HttpError(400, '无法读取中断请求正文');
+    });
     const projectId = typeof body.project_id === 'string' && body.project_id !== '' ? body.project_id : undefined;
     const hasLeadParam = Object.hasOwn(body, 'lead_id');
     const leadId = hasLeadParam
@@ -6256,7 +6266,7 @@ export function createHttp(options: HttpOptions) {
         break;
       }
       case 'snapshot': {
-        const snapshot = JSON.parse(run.snapshot_json);
+        const snapshot = ledger.readRunSnapshot(run);
         sendJson(response, 200, {
           run_id: run.id,
           snapshot,
@@ -6678,7 +6688,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/messages/unassigned', outside: true, handle: ({ response }) => sendJson(response, 200, { messages: ledger.unassignedMessages() }) },
     { method: 'POST', path: '/api/messages/assign', outside: true, handle: ({ request, response }) => assignMessages(request, response) },
     { method: 'POST', path: '/api/logout', outside: true, handle: logout },
-    { method: 'GET', path: '/api/overview', outside: true, handle: ({ response }) => sendJson(response, 200, overview()) },
+    { method: 'GET', path: '/api/overview', outside: true, handle: ({ response }) => sendJson(response, 200, measure('overview', overview)) },
     { method: 'POST', path: '/api/pause', outside: true, handle: pause },
     {
       method: 'POST', path: '/api/restore/confirm', outside: true,
@@ -7918,7 +7928,7 @@ export function createHttp(options: HttpOptions) {
       const feedback = ledger.addTaskFeedback(params[0]!, await readJson(request), { actor: CONSOLE_ACTOR });
       sendJson(response, 201, { feedback });
     } },
-    { method: 'GET', path: '/api/tasks/:id', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, taskPage(params[0]!)) },
+    { method: 'GET', path: '/api/tasks/:id', outside: true, handle: ({ request, response, params, url }) => sendJson(response, 200, measure('task_page', () => taskPage(params[0]!))) },
     { method: 'POST', path: '/api/tasks/:id/thread', outside: true, handle: ({ request, response, params }) => updateTaskThread(request, response, params[0]!) },
     {
       method: 'POST', path: '/api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)', outside: true,
@@ -8314,11 +8324,12 @@ export function createHttp(options: HttpOptions) {
   // domains and scope it touched; the stream's window unions them, so several commits of one
   // request are still one word, and none of them is lost.
   const stopChanged = ledger.onChange((news) => {
+    if (stream.size) streamState.changed(news);
     stream.publish('changed', changedPayloadOf(news));
   });
   const poll = setInterval(() => {
     try {
-      pushTaskChanges();
+      measure('sse', pushTaskChanges);
     } catch (err) {
       log(`任务状态推送失败：${String(err)}`);
     }

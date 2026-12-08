@@ -1,3 +1,4 @@
+import { freezeSnapshotAttachments, readRunSnapshot } from './snapshot-objects.ts';
 import { hostInstanceId } from './host-instance-id.ts';
 import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
@@ -48,7 +49,7 @@ import {
   type BoundFile, type ReviewGateInfo, type ReviewOf, type SameExecutor, type Verdict, type VerdictRecord,
 } from '../shared/review.ts';
 import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
-import { runMetaOfSnapshot } from './run-meta.ts';
+import { CARD_EXECUTOR_SQL, REVIEW_EXECUTOR_SQL, runMetaOfSnapshot } from './run-meta.ts';
 import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
@@ -94,7 +95,7 @@ import { createRouterCalls } from './router-calls.ts';
 import { createHistoryEvidence } from './history-evidence.ts';
 import { FINAL_MESSAGE_REF, finalMessageDelivery, hasFinalMessageReport, reportBinding } from '../shared/report.ts';
 import { projectFileCatalog, type CatalogQuery } from './project-file-catalog.ts';
-import { finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
+import { checkedReport, finalReportContent, readRecordedReport, RUN_REPORT_ACTION } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
 import { createTaskFeedback } from './task-feedback.ts';
 import { retainedProjectFileIds } from './project-file-retention.ts';
@@ -1115,6 +1116,8 @@ export interface SettleOptions {
   usage?: readonly Usage[];
   // A nonzero count contradicts a report that no Worker started.
   toolCalls?: number;
+  failureCode?: 'upstream_history_incompatible';
+  beforeWork?: true;
 }
 
 type SettleResult = { late: false; task_state: TaskState } | { late: true; reason: LateReason };
@@ -1183,9 +1186,10 @@ export interface LedgerOptions {
   // Invoked after commit when a Worker round running on a stripped OAuth lease (`oauth-*`) hits
   // 401 so the Host's OAuth broker can verify or rotate the stored refresh token instead of
   // blindly poisoning the root account.
-  onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void;
+  onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void | Promise<void>;
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
+  healthyHistoryFallback?: (task: TaskRow, loginIds: readonly string[], poolId: string | null) => boolean;
   sourceFailoverAvailable?: (task: TaskRow, loginId: string, poolId: string, failedMachineUid: string) => boolean;
   // Optional compute-pool provider registry and guard tuning (Wave 3B-b). Defaults to the
   // process-wide `computeProviderRegistry` and `DEFAULT_IDLE_PARK_MS`.
@@ -1304,7 +1308,7 @@ export interface HostVersionState {
   upgraded_at: string;
 }
 
-export function unknownFrom(run: RunRow): RunState | undefined {
+export function unknownFrom(run: Pick<RunRow, 'state' | 'error_json'>): RunState | undefined {
   return run.error_json ? (JSON.parse(run.error_json) as { unknown_from?: RunState }).unknown_from : undefined;
 }
 
@@ -1317,29 +1321,29 @@ interface UnknownMarks {
   no_target?: true;
 }
 
-function unknownMarks(run: RunRow): UnknownMarks {
+function unknownMarks(run: Pick<RunRow, 'state' | 'error_json'>): UnknownMarks {
   return run.state === 'unknown' && run.error_json ? (JSON.parse(run.error_json) as UnknownMarks) : {};
 }
 
 // When the stretch out of contact an unknown Run is in began: the first failed contact
 // since the last one that got an answer. Gone as soon as its machine answers.
-export function unreachableSince(run: RunRow): string | undefined {
+export function unreachableSince(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
   return unknownMarks(run).unreachable_since;
 }
 
 // When a machine that answers was first seen to hold no trace of this Run's start. Kept
 // while the Run is unknown: a start nobody confirmed is waited for from then.
-export function unconfirmedSince(run: RunRow): string | undefined {
+export function unconfirmedSince(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
   return unknownMarks(run).unconfirmed_since;
 }
 
 // Why a machine that answers cannot tell where this Run is, in its own words.
-export function unverifiableReason(run: RunRow): string | undefined {
+export function unverifiableReason(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
   return unknownMarks(run).unverifiable;
 }
 
 // Unknown because the ledger holds no configuration for the Run's login and never did.
-export function loginMissing(run: RunRow): boolean {
+export function loginMissing(run: Pick<RunRow, 'state' | 'error_json'>): boolean {
   return unknownMarks(run).no_target === true;
 }
 
@@ -1378,7 +1382,8 @@ const TRANSIENT_NETWORK_REST_MS = [120_000, 240_000, 480_000, 600_000] as const;
 // subscription, and the provider being unreachable from one machine is not a fact about the
 // subscription — the peer the work was just handed to must not be idled by it.
 export const TRANSIENT_REST_REASON = '上游服务网络临时中断，这一份登录稍后再试';
-export const isTransientRestReason = (reason: string | null | undefined): boolean => reason === TRANSIENT_REST_REASON;
+const HISTORY_REST_REASON = '上游线路拒绝空会话的推理历史，稍后再试';
+export const isTransientRestReason = (reason: string | null | undefined): boolean => reason === TRANSIENT_REST_REASON || reason === HISTORY_REST_REASON;
 // Old nodes only reported the canonical message from prepareSource / the SSH bridge.
 const LEGACY_SOURCE_FAILURE = /没能把仓库 .* 克隆到任务目录里|远端(?:克隆仓库失败|签出这一轮的代码失败|文件夹不存在)|克隆下来的仓库里签不出|这一轮的代码(?:来源读不出来|是这台机器上的文件夹)|代码来源的绑定身份不能|任务工作目录里的代码副本用不了/s;
 const SOURCE_CONFIG_FAILURE = /permission denied|access denied|authentication failed|repository .*not found|host key verification failed|could not read username|transport .*not allowed|(?:error: |HTTP\s+)(?:401|403|404)\b|EACCES|EPERM|没有访问权限|没有权限|托管 GitHub Token|签不出提交|远端(?:签出这一轮的代码失败|文件夹不存在)|代码来源读不出来|代码来源的绑定身份不能/i;
@@ -1401,7 +1406,7 @@ interface EarlyFailover {
   from_login_uid: string;
   pool_id: string | null;
   exclude_machine_uids?: string[];
-  proof: 'worker_not_started' | 'startup_network_timeout';
+  proof: 'worker_not_started' | 'startup_network_timeout' | 'upstream_history_incompatible';
   elapsed_ms: number;
 }
 type FailoverOrigin = { run: RunRow; mark: EarlyFailover };
@@ -1788,7 +1793,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           'SELECT id, uid, pool_id, evidence_at FROM machine WHERE uid = ?',
           instance.machineUid,
         );
-    if (machine && machine.pool_id !== null && machine.pool_id !== input.poolId) return null;
+    if (instance.machineUid !== null && machine?.pool_id !== input.poolId) return null;
 
     const machineId = machine?.id ?? null;
     let activeRuns = 0;
@@ -1840,10 +1845,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       )?.n ?? 0;
 
       const live = options.computeLiveMachineFacts?.(machineId);
-      if (live) {
-        activeRuns = Math.max(activeRuns, live.aliveRuns);
-        pendingOutputs += live.pendingOutputs;
-      }
+      if (!live || !Number.isSafeInteger(live.aliveRuns) || live.aliveRuns < 0
+        || !Number.isSafeInteger(live.pendingOutputs) || live.pendingOutputs < 0) return null;
+      activeRuns = Math.max(activeRuns, live.aliveRuns);
+      pendingOutputs += live.pendingOutputs;
     }
 
     if (instance.machineUid !== null) {
@@ -1890,6 +1895,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       pendingOutputs,
       scheduledWakes,
     };
+  }
+
+  function computeAcceptsDispatch(machine: Machine): boolean {
+    if (!machine.poolId || !machine.uid) return true;
+    return !db.get(`SELECT 1 FROM compute_instance i
+      WHERE i.pool_id = ? AND i.machine_uid = ? AND (i.state != 'active' OR i.needs_verification = 1 OR EXISTS (
+        SELECT 1 FROM compute_operation o WHERE o.resource_uid = i.resource_uid AND o.state IN ('queued','pending','unknown')
+      )) LIMIT 1`, machine.poolId, machine.uid);
   }
 
   const computePool: ComputePool = createComputePool({
@@ -2195,6 +2208,28 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const reviewsOf = (taskId: string): TaskRow[] =>
     db.all<TaskRow>(`${TASK_SELECT} WHERE json_extract(task.review_of_json, '$.task_id') = ? ORDER BY task.rowid`, taskId);
 
+  function cardExecutors(ids: readonly string[]): Map<string, string | null> {
+    const result = new Map<string, string | null>();
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK);
+      const rows = db.all<{ id: string; executor: unknown }>(
+        `SELECT id, ${CARD_EXECUTOR_SQL} AS executor FROM run INDEXED BY run_by_task_executor_views
+         WHERE (task_id, id) IN (SELECT task_id, id FROM run WHERE id IN (${sqlMarks(chunk)}))`, ...chunk);
+      for (const { id, executor } of rows) result.set(id, typeof executor === 'string' && executor !== '' ? executor : null);
+    }
+    return result;
+  }
+
+  function streamStates(table: 'task' | 'run', ids: readonly string[] | undefined): { id: string; state: string }[] {
+    if (ids === undefined) return db.all(`SELECT id, state FROM ${table} ORDER BY rowid`);
+    const rows: { id: string; state: string }[] = [];
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK);
+      rows.push(...db.all<{ id: string; state: string }>(`SELECT id, state FROM ${table} WHERE id IN (${sqlMarks(chunk)})`, ...chunk));
+    }
+    return rows;
+  }
+
   // The executors that have already reviewed this very product: the executors of the Runs of
   // other review Tasks bound to the same reviewed Task and the same round. A review's picks
   // put those executors behind the ones that have not seen it (roles-and-tiers.md), so
@@ -2202,18 +2237,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   function spreadExecutorsOf(task: Pick<TaskRow, 'id' | 'review_of_json'>): string[] {
     const binding = parseReviewOf(task.review_of_json);
     if (binding === null) return [];
-    const rows = db.all<{ snapshot_json: string }>(
-      `SELECT run.snapshot_json FROM run
-       JOIN task AS review ON review.id = run.task_id
+    const rows = db.all<{ executor: unknown }>(
+      `SELECT ${REVIEW_EXECUTOR_SQL} AS executor FROM task AS review CROSS JOIN run INDEXED BY run_by_task_executor_views
        WHERE review.id != ? AND json_extract(review.review_of_json, '$.task_id') = ?
          AND json_extract(review.review_of_json, '$.run_id') = ?
-       ORDER BY run.rowid`,
+         AND run.task_id = review.id ORDER BY run.rowid`,
       task.id, binding.task_id, binding.run_id,
     );
-    return [...new Set(rows.flatMap(({ snapshot_json }) => {
-      const executor = executorOf(snapshot_json);
-      return executor === undefined ? [] : [executor];
-    }))];
+    return [...new Set(rows.flatMap(({ executor }) => typeof executor === 'string' ? [executor] : []))];
   }
 
   const verdictRecord = (task: TaskRow): VerdictRecord | null => (task.verdict_json === null ? null : (JSON.parse(task.verdict_json) as VerdictRecord));
@@ -2798,6 +2829,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ];
   }
 
+  function historyRoute(login: Pick<Login, 'provider' | 'tiers'> | undefined, tier: TierId | null): string | null {
+    if (!login) return null;
+    const route = login.provider?.baseURL ?? login.provider?.line;
+    return typeof route === 'string' ? route : normalizeRouteKey(effectiveRouteOfLogin(login, tier));
+  }
+
   function failoverLogins(task: TaskRow, origin: FailoverOrigin): string[] {
     if (!ordinaryTask(task) || sourceRefusalOf(task)) return [];
     const { run, mark } = origin;
@@ -2829,6 +2866,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const managed = login.machine === undefined && login.poolId === undefined;
       if (loginRefused(state, ref) || (managed && executors[login.executor]?.credential && ref === null)) return false;
       if (oldRef !== null && ref === oldRef) return false;
+      if (mark.proof === 'upstream_history_incompatible') {
+        if (restingUntil(state, Date.now()) !== undefined) return false;
+        const priorRoute = historyRoute(prior.login, task.tier);
+        const candidateRoute = historyRoute(login, task.tier);
+        if ((priorRoute !== null && priorRoute === candidateRoute)
+          || (login.executor === fromExecutor && (!priorRoute || !candidateRoute))) return false;
+      }
       if (login.executor === fromExecutor) {
         const candidate = failoverIdentityKeys(id);
         if (candidate.some((key) => identity.has(key))
@@ -3650,13 +3694,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // stop the subscription's other logins from being seen as resting too (quota-group.ts). The
   // reason it writes is the marker that keeps this sit-out from spreading to them. A round that
   // succeeds later clears the streak, as it does for a quota rest.
-  function restLoginTransient(run: RunRow, reason: string): string | undefined {
-    if (run.login_id === null || !loginExists(run.login_id)) return undefined;
+  function restLoginTransient(loginId: string | null, reason: string): string | undefined {
+    if (loginId === null || !loginExists(loginId)) return undefined;
     db.noteNews();
     const at = nowIso();
     const now = Date.parse(at);
-    db.run('INSERT INTO login_state (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', run.login_id, at);
-    const state = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', run.login_id)!;
+    db.run('INSERT INTO login_state (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', loginId, at);
+    const state = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId)!;
     const held = restingUntil(stateOf(state), now);
     if (held !== undefined && !isTransientRestReason(state.rest_reason)) return new Date(held).toISOString();
     const streak = state.rest_streak + 1;
@@ -3664,7 +3708,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const until = Math.max(now + delay, held ?? 0);
     db.run(
       'UPDATE login_state SET rest_until = ?, rest_streak = ?, rest_reason = ? WHERE id = ?',
-      new Date(until).toISOString(), streak, reason.slice(0, MAX_REST_REASON_CHARS), run.login_id,
+      new Date(until).toISOString(), streak, reason.slice(0, MAX_REST_REASON_CHARS), loginId,
     );
     return new Date(until).toISOString();
   }
@@ -3771,7 +3815,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             db.run('UPDATE login_state SET rest_seq = ?, rest_until = ?, rest_reason = ? WHERE id = ?', seq, until, '正在向授权服务端核对并续期登录令牌', run.login_id);
           }
           const loginId = run.login_id;
-          queueMicrotask(() => options.onOAuthLeaseAuthFailure!(loginId, ref));
+          void Promise.resolve().then(() => options.onOAuthLeaseAuthFailure!(loginId, ref)).catch((err: unknown) => {
+            (options.log ?? console.error)(`后台凭据核对失败：${String(err)}`);
+          });
           return;
         }
         rejectCredentialRef(run.login_id, ref);
@@ -4424,6 +4470,20 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   const api = {
     runReport,
+    reportsOfRuns(runs: readonly Pick<RunRow, 'id' | 'task_id'>[]): Map<string, RunReport> {
+      const result = new Map<string, RunReport>();
+      const byId = new Map(runs.map(run => [run.id, run]));
+      const ids = [...byId.keys()];
+      for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+        const chunk = ids.slice(i, i + SQL_IN_CHUNK);
+        const rows = db.all<import('./messages.ts').ChangeRow>(
+          `SELECT * FROM change WHERE action = ? AND run_id IN (${sqlMarks(chunk)}) ORDER BY seq`, RUN_REPORT_ACTION, ...chunk);
+        for (const row of rows) {
+          if (!result.has(row.run_id!)) result.set(row.run_id!, checkedReport(row, byId.get(row.run_id!)!));
+        }
+      }
+      return result;
+    },
     reportRecoveryReceipt: (runId: string): Receipt => reportRecoveryReceipt(loadRun(runId)),
     recordRecoveredRunReport(runId: string, receipt: Receipt, text: string): RunReport {
       return write(() => {
@@ -4446,6 +4506,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     computeStore,
     computePool,
     computeGuardFacts,
+    computeAcceptsDispatch,
     describePoolProvider,
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
@@ -5194,6 +5255,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     effectiveProjectDispatchOrder,
     loginRefusal,
     spreadExecutorsOf,
+    listTaskStates: (ids?: readonly string[]) => streamStates('task', ids),
+    runStates: (ids: readonly string[]) => streamStates('run', ids),
 
     // Which group of logins placed a Run, from the one audit row that says so
     // (roles-and-tiers.md): the task page reads it for each round.
@@ -5387,32 +5450,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       };
     },
 
-    runExecutorOf(runId: string): string | null {
-      const row = db.get<{ executor: string | null }>(
-        `SELECT json_extract(snapshot_json, '$.executor') AS executor FROM run WHERE id = ?`,
-        runId,
-      );
-      return typeof row?.executor === 'string' && row.executor !== '' ? row.executor : null;
-    },
-
-    // The same reading for a page of rounds at once, over the ids a caller asks about: the answer
-    // holds one entry per id it found, and one of those may be `null` — a round that recorded no
-    // executor at all, which is a fact and not a miss. The snapshot is read here (that is the
-    // point of the fallback), so only a page's rounds whose login is gone are asked about.
-    runExecutorsOf(runIds: readonly string[]): Map<string, string | null> {
-      const result = new Map<string, string | null>();
-      const unique = [...new Set(runIds)];
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        for (const row of db.all<{ id: string; executor: string | null }>(
-          `SELECT id, json_extract(snapshot_json, '$.executor') AS executor FROM run WHERE id IN (${sqlMarks(chunk)})`,
-          ...chunk,
-        )) {
-          result.set(row.id, typeof row.executor === 'string' && row.executor !== '' ? row.executor : null);
-        }
-      }
-      return result;
-    },
+    runExecutorOf: (runId: string) => cardExecutors([runId]).get(runId) ?? null,
+    runExecutorsOf: cardExecutors,
 
     // The projects whose effective pool is empty, with why: the one derivation dispatch uses
     // (loginPool), so what the overview lists and what the dispatcher would refuse cannot
@@ -5471,6 +5510,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     getTask: loadTask,
     getRun: loadRun,
+    readRunSnapshot: (run: Pick<RunRow, 'snapshot_json'>) => readRunSnapshot(dirname(path), run.snapshot_json),
     hasRun: (id: string): boolean => db.get('SELECT 1 FROM run WHERE id = ?', id) !== undefined,
     hasTask: (id: string): boolean => db.get('SELECT 1 FROM task WHERE id = ?', id) !== undefined,
 
@@ -5485,12 +5525,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // The round under way for each named Task, in one read: a listing does not look for it once
     // per Task.
-    activeRunsByTask(taskIds: readonly string[]): Map<string, RunRow> {
-      const byTask = new Map<string, RunRow>();
+    activeRunsByTask(taskIds: readonly string[]): Map<string, RunMetaRow> {
+      const byTask = new Map<string, RunMetaRow>();
       const unique = [...new Set(taskIds)];
       for (let i = 0; i < unique.length; i += 400) {
         const chunk = unique.slice(i, i + 400);
-        for (const run of db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' AND task_id IN (${chunk.map(() => '?').join(', ')})`, ...chunk)) {
+        for (const run of db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' AND task_id IN (${chunk.map(() => '?').join(', ')})`, ...chunk)) {
           byTask.set(run.task_id, run);
         }
       }
@@ -7647,7 +7687,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
         requireMachine(task, held, machine.id);
-        if (machine.drainAt !== undefined || machine.evidenceAt !== undefined) throw new InputError('机器已停止接收派发');
+        if (machine.drainAt !== undefined || machine.evidenceAt !== undefined || !computeAcceptsDispatch(machine)) throw new InputError('机器已停止接收派发');
         if (fields.loginVersion !== undefined && api.loginConfigVersion(loginId) !== fields.loginVersion) {
           throw new InputError('登录或凭据在准备快照期间更新');
         }
@@ -7763,7 +7803,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...fields.snapshot,
+          ...freezeSnapshotAttachments(dirname(path), fields.snapshot),
           policy: snapshotPolicy,
           review_of: review?.task_id ?? null, output_capture: (() => {
             const publisher=hostInstanceId(dirname(path));
@@ -7817,6 +7857,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!held || !recorded || !sameConfig(recorded, held) || !current || current.uid !== machine.uid || !sameConfig(machineConfig(current), machineConfig(machine))) {
           throw new InputError(loginName(run.login_id, run.login_name) + '或机器已改或已删，Run ' + runId + ' 不能换到 ' + machine.id);
         }
+        if (current.drainAt !== undefined || current.evidenceAt !== undefined || !computeAcceptsDispatch(current)) throw new InputError('机器已停止接收派发');
         const rehostTask = loadTask(run.task_id);
         requireMachine(rehostTask, held, machine.id);
         if (typeof snapshot.early_failover_of === 'string') {
@@ -8115,8 +8156,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           && registeredFiles(run) === null && runReport(run.id) === undefined
           && (!capture || evidence !== undefined || !opts.captureResult);
         const priorRunsOnTask = failedWithoutWork
-          ? db.all<{ id: string; task_revision: number; error_json: string | null; snapshot_json: string }>(
-              'SELECT id, task_revision, error_json, snapshot_json FROM run WHERE task_id = ? AND id != ?',
+          ? db.all<{ id: string; task_revision: number; error_json: string | null }>(
+              'SELECT id, task_revision, error_json FROM run WHERE task_id = ? AND id != ?',
               task.id,
               runId,
             )
@@ -8131,8 +8172,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const machineFailure = phase === 'source' || phase === 'workspace';
         const loginFailure = phase === 'credential' || phase === 'executor' || phase === 'launch';
         const deterministicConfigFailure = /does not support reasoning effort|unknown model|invalid model|model\b[^.\n]*\bnot found|unsupported (?:model|parameter|effort|provider)/i.test(failureReasonText);
-        const invalidRef = usedSessionRef !== null && INVALID_SESSION_RE.test(failureReasonText);
-        const earlyFamily = failedWithoutWork && ordinaryTask(task) && workerNotStarted && (machineFailure || loginFailure)
+        const historyFailure = opts.failureCode === 'upstream_history_incompatible';
+        const invalidRef = !historyFailure && usedSessionRef !== null && INVALID_SESSION_RE.test(failureReasonText);
+        const earlyFamily = !historyFailure && failedWithoutWork && ordinaryTask(task) && workerNotStarted && (machineFailure || loginFailure)
           && elapsed >= 0 && elapsed < 60_000 && !deterministicConfigFailure
           && !(machineFailure && SOURCE_CONFIG_FAILURE.test(opts.workerNotStarted ?? ''));
         const placement = JSON.parse(run.snapshot_json) as { placement_pool_id?: string | null; machine_uid?: string };
@@ -8155,7 +8197,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         //   5. the machine's own "the Worker never ran" evidence is absent: that ending has its
         //      own, stronger failover above and must not be claimed twice;
         //   6. another healthy login of the pool can actually take the Task.
-        const startupNetworkFailure = failedWithoutWork && ordinaryTask(task) && !budgetSpent && !deterministicConfigFailure
+        const startupNetworkFailure = !historyFailure && failedWithoutWork && ordinaryTask(task) && !budgetSpent && !deterministicConfigFailure
           && opts.workerNotStarted === undefined
           && (opts.kind === 'network' || isTransientNetworkError(failureReasonText))
           && (opts.toolCalls ?? 0) === 0
@@ -8171,17 +8213,38 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
               proof: 'startup_network_timeout', elapsed_ms: elapsed }
           : undefined;
         const startupFailover = networkAttempt && failoverLogins(task, { run, mark: networkAttempt }).length > 0 ? networkAttempt : undefined;
-        const earlyFailover = notStartedFailover ?? startupFailover;
-        const resumeAutoFallback = failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
+        const source = (snapObj as { source?: unknown }).source;
+        const head = opts.sourceHead;
+        const unchangedSource = !source && !head || Boolean(head?.start && head.start === head.head && !head.problem);
+        const emptyRejectedRequest = historyFailure && failedWithoutWork && ordinaryTask(task) && !budgetSpent
+          && opts.kind === undefined && opts.beforeWork === true && opts.toolCalls === 0 && exitCode !== null
+          && opts.workerNotStarted === undefined && !opts.residue && !opts.lost && !opts.quota
+          && (capture ? evidence?.complete === true : opts.outputProcessed === true)
+          && (opts.usage?.length ?? 0) === 0 && unchangedSource && run.artifacts_json === null
+          && !db.get('SELECT 1 FROM usage WHERE run_id = ? LIMIT 1', runId)
+          && !db.get(`SELECT 1 FROM change WHERE run_id = ? AND action NOT IN (
+              'run.create','run.launching','run.running','run.started_seen') LIMIT 1`, runId);
+        const freshRejected = emptyRejectedRequest && usedSessionRef === null;
+        const historyAttempt: EarlyFailover | undefined = freshRejected && run.login_id && placement.machine_uid
+          ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id ?? null,
+              proof: 'upstream_history_incompatible', elapsed_ms: elapsed } : undefined;
+        const historyFailover = historyAttempt && options.healthyHistoryFallback?.(
+          task, failoverLogins(task, { run, mark: historyAttempt }), historyAttempt.pool_id,
+        ) ? historyAttempt : undefined;
+        const earlyFailover = notStartedFailover ?? startupFailover ?? historyFailover;
+        const resumeAutoFallback = (emptyRejectedRequest && usedSessionRef !== null) || failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
           && !opts.residue && !opts.lost && !opts.quota && (opts.toolCalls ?? 0) === 0
-          && !priorRunsOnTask.some((prior) => retryHistory(prior).resume_failed && JSON.parse(prior.snapshot_json).session_ref === usedSessionRef);
-        const clearRef = invalidRef && (resumeAutoFallback || earlyFailover !== undefined);
+          && !priorRunsOnTask.some((prior) => retryHistory(prior).resume_failed && db.get(
+            "SELECT 1 FROM run WHERE id = ? AND json_extract(snapshot_json, '$.session_ref') = ?", prior.id, usedSessionRef,
+          ));
+        const clearRef = resumeAutoFallback || (invalidRef && earlyFailover !== undefined);
         const lostDetail = basis === 'not_started' && typeof opts.lost?.detail === 'string' && opts.lost.detail.trim() !== ''
           ? opts.lost.detail.trim().slice(0, 200)
           : undefined;
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held'
           ? (earlyFamily && !budgetSpent && !notStartedFailover ? `${outcome.reason}。${machineFailure ? NO_BACKUP_MACHINE : EARLY_FAILOVER_NO_BACKUP}`
+            : freshRejected && !historyFailover ? `${outcome.reason}。没有可切换的独立健康线路`
             : startupNetworkFailure && !startupFailover ? `${outcome.reason}。${STARTUP_NETWORK_NO_BACKUP}`
             : outcome.reason)
           : outcome.state === 'continue' ? lostReasonText : outcome.state === 'requeue' ? (outcome.exitKind === 'auth' ? authReason(run.login_id) : QUOTA_REASON) : undefined;
@@ -8199,14 +8262,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         };
         const settlementDigest = outcome.exitKind === 'completed' && late === undefined ? successfulInput : null;
         const errorJson = opts.residue || opts.lost || opts.quota || reason !== undefined || opts.workerNotStarted !== undefined || opts.sourceHead !== undefined || resumeAutoFallback || earlyFailover
-          ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...stood, ...fallbackMark, ...(reason ? { reason } : {}) })
+          ? JSON.stringify({ ...(run.error_json ? JSON.parse(run.error_json) : {}), ...residue, ...lost, ...quota, ...never, ...stood, ...fallbackMark, ...(historyFailure ? {failure_code: opts.failureCode} : {}), ...(reason ? { reason } : {}) })
           : run.error_json;
         // The machine's word that nothing ran outweighs a start that was seen: the gate was
         // taken, and that is all. Its inputs were never delivered, and the next round takes them.
         if (workerNotStarted && late === undefined && !stopIntent) {
           db.run('UPDATE run SET started_at = NULL WHERE id = ?', runId);
         }
-        if (late === undefined && !stopIntent && (workerNotStarted || resumeAutoFallback)) {
+        if (late === undefined && !stopIntent && (workerNotStarted || resumeAutoFallback || historyFailover)) {
           db.run(`UPDATE input SET state = 'queued', run_id = NULL WHERE run_id = ? AND state = 'attached'`, runId);
         }
         db.run(
@@ -8240,7 +8303,16 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // transaction, so the rest and the ending stand or fall together, and only when the round
         // really was a network failure that produced nothing: an auth refusal and a used-up quota
         // have their own endings and their own rests.
-        const networkRestUntil = startupNetworkFailure ? restLoginTransient(run, TRANSIENT_REST_REASON) : undefined;
+        const networkRestUntil = startupNetworkFailure ? restLoginTransient(run.login_id, TRANSIENT_REST_REASON) : undefined;
+        if (freshRejected && run.login_id) {
+          const frozen = (snapObj as { login?: LoginConfig }).login;
+          const route = historyRoute(frozen, task.tier);
+          for (const id of everyLogin()) {
+            const login = currentLogin(id);
+            if (!login || login.executor !== frozen?.executor || historyRoute(login, task.tier) !== route) continue;
+            if (id === run.login_id || route !== null) restLoginTransient(id, HISTORY_REST_REASON);
+          }
+        }
         const receiptUsed = late === undefined && receiptWasUsed(exitCode, effectiveReceipt, stopIntent, opts);
         if (receiptUsed && opts.finalReply !== undefined && (plainProse || hasFinalMessageReport(effectiveReceipt))) saveRunReport(run, opts.finalReply, 'settlement');
         if (opts.usage && opts.usage.length > 0) {

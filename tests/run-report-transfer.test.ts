@@ -24,9 +24,10 @@ test('project handoff carries the sole formal report with stable identity; froze
   holdMachine(source,MACHINE);
   const login={id:'account',name:'account',executor:'claude',tiers:LOGIN.login.tiers};
   source.putAccount(login,USER,'test-reference');
+  const files = [{ id: 'ref', name: 'input.txt', path: 'project-files/input.txt', mime: 'text/plain', text: '冻结的移交输入' }];
   const make=(body?:string)=>{
     const task=source.createTask({projectId:project,title:'报告',goal:'分析',acceptance:'报告齐全'},USER);source.queueTask(task.id,USER);
-    const run=source.createRun(task.id,{...LOGIN,snapshot:{...LOGIN.snapshot,access:{permission:'read',layer:'tools',args:[]}},login,machine:source.getMachine(MACHINE.id)!},USER);source.markRunRunning(run.id);
+    const run=source.createRun(task.id,{...LOGIN,snapshot:{...LOGIN.snapshot,project_files:files,access:{permission:'read',layer:'tools',args:[]}},login,machine:source.getMachine(MACHINE.id)!},USER);source.markRunRunning(run.id);
     source.settleRun(run.id,0,receipt,{...(body?{finalReply:body}:{})});return run;
   };
   const saved=make('可移交的唯一正式正文'),legacy=make();
@@ -40,6 +41,7 @@ test('project handoff carries the sole formal report with stable identity; froze
   const bundle=exportProjectHandoff(a,project),stage=stageProjectHandoff(b,bundle,sourceHome.identity);
   const claim=freezeProjectHandoff(a,bundle,stage.id);importProjectHandoff(b,bundle,claim);
   const imported=openLedger(join(b,'ledger.db'),{projectHome:targetHome}),frozen=openLedger(join(a,'ledger.db'),{projectHome:sourceHome});opened.push(imported,frozen);
+  assert.deepEqual(imported.readRunSnapshot(imported.getRun(saved.id)).project_files, files);
   assert.deepEqual(imported.runReport(saved.id),report);
   assert.deepEqual(frozen.runReport(saved.id),report);
   assert.throws(()=>frozen.recordRecoveredRunReport(legacy.id,receipt,'冻结后不得偷偷写入'),/冻结|归属/);

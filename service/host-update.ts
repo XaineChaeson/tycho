@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { backupSnapshotObjects } from './snapshot-object-backup.ts';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { autostartManages } from '../cli/install.ts';
 import { launcherPath } from '../cli/launcher.ts';
@@ -365,6 +366,7 @@ export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersi
     source.close();
   }
   verifySnapshot(partial);
+  await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
   renameSync(partial, target);
   // Keep only the most recent pre-upgrade safety snapshots.
   try {
@@ -391,7 +393,7 @@ export interface HostUpdateOptions {
   githubToken?: () => string | null;
   startUpgrade: UpgradeStarter;
   isUpgrading?: () => boolean;
-  markUpgrading?: () => void;
+  setUpgrading?: (active: boolean) => void;
   autostartCheck?: () => { managed: boolean; why?: string };
   inspectTarball?: (tarFile: string) => TarballPackageManifest;
   runBackup?: () => Promise<string | null>;
@@ -629,92 +631,101 @@ export function createHostUpdateService(options: HostUpdateOptions) {
       };
     }
 
-    if (latest === null) {
-      await checkNow();
-    }
-    if (latest === null) {
-      throw new InputError(checkError ?? '未查询到可用的稳定服务器发行版，请先点击“检查更新”');
-    }
-    const target = latest;
-    if (input.version !== undefined && input.version !== target.version) {
-      throw new InputError(`目标版本已变化（请求 ${input.version}，当前最新 ${target.version}），请刷新后重新确认`);
-    }
-    const currentVersion = options.currentVersion();
-    if (!isNewerSemver(target.version, currentVersion)) {
-      throw new InputError(`当前已是最新版本 v${currentVersion}（最新稳定版 v${target.version}），无需升级`);
-    }
+    localLaunching = true;
+    options.setUpgrading?.(true);
+    let started = false;
+    try {
+      if (latest === null) {
+        await checkNow();
+      }
+      if (latest === null) {
+        throw new InputError(checkError ?? '未查询到可用的稳定服务器发行版，请先点击“检查更新”');
+      }
+      const target = latest;
+      if (input.version !== undefined && input.version !== target.version) {
+        throw new InputError(`目标版本已变化（请求 ${input.version}，当前最新 ${target.version}），请刷新后重新确认`);
+      }
+      const currentVersion = options.currentVersion();
+      if (!isNewerSemver(target.version, currentVersion)) {
+        throw new InputError(`当前已是最新版本 v${currentVersion}（最新稳定版 v${target.version}），无需升级`);
+      }
 
-    const pkg = await downloadVerifiedPackage(target);
-    const manifest = inspectTar(pkg.file);
-    if (manifest.version !== target.version) {
-      throw new InputError(`发布包内声明的版本（${manifest.version ?? '未知'}）与目标版本 ${target.version} 不一致，已中止升级`);
-    }
-    if (manifest.ledger === null || manifest.basis === null) {
-      throw new InputError(`发布包 v${target.version} 缺少账本版本声明（tycho.ledger / tycho.basis），拒绝自动升级`);
-    }
-    if (manifest.ledger < SCHEMA_VERSION) {
-      throw new InputError(`发布包 v${target.version} 的账本版本（${manifest.ledger}）低于当前账本（${SCHEMA_VERSION}），不能降级切换`);
-    }
-    if (manifest.ledger > SCHEMA_VERSION && input.allowLedgerMigration !== true) {
-      return {
-        started: false,
-        requires_migration_confirm: true,
+      const pkg = await downloadVerifiedPackage(target);
+      const manifest = inspectTar(pkg.file);
+      if (manifest.version !== target.version) {
+        throw new InputError(`发布包内声明的版本（${manifest.version ?? '未知'}）与目标版本 ${target.version} 不一致，已中止升级`);
+      }
+      if (manifest.ledger === null || manifest.basis === null) {
+        throw new InputError(`发布包 v${target.version} 缺少账本版本声明（tycho.ledger / tycho.basis），拒绝自动升级`);
+      }
+      if (manifest.ledger < SCHEMA_VERSION) {
+        throw new InputError(`发布包 v${target.version} 的账本版本（${manifest.ledger}）低于当前账本（${SCHEMA_VERSION}），不能降级切换`);
+      }
+      if (manifest.ledger > SCHEMA_VERSION && input.allowLedgerMigration !== true) {
+        return {
+          started: false,
+          requires_migration_confirm: true,
+          version: target.version,
+          current_ledger: SCHEMA_VERSION,
+          target_ledger: manifest.ledger,
+          basis: manifest.basis,
+          sha256: pkg.sha256,
+          bytes: pkg.bytes,
+        };
+      }
+
+      // Mandatory pre-upgrade backup before stopping or switching versions.
+      let backupPath: string | null = null;
+      if (options.runBackup) {
+        backupPath = await options.runBackup();
+      } else if (existsSync(join(options.dataDir, 'ledger.db'))) {
+        backupPath = await createPreUpgradeLedgerBackup(options.dataDir, currentVersion);
+      }
+
+      options.noteAudit?.('host.update_launch', input.actor, {
+        from: currentVersion,
+        to: target.version,
+        sha256: pkg.sha256,
+        allow_ledger_migration: input.allowLedgerMigration === true,
+        backup_path: backupPath,
+      });
+
+      writeReleaseIntent(options.dataDir, {
+        at: new Date().toISOString(),
+        run_id: 'host-update',
+        name: `tycho-${target.version}.tar.gz`,
         version: target.version,
-        current_ledger: SCHEMA_VERSION,
-        target_ledger: manifest.ledger,
-        basis: manifest.basis,
         sha256: pkg.sha256,
         bytes: pkg.bytes,
+        file: pkg.file,
+      });
+
+      const trouble = options.startUpgrade({
+        launcher,
+        packageFile: pkg.file,
+        version: target.version,
+        sha256: pkg.sha256,
+        dataDir: options.dataDir,
+        ...(input.allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
+      });
+      if (trouble !== null) {
+        throw new Error(`没能启动升级命令（${trouble}）：可在终端运行 tycho update --from ${pkg.file}`);
+      }
+      started = true;
+      log(`开始一键升级主机：v${currentVersion} → v${target.version}（包 ${pkg.file}）`);
+      return {
+        started: true,
+        version: target.version,
+        sha256: pkg.sha256,
+        bytes: pkg.bytes,
+        backup_path: backupPath,
       };
+    } finally {
+      if (!started) {
+        localLaunching = false;
+        options.setUpgrading?.(false);
+      }
     }
-
-    // Mandatory pre-upgrade backup before stopping or switching versions.
-    let backupPath: string | null = null;
-    if (options.runBackup) {
-      backupPath = await options.runBackup();
-    } else if (existsSync(join(options.dataDir, 'ledger.db'))) {
-      backupPath = await createPreUpgradeLedgerBackup(options.dataDir, currentVersion);
-    }
-
-    options.noteAudit?.('host.update_launch', input.actor, {
-      from: currentVersion,
-      to: target.version,
-      sha256: pkg.sha256,
-      allow_ledger_migration: input.allowLedgerMigration === true,
-      backup_path: backupPath,
-    });
-
-    writeReleaseIntent(options.dataDir, {
-      at: new Date().toISOString(),
-      run_id: 'host-update',
-      name: `tycho-${target.version}.tar.gz`,
-      version: target.version,
-      sha256: pkg.sha256,
-      bytes: pkg.bytes,
-      file: pkg.file,
-    });
-
-    const trouble = options.startUpgrade({
-      launcher,
-      packageFile: pkg.file,
-      version: target.version,
-      sha256: pkg.sha256,
-      dataDir: options.dataDir,
-      ...(input.allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
-    });
-    if (trouble !== null) {
-      throw new Error(`没能启动升级命令（${trouble}）：可在终端运行 tycho update --from ${pkg.file}`);
-    }
-    localLaunching = true;
-    options.markUpgrading?.();
-    log(`开始一键升级主机：v${currentVersion} → v${target.version}（包 ${pkg.file}）`);
-    return {
-      started: true,
-      version: target.version,
-      sha256: pkg.sha256,
-      bytes: pkg.bytes,
-      backup_path: backupPath,
-    };
   }
 
   function scheduleNext(delayMs: number): void {

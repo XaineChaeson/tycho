@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS } from '../adapters/all.ts';
-import { snapshotFiles, type Snapshot } from '../runner/snapshot.ts';
+import { snapshotFiles } from '../runner/snapshot.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
 import { createMachines } from '../service/machines.ts';
 import {
@@ -672,6 +672,11 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
   assert.equal(badCrossTask.isError, true);
   assert.match(badCrossTask.text, /项目里没有这个文件/);
 
+  const legacyText = Buffer.from([0xfe, 0xff, 0x00, 0x41]);
+  const utf16File = writeProjectFileBytes(f.dir, f.projectId, 'utf16', legacyText);
+  f.ledger.createProjectFile({ id: 'utf16', projectId: f.projectId, name: 'older.txt', mime: 'text/plain',
+    ...utf16File, kind: 'doc', origin: 'owner' });
+
   // 8. create_task with valid text AND binary file_ids passes them through dispatcher into Worker snapshot files!
   // Also include Windows reserved filename CON.md to verify safeSnapshotFileName prefixes it with file-.
   const createdRes = await callTool('create_task', {
@@ -679,7 +684,7 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
     goal: '按参考文档实现接口',
     acceptance: '通过所有单元测试',
     scope: '仅修改 service/',
-    file_ids: ['owner_spec', w1Data.file.id, mdData.file.id, 'owner_png'],
+    file_ids: ['owner_spec', w1Data.file.id, mdData.file.id, 'owner_png', 'utf16'],
   });
   assert.equal(createdRes.isError, false, createdRes.text);
   const taskIdMatch = createdRes.text.match(/任务已创建并排队：([A-Z0-9]+)/);
@@ -712,8 +717,8 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
 
   await dispatcher.tick();
   assert.equal(launchedRuns.length, 1);
-  const snapshot = JSON.parse(launchedRuns[0]!.snapshot_json) as Snapshot;
-  assert.equal(snapshot.project_files?.length, 4);
+  const snapshot = f.ledger.readRunSnapshot(launchedRuns[0]!);
+  assert.equal(snapshot.project_files?.length, 5);
   assert.match(snapshot.brief, /## 项目参考文件/);
   assert.match(snapshot.brief, /`project-files\/api-spec\.md`/);
   assert.match(snapshot.brief, /`project-files\/dashboard\.html`/);
@@ -725,6 +730,9 @@ test('Router MCP project file tools and create_task file_ids -> dispatcher snaps
   const htmlSnap = files.find((item) => item.path === 'project-files/dashboard.html');
   const conSnap = files.find((item) => item.path === 'project-files/file-CON.md');
   const pngSnap = files.find((item) => item.path === 'project-files/ui.png');
+  const utf16 = files.find(item => item.path === 'project-files/older.txt');
+  assert.equal(utf16?.encoding, 'base64');
+  assert.deepEqual(Buffer.from(utf16!.text, 'base64'), legacyText);
   assert.equal(specSnap?.text, specText);
   assert.equal(htmlSnap?.text, htmlV2);
   assert.equal(conSnap?.text, '# Notes\nhello markdown\n');

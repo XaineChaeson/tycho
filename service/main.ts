@@ -393,11 +393,13 @@ export async function startService(options: ServiceOptions) {
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
     let github: GitHubService | undefined;
+    let healthyHistoryFallback: LedgerOptions['healthyHistoryFallback'];
     let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
     let computeLiveMachineFacts: LedgerOptions['computeLiveMachineFacts'];
     let wakeDispatch: (reason: string) => void = () => {};
-    let onOAuthLeaseAuthFailure: ((loginId: string, ref: string) => void) | undefined;
+    let onOAuthLeaseAuthFailure: LedgerOptions['onOAuthLeaseAuthFailure'];
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
+      healthyHistoryFallback: (...args) => healthyHistoryFallback?.(...args) ?? false,
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       computeLiveMachineFacts: (machineId) => computeLiveMachineFacts?.(machineId) ?? null,
       ...(options.computeProviders ? { computeProviders: options.computeProviders } : {}),
@@ -528,7 +530,7 @@ export async function startService(options: ServiceOptions) {
     let onCodexRelogin: (accountId: string) => void = () => {};
     let kickAfterAuthRefresh: () => void = () => {};
     onOAuthLeaseAuthFailure = (loginId, ref) => {
-      void codexAuth.verifyCredential(loginId, ref).finally(() => kickAfterAuthRefresh());
+      return codexAuth.verifyCredential(loginId, ref).then(() => {}).finally(() => kickAfterAuthRefresh());
     };
     const codexLogin = createCodexLogin({
       dataDir,
@@ -611,13 +613,9 @@ export async function startService(options: ServiceOptions) {
       const runs = nodes.reportedRuns(machineId);
       const aliveRuns = runs.filter((run) => run.alive === true || run.alive === null).length;
       const output = nodes.reportedOutput(machineId);
-      let pendingOutputs = 0;
-      if (output) {
-        if (output.capacity.issue) pendingOutputs += 1;
-        pendingOutputs += output.references.items.filter((ref) => ref.phase !== 'released').length;
-        if (output.references.next) pendingOutputs += 1;
-        pendingOutputs += output.legacy.items.length;
-      }
+      if (!output) return null;
+      const pendingOutputs = Number(Boolean(output.capacity.issue)) + Number(Boolean(output.references.next))
+        + output.references.items.filter((ref) => ref.phase !== 'released').length + output.legacy.items.length;
       return { aliveRuns, pendingOutputs };
     };
     const nodeChannel = createNodeChannel({ nodes });
@@ -1621,6 +1619,7 @@ export async function startService(options: ServiceOptions) {
       ...(options.dispatchIntervalMs === undefined ? {} : { intervalMs: options.dispatchIntervalMs }),
       ...(options.watchIntervalMs === undefined ? {} : { watchIntervalMs: options.watchIntervalMs }),
     });
+    healthyHistoryFallback = dispatcher.healthyHistoryFallback;
     sourceFailoverAvailable = dispatcher.sourceFailoverAvailable;
     wakeDispatch = dispatcher.wake;
     kickAfterAuthRefresh = () => {
@@ -1710,7 +1709,7 @@ export async function startService(options: ServiceOptions) {
       githubToken: () => process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? null,
       startUpgrade,
       isUpgrading: inFlight,
-      markUpgrading: () => { launching = true; },
+      setUpgrading: (active) => { launching = active; },
       runBackup: async () => {
         if (backups && backups.status().configured) {
           const result = await backups.trigger();
@@ -2021,7 +2020,7 @@ export async function startService(options: ServiceOptions) {
       roundSnapshot(runId) {
         const run = ledger.getRun(runId);
         if (!run) return null;
-        return { run_dir: runDirOf(run.task_id, run.id), files: snapshotFiles({ ...snapshotOf(run), review_of: ledger.getTask(run.task_id).review_of_json }, reviewFiles(run)) };
+        return { run_dir: runDirOf(run.task_id, run.id), files: snapshotFiles({ ...ledger.readRunSnapshot(run), review_of: ledger.getTask(run.task_id).review_of_json }, reviewFiles(run)) };
       },
       async roundCredential(runId) {
         const run = ledger.getRun(runId);

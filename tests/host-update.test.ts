@@ -137,6 +137,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
 
   const launched: Parameters<Parameters<typeof createHostUpdateService>[0]['startUpgrade']>[0][] = [];
   let backupCalls = 0;
+  let backupBroken = true;
 
   const service = createHostUpdateService({
     dataDir,
@@ -152,6 +153,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
       projectHome: 1,
     }),
     runBackup: async () => {
+      if (backupBroken) throw new Error('backup unavailable');
       backupCalls += 1;
       return join(dataDir, 'mock-backup.db');
     },
@@ -181,7 +183,14 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   assert.equal(launched.length, 0);
 
   // Second apply with allowLedgerMigration: true triggers pre-upgrade backup, writes intent, and launches upgrade.
-  const second = await service.applyUpdate({ version: '0.2.24', allowLedgerMigration: true, actor: 'console' });
+  const confirmed = { version: '0.2.24', allowLedgerMigration: true, actor: 'console' };
+  await assert.rejects(service.applyUpdate(confirmed), /backup unavailable/);
+  assert.equal(service.status().upgrading, false);
+  backupBroken = false;
+  const pending = service.applyUpdate(confirmed);
+  assert.equal(service.status().upgrading, true);
+  assert.equal((await service.applyUpdate(confirmed)).started, false);
+  const second = await pending;
   assert.equal(second.started, true);
   assert.equal(backupCalls, 1);
   assert.equal(launched.length, 1);
