@@ -961,11 +961,13 @@ export function createLedgerPolicy(db: Db, options: LedgerPolicyOptions = {}) {
     }
 
     // 3. Previous runs' frozen snapshot policy on this task (preserves taint across retries/rework).
-    const prevRun = db.get<{ snapshot_json: string }>(
-      'SELECT snapshot_json FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1',
+    // Extract only `$.policy` in SQLite so hot-path placement/affinity never loads full `snapshot_json`.
+    const prevRun = db.get<{ policy_json: string | null }>(
+      `SELECT CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.policy') ELSE NULL END AS policy_json
+       FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`,
       task.id,
     );
-    const prevPolicy = prevRun ? parseSnapshotPolicy(prevRun.snapshot_json) : null;
+    const prevPolicy = prevRun?.policy_json ? parseSnapshotPolicy(prevRun.policy_json) : null;
     if (prevPolicy) {
       origins.push(prevPolicy.origin);
       if (prevPolicy.event_id) {
