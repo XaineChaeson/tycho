@@ -6,6 +6,11 @@ on:
     branches:
       - main
     paths:
+      - 'package.json'
+      - 'desktop/src-tauri/tauri.conf.json'
+      - 'console/package*.json'
+      - 'shared/**'
+      - 'AGENTS.md'
       - 'docs/**'
       - 'console/src/**'
       - 'console/vite.config.ts'

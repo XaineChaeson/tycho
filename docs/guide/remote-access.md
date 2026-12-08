@@ -28,9 +28,30 @@ loginctl enable-linger "$USER"  # 确保退出 SSH 后服务 24×7 常驻
 tycho status                    # 确认状态为「正在运行」
 ```
 
-### 第 2 步：配置 Nginx（或 Caddy）HTTPS 反向代理
+### 第 2 步：在可信通道初始化控制台
 
-主机继续只监听 `127.0.0.1:8787`，由同机 Nginx 终结 TLS（证书可用 Certbot / acme.sh 自动签发）：
+在自己的电脑开一个终端，保持 SSH 转发运行（把 `user@your-host` 换成云主机账号）：
+
+```bash
+ssh -N -L 127.0.0.1:18788:127.0.0.1:8787 user@your-host
+```
+
+在云主机运行 `tycho open --print`，在本地浏览器打开链接，把地址开头换成 `http://127.0.0.1:18788`，保留登录片段并点「进入」。保持这台已登录设备可用。
+
+1. 打开「系统 → 高级系统参数」，将 `http.publicUrl` 设为自己的 HTTPS 地址（例如 `https://tycho.example.com`）。
+2. 将 `http.reverseProxyPort` 设为 `8789`（示例空闲端口），保存。保留 `http.host` 的回环地址和原管理端口。SSH 门牌另用 `gateway.localPort`。
+3. 在云主机执行 `tycho stop && tycho service start`，运行 `tycho doctor` 核对实际监听。
+
+### 第 3 步：配置同机 Nginx HTTPS 入口
+
+将域名解析到云主机，放行 HTTP/HTTPS。在 Debian/Ubuntu 上可用下列命令为新域名签发证书，然后将下面两个 server 块保存到 `/etc/nginx/conf.d/tycho.conf`。请把示例域名替换为自己的域名。已有 Nginx 站点时可复用其证书和续期方式。
+
+```bash
+sudo apt-get install nginx certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d tycho.example.com
+```
+
+Nginx 把流量转到刚启用的专用对外回环监听。内部管理端口 8787 只供可信连接。
 
 ```nginx
 server {
@@ -49,7 +70,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/tycho.example.com/privkey.pem;
 
     location / {
-        proxy_pass http://127.0.0.1:8787;
+        proxy_pass http://127.0.0.1:8789;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host              $host;
@@ -74,16 +95,11 @@ Tycho Host 限制常规 API 请求体为 1 MiB、单张图片为 10 MiB、单个
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-### 第 3 步：首次登录并绑定对外 HTTPS 地址
+### 第 4 步：用已登录设备放行新浏览器
 
-1. 在云主机终端取一条一次性登录链接：
-   ```bash
-   tycho open --print
-   ```
-2. 把输出的 `http://127.0.0.1:8787/login#<凭据>` 前缀替换成你的域名 `https://tycho.example.com/login#<凭据>`，在本地电脑或手机浏览器打开并点 **「进入」**。
-3. 打开 **「设置 › 服务」**，将 **对外地址（`http.publicUrl`）** 设为 `https://tycho.example.com` 并保存（立即生效；之后企微、`tycho open --print` 和节点接入命令都会自动带这个域名）。
+从新浏览器打开 `https://tycho.example.com/login`，选择「在这台设备上登录」，保留显示六位码的等待页。在第 2 步的已登录控制台打开「系统 → 设备与安全」，输入六位码，核对设备并选择放行期限。新浏览器自动进入控制台后即可关闭临时 SSH 转发。
 
-### 第 4 步：从任意网络接入你的执行机器与多端客户端
+### 第 5 步：从任意网络接入你的执行机器与多端客户端
 
 - **接入你的 Windows / macOS / Linux 工作机**：
   ```bash
@@ -100,7 +116,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 方案 2：Tailscale / WireGuard 或局域网直连
 
-不想把控制台暴露到公网时，在主机登录控制台打开 **「设置 › 服务」**：
+不想把控制台暴露到公网时，在主机登录控制台打开 **「系统 → 高级系统参数」**：
 
 1. **监听地址（`http.host`）**：改为 `0.0.0.0`（确保主机防火墙仅放行局域网或 Tailscale 网卡）。
 2. **对外地址（`http.publicUrl`）**：填组网地址，例如 `https://my-host.tailnet.ts.net` 或 `http://192.168.1.10:8787`（不带路径）。
@@ -142,8 +158,8 @@ restrict,port-forwarding,permitlisten="127.0.0.1:18787" ssh-ed25519 AAAA... tych
 
 ### 3. 在控制台启用门牌
 
-1. **「设置 › 服务」**：`http.publicUrl` 设为 `https://tycho.example.com`（监听地址保持 `127.0.0.1`）。
-2. **「设置 › 门牌」**：填入私钥路径 `gateway.keyFile`、`gateway.remotePort` (`18787`)、`gateway.localPort` (`8788`)，最后填 `gateway.ssh`（`tycho-gw@your-relay`）并保存（无需重启服务）。
+1. **「系统 → 高级系统参数」**：`http.publicUrl` 设为 `https://tycho.example.com`（监听地址保持 `127.0.0.1`）。
+2. **「系统 → 高级系统参数」**：填入私钥路径 `gateway.keyFile`、`gateway.remotePort` (`18787`)、`gateway.localPort` (`8788`)，最后填 `gateway.ssh`（`tycho-gw@your-relay`）并保存（无需重启服务）。
 3. **成功标志**：运行 `tycho doctor` 看到门牌状态为 **已连接**。
 
 ### 误改配置把自己锁在外面怎么办？

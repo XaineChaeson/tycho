@@ -9,8 +9,7 @@
 // up to HEAD: every release is numbered without anyone remembering to, and the same commit
 // packed twice is the same version. Only the archive's package.json carries three parts;
 // the checkout's keeps major.minor, which is how a program run from it knows it is not a
-// release. --build gives the third part outright, and only for a tree that is not a
-// repository: whoever gives it answers for the number not being one already used. Every
+// release. --build overrides the third part in any tree: whoever gives it answers for the number not being one already used. Every
 // package carries a manifest of its files (cli/manifest.ts), so the installer refuses
 // another program under a version already in place rather than taking it for a reinstall.
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

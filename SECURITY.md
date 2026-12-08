@@ -6,8 +6,8 @@ Security fixes are applied to the latest release line on `main`:
 
 | Component | Supported |
 | --- | --- |
-| Tycho Host & Node (`v0.1.x` / `v0.2.x`) | Latest release |
-| Tycho Desktop (shipped with `v0.2.x`) | Latest release |
+| Tycho Host & Node (`v1.x`) | Latest release |
+| Tycho Desktop (bundled with the current `v1.x` release) | Latest release |
 | Older releases | Upgrade to latest |
 
 ## Reporting a Vulnerability
@@ -36,9 +36,9 @@ Before deploying Tycho on shared or internet-reachable infrastructure, understan
    - Never run `tycho` or `tycho node` as `root` or Windows Administrator.
 
 2. **Authentication & Network Exposure**
-   - Console sessions use `HttpOnly`, `SameSite=Strict` cookies (`Secure` on HTTPS). One-time login links use `/login#<token>` fragments exchanged via same-origin `POST`.
+   - Console sessions use `HttpOnly`, `SameSite=Lax` cookies (`Secure` on HTTPS). One-time login links use `/login#<token>` fragments exchanged via same-origin `POST`.
    - Local control endpoints (`/api/login-links`, `/api/shutdown`, Knowledge MCP loopback) are bound to loopback and never exposed on the external listener.
-   - When accessing Tycho across machines or over the public internet, terminate TLS via a reverse proxy (Nginx / Caddy / Tailscale HTTPS) and configure `http.publicUrl` with `https://`.
+   - When accessing Tycho across machines or over the public internet, terminate TLS via a reverse proxy (Nginx / Caddy / Tailscale HTTPS) on the dedicated loopback `http.reverseProxyPort` listener and set `http.publicUrl` to the HTTPS origin.
 
 3. **Credentials & Logs**
    - Managed account credentials, channel secrets, and node tokens are stored outside the SQLite ledger in `<dataDir>/secrets/` (owner-only permissions) and excluded from ledger backups.

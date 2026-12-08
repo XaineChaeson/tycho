@@ -89,4 +89,4 @@ console.log(JSON.stringify({
 在控制台选择跟随系统、浅色或深色。自定义配色可放入主机 `<TYCHO_DATA>/themes/<slug>.json`，服务校验后提供给客户端；状态同时使用图标和文字表达。
 
 ### 2. 标准 `SKILL.md` 技能包自动全网同步
-在主机 `<TYCHO_DATA>/skills/<技能名>/SKILL.md`（可带 `scripts/`、`references/`）维护一份正本，控制台勾选授权节点后，Tycho 自动通过加密节点通道增量镜像到所有授权机器的各执行器技能目录（`~/.claude/skills`、`~/.codex/skills`、`~/.gemini/config/skills`、`~/.agents/skills`）。详见 [知识库、技能分发与 MCP](knowledge-and-skills.md)。
+在主机 `<TYCHO_DATA>/skills/<技能名>/SKILL.md`（可带 `scripts/`、`references/`）维护一份正本，在侧栏「技能」中选择范围并启用后，Tycho 自动通过加密节点通道增量镜像到所有授权机器的各执行器技能目录（`~/.claude/skills`、`~/.codex/skills`、`~/.gemini/config/skills`、`~/.agents/skills`）。详见 [知识库、技能分发与 MCP](knowledge-and-skills.md)。

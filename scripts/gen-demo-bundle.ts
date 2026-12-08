@@ -943,6 +943,7 @@ status: draft
     const paths: [string, boolean][] = [
       ['/api/state', true],
       ['/api/summary', true],
+      ['/api/locales', true],
       ['/api/overview', true],
       ['/api/doctor', true],
       ['/api/tasks?top=1', true],
@@ -1211,16 +1212,17 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     dispatch: '#/dispatch',
     decisions: '#/inbox',
     inbox: '#/inbox',
-    performance: '#/compute',
+    performance: '#/compute?tab=usage',
+    schedule: '#/schedule',
+    timeline: '#/dispatch?view=timeline',
     compute: '#/compute',
     project: '#/agents/' + DEFAULT_PROJECT + '/chat',
     work: '#/agents/' + DEFAULT_PROJECT + '/work',
     files: '#/agents/' + DEFAULT_PROJECT + '/files',
     collab: '#/agents/' + DEFAULT_PROJECT + '/wiki',
-    triggers: '#/agents/' + DEFAULT_PROJECT + '/settings?section=triggers',
+    triggers: '#/agents/' + DEFAULT_PROJECT + '/schedule',
     wiki: '#/wiki',
     skills: '#/skills',
-    skills: '#/wiki',
     accounts: '#/compute',
     machines: '#/compute?tab=machines',
     inbound: '#/system/channels',
@@ -1235,8 +1237,24 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     }
     if (meta) meta.setAttribute('content', theme === 'dark' || theme === 'light' ? theme : 'light dark');
   }
+  let pendingSelection;
   function navigate(route) {
-    if (Object.hasOwn(routes, route)) window.location.hash = routes[route];
+    pendingSelection?.disconnect();
+    if (!Object.hasOwn(routes, route)) return;
+    window.location.hash = routes[route];
+    // The usage subview is a radio group with local state in the real Console.
+    if (route === 'performance') {
+      const selectDiagnostics = () => {
+        const control = document.querySelector('main input[type="radio"][value="performance"]');
+        if (window.location.hash === routes.performance && control) {
+          pendingSelection.disconnect();
+          control.click();
+        }
+      };
+      pendingSelection = new MutationObserver(selectDiagnostics);
+      pendingSelection.observe(document.documentElement, { childList: true, subtree: true });
+      selectDiagnostics();
+    }
   }
   if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
     navigate(new URLSearchParams(window.location.search).get('go') || 'overview');

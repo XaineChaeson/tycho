@@ -341,8 +341,14 @@ test('a patrol of a large vault leaves the main thread far less blocked than the
   const request = requestOf(f, vaultId, getActiveLocale());
   assert.equal((await runner.runFromReadonlyDb(request)).stats.scanned_pages, pageCount);
 
-  const onMainThread = await blockedWhile(() => mainThreadLint(f, vaultId, getActiveLocale()));
-  const inWorker = await blockedWhile(() => runner.runFromReadonlyDb(request));
+  // A batch gives fast disks a measurable synchronous baseline. Both paths
+  // scan the same four vault snapshots, with no idle turn between legacy scans.
+  const onMainThread = await blockedWhile(() => {
+    for (let i = 0; i < 4; i++) mainThreadLint(f, vaultId, getActiveLocale());
+  });
+  const inWorker = await blockedWhile(async () => {
+    for (let i = 0; i < 4; i++) await runner.runFromReadonlyDb(request);
+  });
   const report = `${pageCount} pages x ${bodyBytes} B bodies; main thread max ${onMainThread.max.toFixed(1)}ms `
     + `p95 ${onMainThread.p95.toFixed(1)}ms; worker max ${inWorker.max.toFixed(1)}ms p95 ${inWorker.p95.toFixed(1)}ms`;
   t.diagnostic(report);

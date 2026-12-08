@@ -36,7 +36,7 @@ tycho node service install
 tycho node service install --takeover
 ```
 
-对于已安装本机 `systemd --user` 节点服务、但当前由非托管进程在线占锁的常驻 Linux 机器，控制台 **「机器」** 详情页会在提示旁显示 **「交回 systemd 托管」** 按钮（`POST /api/machines/:id/handover-service`）。该操作下发零参数闭集命令 `handover_service`：仅在节点空闲（无活跃任务轮次、分管回合、登录或更新）时，经 `systemd-run --user --collect` 在独立 cgroup 瞬态单元中等待旧进程优雅退出后执行 `reset-failed` 与 `start`，绝不触碰主服务（`host`）单元，也绝不强杀在跑轮次；旧版节点不支持时会明确返回需先升级的提示。
+对于已安装本机 `systemd --user` 节点服务、但当前由非托管进程在线占锁的常驻 Linux 机器，控制台 **「账号与机器 → 机器与算力池」** 详情页会在提示旁显示 **「交回 systemd 托管」** 按钮（`POST /api/machines/:id/handover-service`）。该操作下发零参数闭集命令 `handover_service`：仅在节点空闲（无活跃任务轮次、分管回合、登录或更新）时，经 `systemd-run --user --collect` 在独立 cgroup 瞬态单元中等待旧进程优雅退出后执行 `reset-failed` 与 `start`，绝不触碰主服务（`host`）单元，也绝不强杀在跑轮次；旧版节点不支持时会明确返回需先升级的提示。
 
 在「机器」页选中一台机器，先看执行器的 Host 托管状态。已覆盖时可以直接派发，本机 CLI 可以保持未登录。若需要另一份仅在这台机器使用的登录，点「另用本机账号」。两份登录确认属于同一订阅时，额度页合并显示。将鼠标移到带橙点的机器行，或用 Tab 聚焦，即可看到详情里同样的具体原因。
 

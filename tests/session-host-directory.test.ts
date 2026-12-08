@@ -1,7 +1,7 @@
 // Guards Router working directory changes and failed starts against stale contexts and lost messages.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -25,7 +25,7 @@ function folderSource(f: ReturnType<typeof fixture>, path: string, machineUid = 
 
 test('a project with a code directory has its Router started there', options, async (t) => {
   const { f, host, send, settled, starts } = setup(t);
-  const code = join(f.dir, 'code');
+  const code = join(realpathSync.native(f.dir), 'code');
   mkdirSync(code);
   folderSource(f, code);
   await host.start(1);
@@ -40,13 +40,13 @@ test('a project with a repository source, or no source, has its Router started i
   f.force('UPDATE project SET sources_json = ? WHERE id = ?', JSON.stringify([{ id: 'src-repo', kind: 'repo', url: 'https://example.test/owner/project.git' }]), f.projectId);
   await host.start(1);
   assert.equal(await settled(send('你好')), 'processed');
-  assert.equal(starts()[0]?.cwd, join(f.dir, 'router-empty'));
+  assert.equal(starts()[0]?.cwd, join(realpathSync.native(f.dir), 'router-empty'));
 });
 
 test('a code directory that changes, or goes missing, gets a new context before the next message', options, async (t) => {
   const { f, host, send, settled, starts, logLines } = setup(t);
-  const first = join(f.dir, 'first');
-  const second = join(f.dir, 'second');
+  const first = join(realpathSync.native(f.dir), 'first');
+  const second = join(realpathSync.native(f.dir), 'second');
   mkdirSync(first);
   mkdirSync(second);
   folderSource(f, first);
@@ -63,7 +63,7 @@ test('a code directory that changes, or goes missing, gets a new context before 
   assert.deepEqual([f.ledger.getContext(opened.id)!.state, f.ledger.getContext(opened.id)!.closed_reason], ['closed', '负责人的工作目录变了']);
   assert.equal(starts()[2]?.cwd, second);
   assert.equal(starts()[2]?.argv?.includes('--resume'), false, 'Claude 按目录存会话，换了目录续接不上');
-  const gone = join(f.dir, 'gone');
+  const gone = join(realpathSync.native(f.dir), 'gone');
   folderSource(f, gone);
   assert.equal(await settled(send('三')), 'processed', '代码目录不在了：照常处理，只是读不到代码');
   assert.deepEqual(readdirSync(starts()[3]!.cwd!), []);
@@ -77,7 +77,7 @@ test('a code directory that changes, or goes missing, gets a new context before 
 // reproduces it every time instead of racing the start.
 test('a code directory the process cannot be started in falls back to the empty one without stopping the Host', options, async (t) => {
   const { f, make, send, settled, starts, logLines } = setup(t);
-  const code = join(f.dir, 'code');
+  const code = join(realpathSync.native(f.dir), 'code');
   mkdirSync(code);
   folderSource(f, code);
   let removed = false;
@@ -105,7 +105,7 @@ test('a code directory the process cannot be started in falls back to the empty 
     );
     const context = f.ledger.currentContext(f.projectId)!;
     assert.ok(context.pid, '在空目录里起来的进程记进了账本');
-    assert.equal(JSON.parse(context.launch_json!).cwd, starts()[0]?.cwd, '上下文记的目录就是它真正跑的目录，下一次起进程才续得上');
+    assert.equal(realpathSync.native(JSON.parse(context.launch_json!).cwd), starts()[0]?.cwd, '上下文记的目录就是它真正跑的目录，下一次起进程才续得上');
     // Started again: the same context goes on, in the same directory.
     await host.restart();
     assert.equal(await settled(send('再来')), 'processed');

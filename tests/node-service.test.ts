@@ -55,7 +55,7 @@ import { isAlive } from '../service/lock.ts';
 import type { NodeCommand } from '../shared/node-protocol.ts';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { Stage, StageOptions } from './cli-helpers.ts';
-import { ownProcess, realApp, releaseRoot, stage, until } from './cli-helpers.ts';
+import { isolatedProcessPath, ownProcess, realApp, releaseRoot, stage, until } from './cli-helpers.ts';
 import { runId } from './helpers.ts';
 
 const FAKE = join(import.meta.dirname, 'fake-executor.mjs');
@@ -224,7 +224,7 @@ async function bench(t: TestContext, options: StageOptions = {}): Promise<Bench>
   writeToken(identity, 'f'.repeat(64));
   writeOrigin(identity, await host.listen());
   client = spawn(process.execPath, [join(prefix, 'versions', '1.0.0', 'cli', 'main.ts'), 'node', 'run', '--log', log], {
-    env: { ...s.cli.system.env, TYCHO_DATA: s.dataDir, TYCHO_NODE_SUPERVISED: '1' },
+    env: { ...s.cli.system.env, PATH: isolatedProcessPath(s.dir), HOME: s.home, USERPROFILE: s.home, TYCHO_PREFIX: prefix, TYCHO_DATA: s.dataDir, TYCHO_NODE_SUPERVISED: '1' },
     // Nothing is piped to it: a round's output is written where it belongs, and this
     // machine refuses a pipe on a child process.
     stdio: 'ignore',

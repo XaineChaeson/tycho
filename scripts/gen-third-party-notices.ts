@@ -146,6 +146,8 @@ export function generateThirdPartyNotices(root: string): string {
     'Source code for elkjs is available at: https://github.com/kieler/elkjs',
     'Full license text: https://www.eclipse.org/legal/epl-2.0/',
     '',
+    readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8').trimEnd(),
+    '',
     '### Apache License 2.0',
     '',
     'Dependencies licensed under Apache-2.0 (including dual-licensed packages such as',

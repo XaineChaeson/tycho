@@ -1,5 +1,8 @@
 # Contributing to Tycho
 
+Keep the root agent guide within 24,000 UTF-8 bytes. Move detailed contracts to the relevant design page and link them from the guide. `npm run docs:check` rejects a guide over 26,000 bytes. Run `npm run check:arch` to verify the 800-SLOC runtime file limit and the decreasing ceilings for existing oversized files.
+
+
 Thank you for your interest in contributing to Tycho!
 
 ## Prerequisites

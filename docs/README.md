@@ -3,7 +3,7 @@
 - 想在自己电脑 90 秒跑通 → [5 分钟快速上手](guide/quickstart.md)
 - 想部署在公网云服务器 24×7 串联多台电脑与手机 → [部署拓扑与公网云服务器](guide/remote-access.md)
 
-[在线文档站](https://xainechaeson.github.io/tycho/docs/) 对应 v0.2.62（账本 v60）。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
+[在线文档站](https://xainechaeson.github.io/tycho/docs/) 随主线发布。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
 
 在控制台打开「定时」可查看跨智能体的下次触发时间。进入「智能体 → 定时」可编辑规则、核对未来三次触发或立即唤醒预约任务。
 
@@ -16,7 +16,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [5 分钟快速上手](guide/quickstart.md) | 安装、登录控制台、接入本机节点到跑通首条任务 |
-| [部署拓扑与公网云服务器](guide/remote-access.md) | 公网 VPS + Nginx HTTPS、Tailscale、NAT 反向隧道（含 WSS `:443`） |
+| [部署拓扑与公网云服务器](guide/remote-access.md) | 可信通道初始化、专用反代端口、HTTPS 六位码放行、Tailscale、NAT 反向隧道（含 WSS `:443`） |
 | [核心架构与安全边界](guide/architecture.md) | SQLite 账本、项目总控、主动外连节点与真实信任边界 |
 | [账号池、档位与执行机器](guide/accounts-and-nodes.md) | 集中托管 vs 单机登录、轻量与标准档、P1/P2 路由派发、统一剩余额度与多机 CLI 升级 |
 | [扩展与插件开发指南](guide/extensibility.md) | 自定义 IM 双向签名协议、HMAC Webhook、额度探针插件与主题包 |

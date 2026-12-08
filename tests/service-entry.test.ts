@@ -7,8 +7,9 @@
 // after a start naming a command the owner does not have.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -19,6 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { openLedger } from '../service/ledger.ts';
+import { isolatedProcessPath } from './cli-helpers.ts';
 import { freePort } from './helpers.ts';
 import { isAlive } from '../service/lock.ts';
 
@@ -42,7 +44,7 @@ function entry(t: TestContext, env: Record<string, string> = {}): Entry {
   const child = spawn(process.execPath, [MAIN], {
     // LOCALAPPDATA too: the desktop app's Claude Code is found there, and this test has no
     // business starting the one on the machine.
-    env: { ...inherited, PATH: dirname(process.execPath), LOCALAPPDATA: dataDir, TYCHO_DATA: dataDir, ...env },
+    env: { ...inherited, PATH: isolatedProcessPath(dirname(dataDir)), LOCALAPPDATA: dataDir, TYCHO_DATA: dataDir, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   const seen = { err: '' };
@@ -190,11 +192,11 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
 
 test('npm run stop reaches the running service through service.json, and comes back once it is gone', options, async (t) => {
   const { started } = await up(t);
-  const stopped = spawnSync(process.execPath, [STOP], { env: { ...process.env, TYCHO_DATA: started.dataDir }, encoding: 'utf8' });
-  assert.equal(stopped.status, 0, stopped.stderr);
+  // Let libuv reap the Host while the stop command waits for its PID to disappear.
+  const stopped = await promisify(execFile)(process.execPath, [STOP], { env: { ...process.env, TYCHO_DATA: started.dataDir } });
   assert.match(stopped.stdout, /服务已停止/);
   // Already gone when the command returned, not merely asked to go. Asked of the
-  // operating system: this process has not been told of the exit yet.
+  // operating system before awaiting the exit promise.
   assert.equal(isAlive(started.child.pid!), false);
   assert.equal(await started.exit, 0);
   assert.equal(existsSync(join(started.dataDir, 'lock')), false);

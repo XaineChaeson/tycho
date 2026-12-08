@@ -20,11 +20,12 @@ import { SCHEMA_VERSION } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { peekLedger } from '../service/ledger-peek.ts';
 import { readReleaseIntent, readReleaseResult, registrationDir } from '../service/releases.ts';
-import { serviceEnv, startRealService } from './cli-helpers.ts';
+import { serviceEnv, startRealService, tempDir } from './cli-helpers.ts';
 import { LOGIN, USER } from './helpers.ts';
 import { NEW, OLD, currentOf, declareLedger, installVersion, liveStage, manager, oldLedger, seedProject, versionsIn } from './cli-release-live-fixture.ts';
 
-test('release service environments exclude the owner native executor installs as well as PATH', () => {
+test('release service environments exclude the owner native executor installs as well as PATH', (t) => {
+  const own = tempDir(t);
   const before = { ...process.env };
   try {
     for (const platform of ['linux', 'win32'] as const) {
@@ -32,7 +33,7 @@ test('release service environments exclude the owner native executor installs as
       process.env.USERPROFILE = 'C:\\owner';
       const native = platform === 'linux' ? '/owner/.local/bin/claude' : 'C:\\owner\\.local\\bin\\claude.exe';
       const found = locate('claude', {
-        platform, env: serviceEnv(join(import.meta.dirname, 'isolated-service')),
+        platform, env: serviceEnv(own),
         isFile: (file) => file === native, realpath: (file) => file,
         listDirs: () => [], registry: () => undefined,
       });
