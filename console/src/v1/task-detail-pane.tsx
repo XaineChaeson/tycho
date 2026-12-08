@@ -1,18 +1,8 @@
-// On-Demand Task Inspector for Agent Worklines (`#/v1/agents/:id/work`) & Chat Companion Rail.
-// Provides three clean tabs on pure `--surface-subtle` planes:
-// 1. Live Stream (`实时流`): streaming tool steps via `useRunStreams` + `SiteRows`, run switcher,
-//    receipt summary, and inline follow-up instruction composer.
-// 2. Dispatch Diagnostics (`派发诊断`): live `GET /api/tasks/:id/dispatch-diagnostics` candidate
-//    scoring, next placement prediction, and registered runs (zero bare ULIDs).
-// 3. Changes Diff (`变更 Diff`): mounts the Orca-style `V1DiffPanel` with collapsible 256px
-//    file tree, continuous patch body, per-run/revision isolated annotations, and Checkpoint rollback.
-// All state-mutating actions go through native `<dialog>` `V1ConfirmDialog` with Cancel focused first.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
   Check,
-  ExternalLink,
   FileDiff,
   Gauge,
   Maximize2,
@@ -24,31 +14,33 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { canContinueTaskState, isTaskInReview } from '@shared/task-semantics.ts';
 import { Markdown } from '@/components/markdown';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
-import { messageOf, post } from '@/lib/api';
+import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
-import type { AccountsAndMachines, Run, Task } from '@/lib/types';
+import type { AccountsAndMachines, Project, ReportContent, Run, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { V1DiffPanel, type V1CheckpointCommit } from '../diff/index.tsx';
+import { V1DiffPanel, type V1CheckpointCommit } from './diff/index.tsx';
 import {
   isBareUlid,
+  moveTabFocus,
+  humanizeDisplayPath,
   V1Badge,
   V1Button,
   V1ConfirmDialog,
   V1SectionLabel,
   V1StatusGlyph,
-} from '../primitives.tsx';
-import { dispatchDiagnosticsQuery } from '../queries.ts';
-import type { DispatchDiagnosticCandidate } from '../types.ts';
+} from './primitives.tsx';
+import { dispatchDiagnosticsQuery } from './queries.ts';
+import type { DispatchDiagnosticCandidate } from './types.ts';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
 type InspectorAction = 'interrupt' | 'resume' | 'accept' | 'hold';
@@ -114,32 +106,112 @@ function extractCheckpointCommits(runs: readonly Run[]): V1CheckpointCommit[] {
   return out;
 }
 
-export interface V1WorkInspectorProps {
+export function RunReports({ run, projectId }: { run: Run; projectId?: string }) {
+  const { t } = useI18n();
+  const [ref, setRef] = useState<string | null>(null);
+  const report = useQuery({
+    queryKey: ['page', 'report', run.id, ref],
+    queryFn: ({ signal }) => api<ReportContent>(`/api/runs/${encodeURIComponent(run.id)}/report?ref=${encodeURIComponent(ref!)}`, { signal }),
+    enabled: !!ref,
+  });
+  return run.report_files?.map(file => (
+    <section key={file.ref} className="min-w-0 text-xs">
+      <V1Button size="xs" aria-expanded={ref === file.ref} onClick={() => setRef(ref === file.ref ? null : file.ref)}>
+        {t('tsk.reportArtifact.viewLabel', { name: humanizeDisplayPath(file.name) })}
+      </V1Button>
+      {ref === file.ref && (
+        report.error ? <p role="alert">{messageOf(report.error)}</p>
+          : report.isPending ? <p role="status">{t('common.loading')}</p>
+          : <>
+            {'complete' in report.data && !report.data.complete && <p role="status">{t('tsk.reportArtifact.truncated128k')}</p>}
+            <Markdown text={report.data.text} projectId={projectId} />
+          </>
+      )}
+    </section>
+  ));
+}
+
+interface DetailProps {
   taskId: string;
-  taskSummary: Task | undefined;
-  accountsPage: AccountsAndMachines | undefined;
-  width: number;
-  maximized: boolean;
-  activeTab: WorkInspectorTab;
-  onTabChange: (tab: WorkInspectorTab) => void;
-  onToggleMaximize: () => void;
+  taskSummary?: Task;
+  projectId?: string;
+  leadId?: string | null;
+  accountsPage?: AccountsAndMachines;
+  agent?: Project;
+  dispatch?: boolean;
+  sheet?: boolean;
+  width?: number;
+  maximized?: boolean;
+  activeTab?: WorkInspectorTab;
+  onTabChange?: (tab: WorkInspectorTab) => void;
+  onToggleMaximize?: () => void;
   onClose: () => void;
 }
 
-export function V1WorkInspector({
-  taskId,
-  taskSummary,
-  accountsPage,
-  width,
-  maximized,
-  activeTab,
-  onTabChange,
-  onToggleMaximize,
-  onClose,
-}: V1WorkInspectorProps) {
+export function TaskDetailPane(props: DetailProps) {
+  const { t } = useI18n();
+  return (
+    <DetailSurface taskId={props.taskId} sheet={props.sheet} title={t('v1.work.inspectorTabsAria')} onClose={props.onClose}>
+      <Detail key={props.taskId} {...props} />
+    </DetailSurface>
+  );
+}
+
+export function DetailSurface({ sheet, taskId, title, onClose, children }: {
+  sheet?: boolean;
+  taskId?: string;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const el = dialog.current;
+    if (el && !el.open) {
+      if (typeof el.showModal === 'function') el.showModal();
+      else el.setAttribute('open', '');
+    }
+    return () => {
+      if (el?.open) el.close?.();
+      const row = [...document.querySelectorAll<HTMLElement>('[data-task-open]')].find(candidate => candidate.dataset.taskOpen === taskId);
+      const target = row ?? (opener instanceof HTMLElement && opener.isConnected ? opener : null);
+      target?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: 'nearest' });
+    };
+  }, [sheet, taskId]);
+  return sheet ? (
+    <dialog
+      data-slot="task-detail-sheet"
+      ref={dialog}
+      aria-label={title}
+      onCancel={event => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
+      }}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none border-0 bg-[var(--surface-primary)] p-0 text-[var(--fg-primary)]"
+    >
+      {children}
+    </dialog>
+  ) : children;
+}
+
+function Detail({
+  taskId, taskSummary, accountsPage, width = 480, maximized = false, activeTab: tab, agent,
+  dispatch, sheet, projectId, leadId, onTabChange, onToggleMaximize, onClose,
+}: DetailProps) {
   const { locale, t } = useI18n();
   const client = useQueryClient();
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [localTab, setLocalTab] = useState<WorkInspectorTab | null>(null);
+  const [params, setParams] = useSearchParams();
+  const selectedRunId = params.get('run');
+  function setSelectedRunId(runId: string | null) {
+    const next = new URLSearchParams(params);
+    if (runId) next.set('run', runId);
+    else next.delete('run');
+    setParams(next, { replace: true });
+  }
   const [pendingAction, setPendingAction] = useState<InspectorAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -147,35 +219,44 @@ export function V1WorkInspector({
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setSelectedRunId(null);
-    setFollowUp('');
-    setFollowUpError(null);
-  }, [taskId]);
-
   const taskDetail = useQuery({
     ...taskQuery(taskId),
     enabled: Boolean(taskId),
   });
 
+  const candidate = taskDetail.data?.task ?? taskSummary;
+  const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
+    || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
+  const task = outsideScope ? undefined : candidate;
+  const activeTab = tab ?? localTab ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
+  const selectTab = onTabChange ?? setLocalTab;
+
   const diagQuery = useQuery({
     ...dispatchDiagnosticsQuery(taskId),
-    enabled: Boolean(taskId) && activeTab === 'diag',
+    enabled: !!task && activeTab === 'diag',
     retry: false,
   });
 
-  const runs = taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
+  const runs = outsideScope ? [] : taskDetail.data?.runs ?? (taskSummary?.latest_run ? [taskSummary.latest_run] : []);
   const activeRun = useMemo(() => {
-    if (selectedRunId) {
-      const exact = runs.find((r) => r.id === selectedRunId);
-      if (exact) return exact;
-    }
+    if (selectedRunId) return runs.find(run => run.id === selectedRunId)
+      ?? (/^[1-9]\d*$/.test(selectedRunId) ? runs[Number(selectedRunId) - 1] : null) ?? null;
     return runs.at(-1) ?? null;
   }, [runs, selectedRunId]);
 
-  const streams = useRunStreams(runs, activeRun?.id ?? null);
-  const events = activeRun ? streams.events(activeRun.id) : [];
+  const [stepDisclosure, setStepDisclosure] = useState<{ run: string; open: boolean } | null>(null);
+  const stepsOpen = !!activeRun && (stepDisclosure?.run === activeRun.id ? stepDisclosure.open : activeRun.state !== 'ended');
+  const readSteps = !!activeRun && (activeTab === 'diff' || (activeTab === 'live' && stepsOpen));
+  const streams = useRunStreams(readSteps ? runs : undefined, readSteps ? activeRun.id : null);
+  const events = readSteps ? streams.events(activeRun.id) : [];
   const site = useMemo(() => projectSite(events, activeRun?.state === 'ended'), [events, activeRun?.state]);
+  const [quote, setQuote] = useState('');
+  const streamBox = useRef<HTMLDivElement>(null);
+  const followEnd = useRef(true);
+  useEffect(() => {
+    const box = streamBox.current;
+    if (box && followEnd.current && activeRun && activeRun.state !== 'ended') box.scrollTop = box.scrollHeight;
+  }, [events.length, activeRun?.id, activeTab]);
   const diagSummary = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
   const checkpointCommits = useMemo(() => extractCheckpointCommits(runs), [runs]);
 
@@ -201,8 +282,6 @@ export function V1WorkInspector({
     if (known && !isBareUlid(known)) return known;
     return isBareUlid(loginId) ? t('v1.dispatch.deletedLogin') : loginId;
   }
-
-  const task = taskDetail.data?.task ?? taskSummary;
 
   async function runAction(): Promise<void> {
     if (!task || !pendingAction || actionBusy) return;
@@ -284,16 +363,23 @@ export function V1WorkInspector({
   const canAccept = task?.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
   const diag = diagQuery.data;
 
+  if (outsideScope || (taskDetail.error && !task)) return (
+    <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
+      <p role="alert">{outsideScope ? t('v1.w2.taskOutsideScope') : messageOf(taskDetail.error)}</p>
+      <V1Button onClick={onClose}>{t('common.close')}</V1Button>
+    </aside>
+  );
+
   return (
     <>
       <aside
-        data-slot="v1-work-inspector"
-        aria-label={t('v1.work.inspectorTabsAria')}
-        style={{ width: `${width}px` }}
+        data-slot={dispatch ? "v1-dispatch-inspector" : "v1-work-inspector"}
+        aria-label={t(dispatch ? 'v1.dispatch.inspectorDiagSection' : 'v1.work.inspectorTabsAria')}
+        style={{ width: sheet ? '100%' : `${width}px` }}
         className="v1-inspector-enter flex h-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
       >
         {/* Top 40px Inspector Header aligned with Work secondary bar */}
-        <header className="flex h-10 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
+        <header data-slot="v1-inspector-topbar" className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
           <div className="flex min-w-0 items-center gap-2">
             {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
             <h2 className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={task?.title}>
@@ -302,17 +388,8 @@ export function V1WorkInspector({
           </div>
 
           <div className="flex flex-none items-center gap-0.5">
-            {task ? (
-              <Link
-                to={`/task/${encodeURIComponent(task.id)}`}
-                title={t('v1.dispatch.actionOpenFull')}
-                aria-label={t('v1.dispatch.actionOpenFull')}
-                className="inline-flex size-6 items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-              >
-                <ExternalLink className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              </Link>
-            ) : null}
-            <V1Button
+            {agent && <Link to={`/agents/${encodeURIComponent(agent.id)}/chat`} className="max-w-24 truncate text-xs">{agent.name}</Link>}
+            {onToggleMaximize && !sheet && <V1Button
               size="icon"
               variant="ghost"
               className="size-6"
@@ -325,7 +402,7 @@ export function V1WorkInspector({
               ) : (
                 <Maximize2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
               )}
-            </V1Button>
+            </V1Button>}
             <V1Button
               size="icon"
               variant="ghost"
@@ -342,7 +419,7 @@ export function V1WorkInspector({
         {/* Tabs + Run switcher + Write Actions */}
         <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5">
           <div
-            role="tablist"
+            role="tablist" onKeyDown={moveTabFocus}
             aria-label={t('v1.work.inspectorTabsAria')}
             className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
           >
@@ -356,7 +433,8 @@ export function V1WorkInspector({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === id}
-                onClick={() => onTabChange(id)}
+                tabIndex={activeTab === id ? 0 : -1}
+                onClick={() => selectTab(id)}
                 className={cn(
                   'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
                   activeTab === id
@@ -413,6 +491,8 @@ export function V1WorkInspector({
           </div>
         </div>
 
+        {taskDetail.error && <p role="alert" className="p-3 text-xs">{taskDetail.data ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
+        {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
         {/* Tab Body */}
         {activeTab === 'diff' ? (
           <V1DiffPanel
@@ -587,7 +667,10 @@ export function V1WorkInspector({
         ) : (
           /* Live Stream Tab */
           <div className="flex min-h-0 flex-1 flex-col overflow-clip">
-            <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
+            <div ref={streamBox} onScroll={e => {
+              const box = e.currentTarget;
+              followEnd.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32;
+            }} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
               {task ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
                   <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
@@ -616,10 +699,11 @@ export function V1WorkInspector({
                 </section>
               ) : null}
 
-              <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
-                <div className="flex items-center justify-between gap-2">
+              {activeRun && <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />}
+              {activeRun && <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
+                <button type="button" aria-expanded={stepsOpen} onClick={() => setStepDisclosure({ run: activeRun.id, open: !stepsOpen })} className="inline-flex cursor-pointer items-center justify-between gap-2 text-left">
                   <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
-                  <div className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                  {stepsOpen && <span className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                     <span>{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
                     {site.failures > 0 ? (
                       <span className="text-[var(--state-failed)]">
@@ -627,19 +711,20 @@ export function V1WorkInspector({
                       </span>
                     ) : null}
                     {diagSummary ? <span>· {diagSummary}</span> : null}
-                  </div>
-                </div>
+                  </span>}
+                  <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
+                </button>
 
-                {taskDetail.isPending && events.length === 0 ? (
+                {!stepsOpen ? null : taskDetail.isPending && events.length === 0 ? (
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
                 ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
-                  <div className="min-w-0 text-xs">
+                  <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
                     <SiteRows site={site} id={`v1-work-insp:${taskId}:${activeRun?.id ?? 'none'}`} />
                   </div>
                 ) : (
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
                 )}
-              </section>
+              </section>}
             </div>
 
             {/* Follow-up / rework note footer */}
@@ -651,6 +736,7 @@ export function V1WorkInspector({
                 }}
                 className="flex flex-none flex-col gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
               >
+                {quote && <V1Button size="xs" type="button" onClick={() => { setFollowUp(prev => [prev, quote].filter(Boolean).join('\n')); setQuote(''); }}>{t('v1.w2.quote')}</V1Button>}
                 {followUpError ? (
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}

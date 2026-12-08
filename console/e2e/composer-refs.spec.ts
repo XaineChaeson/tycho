@@ -48,13 +48,9 @@ async function startStage(): Promise<Stage> {
   throw new Error(`预置服务没有起来（退出码 ${child.exitCode}）`);
 }
 
-// The composer's own text box. Named by its placeholder, which is translated, so the picture at
-// a phone's width in English finds it the same way the Chinese one does.
-const composer = (): ReturnType<Page['locator']> => page.locator('[data-slot="composer-box"] textarea');
-
-// The combobox the text box belongs to: it is the element that says whether the popup is still
-// being filled. Named, because the review-policy select is a combobox too.
-const composerCombobox = (): ReturnType<Page['locator']> => page.getByRole('combobox', { name: '给负责人发消息' });
+// The input and its suggestions form one combobox in either language.
+const composerCombobox = () => page.getByRole('combobox').filter({ has: page.getByRole('textbox') });
+const composer = () => composerCombobox().getByRole('textbox');
 
 // The popup keeps Enter for itself until the rows it shows answer what was typed; that is the
 // state `aria-busy` reports, so a check that means to act on the list waits for it to be false.
@@ -270,19 +266,30 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(page.getByRole('list', { name: '本条消息的引用' })).not.toContainText(COMPOSER_FIXTURE.pool);
 
   // --- Send: what was picked rides with the message, and the bubble shows it as badges.
-  await box.type('冒烟：这条消息引用了技能、Wiki、任务、机器与文件。');
+  const ownerText = '冒烟：这条消息引用了技能、Wiki、任务、机器与文件。';
+  await box.type(ownerText);
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('03-chips-light-zh-desk');
+  const presetConfig = await page.request.put('/api/settings/dispatch.presets', {
+    headers: { origin: stage.url },
+    data: { value: { 'visual-check': { tier: 'light', prefer_executor: 'codex' } } },
+  });
+  expect(presetConfig.ok()).toBe(true);
+  await page.getByRole('button', { name: '派发意图' }).click();
+  await page.getByLabel('派发预设', { exact: true }).selectOption('visual-check');
+  await page.getByLabel('偏好执行器（软偏好）').selectOption('claude');
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
   const posted = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.press('Enter');
-  const body = (await posted).postDataJSON() as { references?: { kind: string }[]; attachment_ids?: string[] };
+  const body = (await posted).postDataJSON();
+  expect(body).toMatchObject({ text: ownerText, task_intent: { preset: 'visual-check', prefer_executor: 'claude' } });
   // The file became an attachment, the pool chip was taken back, and the rest — skill, task, the
   // Wiki page and the machine — ride as references. Nothing else: no ledger knowledge kind.
-  expect(body.references?.map((each) => each.kind).sort())
+  expect(body.references?.map((each: { kind: string }) => each.kind).sort())
     .toEqual(hasWiki ? ['machine', 'skill', 'task', 'wiki'] : ['machine', 'skill', 'task']);
   expect(body.attachment_ids).toHaveLength(1);
   const log = page.getByRole('log', { name: '对话' });
-  const badges = log.getByRole('list', { name: '本条消息引用的东西' }).first();
+  const badges = log.locator('[data-slot="v1-msg-owner"]').filter({ hasText: COMPOSER_FIXTURE.projectSkill });
   await expect(badges).toBeVisible();
   await expect(badges).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('04-sent-badges-light-zh-desk');
@@ -291,9 +298,9 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // with the skill named, a Task to its page, a machine to that machine, and a Wiki page to its
   // own vault and page.
   await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) }))
-    .toHaveAttribute('href', /#\/skills\?skill=console-visual-regression/);
-  await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', /#\/task\//);
-  await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/machines\?machine=h1/);
+    .toHaveAttribute('href', /#\/wiki\?skill=console-visual-regression/);
+  await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', new RegExp(`#/agents/${stage.project}/work\\?task=.+`));
+  await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/compute\?tab=machines&machine=h1/);
   if (hasWiki) {
     await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.wikiPage) }))
       .toHaveAttribute('href', /#\/wiki\?vault=[^&]+&page=docs%2Fdeploy/);
@@ -302,7 +309,6 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // --- The same menus at a phone's width, in English and in the dark.
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.getByRole('button', { name: '切换语言' }).click();
-  await page.getByRole('menuitem', { name: /English/ }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.setViewportSize(PHONE);
   await page.goto(`/#/projects/${stage.project}`);

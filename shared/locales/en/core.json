@@ -149,6 +149,7 @@
   "sideAsk.clear": "Clear",
   "sideAsk.promote": "Send to main chat",
   "sideAsk.promoted": "Added to main composer",
+  "sideAsk.retryQuestion": "Retry this question",
   "sideAsk.thinking": "Checking project context…",
   "sideAsk.quoteToMain": "Quote in main chat",
   "sideAsk.quoteToThread": "Quote in thread",

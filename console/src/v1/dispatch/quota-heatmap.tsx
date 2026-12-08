@@ -34,7 +34,7 @@ function barFillClass(remaining: number): string {
 
 function summarizeAccountQuota(
   acct: ResolvedLogicalAccount,
-  reservePct: number,
+  reservePct: number | null,
   activeCount: number,
   t: (key: string, params?: Record<string, string | number>) => string,
 ): { value: string | null; tone: 'failed' | 'waiting' | 'success' | 'neutral' } {
@@ -56,7 +56,7 @@ function summarizeAccountQuota(
   const primary = fiveHour ?? sevenDay;
   if (primary) {
     const rem = remainingPct(primary.used);
-    const tone = rem <= 10 ? 'failed' : rem <= Math.max(20, reservePct) ? 'waiting' : 'neutral';
+    const tone = rem <= 10 ? 'failed' : rem <= Math.max(20, reservePct ?? 0) ? 'waiting' : 'neutral';
     return { value: `${rem}%`, tone };
   }
   for (const u of acct.usage) {
@@ -80,7 +80,7 @@ function MicroQuotaBar({
 }: {
   label: string;
   figure: UsageFigure;
-  reservePct: number;
+  reservePct: number | null;
 }) {
   const { t } = useI18n();
   const rem = remainingPct(figure.used);
@@ -96,7 +96,7 @@ function MicroQuotaBar({
               'font-medium',
               rem <= 10
                 ? 'text-[var(--state-failed)]'
-                : rem <= Math.max(20, reservePct)
+                : rem <= Math.max(20, reservePct ?? 0)
                   ? 'text-[var(--state-waiting)]'
                   : 'text-[var(--fg-primary)]',
             )}
@@ -109,13 +109,13 @@ function MicroQuotaBar({
       {/* 3px micro bar + quota.warnPercent remaining-reserve threshold tick */}
       <div
         className="relative h-[3px] w-full overflow-visible rounded-full bg-[var(--surface-muted)]"
-        title={t('v1.dispatch.quotaWarnMark', { pct: reservePct })}
+        title={reservePct === null ? undefined : t('v1.dispatch.quotaWarnMark', { pct: reservePct })}
       >
         <div
           className={cn('h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none', barFillClass(rem))}
           style={{ width: `${rem}%` }}
         />
-        {reservePct > 0 && reservePct < 100 ? (
+        {reservePct !== null && reservePct > 0 && reservePct < 100 ? (
           <span
             aria-hidden="true"
             style={{ left: `${reservePct}%` }}
@@ -137,7 +137,7 @@ export function QuotaSlotHeatmap({
 }: {
   accountsPage: AccountsAndMachines | undefined;
   quotaPage: QuotaPage | undefined;
-  warnPercent: number;
+  warnPercent: number | null;
   activeRunsByLogin: ReadonlyMap<string, number>;
   open: boolean;
   onToggleOpen: () => void;
@@ -148,7 +148,7 @@ export function QuotaSlotHeatmap({
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const reservePct = Math.max(0, Math.min(99, Math.round(100 - warnPercent)));
+  const reservePct = warnPercent === null ? null : Math.max(0, Math.min(99, Math.round(100 - warnPercent)));
 
   // Overlay freshest `/api/quota` readings by login_id onto logical accounts.
   const quotaOverrideMap = useMemo(() => {

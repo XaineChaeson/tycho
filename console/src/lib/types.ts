@@ -1,3 +1,5 @@
+import type { LoginTelemetry } from '@shared/usage.ts';
+import type { ImChannel, ImGroupTriggerMode, ImGroupBindingView as ImGroupBinding, DiscoveredImGroup } from '@shared/im.ts';
 import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
 import type { ComposerReferences } from '@shared/composer-references.ts';
 import type { FleetMachineCounts, LogicalAccountSummary } from '@shared/logical-accounts.ts';
@@ -5,7 +7,7 @@ import type { Locale } from '@shared/i18n.ts';
 import type {OutputCapacity} from '@shared/node-output.ts';
 import type { ReportDescriptor } from '@shared/report.ts';
 export type { ReportDescriptor } from '@shared/report.ts';
-import type { RouterCallTrace } from '@shared/trajectory.ts';
+import type { RouterCallTrace, RouterStepSummary } from '@shared/trajectory.ts';
 import type { InboundKind, InboundReach } from '@shared/triggers.ts';
 import type { InternalEventKind } from '@shared/internal-events.ts';
 import type { MachineInputs } from '@shared/machine-inputs.ts';
@@ -32,15 +34,6 @@ export interface WorkSummary extends Summary {
   counts: Record<string, number>;
   // When the last of an ended work ended; null while any of it goes on.
   ended_at?: string | null;
-}
-
-// A page of the ended list: the works on it, how many match in all, the tasks under them,
-// and where the next page starts (null on the last one).
-export interface EndedWorks {
-  total: number;
-  next: string | null;
-  works: Task[];
-  children: Task[];
 }
 
 export type ProjectFileKind = 'upload' | 'artifact' | 'doc';
@@ -104,6 +97,7 @@ export interface TaskCapsule {
 }
 
 export interface TurnChanges {
+  steps?: RouterStepSummary;
   changes: Change[];
   tasks: TaskCapsule[];
 }
@@ -1158,17 +1152,7 @@ export interface Account extends LoginTierView {
 // that show them (账号 and 机器) share it, so a page that has just read one has the other's
 // option declarations too. The service splits the same data over `/api/accounts` and
 // `/api/machines`; this is that pair, joined.
-export interface LoginTelemetry {
-  five_hour_tokens: number;
-  five_hour_runs: number;
-  day_tokens: number;
-  day_runs: number;
-  week_tokens?: number;
-  week_runs?: number;
-  total_tokens?: number;
-  total_runs?: number;
-  last_at: string | null;
-}
+export type { LoginTelemetry } from '@shared/usage.ts';
 
 export interface PoolLoginView extends LoginTierView {
   id: string;
@@ -1411,38 +1395,7 @@ export interface IssuedInboundKey {
   source: InboundSource;
 }
 
-export type ImChannel = 'wecom' | 'weixin';
-export type ImGroupTriggerMode = 'mention_only' | 'mention_or_rules';
-
-export interface ImGroupBinding {
-  id: string;
-  created_at: string;
-  updated_at: string;
-  channel: ImChannel;
-  chat_id: string;
-  chat_name: string;
-  project_id: string;
-  project_name: string;
-  enabled: boolean;
-  trigger_mode: ImGroupTriggerMode;
-  allow_all_senders: boolean;
-  allowed_senders: string[];
-  rule_keywords: string[];
-  cooldown_seconds: number;
-  inline_context_count: number;
-  accept_media: boolean;
-  notify_events: boolean;
-  last_triggered_at: string | null;
-}
-
-export interface DiscoveredImGroup {
-  channel: ImChannel;
-  chat_id: string;
-  last_seen_at: string;
-  last_actor: string;
-  last_text: string;
-  message_count: number;
-}
+export type { ImChannel, ImGroupTriggerMode, ImGroupBinding, DiscoveredImGroup };
 
 export interface ImGroupsPage {
   bindings: ImGroupBinding[];

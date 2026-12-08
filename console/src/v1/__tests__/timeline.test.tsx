@@ -6,9 +6,9 @@
 // - Disabled triggers never enter timeline tracks and surface as "已停用 N" opening the drawer.
 // - Causal highlighting uses dedicated accessible tokens (never opacity degradation).
 import { screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import type { Trigger } from '@/lib/types';
-import { IDLE_STATE, open } from '@/test/harness';
+import { holdClock, IDLE_STATE, open, pass } from '@/test/harness';
 import {
   buildAdaptiveAxis,
   clusterFuturePoints,
@@ -241,7 +241,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   });
 
   await screen.findByText('构建自适应时间轴');
-  await user.click(screen.getByRole('button', { name: '时间轴' }));
+  await user.click(screen.getByRole('tab', { name: '时间轴' }));
 
   expect(await screen.findByText('过去 24h · 未来 24h')).toBeInTheDocument();
   expect(document.querySelector('[data-slot="v1-timeline-now-line"]')).not.toBeNull();
@@ -256,4 +256,16 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   const drawer = document.querySelector('dialog[data-slot="v1-trigger-drawer"][open]') as HTMLDialogElement | null;
   expect(drawer).not.toBeNull();
   await waitFor(() => expect(within(drawer!).getByText('每日巡检')).toBeInTheDocument());
+  holdClock();
+  vi.setSystemTime(new Date('2026-12-08T23:59:55Z')); // Five seconds before 08:00 in Shanghai.
+  await user.click(within(drawer!).getByRole('button', {name:'新建触发器'}));
+  expect(within(drawer!).getByLabelText('重复周期')).toHaveValue('*');
+  const preview = within(drawer!).getByRole('list', {name:'未来三次触发'});
+  expect(preview.children).toHaveLength(3);
+  const second = preview.children[1]!.textContent;
+  const name = within(drawer!).getByRole('textbox', { name: '规则名称' });
+  await user.type(name, '保留的草稿');
+  await pass(5_001);
+  expect(preview.children[0]!.textContent).toBe(second);
+  expect(name).toHaveValue('保留的草稿');
 });

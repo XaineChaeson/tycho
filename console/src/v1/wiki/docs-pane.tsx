@@ -66,6 +66,7 @@ export function WikiDocsPane({
   vault,
   pages,
   selectedPageId,
+  commit,
   agentId,
   agentNames,
   onSelectPage,
@@ -73,6 +74,7 @@ export function WikiDocsPane({
   vault: WikiVaultSummary;
   pages: readonly WikiPage[];
   selectedPageId: string | null;
+  commit: string | null;
   agentId?: string | null;
   agentNames: ReadonlyMap<string, string>;
   onSelectPage: (pageId: string) => void;
@@ -113,12 +115,12 @@ export function WikiDocsPane({
   );
 
   const effectivePageId = useMemo(() => {
-    if (selectedPageId && pageById.has(selectedPageId)) return pageById.get(selectedPageId)!.page_id;
+    if (selectedPageId) return commit ? selectedPageId : pageById.get(selectedPageId)?.page_id ?? selectedPageId;
     // In agent mode, prefer first page in agent's own private room if available.
     const ownGroup = groups.find((g) => g.isCurrentRoom);
     if (ownGroup?.pages[0]) return ownGroup.pages[0].page_id;
     return activePages[0]?.page_id ?? deprecatedPages[0]?.page_id ?? null;
-  }, [selectedPageId, pageById, groups, activePages, deprecatedPages]);
+  }, [selectedPageId, commit, pageById, groups, activePages, deprecatedPages]);
 
   const selectedIsDeprecated = Boolean(
     effectivePageId && deprecatedPages.some((p) => p.page_id === effectivePageId),
@@ -130,10 +132,10 @@ export function WikiDocsPane({
   }, [selectedIsDeprecated]);
 
   const pageDetailQuery = useQuery({
-    queryKey: [PAGE, 'v1-wiki-page', vault.id, effectivePageId ?? ''],
+    queryKey: [PAGE, 'v1-wiki-page', vault.id, agentId ?? '', effectivePageId ?? '', commit ?? ''],
     queryFn: ({ signal }) =>
       api<WikiPageDetail>(
-        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}`,
+        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`,
         { signal },
       ),
     enabled: Boolean(effectivePageId),
@@ -145,32 +147,34 @@ export function WikiDocsPane({
   const isOverdue = Boolean(
     detail && detail.status !== 'deprecated' && detail.review_after && detail.review_after < todayIso,
   );
-  const replacementPage = detail?.superseded_by ? (pageById.get(detail.superseded_by) ?? null) : null;
+  const replacementPage = !commit && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
+  const replacementId = commit ? detail?.superseded_by : replacementPage?.page_id;
   const citation = detail ? wikiCitation(vault.id, detail.page_id, detail.commit_sha) : '';
 
   const resolveWikiLink: WikiLinkResolver = useMemo(() => {
     return ({ target, label }) => {
-      const found = pageById.get(target) ?? pages.find((p) => p.title === target || p.page_id === target || p.path === target);
-      if (!found) {
+      // The index describes HEAD. At a pinned revision the page endpoint resolves its own IDs and paths.
+      const found = commit ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
+      if (!found && !commit) {
         return { label: label || target, tone: 'missing' };
       }
       const base = agentId
         ? `/agents/${encodeURIComponent(agentId)}/wiki`
         : '/wiki';
-      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found.page_id)}`;
-      const rep = found.superseded_by ? pageById.get(found.superseded_by) : null;
+      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found?.page_id ?? target)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`;
+      const rep = found?.superseded_by ? pageById.get(found.superseded_by) : null;
       return {
-        label: label || found.title,
+        label: label || found?.title || target,
         to,
-        tone: found.status === 'deprecated' ? 'deprecated' : undefined,
-        hint: found.status === 'deprecated'
+        tone: found?.status === 'deprecated' ? 'deprecated' : undefined,
+        hint: found?.status === 'deprecated'
           ? (rep
             ? t('v1b3.wiki.deprecatedBanner', { target: rep.title })
             : t('v1b3.wiki.deprecatedNoReplacement'))
           : undefined,
       };
     };
-  }, [pageById, pages, agentId, vault.id, t]);
+  }, [pageById, pages, agentId, vault.id, t, commit]);
 
   async function handleCopyCite(): Promise<void> {
     if (!citation) return;
@@ -223,7 +227,7 @@ export function WikiDocsPane({
             {trimmedQuery ? (
               <button
                 type="button"
-                aria-label={t('common.cancel')}
+                aria-label={t('w2.clear')}
                 onClick={() => setSearchInput('')}
                 className="absolute top-1/2 right-1.5 inline-flex size-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]"
               >
@@ -238,13 +242,16 @@ export function WikiDocsPane({
             <div className="flex flex-col gap-1">
               <div className="px-2 pb-1">
                 <V1SectionLabel>
-                  {searchQuery.isPending
+                  {searchQuery.error ? [searchQuery.data && t('w2.stale'), searchQuery.error.message].filter(Boolean).join(' · ') : searchQuery.isPending
                     ? t('common.loading')
                     : t('v1b3.wiki.searchHits', { count: searchQuery.data?.length ?? 0 })}
                 </V1SectionLabel>
               </div>
               {searchQuery.data && searchQuery.data.length === 0 ? (
-                <p className="px-2 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1b3.wiki.searchEmpty')}</p>
+                <div className="grid justify-items-start gap-2 px-2 py-3 text-xs">
+                  <p>{t('v1b3.wiki.searchEmpty')}</p>
+                  <button type="button" className="underline" onClick={() => setSearchInput('')}>{t('w2.clear')}</button>
+                </div>
               ) : null}
               {(searchQuery.data ?? []).map((hit) => {
                 const active = hit.page_id === effectivePageId;
@@ -376,6 +383,7 @@ export function WikiDocsPane({
         data-slot="v1-wiki-reader"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
       >
+        {pageDetailQuery.error && <p role="alert" className="p-3 text-xs">{t(detail ? 'w2.stale' : 'w2.loadError')} · {pageDetailQuery.error.message}</p>}
         {!effectivePageId ? (
           <V1Empty
             icon={<BookOpen className="size-7" strokeWidth={1.4} />}
@@ -406,11 +414,11 @@ export function WikiDocsPane({
                       : t('v1b3.wiki.deprecatedNoReplacement')}
                   </span>
                 </span>
-                {replacementPage ? (
+                {replacementId ? (
                   <V1Button
                     size="xs"
                     variant="secondary"
-                    onClick={() => onSelectPage(replacementPage.page_id)}
+                    onClick={() => onSelectPage(replacementId)}
                   >
                     <span>{t('v1b3.wiki.jumpReplacement')}</span>
                     <ArrowRight className="size-3" aria-hidden="true" />
@@ -497,7 +505,7 @@ export function WikiDocsPane({
                     <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
                       {detail.backlinks.map((refId) => {
-                        const target = pageById.get(refId);
+                        const target = commit ? undefined : pageById.get(refId);
                         return (
                           <button
                             key={refId}
@@ -518,15 +526,15 @@ export function WikiDocsPane({
                     <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: detail.links.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
                       {detail.links.map((refId) => {
-                        const target = pageById.get(refId);
-                        return target ? (
+                        const target = commit ? undefined : pageById.get(refId);
+                        return commit || target ? (
                           <button
                             key={refId}
                             type="button"
-                            onClick={() => onSelectPage(target.page_id)}
+                            onClick={() => onSelectPage(target?.page_id ?? refId)}
                             className="cursor-pointer rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
                           >
-                            {target.title}
+                            {target?.title ?? humanizeDisplayPath(refId)}
                           </button>
                         ) : (
                           <span

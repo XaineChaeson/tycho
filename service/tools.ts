@@ -22,6 +22,7 @@ import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
 import { resolveTier, TIERS, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { VERDICT_LABELS, type VerdictRecord } from '../shared/review.ts';
+import { resolveCreationDispatch } from './dispatch-intent.ts';
 import { parseReviewOf, taskCreationIntent } from './review.ts';
 import { JOIN_MATERIALS_ENV, HOST_URL_ENV } from '../shared/node-protocol.ts';
 import type { NodeReleaseHeld } from '../shared/node-protocol.ts';
@@ -440,26 +441,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     }));
   }
 
-  // The two placement fields a Task is created with (roles-and-tiers.md): what the call named
-  // itself, and what the preset it named expands to underneath. A preset is a name the owner
-  // registered (settings `dispatch.presets`), so one that is not there is refused loudly, with
-  // what there is; an explicit field wins over the preset's, `null` included.
-  const creationDispatch = (args: Args): { tier: TierId | undefined; preferExecutor: string | null | undefined } => {
-    const named = typeof args.preset === 'string' ? args.preset.trim() : undefined;
-    if (named === undefined) return { tier: args.tier, preferExecutor: args.prefer_executor };
-    const presets = presetsNow();
-    const preset = Object.hasOwn(presets, named) ? presets[named] : undefined;
-    if (preset === undefined) {
-      const known = Object.keys(presets);
-      throw new InputError(known.length === 0
-        ? `还没有配置任何派发预设，用不了 preset=${named}；可以直接传 tier 与 prefer_executor`
-        : `没有这个派发预设：${named}（已配置的是：${known.join('、')}）`);
-    }
-    return {
-      tier: args.tier ?? preset.tier,
-      preferExecutor: args.prefer_executor === undefined ? preset.prefer_executor ?? null : args.prefer_executor,
-    };
-  };
   const requireProjectScope = (here: Scope): string => {
     if (!here.projectId || here.projectId.trim() === '') {
       throw new InputError('项目文件工具只能在项目上下文中使用');
@@ -855,7 +836,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         // The preset, if one was named, is expanded before anything is checked: the tier it
         // carries is the one this Task is created with, and prefer_executor is its soft
         // preference (the same `task.prefer` storage the Router's old login list used).
-        const { tier, preferExecutor } = creationDispatch(args);
+        const { tier, preferExecutor } = resolveCreationDispatch(args, presetsNow);
         let { login_id } = args;
         if (login_id !== undefined) login_id = idOf(login_id);
         const intent = taskCreationIntent(args);

@@ -1,8 +1,3 @@
-// Complete Screen #2 — Agent Three-Pane Files & Artifacts Workbench (`#/v1/agents/:id/files`).
-// Solves classic preview-over-list occlusion completely:
-// - Left Catalog (256px default, draggable 220–360px, aligned 40px top search header)
-// - Center Full-Width Preview Stage (flex-1, >= 65% width at 1440px, 74ch editorial typography)
-// - Right Properties & Outline Pane (280px, auto-expanded at >= 1920px, auto-collapsed at 1280–1919px)
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
@@ -52,6 +47,10 @@ function isUltrawideViewport(): boolean {
 
 export default function V1ProjectFilesPage() {
   const { agentId, hasCodeSources } = useV1Agent();
+  return <FilesWorkbench key={agentId} agentId={agentId} hasCodeSources={hasCodeSources} />;
+}
+
+function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeSources: boolean }) {
   const { t } = useI18n();
   const [params, setParams] = useSearchParams();
 
@@ -89,10 +88,17 @@ export default function V1ProjectFilesPage() {
   const selectedItem = useMemo<ProjectFileCatalogItem | null>(() => {
     if (selectedFileParam) {
       const exact = catalog.rawItems.find((i) => i.id === selectedFileParam || i.file_id === selectedFileParam);
-      if (exact) return exact;
+      return exact ?? null;
     }
     return visibleItems[0] ?? null;
   }, [selectedFileParam, catalog.rawItems, visibleItems]);
+
+  const { hasMore, loadingMore, loadMore, error } = catalog;
+  useEffect(() => {
+    if (selectedFileParam && !selectedItem && hasMore && !loadingMore && !error) {
+      void loadMore({ cancelRefetch: false });
+    }
+  }, [selectedFileParam, selectedItem, hasMore, loadingMore, loadMore, error]);
 
   // Select a file while pushing history entry so browser Back/Forward switches between previewed files.
   const handleSelectFile = useCallback((item: ProjectFileCatalogItem) => {
@@ -106,72 +112,85 @@ export default function V1ProjectFilesPage() {
     [catalog.rawItems],
   );
 
-  const handleDeleted = useCallback(async () => {
+  function clearSelection() {
+    if (!params.has('file')) return;
     const next = new URLSearchParams(params);
     next.delete('file');
     setParams(next, { replace: true });
+  }
+
+  async function handleDeleted() {
+    clearSelection();
     await catalog.invalidate();
-  }, [params, setParams, catalog]);
+  }
 
   return (
     <div
       data-slot="v1-files-workbench"
-      className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
+      className="@container/files relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
-      {/* Pane 1: Left Catalog (256px default, 220–360px draggable) */}
-      <FilesCatalogSidebar
-        projectId={agentId}
-        width={catalogWidth}
-        items={visibleItems}
-        allLoadedItems={catalog.rawItems}
-        ephemeralCount={catalog.ephemeralCount}
-        category={category}
-        groupMode={groupMode}
-        search={search}
-        selectedId={selectedItem?.id ?? null}
-        isPending={catalog.isPending}
-        hasMore={catalog.hasMore}
-        loadingMore={catalog.loadingMore}
-        onSelectCategory={setCategory}
-        onSelectGroupMode={setGroupMode}
-        onSearchChange={setSearch}
-        onSelectFile={handleSelectFile}
-        onLoadMore={() => void catalog.loadMore()}
-        onUploaded={catalog.invalidate}
-      />
+      <div className="flex min-h-0 min-w-0 flex-1 @max-[619px]/files:flex-col">
+        <div className="flex min-h-0 min-w-0 flex-col @max-[619px]/files:max-h-[40%] @max-[619px]/files:w-full">
+          <FilesCatalogSidebar
+            projectId={agentId}
+            width={catalogWidth}
+            items={visibleItems}
+            allLoadedItems={catalog.rawItems}
+            ephemeralCount={catalog.ephemeralCount}
+            category={category}
+            groupMode={groupMode}
+            search={search}
+            selectedId={selectedItem?.id ?? null}
+            isPending={catalog.isPending}
+            error={catalog.error?.message}
+            hasMore={catalog.hasMore}
+            loadingMore={catalog.loadingMore}
+            onSelectCategory={value => { setCategory(value); clearSelection(); }}
+            onSelectGroupMode={value => { setGroupMode(value); setCategory('all'); clearSelection(); }}
+            onSearchChange={value => { setSearch(value); clearSelection(); }}
+            onSelectFile={handleSelectFile}
+            onLoadMore={() => void catalog.loadMore()}
+            onUploaded={catalog.invalidate}
+          />
+        </div>
+        <V1ResizeHandle
+          className="@max-[619px]/files:hidden"
+          side="right"
+          value={catalogWidth}
+          min={MIN_CATALOG_WIDTH}
+          max={MAX_CATALOG_WIDTH}
+          label={t('v1.files.resizeCatalog')}
+          onResize={(next) => {
+            setCatalogWidth(next);
+            writeCatalogWidth(next);
+          }}
+          onReset={() => {
+            setCatalogWidth(DEFAULT_CATALOG_WIDTH);
+            writeCatalogWidth(DEFAULT_CATALOG_WIDTH);
+          }}
+        />
 
-      <V1ResizeHandle
-        side="right"
-        value={catalogWidth}
-        min={MIN_CATALOG_WIDTH}
-        max={MAX_CATALOG_WIDTH}
-        label={t('v1.files.resizeCatalog')}
-        onResize={(next) => {
-          setCatalogWidth(next);
-          writeCatalogWidth(next);
-        }}
-        onReset={() => {
-          setCatalogWidth(DEFAULT_CATALOG_WIDTH);
-          writeCatalogWidth(DEFAULT_CATALOG_WIDTH);
-        }}
-      />
+        {catalog.isPending || (selectedFileParam && !selectedItem) || (error && !selectedItem) ? (
+          <p role={catalog.isPending || loadingMore ? 'status' : 'alert'} className="min-w-0 flex-1 p-5 text-sm text-[var(--fg-secondary)]">
+            {error ? error.message : hasMore || catalog.isPending || loadingMore ? t('common.loading') : t('v1.w2.fileMissing')}
+          </p>
+        ) : <FilesPreviewStage key={selectedItem?.id ?? 'empty'}
+          projectId={agentId}
+          item={selectedItem}
+          allImages={allImages}
+          propertiesOpen={propertiesOpen}
+          onToggleProperties={() => setPropertiesOpen((prev) => !prev)}
+          onOutlineChange={setOutline}
+          onDeleted={handleDeleted}
+          onMutated={catalog.invalidate}
+        />}
 
-      {/* Pane 2: Center Full-Width Preview Stage (flex-1, >= 65% at 1440px, min 420px) */}
-      <FilesPreviewStage
-        projectId={agentId}
-        item={selectedItem}
-        allImages={allImages}
-        propertiesOpen={propertiesOpen}
-        onToggleProperties={() => setPropertiesOpen((prev) => !prev)}
-        onOutlineChange={setOutline}
-        onDeleted={handleDeleted}
-        onMutated={catalog.invalidate}
-      />
-
-      {/* Pane 3: Right Properties & Outline Pane (280px, auto-open >= 1920px, collapsible at 1280–1919px) */}
-      {propertiesOpen && selectedItem ? (
-        <FilesPropertiesPane item={selectedItem} outline={outline} hasCodeSources={hasCodeSources} />
-      ) : null}
+        {propertiesOpen && selectedItem ? (
+          <div className="absolute inset-y-0 right-0 z-20 flex max-w-full border-l border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-[var(--shadow-popover)] @min-[1060px]/files:static @min-[1060px]/files:shadow-none">
+            <FilesPropertiesPane item={selectedItem} outline={outline} hasCodeSources={hasCodeSources} onClose={() => setPropertiesOpen(false)} />
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -8,7 +8,7 @@
 // - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open } from '@/test/harness';
+import { deferred, open, refusal } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
 
 const agent = {
@@ -144,7 +144,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
   const { user, calls, reads } = open('#/v1/agents/p1/files', (call) => {
     if (call.path === '/api/projects') return { projects: [agent] };
     if (call.path === '/api/projects/p1/file-catalog?limit=50') {
-      return { items: PAGE1_ITEMS, next_cursor: 'cursor-page-2' };
+      return { items: PAGE1_ITEMS, ephemeral_count: 7, next_cursor: 'cursor-page-2' };
     }
     if (call.path === '/api/projects/p1/file-catalog?cursor=cursor-page-2&limit=50') {
       return { items: PAGE2_ITEMS, next_cursor: null };
@@ -175,7 +175,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
 
   // Persistent count excludes ephemeral; ephemeral has its own separate count pill.
   expect(within(catalog).getByRole('button', { name: /全部持久\s*3/ })).toBeInTheDocument();
-  expect(within(catalog).getByRole('button', { name: /临时待清理\s*1/ })).toBeInTheDocument();
+  expect(within(catalog).getByRole('button', { name: /临时待清理\s*7/ })).toBeInTheDocument();
 
   // Zero side-effect writes during catalog browse.
   expect(calls).toEqual([]);
@@ -231,4 +231,39 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
     method: 'DELETE',
     body: undefined,
   }));
+});
+
+test('a file link beyond the first page loads its actual preview without reading ephemeral files', async () => {
+  const { reads } = open('#/agents/p1/files?file=f-csv', ({ path }) => {
+    if (path.startsWith('/api/projects?') || path === '/api/projects') return { projects: [agent] };
+    if (path.endsWith('/file-catalog?limit=50')) return { items: PAGE1_ITEMS, ephemeral_count: 0, next_cursor: 'next' };
+    if (path.includes('cursor=next')) return { items: PAGE2_ITEMS, ephemeral_count: 0, next_cursor: null };
+    return undefined;
+  });
+  expect(await screen.findByRole('region', { name: 'benchmarks.csv' })).toBeVisible();
+  expect(reads.some(path => path.includes('kind=ephemeral'))).toBe(false);
+});
+
+test('a pending or failed catalog does not claim that the library is empty', async () => {
+  const request = deferred();
+  open('#/agents/p1/files', ({ path }) => {
+    if (path.startsWith('/api/projects?') || path === '/api/projects') return { projects: [agent] };
+    if (path.endsWith('/file-catalog?limit=50')) return request.promise;
+    return undefined;
+  });
+  const catalog = await screen.findByRole('complementary', { name: '文件与产物' });
+  expect(within(catalog).getByText(/加载/)).toBeVisible();
+  request.reject(refusal('暂时无法读取文件目录', 503));
+  expect(await within(catalog).findByRole('alert')).toHaveTextContent('暂时无法读取文件目录');
+  expect(within(catalog).queryByText(/暂无文件/)).toBeNull();
+});
+
+test('a missing file link reports the unavailable target after the final page', async () => {
+  open('#/agents/p1/files?file=missing', ({ path }) => {
+    if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [agent] };
+    if (path.endsWith('/file-catalog?limit=50')) return { items: PAGE1_ITEMS, ephemeral_count: 0, next_cursor: null };
+    return undefined;
+  });
+  expect(await screen.findByText('当前目录中找不到此文件。')).toHaveAttribute('role', 'alert');
+  expect(screen.queryByRole('region', { name: 'architecture-notes.md' })).toBeNull();
 });

@@ -87,12 +87,13 @@ export const P1_CONVERSATION = {
 // A service with nothing in it and nothing wrong.
 const IDLE: Record<string, () => unknown> = {
   'GET /api/summary': () => ({ since: '2026-11-05T00:00:00Z', delivered: 0, running: 0, waiting: 0 }),
-  'GET /api/messages?limit=50': () => ({ messages: [] }),
+  'GET /api/messages?limit=1': () => ({ messages: [] }),
   'GET /api/tasks?top=1': () => ({ tasks: [], children: [] }),
   'GET /api/approvals': () => ({ approvals: [] }),
   'GET /api/projects': () => ({ projects: [] }),
+  'GET /api/projects?view=sidebar': () => ({ projects: [] }),
   // One project, p1, whose conversation is its first segment, s1: where the conversation tests talk.
-  'GET /api/projects/p1/conversation': () => P1_CONVERSATION,
+  'GET /api/projects/p1/conversation?meta_only=1': () => P1_CONVERSATION,
   'GET /api/messages?segment=s1&limit=50': () => ({ messages: [] }),
   'GET /api/messages/unassigned': () => ({ messages: [] }),
   'GET /api/state': () => IDLE_STATE,

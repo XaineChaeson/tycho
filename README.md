@@ -21,6 +21,9 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 ---
 
+
+In an agent conversation, follow the current tool and elapsed time above the composer. Open a completed reply’s step count to inspect its trajectory. The sidebar keeps Dispatch and Inbox at the top, groups agents by category, and puts archived agents at the end of the list.
+
 ## Why Tycho
 
 **Tycho (ledger v68) schedules work asynchronously across machines and logins, and records what was delivered.** A Worker can investigate, edit, run CI and revise in one native harness session. Its tools, subagents and Skill pipeline share the working context.
@@ -30,6 +33,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Set the model and effort per executor in **Settings → Executor defaults**. Managed, machine-local and pool logins inherit each tier unless you override it. |
 | Check project access | Open **Context** to see the project's effective Wiki, its skills and what one round would actually be handed: per-block bytes against the budget, a per-entry fitting report and the real injected text. Manage access on the global Wiki and Skills pages. |
 | Browse the Wiki | Open **Wiki** and expand a project by name to find pages by title. Page details show who maintains each page and where it applies. |
+| Choose how to dispatch tasks from a message | Open **Dispatch Intent** in the agent chat composer, choose a preset or preferred executor, then send. Ordinary tasks created for that batch use the choices recorded at send time. The executor preference applies within the eligible slot. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |
 | Reuse a Worker for recurring work | A lead can set `pin_thread: true` on `create_task` or `update_task`. The thread stays visible in recovery and `continue_task` can reuse its native session when available. |
 | Retry a machine-hosted lead | If its machine never received the turn, the lead keeps the message and retries automatically. Open that lead in project chat to retry now. Other leads keep working. |

@@ -1,12 +1,11 @@
 // Direct consumer of `GET /api/projects/:id/file-catalog` with stable keyset pagination (`kind` / `cursor`)
 // and zero side effects on directory browse. Ephemeral files are tracked separately so they never pollute
 // persistent project library counts.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api } from '@/lib/api';
+import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo } from 'react';
 import { filePreviewKind, isArtifactPreview } from '@/lib/file-preview';
-import { fileCatalogUrl, projectFileCatalogQuery } from '../queries.ts';
-import type { FileCatalogApiKind, ProjectFileCatalogItem, ProjectFileCatalogResponse } from '../types.ts';
+import { projectFileCatalogQuery } from '../queries.ts';
+import type { FileCatalogApiKind, ProjectFileCatalogItem } from '../types.ts';
 
 export type FilesCategoryTab = 'all' | 'artifact' | 'report' | 'image' | 'data' | 'upload' | 'ephemeral';
 
@@ -88,87 +87,46 @@ function apiKindFor(category: FilesCategoryTab): FileCatalogApiKind {
 
 const PAGE_LIMIT = 50;
 
-export function useProjectFileCatalog(projectId: string, category: FilesCategoryTab) {
-  const client = useQueryClient();
+export function fileCatalogPages(projectId: string, category: FilesCategoryTab) {
   const apiKind = apiKindFor(category);
 
-  const firstPage = useQuery(projectFileCatalogQuery(projectId, { kind: apiKind, limit: PAGE_LIMIT }));
-  // Fetch ephemeral count separately so temporary drafts never pollute main persistent counts.
-  const ephemeralQuery = useQuery({
-    ...projectFileCatalogQuery(projectId, { kind: 'ephemeral', limit: 100 }),
+  const initial = projectFileCatalogQuery(projectId, { kind: apiKind, limit: PAGE_LIMIT });
+  return infiniteQueryOptions({
+    queryKey: [...initial.queryKey, 'pages'],
     enabled: Boolean(projectId),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => projectFileCatalogQuery(projectId, {
+      kind: apiKind, cursor: pageParam, limit: PAGE_LIMIT,
+    }).queryFn({ signal }),
+    getNextPageParam: page => page.next_cursor,
   });
+}
 
-  const [extraPages, setExtraPages] = useState<ProjectFileCatalogResponse[]>([]);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-
-  // Reset continuation pages when project or API kind changes.
-  useEffect(() => {
-    setExtraPages([]);
-    setLoadMoreError(null);
-    setLoadingMore(false);
-  }, [projectId, apiKind]);
-
+export function useProjectFileCatalog(projectId: string, category: FilesCategoryTab) {
+  const client = useQueryClient();
+  const query = useInfiniteQuery(fileCatalogPages(projectId, category));
   const rawItems = useMemo(() => {
-    const map = new Map<string, ProjectFileCatalogItem>();
-    for (const item of firstPage.data?.items ?? []) {
-      map.set(item.id, item);
+    const byId = new Map<string, ProjectFileCatalogItem>();
+    for (const page of query.data?.pages ?? []) {
+      for (const item of page.items) byId.set(item.id, item);
     }
-    for (const page of extraPages) {
-      for (const item of page.items) {
-        if (!map.has(item.id)) map.set(item.id, item);
-      }
-    }
-    return [...map.values()];
-  }, [firstPage.data?.items, extraPages]);
-
-  const nextCursor = extraPages.length > 0
-    ? extraPages.at(-1)!.next_cursor
-    : (firstPage.data?.next_cursor ?? null);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    setLoadMoreError(null);
-    try {
-      const next = await api<ProjectFileCatalogResponse>(
-        fileCatalogUrl(projectId, { kind: apiKind, cursor: nextCursor, limit: PAGE_LIMIT }),
-      );
-      setExtraPages((prev) => [...prev, next]);
-    } catch (err) {
-      setLoadMoreError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [nextCursor, loadingMore, projectId, apiKind]);
-
+    return [...byId.values()];
+  }, [query.data]);
   const invalidate = useCallback(async () => {
-    setExtraPages([]);
     await client.invalidateQueries({ queryKey: ['page', 'v1-file-catalog', projectId] });
   }, [client, projectId]);
 
-  const persistentItems = useMemo(
-    () => rawItems.filter((item) => !item.is_ephemeral),
-    [rawItems],
-  );
-
-  const ephemeralCount = useMemo(
-    () => (ephemeralQuery.data?.items ?? []).filter((item) => item.is_ephemeral).length,
-    [ephemeralQuery.data?.items],
-  );
-
+  const firstPage = query.data?.pages[0];
+  const ephemeralCount = firstPage && 'ephemeral_count' in firstPage && typeof firstPage.ephemeral_count === 'number'
+    ? firstPage.ephemeral_count : 0;
   return {
     rawItems,
-    persistentItems,
     ephemeralCount,
-    isPending: firstPage.isPending,
-    error: firstPage.error,
-    nextCursor,
-    hasMore: nextCursor !== null,
-    loadingMore,
-    loadMoreError,
-    loadMore,
+    isPending: query.isPending,
+    error: query.error,
+    hasMore: query.hasNextPage,
+    loadingMore: query.isFetchingNextPage,
+    loadMore: query.fetchNextPage,
     invalidate,
   };
 }

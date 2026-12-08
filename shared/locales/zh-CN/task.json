@@ -558,5 +558,14 @@
   "tsk.review.focus": "审阅焦点（选填）",
   "tsk.review.newTaskSettings": "新建任务设置",
   "tsk.dispatch.title": "派发设置",
-  "tsk.dispatch.tier": "算力档位"
+  "tsk.dispatch.tier": "算力档位",
+  "v1.w2.history": "已结束的工作线",
+  "v1.w2.attention": "待主人处理",
+  "v1.w2.active": "进行中",
+  "v1.w2.noMatches": "没有匹配的任务",
+  "v1.w2.stale": "刷新失败，当前显示上次读数。{reason}",
+  "v1.w2.fileMissing": "当前目录中找不到此文件。",
+  "v1.w2.quote": "引用选中输出",
+  "v1.w2.taskOutsideScope": "这项任务不属于当前智能体或分管。",
+  "v1.w2.missingRun": "找不到链接指定的轮次。"
 }

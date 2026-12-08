@@ -20,15 +20,17 @@ import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery,
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { isUncertainDelivery } from '../inbox/inbox-model.ts';
-import { V1Button, V1ResizeHandle } from '../primitives.tsx';
+import { moveTabFocus, V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
 import { useV1MobileNav } from '../shell.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
 import { DelegationTree } from './delegation-tree.tsx';
-import { DispatchInspector } from './inspector.tsx';
+import { TaskDetailPane } from '../task-detail-pane';
+import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
+import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
 type DispatchViewMode = 'list' | 'tree' | 'timeline';
@@ -77,15 +79,6 @@ function writeQuotaMatrixOpen(open: boolean): void {
   }
 }
 
-function taskPriorityRank(task: Task): number {
-  if (task.state === 'running' || task.state === 'stopping') return 0;
-  if (taskNeedsOwnerAttention(task)) return 1;
-  if (task.state === 'queued') return 2;
-  if (task.state === 'waiting_timer') return 3;
-  if (task.state === 'done') return 4;
-  return 5;
-}
-
 export default function V1DispatchPage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
@@ -108,6 +101,7 @@ export default function V1DispatchPage() {
   const [searchText, setSearchText] = useState(() => params.get('q') ?? '');
 
   const hasFilterQuery = Boolean(agentFilter || executorFilter || machineFilter || searchText.trim());
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
 
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
@@ -134,19 +128,20 @@ export default function V1DispatchPage() {
       }
       const next = new URLSearchParams(params);
       next.delete('task');
+      next.delete('run');
       setParams(next, { replace: true });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedTaskId, params, setParams]);
 
-  const { data: listing, error: tasksError } = useQuery(tasksQuery);
+  const { data: listing, error: tasksError, isPending: tasksPending } = useQuery(tasksQuery);
   const { data: overview, error: overviewError } = useQuery(overviewQuery);
   const { data: projects } = useQuery(projectsQuery);
   const { data: service } = useQuery(stateQuery);
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
-  const { data: settingsPage } = useQuery({ ...settingsQuery, retry: false });
+  const { data: settingsPage } = useQuery({ ...settingsQuery, enabled: quotaMatrixOpen, retry: false });
 
   const shownAgents = useMemo(() => activeProjects(projects ?? []), [projects]);
   const archivedIds = useMemo(() => archivedProjectIds(projects ?? []), [projects]);
@@ -156,18 +151,19 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
+  const history = useEndedTasks(agentFilter, '', searchText, statusFilter === 'all' && (historyOpen || hasFilterQuery));
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
-    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? [])]) {
+    for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
       if (item.project_id && archivedIds.has(item.project_id)) continue;
       if (!map.has(item.id)) map.set(item.id, item);
     }
     return [...map.values()].sort((a, b) => {
-      const diff = taskPriorityRank(a) - taskPriorityRank(b);
+      const diff = taskGroupOrder.indexOf(taskGroup(a)) - taskGroupOrder.indexOf(taskGroup(b));
       if (diff !== 0) return diff;
       return taskRecencyMs(b) - taskRecencyMs(a);
     });
-  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, archivedIds]);
+  }, [listing?.tasks, listing?.children, overview?.moving, overview?.recent, history.tasks, archivedIds]);
 
   // Active concurrency map by login_id for QuotaSlotHeatmap.
   const activeRunsByLogin = useMemo(() => {
@@ -182,7 +178,7 @@ export default function V1DispatchPage() {
 
   const warnPercent = useMemo(() => {
     const raw = settingsPage?.settings?.find((s) => s.key === 'quota.warnPercent')?.value;
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 85;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
   }, [settingsPage?.settings]);
 
   // Compute live inline metrics from real service data.
@@ -275,18 +271,19 @@ export default function V1DispatchPage() {
       if (machineFilter && mach !== machineFilter) return false;
       if (kw) {
         const agentName = task.project_id ? (agentById.get(task.project_id)?.name ?? '') : '';
-        const haystack = `${task.title} ${agentName} ${ex} ${mach} ${task.assignment?.login_name ?? ''}`.toLowerCase();
+        const haystack = `${task.id} ${task.title} ${agentName} ${ex} ${mach} ${task.assignment?.login_name ?? ''}`.toLowerCase();
         if (!haystack.includes(kw)) return false;
       }
       return true;
     });
   }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById]);
 
-  const filterKey = `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
+  const filterKey = `${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
+    if (key === 'task') next.delete('run');
     if (key === 'agent') next.delete('project');
     if (!value || value === 'all') next.delete(key);
     else next.set(key, value);
@@ -299,6 +296,11 @@ export default function V1DispatchPage() {
     + (executorFilter ? 1 : 0)
     + (machineFilter ? 1 : 0)
     + (searchText.trim() ? 1 : 0);
+
+  const historyCount = visibleTasks.filter(task => taskGroup(task) === 'history').length;
+  const showHistory = historyOpen || activeFilterCount > 0;
+  const listTasks = taskGroupOrder.flatMap(group =>
+    group === 'history' && !showHistory ? [] : visibleTasks.filter(task => taskGroup(task) === group));
 
   function clearFilters(): void {
     const next = new URLSearchParams(params);
@@ -352,7 +354,7 @@ export default function V1DispatchPage() {
       {/* Center Primary Column: owns Layer 1 (48px) + Layer 2 (32px) + 85%+ Live Task Stream */}
       <div
         data-slot="v1-dispatch-center"
-        className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
+        className="@container/dispatch relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
         {/* Layer 1: Unified 48px (`h-12`) Top Bar aligned flush with left sidebar & right inspector */}
         <header
@@ -383,13 +385,14 @@ export default function V1DispatchPage() {
           {/* Right cluster: List/Tree segmented toggle + compact Filter trigger + Quota matrix trigger */}
           <div className="flex flex-none items-center gap-1.5">
             <div
-              role="group"
+              role="tablist" onKeyDown={moveTabFocus}
               aria-label={t('v1.dispatch.viewSwitchAria')}
               className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
             >
               <button
                 type="button"
-                aria-pressed={viewMode === 'list'}
+                role="tab" tabIndex={viewMode === 'list' ? 0 : -1}
+                aria-selected={viewMode === 'list'}
                 onClick={() => updateParam('view', null)}
                 className={cn(
                   'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
@@ -399,11 +402,12 @@ export default function V1DispatchPage() {
                 )}
               >
                 <List className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.dispatch.viewList')}</span>
+                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewList')}</span>
               </button>
               <button
                 type="button"
-                aria-pressed={viewMode === 'tree'}
+                role="tab" tabIndex={viewMode === 'tree' ? 0 : -1}
+                aria-selected={viewMode === 'tree'}
                 onClick={() => updateParam('view', 'tree')}
                 className={cn(
                   'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
@@ -413,11 +417,12 @@ export default function V1DispatchPage() {
                 )}
               >
                 <GitFork className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.dispatch.viewTree')}</span>
+                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewTree')}</span>
               </button>
               <button
                 type="button"
-                aria-pressed={viewMode === 'timeline'}
+                role="tab" tabIndex={viewMode === 'timeline' ? 0 : -1}
+                aria-selected={viewMode === 'timeline'}
                 onClick={() => updateParam('view', 'timeline')}
                 className={cn(
                   'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
@@ -427,7 +432,7 @@ export default function V1DispatchPage() {
                 )}
               >
                 <Clock className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.dispatch.viewTimeline')}</span>
+                <span className="sr-only @min-[570px]/dispatch:not-sr-only">{t('v1.dispatch.viewTimeline')}</span>
               </button>
             </div>
 
@@ -445,7 +450,7 @@ export default function V1DispatchPage() {
               )}
             >
               <SlidersHorizontal className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              <span className="hidden sm:inline">{t('v1.dispatch.filterToggle')}</span>
+              <span className="hidden @min-[700px]/dispatch:inline">{t('v1.dispatch.filterToggle')}</span>
               {activeFilterCount > 0 ? (
                 <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cta-bg)] px-1 font-mono text-[10px] leading-none text-[var(--cta-fg)] tabular-nums">
                   {activeFilterCount}
@@ -467,7 +472,7 @@ export default function V1DispatchPage() {
               )}
             >
               <Gauge className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              <span className="hidden wide:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
+              <span className="hidden @min-[1000px]/dispatch:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
             </button>
           </div>
         </header>
@@ -487,7 +492,7 @@ export default function V1DispatchPage() {
             role="alert"
             className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
           >
-            <span>{messageOf(overviewError ?? tasksError)}</span>
+            <span>{listing && tasksError || overview && overviewError ? t('v1.w2.stale', { reason: messageOf(overviewError ?? tasksError) }) : messageOf(overviewError ?? tasksError)}</span>
           </div>
         ) : null}
 
@@ -575,7 +580,11 @@ export default function V1DispatchPage() {
         ) : null}
 
         {/* Live Task Stream (occupies 85%+ of viewport height at 1440x900) */}
-        {viewMode === 'tree' ? (
+        <EndedPageStatus history={history} />
+        {tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
+          : !visibleTasks.length && !history.query.isFetching && activeFilterCount > 0 ? (
+            <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
+          ) : viewMode === 'tree' ? (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             <DelegationTree
               tasks={visibleTasks}
@@ -594,19 +603,24 @@ export default function V1DispatchPage() {
             onSelectTask={(id) => updateParam('task', id)}
           />
         ) : (
-          <DispatchTaskList
-            tasks={visibleTasks}
+          <>
+          {listTasks.length > 0 || historyCount === 0 ? <DispatchTaskList
+            tasks={listTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}
-          />
+          /> : null}
+          {!activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => setHistoryOpen(!historyOpen)}>
+            {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
+          </button>}
+          </>
         )}
       </div>
 
       {/* On-Demand Right Inspector: slides out ONLY when a task is selected */}
-      {showInspector && selectedTaskId ? (
+      {selectedTaskId ? (
         <>
-          <V1ResizeHandle
+          {showInspector && <V1ResizeHandle
             side="left"
             value={effectiveInspectorWidth}
             min={MIN_INSPECTOR_WIDTH}
@@ -622,11 +636,11 @@ export default function V1DispatchPage() {
               setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
               writeInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
             }}
-          />
-          <DispatchInspector
+          />}
+          <TaskDetailPane key={selectedTaskId} dispatch sheet={!showInspector}
             taskId={selectedTaskId}
             taskSummary={selectedTaskSummary}
-            agentById={agentById}
+            agent={selectedTaskSummary?.project_id ? agentById.get(selectedTaskSummary.project_id) : undefined}
             accountsPage={accountsPage}
             width={effectiveInspectorWidth}
             maximized={maximized}

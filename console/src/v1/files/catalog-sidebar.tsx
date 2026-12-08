@@ -94,6 +94,7 @@ export function FilesCatalogSidebar({
   search,
   selectedId,
   isPending,
+  error,
   hasMore,
   loadingMore,
   onSelectCategory,
@@ -113,6 +114,7 @@ export function FilesCatalogSidebar({
   search: string;
   selectedId: string | null;
   isPending: boolean;
+  error?: string;
   hasMore: boolean;
   loadingMore: boolean;
   onSelectCategory: (next: FilesCategoryTab) => void;
@@ -288,7 +290,7 @@ export function FilesCatalogSidebar({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className={cn(
-        'flex h-full min-h-0 flex-none flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-subtle)]',
+        'flex h-full min-h-0 flex-none flex-col @max-[619px]/files:w-full! @max-[619px]/files:flex-auto border-r border-[var(--border-subtle)] bg-[var(--surface-subtle)]',
         dragging && 'ring-1 ring-inset ring-[var(--accent-focus)]',
       )}
     >
@@ -397,9 +399,15 @@ export function FilesCatalogSidebar({
 
       {/* Scrollable catalog items */}
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2">
+        {error && <p role="alert" className="p-2 text-xs text-[var(--state-failed)]">{items.length ? t('v1.w2.stale', { reason: error }) : error}</p>}
         {isPending ? (
           <div className="flex flex-col gap-1.5 p-2 text-xs text-[var(--fg-tertiary)]">
             {t('common.loading')}
+          </div>
+        ) : error && items.length === 0 ? null : items.length === 0 && (search.trim() || category !== 'all') ? (
+          <div className="p-3 text-xs">
+            <p>{t('proj.files.noMatchTitle')}</p>
+            <V1Button size="xs" onClick={() => { onSearchChange(''); onSelectCategory('all'); }}>{t('v1.dispatch.filterClear')}</V1Button>
           </div>
         ) : items.length === 0 ? (
           <V1Empty

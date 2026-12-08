@@ -628,7 +628,7 @@ test('a change the ledger committed has what is on screen read again, once for a
 // no conversation that comes into view after; and a project whose queue gets its first segment
 // is still the same conversation.
 test('a conversation comes into view with none of the rows read for the overview or for another conversation', async () => {
-  const f = fixture((call) => (call.path === '/api/messages?limit=50' ? { messages: [{ ...inbound('x', '等归属的'), project_id: null, segment_id: null }] }
+  const f = fixture((call) => (call.path === '/api/messages?limit=1' ? { messages: [{ ...inbound('x', '等归属的'), project_id: null, segment_id: null }] }
     : call.path === '/api/messages?segment=s2&limit=50' ? { messages: [{ ...inbound('02', '乙的'), project_id: 'p2', segment_id: 's2' }] } : undefined));
   f.live.focusOn(null);
   await f.started();
@@ -815,4 +815,104 @@ test('snapshot keeps turn head changes on paginated missing-anchor pages, and SS
   f.stream().emit('message', reply('03', '01', '最终定稿', 1));
   f.stream().emit('message', reply('03', '01', '重放草稿', 0));
   expect(f.live.getState().messages.get('03')).toMatchObject({ text: '最终定稿', final: 1 });
+});
+
+test('changed frames preserve each project and lead scope throughout a burst', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  const keys = [
+    ['page', 'conversation', 'p1', 'lead-a', null], ['page', 'conversation', 'p1', 'lead-b', null],
+    ['page', 'conversation', 'p2', null, null], ['page', 'conversation', 'p2', 'lead-a', null],
+    ['page', 'wiki'],
+  ];
+  keys.forEach((key) => f.client.setQueryData(key, {}));
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p1', lead_id: 'lead-a' });
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p2', lead_id: null });
+  f.gather();
+  expect(keys.map((key) => f.client.getQueryState(key)?.isInvalidated)).toEqual([true, false, true, false, false]);
+  // A missing lead applies to the entire project; an explicit null names only its root.
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p1' });
+  f.stream().emit('changed', { domains: ['projects'], project_id: 'p1', lead_id: null });
+  f.gather();
+  expect(f.client.getQueryState(keys[1]!)?.isInvalidated).toBe(true);
+  f.stream().emit('changed', { domains: ['projects', 'new-domain'] });
+  f.gather();
+  expect(keys.every((key) => f.client.getQueryState(key)?.isInvalidated)).toBe(true);
+});
+
+test('first subscription only revalidates reads already mounted before it opened', async () => {
+  const f = fixture();
+  const before = ['page', 'old'];
+  const after = ['page', 'new'];
+  f.client.setQueryData(before, {});
+  await f.started();
+  f.stream().open();
+  f.client.setQueryData(after, {});
+  await tick();
+  f.gather();
+  expect(f.client.getQueryState(before)?.isInvalidated).toBe(true);
+  expect(f.client.getQueryState(after)?.isInvalidated).toBe(false);
+});
+
+test('router activity keeps the latest 64 events of the focused processing turn and clears on settlement', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.stream().emit('message', { ...inbound('m', 'work', 'processing'), project_id: 'p1', segment_id: 's1' });
+  const frame = { message_id: 'm', project_id: 'p1', lead_id: null, event: { kind: 'tool.start', id: 'x', name: 'read', title: 'Read', category: 'read' } };
+  for (let i = 0; i < 70; i++) f.stream().emit('router_step', { ...frame, event: { ...frame.event, id: String(i) }, turn_count: i + 1 });
+  f.stream().emit('router_step', { ...frame, lead_id: 'other', turn_count: 99 });
+  expect(f.live.getState().routerSteps.get('m')?.count).toBe(70);
+  expect(f.live.getState().routerSteps.get('m')?.events).toHaveLength(64);
+  f.stream().emit('message', { ...inbound('m', 'work', 'processed'), project_id: 'p1', segment_id: 's1' });
+  expect(f.live.getState().routerSteps.size).toBe(0);
+});
+
+test('wiki events refresh the page, search, audit and patrol while a file update reaches only its own paginated catalogue', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  const keys = [
+    ['page', 'v1-wiki-page', 'v', 'p1', 'topic', ''],
+    ['page', 'v1-wiki-page', 'v', 'p1', 'topic', 'commit-a'],
+    ['page', 'v1-wiki-search', 'v', 'p1', 'term'],
+    ['page', 'wiki-commits', 'v', ''], ['page', 'v1-wiki-lint', 'v'],
+    ['page', 'v1-file-catalog', 'p1', 'all', '', 50, 'pages'],
+    ['page', 'v1-file-catalog', 'p2', 'all', '', 50, 'pages'],
+  ];
+  keys.forEach(key => f.client.setQueryData(key, {}));
+  f.stream().emit('changed', { domains: ['knowledge'], project_id: 'p1' });
+  f.stream().emit('changed', { domains: ['files'], project_id: 'p1' });
+  f.gather();
+  expect(keys.map(key => f.client.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, true, true, true, false]);
+});
+
+test('a first subscription that never opens releases cold routes and retries', async () => {
+  const f = fixture();
+  await f.started();
+  const silent = f.stream();
+  expect(f.live.getState().subscriptionReady).toBe(false);
+  f.advance(f.timers[0]!.delay);
+  await f.fire();
+  expect(silent.closed).toBe(true);
+  expect(f.live.getState().subscriptionReady).toBe(true);
+  await f.fire();
+  await f.connected();
+  expect(f.live.getState().connected).toBe(true);
+});
+
+test('a scoped task change refreshes aggregate and matching ended-task searches only', async () => {
+  const f = fixture();
+  await f.started();
+  await f.connected();
+  f.gather();
+  const filters = [['', ''], ['p1', ''], ['p1', 'root'], ['p1', 'a'], ['p2', 'root']];
+  const keys = filters.map(filters => ['page', 'ended-tasks', ...filters, 'needle']);
+  keys.forEach(key => f.client.setQueryData(key, {}));
+  f.stream().emit('changed', { domains: ['tasks'], project_id: 'p1', lead_id: null });
+  f.gather();
+  expect(keys.map(key => f.client.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, false, false]);
 });

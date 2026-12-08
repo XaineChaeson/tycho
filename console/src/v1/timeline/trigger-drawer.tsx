@@ -17,6 +17,7 @@ import {
   type MissedPolicy,
   type ScheduleKind,
 } from '@shared/triggers.ts';
+import { nextMoment, parseSchedule } from '../../../../service/schedule.ts';
 import { Time } from '@/components/bits';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -35,7 +36,7 @@ import {
 } from '@/lib/triggers';
 import type { Project, Trigger } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { V1Badge, V1Button, V1ConfirmDialog, V1Empty } from '../primitives.tsx';
+import { V1Badge, V1Button, V1ConfirmDialog, V1Empty, V1SectionLabel } from '../primitives.tsx';
 
 export type TriggerDrawerTab = 'active' | 'disabled' | 'ended' | 'wakes';
 
@@ -68,18 +69,12 @@ export function V1TriggerDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync active agent & initial tab whenever drawer opens.
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setEditing(null);
     setError(null);
-    if (scopedAgentId) {
-      setSelectedAgentId(scopedAgentId);
-    } else if (!selectedAgentId || !agents.some((a) => a.id === selectedAgentId)) {
-      setSelectedAgentId(agents[0]?.id ?? '');
-    }
-  }, [open, initialTab, scopedAgentId, agents, selectedAgentId]);
+  }, [open, initialTab, scopedAgentId]);
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -101,7 +96,7 @@ export function V1TriggerDrawer({
     }
   }, [open]);
 
-  const activeAgentId = scopedAgentId ?? selectedAgentId;
+  const activeAgentId = scopedAgentId ?? (agents.some(a => a.id === selectedAgentId) ? selectedAgentId : agents[0]?.id ?? '');
   const query = triggersQuery(activeAgentId);
   const { data, isPending, error: loadError } = useQuery({
     ...query,
@@ -183,6 +178,56 @@ export function V1TriggerDrawer({
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
   };
 
+  const rule = editing?.draft;
+  const expiresField = rule && (
+    <label className="flex flex-col gap-1 text-xs">
+      <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldExpires')}</span>
+      <input
+        type="datetime-local"
+        value={rule.expires}
+        disabled={busy}
+        onChange={(event) => updateDraft({ expires: event.target.value })}
+        className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+      />
+    </label>
+  );
+  const simple = rule?.kind === 'cron' && /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(rule.cron);
+  const weekday = simple ? simple[3]! : '*';
+  const local = simple ? simple[2]!.padStart(2, '0') + ':' + simple[1]!.padStart(2, '0') : '08:00';
+  function setSimple(day: string, time: string) {
+    if (!time) return;
+    const [hour, minute] = time.split(':').map(Number);
+    updateDraft({ kind:'cron', cron:minute + ' ' + hour + ' * * ' + day });
+  }
+  const [previewClock, setPreviewClock] = useState(Date.now);
+  const preview = useMemo(() => {
+    if (!rule || rule.source !== 'schedule') return null;
+    try {
+      const body = triggerBody(rule);
+      const schedule = parseSchedule(body.schedule);
+      const result: { at: number; label: string }[] = [];
+      let cursor = new Date();
+      for (let i = 0; i < 3; i++) {
+        const next = nextMoment(schedule, cursor);
+        if (!next || (body.expires_at && next.getTime() > Date.parse(body.expires_at))) break;
+        result.push({ at: next.getTime(), label: next.toLocaleString(undefined, { timeZone: rule.zone, timeZoneName: 'short' }) });
+        cursor = next;
+      }
+      return { dates: result };
+    } catch (err) {
+      return { error: messageOf(err) };
+    }
+  }, [rule, previewClock]);
+
+  useEffect(() => {
+    const first = preview?.dates?.[0];
+    if (!open || !first) return;
+    // Browser timers use a signed 32-bit delay. Rare schedules can be months away.
+    const delay = Math.min(2_147_483_647, Math.max(0, first.at - Date.now()));
+    const timer = window.setTimeout(() => setPreviewClock(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [open, preview]);
+
   return (
     <>
       <dialog
@@ -256,7 +301,7 @@ export function V1TriggerDrawer({
             {!scopedAgentId ? (
               <select
                 aria-label={t('v1.timeline.drawerAgentSelect')}
-                value={selectedAgentId}
+                value={activeAgentId}
                 disabled={busy}
                 onChange={(event) => {
                   setSelectedAgentId(event.target.value);
@@ -404,6 +449,17 @@ export function V1TriggerDrawer({
                   </label>
                 ) : (
                   <div className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+                    <div className="flex flex-wrap gap-3 text-xs">
+                      <label>{t('w2.schedule.freq')} <select value={simple ? weekday.length === 1 && weekday !== '*' ? 'week' : weekday : 'custom'} onChange={event => setSimple(event.target.value === 'week' ? '1' : event.target.value, local)}>
+                        {!simple && <option value="custom">{t('w2.schedule.custom')}</option>}
+                        <option value="*">{t('w2.schedule.daily')}</option><option value="1-5">{t('w2.schedule.weekdays')}</option><option value="week">{t('w2.schedule.weekly')}</option>
+                      </select></label>
+                      {simple && weekday !== '*' && weekday !== '1-5' && <label>{t('w2.schedule.weekday')} <select value={weekday} onChange={event => setSimple(event.target.value, local)}>
+                        {Array.from({length:7}, (_, i) => <option key={i} value={i}>{new Date(Date.UTC(2024, 0, 7+i)).toLocaleDateString(undefined, {weekday:'long', timeZone:'UTC'})}</option>)}
+                      </select></label>}
+                      {simple && <label>{t('w2.schedule.local')} <input type="time" value={local} onChange={event => setSimple(weekday, event.target.value)} /> {editing.draft.zone}</label>}
+                    </div>
+                    <details open={!simple || undefined}><summary className="cursor-pointer text-xs">{t('w2.schedule.advanced')}</summary>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-xs">
                         <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldScheduleKind')}</span>
@@ -493,20 +549,14 @@ export function V1TriggerDrawer({
                         </label>
                       </div>
                     )}
+                    {expiresField}
+                    </details>
                   </div>
                 )}
 
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldExpires')}</span>
-                  <input
-                    type="datetime-local"
-                    value={editing.draft.expires}
-                    disabled={busy}
-                    onChange={(event) => updateDraft({ expires: event.target.value })}
-                    className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-                  />
-                </label>
-
+                {editing.draft.source === 'event' && <details><summary className="text-xs">{t('w2.schedule.advanced')}</summary>
+                    {expiresField}
+                </details>}
                 <div className="flex flex-col gap-2 text-xs">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
                     <input
@@ -534,6 +584,14 @@ export function V1TriggerDrawer({
                   </p>
                 ) : null}
 
+                {preview && <div className="text-xs text-[var(--fg-secondary)]">
+                  <V1SectionLabel>{t('w2.schedule.next')}</V1SectionLabel>
+                  {preview.error ? <p role="status">{preview.error}</p> : preview.dates?.length
+                    ? <ol aria-label={t('w2.schedule.next')}>{preview.dates.map(date =>
+                      <li key={date.at}>{date.label}</li>
+                    )}</ol>
+                    : <p>{t('w2.schedule.none')}</p>}
+                </div>}
                 <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
                   <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => setEditing(null)}>
                     {t('common.cancel')}

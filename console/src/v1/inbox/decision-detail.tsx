@@ -31,12 +31,9 @@ import {
 } from './inbox-model.ts';
 
 function initialDraftFor(card: Approval): string[] {
-  return card.questions.map((q, idx) => {
+  return card.questions.map((_, idx) => {
     const existing = card.answers?.[idx];
     if (existing !== undefined && existing !== null) return answerDisplayText(existing);
-    if (card.state === 'open' && typeof q.recommend === 'number' && q.options?.[q.recommend]) {
-      return q.options[q.recommend]!;
-    }
     return '';
   });
 }
@@ -62,6 +59,7 @@ export function InboxDecisionDetail({
   const [revokedDone, setRevokedDone] = useState(false);
   const [directBasis, setDirectBasis] = useState('');
   const [confirmDirectAcceptOpen, setConfirmDirectAcceptOpen] = useState(false);
+  const [abandonReason, setAbandonReason] = useState('');
   const [confirmAbandonOpen, setConfirmAbandonOpen] = useState(false);
 
   // Sync draft when switching between cards.
@@ -104,11 +102,8 @@ export function InboxDecisionDetail({
   const countdown = isOpen && card.mode === 'default_timeout'
     ? formatCountdownLabel(card.auto_proceed_at, nowMs, t)
     : null;
-  const hasDefaults = isOpen
-    && card.mode === 'default_timeout'
-    && Array.isArray(card.default_answers)
-    && card.default_answers.length === card.questions.length;
-
+  const recommended = card.questions.map(q => q.recommend == null ? '' : q.options?.[q.recommend] ?? '');
+  const hasRecommendation = recommended.length > 0 && recommended.every(Boolean);
   const agentName = (card.project_id ? agentById.get(card.project_id)?.name : null)
     ?? card.project_name
     ?? t('v1b3.inbox.agentFallback');
@@ -201,7 +196,7 @@ export function InboxDecisionDetail({
   async function handleAbandonTask(): Promise<void> {
     if (!card.task_id) return;
     await runGuarded(async () => {
-      await post(`/api/tasks/${encodeURIComponent(card.task_id!)}/abandon`, { reason: directBasis.trim() || undefined });
+      await post(`/api/tasks/${encodeURIComponent(card.task_id!)}/abandon`, { reason: abandonReason.trim() || t('w2.inbox.noReason') });
       setConfirmAbandonOpen(false);
     });
   }
@@ -444,7 +439,7 @@ export function InboxDecisionDetail({
               variant="danger"
               size="sm"
               disabled={writeDisabled}
-              onClick={() => setConfirmAbandonOpen(true)}
+              onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
             >
               {t('v1b3.inbox.deliveryAbandonBtn')}
             </V1Button>
@@ -459,20 +454,20 @@ export function InboxDecisionDetail({
             <V1Button
               variant="primary"
               size="sm"
-              disabled={writeDisabled}
+              disabled={writeDisabled || drafts.some(answer => !answer.trim())}
               onClick={() => void submitAnswers(drafts, 'answer')}
             >
               {submitting ? t('common.sending') : t('v1b3.inbox.submitAnswerBtn')}
             </V1Button>
-            {hasDefaults ? (
+            {hasRecommendation ? (
               <V1Button
                 variant="secondary"
                 size="sm"
                 disabled={writeDisabled}
-                onClick={() => void submitAnswers(card.default_answers ?? [], 'answer')}
+                onClick={() => void submitAnswers(recommended, 'answer')}
               >
                 <Sparkles className="size-3.5" aria-hidden="true" />
-                <span>{t('v1b3.inbox.proceedDefaultBtn')}</span>
+                <span>{t('w2.inbox.recommended')}</span>
               </V1Button>
             ) : null}
             {card.task_id === null ? (
@@ -589,7 +584,12 @@ export function InboxDecisionDetail({
         busy={submitting}
         onConfirm={handleAbandonTask}
         onClose={() => setConfirmAbandonOpen(false)}
-      />
+      >
+        <label className="grid gap-1 text-xs">{t('w2.inbox.reason')}
+          <textarea rows={2} value={abandonReason} onChange={event => setAbandonReason(event.target.value)} className="rounded border border-[var(--border-input)] p-2" />
+        </label>
+        <p className="text-xs text-[var(--fg-secondary)]">{t('w2.inbox.record', {reason: abandonReason.trim() || t('w2.inbox.noReason')})}</p>
+      </V1ConfirmDialog>
     </div>
   );
 }

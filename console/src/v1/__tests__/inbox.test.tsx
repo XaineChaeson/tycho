@@ -104,6 +104,8 @@ test('decision cards render countdown, attribution, run-lock write gate, and nat
   // First card selected automatically: shows default_timeout countdown and zero Unassigned group.
   const detail = await screen.findByRole('heading', { name: '是否开启夜间自动巡检？' });
   expect(detail).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '提交决定' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '采用推荐并提交' })).toBeEnabled();
   expect(screen.getAllByText(/分钟后按推荐推进/).length).toBeGreaterThan(0);
   expect(document.querySelector('[data-inbox-group="unassigned"]')).toBeNull();
 
@@ -286,6 +288,15 @@ test('delivery detail exposes artifact preview link and supports rework with opt
   expect(screen.getByRole('link', { name: /在文件工作台预览/ })).toHaveAttribute('href', '#/agents/a-1/files?file=f-report');
 
   await user.type(screen.getByLabelText('返工说明'), '补充第 3 节图表来源');
+  await user.click(screen.getByRole('button', { name: '放弃任务' }));
+  const dialog = screen.getByRole('dialog');
+  const reason = within(dialog).getByRole('textbox', { name: '放弃原因（可选）' });
+  expect(reason).toHaveValue('');
+  expect(within(dialog).getByText('将记录：主人放弃')).toBeInTheDocument();
+  await user.type(reason, '需求已撤回');
+  expect(within(dialog).getByText('将记录：需求已撤回')).toBeInTheDocument();
+  expect(dialog).not.toHaveTextContent('补充第 3 节图表来源');
+  await user.click(within(dialog).getByRole('button', { name: '取消' }));
   await user.click(screen.getByRole('button', { name: '打回返工' }));
   await waitFor(() => expect(calls).toContainEqual({
     path: '/api/tasks/t-ready/rework',
@@ -333,4 +344,13 @@ test('outbox unknown indeterminate state displays anti-duplicate-send guard, bre
   expect(screen.getByText('2')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '重新发送' })).toBeNull();
   expect(screen.getByRole('button', { name: '二次强制补发' })).toBeInTheDocument();
+});
+
+test('an unreadable decision inbox preserves the deep link without declaring the card missing', async () => {
+  open('#/inbox?item=decision:card-1', call => {
+    if (call.path === '/api/approvals') throw new Error('收件箱暂时不可用');
+    return undefined;
+  });
+  await screen.findByText(/收件箱暂时不可用/);
+  expect(screen.queryByText('找不到链接指定的条目')).toBeNull();
 });

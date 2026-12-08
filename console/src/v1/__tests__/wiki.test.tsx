@@ -7,7 +7,7 @@
 // - Patrol & Remote tab surfaces two-step recovery guidance on fork/sync errors.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open } from '@/test/harness';
+import { open, refusal } from '@/test/harness';
 
 const VAULT_ID = '01M99VAULT1111111111111111';
 const AGENT_ID = '01M99AGENT2222222222222222';
@@ -293,4 +293,57 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
   expect(await screen.findByText(/4\.0 KiB \/ 32\.0 KiB/)).toBeInTheDocument();
   expect(screen.getByText('私有房间可写')).toBeInTheDocument();
   expect(reads.some((r) => r.startsWith(`/api/projects/${AGENT_ID}/context-preview`))).toBe(true);
+});
+
+test('pinned paths and outgoing links resolve against the historical commit after HEAD replaced or removed the pages', async () => {
+  const commit = 'abcdef0';
+  const { user } = open('#/wiki?vault=' + VAULT_ID + '&page=env%2Fcluster.md&commit=' + commit, call => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [] };
+    if (call.path.endsWith('/pages')) return { pages: [pagesFixture[0]] };
+    if (call.path.includes('/page?')) {
+      const params = new URL(call.path, 'http://localhost').searchParams;
+      const pageId = params.get('page_id');
+      if (params.get('commit') === commit && pageId === 'env/cluster.md') {
+        return { ...pagesFixture[0], page_id: 'previous-id', title: '历史集群手册', body: '[[retired-id|旧流程]]', links: ['retired-id'], backlinks: [], commit_sha: commit };
+      }
+      if (params.get('commit') === commit && pageId === 'retired-id') {
+        return { ...pagesFixture[1], page_id: pageId, title: '历史流程', body: '旧提交里的流程正文', links: [], backlinks: [], commit_sha: commit };
+      }
+      throw refusal('missing at commit', 404);
+    }
+    return undefined;
+  });
+  await screen.findByRole('heading', { name: '历史集群手册' });
+  await user.click(screen.getByRole('link', { name: '旧流程' }));
+  expect(await screen.findByText('旧提交里的流程正文')).toBeInTheDocument();
+});
+
+test('a pinned citation reads the requested revision even when the current index no longer lists that page', async () => {
+  const { reads } = open('#/wiki?vault=' + VAULT_ID + '&page=retired-page&commit=abcdef0', call => {
+    if (call.path === '/api/wiki') return {vaults:[baseVault()], projects:[]};
+    if (call.path.endsWith('/pages')) throw new Error('当前目录不可用');
+    if (call.path.includes('/page?')) return { ...pagesFixture[0], title:'固定版本', body:'历史正文', backlinks:[], links:[] };
+    return undefined;
+  });
+  await screen.findByText('历史正文');
+  expect(reads).toContain('/api/wiki/vaults/' + VAULT_ID + '/page?page_id=retired-page&commit=abcdef0');
+});
+
+test('switching the recipient of a grant reloads its saved prefixes and drops unsaved edits', async () => {
+  const agents = [{ id: AGENT_ID, name: '研发助手' }, { id: 'second', name: '审阅助手' }];
+  const { user } = open('#/wiki?tab=access', call => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: agents };
+    if (call.path === '/api/projects') return { projects: agents.map(agent => ({ ...agent, leads: [] })) };
+    if (call.path.endsWith('/pages')) return { pages: pagesFixture };
+    return undefined;
+  });
+  const select = await screen.findByRole('combobox', { name: '智能体' });
+  const prefixes = () => screen.getByLabelText('可读共享前缀');
+  expect(prefixes()).toHaveValue('env/');
+  await user.clear(prefixes());
+  await user.type(prefixes(), 'unsubmitted/');
+  await user.selectOptions(select, 'second');
+  expect(prefixes()).toHaveValue('');
+  await user.selectOptions(screen.getByRole('combobox', { name: '智能体' }), AGENT_ID);
+  expect(prefixes()).toHaveValue('env/');
 });

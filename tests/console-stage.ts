@@ -4,6 +4,9 @@
 // owner's is touched: not ~/.tycho, not a service already running on this machine.
 // It holds work in the states the pages have to show, prints one JSON line saying where
 // it listens and a login link, and runs until its stdin closes.
+import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline';
+import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -143,6 +146,62 @@ try {
     const run = ledger.listRuns(taskId).at(-1);
     return run && remote.called('start.sh', run.id) > 0 && ledger.getRun(run.id).state === 'running' && run;
   }, `任务 ${taskId} 启动`);
+
+  // Bulk evidence belongs to its own workspace so ordinary smoke tests keep their original fixtures.
+  const wave2 = process.env.TYCHO_WAVE2_STAGE === '1' ? ledger.transaction(() => {
+    const archived = ledger.createProject({ name: '上季联调', category: '工程' }, USER);
+    ledger.setProjectArchived(archived, true, USER);
+    const historyId = ledger.createProject({ name: '交付复盘', category: '工程', logins: [ownLogin.id] }, USER);
+    const chatId = ledger.createProject({ name: '发布值班', category: '工程', logins: [ownLogin.id] }, USER);
+    const machine = service.machines.get(MACHINE.id)!;
+    const settle = (id: string, revision: number, report: string, session: string) => {
+      const run = ledger.createRun(id, { login: ownLogin, machine, expectedRevision: revision,
+        snapshot: { executor: 'claude', tier: 'standard', machine_uid: machine.uid, timeout_ms: 60_000 } }, USER);
+      ledger.markRunRunning(run.id);
+      ledger.settleRun(run.id, 0, { status: 'done', summary: report, artifacts: [{ kind: 'report', ref: '最后一条消息' }] },
+        { sessionRef: session, finalReply: `# 核验记录\n\n${report}\n\n- 对照当班清单逐项复核。\n- 接班人可以按本轮记录复查。` });
+      ledger.acceptTask(id, '已核对记录', USER);
+    };
+    let reportId = '';
+    for (let i = 1; i <= 53; i++) {
+      const title = i === 53 ? '核对周末上线清单' : `发布窗口复盘 · 第 ${i} 期`;
+      const item = ledger.createTask({ projectId: historyId, title, goal: '保存本次上线的核验结果', loginId: ownLogin.id }, USER);
+      ledger.queueTask(item.id, USER);
+      settle(item.id, item.revision, '部署记录、回退版本与交接时间已核对。', `stage-thread-${i}`);
+      if (i === 53) {
+        ledger.continueTask(item.id, '补核交接时段的探针', undefined, USER);
+        settle(item.id, ledger.getTask(item.id).revision, '交接窗口内 12 项探针全部通过，回退包与当前版本已配对。', `stage-thread-${i}`);
+        reportId = item.id;
+      }
+    }
+    for (const title of ['每日值班交接', '发布窗口巡检']) {
+      const item = ledger.createTask({ projectId: historyId, title, goal: '跟进下一个值班窗口', loginId: ownLogin.id }, USER);
+      ledger.queueTask(item.id, USER);
+      settle(item.id, item.revision, '本班巡检完成，保留工作线供下班继续。', `stage-duty-${item.id}`);
+      ledger.setTaskThreadState(item.id, { pinned: true }, USER);
+    }
+    let olderFile = '';
+    for (let i = 1; i <= 55; i++) {
+      const name = i === 1 ? '接班手册.md' : `巡检记录-${String(i).padStart(2, '0')}.md`;
+      const bytes = Buffer.from(`# ${name.slice(0, -3)}\n\n先核对当班窗口、已交付的版本与值守人，再更新本班记录。\n\n## 上线窗口\n\n工作日 10:00–16:00。\n\n## 接班前核对\n\n- 查看最近一次回归报告。\n- 确认告警已经交给当班同事。\n`);
+      const row = ledger.createProjectFile({ projectId: chatId, name, mime: 'text/markdown', size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'), kind: 'doc', origin: 'owner', summary: '发布窗口与当班核对项' });
+      writeProjectFileBytes(dataDir, chatId, row.id, bytes);
+      if (i === 1) olderFile = row.id;
+    }
+    ledger.ensureSegment(chatId);
+    const turn = ledger.receiveMessage({ projectId: chatId, channel: 'console', actor: 'console', externalId: 'stage-check-release', text: '整理今天的交接结果，把还要复查的事项挂到工作线。' });
+    ledger.takeNextTurn(chatId);
+    const call = 'stage-release-task';
+    ledger.startRouterCall({ id: call, projectId: chatId, messageId: turn.id, messageIds: [turn.id], name: 'create_task', contextId: null, request: JSON.stringify({ title: '复查发布窗口内的请求延迟' }) });
+    const taskCtx = { actor: 'router', messageId: turn.id, toolCallId: call };
+    const card = ledger.createTask({ projectId: chatId, title: '复查发布窗口内的请求延迟', goal: '核对版本切换前后的延迟分布', loginId: ownLogin.id }, taskCtx);
+    ledger.finishRouterCall(call, 'returned', '已创建');
+    ledger.writeOutbound({ channel: 'console', replyTo: turn.id, final: true,
+      text: '本次发布的交接记录已整理好。\n\n1. 回退包已归档，值班同事可以从文件台打开手册。\n2. 还需查看切换后的延迟分布，指标名是 `request_duration_seconds_by_deployment_window`。\n\n剩余核验已经登记在下面的工作线。' });
+    ledger.finishMessage(turn.id, 'processed');
+    return { historyId, chatId, reportId, olderFile, cardId: card.id };
+  }) : null;
 
   // A work with two tasks: one has reported and waits to be accepted, one waits for the owner.
   const work = task('发布新控制台');
@@ -454,7 +513,34 @@ try {
     expectedRevision: 1,
   });
 
+  if (wave2) {
+    const vault = ledger.wiki.listVaults().find(entry => entry.repo_path === join(dataDir, 'composer-wiki'));
+    if (!vault) throw new Error('阶段验收需要已索引的 Wiki');
+    const wikiInput = { vault_id: vault.id, path: 'docs/shift.md', proposed_by: 'owner' as const, source: 'console' as const, rationale: '更新接班手册' };
+    await ledger.wiki.submitUpdate({ ...wikiInput, new_content: '# 接班手册\n\n交接窗口为工作日。' }, USER);
+    await ledger.wiki.submitUpdate({ ...wikiInput, new_content: '# 接班手册\n\n交接窗口为工作日 10:00–16:00。' }, USER);
+    ledger.setProjectName(neighbour, '排期协作', USER);
+    ledger.queueTask(wave2.cardId, USER);
+    const inspection = await launched(wave2.cardId);
+    remote.runOf(inspection.id).stdout = said('正在读取发布窗口内的请求采样，按切换前后分组。')
+      + toolCall('latency-1', 'Read', { file_path: 'observations/release-window.json' }) + toolDone('latency-1')
+      + toolCall('latency-2', 'Bash', { command: 'node scripts/summarize-latency.mjs --window release' });
+    // The fake Router holds this owner's turn. Send the same read-only tool call it normally
+    // makes after the test browser has subscribed, through the real Host HTTP and SSE paths.
+    createInterface({ input: process.stdin }).on('line', async (line) => {
+      if (line !== 'wave2-step') return;
+      const token = service.session.toolTokens().find(key => service.session.projectOfToken(key) === wave2.chatId);
+      if (!token) throw new Error('值班回合尚未启动');
+      const result = await fetch(`http://127.0.0.1:${service.port}/tools/call`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'list_tasks', arguments: {} }),
+      });
+      if (!result.ok) throw new Error(`值班工具返回 ${result.status}`);
+    });
+  }
+
   console.log(JSON.stringify({
+    wave2,
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
     neighbour,

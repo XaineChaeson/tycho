@@ -7,10 +7,10 @@
 // - Composer reuses `POST /api/messages` with `x-tycho-message-request`, Dispatch Intent
 //   (`preset`/`prefer_executor`/independent review), Side-Ask drawer, and Companion Rail toggle.
 // - Zero "项目" wording and zero bare 26-char ULIDs leaked in visible DOM text.
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { PROJECT_MESSAGE_CHANNEL, projectMessageText } from '@shared/triggers.ts';
-import { IDLE_STATE, open } from '@/test/harness';
+import { IDLE_STATE, open, sources } from '@/test/harness';
 
 const NOW_ISO = '2026-12-08T10:00:00Z';
 
@@ -67,7 +67,7 @@ function baseMocks(
     if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
     if (call.path === '/api/settings') {
       return {
-        settings: [{ key: 'dispatch.presets', value: { fast: { tier: 'light', prefer_executor: 'codex' } } }],
+        settings: [{ key: 'dispatch.presets', value: { fast: { tier: 'light', prefer_executor: 'codex' }, codex: { tier: 'standard' } } }],
         deployment: [],
         wecom: { secret_set: false },
         router: IDLE_STATE.router,
@@ -153,7 +153,7 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
     },
   ];
 
-  const { user, calls } = open(
+  const { user, calls, reads } = open(
     '#/v1/agents/p-direct/chat',
     baseMocks(
       {
@@ -175,6 +175,10 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
   );
 
   expect(await screen.findByText('已生成可视化方案报告。')).toBeInTheDocument();
+
+  expect(reads.some(path => path.includes('file-catalog') || path.endsWith('/files'))).toBe(false);
+  expect(reads.some(path => path.includes('meta_only=1'))).toBe(true);
+  expect(screen.getByRole('button', { name: '收起伴随栏' })).toHaveAttribute('aria-expanded', 'true');
 
   // Direct personal agent MUST NOT render any sub-lead capsule bar noise!
   expect(document.querySelector('[data-slot="v1-lead-capsule-bar"]')).toBeNull();
@@ -198,8 +202,20 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
 
   // Configure Dispatch Intent (preset + prefer_executor + independent review) and send message.
   await user.click(screen.getByRole('button', { name: '派发意图' }));
-  await user.selectOptions(screen.getByLabelText('派发预设'), 'fast');
-  await user.selectOptions(screen.getByLabelText('偏好执行器（软偏好）'), 'codex');
+  await screen.findByRole('option', { name: /fast/ });
+  const preset = screen.getByLabelText('派发预设');
+  const executor = screen.getByLabelText('偏好执行器（软偏好）');
+  expect(preset).toBeEnabled();
+  expect(executor).toBeEnabled();
+  await user.selectOptions(preset, 'codex');
+  await user.selectOptions(executor, 'codex');
+  await user.click(screen.getByRole('button', { name: /移除条件：派发预设.*codex/ }));
+  expect(preset).toHaveValue('');
+  expect(executor).toHaveValue('codex');
+  await user.click(screen.getByRole('button', { name: /移除条件：偏好执行器.*codex/ }));
+  expect(executor).toHaveValue('');
+  await user.selectOptions(preset, 'fast');
+  await user.selectOptions(executor, 'claude');
   await user.click(screen.getByLabelText('要求跨执行器独立复核'));
 
   const textbox = screen.getByRole('textbox', { name: /发消息给「养生小天才」/ });
@@ -209,11 +225,9 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
   await waitFor(() => {
     const sent = calls.find((c) => c.path === '/api/messages' && c.method === 'POST');
     expect(sent).toBeDefined();
-    const body = sent!.body as { text: string; task_intent?: { independent_review?: boolean } };
-    expect(body.text).toContain('补充一份晚间拉伸指南');
-    expect(body.text).toContain('preset=fast');
-    expect(body.text).toContain('prefer_executor=codex');
-    expect(body.task_intent?.independent_review).toBe(true);
+    const body = sent!.body as { text: string; task_intent?: unknown };
+    expect(body.text).toBe('补充一份晚间拉伸指南');
+    expect(body.task_intent).toEqual({ preset: 'fast', prefer_executor: 'claude', independent_review: true });
   });
 
   // Zero "项目" wording anywhere in the chat surface.
@@ -258,7 +272,7 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
     },
   ];
 
-  const { user } = open(
+  const { user, calls } = open(
     '#/v1/agents/p-ty/chat',
     baseMocks(
       {
@@ -285,9 +299,22 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
   expect(within(leadTab).getByText('远端离线')).toBeInTheDocument();
   expect(within(bar).getByRole('button', { name: '添加分管' })).toBeInTheDocument();
 
+  await user.click(screen.getByRole('button', { name: '派发意图' }));
+  await screen.findByRole('option', { name: /fast/ });
+  await user.selectOptions(screen.getByLabelText('派发预设'), 'fast');
+  await user.selectOptions(screen.getByLabelText('偏好执行器（软偏好）'), 'claude');
+  expect(screen.getByRole('button', { name: /移除条件：.*fast/ })).toBeInTheDocument();
   await user.click(leadTab);
   await waitFor(() => expect(window.location.hash).toContain('lead=lead-infra'));
   expect(leadTab).toHaveAttribute('aria-selected', 'true');
+  await user.type(await screen.findByRole('textbox', { name: /发消息给「集群运维」/ }), '只在此分管派发');
+  await user.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => {
+    const sent = calls.find(call => call.method === 'POST' && call.path === '/api/messages');
+    expect(sent?.body).toMatchObject({ project_id: 'p-ty', lead_id: 'lead-infra', text: '只在此分管派发' });
+    expect(sent?.body).not.toHaveProperty('task_intent');
+  });
+  expect(within(document.querySelector<HTMLElement>('[data-slot=v1-topbar]')!).getByRole('link', { name: /^工作线/ })).toHaveAttribute('href', '#/agents/p-ty/work?lead=lead-infra');
 });
 
 test('Agent Chat renders Wave 2E sub-lead paused badge/banner and circuit breaker notice', async () => {
@@ -351,4 +378,66 @@ test('Agent Chat renders Wave 2E sub-lead paused badge/banner and circuit breake
   const pausedBanner = await screen.findByText(/分管「告警值守」当前已暂停/);
   expect(pausedBanner).toBeInTheDocument();
   expect(await screen.findByText('熔断保护')).toBeInTheDocument();
+});
+
+test('a completed batch shows its durable tool count under the answer', async () => {
+  const scope = { project_id: 'p-active', segment_id: 'seg-1', created_at: NOW_ISO, channel: 'console' };
+  const messages = [
+    { ...scope, direction: 'in', id: 'a', external_id: 'ask', state: 'processed', text: 'Check the release', turn_message_id: 'a' },
+    { ...scope, direction: 'out', id: 'b', external_id: 'reply:a', final: 1, text: 'Confirmed' },
+  ];
+  open('#/agents/p-active/chat', baseMocks({ id: 'p-active', name: 'Release' }, [], messages, call =>
+    call.path.startsWith('/api/messages?') ? { messages, changes: { a: {
+      tasks: [], changes: [], steps: { count: 4, started_at: NOW_ISO, finished_at: '2026-12-08T10:00:08Z' },
+    } } } : undefined));
+  const answer = (await screen.findByText('Confirmed')).closest('article')!;
+  expect(within(answer).getByRole('button', { name: /执行 4 步.*8s/ })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '工作轨迹' })).toBeNull();
+});
+
+test('focused tool starts appear under the request and above the input; stopping the root keeps other leads running', async () => {
+  const agentId = 'p-live';
+  const messageId = 'm-live';
+  const busySince = new Date(Date.now() - 15000).toISOString();
+  const { user, calls } = open('#/agents/p-live/chat', baseMocks({ id: agentId, name: 'Release' }, [], [{
+    direction: 'in', id: messageId, project_id: agentId, channel: 'console', external_id: 'request',
+    segment_id: 'seg-1', created_at: busySince, text: 'Check both paths', state: 'processing',
+  }], call => call.path === '/api/projects/p-live/leads' ? { leads: [], root: { busy_since: busySince } } : undefined));
+  await screen.findByText('Check both paths');
+  expect(screen.getAllByText('等待模型输出')).toHaveLength(2);
+  const source = sources.findLast(source => !source.closed)!;
+  act(() => {
+    for (const [id, title] of [['one', 'read release notes'], ['two', 'read change log']]) {
+      source.emit('router_step', { message_id: messageId, project_id: agentId, lead_id: null,
+        event: { kind: 'tool.start', id, category: 'read', name: 'read', title } });
+    }
+  });
+  expect(await screen.findAllByText('正在read change log')).toHaveLength(2);
+  expect(screen.getAllByText('+1')).toHaveLength(2);
+  expect(screen.getAllByText('已 2 步')).toHaveLength(2);
+  await user.click(screen.getByRole('button', { name: /正在read change log/ }));
+  expect(document.querySelector('[data-group][data-steps="2"]')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '停止本轮' }));
+  expect(calls.find(call => call.path === '/api/interrupt')?.body).toEqual({ project_id: agentId, lead_id: null });
+});
+
+test('closed segments keep the companion control and can return to the writable conversation', async () => {
+  const id = 'p-segments';
+  const segments = [{ id: 'old', seq: 1, state: 'closed' }, { id: 'current', seq: 2, state: 'current' }];
+  const { user } = open('#/agents/p-segments/chat', baseMocks({ id, name: 'Reader' }, [], [], call => {
+    if (call.path.includes('/conversation?')) {
+      const old = new URL(call.path, 'http://localhost').searchParams.get('segment') === 'old';
+      return { project: { id, name: 'Reader' }, segment: old ? 'old' : 'current', writable: !old, segments };
+    }
+    return undefined;
+  }));
+  await user.selectOptions(await screen.findByLabelText('切换历史分段'), 'old');
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+  const toggle = screen.getByRole('button', { name: '收起伴随栏' });
+  await user.click(toggle);
+  expect(toggle).toHaveFocus();
+  await user.keyboard('{Control>}{Alt>}b{/Alt}{/Control}');
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await user.selectOptions(screen.getByLabelText('切换历史分段'), 'current');
+  expect(await screen.findByRole('textbox')).toBeEnabled();
 });

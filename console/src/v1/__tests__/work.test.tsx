@@ -160,7 +160,7 @@ test('Agent Worklines switches across Live List / Delegation Tree / Timeline, gr
   expect(memberGroup).not.toBeNull();
   expect(within(memberGroup).getByRole('button', { name: '全部' })).toBeInTheDocument();
   expect(within(memberGroup).getByRole('button', { name: '主智能体' })).toBeInTheDocument();
-  expect(within(memberGroup).getByRole('button', { name: '前端分管' })).toBeInTheDocument();
+  expect(await within(memberGroup).findByRole('button', { name: '前端分管' })).toBeInTheDocument();
 
   // Trigger.dev non-jumping live refresh buffers brand-new workline behind pill.
   tasks = [
@@ -188,9 +188,71 @@ test('Agent Worklines switches across Live List / Delegation Tree / Timeline, gr
   await waitFor(() => expect(calls).toContainEqual({ path: '/api/tasks/w-run/interrupt', method: 'POST', body: {} }));
 
   // Switch cleanly to Delegation Tree and Timeline views.
-  await user.click(screen.getByRole('button', { name: '委派树' }));
+  await user.click(screen.getByRole('tab', { name: '委派树' }));
   expect(document.querySelector('[data-slot="v1-delegation-tree"]')).not.toBeNull();
 
-  await user.click(screen.getByRole('button', { name: '时间轴' }));
+  await user.keyboard('{End}');
+  expect(screen.getByRole('tab', { name: '时间轴' })).toHaveFocus();
   expect(document.querySelector('[data-slot="v1-timeline-panel"]')).not.toBeNull();
+});
+
+test('history stays collapsed until searched and reports stay bound to the selected round', async () => {
+  const task = makeWorkTask('archive', '巡检记录 53', 'done', { resumable: true });
+  const tasks = Array.from({ length: 53 }, (_, i) => i === 52 ? task : { ...task, id: 'old-' + i, title: '巡检记录 ' + i });
+  const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+    if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks, children: [] };
+    if (path === '/api/tasks/archive') return { task, runs: ['old', 'new'].map(id => ({
+      id, state: 'ended', receipt: { status: 'done', summary: '结论 ' + id },
+      report_files: [{ ref: 'report.md', name: 'report.md' }],
+    })) };
+    if (path.includes('/report?ref=')) return { text: path.includes('/old/') ? '上轮报告' : '本轮报告' };
+    return undefined;
+  });
+  expect(await screen.findByRole('button', { name: '已结束的工作线' })).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('巡检记录 53')).toBeNull();
+  await user.type(screen.getByRole('searchbox', { name: '搜索智能体工作线' }), '记录 53');
+  const row = await screen.findByRole('button', { name: /巡检记录 53/ });
+  await user.click(row);
+  expect(await screen.findByText('结论 new')).toBeVisible();
+  expect(reads).not.toContain('/api/runs/new/events');
+  await user.click(screen.getByRole('button', { name: '查看报告 report.md' }));
+  expect(await screen.findByText('本轮报告')).toBeVisible();
+  await user.selectOptions(screen.getByRole('combobox', { name: '切换执行轮次' }), 'old');
+  expect(await screen.findByText('结论 old')).toBeVisible();
+  expect(screen.queryByText('本轮报告')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '查看报告 report.md' }));
+  expect(await screen.findByText('上轮报告')).toBeVisible();
+  expect(reads).toContain('/api/runs/old/report?ref=report.md');
+  await user.click(screen.getByRole('button', { name: '关闭检视器' }));
+  expect(row).toHaveFocus();
+});
+
+test('a task link from another lead cannot expose its interrupt control', async () => {
+  const activeTask = makeWorkTask('another-task', '同智能体下的其他工作', 'running', { lead_id: 'another' });
+  open('#/agents/p1/work?lead=selected&task=another-task', ({ path }) => {
+    if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [activeTask], children: [] };
+    if (path === '/api/tasks/another-task') return { task: activeTask, runs: [] };
+    return undefined;
+  });
+  expect(await screen.findByText('这项任务不属于当前智能体或分管。')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '中断' })).toBeNull();
+});
+
+test('opens and pages ended work that has aged out of the current work feed', async () => {
+  const first = makeWorkTask('old-1', '历史甲', 'done');
+  const second = makeWorkTask('old-2', '历史乙', 'done');
+  const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [], leads: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    if (path === '/api/tasks/ended?limit=50&project=p1') return { total: 2, works: [first], children: [], next: 'cursor' };
+    if (path === '/api/tasks/ended?limit=50&project=p1&after=cursor') return { total: 2, works: [second], children: [], next: null };
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: /已结束的工作线/ }));
+  await waitFor(() => expect(reads.filter(path => path.includes('ended'))).toContain('/api/tasks/ended?limit=50&project=p1'));
+  expect(await screen.findByText('历史甲')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '加载更多' }));
+  expect(await screen.findByText('历史乙')).toBeInTheDocument();
 });

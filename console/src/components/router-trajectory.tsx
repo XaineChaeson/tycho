@@ -1,12 +1,16 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { ROUTER_CALL_RESULT_TEXT, type RouterTurnTrace } from '@shared/trajectory.ts';
-import { Details, Mono, Note, PRE, Problem, Time } from '@/components/bits';
+import { routerStepTitle, ROUTER_CALL_RESULT_TEXT, type RouterCallTrace, type RouterStepSummary, type RouterTurnTrace } from '@shared/trajectory.ts';
+import { Details, Note, PRE, Problem, Time } from '@/components/bits';
+import { ToolLine } from '@/components/run-site';
+import { ChevronRight } from 'lucide-react';
 import { taskPath } from '@/components/work-row';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
+import type { ToolRow } from '@/lib/timeline';
+import { humanizeDisplayPath } from '@/v1/primitives';
 import { useI18n } from '@/lib/i18n';
 
 const OUTCOME_KEYS = {
@@ -17,27 +21,64 @@ const OUTCOME_KEYS = {
   not_sent: 'proj.traj.outcome.not_sent',
 } as const;
 
-export function RouterTrajectory({ messageId }: { messageId: string }) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  const query = useInfiniteQuery({
+export function traceTool(call: RouterCallTrace, processing: boolean): ToolRow {
+  return {
+    kind: 'tool', id: call.id,
+    call: { category: 'other', title: humanizeDisplayPath(routerStepTitle(call.name, call.request)), name: call.name, ...(call.request !== null ? { input: call.request } : {}) },
+    status: call.result_state === 'returned' ? 'completed' : call.result_state === null ? (processing ? 'running' : 'incomplete') : 'failed',
+    ...(call.result === null ? {} : { output: { text: call.result } }),
+  };
+}
+
+export function useRouterTrace(messageId: string, open: boolean, processing: boolean) {
+  return useInfiniteQuery({
     enabled: open,
     queryKey: ['router-trajectory', messageId],
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam }) => api<RouterTurnTrace>(`/api/messages/${encodeURIComponent(messageId)}/trajectory${pageParam ? '?after=' + encodeURIComponent(pageParam) : ''}`),
+    queryFn: ({ pageParam, signal }) => api<RouterTurnTrace>(`/api/messages/${encodeURIComponent(messageId)}/trajectory${pageParam ? '?after=' + encodeURIComponent(pageParam) : ''}`, { signal }),
     getNextPageParam: (page) => page.next_call,
+    refetchInterval: open && processing ? 1500 : false,
     refetchOnMount: 'always',
   });
+}
+
+export function RouterTrajectory({ messageId, steps }: { messageId: string; steps?: RouterStepSummary }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const query = useRouterTrace(messageId, open, false);
   const exchanges = query.data?.pages[0]?.exchanges ?? [];
   const calls = query.data?.pages.flatMap((page) => page.calls) ?? [];
+  if (!steps?.count) return null;
+  const duration = steps.started_at && steps.finished_at
+    ? Math.max(0, Math.round((Date.parse(steps.finished_at) - Date.parse(steps.started_at)) / 1000)) : null;
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger asChild><button type="button" className="text-2xs text-muted-foreground opacity-0 transition-opacity duration-100 group-hover:opacity-100 hover:underline focus-visible:opacity-100">{t('proj.traj.trigger')}</button></SheetTrigger>
+      <SheetTrigger asChild>
+        <button type="button" className="inline-flex min-h-7 max-w-full self-start items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]">
+          {t('v1.chat.trajectoryCount', { n: steps.count })}
+          {duration !== null && Number.isFinite(duration) ? <> · {t('v1.chat.trajectoryElapsed', { s: duration })}</> : null}
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      </SheetTrigger>
       {open ? <SheetContent title={t('proj.traj.sheetTitle')}>
         {query.isPending ? <Note>{t('proj.traj.loading')}</Note> : query.error ? <Problem>{query.error.message}</Problem> : (
           <div className="grid gap-4">
             <section>
-              <h3 className="text-sm font-semibold">{t('proj.traj.routerTurnsHeading')}</h3>
+              <h3 className="text-sm font-semibold">{t('proj.traj.toolCallsHeading')}</h3>
+              {calls.length ? calls.map((call) => (
+                <div key={call.id} className="grid gap-1">
+                  <ToolLine id={call.id} row={traceTool(call, false)} />
+                  <Note><Time at={call.started_at} /> · {call.committed.length ? t('proj.traj.committedYes') : t('proj.traj.committedNo')}</Note>
+                  <Note>{call.result_state ? ROUTER_CALL_RESULT_TEXT[call.result_state] : t('proj.traj.resultUnconfirmed')} {call.receipt_confirmed ? t('proj.traj.receiptConfirmed') : t('proj.traj.receiptUnknown')}</Note>
+                  {[...new Set(call.committed.flatMap(({ task_id }) => task_id === null ? [] : [task_id]))].map((taskId) => (
+                    <Link key={taskId} to={taskPath(taskId)} className="block text-sm" onClick={() => setOpen(false)}>{t('proj.traj.viewTask')}</Link>
+                  ))}
+                </div>
+              )) : <Note>{t('proj.traj.noCalls')}</Note>}
+              {query.hasNextPage ? <Button size="sm" onClick={() => void query.fetchNextPage()} disabled={query.isFetchingNextPage}>{t('proj.traj.moreCalls')}</Button> : null}
+            </section>
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold">{t('proj.traj.routerTurnsHeading')}</summary>
               {query.data?.pages[0]?.turn_message_id !== undefined && query.data.pages[0].turn_message_id !== messageId
                 ? <Note>{t('proj.traj.batchedNote')}</Note> : null}
               {exchanges.length ? exchanges.map((item) => (
@@ -61,22 +102,8 @@ export function RouterTrajectory({ messageId }: { messageId: string }) {
                   {item.output === null ? <Note>{t('proj.traj.noOutput')}</Note> : <Details id={`output:${item.id}`} title={t('proj.traj.viewOutput')}><pre className={PRE}>{item.output}</pre></Details>}
                 </Details>
               )) : <Note>{t('proj.traj.noExchanges')}</Note>}
-            </section>
-            <section>
-              <h3 className="text-sm font-semibold">{t('proj.traj.toolCallsHeading')}</h3>
-              {calls.length ? calls.map((call) => (
-                <Details key={call.id} id={call.id} title={call.name}>
-                  <Note><Time at={call.started_at} /> · {call.committed.length ? t('proj.traj.committedYes') : t('proj.traj.committedNo')}</Note>
-                  <Note>{call.result_state ? ROUTER_CALL_RESULT_TEXT[call.result_state] : t('proj.traj.resultUnconfirmed')} {call.receipt_confirmed ? t('proj.traj.receiptConfirmed') : t('proj.traj.receiptUnknown')}</Note>
-                  {call.request === null ? null : <pre className={PRE}>{call.request}</pre>}
-                  {call.result === null ? null : <pre className={PRE}>{call.result}</pre>}
-                  {[...new Set(call.committed.flatMap(({ task_id }) => task_id === null ? [] : [task_id]))].map((taskId) => (
-                    <Link key={taskId} to={taskPath(taskId)} className="block text-sm" onClick={() => setOpen(false)}>{t('proj.traj.viewTask')} <Mono>{taskId}</Mono></Link>
-                  ))}
-                </Details>
-              )) : <Note>{t('proj.traj.noCalls')}</Note>}
-              {query.hasNextPage ? <Button size="sm" onClick={() => void query.fetchNextPage()} disabled={query.isFetchingNextPage}>{t('proj.traj.moreCalls')}</Button> : null}
-            </section>
+            </details>
+
           </div>
         )}
       </SheetContent> : null}

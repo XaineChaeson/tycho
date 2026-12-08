@@ -14,6 +14,11 @@ export interface TaskCreationIntent {
   owner_accept_required?: boolean;
 }
 
+export interface ConsoleTaskCreationIntent extends TaskCreationIntent {
+  preset?: string;
+  prefer_executor?: string | null;
+}
+
 const VERDICT_IDS = ['pass', 'reject', 'cannot'] as const;
 type VerdictId = (typeof VERDICT_IDS)[number];
 export const VERDICT_LABELS: Readonly<Record<VerdictId, string>> = localeMap({

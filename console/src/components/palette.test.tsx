@@ -130,3 +130,17 @@ test('priority-sorts tasks on open, freezes order across SSE updates while open,
   await user.click(within(reopened).getByRole('option', { name: '查看账号与额度' }));
   await waitFor(() => expect(window.location.hash).toBe('#/compute'));
 });
+
+test('global setting search opens the exact setting without subscribing while closed', async () => {
+  const { reads, user } = open('#/inbox', (call) => {
+    if (call.path === '/api/settings') return { settings: [{ key: 'gateway.localPort', title: '网关端口', help: '', group: 'gateway' }] };
+    return undefined;
+  });
+  await screen.findByRole('heading', { level: 1, name: '收件箱' });
+  expect(reads).not.toContain('/api/settings');
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const dialog = await screen.findByRole('dialog', { name: '搜索或跳转' });
+  await user.type(within(dialog).getByRole('combobox'), '网关');
+  await user.click(await within(dialog).findByRole('option', { name: /网关端口/ }));
+  await waitFor(() => expect(window.location.hash).toBe('#/system/settings?setting=gateway.localPort'));
+});

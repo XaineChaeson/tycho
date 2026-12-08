@@ -930,7 +930,7 @@
   "v1b3.wiki.patrolRemoveTitle": "移除记忆库登记「{name}」？",
   "v1b3.wiki.patrolRemoveDesc": "仅从控制台移除登记、索引与授权记录，不会删除主机磁盘上的 Git 仓库文件。",
   "v1b3.wiki.patrolRemoveConfirm": "确认移除",
-  "v1b3.wiki.budgetLabel": "上下文注入预算",
+  "v1b3.wiki.budgetLabel": "当前角色上下文预算（全部来源）",
   "v1b3.wiki.budgetUsage": "{used} / {limit}（约 {tokens} tokens）",
   "v1b3.wiki.budgetOver": "超出预算",
   "v1b3.wiki.budgetRoleRouter": "总控",

@@ -404,7 +404,7 @@ export function FilesPreviewStage({
     return (
       <section
         data-slot="v1-files-preview"
-        className="flex min-h-0 min-w-[420px] flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]"
+        className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-[var(--surface-primary)]"
       >
         <V1Empty
           icon={<FileText className="size-7" strokeWidth={1.4} />}
@@ -429,12 +429,12 @@ export function FilesPreviewStage({
       <section
         data-slot="v1-files-preview"
         aria-label={displayName}
-        className="flex min-h-0 min-w-[420px] flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
+        className="@container/preview flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
         {/* Fixed 40px (`h-10`) Preview Toolbar aligned flush with left search header & right properties header */}
         <div
           data-slot="v1-preview-toolbar"
-          className="flex h-10 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-5"
+          className="flex h-10 flex-none items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 @min-[640px]/preview:px-5"
         >
           <div className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 truncate text-xs font-medium text-[var(--fg-primary)]" title={displayName}>
@@ -465,7 +465,7 @@ export function FilesPreviewStage({
                   )}
                 >
                   <Eye className="size-3" strokeWidth={1.65} aria-hidden="true" />
-                  <span>{t('v1.files.modeRendered')}</span>
+                  <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.modeRendered')}</span>
                 </button>
                 <button
                   type="button"
@@ -479,7 +479,7 @@ export function FilesPreviewStage({
                   )}
                 >
                   <Code2 className="size-3" strokeWidth={1.65} aria-hidden="true" />
-                  <span>{t('v1.files.modeSource')}</span>
+                  <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.modeSource')}</span>
                 </button>
               </div>
             ) : null}
@@ -491,21 +491,21 @@ export function FilesPreviewStage({
                 onClick={() => setCompareOpen((prev) => !prev)}
               >
                 <Columns2 className="size-3" aria-hidden="true" />
-                <span>{compareOpen ? t('v1.files.actionExitCompare') : t('v1.files.actionCompare')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{compareOpen ? t('v1.files.actionExitCompare') : t('v1.files.actionCompare')}</span>
               </V1Button>
             ) : null}
 
             {isImage && item.availability === 'local' && item.raw_url && !compareOpen ? (
               <V1Button size="xs" variant="ghost" onClick={() => setLightboxOpen(true)}>
                 <Maximize2 className="size-3" aria-hidden="true" />
-                <span>{t('v1.files.actionLightbox')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionLightbox')}</span>
               </V1Button>
             ) : null}
 
             {textBody !== null && (viewMode === 'raw' || previewKind === 'text' || previewKind === 'json') ? (
               <V1Button size="xs" variant="ghost" aria-pressed={wrapLines} onClick={() => setWrapLines((w) => !w)}>
                 <WrapText className="size-3" aria-hidden="true" />
-                <span>{t('v1.files.actionWrap')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionWrap')}</span>
               </V1Button>
             ) : null}
 
@@ -513,7 +513,7 @@ export function FilesPreviewStage({
 
             <V1Button size="xs" variant="ghost" onClick={() => void handleQuoteToChat()}>
               {quotedToast ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
-              <span>{quotedToast ? t('v1.files.actionQuoted') : t('v1.files.actionQuote')}</span>
+              <span className="sr-only @min-[680px]/preview:not-sr-only">{quotedToast ? t('v1.files.actionQuoted') : t('v1.files.actionQuote')}</span>
             </V1Button>
 
             {item.is_ephemeral && item.file_id ? (
@@ -524,7 +524,7 @@ export function FilesPreviewStage({
                 onClick={() => pinMutation.mutate(item.file_id!)}
               >
                 <Pin className="size-3" aria-hidden="true" />
-                <span>{pinMutation.isPending ? t('v1.files.actionPinning') : t('v1.files.actionPin')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{pinMutation.isPending ? t('v1.files.actionPinning') : t('v1.files.actionPin')}</span>
               </V1Button>
             ) : null}
 
@@ -534,7 +534,7 @@ export function FilesPreviewStage({
                 className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-2xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.files.actionJumpRun')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionJumpRun')}</span>
               </Link>
             ) : null}
 
@@ -545,7 +545,7 @@ export function FilesPreviewStage({
                 className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-2xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <Download className="size-3" strokeWidth={1.65} aria-hidden="true" />
-                <span>{t('v1.files.actionDownload')}</span>
+                <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionDownload')}</span>
               </a>
             ) : null}
 

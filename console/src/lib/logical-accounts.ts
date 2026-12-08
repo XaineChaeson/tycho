@@ -1,3 +1,4 @@
+import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 // Single Source of Truth (SSOT) decoupling Account identity (billing / quota / dispatch priority)
 // from Compute Surfaces (centralized credentials, permanent machines, and NodePools).
 //
@@ -124,44 +125,6 @@ export function unsignedPoolsForExecutor(
   );
 }
 
-export function mergeLoginTelemetry(list: readonly (LoginTelemetry | null | undefined)[]): LoginTelemetry | null {
-  let fiveHourTokens = 0;
-  let fiveHourRuns = 0;
-  let dayTokens = 0;
-  let dayRuns = 0;
-  let weekTokens = 0;
-  let weekRuns = 0;
-  let totalTokens = 0;
-  let totalRuns = 0;
-  let lastAt: string | null = null;
-  let any = false;
-  for (const item of list) {
-    if (!item) continue;
-    any = true;
-    fiveHourTokens += item.five_hour_tokens;
-    fiveHourRuns += item.five_hour_runs;
-    dayTokens += item.day_tokens;
-    dayRuns += item.day_runs;
-    weekTokens += item.week_tokens ?? item.day_tokens;
-    weekRuns += item.week_runs ?? item.day_runs;
-    totalTokens += item.total_tokens ?? item.week_tokens ?? item.day_tokens;
-    totalRuns += item.total_runs ?? item.week_runs ?? item.day_runs;
-    if (item.last_at && (!lastAt || item.last_at > lastAt)) lastAt = item.last_at;
-  }
-  return any
-    ? {
-        five_hour_tokens: fiveHourTokens,
-        five_hour_runs: fiveHourRuns,
-        day_tokens: dayTokens,
-        day_runs: dayRuns,
-        week_tokens: weekTokens,
-        week_runs: weekRuns,
-        total_tokens: totalTokens,
-        total_runs: totalRuns,
-        last_at: lastAt,
-      }
-    : null;
-}
 
 function supportedTiersOf(
   tiersList: readonly (Record<string, { kind: string; text: string } | undefined> | undefined)[],
@@ -576,7 +539,7 @@ export function resolveLogicalAccounts(
     const usage = scopedUsage.length > 0 ? latestQuota(scopedUsage, (figures) => figures) : [];
 
     // Summed telemetry across every absorbed surface (central + machines + pools).
-    const telemetry = mergeLoginTelemetry(memberLoginIds.map((id) => telemetryMap[id]));
+    const telemetry = mergeAccountTelemetry(memberLoginIds.map((id) => telemetryMap[id]));
 
     // Combined online machines (permanent + pool members).
     const poolOnlineIds = c.pools.flatMap((p) => onlinePoolMachinesByPool.get(p.pool_id) ?? []);

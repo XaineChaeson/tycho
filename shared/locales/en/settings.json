@@ -930,7 +930,7 @@
   "v1b3.wiki.patrolRemoveTitle": "Remove vault \"{name}\"?",
   "v1b3.wiki.patrolRemoveDesc": "Removes registration, index, and grants from Tycho only. Local Git files on disk remain untouched.",
   "v1b3.wiki.patrolRemoveConfirm": "Remove vault",
-  "v1b3.wiki.budgetLabel": "Context budget",
+  "v1b3.wiki.budgetLabel": "Role context budget · all sources",
   "v1b3.wiki.budgetUsage": "{used} / {limit} (~{tokens} tokens)",
   "v1b3.wiki.budgetOver": "Over budget",
   "v1b3.wiki.budgetRoleRouter": "Root",

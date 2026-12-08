@@ -22,6 +22,14 @@ interface SideAskEntry {
   durationMs?: number;
 }
 
+interface SideAskRequest {
+  question: string;
+  lead_id?: string;
+  quote?: SideAskQuote;
+  history?: Pick<SideAskEntry, 'role' | 'text'>[];
+  locale: string;
+}
+
 interface SideAskResponse {
   answer: string;
   executor: string;
@@ -48,7 +56,7 @@ export function SideAskDrawer({
   const [entries, setEntries] = useState<SideAskEntry[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; request: SideAskRequest } | null>(null);
   const [promotedId, setPromotedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -112,24 +120,23 @@ export function SideAskDrawer({
 
   if (!open) return null;
 
-  async function submit(): Promise<void> {
-    const question = draft.trim();
-    if (!question || busy) return;
+  async function submit(failedRequest?: SideAskRequest): Promise<void> {
+    const request = failedRequest ?? {
+      question: draft.trim(), locale,
+      ...(leadId ? { lead_id: leadId } : {}),
+      ...(quote ? { quote } : {}),
+      ...(entries.length ? { history: entries.map(({ role, text }) => ({ role, text })) } : {}),
+    };
+    if (!request.question || busy) return;
     const gen = ++requestGenRef.current;
-    const history = entries.map(({ role, text }) => ({ role, text }));
-    const userEntry: SideAskEntry = { id: `u-${Date.now()}`, role: 'user', text: question };
-    setEntries((prev) => [...prev, userEntry]);
-    setDraft('');
+    if (!failedRequest) {
+      setEntries((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: request.question }]);
+      setDraft('');
+    }
     setBusy(true);
     setError(null);
     try {
-      const res = await post<SideAskResponse>(`/api/projects/${encodeURIComponent(projectId)}/side-ask`, {
-        question,
-        ...(leadId ? { lead_id: leadId } : {}),
-        ...(quote ? { quote } : {}),
-        ...(history.length > 0 ? { history } : {}),
-        locale,
-      });
+      const res = await post<SideAskResponse>(`/api/projects/${encodeURIComponent(projectId)}/side-ask`, request);
       if (gen !== requestGenRef.current) return;
       setEntries((prev) => [
         ...prev,
@@ -143,7 +150,7 @@ export function SideAskDrawer({
       ]);
     } catch (err) {
       if (gen !== requestGenRef.current) return;
-      setError(messageOf(err));
+      setError({ message: messageOf(err), request });
     } finally {
       if (gen === requestGenRef.current) setBusy(false);
     }
@@ -267,7 +274,8 @@ export function SideAskDrawer({
         ) : null}
         {error ? (
           <p role="alert" className="rounded-lg border border-failed-border bg-failed-soft px-2.5 py-1.5 text-xs text-destructive wrap-anywhere">
-            {error}
+            {error.message}
+            <Button type="button" size="sm" variant="ghost" onClick={() => void submit(error.request)}>{t('sideAsk.retryQuestion')}</Button>
           </p>
         ) : null}
       </div>

@@ -30,9 +30,9 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
+import { taskElapsed } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import {
-  formatElapsedCompact,
   isBareUlid,
   V1Badge,
   V1Button,
@@ -215,11 +215,7 @@ export function DispatchTaskList({
     const tier = task.assignment?.tier ?? task.tier ?? null;
     const failover = isFailoverPlaced(task);
     const pr = pullRequestReading(task.latest_run?.receipt);
-    const elapsed = formatElapsedCompact(
-      task.latest_run?.started_at ?? task.latest_run?.created_at ?? task.created_at,
-      task.state === 'running' ? null : (task.latest_run?.ended_at ?? task.finished_at ?? null),
-      nowMs,
-    );
+    const elapsed = taskElapsed(task, nowMs);
     const isRunning = task.state === 'running';
     const canResume = task.state === 'held' || task.state === 'waiting_person';
     const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
@@ -258,6 +254,7 @@ export function DispatchTaskList({
           {/* Main clickable title + restrained inline badges */}
           <button
             type="button"
+            data-task-open={task.id}
             onClick={() => onSelectTask(task.id)}
             aria-current={selected ? 'true' : undefined}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"

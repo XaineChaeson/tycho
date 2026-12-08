@@ -149,6 +149,7 @@
   "sideAsk.clear": "清空",
   "sideAsk.promote": "转入主对话",
   "sideAsk.promoted": "已带入主输入框",
+  "sideAsk.retryQuestion": "重试此问",
   "sideAsk.thinking": "正在快速查阅项目上下文…",
   "sideAsk.quoteToMain": "引用到主对话",
   "sideAsk.quoteToThread": "引用到本线程",
