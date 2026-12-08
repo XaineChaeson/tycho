@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { expect, test, vi } from 'vitest';
+import { Sheet, SheetContent } from './ui/dialog';
 import { ImageLightbox } from './artifact-preview';
 import { ProjectFilePreview } from './file-preview';
 import type { ProjectFileSummary } from '@/lib/types';
@@ -55,18 +56,24 @@ test('mixed previews stay in one dialog, leave editable controls alone and retur
   } finally { vi.restoreAllMocks(); }
 });
 
-test('a standalone lightbox returns focus on dismissal without a gallery', async () => {
-  function Single() {
+test('Escape in a standalone lightbox restores the exact button and keeps the enclosing drawer open', async () => {
+  function Drawer() {
+    const [drawer, setDrawer] = useState(true);
     const [open, setOpen] = useState(false);
-    return <><button onClick={() => setOpen(true)}>photo</button>
-      <ImageLightbox open={open} src="/photo" alt="detail" onOpenChange={setOpen}/></>;
+    return <Sheet open={drawer} onOpenChange={setDrawer}>
+      <SheetContent title="Files">
+        <button onClick={() => setOpen(true)}>photo</button>
+        <ImageLightbox open={open} src="/photo" alt="detail" onOpenChange={setOpen}/>
+      </SheetContent>
+    </Sheet>;
   }
-  render(<Single/>);
-  const opener = screen.getByRole('button', {name:'photo'});
+  render(<Drawer/>);
+  const opener = await screen.findByRole('button', {name:'photo'});
   opener.focus();
   fireEvent.click(opener);
-  const dialog = await screen.findByRole('dialog');
+  const dialog = await screen.findByRole('dialog', {name:'detail'});
   fireEvent.keyDown(within(dialog).getByRole('button', {name:'关闭预览'}), {key:'Escape'});
   await waitFor(() => expect(opener).toHaveFocus());
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('dialog', {name:'detail'})).toBeNull();
+  expect(screen.getByRole('dialog', {name:'Files'})).toBeVisible();
 });

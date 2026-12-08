@@ -572,13 +572,12 @@ test('ProjectFilesSheet previews Markdown, JSON, CSV, and PDF inline without for
     await user.click(within(csvDialog).getByRole('button', { name: '关闭' }));
     await user.click(screen.getByRole('button', { name: /项目资料/ }));
 
-    // 4) Preview PDF via blob: URL iframe and revoke URL on close
+    // 4) The PDF stays in the modal keyboard scope, with the original available to the native viewer.
     await user.click(screen.getByRole('button', { name: '需求说明.pdf' }));
-    await waitFor(() => {
-      const iframe = document.querySelector('iframe[title="需求说明.pdf"]');
-      expect(iframe).not.toBeNull();
-      expect(iframe).toHaveAttribute('src', 'blob:mock-pdf-1');
-    });
+    const pdfRegion = await screen.findByRole('region', { name: '需求说明.pdf' });
+    expect(pdfRegion).toHaveAttribute('tabindex', '0');
+    expect(pdfRegion.querySelector('iframe')).toBeNull();
+    expect(screen.getByRole('link', { name: '新标签页打开' })).toHaveAttribute('href', 'blob:mock-pdf-1');
     expect(createdBlobs[0]?.type).toBe('application/pdf');
     const pdfDialog = screen.getAllByRole('dialog').at(-1)!;
     await user.click(within(pdfDialog).getByRole('button', { name: '关闭' }));

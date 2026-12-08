@@ -4,6 +4,7 @@
 // JSON (pretty-printed + raw toggle), plain text / code, and PDF (blob iframe viewer).
 import { Code2, Download, ExternalLink, Eye, FileText, Paperclip, Table2, WrapText } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { PdfPreview } from '@/components/pdf-preview';
 import { ArtifactFrame, FilePlaceholder, ImagePreviewBody } from '@/components/artifact-preview';
 import { CopyButton, Note, Problem, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
@@ -56,7 +57,7 @@ function DocumentPreviewBody({
   const [error, setError] = useState<string | { expired: true } | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [truncatedChars, setTruncatedChars] = useState(false);
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<{ blob: Blob; url: string } | null>(null);
   const [viewMode, setViewMode] = useState<'rich' | 'raw'>('rich');
   const [wrapLines, setWrapLines] = useState(kind === 'markdown' || kind === 'text');
 
@@ -75,7 +76,7 @@ function DocumentPreviewBody({
     setError(null);
     setText(null);
     setTruncatedChars(false);
-    setPdfUrl(null);
+    setPdf(null);
 
     if (kind !== 'pdf' && file.size > MAX_TEXT_PREVIEW_BYTES) {
       setLoading(false);
@@ -107,7 +108,7 @@ function DocumentPreviewBody({
           if (controller.signal.aborted) return;
           const blob = new Blob([buf], { type: 'application/pdf' });
           createdBlobUrl = URL.createObjectURL(blob);
-          setPdfUrl(createdBlobUrl);
+          setPdf({ blob, url: createdBlobUrl });
         } else {
           const full = await res.text();
           if (controller.signal.aborted) return;
@@ -222,9 +223,9 @@ function DocumentPreviewBody({
 
           {text !== null ? <CopyButton value={copyValue} label={t('proj.preview.copySource')} /> : null}
 
-          {kind === 'pdf' && pdfUrl ? (
+          {kind === 'pdf' && pdf ? (
             <Button variant="ghost" size="sm" className="h-7 min-h-0 px-2 text-xs" asChild>
-              <a href={pdfUrl} target="_blank" rel="noopener noreferrer">
+              <a href={pdf.url} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="size-3.5" aria-hidden="true" />
                 {t('proj.preview.openNewTab')}
               </a>
@@ -287,12 +288,8 @@ function DocumentPreviewBody({
               </Button>
             </div>
           </div>
-        ) : kind === 'pdf' && pdfUrl ? (
-          <iframe
-            src={pdfUrl}
-            title={file.name}
-            className="min-h-[75vh] w-full flex-1 border-0 bg-muted/30"
-          />
+        ) : kind === 'pdf' && pdf ? (
+          <PdfPreview blob={pdf.blob} name={file.name} />
         ) : kind === 'markdown' && viewMode === 'rich' && text !== null ? (
           <div className="mx-auto max-w-[780px]">
             {truncatedChars ? (
