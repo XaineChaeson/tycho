@@ -1,15 +1,23 @@
 // Architectural boundary & anti-regression CI gate (`npm run check:arch`).
-// Zero external dependencies (Node 24 native TypeScript).
+// Uses the repository-pinned TypeScript compiler for source metrics and dependency edges.
 //
 // Enforces two classes of invariants:
 //   1. Zero-tolerance rules (max = 0): regressions are immediately blocked in CI.
 //   2. Monotonic ratchet rules (max = current legacy baseline): zero new violations
 //      may be introduced; ceilings are lowered strictly downward as Waves 2-4 land.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { API } from 'typescript/unstable/sync';
+import {
+  isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText, isLiteralExpression,
+  isStringLiteral, isTemplateLiteralToken, SyntaxKind, type Node as AstNode, type SourceFile,
+} from 'typescript/unstable/ast';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const SOURCE_EXTS = new Set(['.ts', '.tsx']);
+const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', 'docs-site', 'desktop']);
 
 interface Hit {
@@ -76,8 +84,157 @@ const CORE_ORCHESTRATION_FILES = new Set([
   'service/tools.ts',
 ]);
 
+// The facade and its extracted readers share the same orchestration rules. A runtime path
+// from any reader back to itself or its facade would reintroduce initialization-order coupling.
+const SPLIT_DOMAINS: Record<string, readonly string[]> = {
+  'service/ledger.ts': ['service/run-summary.ts', 'service/run-state.ts', 'service/ledger-run-queries.ts'],
+  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts'],
+  'node/client.ts': ['node/client-identity.ts', 'node/client-transport.ts', 'node/run-survey.ts'],
+};
+const splitFiles = new Set([...Object.keys(SPLIT_DOMAINS), ...Object.values(SPLIT_DOMAINS).flat()]);
+
+// Owners and reasons are intentionally explicit; new runtime modules do not inherit an exception.
+const SLOC_EXEMPTIONS = [
+  { path: /^service\/migrate-[^/]+\.ts$/, owner: 'ledger', reason: 'frozen migration and schema replay' },
+  { path: /^console\/src\/lib\/types\.ts$/, owner: 'console', reason: 'API response type declarations' },
+  { path: /^shared\/node-protocol\.ts$/, owner: 'node protocol', reason: 'wire declarations and their canonical validators' },
+  { path: /^service\/settings\.ts$/, owner: 'settings', reason: 'canonical settings catalogue' },
+  { path: /^shared\/locales\//, owner: 'localization', reason: 'translated message catalogues' },
+];
+const MAX_SLOC = 800;
+const BASELINE_PATH = 'scripts/architecture-sloc-baseline.json';
+
+function subjectToSloc(file: string): boolean {
+  return /^(?:service|node|shared|cli|console\/src)\//.test(file)
+    && !isTestFile(file) && !/\.(?:spec\.[cm]?[tj]sx?|d\.[cm]?ts)$/.test(file)
+    && !SLOC_EXEMPTIONS.some(exemption => exemption.path.test(file));
+}
+
+export function checkSloc(file: string, count: number, baseline: Readonly<Record<string, number>>): Hit[] {
+  if (!subjectToSloc(file)) return [];
+  const ceiling = baseline[file] ?? MAX_SLOC;
+  if (count > ceiling || (file in baseline && (count !== ceiling || count <= MAX_SLOC))) {
+    const reason = count > ceiling ? 'exceeds ceiling' : 'lower or remove the baseline';
+    return [{ rule: 'runtime-sloc', file, line: 1, snippet: `${count} SLOC (ceiling ${ceiling}): ${reason}` }];
+  }
+  return [];
+}
+
+export function checkSplitCycles(graph: ReadonlyMap<string, readonly string[]>): Hit[] {
+  const hits: Hit[] = [];
+  for (const [facade, leaves] of Object.entries(SPLIT_DOMAINS)) {
+    for (const leaf of leaves) {
+      const seen = new Set<string>();
+      function visit(file: string, path: string[]): string[] | undefined {
+        if (seen.has(file)) return;
+        seen.add(file);
+        for (const dep of graph.get(file) ?? []) {
+          const next = [...path, dep];
+          if (dep === facade || dep === leaf) return next;
+          const cycle = visit(dep, next);
+          if (cycle) return cycle;
+        }
+      }
+      const cycle = visit(leaf, [leaf]);
+      if (cycle) hits.push({ rule: 'split-runtime-cycle', file: leaf, line: 1, snippet: cycle.join(' -> ') });
+    }
+  }
+  return hits;
+}
+
+// Ask the same parser used for typecheck where literals and module requests are. In particular,
+// SQL templates, JSX, regexes and quoted URLs may all contain what looks like a comment.
+export function sourceSloc(file: SourceFile): number {
+  const parts: string[] = [];
+  let pos = 0;
+  function maskLiteral(node: AstNode): void {
+    if (isLiteralExpression(node) || isTemplateLiteralToken(node) || isJsxText(node)) {
+      const start = isJsxText(node) ? node.pos : node.getStart(file);
+      const literal = file.text.slice(start, node.end);
+      if (literal.includes('/')) {
+        parts.push(file.text.slice(pos, start), literal.replaceAll('/', 'x'));
+        pos = node.end;
+      }
+    } else node.forEachChild(maskLiteral);
+  }
+  maskLiteral(file);
+  parts.push(file.text.slice(pos));
+  return parts.join('').replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\r\n]/g, ''))
+    .split(/\r?\n/).filter(line => line.trim() !== '').length;
+}
+
+export function runtimeImports(file: SourceFile): string[] {
+  return file.imports.filter(isStringLiteral).filter(specifier => {
+    const decl = specifier.parent;
+    if (isImportDeclaration(decl)) return decl.importClause?.phaseModifier !== SyntaxKind.TypeKeyword;
+    if (isExportDeclaration(decl)) return !decl.isTypeOnly;
+    return isCallExpression(decl); // Literal dynamic import() or require(), excluding import types.
+  }).map(specifier => specifier.text);
+}
+
+// A PR cannot buy headroom by increasing the checked-in number or adding a new grandfathered path.
+export function checkBaselineChange(previous: Record<string, number>, current: Record<string, number>): Hit[] {
+  return Object.entries(current).filter(([file, count]) => count > (previous[file] ?? MAX_SLOC))
+    .map(([file, count]) => ({ rule: 'runtime-sloc', file, line: 1, snippet: `baseline raised from ${previous[file] ?? MAX_SLOC} to ${count}` }));
+}
+
+function baselineHistory(current: Record<string, number>): Hit[] {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
+  const target = process.env.DOCS_PR_BASE || `origin/${process.env.GITHUB_BASE_REF || 'main'}`;
+  const mergeBase = git(['merge-base', 'HEAD', target]);
+  if (mergeBase.status !== 0 && (process.env.GITHUB_BASE_REF || process.env.DOCS_PR_BASE)) {
+    throw new Error(`Cannot establish SLOC comparison base ${target}`);
+  }
+  const refs = new Set(['HEAD', 'HEAD^', mergeBase.stdout?.trim()].filter(Boolean));
+  for (const ref of refs) {
+    const old = git(['show', `${ref}:${BASELINE_PATH}`]);
+    if (old.status !== 0) continue; // The first gate commit has no predecessor baseline.
+    const hits = checkBaselineChange(JSON.parse(old.stdout), current);
+    if (hits.length) return hits;
+  }
+  return [];
+}
+
+function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] {
+  const scratch = mkdtempSync(join(tmpdir(), 'tycho-architecture-'));
+  const api = new API();
+  try {
+    // Cover even new files outside either typecheck project's include patterns.
+    const config = join(scratch, 'tsconfig.json');
+    writeFileSync(config, JSON.stringify({ files, compilerOptions: { allowJs: true, jsx: 'preserve', types: [], module: 'nodenext' } }));
+    const program = api.updateSnapshot({ openProjects: [config] }).getProjects()[0]!.program;
+    const rel = (file: string) => relative(ROOT, file).replaceAll('\\', '/');
+    const hits: Hit[] = [];
+    const paths = new Set(files.map(rel));
+    for (const path of Object.keys(baseline)) {
+      if (!paths.has(path) || !subjectToSloc(path)) hits.push({ rule: 'runtime-sloc', file: path, line: 1, snippet: 'remove stale baseline entry' });
+    }
+    for (const path of files) {
+      if (!subjectToSloc(rel(path))) continue;
+      const source = program.getSourceFile(path);
+      if (!source) throw new Error(`Cannot measure ${path}`);
+      hits.push(...checkSloc(rel(path), sourceSloc(source), baseline));
+    }
+    const graph = new Map<string, string[]>();
+    function readEdges(file: string): void {
+      if (graph.has(file)) return;
+      const source = program.getSourceFile(resolve(ROOT, file));
+      if (!source) throw new Error(`Cannot read split dependency ${file}`);
+      const deps = runtimeImports(source).filter(spec => spec.startsWith('.') && SOURCE_EXTS.has(extname(spec)))
+        .map(spec => rel(resolve(ROOT, dirname(file), spec)));
+      graph.set(file, deps);
+      for (const dep of deps) readEdges(dep);
+    }
+    for (const leaf of Object.values(SPLIT_DOMAINS).flat()) readEdges(leaf);
+    return hits.concat(checkSplitCycles(graph));
+  } finally {
+    api.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 export function checkOrchestrationExecutorBranches(relPath: string, lines: readonly string[]): Hit[] {
-  if (!CORE_ORCHESTRATION_FILES.has(relPath)) return [];
+  if (!CORE_ORCHESTRATION_FILES.has(relPath) && !splitFiles.has(relPath)) return [];
   return scanPattern('no-new-orchestration-executor-branch', relPath, lines, EXECUTOR_BRANCH_RE);
 }
 
@@ -336,13 +493,25 @@ const RULES: readonly RuleSpec[] = [
       return checkRetiredWikiVocabulary(rel, lines);
     },
   },
+  {
+    id: 'no-split-orchestration-executor-branch',
+    description: 'Apply the orchestration branch gate to all split domains. Only the existing ledger quota normalization is grandfathered.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!splitFiles.has(rel)) return [];
+      const hits = checkOrchestrationExecutorBranches(rel, lines);
+      const legacy = rel === 'service/ledger.ts' ? hits.find(hit =>
+        hit.snippet === "const window = executor === 'claude' ? claudeQuotaWindow(raw) : raw;") : undefined;
+      return hits.filter(hit => hit !== legacy);
+    },
+  },
   // ---- Monotonic ratchet rules (zero new violations permitted) ----
   {
     id: 'no-new-orchestration-executor-branch',
     description: 'Forbid introducing new hardcoded executor-name comparisons, switch cases, sets/arrays, or boolean lookup maps in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
     maxAllowed: 15,
     check(rel, lines) {
-      return checkOrchestrationExecutorBranches(rel, lines);
+      return splitFiles.has(rel) ? [] : checkOrchestrationExecutorBranches(rel, lines);
     },
   },
 ];
@@ -386,6 +555,14 @@ if (import.meta.main) {
     }
   }
 
+  const baseline: Record<string, number> = JSON.parse(readFileSync(join(ROOT, BASELINE_PATH), 'utf8'));
+  const findings = [...baselineHistory(baseline), ...sourceChecks(files, baseline)];
+  for (const id of ['runtime-sloc', 'split-runtime-cycle']) {
+    const hits = findings.filter(hit => hit.rule === id);
+    summary.push(`${id}=${hits.length}/0`);
+    for (const hit of hits) console.error(`[ARCH FAIL] ${id}: ${hit.file}: ${hit.snippet}`);
+  }
+  failed ||= findings.length > 0;
   if (failed) {
     process.exit(1);
   }

@@ -1,3 +1,9 @@
+import { type Receipt, compressUpstreamText, compressReceiptForWakeup, inferPlainProseSummary } from './run-summary.ts';
+export { type Receipt, type CompressedSummary, compressUpstreamText, compressReceiptForWakeup } from './run-summary.ts';
+import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
+export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
+import { createRunQueries, RUN_META_COLUMNS, sqlMarks } from './ledger-run-queries.ts';
+
 import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
 import { hostInstanceId } from './host-instance-id.ts';
 import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
@@ -49,7 +55,7 @@ import {
   type BoundFile, type ReviewGateInfo, type ReviewOf, type SameExecutor, type Verdict, type VerdictRecord,
 } from '../shared/review.ts';
 import { deliveryOf, executorOf, neverRan, parseReviewOf, productStale, roundCode, roundSourceOf, sameFiles, sourceHeadOf, verdictOf, writersOf, type CodeSource, type HeldArtifacts, type Product, type Registration, type RoundArtifacts } from './review.ts';
-import { CARD_EXECUTOR_SQL, REVIEW_EXECUTOR_SQL, runMetaOfSnapshot } from './run-meta.ts';
+import { REVIEW_EXECUTOR_SQL, runMetaOfSnapshot } from './run-meta.ts';
 import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
@@ -303,12 +309,6 @@ function imGroupBindingView(row: ImGroupBindingRow): ImGroupBindingView {
 }
 
 export type { TaskState, RunState, ExitKind };
-// How a Run was judged gone without a result. `seen`: the host answered and nothing of
-// the Run was there. `removed`: its machine left the account. `presumed`: out of contact
-// for longer than the grace period. `not_started`: no machine took the upload.
-// `abandoned`: its Task was given up while it could not be reached. `superseded`: the
-// instance already holds a later round of the Task.
-type LostBasis = 'seen' | 'removed' | 'presumed' | 'not_started' | 'abandoned' | 'superseded';
 // Why nobody can speak for a Run. `unreachable`: its machine does not answer.
 // `unconfirmed`: the machine answers and shows no trace of the start. `unverifiable`: the
 // machine answers and says it cannot tell, and why; no wait runs, since only an answer it
@@ -386,35 +386,6 @@ export interface TaskRef {
   created_at: string;
 }
 
-export type ThreadLifecycle = 'active' | 'pinned' | 'warm' | 'archived';
-
-// A completed thread stays warm (hot prompt/session cache, worth continuing) for `thread.warmTtlHours`
-// (default 36 hours) after completion unless explicitly concluded/archived, integrated, or pinned by the owner.
-export const WARM_THREAD_TTL_MS = SETTINGS['thread.warmTtlHours'].default * 60 * 60 * 1000;
-
-export function threadLifecycleOf(
-  task: {
-    state: string;
-    closed_at?: string | null;
-    created_at?: string;
-    thread_pinned?: number | boolean | null;
-    thread_archived_at?: string | null;
-  },
-  resumable: boolean,
-  nowMs: number = Date.now(),
-  warmTtlMs: number = WARM_THREAD_TTL_MS,
-): ThreadLifecycle {
-  if (task.state !== 'done' && task.state !== 'abandoned') return 'active';
-  if (task.state === 'abandoned') return 'archived';
-  if (Boolean(task.thread_pinned)) return 'pinned';
-  if (task.thread_archived_at) return 'archived';
-  if (!resumable) return 'archived';
-  const refAt = task.closed_at ?? task.created_at ?? null;
-  if (!refAt) return 'archived';
-  const closedMs = Date.parse(refAt);
-  if (Number.isNaN(closedMs)) return 'archived';
-  return closedMs >= nowMs - warmTtlMs ? 'warm' : 'archived';
-}
 
 export interface ResumableTaskSummary {
   id: string;
@@ -495,9 +466,7 @@ export interface RunAssignmentRow {
   host: string;
 }
 
-const RUN_META_COLUMNS = `id, created_at, task_id, task_revision, login_id, login_name, host, session_ref, state, marker, exit_code, exit_kind, receipt_json, error_json, started_at, ended_at, last_progress_at, machine_id, node_id, artifacts_json, releases_dropped_at, code_dropped_at, settlement_digest, capture_result_json`;
 const SQL_IN_CHUNK = 400;
-const sqlMarks = (items: readonly unknown[]): string => items.map(() => '?').join(', ');
 
 // A account as the ledger keeps it: the owner's object, with when it was made and changed.
 export interface AccountRecord extends Account {
@@ -1028,60 +997,6 @@ export interface Question {
   about?: string;
 }
 
-export interface Receipt {
-  status?: unknown;
-  summary?: unknown;
-  ask?: unknown;
-  later?: unknown;
-  [key: string]: unknown;
-}
-
-export interface CompressedSummary {
-  text: string;
-  truncated: boolean;
-  original_chars: number;
-}
-
-// Bounds prose summaries injected into upstream Router / Domain Lead contexts so long
-// Worker reports or verbose milestone updates never cause Context Rot. Full text always
-// stays in `run.receipt_json` / `run_report` / `project_file` and is readable on demand.
-export function compressUpstreamText(text: string, maxChars: number, hintTool = 'get_run_report'): CompressedSummary {
-  const limit = Math.max(100, Math.floor(maxChars));
-  const original = text.length;
-  if (original <= limit) return { text, truncated: false, original_chars: original };
-  const suffix = `…（已截断，原文共 ${original} 字符，完整正文请用 ${hintTool} 读取）`;
-  const keep = Math.max(40, limit - suffix.length);
-  return {
-    text: `${text.slice(0, keep).trimEnd()}${suffix}`,
-    truncated: true,
-    original_chars: original,
-  };
-}
-
-const PRESERVED_RECEIPT_KEYS = new Set(['status', 'pr', 'branch', 'commit', 'head', 'base', 'tag', 'version', 'report_ref']);
-
-export function compressReceiptForWakeup(receipt: Receipt | null, runId: string, maxChars: number): Receipt | null {
-  if (receipt === null) return null;
-  const limit = Math.max(100, Math.floor(maxChars));
-  let anyTruncated = false;
-  let summaryOriginalChars: number | undefined;
-  const out: Receipt = {};
-  for (const [key, value] of Object.entries(receipt)) {
-    if (typeof value === 'string' && !PRESERVED_RECEIPT_KEYS.has(key) && value.length > limit) {
-      const compressed = compressUpstreamText(value, limit, 'get_run_report');
-      out[key] = compressed.text;
-      anyTruncated = true;
-      if (key === 'summary') summaryOriginalChars = compressed.original_chars;
-    } else {
-      out[key] = value;
-    }
-  }
-  if (!anyTruncated) return receipt;
-  out.summary_truncated = true;
-  if (summaryOriginalChars !== undefined) out.summary_original_chars = summaryOriginalChars;
-  if (out.report_ref === undefined) out.report_ref = { run_id: runId, tool: 'get_run_report' };
-  return out;
-}
 
 export interface SettleOptions {
   captureResult?: CaptureEvidence;
@@ -1308,61 +1223,6 @@ export interface HostVersionState {
   upgraded_at: string;
 }
 
-export function unknownFrom(run: Pick<RunRow, 'state' | 'error_json'>): RunState | undefined {
-  return run.error_json ? (JSON.parse(run.error_json) as { unknown_from?: RunState }).unknown_from : undefined;
-}
-
-interface UnknownMarks {
-  unknown_from?: RunState;
-  unreachable_since?: string;
-  unconfirmed_since?: string;
-  // The machine's own words for why it cannot tell.
-  unverifiable?: string;
-  no_target?: true;
-}
-
-function unknownMarks(run: Pick<RunRow, 'state' | 'error_json'>): UnknownMarks {
-  return run.state === 'unknown' && run.error_json ? (JSON.parse(run.error_json) as UnknownMarks) : {};
-}
-
-// When the stretch out of contact an unknown Run is in began: the first failed contact
-// since the last one that got an answer. Gone as soon as its machine answers.
-export function unreachableSince(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
-  return unknownMarks(run).unreachable_since;
-}
-
-// When a machine that answers was first seen to hold no trace of this Run's start. Kept
-// while the Run is unknown: a start nobody confirmed is waited for from then.
-export function unconfirmedSince(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
-  return unknownMarks(run).unconfirmed_since;
-}
-
-// Why a machine that answers cannot tell where this Run is, in its own words.
-export function unverifiableReason(run: Pick<RunRow, 'state' | 'error_json'>): string | undefined {
-  return unknownMarks(run).unverifiable;
-}
-
-// Unknown because the ledger holds no configuration for the Run's login and never did.
-export function loginMissing(run: Pick<RunRow, 'state' | 'error_json'>): boolean {
-  return unknownMarks(run).no_target === true;
-}
-
-function lostBasis(run: Pick<RunRow, 'exit_kind' | 'error_json'>): LostBasis | undefined {
-  if (run.exit_kind !== 'lost') return undefined;
-  return (JSON.parse(run.error_json ?? '{}') as { lost?: { basis?: LostBasis } }).lost?.basis ?? 'seen';
-}
-
-// A round whose machine took it and whose Worker it confirmed never ran: held for the owner
-// with why (nothing here fixes a missing or unusable executor), and, like a round no machine
-// took, one that wrote nothing and was handed nothing.
-export function workerNeverRan(run: Pick<RunRow, 'error_json'>): boolean {
-  return typeof (JSON.parse(run.error_json ?? '{}') as { worker_not_started?: unknown }).worker_not_started === 'string';
-}
-
-// A round no machine took: nothing of it ever ran, so it is neither a result nor a loss.
-export function neverStarted(run: Pick<RunRow, 'exit_kind' | 'error_json'>): boolean {
-  return lostBasis(run) === 'not_started';
-}
 
 const INVALID_SESSION_RE = /(?:session|thread|conversation).{0,120}(?:not found|does not exist|expired|invalid)|(?:invalid|unknown) (?:session|thread|conversation)/i;
 const EARLY_FAILOVER_NO_BACKUP = '启动失败，同一算力池内没有可换用的合格登录';
@@ -1413,14 +1273,6 @@ type FailoverOrigin = { run: RunRow; mark: EarlyFailover };
 type RetryHistory = { early_failover?: EarlyFailover; resume_failed?: boolean; startup_network_retry?: boolean };
 const retryHistory = (run: Pick<RunRow, 'error_json'>): RetryHistory => JSON.parse(run.error_json ?? '{}') as RetryHistory;
 
-function inferPlainProseSummary(finalReply: string): string {
-  const firstParagraph = finalReply.trim().split(/\r?\n\s*\r?\n/)[0] ?? '';
-  const firstLine = firstParagraph
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^#+\s*/, '').trim())
-    .find((line) => line.length > 0) ?? finalReply.trim();
-  return firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine;
-}
 
 function settlement(exitCode: number | null, receipt: Receipt | null, stopIntent: boolean, opts: SettleOptions): Settlement {
   if (opts.workerNotStarted !== undefined && !stopIntent && opts.kind === undefined) {
@@ -2072,9 +1924,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   const RESUMABLE_THREAD_EXITS = new Set(['completed', 'interrupted', 'auth', 'quota', 'failed']);
 
-  function latestRunMeta(taskId: string): RunMetaRow | undefined {
-    return db.get<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`, taskId);
-  }
 
   function roundSourceOfRun(runId: string): SnapshotSource | null {
     const row = db.get<{ source_json: string | null }>(
@@ -2211,28 +2060,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
   // A read-only CLI can open a ledger before the new Host installs its physical indexes.
   const executorIndex = options.readOnly ? '' : 'INDEXED BY run_by_task_executor_views';
-
-  function cardExecutors(ids: readonly string[]): Map<string, string | null> {
-    const result = new Map<string, string | null>();
-    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
-      const chunk = ids.slice(i, i + SQL_IN_CHUNK);
-      const rows = db.all<{ id: string; executor: unknown }>(
-        `SELECT id, ${CARD_EXECUTOR_SQL} AS executor FROM run ${executorIndex}
-         WHERE (task_id, id) IN (SELECT task_id, id FROM run WHERE id IN (${sqlMarks(chunk)}))`, ...chunk);
-      for (const { id, executor } of rows) result.set(id, typeof executor === 'string' && executor !== '' ? executor : null);
-    }
-    return result;
-  }
-
-  function streamStates(table: 'task' | 'run', ids: readonly string[] | undefined): { id: string; state: string }[] {
-    if (ids === undefined) return db.all(`SELECT id, state FROM ${table} ORDER BY rowid`);
-    const rows: { id: string; state: string }[] = [];
-    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
-      const chunk = ids.slice(i, i + SQL_IN_CHUNK);
-      rows.push(...db.all<{ id: string; state: string }>(`SELECT id, state FROM ${table} WHERE id IN (${sqlMarks(chunk)})`, ...chunk));
-    }
-    return rows;
-  }
+  const { latestRunMeta, countActiveRuns, activeRunsByTask, listActiveRunsMeta, ...runQueries } = createRunQueries(db, SQL_IN_CHUNK, executorIndex);
 
   // The executors that have already reviewed this very product: the executors of the Runs of
   // other review Tasks bound to the same reviewed Task and the same round. A review's picks
@@ -5260,203 +5088,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     effectiveProjectDispatchOrder,
     loginRefusal,
     spreadExecutorsOf,
-    listTaskStates: (ids?: readonly string[]) => streamStates('task', ids),
-    runStates: (ids: readonly string[]) => streamStates('run', ids),
-
-    // Which group of logins placed a Run, from the one audit row that says so
-    // (roles-and-tiers.md): the task page reads it for each round.
-    placementOf(runId: string): PlacedBy | undefined {
-      const row = db.get<{ detail_json: string | null }>(
-        `SELECT detail_json FROM change WHERE run_id = ? AND action = 'run.create' ORDER BY seq DESC LIMIT 1`, runId,
-      );
-      const placed = row === undefined || row === null || row.detail_json === null ? undefined : (JSON.parse(row.detail_json) as { placed_by?: unknown }).placed_by;
-      return typeof placed === 'string' ? placed as PlacedBy : undefined;
-    },
-
-    placementsOf(runIds: readonly string[]): Map<string, PlacedBy> {
-      const result = new Map<string, PlacedBy>();
-      if (runIds.length === 0) return result;
-      const unique = [...new Set(runIds)];
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        const rows = db.all<{ run_id: string; detail_json: string | null }>(
-          `SELECT run_id, detail_json FROM change
-           WHERE run_id IN (${sqlMarks(chunk)}) AND action = 'run.create'
-           ORDER BY seq ASC`,
-          ...chunk,
-        );
-        for (const row of rows) {
-          if (!row.detail_json) continue;
-          try {
-            const placed = (JSON.parse(row.detail_json) as { placed_by?: unknown }).placed_by;
-            if (typeof placed === 'string') result.set(row.run_id, placed as PlacedBy);
-          } catch { /* ignore malformed detail */ }
-        }
-      }
-      return result;
-    },
-
-    latestRunAssignments(taskIds: readonly string[]): Map<string, RunAssignmentRow> {
-      const result = new Map<string, RunAssignmentRow>();
-      if (taskIds.length === 0) return result;
-      const unique = [...new Set(taskIds)];
-      const bestRowid = new Map<string, number>();
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        // Served 100% from covering index `run_by_task_summary` — zero `snapshot_json` reads.
-        const rows = db.all<RunAssignmentRow & { rid: number }>(
-          `SELECT task_id, id, login_id, login_name, machine_id, host, rowid AS rid
-           FROM run WHERE task_id IN (${sqlMarks(chunk)})`,
-          ...chunk,
-        );
-        for (const { rid, ...entry } of rows) {
-          const prev = bestRowid.get(entry.task_id);
-          if (prev === undefined || rid > prev) {
-            bestRowid.set(entry.task_id, rid);
-            result.set(entry.task_id, entry);
-          }
-        }
-      }
-      return result;
-    },
-
-    listRunsMeta(taskId: string): RunMetaRow[] {
-      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid`, taskId);
-    },
-
-    latestRunsMeta(taskIds: readonly string[]): Map<string, RunMetaRow> {
-      const result = new Map<string, RunMetaRow>();
-      if (taskIds.length === 0) return result;
-      const unique = [...new Set(taskIds)];
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        const rows = db.all<RunMetaRow>(
-          `SELECT ${RUN_META_COLUMNS} FROM run
-           WHERE rowid IN (
-             SELECT MAX(rowid) FROM run WHERE task_id IN (${sqlMarks(chunk)}) GROUP BY task_id
-           )`,
-          ...chunk,
-        );
-        for (const row of rows) result.set(row.task_id, row);
-      }
-      return result;
-    },
-
-    runResumeFields(runId: string): RunResumeFields | null {
-      const row = db.get<{
-        valid: number;
-        machine_uid: unknown;
-        executor: unknown;
-        source_json: string | null;
-        tier: unknown;
-        tier_value_json: string | null;
-        line_json: string | null;
-        permission_mode: unknown;
-        permission_mode_type: string | null;
-        credential_ref: unknown;
-      }>(
-        `SELECT
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN 1 ELSE 0 END AS valid,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.executor') END AS executor,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.source') END AS source_json,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.tier') END AS tier,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.tier_value') END AS tier_value_json,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.line') END AS line_json,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.permission_mode') END AS permission_mode,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_type(snapshot_json, '$.permission_mode') END AS permission_mode_type,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object' THEN json_extract(snapshot_json, '$.credential_ref') END AS credential_ref
-         FROM run WHERE id = ?`,
-        runId,
-      );
-      if (!row || row.valid !== 1) return null;
-      const parseObj = <T>(raw: string | null): T | undefined => {
-        if (raw === null) return undefined;
-        try {
-          const parsed: unknown = JSON.parse(raw);
-          return parsed && typeof parsed === 'object' ? (parsed as T) : undefined;
-        } catch {
-          return undefined;
-        }
-      };
-      const line = parseObj<{ text?: unknown }>(row.line_json);
-      return {
-        machine_uid: typeof row.machine_uid === 'string' && row.machine_uid !== '' ? row.machine_uid : undefined,
-        executor: typeof row.executor === 'string' ? row.executor : undefined,
-        source: parseObj<SnapshotSource>(row.source_json),
-        tier: typeof row.tier === 'string' ? row.tier : undefined,
-        tier_value: parseObj<{ text?: string }>(row.tier_value_json),
-        line_text: typeof line?.text === 'string' ? line.text : undefined,
-        permission_mode: row.permission_mode_type === null ? undefined : row.permission_mode,
-        credential_ref: typeof row.credential_ref === 'string' ? row.credential_ref : null,
-      };
-    },
-
-    runSnapshotSessionRefs(runIds: readonly string[]): Map<string, string> {
-      const result = new Map<string, string>();
-      if (runIds.length === 0) return result;
-      const unique = [...new Set(runIds)];
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        const rows = db.all<{ id: string; session_ref: unknown }>(
-          `SELECT id,
-            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
-              THEN json_extract(snapshot_json, '$.session_ref') END AS session_ref
-           FROM run WHERE id IN (${sqlMarks(chunk)})`,
-          ...chunk,
-        );
-        for (const row of rows) {
-          if (typeof row.session_ref === 'string' && row.session_ref.trim() !== '') {
-            result.set(row.id, row.session_ref.trim());
-          }
-        }
-      }
-      return result;
-    },
-
-    runSourceBindings(runIds: readonly string[]): Map<string, { binding_key: string | undefined; machine_uid: string | undefined }> {
-      const result = new Map<string, { binding_key: string | undefined; machine_uid: string | undefined }>();
-      if (runIds.length === 0) return result;
-      const unique = [...new Set(runIds)];
-      for (let i = 0; i < unique.length; i += SQL_IN_CHUNK) {
-        const chunk = unique.slice(i, i + SQL_IN_CHUNK);
-        const rows = db.all<{ id: string; binding_key: unknown; machine_uid: unknown }>(
-          `SELECT id,
-            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
-              THEN json_extract(snapshot_json, '$.source.binding_key') END AS binding_key,
-            CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
-              THEN json_extract(snapshot_json, '$.machine_uid') END AS machine_uid
-           FROM run WHERE id IN (${sqlMarks(chunk)})`,
-          ...chunk,
-        );
-        for (const row of rows) {
-          result.set(row.id, {
-            binding_key: typeof row.binding_key === 'string' ? row.binding_key : undefined,
-            machine_uid: typeof row.machine_uid === 'string' && row.machine_uid !== '' ? row.machine_uid : undefined,
-          });
-        }
-      }
-      return result;
-    },
-
-    runOutputCaptureMeta(runId: string): { machine_id: string | null; node_id: string | null; source: string | null } | undefined {
-      const row = db.get<{ machine_id: string | null; node_id: string | null; source: unknown }>(
-        `SELECT machine_id, node_id,
-          CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'
-            THEN json_extract(snapshot_json, '$.output_capture.source') END AS source
-         FROM run WHERE id = ?`,
-        runId,
-      );
-      if (!row) return undefined;
-      return {
-        machine_id: row.machine_id,
-        node_id: row.node_id,
-        source: typeof row.source === 'string' ? row.source : null,
-      };
-    },
-
-    runExecutorOf: (runId: string) => cardExecutors([runId]).get(runId) ?? null,
-    runExecutorsOf: cardExecutors,
+    ...runQueries,
 
     // The projects whose effective pool is empty, with why: the one derivation dispatch uses
     // (loginPool), so what the overview lists and what the dispatcher would refuse cannot
@@ -5523,28 +5155,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return db.all<RunRow>(`SELECT * FROM run WHERE state != 'ended' ORDER BY rowid`);
     },
 
-    // How many rounds are under way, for a page that shows the number and not the rounds.
-    countActiveRuns(): number {
-      return db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM run WHERE state != 'ended'`)?.count ?? 0;
-    },
 
-    // The round under way for each named Task, in one read: a listing does not look for it once
-    // per Task.
-    activeRunsByTask(taskIds: readonly string[]): Map<string, RunMetaRow> {
-      const byTask = new Map<string, RunMetaRow>();
-      const unique = [...new Set(taskIds)];
-      for (let i = 0; i < unique.length; i += 400) {
-        const chunk = unique.slice(i, i + 400);
-        for (const run of db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' AND task_id IN (${chunk.map(() => '?').join(', ')})`, ...chunk)) {
-          byTask.set(run.task_id, run);
-        }
-      }
-      return byTask;
-    },
-
-    listActiveRunsMeta(): RunMetaRow[] {
-      return db.all<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE state != 'ended' ORDER BY rowid`);
-    },
+    countActiveRuns,
+    activeRunsByTask,
+    listActiveRunsMeta,
 
     loginOccupancy(ids: readonly string[], projectId: string | null, except?: string) {
       const rows = db.all<{ login_id: string; active_runs_global: number; active_runs_project: number }>(
