@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { appVersion } from '../cli/paths.ts';
-import { boxOf, writeExit, writeLeft } from '../node/runbox.ts';
+import { boxOf, writeWatchEvidence, writeExit, writeLeft } from '../node/runbox.ts';
 import { busyRuns, createClient, NodeHttpError, writeToken } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { createReleaseFollow } from '../node/follow.ts';
@@ -432,4 +432,41 @@ test('v7 节点跟版升级：poll 携带可选 isolation 声明，且有活跃 
   assert.equal(seenPolls[0]!.isolation?.nodeId, FACTS.node_id);
   assert.equal(seenPolls[0]!.isolation?.supported, false);
   assert.equal(seenPolls[0]!.isolation?.startupProbe.passed, false);
+});
+
+test('普通 poll 汇报本机进程、启动窗和归属待核实的历史目录', async t => {
+  const layout = installed(t);
+  const dataDir = layout.dir;
+  writeFileSync(join(layout.prefix, 'current'), '0.1.200');
+  const boxes = ['worker', 'starting', 'historical'].map(id => boxOf(dataDir, 'tasks/t/runs/' + id));
+  for (const box of boxes) mkdirSync(join(box.runDir, 'started'), { recursive: true });
+  writeWatchEvidence(boxes[0]!, 31, 'start');
+  mkdirSync(boxes[1]!.procDir, { recursive: true });
+  writeFileSync(join(boxes[1]!.procDir, 'launching-32'), '');
+  writeExit(boxes[2]!, 0);
+  mkdirSync(boxes[2]!.procDir, { recursive: true });
+  const abort = new AbortController();
+  const host = fakeHost({ version: '0.1.200' });
+  const client = createClient({
+    dataDir, facts: FACTS, procs: processes(true, 'start'), token: 'f'.repeat(64),
+    origin: 'http://host.invalid', log: () => {}, executors: { questions: [] },
+    lookupEnv: async () => ({ env: {} }),
+    release: { ...layout, fetch: host.fetch },
+    fetch: async () => {
+      if (host.calls.reports.some(r => (r.upgrade as { sample?: unknown })?.sample)) abort.abort();
+      if (++host.calls.poll > 4) abort.abort();
+      return Response.json({ protocol: NODE_PROTOCOL, command: null });
+    },
+  });
+  await client.run(abort.signal);
+  assert.equal(client.swapRequested(), false);
+  const sample = host.calls.reports.map(r => (r.upgrade as { sample?: Record<string, unknown> })?.sample).find(Boolean);
+  assert.ok(sample);
+  const foreign = boxes[2]!;
+  const stopped = await client.execute({ id: 'stop', kind: 'stop', run_dir: foreign.relative });
+  assert.equal((stopped as { alive: boolean | null }).alive, null);
+  assert.equal(existsSync(join(foreign.procDir, 'stop')), false);
+  await assert.rejects(client.execute({ id: 'drop', kind: 'drop_run', run_dir: foreign.relative }), /不能清理/);
+  assert.ok(Number.isFinite(Date.parse(String(sample.at))));
+  assert.deepEqual({ ...sample, at: null }, { at: null, workers: 1, unknown: 1, unowned: 1, leads: 0, rescan: 0, commands: 0, sign_ins: 0 });
 });

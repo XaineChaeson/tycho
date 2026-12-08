@@ -16,9 +16,10 @@
 // - macOS: launchd ends the job's process group, and `detached` gives the child a session
 //   of its own, which is outside it. The service's own plist restarts it only after a
 //   failure (`KeepAlive`/`SuccessfulExit` false), so a clean stop stays stopped.
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { holderAlive, readHolder } from '../service/lock.ts';
 import { TASK_RELEASE_ENV, type TaskReleaseAttempt } from '../service/releases.ts';
 import { conhostPath, encodedCommandLine, psQuote, windowsAction, xmlText } from './autostart.ts';
@@ -26,7 +27,12 @@ import { layoutOf } from './paths.ts';
 import type { System } from './system.ts';
 import { said, tool } from './system.ts';
 
-export const UPGRADE_TASK = 'tycho-upgrade';
+function upgradeName(launcher: string, windows: boolean): string {
+  const path = windows ? win32 : posix;
+  const prefix = path.dirname(path.dirname(path.normalize(launcher)));
+  const digest = createHash('sha256').update(windows ? prefix.toLowerCase() : prefix).digest('hex');
+  return 'tycho-upgrade-' + digest.slice(0, 16);
+}
 
 interface UpgradePlan {
   // The installed command: the launcher, which reads `current` and so survives the switch.
@@ -78,13 +84,14 @@ export function upgradeStarter(system: System, log: (line: string) => void): Upg
     return (plan) => {
       // --collect: the unit goes away once it has run, so one name can be used again and
       // a failed attempt leaves nothing behind for the next one to collide with.
+      const name = upgradeName(plan.launcher, false);
       const ran = system.exec('systemd-run', [
-        '--user', '--collect', `--unit=${UPGRADE_TASK}`, '--description=tycho: 上线新版本',
+        '--user', '--collect', `--unit=${name}`, '--description=tycho: 上线新版本',
         '--setenv=TYCHO_DATA', `--setenv=${TASK_RELEASE_ENV}`,
         plan.launcher, ...upgradeArgs(plan),
       ], { env: env(plan) });
       if (ran.code === 0) {
-        log(`已用 systemd 的临时单元 ${UPGRADE_TASK} 启动升级命令，它不在服务的 cgroup 里`);
+        log(`已用 systemd 的临时单元 ${name} 启动升级命令，它不在服务的 cgroup 里`);
         return null;
       }
       log(`用 systemd-run 起升级命令没成功（${said(ran)}），改用独立会话启动；这个服务如果由 systemd 管着，systemd 停它时可能把这个进程一起停掉`);
@@ -101,21 +108,25 @@ export function upgradeStarter(system: System, log: (line: string) => void): Upg
       // not when the starter is made: proving the console host runs costs a child process, and
       // a service that never releases anything would pay it at every start.
       const conhost = conhostPath(system);
+      const name = upgradeName(plan.launcher, true) + '-' + randomBytes(8).toString('hex');
       const dir = mkdtempSync(join(tmpdir(), 'tycho-upgrade-'));
       try {
-        const file = join(dir, `${UPGRADE_TASK}.xml`);
+        const file = join(dir, `${name}.xml`);
         // schtasks reads the encoding the declaration names, and only with its mark.
-        writeFileSync(file, `\ufeff${upgradeTaskXml({ plan, user, powershell: tool(system, 'powershell'), conhost })}`, 'utf16le');
-        const made = system.exec(schtasks, ['/Create', '/TN', UPGRADE_TASK, '/XML', file, '/F']);
+        writeFileSync(file, `\ufeff${upgradeTaskXml({ plan, user, name, powershell: tool(system, 'powershell'), conhost })}`, 'utf16le');
+        const made = system.exec(schtasks, ['/Create', '/TN', name, '/XML', file]);
         if (made.code !== 0) return `建升级用的计划任务没成功：${said(made)}`;
       } catch (err) {
         return `建升级用的计划任务没成功：${(err as Error).message}`;
       } finally {
         rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
-      const ran = system.exec(schtasks, ['/Run', '/TN', UPGRADE_TASK]);
-      if (ran.code !== 0) return `运行升级用的计划任务没成功：${said(ran)}`;
-      log(`已用独立的计划任务 ${UPGRADE_TASK} 启动升级命令，它不在服务那个任务实例里`);
+      const ran = system.exec(schtasks, ['/Run', '/TN', name]);
+      if (ran.code !== 0) {
+        system.exec(schtasks, ['/Delete', '/TN', name, '/F']);
+        return `运行升级用的计划任务没成功：${said(ran)}`;
+      }
+      log(`已用独立的计划任务 ${name} 启动升级命令，它不在服务那个任务实例里`);
       return null;
     };
   }
@@ -127,6 +138,7 @@ export function upgradeStarter(system: System, log: (line: string) => void): Upg
 }
 
 interface UpgradeTaskInput {
+  name?: string;
   plan: UpgradePlan;
   // DOMAIN\name of the one the task runs as, which is the one the service runs as.
   user: string;
@@ -139,14 +151,15 @@ interface UpgradeTaskInput {
 // An on-demand task: no trigger, so nothing ever starts it but the `/Run` that follows.
 // PowerShell through the console host passes the data directory and attempt to the CLI
 // without leaving a console window on the owner's screen.
-export function upgradeTaskXml({ plan, user, powershell, conhost }: UpgradeTaskInput): string {
+export function upgradeTaskXml({ plan, user, powershell, conhost, name = upgradeName(plan.launcher, true) }: UpgradeTaskInput): string {
   const script = `$env:TYCHO_DATA=${psQuote(plan.dataDir)}; $env:${TASK_RELEASE_ENV}=${psQuote(taskRelease(plan))}; & ${psQuote(plan.launcher)} ${upgradeArgs(plan).map(psQuote).join(' ')}`;
-  const action = windowsAction({ conhost, powershell, args: encodedCommandLine(script) });
+  const cleanup = `try { ${script}; $result=$LASTEXITCODE } finally { & schtasks.exe /Delete /TN ${psQuote(name)} /F | Out-Null }; exit $result`;
+  const action = windowsAction({ conhost, powershell, args: encodedCommandLine(cleanup) });
   return [
     '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
     '  <RegistrationInfo>',
-    `    <Description>tycho: puts a release in place once, when the console asks. ${UPGRADE_TASK}</Description>`,
+    `    <Description>tycho: puts a release in place once, when the console asks. ${name}</Description>`,
     '  </RegistrationInfo>',
     '  <Triggers />',
     '  <Principals>',

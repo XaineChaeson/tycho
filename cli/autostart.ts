@@ -68,7 +68,7 @@ export interface AutostartState {
   unknown?: boolean;
 }
 
-type ServiceRuntime = Pick<ServiceObservation, 'enabled' | 'running' | 'main_pid' | 'problem'>;
+type ServiceRuntime = Pick<ServiceObservation, 'enabled' | 'running' | 'main_pid' | 'problem'> & { failed?: true };
 type ManagerAutostart = Omit<Autostart, 'observe'> & { runtime?(): ServiceRuntime };
 
 export interface Autostart {
@@ -780,7 +780,7 @@ function linux(system: System, role: Role, name: string): ManagerAutostart {
         || !/^[a-z-]+$/.test(enabled ?? '') || !Number.isSafeInteger(pid) || pid < 0) {
         return { enabled: null, running: null, main_pid: null, problem: observationProblem('unknown') };
       }
-      return { enabled: ['enabled', 'enabled-runtime'].includes(enabled!), running: ['active', 'reloading'].includes(active!) ? true : ['inactive', 'failed'].includes(active!) ? false : null, main_pid: pid > 0 ? pid : null };
+      return { ...(active === 'failed' && { failed: true as const }), enabled: ['enabled', 'enabled-runtime'].includes(enabled!), running: ['active', 'reloading'].includes(active!) ? true : ['inactive', 'failed'].includes(active!) ? false : null, main_pid: pid > 0 ? pid : null };
     },
     state(spec) {
       const installed = read(file);

@@ -358,11 +358,19 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   const note = logger(box);
   const procs = options.procs ?? selectProcesses();
 
-  if (!takeGate(box)) {
-    note('闸门已经被占：这一轮不在这里重新启动');
-    return GATE_TAKEN;
+  // Publish local intent before taking the shared gate. A competing watch owns its own marker.
+  mkdirSync(box.procDir, { recursive: true });
+  const intent = join(box.procDir, `launching-${process.pid}`);
+  writeFileSync(intent, '');
+  try {
+    if (!takeGate(box)) {
+      note('闸门已经被占：这一轮不在这里重新启动');
+      return GATE_TAKEN;
+    }
+    writeWatchEvidence(box, process.pid, processStart(process.pid));
+  } finally {
+    rmSync(intent, { force: true });
   }
-  writeWatchEvidence(box, process.pid, processStart(process.pid));
   if (stopRequested(box)) {
     note('一开始就有停止标记：什么都没起');
     return START_REVOKED;

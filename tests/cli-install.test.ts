@@ -46,6 +46,7 @@ import type { TestContext } from 'node:test';
 import { autostartFor, ownerId, systemdUnit } from '../cli/autostart.ts';
 import { autostartManages, deferredRemoval, serviceSpec, stopCandidate } from '../cli/install.ts';
 import { launcherFiles, parseLauncher } from '../cli/launcher.ts';
+import { readCurrent } from '../cli/paths.ts';
 import { runCli } from '../cli/main.ts';
 import { readRecord, writeRecord } from '../cli/record.ts';
 import { MANIFEST, writeManifest } from '../cli/manifest.ts';
@@ -81,8 +82,8 @@ test('sh 启动器：读 current，用记下的 Node 运行那个版本；路径
   const { tycho } = launcherFiles({ prefix: "/home/张 三/it's/app", node: "/opt/node 24/it's/node", platform: 'linux' });
   assert.ok(tycho!.startsWith('#!/bin/sh\n'));
   assert.ok(tycho!.includes(`prefix='/home/张 三/it'\\''s/app'`), tycho);
-  assert.ok(tycho!.includes('version=$(cat "$prefix/current" 2>/dev/null)'));
-  assert.ok(tycho!.includes(`exec '/opt/node 24/it'\\''s/node' "$entry" "$@"`), tycho);
+  assert.ok(tycho!.includes('readFileSync'));
+  assert.ok(tycho!.includes(`exec '/opt/node 24/it'\\''s/node' -e`), tycho);
   assert.deepEqual(parseLauncher(tycho!), { node: "/opt/node 24/it's/node" });
 });
 
@@ -90,11 +91,11 @@ test('cmd 启动器：只含英文字符，自己的位置取自 %~dp0，Node �
   const files = launcherFiles({ prefix: 'C:\\Users\\张 三\\.tycho\\app', node: 'C:\\Program Files\\nodejs\\node.exe', platform: 'win32' });
   const cmd = files['tycho.cmd']!;
   assert.match(cmd, /^[\x20-\x7e\r\n]*$/, 'cmd 按控制台代码页读这个文件');
-  assert.ok(cmd.includes('|| "C:\\Program Files\\nodejs\\node.exe" "%~dp0..\\versions\\%TYCHO_VERSION%\\cli\\main.ts" %*\r\n'), cmd);
-  assert.ok(cmd.includes('set /p TYCHO_VERSION=<"%~dp0..\\current"'));
+  assert.ok(cmd.includes('|| "C:\\Program Files\\nodejs\\node.exe" -e'), cmd);
+  assert.ok(cmd.includes(' -- "%~dp0.." %*'));
   assert.doesNotMatch(cmd, /张/);
   // Git Bash gets one too, with the slashes it expects.
-  assert.ok(files.tycho!.includes(`exec 'C:/Program Files/nodejs/node.exe' "$entry" "$@"`), files.tycho);
+  assert.ok(files.tycho!.includes(`exec 'C:/Program Files/nodejs/node.exe' -e`), files.tycho);
 });
 
 test('cmd 启动器：Node 路径里有非英文字符时改写成相对启动器的路径；绕不开就拒绝', () => {
@@ -102,7 +103,7 @@ test('cmd 启动器：Node 路径里有非英文字符时改写成相对启动�
   const node = 'C:\\Users\\张三\\AppData\\Roaming\\fnm\\v24\\node.exe';
   const cmd = launcherFiles({ prefix, node, platform: 'win32' })['tycho.cmd']!;
   assert.match(cmd, /^[\x20-\x7e\r\n]*$/);
-  assert.ok(cmd.includes('"%~dp0..\\..\\..\\AppData\\Roaming\\fnm\\v24\\node.exe" "%~dp0..\\versions'), cmd);
+  assert.ok(cmd.includes('"%~dp0..\\..\\..\\AppData\\Roaming\\fnm\\v24\\node.exe" -e'), cmd);
   // What it was written with is still readable, exactly.
   assert.deepEqual(parseLauncher(cmd), { node });
 
@@ -1673,3 +1674,35 @@ for (const legacy of [false, true]) {
     assert.ok(s.err.join('\n').includes(`journalctl --user -u ${name}`), s.text());
   });
 }
+
+test('启动器和 TS 对 current 的空白和多行输入采用同一判定', t => {
+  const prefix = tempDir(t, 'tycho-pointer-');
+  const dir = join(prefix, 'versions', '1.0', 'cli');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'main.ts'), 'console.log(process.argv[2])');
+  const file = join(prefix, 'tycho');
+  writeFileSync(file, launcherFiles({ prefix, node: process.execPath, platform: 'linux' }).tycho!);
+  for (const [raw, valid] of [[' 1.0\r\n', true], ['1.0\nother', false], ['../1.0', false]] as const) {
+    writeFileSync(join(prefix, 'current'), raw);
+    assert.equal(readCurrent(prefix), valid ? '1.0' : null);
+    if (process.platform !== 'win32') {
+      const result = spawnSync('sh', [file, 'passed'], { encoding: 'utf8' });
+      assert.equal(result.status, valid ? 0 : 1);
+      if (valid) assert.equal(result.stdout.trim(), 'passed');
+    }
+  }
+});
+
+test('升级遇到未确认的 systemd stop 时保留旧指针并报告原因', async t => {
+  const s = stage(t, { respond: ({ file, args }) => {
+    if (file === 'systemctl' && args.includes('stop')) return { code: 1, stderr: 'stop denied' };
+    return undefined;
+  } });
+  const { prefix } = await install(s, '1.0.0');
+  systemdInstalled(s, staleOwn(s, prefix));
+  await startStub(t, s.dataDir, {}, installedStub(prefix, '1.0.0'));
+  assert.equal((await install(s, '1.1.0', prefix)).code, 1);
+  assert.equal(readCurrent(prefix), '1.0.0');
+  assert.match(s.err.join('\n'), /stop denied/);
+  assert.equal(startRequests(s), 0);
+});

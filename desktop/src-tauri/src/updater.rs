@@ -893,24 +893,54 @@ pub fn apply_update_and_prepare_exit(info: &DesktopUpdateInfo) -> Result<bool, S
 }
 
 #[cfg(target_os = "linux")]
-pub fn apply_update_and_prepare_exit(info: &DesktopUpdateInfo) -> Result<bool, String> {
+pub fn acknowledge_appimage_start() -> std::io::Result<()> {
+    if let Some(path) = std::env::var_os("TYCHO_DESKTOP_HEALTH_FILE") {
+        std::env::remove_var("TYCHO_DESKTOP_HEALTH_FILE");
+        File::create_new(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn launch_appimage_monitor(
+    target: &Path,
+    stage: tempfile::TempDir,
+    old_pid: u32,
+    ticks: u32,
+) -> Result<std::process::Child, String> {
     use std::os::unix::fs::PermissionsExt;
-    let target = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .ok_or_else(|| "当前不是 AppImage 运行模式，请通过包管理器或下载页升级".to_string())?;
-    let parent = target
-        .parent()
-        .ok_or_else(|| "无法解析 AppImage 目录".to_string())?;
-    let staged = parent.join(format!(".tycho-appimage-{}.new", std::process::id()));
-    download_and_verify(&info.download_url, &info.sha256, &staged)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("设置执行权限失败: {err}"))?;
-    fs::rename(&staged, &target).map_err(|err| format!("替换 AppImage 失败: {err}"))?;
-    Command::new(&target)
-        .env(ENV_UPDATE_WAIT_PID, std::process::id().to_string())
-        .env(ENV_UPDATED_FROM, CURRENT_VERSION)
+    let staged = stage.path().join("candidate");
+    let previous = stage.path().join("previous");
+    let io = |e: std::io::Error| format!("准备 AppImage 回滚副本失败：{e}");
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).map_err(io)?;
+    fs::hard_link(target, &previous).map_err(io)?;
+    fs::hard_link(&staged, stage.path().join("installed")).map_err(io)?;
+    fs::rename(&staged, target).map_err(io)?;
+    let dir = stage.keep();
+    match Command::new("/bin/sh")
+        .args(["-c", include_str!("appimage-monitor.sh"), "tycho-appimage"])
+        .arg(target).arg(&dir).arg(old_pid.to_string()).arg(ticks.to_string()).arg(CURRENT_VERSION)
         .spawn()
-        .map_err(|err| format!("重启新版失败: {err}"))?;
+    {
+        Ok(child) => Ok(child),
+        Err(err) => {
+            fs::rename(&previous, target)
+                .map_err(|e| format!("启动更新监控失败：{err}；恢复 {} 失败：{e}", previous.display()))?;
+            let _ = fs::remove_dir_all(dir);
+            Err(format!("启动更新监控失败，已恢复旧版：{err}"))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn apply_update_and_prepare_exit(info: &DesktopUpdateInfo) -> Result<bool, String> {
+    let target = std::env::var_os("APPIMAGE").map(PathBuf::from)
+        .ok_or_else(|| "当前不是 AppImage 运行模式，请通过包管理器或下载页升级".to_string())?;
+    let parent = target.parent().ok_or_else(|| "无法解析 AppImage 目录".to_string())?;
+    let stage = tempfile::Builder::new().prefix(".tycho-appimage-").tempdir_in(parent)
+        .map_err(|e| format!("无法创建更新目录：{e}"))?;
+    download_and_verify(&info.download_url, &info.sha256, &stage.path().join("candidate"))?;
+    launch_appimage_monitor(&target, stage, std::process::id(), 600)?;
     Ok(true)
 }
 
@@ -919,16 +949,40 @@ pub fn apply_update_and_prepare_exit(info: &DesktopUpdateInfo) -> Result<bool, S
     let stage_dir = std::env::temp_dir().join(format!("tycho-update-{}", unique_nonce()));
     let dest = stage_dir.join("Tycho-update.dmg");
     download_and_verify(&info.download_url, &info.sha256, &dest)?;
-    Command::new("open")
+    let opened = Command::new("open")
         .arg(&dest)
-        .spawn()
+        .status()
         .map_err(|err| format!("打开更新镜像失败: {err}"))?;
+    if !opened.success() { return Err(format!("打开更新镜像失败：{opened}")); }
     Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn appimage_first_launch_requires_startup_acknowledgement() {
+        use std::os::unix::fs::PermissionsExt;
+        for (candidate, healthy) in [
+            ("#!/bin/sh\nexit 1\n", false),
+            ("#!/bin/sh\nexec sleep 30\n", false),
+            ("#!/bin/sh\ntouch \"$TYCHO_DESKTOP_HEALTH_FILE\"\nexec sleep 1\n", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("Tycho Desktop.AppImage");
+            let previous = b"#!/bin/sh\nexit 0\n";
+            fs::write(&target, previous).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            let stage = tempfile::tempdir_in(dir.path()).unwrap();
+            fs::write(stage.path().join("candidate"), candidate).unwrap();
+            let mut monitor = launch_appimage_monitor(&target, stage, 0, 2).unwrap();
+            assert!(monitor.wait().unwrap().success());
+            let expected = if healthy { candidate.as_bytes() } else { previous.as_slice() };
+            assert_eq!(fs::read(target).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn semver_comparison_handles_multi_digit_components_and_rejects_traversal() {

@@ -11,6 +11,7 @@ import type { Holder } from '../service/lock.ts';
 import { AUTOSTART_ENV, autostartFor, autostartOutput, handoverSystemdNodeService } from './autostart.ts';
 import type { ServiceSpec } from './autostart.ts';
 import { doctor } from './doctor.ts';
+import { observeWorkerHost } from '../node/service-observation.ts';
 import { observeServices } from './service-observation.ts';
 import { serviceObservationText } from '../shared/service-manager.ts';
 import { installedSpec, installSelf, rememberAutostart, serviceSpec, terminalPath, uninstall, update, within, withPrefixLock } from './install.ts';
@@ -42,7 +43,7 @@ const HELP = `tycho：个人工作流编排服务
                              --port 只对这一次运行换一个端口
   tycho open [--print]       给运行中的服务取一条登录链接，并在浏览器里打开；--print 只打印链接
   tycho stop                 停止运行中的服务
-  tycho status               服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装
+  tycho status [--json]      服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装
   tycho service install      装成开机自启：你登录后自动运行
   tycho service uninstall    卸掉开机自启
   tycho service start        让开机自启的那个服务现在就启动
@@ -51,7 +52,7 @@ const HELP = `tycho：个人工作流编排服务
                              开机自启与系统服务运行状态；--json 只读结构化输出
   tycho doctor [--fix]       自检；--fix 修掉安装器自己写的、已经过期的东西
   tycho update [--to <版本> | --from <发布包或解开的目录>]
-                             默认用本机 gh 登录取稳定发行版；--to 可选预发行版
+                             默认从公开 GitHub 接口取稳定发行版，需授权时转用本机 gh 登录；--to 可选预发行版
   tycho restore --from <备份文件或目录>
                              用备份恢复账本（先停服务）
   tycho node <join|run|bridge|status|leave|service>
@@ -86,7 +87,8 @@ const USAGE: Record<string, string> = {
   给运行中的服务取一条登录链接，并在浏览器里打开；--print 只打印链接。`,
   stop: `tycho stop
   停止运行中的服务（同 tycho service stop）。`,
-  status: `tycho status
+  status: `tycho status [--json]
+  --json 只读查询宿主与节点服务，区分权限受限、服务失败和状态未知。
   服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装。`,
   service: `tycho service <install|uninstall|start|stop|status>
   install      装成开机自启：你登录后自动运行
@@ -99,7 +101,7 @@ const USAGE: Record<string, string> = {
   update: `tycho update [--to <版本> | --from <发布包或解开的目录>]
              [--expect-version <版本>] [--expect-sha256 <摘要>] [--automatic]
              [--allow-ledger-migration]
-  默认用本机 gh 登录取稳定发行版；--to 可选预发行版。
+  默认从公开 GitHub 接口取稳定发行版，需授权时转用本机 gh 登录；--to 可选预发行版。
   --from 装一份已经拿到的发布包或解开的目录，不联网取。
   --expect-version 与 --expect-sha256 核对这就是要装的那一份，不一致就什么都不解、不装。
   --automatic 是安装脚本与自动升级走的路径：不等人确认，失败会自己退回。
@@ -410,7 +412,10 @@ function autostartLines(cli: Cli, role: 'host' | 'node' = 'host'): string[] {
 }
 
 async function status(cli: Cli, args: string[]): Promise<number> {
-  parse(args);
+  if (parse(args, { json: false }).json) {
+    cli.out(JSON.stringify(await observeWorkerHost(cli.appRoot)));
+    return 0;
+  }
   const dataDir = dataDirFor(cli);
   const state = await serviceState(dataDir);
   cli.out(`服务：${describe(dataDir, state)}`);
@@ -619,10 +624,10 @@ async function nodeServiceAction(cli: Cli, action: string, options: { takeover?:
         return 0;
       }
       requestClientStop(identity, holder.pid);
-      const deadline = Date.now() + cli.timing.startWaitMs;
+      const deadline = Date.now() + cli.timing.stopWaitMs;
       while (clientHolder(identity)?.pid === holder.pid) {
         if (Date.now() > deadline) {
-          cli.err(`已请客户端（进程 ${holder.pid}）退出，但过了 ${cli.timing.startWaitMs / 1000} 秒它还在。它如果是手工运行的，到那个终端按 Ctrl+C。`);
+          cli.err(`已请客户端（进程 ${holder.pid}）退出，但过了 ${cli.timing.stopWaitMs / 1000} 秒它还在。它如果是手工运行的，到那个终端按 Ctrl+C。`);
           return 1;
         }
         await sleep(cli.timing.pollMs);
