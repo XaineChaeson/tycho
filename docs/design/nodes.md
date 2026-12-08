@@ -182,6 +182,16 @@ portable handoff 仍要求双方相同 schema：双方先升级到43，再由源
 4. **节点隔离启动器与零宿主凭据**：`node/watch.ts` 与 `node/lead-turn.ts` 收到 `isolated_launch` 时一律经 `node/isolated-launch.ts` 的 `prepareIsolatedLaunch` / `launchIsolatedProcess` 二次校验 `bootId`、只读挂载实路径（拒绝符号链接逃逸与敏感目录）、空 `HOME`、环境变量白名单与已注册沙箱后端；默认内置后端列表为空（`BUILTIN_ISOLATED_SANDBOX_BACKENDS = []`），无已验证后端即以 `UNSUPPORTED_SANDBOX_BACKEND` 闭门拒绝并登记 `not_started`。外部快照轮次同时在 Runner、HTTP（`POST /api/node/runs/:id/credential` 返回 `409`）与节点端三重禁止下发或携带宿主凭据、派生邀请与知识 MCP。
 5. **跟版升级连续性**：v7 节点在跟版升级（§1.4.1）期间继续等待活跃 Worker、命令与登录全部归零后再以退出码 `75` 切换；新版本进程启动后不复用旧启动代次的探测证明。
 
+### 1.7 新可写仓库线程工作区与租约生命周期（协议 v7 可选扩展）
+
+本节同样保持 `NODE_PROTOCOL = 7` 双向兼容，不改动 `source.json` 形状，仅对新建可写 Git 仓库绑定下发可选的 `workspace.json`：
+
+1. **只切新可写仓库绑定**：主机在 `runner/snapshot.ts` 按 `(thread_id, binding_key, generation)` 经 `safeWorkspaceKey` 生成确定性工作区键，并写入同授权域（`auth_domain`）与 `mode: 'thread_worktree'`；仅对该绑定下从未跑过旧检出的可写仓库线程生成 `workspace.json`。既有旧线程（已有旧持久 checkout，含未跟踪或脏改动）一律沿用 `tasks/<task>/<binding_key>/` 绝不迁移；独立复核继续使用每轮专属 `runs/<run>/repo/` 并在取源后销毁托管凭据；本地 `folder` 保持原地；无源任务保持空任务目录；老 v7 节点忽略未识别的 `workspace.json` 照常沿旧路径工作。
+2. **真实 watch PID 持租约与同目录取证**：`node/source.ts`（`prepareRunSource`）在同一授权域的受管非 bare 仓库副本下调用 `node/thread-worktree.ts` 的 `acquireWorkspace`，由真实看管进程 PID 持有租约，并登记 `tasks/<task>/.workspaces/<key>.json` 与本轮 `workspace-ref.json`。`node/watch.ts` 将真实 worktree `cwd` 交给 `node/launch.ts`（同时纳入执行器路径排除）、Worker、`node/source-head.ts`（轮前/轮后 HEAD 与远端头采集）与有界 `diff.json` 捕获；无论正常结束、执行失败、停止、Worker 启动失败还是取源后异常，均在写 `exit` 之前调用 `releaseWorkspace(..., { mode: 'keep' })` 释放本轮租约并保留工作区现场。
+3. **重启保守清理**：`node/client.ts` 启动时运行 `recoverManagedWorkspaces`，逐个用 `inspectWorkspace` 核对持有者 PID 存活与进程启动时刻，仅在确认租约可证明失效时保守调用 `pruneStaleLeases`；任何脏 worktree、未跟踪文件、未知非 worktree 目录、不可读租约或活跃租约一律留存不误删。
+4. **保留期清理与租约核验**：`node/runbox.ts` 的 `dropTaskCode` 在清理 `tasks/<task>/.workspaces/*.json` 记录前两阶段核验所有关联 worktree 的目录身份、分支归属与租约状态——存在活跃租约、无法核验的进程或身份不符时拒绝删除；确认空闲且身份匹配后经 `releaseWorkspace(..., { mode: 'remove', force: true })` 摘除并删除登记。`service/retention.ts` 在发令前复核机器身份与活跃轮次，节点拒绝时不写入 `code_dropped_at` 并在下轮重试。
+5. **原生会话续接校验**：`service/dispatcher.ts` 在复用上一轮 `session_ref` 前通过 `workspaceResumeCompatible` 核对 `origin`、工作区模式、`workspace_dir` / `binding_key`、工作区键、`auth_domain` 与工作区 `generation`，任一项不匹配即禁止续接原原生会话并开启新会话。
+
 ## 2. 顺序
 
 改动排成一条队列，前一步跑通再走下一步：
@@ -240,7 +250,7 @@ sequenceDiagram
 | `list` | 清点这台机器上还活着的 Run（启动时、重连时） |
 | `read_output` | 按 Run、字节偏移读日志分片 |
 | `drop_run` | 清掉这台机器上已确认不用的本轮暂存文件 |
-| `drop_task_code` | 清掉这台机器上一个任务的代码副本（`tasks/<task>/repo/`，工作结束满保留期才发，见 phase1-design “已结束的工作”）；任何一轮还有进程、或说不清有没有，就拒绝并说明是哪一轮；`runs/` 下的执行记录不动，目录本来不在算成功、可以重复发 |
+| `drop_task_code` | 清掉这台机器上一个任务的代码副本（含 `tasks/<task>/.workspaces/` 登记的受管 worktree 与旧版 `tasks/<task>/<binding_key>/` 检出，工作结束满保留期才发，见 phase1-design “已结束的工作”）；任何一轮还有进程、受管 worktree 仍有活跃租约或身份核验不符、或说不清有没有，就拒绝并说明原因；`runs/` 下的执行记录不动，目录本来不在算成功、可以重复发 |
 
 这条改变了 `RemoteHost`：原来是 `run(脚本路径, 参数)` 和 `ask(任意命令)`，换成了上面这个封闭枚举（`runner/host.ts`）。判定表、宽限期、结算、接续的规则一条没改，**改的是调用方式**——这是实现的主要工作量。也因为没有任意命令可问，要靠在机器上跑执行器自己的命令才能读到的模型清单（Codex、dsh 的 `listModels`）现在读不到，模型清单只对能经 API 问的账号有。
 

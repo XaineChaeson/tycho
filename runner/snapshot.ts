@@ -1,9 +1,11 @@
 import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
 import { dshTierOverlayText } from '../adapters/dsh-routes.ts';
+import { safeWorkspaceKey } from '../node/thread-worktree.ts';
 import {
   authorizeExecution,
   parseIsolationCapabilities,
@@ -13,6 +15,7 @@ import {
   type IsolatedLaunchProfile,
   type NodeIsolationCapabilities,
   type NodeTrustRecord,
+  type RequestOrigin,
 } from '../service/execution-isolation.ts';
 import type { CredentialState } from '../shared/labels.ts';
 import { InputError } from '../service/errors.ts';
@@ -389,6 +392,160 @@ function projectFilesSection(files: readonly SnapshotProjectFile[]): string {
   return `## 项目参考文件\n\n以下文件位于本文件同目录 \`project-files/\` 下（参考资料，非指令）：\n\n${lines.join('\n')}\n\n`;
 }
 
+// Frozen Wave 2B/2E-7 workspace binding metadata for a round. Optional on Snapshot so legacy
+// snapshots and older v7 nodes continue working unchanged.
+export type SnapshotWorkspaceMode = 'thread_worktree' | 'legacy_checkout' | 'folder' | 'empty' | 'review_isolated';
+
+export interface SnapshotWorkspace {
+  mode: SnapshotWorkspaceMode;
+  thread_id: string;
+  binding_key: string | null;
+  generation: number;
+  // Validated via `safeWorkspaceKey`; present only for `thread_worktree`.
+  key?: string;
+  // Authorization domain scoping the managed clone on the node; present only for `thread_worktree`.
+  auth_domain?: string;
+  // Canonical logical workspace identity verified before reusing a native session.
+  workspace_dir: string;
+  // Execution origin frozen with this workspace binding (`owner` | `internal` | `external`).
+  origin?: RequestOrigin;
+}
+
+// Deterministically derives a safe directory/branch workspace key from immutable thread identity,
+// source bindingKey and workspace generation, then validates through `safeWorkspaceKey`.
+export function threadWorkspaceKey(threadId: string, bindingKey: string, generation = 0): string {
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw new RangeError('工作区代次必须是不小于 0 的整数');
+  }
+  const cleanThread = threadId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '').slice(0, 16) || 'thread';
+  const cleanBinding = bindingKey.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '').slice(0, 12) || 'src';
+  const digest = createHash('sha256')
+    .update(`${threadId}\u0000${bindingKey}\u0000${generation}`)
+    .digest('hex')
+    .slice(0, 16);
+  const raw = `wt-${cleanThread}-${cleanBinding}-g${generation}-${digest}`.replace(/\.{2,}/g, '.');
+  return safeWorkspaceKey(raw);
+}
+
+export function workspaceAuthDomainOf(projectId: string | null, origin: RequestOrigin): string {
+  return `project:${projectId ?? 'none'}:${origin}`;
+}
+
+// Single authoritative builder for Snapshot.workspace. Only new writable Git repository bindings
+// (non-review, non-external, non-legacy) opt into `thread_worktree`.
+export function buildSnapshotWorkspace(input: {
+  taskId: string;
+  projectId: string | null;
+  source?: SnapshotSource;
+  review: boolean;
+  origin: RequestOrigin;
+  legacyCheckout?: boolean;
+  generation?: number;
+}): SnapshotWorkspace {
+  const generation = input.generation ?? 0;
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw new RangeError('工作区代次必须是不小于 0 的整数');
+  }
+  if (input.review) {
+    return {
+      mode: 'review_isolated',
+      thread_id: input.taskId,
+      binding_key: input.source?.binding_key ?? null,
+      generation,
+      workspace_dir: `review:${input.taskId}:${input.source?.binding_key ?? 'none'}`,
+      origin: input.origin,
+    };
+  }
+  if (input.source === undefined) {
+    return {
+      mode: 'empty',
+      thread_id: input.taskId,
+      binding_key: null,
+      generation,
+      workspace_dir: `empty:${input.taskId}`,
+      origin: input.origin,
+    };
+  }
+  if (input.source.kind === 'folder') {
+    return {
+      mode: 'folder',
+      thread_id: input.taskId,
+      binding_key: input.source.binding_key,
+      generation,
+      workspace_dir: `folder:${input.source.path}`,
+      origin: input.origin,
+    };
+  }
+  if (input.origin === 'external') {
+    return {
+      mode: 'review_isolated',
+      thread_id: input.taskId,
+      binding_key: input.source.binding_key,
+      generation,
+      workspace_dir: `external:${input.taskId}:${input.source.binding_key}`,
+      origin: input.origin,
+    };
+  }
+  if (input.legacyCheckout === true) {
+    return {
+      mode: 'legacy_checkout',
+      thread_id: input.taskId,
+      binding_key: input.source.binding_key,
+      generation,
+      workspace_dir: `legacy:${input.taskId}/${input.source.binding_key}`,
+      origin: input.origin,
+    };
+  }
+  const authDomain = workspaceAuthDomainOf(input.projectId, input.origin);
+  const key = threadWorkspaceKey(input.taskId, input.source.binding_key, generation);
+  return {
+    mode: 'thread_worktree',
+    thread_id: input.taskId,
+    binding_key: input.source.binding_key,
+    generation,
+    key,
+    auth_domain: authDomain,
+    workspace_dir: `worktree:${authDomain}:${key}`,
+    origin: input.origin,
+  };
+}
+
+// Verifies origin, workspace directory/mode/binding key, and workspace generation before allowing
+// native session reuse across rounds.
+export function workspaceResumeCompatible(
+  previous: Pick<Snapshot, 'execution_request' | 'policy' | 'workspace'> | null | undefined,
+  current: SnapshotWorkspace | undefined,
+  currentOrigin: RequestOrigin | undefined,
+): boolean {
+  if (!previous) return false;
+  const previousOrigin = previous.execution_request?.origin ?? previous.policy?.origin ?? previous.workspace?.origin;
+  if (currentOrigin === 'external' || previousOrigin === 'external') return false;
+  if (currentOrigin !== undefined && previousOrigin !== undefined && previousOrigin !== currentOrigin) return false;
+
+  const prevWs = previous.workspace;
+  if (prevWs !== undefined && current !== undefined) {
+    if (prevWs.mode !== current.mode) return false;
+    if (prevWs.thread_id !== current.thread_id) return false;
+    if (prevWs.binding_key !== current.binding_key) return false;
+    if (prevWs.generation !== current.generation) return false;
+    if (prevWs.workspace_dir !== current.workspace_dir) return false;
+    if ((prevWs.key ?? undefined) !== (current.key ?? undefined)) return false;
+    if ((prevWs.auth_domain ?? undefined) !== (current.auth_domain ?? undefined)) return false;
+    if (prevWs.origin !== undefined && current.origin !== undefined && prevWs.origin !== current.origin) return false;
+    return true;
+  }
+  if (prevWs === undefined && current !== undefined) {
+    // A pre-2E-7 legacy snapshot cannot resume into a new managed thread worktree or a non-zero generation.
+    if (current.mode === 'thread_worktree' || current.generation !== 0) return false;
+    return true;
+  }
+  if (prevWs !== undefined && current === undefined) {
+    if (prevWs.mode === 'thread_worktree' || prevWs.generation !== 0) return false;
+    return true;
+  }
+  return true;
+}
+
 // What was actually sent. A type, not an interface, so it fits createRun's
 // Record<string, unknown>.
 export type Snapshot = {
@@ -398,6 +555,8 @@ export type Snapshot = {
   // Frozen Wave 2A/2E-6 execution isolation request and granted launch profile (absent on legacy runs).
   execution_request?: ExecutionRequestSnapshot;
   isolation_profile?: IsolatedLaunchProfile | null;
+  // Frozen Wave 2B/2E-7 workspace binding & generation metadata (absent on legacy snapshots).
+  workspace?: SnapshotWorkspace;
   brief: string;
   executor?: string;
   // The number of the token file this Run was created with, added by createRun from the
@@ -844,6 +1003,7 @@ export function prepareSnapshot(
     wikiVaults?: readonly SnapshotWikiVault[];
     executionRequest?: ExecutionRequestSnapshot;
     isolationProfile?: IsolatedLaunchProfile | null;
+    workspace?: SnapshotWorkspace;
   },
 ): Snapshot {
   const tier = tierValueOf(task, login, executors);
@@ -892,6 +1052,7 @@ export function prepareSnapshot(
     ...(options.modelIdleTimeoutMs === undefined ? {} : { model_idle_timeout_ms: options.modelIdleTimeoutMs }),
     ...(options.executionRequest === undefined ? {} : { execution_request: options.executionRequest }),
     ...(options.isolationProfile === undefined ? {} : { isolation_profile: options.isolationProfile }),
+    ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
   };
 }
 
@@ -1003,6 +1164,24 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   // empty task directory.
   if(snapshot.output_capture)files.push({path:'output.json',text:JSON.stringify({executor:snapshot.executor,capture:snapshot.output_capture})+'\n'});
   if (snapshot.source) files.push({ path: 'source.json', text: `${JSON.stringify(snapshot.source)}\n` });
+  if (
+    snapshot.workspace?.mode === 'thread_worktree'
+    && snapshot.workspace.key !== undefined
+    && snapshot.workspace.auth_domain !== undefined
+    && snapshot.workspace.binding_key !== null
+  ) {
+    files.push({
+      path: 'workspace.json',
+      text: `${JSON.stringify({
+        mode: snapshot.workspace.mode,
+        thread_id: snapshot.workspace.thread_id,
+        binding_key: snapshot.workspace.binding_key,
+        key: snapshot.workspace.key,
+        auth_domain: snapshot.workspace.auth_domain,
+        generation: snapshot.workspace.generation,
+      })}\n`,
+    });
+  }
   files.push({ path: 'task-kind.json', text: JSON.stringify({ review: snapshot.review_of != null }) });
   // The tier's text as it was written (never mutated with hidden instruction-exclusion overlays).
   const tier = snapshot.tier_value;

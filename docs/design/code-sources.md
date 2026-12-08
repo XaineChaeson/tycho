@@ -22,7 +22,8 @@
 
 仓库：
 - 派到项目允许的任意机器；同一任务后续轮次固定在第一轮那台（成果在它的任务目录里）。那台机器没了：任务停住说明原因，总控决定重来。改派来源会解除这条固定（§8 第 7 条）。
-- 第一轮：机器在任务目录里 `git clone <url> tasks/<任务>/<binding_key>/`（机器自己的 git 登录；失败把这台机器 git 的原话带回这一轮，脱敏后写进理由）。在默认分支开工；分支策略由常驻规则或任务说明决定，tycho 不建分支。后续轮次沿用同一个绑定下的那一份：来源钉住之后不再变（§8 第 11 条），所以不再删掉重建 `origin`，第一轮 clone 出来的远端配置和跟踪引用都留着。
+- 第一轮：对新开启的可写仓库绑定，主机保持 `NODE_PROTOCOL = 7` 与 `source.json` 原样不变，并在快照里附带可选的 `workspace.json`（`mode: 'thread_worktree'`、授权域 `auth_domain`、以及按 `(thread_id, binding_key, generation)` 经 `safeWorkspaceKey` 生成的工作区键）。节点在同授权域的受管仓库副本下通过 `node/thread-worktree.ts` 分配独立 linked worktree 并由真实看管进程 PID 持有租约，将真实 `cwd` 交给 Worker 与 `node/source-head.ts`（轮前/轮后 HEAD 与有界 `diff.json` 均在同一真实 `cwd` 采集），轮次结束、执行失败或 Worker 启动失败时统一 `releaseWorkspace(keep)` 释放租约并保留现场，后续轮次热复用同一工作区。对已有旧持久 checkout（`tasks/<任务>/<binding_key>/`，含未跟踪或脏改动）的旧线程与不含 `workspace.json` 的旧快照，机器严格沿用原路径绝不迁移或破坏；克隆失败仍把脱敏后的 git 原话带回这一轮。改派来源会形成新的 `binding_key` 并解除旧机器固定（§8 第 7 条）。
+- 续接原生会话前，`service/dispatcher.ts` 核对 `origin`、工作区模式、`workspace_dir` / `binding_key`、工作区键、`auth_domain` 与工作区 `generation`；任一项变化即不复用旧 `session_ref`。
 - 系统独立复核使用本轮专属的仓库副本 `runs/<轮>/repo/`。有已绑定的提交时检出该提交，移除 origin，轮次结束后删除副本。报告、分析、验证等普通任务使用该任务自己的工作目录。
 - 交付：执行器推分支、开 PR，回执报分支、提交、PR（现有回执格式）；合入就是合这个 PR（现有 land 流程）。
 - 审阅：审阅机器 clone 后检出被审的那个提交（回执里报的）。
@@ -38,7 +39,7 @@
 
 ### 落地说明：实际目录、占位符和交付目录
 
-- 仓库来源的副本放在任务目录的 `tasks/<任务>/<binding_key>/`（快照里的 `binding_key`，即 `<来源 id>-<短哈希>`），系统独立复核放在 `runs/<轮>/repo/`；执行器的 cwd 就是这两处之一，或者是工作目录来源的那个文件夹；任务目录只放这一轮的材料和记录。
+- 仓库来源的新可写绑定使用同授权域受管仓库下的独立 linked worktree（节点在 `tasks/<任务>/.workspaces/<key>.json` 登记归属，在本轮运行目录写入 `workspace-ref.json`），已有旧检出的线程沿用 `tasks/<任务>/<binding_key>/`，系统独立复核继续使用 `runs/<轮>/repo/` 并在取源后销毁托管凭据；执行器的 `cwd` 就是对应的真实工作区目录或工作目录来源的那个文件夹；任务目录只放这一轮的材料和记录。节点重启时通过 `inspectWorkspace` 核对 PID 启动身份后保守调用 `pruneStaleLeases`（绝不误删未知或脏目录）；保留期清理先核验活跃租约与工作区身份再摘除。
 - 适配器的 `{tycho-materials}` 和 `{tycho-artifacts}` 占位符在目标机器解析为这一轮的绝对路径。
 - 文件回执填写产物相对 `artifacts/` 的路径，例如 `screenshots/figure-1.png`。子目录使用 `/` 分隔。主机按完整相对路径登记文件，审阅清单按同一路径和摘要识别产物。路径须留在产物目录内，全程只读取普通文件。
 - 新轮次按账号和原生 Harness 的配置执行。Tycho 将审阅焦点、被审目标和绑定产物写入复核说明。

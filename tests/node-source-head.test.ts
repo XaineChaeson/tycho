@@ -31,6 +31,9 @@ import { spawn } from 'node:child_process';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { boxOf, runState, writeExit, writeLeft, type RunBox } from '../node/runbox.ts';
 import { beginRound, endRound, readRemoteHead, readSourceHead, writeSourceHead } from '../node/source-head.ts';
+import { prepareRunSource, WORKSPACE_SPEC_FILE } from '../node/source.ts';
+import { releaseWorkspace } from '../node/thread-worktree.ts';
+import { threadWorkspaceKey } from '../runner/snapshot.ts';
 import { git, hasGit, scratchRepo } from './git-repo.ts';
 
 const FAKE = join(import.meta.dirname, 'fake-executor.mjs');
@@ -270,4 +273,55 @@ test('机器报的代码现场形状不对：整份报告当没报，不补齐�
 
   const long = 'x'.repeat(2000);
   assert.deepEqual(sourceHeadOf({ kind: 'folder', head: A, problem: long }), { kind: 'folder', head: A, problem: 'x'.repeat(500) }, '机器的话截到能显示的长度');
+});
+
+test('a linked thread worktree records pre/post HEAD and branch from the real worktree cwd (both explicit workDir and workspace-ref fallback)', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const upstream = scratchRepo(t, 'source-head-wt');
+  const base = upstream.commit('init.txt', 'v1\n');
+  const box = m.box('t-wt-head', 'r-wt-head');
+  const key = threadWorkspaceKey('t-wt-head', 's-wt', 0);
+  snapshot(box, { kind: 'repo', url: upstream.dir, binding_key: 's-wt' });
+  writeFileSync(join(box.runDir, 'snapshot', WORKSPACE_SPEC_FILE), JSON.stringify({
+    mode: 'thread_worktree',
+    thread_id: 't-wt-head',
+    binding_key: 's-wt',
+    key,
+    auth_domain: 'project:p-head:owner',
+    generation: 0,
+  }));
+
+  const prepared = await prepareRunSource(box, false);
+  assert.equal(typeof prepared, 'object', `expected worktree prepared, got: ${String(prepared)}`);
+  const { cwd, workspace } = prepared as { cwd: string; workspace?: Awaited<ReturnType<typeof import('../node/thread-worktree.ts').acquireWorkspace>> };
+  assert.ok(workspace, 'worktree lease acquired');
+
+  try {
+    // 1. Explicit real cwd passed (how watch.ts calls beginRound / endRound).
+    const began = beginRound(box, undefined, cwd);
+    assert.equal(began?.dir, cwd);
+    assert.equal(began?.head, base);
+    assert.equal(began?.branch, `tycho/thread/${key}`);
+
+    // Make a new commit inside the worktree cwd.
+    writeFileSync(join(cwd, 'wt-change.txt'), 'committed in worktree\n');
+    assert.equal(git(['add', '-A'], cwd).code, 0);
+    assert.equal(git(['commit', '-qm', 'worktree commit'], cwd).code, 0);
+    const nextHead = git(['rev-parse', 'HEAD'], cwd).out.trim();
+    assert.notEqual(nextHead, base);
+
+    endRound(box, began, undefined, undefined, cwd);
+    const record = readSourceHead(box);
+    assert.equal(record?.kind, 'repo');
+    assert.equal(record?.start, base);
+    assert.equal(record?.head, nextHead);
+    assert.equal(record?.branch, `tycho/thread/${key}`);
+
+    // 2. Fallback without explicit cwd still resolves the worktree via workspace-ref.json!
+    const fallbackBegan = beginRound(box);
+    assert.equal(fallbackBegan?.dir, cwd);
+    assert.equal(fallbackBegan?.head, nextHead);
+  } finally {
+    await releaseWorkspace(workspace, { mode: 'keep' });
+  }
 });

@@ -6,14 +6,17 @@ import { noReviewerText, otherOutText, sameExecutorText, type SameExecutor } fro
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
-import type { CheckSite, Snapshot, SnapshotProjectFileInput, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
+import type { CheckSite, Snapshot, SnapshotProjectFileInput, SnapshotWorkspace, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
 import {
   authorizeNodeExecution,
+  buildSnapshotWorkspace,
   prepareSnapshot,
   eligibleMachines,
   extractProjectFileIds,
   machineAllowed,
   runMachineUid,
+  workspaceAuthDomainOf,
+  workspaceResumeCompatible,
 } from '../runner/snapshot.ts';
 import {
   parseExecutionRequestSnapshot,
@@ -227,6 +230,66 @@ function matchResumableFields(
   return last.session_ref;
 }
 
+function workspaceForRound(
+  task: TaskRow,
+  rounds: readonly RunRow[],
+  source: SnapshotSource | undefined,
+  review: boolean,
+  origin: RequestOrigin,
+): SnapshotWorkspace {
+  if (review || source === undefined || source.kind !== 'repo' || origin === 'external') {
+    return buildSnapshotWorkspace({ taskId: task.id, projectId: task.project_id, source, review, origin });
+  }
+  let prevSameBinding: Snapshot | undefined;
+  for (let i = rounds.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(rounds[i]!.snapshot_json) as Snapshot | null;
+      if (parsed?.source?.kind === 'repo' && parsed.source.binding_key === source.binding_key) {
+        prevSameBinding = parsed;
+        break;
+      }
+    } catch {
+      // Ignore malformed historical snapshots.
+    }
+  }
+  if (prevSameBinding === undefined) {
+    return buildSnapshotWorkspace({
+      taskId: task.id,
+      projectId: task.project_id,
+      source,
+      review: false,
+      origin,
+      legacyCheckout: false,
+      generation: 0,
+    });
+  }
+  if (prevSameBinding.workspace === undefined || prevSameBinding.workspace.mode === 'legacy_checkout') {
+    return buildSnapshotWorkspace({
+      taskId: task.id,
+      projectId: task.project_id,
+      source,
+      review: false,
+      origin,
+      legacyCheckout: true,
+      generation: 0,
+    });
+  }
+  const expectedDomain = workspaceAuthDomainOf(task.project_id, origin);
+  const prevGen = Number.isSafeInteger(prevSameBinding.workspace.generation) && prevSameBinding.workspace.generation >= 0
+    ? prevSameBinding.workspace.generation
+    : 0;
+  const generation = prevSameBinding.workspace.auth_domain === expectedDomain ? prevGen : prevGen + 1;
+  return buildSnapshotWorkspace({
+    taskId: task.id,
+    projectId: task.project_id,
+    source,
+    review: false,
+    origin,
+    legacyCheckout: false,
+    generation,
+  });
+}
+
 function resumableSession(
   rounds: RunRow[],
   login: Login,
@@ -238,14 +301,14 @@ function resumableSession(
   credentialRef: string | null,
   _report: ReturnType<Reported>,
   currentOrigin?: RequestOrigin,
+  currentWorkspace?: SnapshotWorkspace,
 ): string | undefined {
   const last = rounds.at(-1);
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
   let previous: Snapshot;
   try { previous = JSON.parse(last.snapshot_json) as Snapshot; } catch { return undefined; }
   if (!previous) return undefined;
-  const previousOrigin = previous.execution_request?.origin ?? previous.policy?.origin;
-  if (currentOrigin === 'external' || (currentOrigin !== undefined && previousOrigin !== undefined && previousOrigin !== currentOrigin)) {
+  if (!workspaceResumeCompatible(previous, currentWorkspace, currentOrigin)) {
     return undefined;
   }
   const fields: RunResumeFields = {
@@ -401,9 +464,10 @@ export function createDispatcher(options: DispatcherOptions) {
     // only the global skills.
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const executorReport = reportOf(machine, login.executor);
+    const workspace = workspaceForRound(task, rounds, source, independent, origin);
     const sessionRef = independent || origin === 'external' || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
       ? undefined
-      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport, origin);
+      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport, origin, workspace);
     const last = rounds.at(-1);
     const resumedDefinitionChanged = sessionRef !== undefined && last !== undefined && last.task_revision !== task.revision;
     const left = last?.exit_kind;
@@ -505,6 +569,7 @@ export function createDispatcher(options: DispatcherOptions) {
       ...(projectFiles.length > 0 ? { projectFiles } : {}),
       ...(wikiVaults.length > 0 ? { wikiVaults } : {}),
       ...(isolation ? { executionRequest: isolation.executionRequest, isolationProfile: isolation.isolationProfile } : {}),
+      workspace,
     });
   }
 

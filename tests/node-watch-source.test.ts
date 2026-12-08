@@ -18,12 +18,27 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readExit, readLeft } from '../node/runbox.ts';
-import { shownGitWords } from '../node/source.ts';
-import { fillPlaces } from '../node/watch.ts';
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { readExit, readLeft, readNotStarted, readWatchEvidence } from '../node/runbox.ts';
+import { managedRepoRootOf, shownGitWords, WORKSPACE_SPEC_FILE } from '../node/source.ts';
+import { readSourceHead } from '../node/source-head.ts';
+import { inspectWorkspace, safeWorkspaceKey } from '../node/thread-worktree.ts';
+import { fillPlaces, runWatch } from '../node/watch.ts';
+import { threadWorkspaceKey } from '../runner/snapshot.ts';
 import { bindingKey } from '../shared/sources.ts';
 import { git, scratchRepo } from './git-repo.ts';
-import { machine, noGit, run, sourceUrl, withSource } from './node-watch-fixture.ts';
+import { FAKE, machine, noGit, run, sourceUrl, WATCH, withSource } from './node-watch-fixture.ts';
+
+async function untilAsync<T>(read: () => Promise<T | undefined | false | null>, what: string, timeoutMs = 20_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`等不到：${what}`);
+    await sleep(30);
+  }
+}
 test('repo 来源：机器自己 clone 到任务目录里按来源编号命名的目录，Worker 就在那里开工', { skip: noGit }, async (t) => {
   const m = machine(t);
   const repo = scratchRepo(t);
@@ -266,4 +281,213 @@ test('可写 git 轮次结束时在 runDir 写入有界 diff.json，以 startHea
   assert.equal(diff.truncated, false);
   assert.ok(diff.files.some((file) => file.path === 'added.txt' && file.status === 'added'));
   assert.ok(Buffer.byteLength(readFileSync(diffPath, 'utf8'), 'utf8') <= 256 * 1024);
+});
+
+function withWorktreeSpec(
+  box: ReturnType<ReturnType<typeof machine>['box']>,
+  spec: { thread_id: string; binding_key: string; auth_domain: string; generation?: number; key?: string },
+): string {
+  const generation = spec.generation ?? 0;
+  const key = spec.key ?? threadWorkspaceKey(spec.thread_id, spec.binding_key, generation);
+  writeFileSync(
+    join(box.runDir, 'snapshot', WORKSPACE_SPEC_FILE),
+    `${JSON.stringify({
+      mode: 'thread_worktree',
+      thread_id: spec.thread_id,
+      binding_key: spec.binding_key,
+      key,
+      auth_domain: spec.auth_domain,
+      generation,
+    })}\n`,
+  );
+  return key;
+}
+
+test('新可写仓库绑定走受管 clone + thread-worktree：真实 watch PID 持租约、同目录取证 HEAD/diff、轮末 release(keep)、第二轮热复用', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  const base = repo.commit('base.txt', '初始提交\n');
+  const url = sourceUrl(t, repo.dir);
+  const authDomain = 'project:p-wt:owner';
+
+  const box1 = withSource(t, m, 't-wt-1', run.r1, { kind: 'repo', url, binding_key: 's-wt-1' });
+  const key1 = withWorktreeSpec(box1, { thread_id: 't-wt-1', binding_key: 's-wt-1', auth_domain: authDomain });
+  assert.equal(safeWorkspaceKey(key1), key1);
+
+  const waitFile = join(m.dataDir, 'release-r1.flag');
+  const startedTouch = 'r1-work.txt';
+  const child = spawn(
+    process.execPath,
+    [WATCH, `--data=${m.dataDir}`, `--run=tasks/t-wt-1/runs/${run.r1}`, '--round=1', '--', process.execPath, FAKE],
+    {
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, TYCHO_FAKE_TOUCH: startedTouch, TYCHO_FAKE_WAIT_FILE: waitFile },
+    },
+  );
+  const exited = new Promise<number>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => resolve(code ?? -1));
+  });
+
+  const repoRoot = managedRepoRootOf(box1, authDomain, { url });
+  // Wait until Worker has started and written its file inside the real worktree cwd.
+  const live = await untilAsync(async () => {
+    if (!existsSync(join(repoRoot, '.git'))) return null;
+    const state = await inspectWorkspace({ repoRoot, key: key1 }).catch(() => null);
+    if (!state?.exists || !existsSync(join(state.dir, startedTouch))) return null;
+    return state;
+  }, 'worktree created and Worker running in real cwd');
+  assert.equal(live.worktreeOfRepo, true);
+  assert.equal(live.actualBranch, `tycho/thread/${key1}`);
+  const watchEvidence = readWatchEvidence(box1);
+  assert.equal(live.lease?.pid, watchEvidence.pid, '执行租约由真实 watch PID 持有');
+  assert.equal(live.lease?.stale, false);
+  assert.equal(existsSync(join(box1.taskDir, 's-wt-1')), false, '新绑定不落到旧任务目录路径');
+
+  // While r1 holds the lease, a second concurrent start on the SAME workspace key is deterministically refused (WORKSPACE_BUSY).
+  const boxBusy = withSource(t, m, 't-wt-1', run.r2, { kind: 'repo', url, binding_key: 's-wt-1' });
+  withWorktreeSpec(boxBusy, { thread_id: 't-wt-1', binding_key: 's-wt-1', auth_domain: authDomain, key: key1 });
+  const busyCode = await m.start('t-wt-1', run.r2, 1);
+  assert.equal(busyCode, 2, '并发同键启动必须被 WORKSPACE_BUSY 拒绝');
+  assert.equal(readNotStarted(boxBusy)?.not_started_phase, 'source');
+  assert.match(readNotStarted(boxBusy)?.not_started ?? '', /还在生效的执行租约/);
+
+  // Meanwhile, a SECOND thread in the same auth domain can acquire its own isolated worktree concurrently!
+  const boxOther = withSource(t, m, 't-wt-2', run.r3, { kind: 'repo', url, binding_key: 's-wt-1' });
+  const key2 = withWorktreeSpec(boxOther, { thread_id: 't-wt-2', binding_key: 's-wt-1', auth_domain: authDomain });
+  assert.equal(await m.start('t-wt-2', run.r3, 1, { env: { TYCHO_FAKE_TOUCH: 't2-only.txt' } }), 0);
+  const inspected2 = await inspectWorkspace({ repoRoot, key: key2 });
+  assert.equal(inspected2.worktreeOfRepo, true);
+  assert.notEqual(inspected2.dir, live.dir, '同授权域不同线程各自拥有独立 worktree');
+  assert.equal(inspected2.lease, null, 't-wt-2 结束后租约已释放');
+  assert.equal(existsSync(join(inspected2.dir, 't2-only.txt')), true);
+  assert.equal(existsSync(join(live.dir, 't2-only.txt')), false, '线程隔离：t2 文件不污染 t1');
+
+  // Let r1 finish cleanly -> lease released (keep), HEAD & diff recorded in real worktree cwd.
+  writeFileSync(waitFile, 'go\n');
+  assert.equal(await exited, 0);
+  const afterR1 = await inspectWorkspace({ repoRoot, key: key1 });
+  assert.equal(afterR1.lease, null, '轮次正常结束必须 releaseWorkspace(keep) 释放租约');
+  assert.equal(afterR1.exists, true, 'keep 模式保留热工作区');
+  assert.equal(existsSync(join(afterR1.dir, startedTouch)), true, '未提交改动完整保留');
+  const headR1 = readSourceHead(box1);
+  assert.equal(headR1?.kind, 'repo');
+  assert.equal(headR1?.start, base);
+  assert.equal(headR1?.head, base);
+  assert.equal(headR1?.branch, `tycho/thread/${key1}`);
+  const diffR1 = JSON.parse(readFileSync(join(box1.runDir, 'diff.json'), 'utf8')) as {
+    base: string | null;
+    branch: string | null;
+    files: { path: string }[];
+  };
+  assert.equal(diffR1.base, base);
+  assert.equal(diffR1.branch, `tycho/thread/${key1}`);
+  assert.ok(diffR1.files.some((f) => f.path === startedTouch), 'diff.json 从真实 worktree cwd 捕获');
+
+  // Round 2 of t-wt-1 reuses the same hot worktree with uncommitted work intact!
+  const boxR2 = withSource(t, m, 't-wt-1', run.r4, { kind: 'repo', url, binding_key: 's-wt-1' });
+  withWorktreeSpec(boxR2, { thread_id: 't-wt-1', binding_key: 's-wt-1', auth_domain: authDomain, key: key1 });
+  assert.equal(await m.start('t-wt-1', run.r4, 2, { env: { TYCHO_FAKE_TOUCH: 'r2-work.txt' } }), 0);
+  assert.equal(existsSync(join(afterR1.dir, startedTouch)), true);
+  assert.equal(existsSync(join(afterR1.dir, 'r2-work.txt')), true);
+  assert.equal((await inspectWorkspace({ repoRoot, key: key1 })).lease, null);
+});
+
+test('旧线程已有脏 checkout 目录时：即使快照带 workspace.json 也严格沿用旧路径，绝不迁移或破坏未跟踪/脏改动', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  const base = repo.commit('tracked.txt', 'v1\n');
+  const url = sourceUrl(t, repo.dir);
+  const authDomain = 'project:p-legacy:owner';
+
+  // Round 1 (pre-2E-7 legacy snapshot without workspace.json) creates tasks/<task>/<binding_key>
+  const box1 = withSource(t, m, 't-old-dirty', run.r5, { kind: 'repo', url, binding_key: 's-legacy' });
+  assert.equal(await m.start('t-old-dirty', run.r5, 1), 0);
+  const legacyDir = join(box1.taskDir, 's-legacy');
+  writeFileSync(join(legacyDir, 'tracked.txt'), '未提交脏修改\n');
+  writeFileSync(join(legacyDir, 'untracked-wip.txt'), '未跟踪文件\n');
+
+  // Round 2 arrives with workspace.json -> MUST stay in legacyDir and keep all dirty/untracked files!
+  const box2 = withSource(t, m, 't-old-dirty', run.r6, { kind: 'repo', url, binding_key: 's-legacy' });
+  withWorktreeSpec(box2, { thread_id: 't-old-dirty', binding_key: 's-legacy', auth_domain: authDomain });
+  assert.equal(await m.start('t-old-dirty', run.r6, 2, { env: { TYCHO_FAKE_TOUCH: 'round2-in-legacy.txt' } }), 0);
+
+  assert.equal(readFileSync(join(legacyDir, 'tracked.txt'), 'utf8'), '未提交脏修改\n');
+  assert.equal(readFileSync(join(legacyDir, 'untracked-wip.txt'), 'utf8'), '未跟踪文件\n');
+  assert.equal(existsSync(join(legacyDir, 'round2-in-legacy.txt')), true, 'Worker 继续在旧 checkout 目录中运行');
+  assert.equal(git(['-C', legacyDir, 'rev-parse', 'HEAD']).out.trim(), base);
+  assert.equal(existsSync(managedRepoRootOf(box2, authDomain, { url })), false, '绝不新建受管 clone 或迁移旧现场');
+});
+
+test('Worker 执行失败、Worker 启动失败、以及 watch 崩溃后，租约释放或可被下一轮安全接管且保留工作区现场', { skip: noGit }, async (t) => {
+  const m = machine(t);
+  const repo = scratchRepo(t);
+  repo.commit('a.txt', 'hello\n');
+  const url = sourceUrl(t, repo.dir);
+  const authDomain = 'project:p-fail:owner';
+
+  // 1. Worker exits non-zero -> lease MUST be released (keep).
+  const boxFail = withSource(t, m, 't-fail', run.r11, { kind: 'repo', url, binding_key: 's-fail' });
+  const keyFail = withWorktreeSpec(boxFail, { thread_id: 't-fail', binding_key: 's-fail', auth_domain: authDomain });
+  const repoRoot = managedRepoRootOf(boxFail, authDomain, { url });
+  assert.equal(await m.start('t-fail', run.r11, 1, { env: { TYCHO_FAKE_EXIT: '1', TYCHO_FAKE_TOUCH: 'before-fail.txt' } }), 0);
+  assert.equal(readExit(boxFail), 1);
+  const afterFail = await inspectWorkspace({ repoRoot, key: keyFail });
+  assert.equal(afterFail.lease, null, 'Worker 失败退出时必须释放租约');
+  assert.equal(existsSync(join(afterFail.dir, 'before-fail.txt')), true, '工作区文件保留');
+
+  // 2. Worker fails to launch (non-existent executor binary) -> lease MUST be released before exit 2!
+  const boxLaunchFail = withSource(t, m, 't-launch-fail', run.r12, { kind: 'repo', url, binding_key: 's-fail' });
+  const keyLaunch = withWorktreeSpec(boxLaunchFail, { thread_id: 't-launch-fail', binding_key: 's-fail', auth_domain: authDomain });
+  const launchCode = await runWatch({
+    dataDir: m.dataDir,
+    runDir: `tasks/t-launch-fail/runs/${run.r12}`,
+    round: 1,
+    argv: ['definitely-nonexistent-tycho-worker-bin-xyz'],
+    env: {},
+    credentialVariable: null,
+  });
+  assert.equal(launchCode, 2);
+  assert.equal(readNotStarted(boxLaunchFail)?.not_started_phase, 'executor');
+  const afterLaunchFail = await inspectWorkspace({ repoRoot, key: keyLaunch });
+  assert.equal(afterLaunchFail.exists, true);
+  assert.equal(afterLaunchFail.lease, null, 'Worker 启动失败时必须释放租约，不泄漏活跃租约');
+
+  // 3. Watch hard-killed mid-round (SIGKILL) -> dead watch leaves stale lease, next round reclaims & preserves dirty files!
+  const boxCrash = withSource(t, m, 't-crash', run.r20, { kind: 'repo', url, binding_key: 's-fail' });
+  const keyCrash = withWorktreeSpec(boxCrash, { thread_id: 't-crash', binding_key: 's-fail', auth_domain: authDomain });
+  const crashWait = join(m.dataDir, 'never-created.flag');
+  const watchChild = spawn(
+    process.execPath,
+    [WATCH, `--data=${m.dataDir}`, `--run=tasks/t-crash/runs/${run.r20}`, '--round=1', '--', process.execPath, FAKE],
+    {
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, TYCHO_FAKE_TOUCH: 'crash-wip.txt', TYCHO_FAKE_WAIT_FILE: crashWait },
+    },
+  );
+  const crashedState = await untilAsync(async () => {
+    const st = await inspectWorkspace({ repoRoot, key: keyCrash }).catch(() => null);
+    return st?.exists && existsSync(join(st.dir, 'crash-wip.txt')) ? st : null;
+  }, 'watch running before crash');
+  const workerPid = Number(readFileSync(join(crashedState.dir, 'crash-wip.txt'), 'utf8').trim());
+  const watchClosed = new Promise<void>((resolve) => watchChild.once('exit', () => resolve()));
+  watchChild.kill('SIGKILL');
+  await watchClosed;
+  // Also kill the fake worker child so no orphan remains in test cleanup.
+  if (Number.isSafeInteger(workerPid) && workerPid > 0) {
+    try { process.kill(workerPid, 'SIGKILL'); } catch { /* already gone */ }
+  }
+  const staleCheck = await inspectWorkspace({ repoRoot, key: keyCrash });
+  assert.equal(staleCheck.lease?.stale, true, 'watch 崩溃后原租约可被识别为 stale');
+
+  // Round 2 takes over cleanly and preserves crash-wip.txt!
+  const boxRecover = withSource(t, m, 't-crash', run.r21, { kind: 'repo', url, binding_key: 's-fail' });
+  withWorktreeSpec(boxRecover, { thread_id: 't-crash', binding_key: 's-fail', auth_domain: authDomain, key: keyCrash });
+  assert.equal(await m.start('t-crash', run.r21, 2, { env: { TYCHO_FAKE_TOUCH: 'after-crash.txt' } }), 0);
+  const afterRecover = await inspectWorkspace({ repoRoot, key: keyCrash });
+  assert.equal(afterRecover.lease, null);
+  assert.equal(existsSync(join(afterRecover.dir, 'crash-wip.txt')), true, '崩溃前留下的现场不丢失');
+  assert.equal(existsSync(join(afterRecover.dir, 'after-crash.txt')), true);
 });

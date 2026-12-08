@@ -36,7 +36,8 @@
 import type { Ledger } from './ledger.ts';
 
 export interface RetentionOptions {
-  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine'>;
+  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine'>
+    & Partial<Pick<Ledger, 'listActiveRunsMeta'>>;
   // What this host knows of the machines: whether a client is here now, and whether it said
   // it can drop a Task's code copy (service/nodes.ts).
   nodes: { connected(machineId: string): boolean; reportedDropTaskCode(machineId: string): boolean };
@@ -76,15 +77,18 @@ export function createRetention(options: RetentionOptions): Retention {
     options.sweep();
   }
 
-  // One code copy per (Task, machine): every due round of a Task on one machine names the same
-  // directory. Only a machine that is here now and said it can be told is asked, and only
-  // while it is still the machine and node identity the round ran on.
+  // One code copy / managed thread worktree set per (Task, machine): every due round of a Task
+  // on one machine targets the same Task directory and its registered `.workspaces/*.json`.
+  // Only a machine that is here now and said it can be told is asked, and only while it is still
+  // the machine and node identity the round ran on and the Task has no active Run on it.
+  // A refusal from the node (active run, active worktree lease, or workspace identity mismatch)
+  // leaves `code_dropped_at` unset so the next pass retries safely.
   async function dropMachineCopies(at: Date): Promise<void> {
     const groups = new Map<string, { taskId: string; machineId: string; nodeId: string }>();
     for (const due of ledger.retentionDue(at)) {
       if (due.code_dropped_at !== null || due.machine_id === null || due.node_id === null) continue;
       const machine = ledger.getMachine(due.machine_id);
-      if (machine === undefined || machine.nodeId !== due.node_id) continue;
+      if (machine === undefined || machine.leftAt !== undefined || machine.nodeId !== due.node_id) continue;
       if (!nodes.connected(due.machine_id) || !nodes.reportedDropTaskCode(due.machine_id)) continue;
       groups.set(`${due.task_id}\u0000${due.machine_id}\u0000${due.node_id}`, { taskId: due.task_id, machineId: due.machine_id, nodeId: due.node_id });
     }
@@ -92,12 +96,21 @@ export function createRetention(options: RetentionOptions): Retention {
       // A stop or a degraded ledger in the middle of a pass: send nothing more. What was
       // already confirmed and recorded stands.
       if (blocked()) return;
+      // Re-verify machine identity and absence of active runs right before issuing `drop_task_code`,
+      // staying aligned with the node's own active-run / active-lease / workspace-identity gate.
+      const currentMachine = ledger.getMachine(machineId);
+      if (currentMachine === undefined || currentMachine.leftAt !== undefined || currentMachine.nodeId !== nodeId) continue;
+      if (ledger.listActiveRunsMeta?.().some((run) => run.task_id === taskId && run.machine_id === machineId && run.node_id === nodeId)) {
+        options.log(`机器 ${machineId} 上任务 ${taskId} 仍有活跃轮次，跳过代码副本与受管工作区清理，下次再试`);
+        continue;
+      }
       try {
         await channel.dropTaskCode(machineId, `tasks/${taskId}`);
       } catch (err) {
-        // A refusal (a round of it still has processes, the machine cannot say) and a
-        // machine that went away are the same here: nothing is recorded, the next pass asks.
-        options.log(`清理机器 ${machineId} 上任务 ${taskId} 的代码副本没做成，下次再试：${(err as Error).message}`);
+        // A refusal (active run, active worktree lease, workspace identity mismatch, or
+        // unreadable state) and a machine that went away are the same here: nothing is recorded,
+        // and the next pass asks again.
+        options.log(`清理机器 ${machineId} 上任务 ${taskId} 的代码副本/受管工作区没做成，下次再试：${(err as Error).message}`);
         continue;
       }
       try {
