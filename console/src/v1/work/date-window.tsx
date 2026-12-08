@@ -1,3 +1,5 @@
+import { taskRecencyMs } from '@shared/task-semantics.ts';
+import type { Task } from '@/lib/types';
 import { useI18n } from '@/lib/i18n';
 
 export function dateWindow(params: URLSearchParams) {
@@ -10,6 +12,11 @@ export function dateWindow(params: URLSearchParams) {
   const invalidDates = Boolean((from && !Number.isFinite(dateStart)) || (to && !Number.isFinite(dateEnd))
     || (dateStart !== undefined && dateEnd !== undefined && dateStart >= dateEnd));
   return { from, to, dateStart, dateEnd, invalidDates };
+}
+
+export function inDateWindow(task: Task, start?: number, end?: number): boolean {
+  const time = task.summary?.ended_at ? Date.parse(task.summary.ended_at) : taskRecencyMs(task);
+  return !(start !== undefined && time < start || end !== undefined && time >= end);
 }
 
 export function DateFields({ from, to, change }: {

@@ -59,7 +59,8 @@
 // A process that is alive with its stdin closed is fake-claude-no-stdin.ps1 on Windows
 // and fake-claude-no-stdin.sh elsewhere.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -241,6 +242,15 @@ function turn(text) {
     return emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 401, result: `Invalid API key: ${token}` });
   }
   if (text.includes('长回合') || text.includes('不理会')) {
+    // A browser can let this turn finish only after the reader and the image decoder are ready.
+    const release = process.env.FAKE_CLAUDE_RELEASE_TURN;
+    if (release && text.includes('长回合')) {
+      const watcher = watch(dirname(release), (_, name) => {
+        if (name !== basename(release)) return;
+        watcher.close();
+        result('采样图已核对，交接记录已更新。');
+      });
+    }
     delta('开始做');
     waiting = text.includes('长回合');
     ignoring = !waiting;

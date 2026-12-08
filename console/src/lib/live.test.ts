@@ -916,3 +916,45 @@ test('a scoped task change refreshes aggregate and matching ended-task searches 
   f.gather();
   expect(keys.map(key => f.client.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, false, false]);
 });
+
+test('a hard refresh restores a topic draft and a new topic starts empty', () => {
+  const first = fixture();
+  first.live.type('topic one');
+  first.live.addQuote({ source: 'first message', excerpt: 'keep this' });
+  const second = fixture();
+  expect(second.live.getState().draft).toBe('topic one');
+  expect(second.live.getState().quotes[0]?.excerpt).toBe('keep this');
+  second.live.focusOn({ project: 'p1', segment: 's2' });
+  expect(second.live.getState().draft).toBe('');
+  second.live.focusOn({ project: 'p1', segment: 's1' });
+  expect(second.live.getState().draft).toBe('topic one');
+});
+
+test('the pre-segment draft and late uploads belong to the first real topic, including after reload', () => {
+  const { live } = fixture();
+  live.focusOn({ project: 'p-new', lead: 'ops', segment: null });
+  live.type('in the queue');
+  const afterRefresh = fixture().live;
+  const first = { project: 'p-new', lead: 'ops', segment: 's-first' };
+  afterRefresh.focusOn(first, 's-first');
+  expect(afterRefresh.getState().draft).toBe('in the queue');
+  afterRefresh.focusOn({ ...first, segment: 's-next' }, 's-first');
+  afterRefresh.addAttachment({ id: 'late', project_id: 'p-new', name: 'late.md' } as ProjectFileSummary, 'ops', null);
+  expect(afterRefresh.getState().attachments).toEqual([]);
+  afterRefresh.focusOn(first, 's-first');
+  expect(afterRefresh.getState().attachments.map(item => item.id)).toEqual(['late']);
+});
+
+test('a refused send during first segment creation unlocks that topic and restores the original input', async () => {
+  const response = deferred<{ id: string }>();
+  const { live, say } = fixture(call => call.method === 'POST' ? response.promise : undefined);
+  const project = 'first-send';
+  live.focusOn({ project, segment: null });
+  const file = { id: 'proof', project_id: project, name: 'evidence.md' } as ProjectFileSummary;
+  live.addAttachment(file);
+  const sent = say('before first segment');
+  live.focusOn({ project, segment: 'first' }, 'first');
+  response.reject(refusal('unavailable', 503));
+  expect(await sent).toBe(false);
+  expect(live.getState()).toMatchObject({ sending: null, draft: 'before first segment', attachments: [file] });
+});

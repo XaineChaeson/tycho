@@ -257,7 +257,7 @@ export function V1ChatComposer({
         const file = normalizeUploadFile(rawFile);
         try {
           const { file: uploaded } = await uploadProjectFile(agentId, file, { kind: 'upload', draft: true });
-          live.addAttachment(uploaded, leadId);
+          live.addAttachment(uploaded, leadId, currentSegmentId);
           uploadedAny = true;
         } catch (err) {
           errors.push(t('proj.files.uploadFileError', { name: file.name, reason: messageOf(err) }));
@@ -267,8 +267,7 @@ export function V1ChatComposer({
         await client.invalidateQueries({ queryKey: projectFilesQuery(agentId).queryKey });
         if (convertedPasteText !== undefined) setNotice(t('project.pastedAsFile'));
       } else if (convertedPasteText !== undefined) {
-        const current = live.getState().draft;
-        live.type(current ? `${current}\n${convertedPasteText}` : convertedPasteText);
+        live.appendText(agentId, leadId, currentSegmentId, convertedPasteText);
       }
       if (errors.length > 0) setUploadError(errors.join('; '));
     } finally {

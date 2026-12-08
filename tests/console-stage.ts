@@ -58,6 +58,7 @@ const tools = createTools({
 });
 Object.assign(process.env, {
   FAKE_CLAUDE_LOG: join(dataDir, 'fake.log'),
+  ...(process.env.TYCHO_MOBILE_SCROLL_STAGE === '1' ? { FAKE_CLAUDE_RELEASE_TURN: join(dataDir, 'finish-chat') } : {}),
   FAKE_CLAUDE_TOOLS: JSON.stringify(tools.names.map((name) => `mcp__tycho__${name}`)),
 });
 
@@ -108,7 +109,8 @@ try {
 } finally {
   initial.close();
 }
-const capacityMachines = process.env.TYCHO_WAVE3B_STAGE === '1'
+const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
+const capacityMachines = executionStage || process.env.TYCHO_WAVE3B_STAGE === '1'
   ? Array.from({ length: 7 }, (_, i) => testMachine('worker-' + String(i + 1).padStart(2, '0')))
   : [];
 const capacityLogins = capacityMachines.map((machine, i) =>
@@ -121,6 +123,7 @@ seed(dataDir, {
 
 const service = await startService({
   dataDir,
+  ...(process.env.TYCHO_STAGE_CONSOLE_DIST ? { consoleDir: process.env.TYCHO_STAGE_CONSOLE_DIST } : {}),
   claude: [process.execPath, FAKE],
   claudeLogin: {
     commandLine: () => windowsCommandLine([process.execPath, FAKE_LOGIN]),
@@ -349,6 +352,20 @@ try {
     });
   };
 
+  if (wave2 && process.env.TYCHO_MOBILE_SCROLL_STAGE === '1') {
+    const checks = [
+      ['流量切换前的基线', '已对齐旧版本的分位延迟、错误率和采样时段。'],
+      ['首批请求的结果', '第一批请求已经完成，成功率和切换前一致。'],
+      ['回退包的版本', '已核对回退包的校验值，和交接清单登记的版本相符。'],
+      ['当前的延迟分布', '最近一小时有两段并发高峰，检查时请保留各自的时间窗。'],
+      ['还在执行的复核', '两个复核线程仍在等待最后一批观测。可以打开实时线程查看执行位置。'],
+      ['本班交接记录', '采样窗口、版本和待查事项均已登记。下一个值班窗口继续跟踪异常请求。'],
+    ];
+    for (const [index, [subject, answer]] of checks.entries()) {
+      seedSettledChat(wave2.chatId, null, `mobile-shift-${index}`, `请核对${subject}。`, answer!);
+    }
+  }
+
   // Two-level orchestrated team #2: `cluster` (2 active sub-leads + 1 dormant sub-lead).
   const clusterAgentId = ledger.createProject({ name: 'cluster', logins: [ownLogin.id, otherLogin.id] }, USER);
   const clusterOfflineLead = ledger.createLead(clusterAgentId, {
@@ -557,6 +574,7 @@ try {
     const reviewer = capacityLogins[0];
     waterfallProject = ledger.createProject({ name: '发布核验', logins: [ownLogin.id, reviewer.id] }, USER);
     const project = waterfallProject;
+    let releaseId = '';
     const lead = ledger.createLead(project, { name: '兼容性核验', charter: '安装与协议验证' }, USER);
     const times: { id: string; queued: number; start: number; end: number }[] = [];
     ledger.transaction(() => {
@@ -584,6 +602,7 @@ try {
         return { taskId:task.id, runId:run.id, revision:task.revision };
       }
       const release = complete('核对本周发布候选', 0, 2, 36);
+      releaseId = release.taskId;
       const build = complete('构建候选包并登记校验值', 2, 5, 17, release.taskId);
       complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, true);
       complete('验证节点兼容性', 6, 8, 30, release.taskId);
@@ -593,14 +612,41 @@ try {
       mkdirSync(dir, {recursive:true});
       writeFileSync(join(dir,'核验摘要.txt'),report);
       complete('独立复核构建回执',17,21,33,build.taskId,{...build,registration:reg});
+      if (executionStage) {
+        complete('冻结上周审阅基线', -4*1440, -4*1440+1, -4*1440+10);
+        complete('归档昨日演练结果', -1440, -1438, -1432);
+        complete('核对控制台中文与英文词包', 3, 6, 12, release.taskId);
+        complete('比较运行报告与提交清单', 11, 12, 23, build.taskId);
+      }
     });
+    const liveRounds: string[] = [];
+    if (executionStage) {
+      for (const title of ['观察候选版本的错误率', '采集移动端交互轨迹']) {
+        const item = ledger.createTask({ projectId: project, parentId: releaseId, title, goal:title, loginId:ownLogin.id }, USER);
+        ledger.queueTask(item.id, USER);
+        const run = await launched(item.id);
+        liveRounds.push(run.id);
+      }
+    }
     const db = new DatabaseSync(join(dataDir,'ledger.db'));
     try {
       const update = db.prepare('UPDATE run SET created_at=?, started_at=?, ended_at=? WHERE id=?');
       const origin = Date.now() - 40 * 60_000;
       const at = (minute:number) => new Date(origin + minute * 60_000).toISOString();
       for (const item of times) update.run(at(item.queued),at(item.start),at(item.end),item.id);
+      for (const [i,id] of liveRounds.entries()) update.run(at(18+i*7),at(20+i*7),null,id);
     } finally { db.close(); }
+  }
+
+  if (waterfallProject && process.env.TYCHO_SCHEDULE_STAGE === '1') {
+    const projectId = waterfallProject;
+    ledger.transaction(() => {
+      for (const [index, title] of ['核对值班日志', '等候发布确认'].entries()) {
+        const item = ledger.createTask({ projectId, title, goal: title, loginId: ownLogin.id }, USER);
+        ledger.queueTask(item.id, USER);
+        ledger.scheduleWake(item.id, new Date(Date.now() + (index + 1) * 3_600_000), USER, '到值班窗口后再处理');
+      }
+    });
   }
 
   if (wave2) {
@@ -631,6 +677,10 @@ try {
     // The fake Router holds this owner's turn. Send the same read-only tool call it normally
     // makes after the test browser has subscribed, through the real Host HTTP and SSE paths.
     createInterface({ input: process.stdin }).on('line', async (line) => {
+      if (line === 'finish-chat' && process.env.FAKE_CLAUDE_RELEASE_TURN) {
+        writeFileSync(process.env.FAKE_CLAUDE_RELEASE_TURN, '');
+        return;
+      }
       if (line !== 'wave2-step') return;
       const token = service.session.toolTokens().find(key => service.session.projectOfToken(key) === wave2.chatId);
       if (!token) throw new Error('值班回合尚未启动');

@@ -1,6 +1,7 @@
 import { ArrowUp, CornerUpLeft, Loader2, MessageCircleQuestion, Quote, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from '@/components/markdown';
+import { PageScroll } from '@/components/page-scroll';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { Tooltip } from '@/components/ui/menu';
@@ -59,7 +60,6 @@ export function SideAskDrawer({
   const [error, setError] = useState<{ message: string; request: SideAskRequest } | null>(null);
   const [promotedId, setPromotedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
   const requestGenRef = useRef(0);
   const focusTimerRef = useRef<number | undefined>(undefined);
   const promoteTimerRef = useRef<number | undefined>(undefined);
@@ -111,12 +111,6 @@ export function SideAskDrawer({
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
   }, [open, onClose]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [entries, busy]);
 
   if (!open) return null;
 
@@ -231,7 +225,8 @@ export function SideAskDrawer({
         </div>
       ) : null}
 
-      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 text-sm">
+      <PageScroll follow opens="latest" resetKey={`${projectId}:${leadId ?? ''}`} output={entries}
+        contentClassName="flex min-h-full flex-col gap-3 px-3.5 py-3 text-sm">
         {entries.length === 0 ? (
           <p className="my-auto px-2 text-center text-xs text-muted-foreground">{t('sideAsk.empty')}</p>
         ) : (
@@ -278,7 +273,7 @@ export function SideAskDrawer({
             <Button type="button" size="sm" variant="ghost" onClick={() => void submit(error.request)}>{t('sideAsk.retryQuestion')}</Button>
           </p>
         ) : null}
-      </div>
+      </PageScroll>
 
       <form
         className="flex flex-none items-end gap-1.5 border-t border-border bg-background px-2.5 py-2"

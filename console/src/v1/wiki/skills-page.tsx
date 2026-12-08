@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, projectsQuery, skillsQuery, SKILLS } from '@/lib/queries';
-import { useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { SkillDirectoryPanel } from './skill-directory-panel.tsx';
 import { SkillSourcesPanel } from './skill-sources-panel.tsx';
@@ -35,6 +35,7 @@ export function V1SkillsPage() {
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-primary)]">
     <header className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] px-4">
       <button type="button" onClick={mobileNav.openDrawer} aria-label={t('v1.shell.openNav')} className="shell:hidden"><Menu className="size-4" /></button>
+        <MobileQuotaButton />
       <h1 className="text-sm font-semibold">{t('v1b3.wiki.title')}</h1>
       <KnowledgeNav />
     </header>

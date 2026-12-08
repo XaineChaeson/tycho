@@ -179,7 +179,7 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
 
   // An external rule change must arrive through SSE in the scoped settings section.
   await page.goto(`${stage.url}/#/agents/${stage.project}/settings?section=triggers`);
-  const drawer = page.getByRole('region', { name: '自动化与触发器' });
+  const drawer = page.getByRole('region', { name: '定时' });
   await expect(drawer).toBeVisible();
   const created = await page.evaluate(async (projectId) => {
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/triggers`, {

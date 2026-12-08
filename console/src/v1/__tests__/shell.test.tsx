@@ -113,9 +113,10 @@ test('v1 sidebar keeps frequent actions above categorized agents and management 
   expect(globalLinks.map((a) => a.getAttribute('href'))).toEqual([
     '#/dispatch',
     '#/inbox',
+    '#/schedule',
   ]);
   const management = screen.getByRole('navigation', { name: '管理' });
-  expect(within(management).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/wiki', '#/compute', '#/system']);
+  expect(within(management).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/compute', '#/wiki', '#/skills', '#/system']);
   expect(within(management).getByRole('link', { name: /^系统$/ })).toBeInTheDocument();
 
   const agentNav = screen.getByRole('navigation', { name: '智能体' });
@@ -151,8 +152,9 @@ test('legacy `#/v1/*` preview bookmarks and classic bookmarks redirect cleanly w
   const tabNav = screen.getByRole('navigation', { name: '智能体工作区导航' });
   expect(within(tabNav).getAllByRole('link').map((l) => l.textContent?.trim())).toEqual([
     '对话',
-    '工作线',
-    '文件与产物',
+    '线程',
+    '定时',
+    '文件',
     '记忆',
     '设置',
   ]);
@@ -176,7 +178,8 @@ test.each([
   ['#/projects/a1?lead=l2', '#/agents/a1/chat?lead=l2'],
   ['#/projects/a1/wiki', '#/agents/a1/wiki'],
   ['#/projects/a1/collaboration', '#/agents/a1/wiki'],
-  ['#/projects/a1/triggers', '#/agents/a1/settings?section=triggers'],
+  ['#/agents/a1/settings?section=triggers', '#/agents/a1/schedule'],
+  ['#/projects/a1/triggers', '#/agents/a1/schedule'],
   ['#/task/t-1?run=r-9', '#/dispatch?run=r-9&task=t-1'],
   ['#/work/t-2', '#/dispatch?task=t-2'],
   ['#/machines', '#/compute?tab=machines'],
@@ -376,7 +379,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
   //    and clicking parent `ty` preserves `work` tab while clearing `?lead=`.
   await user.click(
-    within(screen.getByRole('navigation', { name: '智能体工作区导航' })).getByRole('link', { name: /^工作线/ }),
+    within(screen.getByRole('navigation', { name: '智能体工作区导航' })).getByRole('link', { name: /^线程/ }),
   );
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-fe'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
@@ -430,14 +433,15 @@ test('SSE changed.domain invalidates only matching domain queries without unnece
 
 test('quota opens in place, restores focus, and links to a specific account while the title tracks navigation', async () => {
   const { user } = open('#/dispatch', baseHandler());
-  const quota = await screen.findByRole('button', { name: /账号额度/ });
+  await screen.findByRole('heading', { name: '派发态势' });
+  const quota = await within(document.querySelector<HTMLElement>('[data-slot="v1-sidebar"]')!).findByRole('button', { name: /账号额度/ });
   await user.click(quota);
   expect(await screen.findByRole('link', { name: 'Primary Claude' })).toHaveAttribute('href', '#/compute?tab=accounts&account=acc-1');
   expect(screen.getByRole('button', { name: '刷新全部额度' })).toBeEnabled();
   await user.keyboard('{Escape}');
   await waitFor(() => expect(quota).toHaveFocus());
   expect(window.location.hash).toBe('#/dispatch');
-  expect(document.title).toContain('派发态势');
+  expect(document.title).toContain('派发');
   await user.click(screen.getByRole('link', { name: /收件箱/ }));
   await waitFor(() => expect(document.title).toContain('收件箱'));
 });

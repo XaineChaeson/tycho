@@ -430,7 +430,7 @@ test('complete image gallery uses filtered catalogue order without another read'
   expect(within(dialog).getByText('2 / 2')).toBeVisible();
   await user.keyboard('{Escape}');
   await waitFor(() => expect(opener).toHaveFocus());
-  await user.click(within(catalog).getByRole('button', { name:'按工作线' }));
+  await user.click(within(catalog).getByRole('button', { name:'按线程' }));
   await user.click((await screen.findAllByRole('button', { name:'全屏缩放' }))[0]!);
   const grouped = await screen.findByRole('dialog', { name:'two.png' });
   await user.keyboard('{ArrowRight}');

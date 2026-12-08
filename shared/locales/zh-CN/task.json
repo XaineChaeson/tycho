@@ -573,7 +573,7 @@
   "tsk.review.newTaskSettings": "新建任务设置",
   "tsk.dispatch.title": "派发设置",
   "tsk.dispatch.tier": "算力档位",
-  "v1.w2.history": "已结束的工作线",
+  "v1.w2.history": "已结束的线程",
   "v1.w2.attention": "待主人处理",
   "v1.w2.active": "进行中",
   "v1.w2.noMatches": "没有匹配的任务",

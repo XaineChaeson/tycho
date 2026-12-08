@@ -7,7 +7,7 @@ import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Message, Task, TurnChanges } from '@/lib/types';
 import { V1Button } from '../primitives.tsx';
-import { useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
 const EMPTY_TASKS = new Map<string, Task>();
@@ -37,6 +37,7 @@ export default function LegacyConversation() {
   return <>
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4">
       <V1Button size="icon" className="shell:hidden" aria-label={t('v1.shell.openNav')} onClick={openDrawer}><Menu aria-hidden="true" /></V1Button>
+        <MobileQuotaButton />
       <h1 className="text-sm font-semibold">{t('project.legacyRecord')}</h1>
       {project && <Link to={`/agents/${encodeURIComponent(project)}/chat`} className="ml-auto text-xs underline">{t('v1.project.tabChat')}</Link>}
     </header>

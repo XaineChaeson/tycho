@@ -32,7 +32,7 @@ test('mobile Wiki dedicates the reading surface to the page and keeps directory 
       headers: { Origin: stage.url },
       data: {
         path: note.page_id + '.md', rationale: '记下本周交班顺序',
-        new_content: '# 值班交接约定\n\n交班前核对本轮交付、待确认通知与回退记录。接班人从工作线继续跟进。\n\n## 每次交班\n\n1. 先核实上线窗口与负责人的可用时间。\n2. 把仍需人工核实的通知留在收件箱。\n3. 在工作线附上本轮核验记录。',
+        new_content: '# 值班交接约定\n\n交班前核对本轮交付、待确认通知与回退记录。接班人从线程继续跟进。\n\n## 每次交班\n\n1. 先核实上线窗口与负责人的可用时间。\n2. 把仍需人工核实的通知留在收件箱。\n3. 在线程附上本轮核验记录。',
       },
     });
     expect(added.ok(), await added.text()).toBe(true);

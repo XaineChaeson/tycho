@@ -315,7 +315,7 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
     expect(sent?.body).toMatchObject({ project_id: 'p-ty', lead_id: 'lead-infra', text: '只在此分管派发' });
     expect(sent?.body).not.toHaveProperty('task_intent');
   });
-  expect(within(document.querySelector<HTMLElement>('[data-slot=v1-topbar]')!).getByRole('link', { name: /^工作线/ })).toHaveAttribute('href', '#/agents/p-ty/work?lead=lead-infra');
+  expect(within(document.querySelector<HTMLElement>('[data-slot=v1-topbar]')!).getByRole('link', { name: /^线程/ })).toHaveAttribute('href', '#/agents/p-ty/work?lead=lead-infra');
 });
 
 test('Agent Chat renders Wave 2E sub-lead paused badge/banner and circuit breaker notice', async () => {
@@ -518,7 +518,7 @@ test('Markdown-only file references follow reading order and exclude uncited pro
   const messages = [inbound, { ...inbound, id: 'b', direction: 'out', external_id: 'reply:a', final: 1, text }];
   const { user } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], messages, call => {
     if (call.path === '/api/projects/reader/files') return {
-      files: [noteAttachment, { ...noteAttachment, id: 'other', name: '别的工作线.md' }, imageAttachment],
+      files: [noteAttachment, { ...noteAttachment, id: 'other', name: '别的线程.md' }, imageAttachment],
     };
   }));
   const trigger = await screen.findByRole('button', { name: '核对文档' });

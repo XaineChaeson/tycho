@@ -8,7 +8,7 @@
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock, Gauge, List, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
@@ -21,20 +21,22 @@ import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery,
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { isUncertainDelivery } from '../inbox/inbox-model.ts';
-import { moveTabFocus, V1Button, V1ResizeHandle } from '../primitives.tsx';
+import { V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
-import { useV1MobileNav } from '../shell.tsx';
-import { V1TimelinePanel } from '../timeline/index.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { executionView, ViewSwitch } from '../timeline/view-switch';
+import { DispatchGraph } from '../timeline/dispatch-graph';
+import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
+import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { TaskDetailPane } from '../task-detail-pane';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
-import { dateWindow, DateFields } from '../work/date-window';
+import { dateWindow, DateFields, inDateWindow } from '../work/date-window';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
-type DispatchViewMode = 'list' | 'timeline';
 
 const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
 const QUOTA_MATRIX_OPEN_KEY = 'tycho.v1.quotaMatrixOpen';
@@ -86,7 +88,6 @@ export default function V1DispatchPage() {
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const editingKeyword = useRef(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
   const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
   const [maximized, setMaximized] = useState(false);
@@ -94,7 +95,7 @@ export default function V1DispatchPage() {
 
   const selectedTaskId = params.get('task') || null;
   const rawView = params.get('view');
-  const viewMode: DispatchViewMode = rawView === 'timeline' ? 'timeline' : 'list';
+  const viewMode = executionView(rawView);
   const statusFilter = (params.get('status') as DispatchStatusFilter | null) ?? 'all';
   // Canonical `?agent=` with seamless fallback to legacy `?project=`.
   const agentFilter = params.get('agent') ?? params.get('project') ?? '';
@@ -105,11 +106,6 @@ export default function V1DispatchPage() {
   const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
   const hasFilterQuery = Boolean(from || to || agentFilter || executorFilter || machineFilter || searchText.trim());
   const historyOpen = params.get('history') === '1';
-  const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
-  useEffect(() => {
-    if (hasFilterQuery) setFilterBarOpen(true);
-  }, [hasFilterQuery]);
-
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
   useEffect(() => {
     const el = workspaceRef.current;
@@ -127,7 +123,7 @@ export default function V1DispatchPage() {
     if (!selectedTaskId) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], [role="dialog"][data-state="open"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
@@ -162,7 +158,7 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
-  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery || viewMode === 'timeline'), dateStart, dateEnd);
+  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery || viewMode !== 'list'), dateStart, dateEnd);
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
@@ -270,8 +266,7 @@ export default function V1DispatchPage() {
   const filteredTasks = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     return allTasks.filter((task) => {
-      const time = task.summary?.ended_at ? Date.parse(task.summary.ended_at) : taskRecencyMs(task);
-      if ((dateStart !== undefined && time < dateStart) || (dateEnd !== undefined && time >= dateEnd)) return false;
+      if (viewMode !== 'timeline' && !inDateWindow(task,dateStart,dateEnd)) return false;
       if (statusFilter === 'running' && task.state !== 'running') return false;
       if (statusFilter === 'queued' && task.state !== 'queued') return false;
       if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
@@ -289,10 +284,11 @@ export default function V1DispatchPage() {
       }
       return true;
     });
-  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, dateStart, dateEnd]);
+  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, dateStart, dateEnd, viewMode]);
 
   const filterKey = `${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
-  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, viewMode === 'list');
+  const complete = !tasksError && !overviewError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
 
   function updateParam(key: string, value: string | null, replace = true): void {
     const next = new URLSearchParams(params);
@@ -337,16 +333,6 @@ export default function V1DispatchPage() {
     });
   }
 
-  function toggleFilterBar(): void {
-    setFilterBarOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        window.requestAnimationFrame(() => searchInputRef.current?.focus());
-      }
-      return next;
-    });
-  }
-
   // Clamp effective right inspector width so center column strictly satisfies >= 420px.
   const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, workspaceWidth - MIN_CENTER_WIDTH);
   const effectiveInspectorWidth = Math.min(
@@ -369,14 +355,15 @@ export default function V1DispatchPage() {
       {/* Center Primary Column: owns Layer 1 (48px) + Layer 2 (32px) + 85%+ Live Task Stream */}
       <div
         data-slot="v1-dispatch-center"
-        className="@container/dispatch relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
+        style={{containerType:"inline-size",containerName:"dispatch"}}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
         {/* Layer 1: Unified 48px (`h-12`) Top Bar aligned flush with left sidebar & right inspector */}
         <header
           data-slot="v1-topbar"
-          className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+          className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 @min-[640px]/dispatch:gap-3 @min-[640px]/dispatch:px-4"
         >
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-1 @min-[640px]/dispatch:gap-3">
             <button
               type="button"
               onClick={mobileNav.openDrawer}
@@ -386,6 +373,7 @@ export default function V1DispatchPage() {
               <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
             </button>
 
+            <MobileQuotaButton />
             <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
               {t('v1.dispatch.title')}
             </h1>
@@ -404,53 +392,17 @@ export default function V1DispatchPage() {
 
           {/* Right cluster: List/Timeline segmented toggle + compact Filter trigger + Quota matrix trigger */}
           <div className="flex flex-none items-center gap-1.5">
-            <div
-              role="tablist" onKeyDown={moveTabFocus}
-              aria-label={t('v1.dispatch.viewSwitchAria')}
-              className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
-            >
-              <button
-                type="button"
-                role="tab" tabIndex={viewMode === 'list' ? 0 : -1}
-                aria-selected={viewMode === 'list'}
-                onClick={() => updateParam('view', null)}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                  viewMode === 'list'
-                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                <List className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span className="sr-only sm:not-sr-only">{t('v1.dispatch.viewList')}</span>
-              </button>
+            <ViewSwitch value={viewMode} compact onChange={view => updateParam('view', view)} />
 
-              <button
-                type="button"
-                role="tab" tabIndex={viewMode === 'timeline' ? 0 : -1}
-                aria-selected={viewMode === 'timeline'}
-                onClick={() => updateParam('view', 'timeline')}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                  viewMode === 'timeline'
-                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                <Clock className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                <span className="sr-only sm:not-sr-only">{t('v1.dispatch.viewTimeline')}</span>
-              </button>
-            </div>
-
+            <Sheet>
+              <SheetTrigger asChild>
             <button
               type="button"
-              aria-expanded={filterBarOpen}
               aria-label={t('v1.dispatch.filterToggleAria')}
               title={t('v1.dispatch.filterToggleAria')}
-              onClick={toggleFilterBar}
               className={cn(
                 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                filterBarOpen || activeFilterCount > 0
+                activeFilterCount > 0
                   ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
                   : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
               )}
@@ -463,61 +415,19 @@ export default function V1DispatchPage() {
                 </span>
               ) : null}
             </button>
-
-            <button
-              type="button"
-              aria-expanded={quotaMatrixOpen}
-              aria-label={t('v1.dispatch.quotaSummaryTrigger')}
-              title={quotaMatrixOpen ? t('v1.dispatch.quotaCollapse') : t('v1.dispatch.quotaExpand')}
-              onClick={toggleQuotaMatrix}
-              className={cn(
-                'inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                quotaMatrixOpen
-                  ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
-                  : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-              )}
-            >
-              <Gauge className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              <span className="hidden @min-[1000px]/dispatch:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Layer 2: 32px Single-Row Collapsible Quota Summary Ribbon (default collapsed) */}
-        <QuotaSlotHeatmap
-          accountsPage={accountsPage}
-          quotaPage={quotaPage}
-          warnPercent={warnPercent}
-          activeRunsByLogin={activeRunsByLogin}
-          open={quotaMatrixOpen}
-          onToggleOpen={toggleQuotaMatrix}
-        />
-
-        {(overviewError || tasksError) ? (
-          <div
-            role="alert"
-            className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
-          >
-            <span>{listing && tasksError || overview && overviewError ? t('v1.w2.stale', { reason: messageOf(overviewError ?? tasksError) }) : messageOf(overviewError ?? tasksError)}</span>
-          </div>
-        ) : null}
-
-        {/* On-Demand Compact Filter Row (collapsed by default so default top chrome stays strictly 80px) */}
-        {pause.error && <p role="alert" className="px-4 text-xs">{messageOf(pause.error)}</p>}
-        {service?.dispatch?.paused && <p role="status" className="border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs">{t('w3.paused', { count: metrics.running })}</p>}
-        {filterBarOpen ? (
+              </SheetTrigger>
+              <SheetContent title={t('v1.dispatch.filterToggle')} className="sm:max-w-sm">
           <div
             data-slot="v1-dispatch-filters"
-            className="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5"
+            className="grid gap-4"
           >
-            <div className="relative min-w-[180px] max-w-xs flex-1">
+            <div className="relative">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
                 strokeWidth={1.65}
                 aria-hidden="true"
               />
               <input
-                ref={searchInputRef}
                 type="search"
                 value={searchText}
                 onFocus={() => { editingKeyword.current = false; }}
@@ -532,6 +442,7 @@ export default function V1DispatchPage() {
               />
             </div>
 
+            {viewMode === 'timeline' && <PhaseLegend />}
             <DateFields from={from} to={to} change={updateParam} />
             <select
               aria-label={t('v1.dispatch.filterProjectAll')}
@@ -576,8 +487,51 @@ export default function V1DispatchPage() {
               </V1Button>
             ) : null}
           </div>
+
+              </SheetContent>
+            </Sheet>
+
+            <button
+              type="button"
+              aria-expanded={quotaMatrixOpen}
+              aria-label={t('v1.dispatch.quotaSummaryTrigger')}
+              title={quotaMatrixOpen ? t('v1.dispatch.quotaCollapse') : t('v1.dispatch.quotaExpand')}
+              onClick={toggleQuotaMatrix}
+              className={cn(
+                'inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
+                quotaMatrixOpen
+                  ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                  : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+              )}
+            >
+              <Gauge className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+              <span className="hidden @min-[1000px]/dispatch:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Layer 2: 32px Single-Row Collapsible Quota Summary Ribbon (default collapsed) */}
+        <QuotaSlotHeatmap
+          accountsPage={accountsPage}
+          quotaPage={quotaPage}
+          warnPercent={warnPercent}
+          activeRunsByLogin={activeRunsByLogin}
+          open={quotaMatrixOpen}
+          onToggleOpen={toggleQuotaMatrix}
+        />
+
+        {(overviewError || tasksError) ? (
+          <div
+            role="alert"
+            className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
+          >
+            <span>{listing && tasksError || overview && overviewError ? t('v1.w2.stale', { reason: messageOf(overviewError ?? tasksError) }) : messageOf(overviewError ?? tasksError)}</span>
+          </div>
         ) : null}
 
+        {/* On-Demand Compact Filter Row (collapsed by default so default top chrome stays strictly 80px) */}
+        {pause.error && <p role="alert" className="px-4 text-xs">{messageOf(pause.error)}</p>}
+        {service?.dispatch?.paused && <p role="status" className="border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs">{t('w3.paused', { count: metrics.running })}</p>}
         {/* Trigger.dev non-jumping live arrival pill */}
         {pendingNewCount > 0 ? (
           <div className="pointer-events-none sticky top-2 z-20 flex justify-center px-4 pt-2">
@@ -595,16 +549,16 @@ export default function V1DispatchPage() {
         {/* Live Task Stream (occupies 85%+ of viewport height at 1440x900) */}
         <EndedPageStatus history={history} />
         {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && !history.query.isFetching && activeFilterCount > 0 ? (
+          : !visibleTasks.length && complete && activeFilterCount > 0 ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
+          ) : viewMode === 'graph' ? (
+            <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => updateParam('task', id)} />
           ) : viewMode === 'timeline' ? (
-          <V1TimelinePanel
+          <V1TimelinePanel scope="global" complete={complete}
             fromMs={dateStart}
             toMs={dateEnd}
             tasks={visibleTasks}
             agentById={agentById}
-
-
             selectedTaskId={selectedTaskId}
             onSelectTask={(taskId, runId) => {
               const next = new URLSearchParams(params);
@@ -615,7 +569,7 @@ export default function V1DispatchPage() {
           />
         ) : (
           <>
-          {listTasks.length > 0 || historyCount === 0 ? <DispatchTaskList
+          {listTasks.length > 0 || historyCount === 0 && complete ? <DispatchTaskList
             tasks={listTasks}
             allTasks={visibleTasks}
             agentById={agentById}

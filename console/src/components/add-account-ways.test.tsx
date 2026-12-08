@@ -63,7 +63,7 @@ async function page(handler: (call: Call) => unknown = () => undefined) {
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
-  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('heading', { level: 1, name: '账号与机器' });
   await screen.findByRole('row', { name: /gpu/ });
   return p;
 }
@@ -208,7 +208,7 @@ async function machinesPage(handler: (call: Call) => unknown = () => undefined) 
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
-  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('heading', { level: 1, name: '账号与机器' });
   return p;
 }
 

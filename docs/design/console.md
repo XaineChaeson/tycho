@@ -6,22 +6,23 @@
 
 ## 一句话
 
-主人打开控制台（Console v1.0.0，默认 `/` 直达 `#/dispatch`）是为了三件事：看全局派发态势与推进中的任务、在待办信箱当场拍板、以及与任意智能体（直连单层个人助手或带分管的双层团队）对话与协作。侧栏顶部仅放派发态势与收件箱。记忆库、算力与模型、系统固定在智能体列表下方；侧栏物理切分全局指挥与智能体树，全站拉通 `48px` 水平基准线，界面采用纯无彩色表面（深 `#171717` / 浅 `#FFFFFF`）与反相墨色主操作，**状态色只表达状态**。
+主人打开控制台（Console v1.0.0，默认 `/` 直达 `#/dispatch`）是为了三件事：看全局派发态势与推进中的任务、在待办信箱当场拍板、以及与任意智能体（直连单层个人助手或带分管的双层团队）对话与协作。侧栏顶部依次是派发、收件箱、定时。中间列出智能体，底部是账号与机器、记忆库、技能、系统。手机顶栏直接打开账号额度。
 
 ## 页面与地址
 
 | 位置 | 地址 | 放什么 |
 |---|---|---|
-| 默认入口 / 派发态势 | `/`、`/dispatch` | 打开 `/` 即进入全局派发态势中心（`data-ui="v1"`）：`48px` 统一顶栏、默认折叠的 `32px` 单行额度摘要带、可展开子任务的列表、按轮次分段的执行时间线、按需滑出的任务检视器（含 `dispatch-diagnostics` 派发预测与已登记轮次），以及在配置了 Wave 3B 弹性算力池时克制呈现的休眠/唤醒状态提示（未配置或全静默时零额外噪声）。 |
+| 默认入口 / 派发态势 | `/`、`/dispatch` | 打开 `/` 即进入全局派发态势中心（`data-ui="v1"`）：`48px` 统一顶栏、默认折叠的 `32px` 单行额度摘要带、派发图、按轮分段的泳道时间线和紧凑列表、按需滑出的任务检视器（含 `dispatch-diagnostics` 派发预测与已登记轮次），以及在配置了 Wave 3B 弹性算力池时克制呈现的休眠/唤醒状态提示（未配置或全静默时零额外噪声）。 |
+| 定时 | `/schedule` | 按下一次本地触发时间查看所有可见智能体的规则与预约唤醒，进入所属智能体管理。 |
 | 旧对话 | `/legacy` | 按智能体只读查阅未分段的历史消息。 |
 | 待办信箱 | `/inbox` | 汇总全部等主人拍板的问题、待验收交付与通知，支持当场答复与验收。 |
 | 资料库 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）。 |
 | 技能目录 | `/skills` | 查找技能、调整生效范围、维护和同步 Git 技能源。 |
-| 算力与模型 | `/compute` | 「账号与调度」可查看每个登录成员的状态和设置并调整使用顺序。「机器与算力池」支持 `?machine=` 和 `?pool=` 定位。「历史用量与性能」可从 `/usage` 直达，按账号或智能体查看消耗、耗时和交付质量。 |
+| 账号与机器 | `/compute` | 「账号与调度」可查看每个登录成员的状态和设置并调整使用顺序。「机器与算力池」支持 `?machine=` 和 `?pool=` 定位。「历史用量与性能」可从 `/usage` 直达，按账号或智能体查看消耗、耗时和交付质量。 |
 | 系统 | `/system` | 健康与更新、连接与渠道、设备与安全、高级系统参数。主人在 `/system/security` 输入新设备出示的六位码，核对设备并选择期限。高级参数支持 `?setting=<key>` 定位。 |
-| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时工作线）、工作列表与执行时间线（`?view=timeline`）、三栏并排文件与产物工作台（`256px` 左目录、`74ch` 编辑级正文阅读排版与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（基础信息、代码源与远端目录浏览、分管、自动化与触发器、权限与机器/账号范围）。 |
+| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/schedule`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时线程）、线程（派发图、泳道时间线、列表）、定时（24 小时时刻带、规则和预约唤醒）、三栏并排文件与产物工作台（`256px` 左目录、`74ch` 编辑级正文阅读排版与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（基础信息、代码源与远端目录浏览、分管、定时入口、权限与机器/账号范围）。 |
 
-旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` → `settings?section=triggers`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
+旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` 和 `settings?section=triggers` → `schedule`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
 
 服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）可继续使用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`，由上述兼容路由无缝落到对应新视图。改地址要同时核对 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
 
@@ -141,7 +142,7 @@
 
 - **一个信号，带它落在哪。** 账本每提交一个带审计记录的事务（或写了页面要显示、而且确实变了的学到的状态：登录的额度数字和歇息、模型清单、用量），服务在一个操作结束后在事件流上发一条 `changed`；额度读取结束（不论读到没有）、总控停摆和重启结束也发。帧里只有这次提交碰到的域名（`domains`）和它落在哪个项目/分管（`project_id`、`lead_id`），没有变更正文；服务端在 200 毫秒的窗口里把域名取并集，只有窗口里每一笔都落在同一个项目/分管时才收窄作用域，说不清或不认识的一律退回空对象（整刷），绝不漏推。控制台在 `lib/live.ts` 一处收它，攒 100 毫秒，然后让所有在屏的查询重读、不在屏的标成过期（下次显示时重读）；作用域收窄时只重读它名下的域。页面和别的代码不另发重读，也不另开刷新机制。机器每次连回来写的“上次听到”、一轮的进度这类频繁的学到的状态不发，否则每个打开的控制台都会被叫醒。
 - **主会话的每一步都实时可见（零迁移）。** 总控和分管每调用一个工具，服务在写完 `router_call` 的开始行和结束行后各广播一条 `router_step`（`id` 就是 `router_call.id`，`input` 复用账本已脱敏且截到 4 KB 的请求，绝不带结果正文；开始帧附带这一回合的步数 `turn_count`，结束帧按 `result_state` 标 `isError`）。步骤不写 `change` 表，所以“这一回合什么都没提交”的自动重试判定不变。一次读取的 `changes` 里同时带这一回合的步骤摘要（只有步数、首末时间），**有步骤但没有 change 的回合也在里面**，没有调用的回合不带这个键。断线错过一帧不影响事实：下一份快照就带着它。
-- **列表与详情各读各的（都是可选参数，不带就与原来逐字节一致）。** 侧栏读 `GET /api/projects?view=sidebar`（只有位置、归档态和活跃/待办计数，不读删除影响面）；工作线胶囊读 `GET /api/tasks?top=1&view=summary`（可按 `project`/`lead` 收窄）；切分管前读 `GET /api/projects/:id/conversation?meta_only=1`（只要分段元数据，不拉这一页正文）；文件抽屉读 `GET /api/projects/:id/file-catalog`，它顺带返回同口径的 `ephemeral_count`，页面不必再偷拉一页来数临时文件。
+- **列表与详情各读各的（都是可选参数，不带就与原来逐字节一致）。** 侧栏读 `GET /api/projects?view=sidebar`（只有位置、归档态和活跃/待办计数，不读删除影响面）；线程胶囊读 `GET /api/tasks?top=1&view=summary`（可按 `project`/`lead` 收窄）；切分管前读 `GET /api/projects/:id/conversation?meta_only=1`（只要分段元数据，不拉这一页正文）；文件抽屉读 `GET /api/projects/:id/file-catalog`，它顺带返回同口径的 `ephemeral_count`，页面不必再偷拉一页来数临时文件。
 - **15 秒的钟只兜账本以外的东西**：机器连着没有、自检、服务自己的状态、设置页上总控此刻的状态、任务为什么在排队（看此刻连着哪些机器）、项目代码目录在哪个分支（读磁盘）、总览上一轮正在做什么、放行请求、控制台会话、触发器的拒收计数（不写审计）。其余查询没有 `refetchInterval`。登录窗口自己的 1 秒轮询是那次登录会话的状态，不算在内。
 - **重读不清空。** 查询重读时页面照旧显示上次的答复，回来后原地换上；骨架（`components/ui/skeleton`）只在第一次读、还什么都没有时出现，并占住它要替换的内容的高度。
 - **换对象不露出别的对象。** 对话按“项目 + 段”各留一份：回到读过的那段，先显示上次读到的，后台再读，读回来的整份替换它；没读过的显示骨架，绝不在乙项目的标题下露出甲项目的消息或总览时读到的消息。项目的排队消息有了第一段，还是同一段对话，不闪骨架。一段对话和每个请求提交了什么是同一次读取（`/api/messages` 的 `changes`），不按回合一条条问。历史接口与 SSE `message` 推送共用服务端从最新已确认 `message.take` 派生的 `turn_message_id`（`received`、`unverified`、退队或缺少记录的老数据为 `null`）；控制台保持入站消息与审批卡原位，把回复与任务胶囊锚定在当前页最后一条已确认可见输入之后，分页缺锚（主消息滑出窗口、从属消息仍在页内）时一并读取并保留主消息的 `changes`，页内无可见成员的孤立回复保留原位并按回复 ID 去重。

@@ -107,7 +107,7 @@ function syncTaskDrafts(map: ReadonlyMap<string, string>): void {
 }
 
 const focusKey = (focus: Focus): string => `${focus.project}/${focus.lead ?? 'root'}/${focus.segment ?? ''}`;
-const scopeDraftKey = (project: string, lead?: string | null): string => (lead ? `${project}::${lead}` : project);
+const scopeDraftKey = (project: string, lead: string | null = null, segment: string | null = null): string => JSON.stringify([project, lead, segment]);
 
 // The conversation in view (docs/design/project-sessions.md §1): a project's segment (root or
 // a specific Domain Lead), or the scope's queue before it has one.
@@ -169,7 +169,11 @@ interface Round {
   lastFrameAt: number;
 }
 
+type ChatDraft = Pick<LiveState, 'draft' | 'attachments' | 'references' | 'quotes'>;
+const emptyDraft: ChatDraft = { draft: '', attachments: [], references: [], quotes: [] };
+
 interface PendingSend {
+  original: ChatDraft;
   project: string;
   lead: string | null;
   segment: string | null;
@@ -221,10 +225,66 @@ export function createLive({
   // Goes up on every start and stop: what an earlier run still has under way is dropped.
   let run = 0;
   // What was typed to each project's Router and not sent, while another one is in view.
-  const drafts = new Map<string, string>();
-  const draftAttachments = new Map<string, ProjectFileSummary[]>();
-  const draftReferences = new Map<string, ComposerReference[]>();
-  const draftQuotes = new Map<string, ComposerQuote[]>();
+  const drafts = new Map<string, ChatDraft>();
+  // A queue and its first ledger segment identify the same draft, including in-flight uploads.
+  const firstSegments = new Map<string, string>();
+  const focusDraftKey = (focus: Focus): string => {
+    const queue = scopeDraftKey(focus.project, focus.lead ?? null);
+    return focus.segment === firstSegments.get(queue) ? queue : scopeDraftKey(focus.project, focus.lead ?? null, focus.segment);
+  };
+  const lastSegment = new Map<string, string | null>();
+
+  function readDraft(key: string): ChatDraft {
+    const cached = drafts.get(key);
+    if (cached) return cached;
+    try {
+      const value = JSON.parse(sessionStorage.getItem('tycho.chatDraft.' + key) ?? 'null') as ChatDraft | null;
+      if (value && typeof value.draft === 'string' && Array.isArray(value.attachments) && Array.isArray(value.quotes) && Array.isArray(value.references)) {
+        drafts.set(key, value);
+        return value;
+      }
+    } catch { /* Storage may be unavailable in private tabs. */ }
+    return emptyDraft;
+  }
+
+  function combineDrafts(first: ChatDraft, next: ChatDraft): ChatDraft {
+    function unique<T>(items: readonly T[], id: (item: T) => string, limit: number) {
+      return [...new Map(items.map(item => [id(item), item])).values()].slice(0, limit);
+    }
+    return {
+      draft: [first.draft, next.draft].filter(Boolean).join('\n'),
+      attachments: unique([...first.attachments, ...next.attachments], item => item.id, MAX_ATTACHMENTS),
+      references: unique([...first.references, ...next.references], composerReferenceKey, MAX_MESSAGE_REFERENCES),
+      quotes: unique([...first.quotes, ...next.quotes], item => item.id, MAX_COMPOSER_QUOTES),
+    };
+  }
+
+  function storeDraft(key: string, value: ChatDraft): void {
+    drafts.set(key, value);
+    const pending = pendingSends.get(key);
+    const recovery = pending ? combineDrafts(pending.original, value) : value;
+    const storageKey = 'tycho.chatDraft.' + key;
+    try {
+      if (recovery.draft || recovery.attachments.length || recovery.references.length || recovery.quotes.length) {
+        sessionStorage.setItem(storageKey, JSON.stringify(recovery));
+      } else sessionStorage.removeItem(storageKey);
+    } catch { /* Keep the live draft when browser storage is full or unavailable. */ }
+  }
+
+  function targetKey(project: string, lead: string | null, segment?: string | null): string {
+    const focused = state.focus?.project === project && (state.focus.lead ?? null) === lead;
+    const target = segment === undefined ? (focused ? state.focus?.segment : lastSegment.get(scopeDraftKey(project, lead))) : segment;
+    return focusDraftKey({ project, lead, segment: target ?? null });
+  }
+
+  function changeDraft(patch: Partial<ChatDraft>, key = state.focus && focusDraftKey(state.focus)): void {
+    const focused = state.focus && focusDraftKey(state.focus) === key;
+    if (key) {
+      storeDraft(key, { ...readDraft(key), ...patch });
+      refusals.delete(key);
+    }
+    if (!key || focused) set({ ...patch, refused: null });
+  }
   let nextQuoteSeq = 0;
   // What was typed & quoted into each task's follow-up/interjection composer, with revision
   // tracking so a late send ack never clears newer unsent edits.
@@ -262,14 +322,7 @@ export function createLive({
 
   const pendingForFocus = (focus: Focus | null): PendingSend | undefined => {
     if (!focus) return undefined;
-    const key = scopeDraftKey(focus.project, focus.lead ?? null);
-    const pending = pendingSends.get(key);
-    if (!pending) return undefined;
-    // Match exact segment, or a project/lead queue that just created its first segment.
-    if (pending.segment === null || focus.segment === null || pending.segment === focus.segment) {
-      return pending;
-    }
-    return undefined;
+    return pendingSends.get(focusDraftKey(focus));
   };
 
   const bumpTaskDraftRevision = (taskId: string): number => {
@@ -423,6 +476,7 @@ export function createLive({
       if (!confirmed) continue;
       pending.confirmed = true;
       pendingSends.delete(key);
+      storeDraft(key, readDraft(key));
       rememberAcknowledged(confirmed);
     }
     if (pendingForFocus(state.focus) !== visible) return sendingState();
@@ -658,167 +712,66 @@ export function createLive({
 
     // What is typed to the Router. Typing over a text that came back lets its reason go.
     type(text: string): void {
-      if (state.focus) {
-        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        drafts.set(key, text);
-        refusals.delete(key);
-      }
-      set({ draft: text, refused: null });
+      changeDraft({ draft: text });
     },
 
-    addAttachment(file: ProjectFileSummary, lead?: string | null): void {
-      const projectId = file.project_id || state.focus?.project;
-      if (!projectId) {
-        if (state.attachments.some((existing) => existing.id === file.id)) return;
-        if (state.attachments.length >= MAX_ATTACHMENTS) return;
-        set({ attachments: [...state.attachments, file], refused: null });
-        return;
-      }
-      const targetLead = lead === undefined ? (state.focus?.project === projectId ? state.focus.lead ?? null : null) : lead;
-      const key = scopeDraftKey(projectId, targetLead);
-      const isFocused = state.focus?.project === projectId && (state.focus.lead ?? null) === targetLead;
-      const current = isFocused ? state.attachments : (draftAttachments.get(key) ?? []);
-      if (current.some((existing) => existing.id === file.id)) return;
-      if (current.length >= MAX_ATTACHMENTS) return;
-      const next = [...current, file];
-      draftAttachments.set(key, next);
-      refusals.delete(key);
-      if (isFocused) {
-        set({ attachments: next, refused: null });
-      }
+    addAttachment(file: ProjectFileSummary, lead?: string | null, segment?: string | null): void {
+      const project = file.project_id || state.focus?.project;
+      const key = project ? targetKey(project, lead === undefined && state.focus?.project === project ? state.focus.lead ?? null : lead ?? null, segment) : null;
+      const current = key ? readDraft(key).attachments : state.attachments;
+      if (current.length >= MAX_ATTACHMENTS || current.some(item => item.id === file.id)) return;
+      changeDraft({ attachments: [...current, file] }, key);
     },
 
     removeAttachment(fileId: string): void {
-      const next = state.attachments.filter((existing) => existing.id !== fileId);
-      if (next.length === state.attachments.length) return;
-      if (state.focus) {
-        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        if (next.length > 0) draftAttachments.set(key, next);
-        else draftAttachments.delete(key);
-        refusals.delete(key);
-      }
-      set({ attachments: next, refused: null });
+      changeDraft({ attachments: state.attachments.filter(file => file.id !== fileId) });
     },
 
-    // A picked `/` or `@` reference. Returns false when the message already carries it or is
-    // full, so the box can say why rather than dropping it silently.
     addReference(reference: ComposerReference): boolean {
-      if (state.focus === null) {
-        if (state.references.length >= MAX_MESSAGE_REFERENCES) return false;
-        if (state.references.some((existing) => composerReferenceKey(existing) === composerReferenceKey(reference))) return false;
-        set({ references: [...state.references, reference], refused: null });
-        return true;
-      }
-      const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-      const current = state.references;
-      if (current.length >= MAX_MESSAGE_REFERENCES) return false;
-      if (current.some((existing) => composerReferenceKey(existing) === composerReferenceKey(reference))) return false;
-      const next = [...current, reference];
-      draftReferences.set(key, next);
-      refusals.delete(key);
-      set({ references: next, refused: null });
+      if (state.references.length >= MAX_MESSAGE_REFERENCES || state.references.some(item => composerReferenceKey(item) === composerReferenceKey(reference))) return false;
+      changeDraft({ references: [...state.references, reference] });
       return true;
     },
 
     removeReference(reference: ComposerReference): void {
-      const wanted = composerReferenceKey(reference);
-      const next = state.references.filter((existing) => composerReferenceKey(existing) !== wanted);
-      if (next.length === state.references.length) return;
-      if (state.focus) {
-        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        if (next.length > 0) draftReferences.set(key, next);
-        else draftReferences.delete(key);
-        refusals.delete(key);
-      }
-      set({ references: next, refused: null });
+      changeDraft({ references: state.references.filter(item => composerReferenceKey(item) !== composerReferenceKey(reference)) });
     },
 
     clearReferences(): void {
-      if (state.references.length === 0) return;
-      if (state.focus) draftReferences.delete(scopeDraftKey(state.focus.project, state.focus.lead ?? null));
-      set({ references: [], refused: null });
+      changeDraft({ references: [] });
     },
 
     addQuote(input: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }, targetProject?: string, targetLead?: string | null): boolean {
       const excerpt = trimQuoteExcerpt(input.excerpt);
       if (!excerpt) return false;
-      const quote: ComposerQuote = {
-        id: `q-${++nextQuoteSeq}`,
-        source: input.source.trim(),
-        ...(input.sourceKey ? { sourceKey: input.sourceKey } : {}),
-        excerpt,
-        reply: '',
-      };
-      const projectId = targetProject ?? state.focus?.project;
-      if (!projectId) {
-        if (state.quotes.length >= MAX_COMPOSER_QUOTES) return false;
-        set({ quotes: [...state.quotes, quote], refused: null });
-        return true;
-      }
-      const resolvedLead = targetLead !== undefined
-        ? (targetLead ?? null)
-        : (state.focus?.project === projectId ? (state.focus.lead ?? null) : null);
-      const key = scopeDraftKey(projectId, resolvedLead);
-      const isFocused = state.focus?.project === projectId && (state.focus.lead ?? null) === resolvedLead;
-      const current = isFocused ? state.quotes : (draftQuotes.get(key) ?? []);
+      const project = targetProject ?? state.focus?.project;
+      const lead = targetLead === undefined && project === state.focus?.project ? state.focus?.lead : targetLead;
+      const key = project ? targetKey(project, lead ?? null) : null;
+      const current = key ? readDraft(key).quotes : state.quotes;
       if (current.length >= MAX_COMPOSER_QUOTES) return false;
-      const next = [...current, quote];
-      draftQuotes.set(key, next);
-      refusals.delete(key);
-      if (isFocused) set({ quotes: next, refused: null });
+      changeDraft({ quotes: [...current, { ...input, source: input.source.trim(), excerpt, id: 'q-' + Array.from(crypto.getRandomValues(new Uint32Array(3))).join('-'), reply: '' }] }, key);
       return true;
     },
 
-    updateQuoteReply(quoteId: string, reply: string): void {
-      let changed = false;
-      const next = state.quotes.map((existing) => {
-        if (existing.id !== quoteId) return existing;
-        changed = true;
-        return { ...existing, reply };
-      });
-      if (!changed) return;
-      if (state.focus) {
-        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        draftQuotes.set(key, next);
-        refusals.delete(key);
-      }
-      set({ quotes: next, refused: null });
+    updateQuoteReply(id: string, reply: string): void {
+      changeDraft({ quotes: state.quotes.map(item => item.id === id ? { ...item, reply } : item) });
     },
 
-    removeQuote(quoteId: string): void {
-      const next = state.quotes.filter((existing) => existing.id !== quoteId);
-      if (next.length === state.quotes.length) return;
-      if (state.focus) {
-        const key = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        if (next.length > 0) draftQuotes.set(key, next);
-        else draftQuotes.delete(key);
-        refusals.delete(key);
-      }
-      set({ quotes: next, refused: null });
+    removeQuote(id: string): void {
+      changeDraft({ quotes: state.quotes.filter(item => item.id !== id) });
     },
 
     clearQuotes(): void {
-      if (state.quotes.length === 0) return;
-      if (state.focus) draftQuotes.delete(scopeDraftKey(state.focus.project, state.focus.lead ?? null));
-      set({ quotes: [] });
+      changeDraft({ quotes: [] });
     },
 
-    // Begins a text for a project's Router or Domain Lead, which may not be the one in view yet.
     typeFor(project: string | null, text: string, lead?: string | null): void {
-      const targetLead = lead ?? null;
-      if (project === null) {
-        set({ draft: text, refused: null });
-        if (state.focus) drafts.set(scopeDraftKey(state.focus.project, state.focus.lead ?? null), text);
-        return;
-      }
-      const key = scopeDraftKey(project, targetLead);
-      if (state.focus?.project === project && (state.focus.lead ?? null) === targetLead) {
-        set({ draft: text, refused: null });
-        drafts.set(key, text);
-        return;
-      }
-      drafts.set(key, text);
-      refusals.delete(key);
+      changeDraft({ draft: text }, project ? targetKey(project, lead ?? null) : undefined);
+    },
+
+    appendText(project: string, lead: string | null, segment: string | null, text: string): void {
+      const key = targetKey(project, lead, segment);
+      changeDraft({ draft: [readDraft(key).draft, text].filter(Boolean).join('\n') }, key);
     },
 
     getTaskDraft(taskId: string): string {
@@ -905,28 +858,22 @@ export function createLive({
 
     // Brings a conversation into view: its own messages are read again, and the box holds what
     // was typed to that project's Router or Domain Lead before. Null: none is in view.
-    focusOn(focus: Focus | null): void {
+    focusOn(focus: Focus | null, firstSegment?: string): void {
+      if (focus) {
+        const queue = scopeDraftKey(focus.project, focus.lead ?? null);
+        if (firstSegment) firstSegments.set(queue, firstSegment);
+        else if (state.focus?.project === focus.project && (state.focus.lead ?? null) === (focus.lead ?? null)
+          && state.focus.segment === null && focus.segment && !firstSegments.has(queue)) {
+          firstSegments.set(queue, focus.segment);
+        }
+      }
       const same = (focus?.project ?? null) === (state.focus?.project ?? null)
         && (focus?.lead ?? null) === (state.focus?.lead ?? null)
         && (focus?.segment ?? null) === (state.focus?.segment ?? null);
       if (same) return;
-      if (state.focus) {
-        const prevKey = scopeDraftKey(state.focus.project, state.focus.lead ?? null);
-        drafts.set(prevKey, state.draft);
-        if (state.attachments.length > 0) draftAttachments.set(prevKey, [...state.attachments]);
-        else draftAttachments.delete(prevKey);
-        if (state.references.length > 0) draftReferences.set(prevKey, [...state.references]);
-        else draftReferences.delete(prevKey);
-        if (state.quotes.length > 0) draftQuotes.set(prevKey, [...state.quotes]);
-        else draftQuotes.delete(prevKey);
-        if (state.refused === null) refusals.delete(prevKey);
-        else refusals.set(prevKey, state.refused);
-      }
-      const nextKey = focus ? scopeDraftKey(focus.project, focus.lead ?? null) : null;
-      const draft = nextKey ? drafts.get(nextKey) ?? '' : '';
-      const attachments = nextKey ? draftAttachments.get(nextKey) ?? [] : [];
-      const references = nextKey ? draftReferences.get(nextKey) ?? [] : [];
-      const quotes = nextKey ? draftQuotes.get(nextKey) ?? [] : [];
+      if (focus) lastSegment.set(scopeDraftKey(focus.project, focus.lead ?? null), focus.segment);
+      const nextKey = focus ? focusDraftKey(focus) : null;
+      const { draft, attachments, references, quotes } = nextKey ? readDraft(nextKey) : emptyDraft;
       const refused = nextKey ? refusals.get(nextKey) ?? null : null;
       if (state.focus && state.loaded) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
       // A scope's queue that has just been given its first segment is the same conversation.
@@ -971,16 +918,14 @@ export function createLive({
         set({ refused: translate('core.live.requireProjectPage') });
         return false;
       }
-      const scopeKeyStr = scopeDraftKey(project, lead);
+      const scopeKeyStr = focusDraftKey({ project, lead, segment });
       if ((text.trim() === '' && attachments.length === 0 && references.length === 0) || pendingSends.has(scopeKeyStr)) return false;
-      drafts.delete(scopeKeyStr);
-      draftAttachments.delete(scopeKeyStr);
-      draftReferences.delete(scopeKeyStr);
-      draftQuotes.delete(scopeKeyStr);
       const attachmentIds = attachments.map((file) => file.id);
       const externalId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const pending: PendingSend = { project, lead, segment, text, attachments, references, externalId, confirmed: false, awaiting: null };
+      const original = { draft: rawDraft, quotes, attachments, references };
+      const pending: PendingSend = { original, project, lead, segment, text, attachments, references, externalId, confirmed: false, awaiting: null };
       pendingSends.set(scopeKeyStr, pending);
+      storeDraft(scopeKeyStr, emptyDraft);
       set({ sending: text, sendingAttachments: attachments, sendingReferences: references, draft: '', attachments: [], references: [], quotes: [], refused: null, error: null });
       try {
         const body = {
@@ -1014,36 +959,11 @@ export function createLive({
         }
         // Ahead of anything begun meanwhile from another page: neither text nor attachments are lost.
         // Back in that scope's box, ahead of anything typed there since.
-        const isFocused = state.focus !== null && scopeDraftKey(state.focus.project, state.focus.lead ?? null) === scopeKeyStr;
-        const back = [rawDraft, isFocused ? state.draft : drafts.get(scopeKeyStr) ?? ''].filter(Boolean).join('\n');
-        const currentAttachments = isFocused ? state.attachments : draftAttachments.get(scopeKeyStr) ?? [];
-        const currentReferences = isFocused ? state.references : draftReferences.get(scopeKeyStr) ?? [];
-        const currentQuotes = isFocused ? state.quotes : draftQuotes.get(scopeKeyStr) ?? [];
-        const mergedQuotes = [...quotes, ...currentQuotes].slice(0, MAX_COMPOSER_QUOTES);
-        const mergedAttachments: ProjectFileSummary[] = [];
-        for (const item of [...attachments, ...currentAttachments]) {
-          if (!mergedAttachments.some((existing) => existing.id === item.id) && mergedAttachments.length < MAX_ATTACHMENTS) {
-            mergedAttachments.push(item);
-          }
-        }
-        const mergedReferences: ComposerReference[] = [];
-        for (const item of [...references, ...currentReferences]) {
-          const key = composerReferenceKey(item);
-          if (!mergedReferences.some((existing) => composerReferenceKey(existing) === key) && mergedReferences.length < MAX_MESSAGE_REFERENCES) {
-            mergedReferences.push(item);
-          }
-        }
-        if (isFocused) {
-          if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
-          if (mergedReferences.length > 0) draftReferences.set(scopeKeyStr, mergedReferences);
-          if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
-          set({ ...sendingState(), draft: back, attachments: mergedAttachments, references: mergedReferences, quotes: mergedQuotes, refused: messageOf(err) });
-        } else {
-          drafts.set(scopeKeyStr, back);
-          if (mergedAttachments.length > 0) draftAttachments.set(scopeKeyStr, mergedAttachments);
-          if (mergedReferences.length > 0) draftReferences.set(scopeKeyStr, mergedReferences);
-          if (mergedQuotes.length > 0) draftQuotes.set(scopeKeyStr, mergedQuotes);
-          refusals.set(scopeKeyStr, messageOf(err));
+        const recovered = combineDrafts(original, readDraft(scopeKeyStr));
+        storeDraft(scopeKeyStr, recovered);
+        refusals.set(scopeKeyStr, messageOf(err));
+        if (state.focus && focusDraftKey(state.focus) === scopeKeyStr) {
+          set({ ...sendingState(), ...recovered, refused: messageOf(err) });
         }
         return false;
       }

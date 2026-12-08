@@ -54,7 +54,7 @@ async function page({ supported = true, gate }: { supported?: boolean; gate?: Pr
     if (call.path.endsWith('/save')) { at.login = { ...at.login, saved: true }; return { login: at.login, account: { ...GPU, id: at.login.account } }; }
     return undefined;
   });
-  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('heading', { level: 1, name: '账号与机器' });
   await screen.findByRole('row', { name: /gpu/ });
   const move = (over: Partial<LoginView>): void => { at.login = { ...at.login, ...over }; };
   return { ...p, at, move };

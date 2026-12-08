@@ -6,6 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   BookOpen,
+  CalendarClock,
+  Wrench,
   ChevronDown,
   ChevronRight,
   Cpu,
@@ -47,7 +49,7 @@ const EXPANDED_AGENTS_KEY = 'tycho.v1.expandedAgents';
 const DEFAULT_SIDEBAR_WIDTH = 224;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 320;
-const AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
+const AGENT_TABS = new Set(['chat', 'work', 'schedule', 'files', 'wiki', 'settings']);
 
 function readExpandedAgents(): Record<string, boolean> {
   try {
@@ -376,10 +378,10 @@ export function V1Shell() {
     const lead = directoryById.get(activeAgentId ?? '')?.leads?.find(item => item.id === activeLeadId);
     const taskId = params.get('task') || params.get('thread');
     const task = taskId && allTasks.find(item => item.id === taskId);
-    const pages: Record<string, string> = { dispatch: 'v1.shell.navDispatch', inbox: 'v1.shell.navInbox', wiki: 'v1.shell.navWiki',
+    const pages: Record<string, string> = { dispatch: 'v1.shell.navDispatch', inbox: 'v1.shell.navInbox', wiki: 'v1.shell.navWiki', schedule: 'v1.shell.navSchedule',
       compute: 'v1.shell.navCompute', system: 'v1.shell.navSystem', skills: 'nav.skills', legacy: 'project.legacyRecord' };
     const tabs: Record<string, string> = { chat: 'v1.project.tabChat', work: 'v1.project.tabWork', files: 'v1.project.tabFiles',
-      wiki: 'v1.project.tabWiki', settings: 'v1.project.tabSettings' };
+      schedule: 'v1.shell.navSchedule', wiki: 'v1.project.tabWiki', settings: 'v1.project.tabSettings' };
     const pageKey = area === 'agents' ? tabs[tab ?? 'chat'] : pages[area ?? ''];
     document.title = [task && task.title, lead?.name, agent?.name, pageKey && t(pageKey), 'tycho'].filter(Boolean).join(' · ');
   }, [activeAgentId, activeLeadId, allTasks, directoryById, location.pathname, location.search, projects, t]);
@@ -467,10 +469,12 @@ export function V1Shell() {
       icon: Inbox,
       badge: inboxCount > 0 ? { text: String(inboxCount), tone: 'waiting' as const } : null,
     },
+    { to: '/schedule', label: t('v1.shell.navSchedule'), icon: CalendarClock, badge: null },
   ];
   const management = [
-    { to: '/wiki', label: t('v1.shell.navWiki'), icon: BookOpen },
     { to: '/compute', label: t('v1.shell.navCompute'), icon: Cpu },
+    { to: '/wiki', label: t('v1.shell.navWiki'), icon: BookOpen },
+    { to: '/skills', label: t('nav.skills'), icon: Wrench },
     { to: '/system', label: t('v1.shell.navSystem'), icon: Settings },
   ];
 
@@ -994,4 +998,8 @@ export function V1Shell() {
       </div>
     </V1MobileNavContext>
   );
+}
+
+export function MobileQuotaButton() {
+  return <AccountQuotaPopover compact className="shell:hidden" />;
 }

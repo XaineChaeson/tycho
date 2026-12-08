@@ -422,7 +422,7 @@ test('Compute Accounts tab renders 4 unified logical accounts with zero pool dup
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('heading', { level: 1, name: '账号与机器' });
   const rows = await waitFor(() => {
     const found = document.querySelectorAll('tr[data-account-key]');
     expect(found).toHaveLength(4);

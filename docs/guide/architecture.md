@@ -43,7 +43,7 @@
 
 总控与分管每调用一个工具，服务在写完 `router_call` 的开始行与结束行后各广播一条 `router_step`（`id` 就是 `router_call.id`，`input` 复用账本已脱敏且截到 4 KB 的请求，绝不带结果正文；开始帧附带本回合的步数 `turn_count`，结束帧按 `result_state` 标 `isError`）。步骤不写 `change` 表，「这一回合什么都没提交」的自动重试判定不变；`/api/messages` 与 `/api/messages/:id/changes` 的一次读取里同时带该回合的步骤摘要（只有步数、首末时间），**有步骤但没有 change 的回合也在里面**，没有调用的回合不带这个键。
 
-列表与详情各读各的，轻投影都是可选参数，不带就与原来逐字节一致：侧栏 `GET /api/projects?view=sidebar`（只有层级、归档态与活跃/待办计数，不读 11 张表的删除影响面）、工作线胶囊 `GET /api/tasks?top=1&view=summary`（可按 `project`/`lead` 收窄）、切分管前 `GET /api/projects/:id/conversation?meta_only=1`（只要分段元数据，不拉这一页正文）、文件抽屉 `GET /api/projects/:id/file-catalog`（顺带返回同口径的 `ephemeral_count`）。同一个请求里每个登录、每台机器、每个已删登录的回合 executor 各只读一次；有客户端在看的时候，任务状态的秒级比较只读 `id, state`，活跃回合数走 `COUNT(*)`。静态文本按 `Accept-Encoding` 走 brotli 或 gzip（按内容哈希在内存里缓存一份），原 URL、`Cache-Control`、安全头不变，字体与已压缩资源原样透传。
+列表与详情各读各的，轻投影都是可选参数，不带就与原来逐字节一致：侧栏 `GET /api/projects?view=sidebar`（只有层级、归档态与活跃/待办计数，不读 11 张表的删除影响面）、线程胶囊 `GET /api/tasks?top=1&view=summary`（可按 `project`/`lead` 收窄）、切分管前 `GET /api/projects/:id/conversation?meta_only=1`（只要分段元数据，不拉这一页正文）、文件抽屉 `GET /api/projects/:id/file-catalog`（顺带返回同口径的 `ephemeral_count`）。同一个请求里每个登录、每台机器、每个已删登录的回合 executor 各只读一次；有客户端在看的时候，任务状态的秒级比较只读 `id, state`，活跃回合数走 `COUNT(*)`。静态文本按 `Accept-Encoding` 走 brotli 或 gzip（按内容哈希在内存里缓存一份），原 URL、`Cache-Control`、安全头不变，字体与已压缩资源原样透传。
 
 ## 一项任务怎样通过验收
 
