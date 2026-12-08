@@ -28,6 +28,7 @@ import { RunFactsCard } from '@/components/run-facts-card';
 import { Markdown } from '@/components/markdown';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
+import { DraftTextarea } from '@/components/draft-textarea';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -799,14 +800,13 @@ function Detail({
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}
                 <div className="flex items-center gap-1.5">
-                  <textarea
-                    rows={2}
+                  <DraftTextarea
                     value={followUp}
                     disabled={sendingFollowUp}
                     onChange={(event) => setFollowUp(event.target.value)}
                     placeholder={t('v1.work.inspectorFollowUpPlaceholder')}
                     aria-label={t('v1.work.inspectorFollowUpPlaceholder')}
-                    className="min-h-12 min-w-0 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                    className="min-h-8 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
                   />
                   <V1Button size="xs" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
                     <Send className="size-3" aria-hidden="true" />

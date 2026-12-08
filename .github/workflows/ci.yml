@@ -74,9 +74,9 @@ jobs:
         working-directory: console
         run: npx playwright install chromium
 
-      - name: Run browser E2E live-sync gate
+      - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console
-        run: npx playwright test e2e/live-sync.spec.ts
+        run: npx playwright test e2e/live-sync.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts
 
   desktop-rust:
     name: Desktop Rust Tests

@@ -29,6 +29,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
+import { DraftTextarea } from '@/components/draft-textarea';
 import { composerReferenceKey, MAX_MESSAGE_REFERENCES, type ComposerReference } from '@shared/composer-references.ts';
 import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import {
@@ -38,6 +39,7 @@ import {
   type ComposerReferenceMenuState,
 } from '@/components/composer-references';
 import { createPastedLogFile, LARGE_PASTE_THRESHOLD } from '@/components/composer-triggers';
+import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment.tsx';
 import { useNavigate } from 'react-router';
 import { QuoteTray } from '@/components/quote-tray';
@@ -547,24 +549,26 @@ export function V1ChatComposer({
 
           {attachments.length > 0 || uploading ? (
             <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] px-3 pt-2.5 pb-2">
-              {attachments.map((file) => (
-                <div
-                  key={file.id}
-                  className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-1 pr-1 pl-1.5 text-xs"
-                >
-                  <ChatAttachment projectId={agentId} file={file} draft />
-                  <V1Button
-                    size="icon"
-                    variant="ghost"
-                    className="size-5"
-                    aria-label={t('proj.chat.removeAttachmentAria', { name: file.name })}
-                    disabled={locked}
-                    onClick={() => live.removeAttachment(file.id)}
+              <AttachmentPreviewGroup projectId={agentId} files={attachments} draft>
+                {attachments.map((file) => (
+                  <div
+                    key={file.id}
+                    className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-1 pr-1 pl-1.5 text-xs"
                   >
-                    <X className="size-3" aria-hidden="true" />
-                  </V1Button>
-                </div>
-              ))}
+                    <ChatAttachment projectId={agentId} file={file} draft />
+                    <V1Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-5"
+                      aria-label={t('proj.chat.removeAttachmentAria', { name: file.name })}
+                      disabled={locked}
+                      onClick={() => live.removeAttachment(file.id)}
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </V1Button>
+                  </div>
+                ))}
+              </AttachmentPreviewGroup>
               {uploading ? (
                 <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-secondary)]">
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -608,9 +612,8 @@ export function V1ChatComposer({
               aria-busy={menuState?.settled === false}
               className="flex min-w-0 flex-1 items-end"
             >
-              <textarea
-                ref={inputRef}
-                rows={2}
+              <DraftTextarea
+                inputRef={inputRef}
                 value={draft}
                 disabled={!enabled}
                 readOnly={sending !== null}
@@ -645,7 +648,7 @@ export function V1ChatComposer({
                 }}
                 onPaste={onPaste}
                 onKeyDown={onKeyDown}
-                className="max-h-[36vh] min-h-[44px] w-full resize-none border-0 bg-transparent text-[14px] leading-relaxed text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus:outline-none"
+                className="min-h-8 border-0 py-1 bg-transparent text-[14px] leading-relaxed text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus:outline-none"
               />
             </div>
 

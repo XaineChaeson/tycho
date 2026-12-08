@@ -1,13 +1,12 @@
 // Rich visual previews rendered inside Markdown and drawers: full-size image lightbox,
 // lazily loaded Mermaid diagrams with strict SVG sanitization, and sandboxed HTML/SVG
 // artifact frames with theme synchronization and auto-height messaging.
-import { AppWindow, Download, Maximize2, RefreshCw, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { Dialog as DialogPrimitive } from 'radix-ui';
+import { AppWindow, Download, Maximize2, RefreshCw, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { PreviewWindow, PreviewHeader, type PreviewNavigation } from './preview-navigation';
 import { useCallback, useEffect, useId, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
 import { CopyButton } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -61,21 +60,8 @@ function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
 }
 
-function PanZoomLightbox({
-  open,
-  onOpenChange,
-  title,
-  slot,
-  onCloseAutoFocus,
-  actions,
-  children,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  title: string;
-  slot: string;
-  onCloseAutoFocus?: (event: Event) => void;
-  actions?: ReactNode;
+function PanZoomBody({ actions, children }: {
+  actions: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -83,14 +69,6 @@ function PanZoomLightbox({
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setScale(1);
-      setOffset({ x: 0, y: 0 });
-      setDragging(false);
-    }
-  }, [open]);
 
   function resetView() {
     setScale(1);
@@ -134,96 +112,72 @@ function PanZoomLightbox({
   }
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-fade-in" />
-        <DialogPrimitive.Content
-          data-slot={slot}
-          onCloseAutoFocus={onCloseAutoFocus}
-          aria-describedby={undefined}
-          className={cn(
-            'fixed top-1/2 left-1/2 z-50 flex h-[92vh] w-[94vw] max-w-[94vw] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden',
-            'rounded-2xl bg-raised text-sm shadow-dialog data-[state=open]:animate-rise-in',
-          )}
-        >
-          <header className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-            <DialogPrimitive.Title className="min-w-0 truncate text-sm font-semibold">
-              {title}
-            </DialogPrimitive.Title>
-            <div className="flex flex-none flex-wrap items-center gap-1">
-              <div className="mr-1 inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 px-1 py-0.5 text-xs">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-6 min-h-0"
-                  aria-label={t('proj.preview.zoomOut')}
-                  title={t('proj.preview.zoomOut')}
-                  onClick={() => setScale((prev) => clampZoom(prev - ZOOM_STEP))}
-                >
-                  <ZoomOut className="size-3.5" aria-hidden="true" />
-                </Button>
-                <span className="min-w-[44px] text-center font-mono text-2xs tabular-nums text-muted-foreground">
-                  {`${Math.round(scale * 100)}%`}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-6 min-h-0"
-                  aria-label={t('proj.preview.zoomIn')}
-                  title={t('proj.preview.zoomIn')}
-                  onClick={() => setScale((prev) => clampZoom(prev + ZOOM_STEP))}
-                >
-                  <ZoomIn className="size-3.5" aria-hidden="true" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 min-h-0 px-1.5 text-2xs"
-                  aria-label={t('proj.preview.resetZoomAria')}
-                  title={t('proj.preview.resetZoomTitle')}
-                  onClick={resetView}
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  {t('proj.preview.reset')}
-                </Button>
-              </div>
-              {actions}
-              <DialogPrimitive.Close asChild>
-                <Button variant="ghost" size="sm" aria-label={t('proj.preview.close')}>
-                  <X className="size-3.5" aria-hidden="true" />
-                  {t('proj.preview.close')}
-                </Button>
-              </DialogPrimitive.Close>
-            </div>
-          </header>
-          <div
-            onWheel={handleWheel}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onDoubleClick={handleDoubleClick}
-            className={cn(
-              'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas/60 p-6 select-none',
-              dragging ? 'cursor-grabbing' : 'cursor-grab',
-            )}
+    <>
+      <div className="flex flex-none flex-wrap items-center justify-end gap-1 border-b border-border px-3 py-1">
+        <div className="mr-1 inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 px-1 py-0.5 text-xs">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-6 min-h-0"
+            aria-label={t('proj.preview.zoomOut')}
+            title={t('proj.preview.zoomOut')}
+            onClick={() => setScale((prev) => clampZoom(prev - ZOOM_STEP))}
           >
-            <div
-              style={{
-                transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-                transformOrigin: 'center center',
-              }}
-              className={cn(!dragging && 'transition-transform duration-100 ease-out')}
-            >
-              {children}
-            </div>
-            <span className="pointer-events-none absolute right-3 bottom-2.5 rounded-md border border-border/70 bg-raised/85 px-2 py-0.5 text-2xs text-muted-foreground">
-              {t('proj.preview.panZoomHint')}
-            </span>
-          </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+            <ZoomOut className="size-3.5" aria-hidden="true" />
+          </Button>
+          <span className="min-w-[44px] text-center font-mono text-2xs tabular-nums text-muted-foreground">
+            {`${Math.round(scale * 100)}%`}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-6 min-h-0"
+            aria-label={t('proj.preview.zoomIn')}
+            title={t('proj.preview.zoomIn')}
+            onClick={() => setScale((prev) => clampZoom(prev + ZOOM_STEP))}
+          >
+            <ZoomIn className="size-3.5" aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 min-h-0 px-1.5 text-2xs"
+            aria-label={t('proj.preview.resetZoomAria')}
+            title={t('proj.preview.resetZoomTitle')}
+            onClick={resetView}
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+            {t('proj.preview.reset')}
+          </Button>
+        </div>
+        {actions}
+      </div>
+      <div
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
+        className={cn(
+          'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas/60 p-6 select-none',
+          dragging ? 'cursor-grabbing' : 'cursor-grab',
+        )}
+      >
+        <div
+          style={{
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+            transformOrigin: 'center center',
+          }}
+          className={cn(!dragging && 'transition-transform duration-100 ease-out')}
+        >
+          {children}
+        </div>
+        <span className="pointer-events-none absolute right-3 bottom-2.5 rounded-md border border-border/70 bg-raised/85 px-2 py-0.5 text-2xs text-muted-foreground">
+          {t('proj.preview.panZoomHint')}
+        </span>
+      </div>
+    </>
   );
 }
 
@@ -233,20 +187,24 @@ export interface ImageLightboxProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImageError?: () => void;
+  navigation?: PreviewNavigation;
+  status?: ReactNode;
   onCloseAutoFocus?: (event: Event) => void;
 }
 
-export function ImageLightbox({ src, alt, open, onOpenChange, onImageError, onCloseAutoFocus }: ImageLightboxProps) {
+export function ImageLightbox({ open, onOpenChange, onCloseAutoFocus, ...image }: ImageLightboxProps) {
   const { t } = useI18n();
-  const label = alt?.trim() || t('proj.preview.imageFallbackTitle');
+  return <PreviewWindow open={open} slot="image-lightbox" onOpenChange={onOpenChange}
+    onCloseAutoFocus={onCloseAutoFocus} navigation={image.navigation}>
+    <PreviewHeader title={image.alt?.trim() || t('proj.preview.imageFallbackTitle')} navigation={image.navigation} status={image.status}/>
+    <ImagePreviewBody key={image.src} {...image}/>
+  </PreviewWindow>;
+}
 
+export function ImagePreviewBody({ src, alt, onImageError }: Pick<ImageLightboxProps, 'src' | 'alt' | 'onImageError'>) {
+  const { t } = useI18n();
   return (
-    <PanZoomLightbox
-      open={open}
-      onOpenChange={onOpenChange}
-      title={label}
-      slot="image-lightbox"
-      onCloseAutoFocus={onCloseAutoFocus}
+    <PanZoomBody
       actions={(
         <Button variant="ghost" size="sm" asChild>
           <a href={src} download>
@@ -260,10 +218,10 @@ export function ImageLightbox({ src, alt, open, onOpenChange, onImageError, onCl
         src={src}
         alt={alt ?? ''}
         draggable={false}
-          onError={onImageError}
+        onError={onImageError}
         className="max-h-[78vh] max-w-[86vw] object-contain"
       />
-    </PanZoomLightbox>
+    </PanZoomBody>
   );
 }
 
@@ -277,7 +235,8 @@ export function FilePlaceholder({ name, expired = true }: { name?: string; expir
   );
 }
 
-export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, projectFile }: {
+export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, projectFile, onPreview }: {
+  onPreview?: (trigger: HTMLButtonElement) => void;
   src: string; alt?: string; fileName?: string; ariaLabel: string; imageClass: string; projectFile: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -300,7 +259,7 @@ export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, p
   if (failure) return <FilePlaceholder name={fileName || alt} expired={failure === 'expired'} />;
   return (
     <>
-      <button type="button" aria-label={ariaLabel} onClick={() => setOpen(true)}
+      <button type="button" aria-label={ariaLabel} onClick={event => { if (onPreview) onPreview(event.currentTarget); else { event.currentTarget.focus(); setOpen(true); } }}
         className="inline-block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         <img src={src} alt={alt ?? ''} onError={onError} className={imageClass} />
       </button>
@@ -415,7 +374,7 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
               variant="ghost"
               size="sm"
               className="h-6 min-h-0 px-2 text-xs"
-              onClick={() => setLightboxOpen(true)}
+              onClick={event => { event.currentTarget.focus({ preventScroll: true }); setLightboxOpen(true); }}
             >
               <Maximize2 className="size-3" aria-hidden="true" />
               {t('proj.preview.fullscreenZoom')}
@@ -451,7 +410,7 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
             tabIndex={0}
             aria-label={t('proj.preview.mermaidClickAria')}
             title={t('proj.preview.mermaidClickTitle')}
-            onClick={() => setLightboxOpen(true)}
+            onClick={event => { event.currentTarget.focus({ preventScroll: true }); setLightboxOpen(true); }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
@@ -462,11 +421,9 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
             // Safe: mermaid.initialize uses securityLevel: 'strict' (DOMPurify-sanitized SVG).
             dangerouslySetInnerHTML={{ __html: svg }}
           />
-          <PanZoomLightbox
-            open={lightboxOpen}
-            onOpenChange={setLightboxOpen}
-            title={t('proj.preview.mermaidTitle')}
-            slot="mermaid-lightbox"
+          <PreviewWindow open={lightboxOpen} onOpenChange={setLightboxOpen} slot="mermaid-lightbox">
+            <PreviewHeader title={t('proj.preview.mermaidTitle')}/>
+            <PanZoomBody
             actions={(
               <Button variant="ghost" size="sm" onClick={downloadSvg}>
                 <Download className="size-3.5" aria-hidden="true" />
@@ -479,7 +436,8 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
               // Safe: DOMPurify-sanitized SVG from mermaid securityLevel='strict'.
               dangerouslySetInnerHTML={{ __html: svg }}
             />
-          </PanZoomLightbox>
+          </PanZoomBody>
+          </PreviewWindow>
         </>
       ) : (
         <div className="px-4 py-6 text-center text-xs text-muted-foreground" role="status">
@@ -495,6 +453,9 @@ export interface ArtifactFrameProps {
   fileId: string;
   title?: string;
   mime?: string;
+  onPreview?: (trigger: HTMLButtonElement) => void;
+  keyboard?: 'gallery' | 'dismiss';
+  onFrameNavigation?: (key: string) => void;
   /** Inline card mode vs full drawer mode */
   mode?: 'inline' | 'sheet';
 }
@@ -517,6 +478,9 @@ export function ArtifactFrame({
   title,
   mime,
   mode = 'inline',
+  onPreview,
+  keyboard,
+  onFrameNavigation,
 }: ArtifactFrameProps) {
   const { t } = useI18n();
   const theme = useResolvedTheme();
@@ -536,10 +500,10 @@ export function ArtifactFrame({
 
   const postTheme = useCallback((nextTheme: ResolvedTheme) => {
     iframeRef.current?.contentWindow?.postMessage(
-      { type: 'tycho:artifact:theme', theme: nextTheme },
+      { type: 'tycho:artifact:theme', theme: nextTheme, keyboard },
       '*',
     );
-  }, []);
+  }, [keyboard]);
 
   useEffect(() => {
     postTheme(theme);
@@ -548,8 +512,13 @@ export function ArtifactFrame({
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
       if (event.source !== iframeRef.current?.contentWindow) return;
-      const payload = event.data as { type?: unknown; height?: unknown } | null;
+      const payload = event.data as { type?: unknown; height?: unknown; key?: unknown } | null;
       if (!payload || typeof payload !== 'object') return;
+      if (payload.type === 'tycho:artifact:key' && document.activeElement === iframeRef.current &&
+          typeof payload.key === 'string' && ['ArrowLeft', 'ArrowRight', 'Escape'].includes(payload.key)) {
+        onFrameNavigation?.(payload.key);
+        return;
+      }
       if (payload.type !== 'tycho:artifact:resize') return;
       if (typeof payload.height !== 'number' || !Number.isFinite(payload.height)) return;
 
@@ -563,7 +532,7 @@ export function ArtifactFrame({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [mode]);
+  }, [mode, onFrameNavigation]);
 
   function handleRefresh() {
     setSrcTheme(theme);
@@ -624,7 +593,7 @@ export function ArtifactFrame({
               <RefreshCw className="size-3" aria-hidden="true" />
               {t('common.refresh')}
             </Button>
-            <Button variant="ghost" size="sm" className="h-6 min-h-0 px-2 text-xs" onClick={() => setSheetOpen(true)}>
+            <Button variant="ghost" size="sm" className="h-6 min-h-0 px-2 text-xs" onClick={event => { if (onPreview) onPreview(event.currentTarget); else { event.currentTarget.focus(); setSheetOpen(true); } }}>
               <Maximize2 className="size-3" aria-hidden="true" />
               {t('proj.preview.expandView')}
             </Button>
@@ -650,23 +619,11 @@ export function ArtifactFrame({
         />
       </div>
 
-      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        {sheetOpen ? (
-          <SheetContent
-            title={displayTitle}
-            className="w-[min(1240px,96vw)] max-w-none"
-            bodyClassName="flex flex-col p-0"
-          >
-            <ArtifactFrame
-              projectId={projectId}
-              fileId={fileId}
-              title={title}
-              mime={mime}
-              mode="sheet"
-            />
-          </SheetContent>
-        ) : null}
-      </Sheet>
+      <PreviewWindow open={sheetOpen} onOpenChange={setSheetOpen} slot="sheet">
+        <PreviewHeader title={displayTitle} closeLabel={t('common.close')}/>
+        <ArtifactFrame projectId={projectId} fileId={fileId} title={title} mime={mime} mode="sheet" keyboard="dismiss"
+          onFrameNavigation={key => { if (key === 'Escape') setSheetOpen(false); }}/>
+      </PreviewWindow>
     </>
   );
 }

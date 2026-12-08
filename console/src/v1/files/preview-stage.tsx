@@ -1,7 +1,7 @@
 // Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
 // Top 40px (`h-10`) toolbar aligns flush with the left catalog search bar and right properties
 // header. Markdown/report prose renders in an editorial `max-w-[74ch] mx-auto px-10 py-8` stage.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Check,
   CloudDownload,
@@ -38,7 +38,7 @@ import {
   V1Empty,
 } from '../primitives.tsx';
 import type { ProjectFileCatalogItem } from '../types.ts';
-import { catalogPreviewKind, inferMimeFromName, isCatalogImage } from './use-file-catalog.ts';
+import { catalogPreviewKind, catalogWorklines, galleryImagesQuery, inferMimeFromName, isCatalogImage, type FilesCategoryTab } from './use-file-catalog.ts';
 
 export interface OutlineHeading {
   id: string;
@@ -200,10 +200,47 @@ function DualImageCompare({
   );
 }
 
+function CatalogImageLightbox({ projectId, category, search, hasMore, images, worklineOrder, opened, opener, onClose }: {
+  projectId: string;
+  category: FilesCategoryTab;
+  search: string;
+  hasMore: boolean;
+  worklineOrder?: readonly (string | null)[];
+  images: readonly ProjectFileCatalogItem[];
+  opened: ProjectFileCatalogItem;
+  opener: HTMLButtonElement;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const [selectedId, setSelectedId] = useState(opened.id);
+  const full = useQuery({ ...galleryImagesQuery(projectId, category, search), enabled: hasMore });
+  const available = hasMore ? full.data : images;
+  const sequence = useMemo(() => {
+    if (!available) return [];
+    return worklineOrder ? [...catalogWorklines(available, worklineOrder).values()].flat() : available;
+  }, [available, worklineOrder]);
+  const index = sequence.findIndex(image => image.id === selectedId);
+  const current = sequence[index] ?? opened;
+  return <ImageLightbox src={current.raw_url!} alt={humanizeDisplayPath(current.name)} open
+    onOpenChange={open => { if (!open) onClose(); }}
+    onCloseAutoFocus={event => { event.preventDefault(); opener.focus({ preventScroll: true }); }}
+    status={hasMore && full.isError ? <span role="alert">
+      {messageOf(full.error)} <V1Button size="xs" onClick={() => void full.refetch()}>{t('common.retry')}</V1Button>
+    </span> : hasMore && full.isPending ? <span role="status">{t('common.loading')}</span> : undefined}
+    navigation={index < 0 ? undefined : {
+      index, count: sequence.length, onSelect: next => { if (sequence[next]) setSelectedId(sequence[next].id); },
+    }}
+  />;
+}
+
 export function FilesPreviewStage({
   projectId,
   item,
   allImages,
+  worklineOrder,
+  category,
+  search,
+  hasMore,
   propertiesOpen,
   onToggleProperties,
   onOutlineChange,
@@ -213,6 +250,10 @@ export function FilesPreviewStage({
   projectId: string;
   item: ProjectFileCatalogItem | null;
   allImages: readonly ProjectFileCatalogItem[];
+  category: FilesCategoryTab;
+  search: string;
+  hasMore: boolean;
+  worklineOrder?: readonly (string | null)[];
   propertiesOpen: boolean;
   onToggleProperties: (trigger: HTMLButtonElement) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
@@ -222,7 +263,7 @@ export function FilesPreviewStage({
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'rich' | 'raw'>('rich');
   const [wrapLines, setWrapLines] = useState(true);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxOpener, setLightboxOpener] = useState<HTMLButtonElement | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -268,7 +309,6 @@ export function FilesPreviewStage({
   useEffect(() => {
     setViewMode('rich');
     setCompareOpen(false);
-    setLightboxOpen(false);
     setExpandLargeJson(false);
     setDeleteError(null);
   }, [item?.id]);
@@ -517,7 +557,7 @@ export function FilesPreviewStage({
             ) : null}
 
             {isImage && item.availability === 'local' && item.raw_url && !compareOpen ? (
-              <V1Button size="xs" variant="ghost" onClick={() => setLightboxOpen(true)}>
+              <V1Button size="xs" variant="ghost" onClick={event => setLightboxOpener(event.currentTarget)}>
                 <Maximize2 className="size-3" aria-hidden="true" />
                 <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionLightbox')}</span>
               </V1Button>
@@ -660,7 +700,7 @@ export function FilesPreviewStage({
               <div className="flex min-h-0 flex-1 items-center justify-center p-8">
                 <button
                   type="button"
-                  onClick={() => setLightboxOpen(true)}
+                  onClick={event => setLightboxOpener(event.currentTarget)}
                   aria-label={t('v1.files.actionLightbox')}
                   className="cursor-zoom-in rounded-[var(--radius-v1-md)] bg-[var(--surface-subtle)] p-3"
                 >
@@ -780,14 +820,10 @@ export function FilesPreviewStage({
         </div>
       </section>
 
-      {isImage && item.raw_url ? (
-        <ImageLightbox
-          src={item.raw_url}
-          alt={displayName}
-          open={lightboxOpen}
-          onOpenChange={setLightboxOpen}
-        />
-      ) : null}
+      {lightboxOpener && item.raw_url && <CatalogImageLightbox
+        projectId={projectId} category={category} search={search} hasMore={hasMore} images={allImages} worklineOrder={worklineOrder}
+        opened={item} opener={lightboxOpener} onClose={() => setLightboxOpener(null)}
+      />}
 
       <V1ConfirmDialog
         open={confirmDeleteOpen}

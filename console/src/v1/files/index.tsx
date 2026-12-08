@@ -9,7 +9,8 @@ import { FilesCatalogSidebar, type CatalogGroupMode } from './catalog-sidebar.ts
 import { FilesPreviewStage, type OutlineHeading } from './preview-stage.tsx';
 import { FilesPropertiesPane } from './properties-pane.tsx';
 import {
-  isCatalogImage,
+  catalogWorklines,
+  isReadableCatalogImage,
   matchesCatalogCategory,
   useProjectFileCatalog,
   type FilesCategoryTab,
@@ -108,9 +109,11 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
     setParams(next);
   }, [params, setParams]);
 
+  const worklines = useMemo(() => groupMode === 'workline' ? catalogWorklines(visibleItems) : undefined, [groupMode, visibleItems]);
+  const worklineOrder = useMemo(() => worklines && [...worklines.keys()], [worklines]);
   const allImages = useMemo(
-    () => catalog.rawItems.filter((item) => isCatalogImage(item) && item.availability === 'local'),
-    [catalog.rawItems],
+    () => visibleItems.filter(isReadableCatalogImage),
+    [visibleItems],
   );
 
   function clearSelection() {
@@ -143,6 +146,7 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
             searchCounts={catalog.counts}
             category={category}
             groupMode={groupMode}
+            worklines={worklines}
             search={search}
             selectedId={selectedItem?.id ?? null}
             isPending={catalog.isPending}
@@ -187,6 +191,10 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
           projectId={agentId}
           item={selectedItem}
           allImages={allImages}
+          worklineOrder={worklineOrder}
+          category={category}
+          search={search.trim()}
+          hasMore={Boolean(catalog.hasMore)}
           propertiesOpen={propertiesOpen}
           onToggleProperties={trigger => { propertiesTrigger.current = trigger; setPropertiesOpen(prev => !prev); }}
           onOutlineChange={setOutline}

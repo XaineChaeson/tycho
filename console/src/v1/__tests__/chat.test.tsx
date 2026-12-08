@@ -4,6 +4,7 @@
 //   external cross-agent message showing `外部 · 只读` with folded body.
 // - Multi-lead orchestrated agent (`leads.length > 0`): renders 38px horizontal capsule strip
 //   syncing `?lead=`, with running/offline status & `+ 添加分管`.
+// - Preview galleries stay within their message/draft, skip unsupported or missing files, and restore the opener after changing type.
 // - Composer reuses `POST /api/messages` with `x-tycho-message-request`, Dispatch Intent
 //   (`preset`/`prefer_executor`/independent review), Side-Ask drawer, and Companion Rail toggle.
 // - Zero "项目" wording and zero bare 26-char ULIDs leaked in visible DOM text.
@@ -456,27 +457,93 @@ test.each([
   await user.click(preview);
   const panel = await screen.findByRole('dialog', { name });
   expect(within(panel).getByRole('link', { name: '在文件台打开' })).toHaveAttribute('href', '#/agents/reader/files?file=f1');
+  expect(panel).toHaveTextContent('1 / 1');
+  expect(within(panel).getByRole('button', { name: '上一个' })).toBeDisabled();
+  expect(within(panel).getByRole('button', { name: '下一个' })).toBeDisabled();
   await user.keyboard('{Escape}');
   await waitFor(() => expect(panel).not.toBeInTheDocument());
   expect(window.location.hash).toBe('#/agents/reader/chat');
 });
 
-test('draft preview preserves the typed text and independent remove action', async () => {
-  const file = { id: 'f2', name: 'draft.md', mime: 'text/markdown', size: 4, previewable: false, is_image: false };
+const imageAttachment = { id: 'png', project_id: 'reader', name: 'plot.png', mime: 'image/png', size: 4, previewable: true, is_image: true };
+const noteAttachment = { ...imageAttachment, id: 'doc', name: 'draft.md', mime: 'text/markdown', previewable: false, is_image: false };
+
+test('draft preview switches between text and image and returns focus to the original attachment', async () => {
+  const uploaded = [imageAttachment, noteAttachment];
   const { user, container } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], [], call => {
-    if (call.path.startsWith('/api/projects/reader/files') && call.method === 'POST') return { file };
+    if (call.path.startsWith('/api/projects/reader/files') && call.method === 'POST') return { file: uploaded.shift() };
     return undefined;
   }));
   const input = await screen.findByRole('textbox', { name: /消息/ });
   await user.type(input, 'keep this');
-  await user.upload(container.querySelector('input[type=file]')!, new File(['note'], file.name, { type: file.mime }));
-  await user.click(await screen.findByRole('button', { name: '预览 draft.md' }));
-  const preview = await screen.findByRole('dialog', { name: file.name });
-  await user.keyboard('{Escape}');
-  await waitFor(() => expect(preview).not.toBeInTheDocument());
+  await user.upload(container.querySelector('input[type=file]')!, [imageAttachment, noteAttachment].map(file => new File(['note'], file.name, { type: file.mime })));
+  const trigger = await screen.findByRole('button', { name: '预览 draft.md' });
+  await user.click(trigger);
+  const preview = await screen.findByRole('dialog', { name: 'draft.md' });
+  expect(preview).toHaveTextContent('2 / 2');
+  await user.keyboard('{ArrowLeft}');
+  expect(await screen.findByRole('dialog', { name: 'plot.png' })).toHaveTextContent('1 / 2');
+  await user.keyboard('{ArrowRight}');
+  expect(await screen.findByRole('dialog', { name: 'draft.md' })).toHaveTextContent('2 / 2');
+  await user.keyboard('{ArrowLeft}{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(trigger).toHaveFocus());
   expect(input).toHaveValue('keep this');
   await user.click(screen.getByRole('button', { name: /移除.*draft.md/ }));
-  expect(screen.queryByText(file.name)).not.toBeInTheDocument();
+  expect(screen.queryByText('draft.md')).not.toBeInTheDocument();
+});
+
+test.each(['in', 'out', 'markdown'] as const)('preview from %s stays inside the message across type changes and returns to its trigger', async origin => {
+  const binary = { ...noteAttachment, id: 'bin', name: 'binary.zip', mime: 'application/zip' };
+  const expired = { ...noteAttachment, id: 'gone', name: 'expired.md', unavailable: true };
+  const attachments = [imageAttachment, expired, binary, noteAttachment];
+  const inbound = { id: 'a', project_id: 'reader', segment_id: 'seg-1', created_at: NOW_ISO, channel: 'console', direction: 'in', text: 'request' };
+  const messages = origin === 'in' ? [{ ...inbound, attachments }] : [inbound, { ...inbound, id: 'b', direction: 'out',
+    external_id: 'reply:a', final: 1, text: origin === 'markdown' ? '[发布图](tycho-file://png)' : 'result', attachments }];
+  const { user } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], messages));
+  const trigger = await screen.findByRole('button', { name: origin === 'markdown' ? /放大.*发布图/ : 'plot.png' });
+  await user.click(trigger);
+  expect(await screen.findByRole('dialog', { name: /plot.png|发布图/ })).toHaveTextContent('1 / 2');
+  await user.keyboard('{ArrowRight}');
+  const note = await screen.findByRole('dialog', { name: 'draft.md' });
+  expect(note).toHaveTextContent('2 / 2');
+  expect(within(note).getByRole('link', { name: '在文件台打开' })).toHaveAttribute('href', '#/agents/reader/files?file=doc');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
+test('Markdown-only file references follow reading order and exclude uncited project files', async () => {
+  const inbound = { id: 'a', project_id: 'reader', segment_id: 'seg-1', created_at: NOW_ISO, channel: 'console', direction: 'in', text: 'request' };
+  const text = '![发布图](/api/projects/reader/files/png/raw) [核对文档](tycho-file://doc)';
+  const messages = [inbound, { ...inbound, id: 'b', direction: 'out', external_id: 'reply:a', final: 1, text }];
+  const { user } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], messages, call => {
+    if (call.path === '/api/projects/reader/files') return {
+      files: [noteAttachment, { ...noteAttachment, id: 'other', name: '别的工作线.md' }, imageAttachment],
+    };
+  }));
+  const trigger = await screen.findByRole('button', { name: '核对文档' });
+  await user.click(trigger);
+  expect(await screen.findByRole('dialog', { name: 'draft.md' })).toHaveTextContent('2 / 2');
+  await user.keyboard('{ArrowLeft}');
+  expect(await screen.findByRole('dialog', { name: 'plot.png' })).toHaveTextContent('1 / 2');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
+test('expanding an embedded chat artifact keeps its sandbox and navigates to the same message document', async () => {
+  const inbound = { id: 'a', project_id: 'reader', segment_id: 'seg-1', created_at: NOW_ISO, channel: 'console', direction: 'in', text: 'request' };
+  const artifact = { ...noteAttachment, id: 'html', name: 'dashboard.html', kind: 'artifact', mime: 'text/html', previewable: true };
+  const messages = [inbound, { ...inbound, id: 'b', direction: 'out', external_id: 'reply:a', final: 1,
+    text: '[图表](tycho-file://html)', attachments: [artifact, noteAttachment] }];
+  const { user } = open('#/agents/reader/chat', baseMocks({ id: 'reader', name: 'Reader' }, [], messages));
+  const trigger = await screen.findByRole('button', { name: '展开查看' });
+  await user.click(trigger);
+  const panel = await screen.findByRole('dialog', { name: artifact.name });
+  expect(panel.querySelector('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+  await user.click(within(panel).getByRole('button', { name: '下一个' }));
+  expect(await screen.findByRole('dialog', { name: noteAttachment.name })).toHaveTextContent('2 / 2');
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(trigger).toHaveFocus());
 });
 
 test('a legacy segment opens the read-only record for its agent and the response identity links to settings', async () => {

@@ -94,6 +94,7 @@ export function FilesCatalogSidebar({
   searchCounts,
   category,
   groupMode,
+  worklines,
   search,
   selectedId,
   isPending,
@@ -116,6 +117,7 @@ export function FilesCatalogSidebar({
   searchCounts?: Record<FilesCategoryTab, number>;
   category: FilesCategoryTab;
   groupMode: CatalogGroupMode;
+  worklines?: ReadonlyMap<string | null, readonly ProjectFileCatalogItem[]>;
   search: string;
   selectedId: string | null;
   isPending: boolean;
@@ -159,20 +161,6 @@ export function FilesCatalogSidebar({
     { id: 'upload', label: t('v1.files.catUpload'), count: counts.upload },
     { id: 'ephemeral', label: t('v1.files.catEphemeral'), count: counts.ephemeral },
   ];
-
-  // Workline grouping when `groupMode === 'workline'`.
-  const worklineGroups = useMemo(() => {
-    if (groupMode !== 'workline') return [];
-    const groups = new Map<string, { label: string; items: ProjectFileCatalogItem[] }>();
-    for (const item of items) {
-      const key = item.task_id ?? '__standalone__';
-      const label = item.task_title || t('v1.files.worklineStandalone');
-      const existing = groups.get(key);
-      if (existing) existing.items.push(item);
-      else groups.set(key, { label, items: [item] });
-    }
-    return [...groups.entries()].map(([key, value]) => ({ key, ...value }));
-  }, [groupMode, items, t]);
 
   async function doUpload(list: File[]): Promise<void> {
     if (list.length === 0 || uploading) return;
@@ -425,15 +413,15 @@ export function FilesCatalogSidebar({
           />
         ) : groupMode === 'workline' ? (
           <div className="flex flex-col gap-3">
-            {worklineGroups.map((group) => (
-              <div key={group.key} className="flex flex-col gap-0.5">
+            {Array.from(worklines ?? [], ([key, items]) => (
+              <div key={key ?? '__standalone__'} className="flex flex-col gap-0.5">
                 <div className="flex items-center justify-between px-2.5 py-1">
-                  <V1SectionLabel className="truncate">{group.label}</V1SectionLabel>
+                  <V1SectionLabel className="truncate">{items[0]?.task_title || t('v1.files.worklineStandalone')}</V1SectionLabel>
                   <span className="font-mono text-[10px] text-[var(--fg-faint)] tabular-nums">
-                    {group.items.length}
+                    {items.length}
                   </span>
                 </div>
-                {group.items.map(renderFileRow)}
+                {items.map(renderFileRow)}
               </div>
             ))}
           </div>

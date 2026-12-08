@@ -30,7 +30,7 @@ import { composerReferenceDisplayName, composerReferenceKey, type ComposerRefere
 import { ACTION_TEXT, taskStateLabel } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
-import { ArtifactFrame, ConversationImage, FilePlaceholder } from '@/components/artifact-preview';
+import { ArtifactFrame, FilePlaceholder } from '@/components/artifact-preview';
 import { Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { formatFileSize } from '@/components/project-files';
@@ -42,25 +42,21 @@ import { useI18n } from '@/lib/i18n';
 import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { attachmentReferenceId, AttachmentPreviewGroup, useAttachmentPreview } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment.tsx';
 import { isArtifactPreview } from '@/lib/file-preview';
 import { wikiPagePath } from '@/lib/wiki-path';
 import { humanizeDisplayPath, isBareUlid, V1Badge, V1Button, V1StatusGlyph } from '../primitives.tsx';
 
-const MARKDOWN_TYCHO_FILE_LINK = /!?\[[^\]]*\]\(\s*tycho-file:\/\/([A-Za-z0-9_-]{1,64})\s*\)|<tycho-file:\/\/([A-Za-z0-9_-]{1,64})>/g;
-const MARKDOWN_PROJECT_FILE_LINK = /!?\[[^\]]*\]\(\s*\/api\/projects\/[^/]+\/files\/([A-Za-z0-9_-]{1,64})\/raw(?:\?[^)\s]*)?\s*\)|<\/api\/projects\/[^/]+\/files\/([A-Za-z0-9_-]{1,64})\/raw(?:\?[^>\s]*)?>/g;
+const MARKDOWN_FILE_LINK = /!?\[[^\]]*\]\(\s*([^\s)]+)\s*\)|<([^\s>]+)>/g;
 const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
 
-function citedFileIds(text: string): Set<string> {
+function citedFileIds(text: string, projectId: string): Set<string> {
   const outsideCode = text.replace(FENCED_CODE_RE, ' ').replace(INLINE_CODE_RE, ' ');
   const ids = new Set<string>();
-  for (const match of outsideCode.matchAll(MARKDOWN_TYCHO_FILE_LINK)) {
-    const id = match[1] ?? match[2];
-    if (id) ids.add(id);
-  }
-  for (const match of outsideCode.matchAll(MARKDOWN_PROJECT_FILE_LINK)) {
-    const id = match[1] ?? match[2];
+  for (const match of outsideCode.matchAll(MARKDOWN_FILE_LINK)) {
+    const id = attachmentReferenceId(match[1] ?? match[2], projectId);
     if (id) ids.add(id);
   }
   return ids;
@@ -106,6 +102,7 @@ function EmbeddedArtifactCard({
   file: ProjectFileSummary;
 }) {
   const { t } = useI18n();
+  const open = useAttachmentPreview(agentId, file.id);
   const [inlineOpen, setInlineOpen] = useState(file.kind === 'artifact');
   const filesUrl = `/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`;
   const downloadUrl = projectFileRawUrl(agentId, file.id, true);
@@ -154,6 +151,7 @@ function EmbeddedArtifactCard({
           <ArtifactFrame
             projectId={agentId}
             fileId={file.id}
+            onPreview={open}
             title={file.name}
             mime={file.mime}
             mode="inline"
@@ -168,15 +166,13 @@ function ReplyAttachmentsBlock({
   agentId,
   attachments,
   expiredIds,
-  text,
+  cited,
 }: {
   agentId: string;
   attachments: readonly ProjectFileSummary[];
   expiredIds?: readonly string[];
-  text: string;
+  cited: ReadonlySet<string>;
 }) {
-  const { t } = useI18n();
-  const cited = citedFileIds(text);
   const remaining = attachments.filter((file) => !cited.has(file.id));
   const expired = expiredIds?.filter((id) => !cited.has(id)) ?? [];
   if (remaining.length === 0 && expired.length === 0) return null;
@@ -196,12 +192,7 @@ function ReplyAttachmentsBlock({
       {images.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {images.map((file) => (
-            <ConversationImage
-              key={file.id}
-              src={projectFileRawUrl(agentId, file.id)}
-              alt={file.name}
-              ariaLabel={file.name}
-              projectFile
+            <ChatAttachment key={file.id} projectId={agentId} file={file}
               imageClass="h-28 max-w-[220px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
             />
           ))}
@@ -306,27 +297,24 @@ export function V1MessageItem({
           ) : null}
 
           {item.attachments?.length || item.expiredAttachmentIds?.length ? (
-            <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
-              {item.expiredAttachmentIds?.map((id) => <FilePlaceholder key={id} />)}
-              {(item.attachments ?? []).map((file) => (
-                file.unavailable ? (
-                  <FilePlaceholder key={file.id} name={file.name} />
-                ) : isArtifactPreview(file) ? (
-                  <EmbeddedArtifactCard key={file.id} agentId={agentId} file={file} />
-                ) : file.is_image ? (
-                  <ConversationImage
-                    key={file.id}
-                    src={projectFileRawUrl(agentId, file.id)}
-                    alt={file.name}
-                    ariaLabel={file.name}
-                    projectFile
-                    imageClass="h-24 max-w-[200px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
-                  />
-                ) : (
-                  <ChatAttachment key={file.id} projectId={agentId} file={file} />
-                )
-              ))}
-            </div>
+            <AttachmentPreviewGroup projectId={agentId} files={item.attachments}>
+              <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
+                {item.expiredAttachmentIds?.map((id) => <FilePlaceholder key={id} />)}
+                {(item.attachments ?? []).map((file) => (
+                  file.unavailable ? (
+                    <FilePlaceholder key={file.id} name={file.name} />
+                  ) : isArtifactPreview(file) ? (
+                    <EmbeddedArtifactCard key={file.id} agentId={agentId} file={file} />
+                  ) : file.is_image ? (
+                    <ChatAttachment key={file.id} projectId={agentId} file={file}
+                      imageClass="h-24 max-w-[200px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
+                    />
+                  ) : (
+                    <ChatAttachment key={file.id} projectId={agentId} file={file} />
+                  )
+                ))}
+              </div>
+            </AttachmentPreviewGroup>
           ) : null}
 
           {item.text ? (
@@ -357,7 +345,8 @@ export function V1MessageItem({
         </div>
       );
 
-    case 'reply':
+    case 'reply': {
+      const cited = citedFileIds(item.text, agentId);
       return (
         <article
           id={`reply-${item.id}`}
@@ -369,24 +358,26 @@ export function V1MessageItem({
             <MessageStamp at={item.at} />
           </div>
 
-          <div
-            data-quotable
-            data-quote-source={speakerName}
-            data-quote-source-key="router"
-            className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"
-          >
-            <Markdown text={item.text} projectId={agentId} files={item.attachments} />
-          </div>
+          <AttachmentPreviewGroup projectId={agentId} files={item.attachments} cited={cited}>
+            <div
+              data-quotable
+              data-quote-source={speakerName}
+              data-quote-source-key="router"
+              className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"
+            >
+              <Markdown text={item.text} projectId={agentId} files={item.attachments} />
+            </div>
 
-          {item.attachments?.length || item.expiredAttachmentIds?.length ? (
-            <ReplyAttachmentsBlock
-              agentId={agentId}
-              attachments={item.attachments ?? []}
-              expiredIds={item.expiredAttachmentIds}
-              text={item.text}
-            />
-          ) : null}
+            {item.attachments?.length || item.expiredAttachmentIds?.length ? (
+              <ReplyAttachmentsBlock
+                agentId={agentId}
+                attachments={item.attachments ?? []}
+                expiredIds={item.expiredAttachmentIds}
+                cited={cited}
+              />
+            ) : null}
 
+          </AttachmentPreviewGroup>
           {item.turnMessageId && item.turnMessageId !== processingTurn && <RouterTrajectory messageId={item.turnMessageId} steps={item.steps} />}
           {item.incomplete ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('proj.conv.replyIncomplete')}</p>
@@ -406,6 +397,8 @@ export function V1MessageItem({
           ) : null}
         </article>
       );
+
+    }
 
     case 'capsules':
       return (

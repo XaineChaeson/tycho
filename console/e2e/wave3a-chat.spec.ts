@@ -39,6 +39,24 @@ test('the owner can inspect a draft or sent file and check quota without losing 
     await expect(preview.getByRole('heading', { name: '发布窗口核对清单', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(editor).toHaveValue('请按附件逐项复核本次发布。');
+    await attach.setInputFiles({ name: 'controls.html', mimeType: 'text/html',
+      buffer: Buffer.from('<input type="range" aria-label="Compare"><button>Details</button>') });
+    const artifact = composer.getByRole('button', { name: '预览 controls.html' });
+    await artifact.click();
+    const artifactPreview = page.getByRole('dialog', {name: 'controls.html'});
+    const frame = artifactPreview.frameLocator('iframe');
+    const slider = frame.getByRole('slider');
+    await slider.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(slider).toHaveValue('49');
+    await frame.getByRole('button', {name: 'Details'}).focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(preview).toBeVisible();
+    await preview.getByRole('button', {name: '下一个'}).click();
+    await slider.focus();
+    await page.keyboard.press('Escape');
+    await expect(artifactPreview).toBeHidden();
+    await expect(artifact).toBeFocused();
     await editor.press('Enter');
     const sent = page.locator('[data-slot="v1-msg-owner"]').getByRole('button', { name: '预览 ' + documentName });
     await expect(sent).toBeVisible();

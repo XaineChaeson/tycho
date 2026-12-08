@@ -7,7 +7,7 @@ import { filePreviewKind } from '@/lib/file-preview';
 import { projectFileCatalogQuery } from '../queries.ts';
 import type { FileCatalogApiKind, ProjectFileCatalogItem } from '../types.ts';
 
-import { inferMimeFromName, isCatalogImage, type FilesCategoryTab } from '@shared/file-catalog.ts';
+import { inferMimeFromName, isCatalogImage, matchesCatalogCategory, type FilesCategoryTab } from '@shared/file-catalog.ts';
 export { inferMimeFromName, isCatalogImage, isCatalogData, isCatalogInteractiveArtifact, matchesCatalogCategory, type FilesCategoryTab } from '@shared/file-catalog.ts';
 
 export function catalogPreviewKind(item: ProjectFileCatalogItem) {
@@ -40,6 +40,47 @@ export function fileCatalogPages(projectId: string, category: FilesCategoryTab, 
     }).queryFn({ signal }),
     getNextPageParam: page => page.next_cursor,
   });
+}
+
+// Preserve directory order within each workline; the first appearance of a workline orders its section.
+export function catalogWorklines(items: readonly ProjectFileCatalogItem[], order: readonly (string | null)[] = []) {
+  const groups = new Map<string | null, ProjectFileCatalogItem[]>(order.map(id => [id, []]));
+  for (const item of items) {
+    const key = item.task_id ?? null;
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
+}
+
+// The total is over readable images, so availability and the raw URL matter even after the Host's metadata filter.
+export function isReadableCatalogImage(item: ProjectFileCatalogItem): boolean {
+  return isCatalogImage(item) && item.availability === 'local' && Boolean(item.raw_url);
+}
+
+export function galleryImagesQuery(projectId: string, category: FilesCategoryTab, search: string) {
+  // The image category contains persistent files. Temporary files have their own directory.
+  const kind = category === 'artifact' ? 'artifact' : apiKindFor(category);
+  const imageCategory: FilesCategoryTab = category === 'ephemeral' ? 'ephemeral' : 'image';
+  const options = { q: search, category: imageCategory, kind, limit: PAGE_LIMIT };
+  return {
+    queryKey: ['page', 'v1-file-catalog', projectId, 'gallery', category, search],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const images = new Map<string, ProjectFileCatalogItem>();
+      let cursor: string | null = null;
+      do {
+        const page = await projectFileCatalogQuery(projectId, { ...options, cursor }).queryFn({ signal });
+        for (const item of page.items) {
+          if (matchesCatalogCategory(item, category) && isReadableCatalogImage(item)) images.set(item.id, item);
+        }
+        cursor = page.next_cursor;
+      } while (cursor);
+      return [...images.values()];
+    },
+    staleTime: Infinity,
+    retry: false,
+  };
 }
 
 export function useProjectFileCatalog(projectId: string, category: FilesCategoryTab, search = '') {

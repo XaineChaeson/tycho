@@ -262,6 +262,8 @@
   "proj.preview.resetZoomAria": "重置缩放",
   "proj.preview.resetZoomTitle": "重置缩放与位置",
   "proj.preview.reset": "重置",
+  "proj.preview.previous": "上一个",
+  "proj.preview.next": "下一个",
   "proj.preview.close": "关闭预览",
   "proj.preview.panZoomHint": "滚轮缩放 · 拖拽平移 · 双击放大/复位",
   "proj.preview.imageFallbackTitle": "图片预览",

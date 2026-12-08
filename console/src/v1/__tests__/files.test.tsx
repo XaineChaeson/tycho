@@ -6,7 +6,7 @@
 //   artifact placeholder), and NEVER occludes the left catalog.
 // - Unretrieved artifacts trigger `POST /api/tasks/:taskId/artifacts` only on explicit click.
 // - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { deferred, open, refusal } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
@@ -337,4 +337,104 @@ test('long previews disclose their boundary and a rejected citation exposes the 
   await user.click(screen.getByRole('button', { name: '复制对话引用' }));
   expect(await screen.findByRole('textbox', { name: '手动复制引用' })).toHaveValue('[architecture-notes.md](tycho-file://f-md)');
   expect(screen.queryByText('已复制引用')).toBeNull();
+});
+
+// A gallery can span catalogue pages, but only the active directory's locally readable pictures belong in it.
+test('image lightbox navigates the entire filtered directory and returns to its original opener', async () => {
+  const picture = (id: string, kind: 'artifact' | 'upload' = 'artifact'): ProjectFileCatalogItem => ({
+    ...EPHEMERAL_ITEMS[0]!, id, file_id: id, kind, name: id + '.png', is_ephemeral: false, raw_url: '/raw/' + id,
+  });
+  const one = picture('first');
+  const two = picture('second');
+  const upload = picture('other-directory', 'upload');
+  const remote = { ...picture('not-local'), availability: 'not_retrieved', raw_url: null };
+  const missingUrl = { ...picture('missing-url'), raw_url: null };
+  const { user, reads } = open('#/agents/p1/files?q=shot', ({path}) => {
+    if (path === '/api/projects') return { projects: [agent] };
+    if (path.startsWith('/api/projects/p1/file-catalog?')) {
+      const query = new URL(path, 'http://test').searchParams;
+      if (query.get('q') !== 'shot') throw new Error('Lost gallery search');
+      if (query.get('category') === 'all') return { items: [one, upload], next_cursor: 'other-page' };
+      if (query.get('category') === 'artifact') return { items: [one, remote, missingUrl], next_cursor: 'more-rows' };
+      if (query.get('category') === 'image' && query.get('kind') === 'artifact') {
+        return query.get('cursor') === 'next-image-page' ? { items: [two], next_cursor: null }
+          : { items: [one, remote, missingUrl], next_cursor: 'next-image-page' };
+      }
+    }
+  });
+  const catalog = await screen.findByRole('complementary', {name:'文件与产物'});
+  await user.click(within(catalog).getByRole('button', {name:/交互产物/}));
+  await within(catalog).findByRole('button', {name:/not-local.png/});
+  expect(reads.some(path => path.includes('category=image'))).toBe(false);
+  const opener = (await screen.findAllByRole('button', {name:'全屏缩放'}))[1]!;
+  await user.click(opener);
+  const dialog = await screen.findByRole('dialog', {name:'first.png'});
+  expect(await within(dialog).findByText('1 / 2')).toBeVisible();
+  expect(within(dialog).getByRole('button', {name:'上一个'})).toBeDisabled();
+  await user.click(within(dialog).getByRole('button', {name:'下一个'}));
+  expect(within(dialog).getByRole('img', {name:'second.png'})).toBeVisible();
+  expect(within(dialog).getByText('2 / 2')).toBeVisible();
+  expect(within(dialog).getByRole('button', {name:'下一个'})).toBeDisabled();
+  await user.keyboard('{ArrowRight}');
+  expect(dialog).toHaveAccessibleName('second.png');
+  await user.keyboard('{ArrowLeft}');
+  expect(dialog).toHaveAccessibleName('first.png');
+  await user.keyboard('{ArrowRight}{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(opener).toHaveFocus();
+  expect(screen.getByRole('region', {name:'first.png'})).toBeVisible();
+  expect(reads.some(path => path.includes('cursor=other-page') || path.includes('cursor=more-rows'))).toBe(false);
+});
+
+test('a visible comparison range retains both arrow keys and displayed files', async () => {
+  const [one, two] = ['one','two'].map(id => ({ ...EPHEMERAL_ITEMS[0]!, id, file_id:id, name:id+'.png',
+    raw_url:'/raw/'+id, is_ephemeral:false }));
+  const {user} = open('#/agents/p1/files', ({path}) => {
+    if (path === '/api/projects') return { projects:[agent] };
+    if (path === '/api/projects/p1/file-catalog?limit=50') return { items:[one,two], next_cursor:null };
+  });
+  await user.click(await screen.findByRole('button', {name:'双图对比'}));
+  await user.click(screen.getByRole('button', {name:'滑杆'}));
+  const slider = screen.getByRole('slider', {name:'滑杆'});
+  slider.focus();
+  for (const key of ['ArrowLeft','ArrowRight']) {
+    expect(fireEvent.keyDown(slider, {key})).toBe(true);
+    expect(slider).toHaveFocus();
+    expect(screen.getByRole('region', {name:'one.png'})).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+});
+
+test('complete image gallery uses filtered catalogue order without another read', async () => {
+  const image = (id: string, kind: 'artifact' | 'upload') => ({
+    ...EPHEMERAL_ITEMS[0]!, id, file_id: id, name: id + '.png', raw_url: '/raw/' + id, is_ephemeral: false, kind,
+  });
+  const { user, reads } = open('#/agents/p1/files', ({ path }) => {
+    if (path === '/api/projects') return { projects: [agent] };
+    if (path === '/api/projects/p1/file-catalog?limit=50') return {
+      items: [
+        { ...image('two', 'artifact'), task_id:'a' }, { ...image('other', 'upload'), task_id:'b' },
+        { ...image('one', 'artifact'), task_id:'a' },
+      ], next_cursor: null,
+    };
+  });
+  const catalog = await screen.findByRole('complementary', { name: '文件与产物' });
+  await user.click(within(catalog).getByRole('button', { name: /交互产物/ }));
+  await within(catalog).findByRole('button', { name: /two.png/ });
+  const opener = (await screen.findAllByRole('button', { name: '全屏缩放' }))[0]!;
+  await user.click(opener);
+  const dialog = await screen.findByRole('dialog', { name: 'two.png' });
+  expect(within(dialog).getByText('1 / 2')).toBeVisible();
+  await user.keyboard('{ArrowRight}');
+  expect(dialog).toHaveAccessibleName('one.png');
+  expect(within(dialog).getByText('2 / 2')).toBeVisible();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(opener).toHaveFocus());
+  await user.click(within(catalog).getByRole('button', { name:'按工作线' }));
+  await user.click((await screen.findAllByRole('button', { name:'全屏缩放' }))[0]!);
+  const grouped = await screen.findByRole('dialog', { name:'two.png' });
+  await user.keyboard('{ArrowRight}');
+  expect(grouped).toHaveAccessibleName('one.png');
+  expect(within(grouped).getByText('2 / 3')).toBeVisible();
+  expect(reads.filter(path => path.includes('file-catalog')).every(path => path.endsWith('?limit=50'))).toBe(true);
 });

@@ -5,7 +5,7 @@
 import 'katex/dist/katex.min.css';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { Download, FileText } from 'lucide-react';
-import { createContext, Fragment, isValidElement, lazy, Suspense, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, Fragment, isValidElement, lazy, Suspense, useContext, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -17,6 +17,7 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { ArtifactFrame, ConversationImage, FilePlaceholder, MermaidBlock } from '@/components/artifact-preview';
+import { attachmentReferenceId, useAttachmentPreview } from '@/components/attachment-preview-group';
 import { StatusDot } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { projectFileRawUrl } from '@/lib/api';
@@ -38,7 +39,6 @@ const REHYPE_PLUGINS = [rehypeKatex];
 
 const SAME_ORIGIN_PROJECT_IMAGE = /^\/api\/projects\/[^/]+\/files\/[^/]+\/raw(?:\?|$)/;
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,/i;
-const FILE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TYCHO_FILE_SCHEME = 'tycho-file://';
 const TASK_ULID_PATTERN = /\b([0-9A-HJKMNP-TV-Z]{26})\b/g;
 const EXACT_TASK_ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -239,18 +239,12 @@ function getMermaidSource(node: HastElement | undefined): string | null {
   return text.replace(/\n$/, '');
 }
 
-function parseTychoFileId(href: unknown): string | null {
-  if (typeof href !== 'string' || !href.startsWith(TYCHO_FILE_SCHEME)) return null;
-  const fileId = href.slice(TYCHO_FILE_SCHEME.length).trim();
-  return FILE_ID_PATTERN.test(fileId) ? fileId : null;
-}
-
 function hasRenderableArtifactLink(node: HastElement | undefined, projectId: string | undefined): boolean {
   if (!node || !projectId) return false;
   for (const child of node.children) {
     if (child.type !== 'element') continue;
-    if ((child.tagName === 'a' && parseTychoFileId(child.properties?.href) !== null)
-      || (child.tagName === 'img' && parseTychoFileId(child.properties?.src) !== null)) {
+    if ((child.tagName === 'a' && attachmentReferenceId(child.properties?.href, projectId))
+      || (child.tagName === 'img' && attachmentReferenceId(child.properties?.src, projectId))) {
       return true;
     }
     if (hasRenderableArtifactLink(child, projectId)) return true;
@@ -258,10 +252,12 @@ function hasRenderableArtifactLink(node: HastElement | undefined, projectId: str
   return false;
 }
 
-function InlineImage({ src, alt, fileName }: { src: string; alt?: string; fileName?: string }) {
+function InlineImage({ src, alt, fileName, onPreview }: {
+  src: string; alt?: string; fileName?: string; onPreview?: (trigger: HTMLButtonElement) => void;
+}) {
   const { t } = useI18n();
   return (
-    <ConversationImage key={src} src={src} alt={alt} fileName={fileName}
+    <ConversationImage key={src} src={src} alt={alt} fileName={fileName} onPreview={onPreview}
       ariaLabel={alt ? t('core.markdown.zoomImageAlt', { alt }) : t('core.markdown.zoomImage')}
       projectFile={SAME_ORIGIN_PROJECT_IMAGE.test(src)} imageClass="my-2 max-h-80 max-w-full rounded-lg border border-border object-contain" />
   );
@@ -291,6 +287,8 @@ function ProjectFileLinkView({
   cached: ProjectFileSummary | undefined;
 }) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const open = useAttachmentPreview(projectId, fileId);
+  const trigger = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
 
   if (cached?.unavailable) return <FilePlaceholder name={cached.name || label} />;
@@ -299,6 +297,7 @@ function ProjectFileLinkView({
       <ArtifactFrame
         projectId={projectId}
         fileId={fileId}
+        onPreview={open}
         title={label || cached.name || undefined}
         mime={cached.mime}
         mode="inline"
@@ -307,7 +306,7 @@ function ProjectFileLinkView({
   }
 
   if (cached && (cached.is_image || isRasterImageMime(cached.mime))) {
-    return <InlineImage src={projectFileRawUrl(projectId, fileId)} alt={label || cached.name} fileName={cached.name} />;
+    return <InlineImage src={projectFileRawUrl(projectId, fileId)} alt={label || cached.name} fileName={cached.name} onPreview={open} />;
   }
 
   const displayName = label || cached?.name || fileId;
@@ -317,7 +316,8 @@ function ProjectFileLinkView({
         <span className="my-1 inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-muted/50 px-2 py-1 text-xs font-medium text-foreground">
           <button
             type="button"
-            onClick={() => setPreviewOpen(true)}
+            ref={trigger}
+            onClick={event => { if (open) open(event.currentTarget); else setPreviewOpen(true); }}
             className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <FileText className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
@@ -338,6 +338,7 @@ function ProjectFileLinkView({
               projectId={projectId}
               file={cached}
               footer={<a className="text-xs text-[var(--fg-secondary)] underline" href={`#/agents/${encodeURIComponent(projectId)}/files?file=${encodeURIComponent(fileId)}`}>{t('v1.chat.artifactOpenFiles')}</a>}
+              onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus({ preventScroll: true }); }}
               onOpenChange={(next) => { if (!next) setPreviewOpen(false); }}
             />
           </Suspense>
@@ -474,12 +475,14 @@ function ContextualParagraph({ node, children, ...props }: ComponentProps<'p'> &
 function ContextualAnchor({ node: _node, href, children, ...props }: ComponentProps<'a'> & ExtraProps) {
   const { projectId, files } = useContext(MarkdownRenderContext);
   const { t } = useI18n();
-  if (typeof href === 'string' && href.startsWith(TYCHO_FILE_SCHEME)) {
-    const fileId = parseTychoFileId(href);
-    const label = extractText(children).trim();
-    if (projectId && fileId) {
-      return <ProjectFileLink projectId={projectId} fileId={fileId} label={label} files={files} />;
-    }
+  const id = attachmentReferenceId(href, projectId);
+  const open = useAttachmentPreview(projectId, id);
+  const tychoLink = typeof href === 'string' && href.startsWith(TYCHO_FILE_SCHEME);
+  const label = extractText(children).trim();
+  if (id && projectId && (tychoLink || open)) {
+    return <ProjectFileLink projectId={projectId} fileId={id} label={label} files={files} />;
+  }
+  if (tychoLink) {
     return (
       <Badge tone="plain" className="align-middle">
         {label || href.slice(TYCHO_FILE_SCHEME.length).trim() || t('core.markdown.artifact')}
@@ -509,12 +512,13 @@ function ContextualPre({ node, children, ...props }: ComponentProps<'pre'> & Ext
 
 function ContextualImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   const { projectId, files } = useContext(MarkdownRenderContext);
+  const open = useAttachmentPreview(projectId, attachmentReferenceId(src, projectId));
   if (typeof src === 'string' && src.startsWith(TYCHO_FILE_SCHEME)) {
-    const fileId = parseTychoFileId(src);
+    const fileId = attachmentReferenceId(src);
     return projectId && fileId ? <ProjectFileLink projectId={projectId} fileId={fileId} label={alt ?? ''} files={files} /> : <>{alt}</>;
   }
   if (typeof src === 'string' && isSafeInlineImage(src)) {
-    return <InlineImage src={src} alt={alt} />;
+    return <InlineImage src={src} alt={alt} onPreview={open} />;
   }
   return typeof src === 'string' && src
     ? <a href={src} target="_blank" rel="noreferrer noopener">{alt || src}</a>
