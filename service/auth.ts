@@ -501,12 +501,12 @@ export const waitDeviceLoginPage = (request: DeviceLoginRequest, hasIm: ImLoginH
   const mins = Number(((request.expires_at - request.created_at) / MINUTE_MS).toFixed(1));
   if (locale === 'en') {
     return page(
-      `<h1>${request.code}</h1><p>Open the console on a signed-in device, click "Admit" in the sidebar, and enter this code.</p>
+      `<h1>${request.code}</h1><p>Open the console on a signed-in device, open System settings → Devices &amp; security → Admit a new device, and enter this code.</p>
   ${channels ? `<p>Or message the bot in ${channels}: login ${request.code}</p>` : ''}
   <p>Valid for ${mins} minutes. This page will enter the console automatically once approved.</p>`, true, locale);
   }
   return page(
-    `<h1>${request.code}</h1><p>在已经登录的手机或电脑上打开控制台，点侧栏的“放行”，输入这个数。</p>
+    `<h1>${request.code}</h1><p>在已经登录的手机或电脑上打开控制台，进入“系统设置 → 设备与安全 → 放行新设备”，输入这个数。</p>
   ${channels ? `<p>或者在${channels}里私聊机器人发：登录 ${request.code}</p>` : ''}
   <p>${mins} 分钟内有效，放行后这一页会自动进入控制台。</p>`, true, locale);
 };

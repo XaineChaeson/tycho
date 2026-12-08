@@ -4,6 +4,7 @@
 // owner's is touched: not ~/.tycho, not a service already running on this machine.
 // It holds work in the states the pages have to show, prints one JSON line saying where
 // it listens and a login link, and runs until its stdin closes.
+import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
@@ -11,6 +12,7 @@ import { writeProjectFileBytes } from '../service/project-files.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { registrationDir } from '../service/releases.ts';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
@@ -106,7 +108,16 @@ try {
 } finally {
   initial.close();
 }
-seed(dataDir, { machines: { h1: MACHINE, h2: testMachine('h2') }, logins: { first: ownLogin, second: otherLogin } });
+const capacityMachines = process.env.TYCHO_WAVE3B_STAGE === '1'
+  ? Array.from({ length: 7 }, (_, i) => testMachine('worker-' + String(i + 1).padStart(2, '0')))
+  : [];
+const capacityLogins = capacityMachines.map((machine, i) =>
+  machineLogin(machine.id, 'codex', { tiers: {}, maxRuns: i % 2 + 1 }));
+seed(dataDir, {
+  machines: Object.fromEntries([MACHINE, testMachine('h2'), ...capacityMachines].map(machine => [machine.id, machine])),
+  logins: Object.fromEntries([ownLogin, otherLogin, ...capacityLogins].map(login => [login.id, login])),
+});
+
 
 const service = await startService({
   dataDir,
@@ -140,6 +151,14 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => vo
 
 try {
   const { ledger } = service;
+  for (const login of capacityLogins) {
+    ledger.noteMachineIdentity(login.id, { quotaOwner: 'v1:stage-capacity', accountLabel: '研发团队订阅' });
+    ledger.noteUsage(login.id, [
+      { window: 'five_hour', used: 0.28, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString() },
+      { window: 'seven_day', used: 0.16, resetsAt: new Date(Date.now() + 48 * 3600_000).toISOString() },
+    ]);
+  }
+
   // Two logins in the project, so its order is something the owner can see and change.
   const projectId = ledger.createProject({ name: '试跑', logins: [ownLogin.id, otherLogin.id] }, USER);
   const task = (title: string, parentId?: string) =>
@@ -530,6 +549,60 @@ try {
     expectedRevision: 1,
   });
 
+  // The capture stage has a separate, finite execution history with known overlapping intervals.
+  // Real Run and review records go through the ledger. Backdate their clocks after settlement
+  // so a screenshot does not depend on the speed of the workstation or an artificial sleep.
+  let waterfallProject: string | undefined;
+  if (capacityLogins[0]) {
+    const reviewer = capacityLogins[0];
+    waterfallProject = ledger.createProject({ name: '发布核验', logins: [ownLogin.id, reviewer.id] }, USER);
+    const project = waterfallProject;
+    const lead = ledger.createLead(project, { name: '兼容性核验', charter: '安装与协议验证' }, USER);
+    const times: { id: string; queued: number; start: number; end: number }[] = [];
+    ledger.transaction(() => {
+      function complete(title: string, queued: number, start: number, end: number, parentId?: string,
+        reviewOf?: {taskId:string;runId:string;revision:number;registration:string}, retry = false) {
+        const login = reviewOf ? reviewer : ownLogin;
+        const task = ledger.createTask({projectId: project, title, goal:title, parentId, reviewOf, leadId:parentId && !reviewOf ? lead.id : undefined, loginId:login.id}, USER);
+        ledger.queueTask(task.id, USER);
+        function beginRun() {
+          const run = ledger.createRun(task.id, {login, machine:service.machines.get(login.machine!)!, expectedRevision:task.revision,
+            snapshot:{executor:login.executor,tier:'standard',brief:title,timeout_ms:60_000}}, USER);
+          ledger.markRunRunning(run.id);
+          return run;
+        }
+        if (retry) {
+          const failed = beginRun();
+          ledger.settleRun(failed.id, 1, null, {reason:'校验命令提前退出'});
+          times.push({id:failed.id, queued:queued-6, start:queued-5, end:queued-1});
+          ledger.resumeTask(task.id, USER);
+        }
+        const run = beginRun();
+        ledger.settleRun(run.id, 0, {status:'done',summary:title,artifacts:[],
+          ...(reviewOf ? {verdict:{result:'pass',summary:'已核对登记摘要'}} : {})});
+        times.push({id:run.id,queued,start,end});
+        return { taskId:task.id, runId:run.id, revision:task.revision };
+      }
+      const release = complete('核对本周发布候选', 0, 2, 36);
+      const build = complete('构建候选包并登记校验值', 2, 5, 17, release.taskId);
+      complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, true);
+      complete('验证节点兼容性', 6, 8, 30, release.taskId);
+      const report = Buffer.from('候选包校验值已核对');
+      const reg = ledger.registerArtifacts(build.runId,[{name:'核验摘要.txt',bytes:report.length,sha256:createHash('sha256').update(report).digest('hex')}]);
+      const dir = registrationDir(dataDir,build.runId,reg);
+      mkdirSync(dir, {recursive:true});
+      writeFileSync(join(dir,'核验摘要.txt'),report);
+      complete('独立复核构建回执',17,21,33,build.taskId,{...build,registration:reg});
+    });
+    const db = new DatabaseSync(join(dataDir,'ledger.db'));
+    try {
+      const update = db.prepare('UPDATE run SET created_at=?, started_at=?, ended_at=? WHERE id=?');
+      const origin = Date.now() - 40 * 60_000;
+      const at = (minute:number) => new Date(origin + minute * 60_000).toISOString();
+      for (const item of times) update.run(at(item.queued),at(item.start),at(item.end),item.id);
+    } finally { db.close(); }
+  }
+
   if (wave2) {
     const vault = ledger.wiki.listVaults().find(entry => entry.repo_path === join(dataDir, 'composer-wiki'));
     if (!vault) throw new Error('阶段验收需要已索引的 Wiki');
@@ -571,6 +644,7 @@ try {
 
   console.log(JSON.stringify({
     wave2,
+    waterfallProject,
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
     neighbour,

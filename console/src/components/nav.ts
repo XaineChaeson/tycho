@@ -28,6 +28,7 @@ export const SETUP_PLACES: readonly Place[] = [
   place('/compute?tab=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
   place('/compute?tab=machines', 'v1b3.compute.tabMachines', Server),
   place('/system/channels', 'v1b3.system.tabChannels', Radio),
+  place('/system/security', 'w3b.system.security', Settings),
   place('/system/settings', 'v1b3.system.tabSettings', Settings),
 ];
 

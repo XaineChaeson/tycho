@@ -99,7 +99,7 @@ function mapLegacyProjectTarget(id: string, rawSubpath: string, existingSearch: 
     return `/agents/${encodeURIComponent(id)}/wiki${existingSearch}`;
   }
   if (firstSegment === 'triggers') {
-    return `/agents/${encodeURIComponent(id)}/work${mergeSearch(existingSearch, { view: 'timeline' })}`;
+    return `/agents/${encodeURIComponent(id)}/settings${mergeSearch(existingSearch, { section: 'triggers' })}`;
   }
   const targetTab = VALID_AGENT_TABS.has(firstSegment) ? firstSegment : 'chat';
   return `/agents/${encodeURIComponent(id)}/${targetTab}${existingSearch}`;
@@ -114,7 +114,7 @@ function PreserveSearchRedirect({ to, extraParams }: { to: string; extraParams?:
 function ComputeRoute() {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
-  const tab = params.get('tab') ?? 'accounts';
+  const tab = params.get('tab') ?? (params.has('machine') || params.has('pool') ? 'machines' : 'accounts');
   const account = tab === 'accounts' ? params.get('account') : null;
   const machine = tab === 'machines' ? params.get('machine') : null;
   const pool = tab === 'machines' ? params.get('pool') : null;
@@ -230,7 +230,7 @@ function LegacyV1PrefixRedirect() {
     return <Navigate replace to={mapLegacyProjectTarget(second, rest.join('/'), location.search)} />;
   }
   if (head === 'system') {
-    const tab = second && (second === 'channels' || second === 'inbound' || second === 'settings')
+    const tab = second && (second === 'security' || second === 'channels' || second === 'inbound' || second === 'settings')
       ? (second === 'inbound' ? 'channels' : second)
       : '';
     return <Navigate replace to={tab ? `/system/${tab}${location.search}` : `/system${location.search}`} />;

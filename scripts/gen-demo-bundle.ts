@@ -1215,7 +1215,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     work: '#/agents/' + DEFAULT_PROJECT + '/work',
     files: '#/agents/' + DEFAULT_PROJECT + '/files',
     collab: '#/agents/' + DEFAULT_PROJECT + '/wiki',
-    triggers: '#/agents/' + DEFAULT_PROJECT + '/work?view=timeline',
+    triggers: '#/agents/' + DEFAULT_PROJECT + '/settings?section=triggers',
     wiki: '#/wiki',
     skills: '#/skills',
     skills: '#/wiki',

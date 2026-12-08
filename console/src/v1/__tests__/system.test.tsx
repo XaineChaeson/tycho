@@ -56,7 +56,7 @@ test('system health executes two-step host upgrade precheck with schema delta co
   });
 
   expect(await screen.findByText('账本校验')).toBeInTheDocument();
-  await user.click(await screen.findByRole('button', { name: '预检并升级' }));
+  await user.click(await screen.findByRole('button', { name: '备份并升级至 0.2.70' }));
 
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();

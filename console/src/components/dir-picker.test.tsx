@@ -1,3 +1,4 @@
+// The picker must select only the intended path and expose creation as an immediate machine operation.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { DirPickerDialog, splitBreadcrumbs } from '@/components/dir-picker';
@@ -17,7 +18,7 @@ test('splitBreadcrumbs parses POSIX and Windows paths cleanly', () => {
   ]);
 });
 
-test('folder code source supports remote browsing, creating, renaming, and picking a directory', async () => {
+test('folder code source supports remote browsing, explicit immediate creation and picking a directory', async () => {
   const dirs: Record<string, { name: string; path: string; kind: 'dir' | 'file'; is_git?: boolean }[]> = {
     '/home/me': [
       { name: 'existing-repo', path: '/home/me/existing-repo', kind: 'dir', is_git: true },
@@ -64,15 +65,6 @@ test('folder code source supports remote browsing, creating, renaming, and picki
       dirs[createdPath] = [];
       return { path: createdPath, name: body.name };
     }
-    if (call.method === 'PUT' && url.pathname === '/api/machines/uid-m1/dirs') {
-      const body = call.body as { path: string; name: string };
-      const parent = body.path.slice(0, body.path.lastIndexOf('/'));
-      const nextPath = `${parent}/${body.name}`;
-      dirs[parent] = (dirs[parent] ?? []).map((e) => (e.path === body.path ? { ...e, name: body.name, path: nextPath } : e));
-      dirs[nextPath] = dirs[body.path] ?? [];
-      delete dirs[body.path];
-      return { path: nextPath, name: body.name };
-    }
     return undefined;
   });
 
@@ -88,31 +80,20 @@ test('folder code source supports remote browsing, creating, renaming, and picki
   // Create a new folder and confirm the picker auto-navigates into it
   fireEvent.click(within(dialog).getByRole('button', { name: '新建文件夹' }));
   fireEvent.change(within(dialog).getByLabelText('新文件夹名称'), { target: { value: 'brand-new' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: '创建' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '立即在 linux-worker-01 新建文件夹' }));
 
   await waitFor(() => {
     expect(within(dialog).getByText('这个文件夹是空的，可直接选择当前目录或新建子文件夹。')).toBeInTheDocument();
   });
 
-  // Go up and rename the newly created folder
-  fireEvent.click(within(dialog).getByRole('button', { name: '返回上一级' }));
-  const renameTrigger = await within(dialog).findByRole('button', { name: '重命名 brand-new' });
-  fireEvent.click(renameTrigger);
-  fireEvent.change(within(dialog).getByLabelText('重命名文件夹'), { target: { value: 'fresh-app' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: '确认重命名' }));
-
-  const renamedBtn = await within(dialog).findByRole('button', { name: 'fresh-app' });
-  fireEvent.click(renamedBtn);
-  await waitFor(() => {
-    expect(within(dialog).getByText('/home/me/fresh-app')).toBeInTheDocument();
-  });
+  expect(within(dialog).queryByRole('button', { name: /重命名/ })).toBeNull();
 
   // Select the folder and verify it fills the folder path input
   fireEvent.click(within(dialog).getByRole('button', { name: '选择当前目录' }));
   await waitFor(() => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
-  expect(screen.getByLabelText('第 1 个来源的文件夹')).toHaveValue('/home/me/fresh-app');
+  expect(screen.getByLabelText('第 1 个来源的文件夹')).toHaveValue('/home/me/brand-new');
 });
 
 test('toggling showHidden reloads the current navigated directory instead of resetting to initialPath', async () => {

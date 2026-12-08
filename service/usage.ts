@@ -124,6 +124,8 @@ export interface UsageQuery {
   to: string;
   // The reader's offset from UTC, in minutes east, so that a day is the reader's day.
   tzOffsetMinutes: number;
+  projectId?: string;
+  loginIds?: string[];
 }
 
 // How long a round lasted, as both the live report and a deletion read it from the round's own
@@ -232,6 +234,15 @@ export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable 
   const unitsQuery = unitsSql(check);
   // ?1 and ?2 are the range, ?3 the reader's offset as SQLite's date() takes it.
   const params = [query.from, query.to, `${query.tzOffsetMinutes >= 0 ? '+' : ''}${Math.trunc(query.tzOffsetMinutes)} minutes`];
+  const filters: string[] = [];
+  if (query.projectId) filters.push(query.projectId);
+  if (query.loginIds?.length) filters.push(JSON.stringify(query.loginIds));
+  function scope(project: string, login: string, first: number) {
+    const terms = [];
+    if (query.projectId) terms.push(` AND ${project} = ?${first++}`);
+    if (query.loginIds?.length) terms.push(` AND ${login} IN (SELECT value FROM json_each(?${first}))`);
+    return terms.join('');
+  }
   const DAY = `date(units.at, ?3)`;
   const DIMENSIONS = `${DAY} AS day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
   const GROUPING = `day, units.source, units.project_id, units.project_dropped, units.role_id, units.tier, units.login_id, units.executor`;
@@ -239,8 +250,8 @@ export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable 
     `WITH units AS (${unitsQuery})
      SELECT ${DIMENSIONS}, COUNT(*) AS units, SUM(units.without_usage) AS without_usage,
             COALESCE(SUM(units.duration_ms), 0) AS duration_ms
-       FROM units GROUP BY ${GROUPING}`,
-    ...params,
+       FROM units WHERE 1${scope('units.project_id', 'units.login_id', 4)} GROUP BY ${GROUPING}`,
+    ...params, ...filters,
   ).map(withBoolean);
   // From the use itself, each row's owner looked up by its key: a round's row is in the range
   // exactly when its round is (it carries the round's end), a turn's and a read's are their own.
@@ -261,19 +272,20 @@ export function usageReport(db: Pick<Db, 'all'>, query: UsageQuery, cancellable 
        LEFT JOIN task ON task.id = run.task_id
        LEFT JOIN router_context ON router_context.id = usage.context_id
       WHERE usage.at >= ?1 AND usage.at < ?2 AND usage.input_tokens IS NOT NULL AND ${check}
+        ${scope('COALESCE(task.project_id, router_context.project_id)', 'COALESCE(run.login_id, router_context.login_id, usage.login_id)', 4)}
       -- By position: the names are also columns of the joined tables.
       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`,
-    ...params,
+    ...params, ...filters,
   ).map(withBoolean);
   const topTasks = db.all<TaskUsage>(
     `WITH units AS (${unitsQuery})
      SELECT units.task_id, task.title, units.project_id, COUNT(DISTINCT units.unit) AS rounds, ${FIGURES}
        FROM units JOIN task ON task.id = units.task_id LEFT JOIN usage ON usage.run_id = units.unit
-      WHERE units.source = 'run' AND ${check}
+      WHERE units.source = 'run' AND ${check}${scope('units.project_id', 'units.login_id', 3)}
       GROUP BY units.task_id
       ORDER BY input + output + cache_read + cache_write DESC, rounds DESC
       LIMIT ${TOP_TASKS}`,
-    query.from, query.to,
+    query.from, query.to, ...filters,
   );
   return { from: query.from, to: query.to, tz_offset_minutes: query.tzOffsetMinutes, units, usage, top_tasks: topTasks, names: namesOf(db, query, check) };
 }

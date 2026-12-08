@@ -13,10 +13,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { remainingPercent } from '@shared/labels.ts';
+import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { QuotaLogin } from '@shared/usage.ts';
+import { formatResetCountdown } from '@/components/account-quota-popover';
 import { AddAccountWindow } from '@/components/add-account';
 import { Field, Problem } from '@/components/bits';
 import { ReloginWindow, type LoginTarget } from '@/components/claude-login';
@@ -29,7 +30,7 @@ import { Input } from '@/components/ui/input';
 import { accountBody, formOf, tierEditorOf, tierRefusal, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines } from '@/lib/types';
@@ -40,6 +41,8 @@ import {
   V1ConfirmDialog,
   V1Empty,
 } from '../primitives.tsx';
+import './accounts.css';
+import { AccountMembers } from './account-members';
 import { quotaQuery } from '../queries.ts';
 
 function parseGatewayUnlimited(usage: readonly UsageFigure[]): { spent: string | null } | null {
@@ -65,15 +68,17 @@ function findWindow(usage: readonly UsageFigure[], kind: '5h' | '7d'): UsageFigu
 function QuotaCell({
   figure,
   unlimited,
+  knownAbsent = false,
   t,
 }: {
   figure: UsageFigure | null;
   unlimited: { spent: string | null } | null;
+  knownAbsent?: boolean;
   t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   if (unlimited) {
     return (
-      <V1Badge tone="success">
+      <V1Badge tone="neutral">
         <InfinityIcon className="size-3" aria-hidden="true" />
         <span>
           {unlimited.spent
@@ -84,19 +89,14 @@ function QuotaCell({
     );
   }
   if (!figure || !Number.isFinite(figure.used)) {
-    return <span className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.quotaUnread')}</span>;
+    return <span className="text-xs text-[var(--fg-tertiary)]">{t(knownAbsent ? 'w3b.compute.missing' : 'v1b3.compute.quotaUnread')}</span>;
   }
   const rem = remainingPercent(figure.used);
-  const barTone = rem <= 10
-    ? 'bg-[var(--state-failed)]'
-    : rem <= 20
-      ? 'bg-[var(--state-waiting)]'
-      : 'bg-[var(--state-success)]';
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
         <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-muted)]" aria-hidden="true">
-          <div className={cn('h-full rounded-full', barTone)} style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
+          <div className="h-full rounded-full bg-[var(--fg-primary)]" style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
         </div>
         <span className="font-mono text-xs font-medium text-[var(--fg-primary)] tabular-nums">
           {rem}%
@@ -104,7 +104,7 @@ function QuotaCell({
       </div>
       {figure.resets_at ? (
         <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums" title={fullTime(figure.resets_at)}>
-          {t('v1b3.compute.quotaResetsAt', { time: formatTime(figure.resets_at) })}
+          {formatResetCountdown(figure.resets_at)}
         </span>
       ) : null}
     </div>
@@ -112,14 +112,18 @@ function QuotaCell({
 }
 
 export function ComputeAccountsTab({
-  accountsPage,
+  accountsPage, onPolicy,
 }: {
+  onPolicy(): void;
   accountsPage: AccountsAndMachines | undefined;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
 
+  const [detailKey, setDetailKey] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [checkResult, setCheckResult] = useState<{ target: string; at: string; output: string } | null>(null);
   const [executorFilter, setExecutorFilter] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [reloginPageTarget, setReloginPageTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
@@ -162,10 +166,12 @@ export function ComputeAccountsTab({
   }, [accountsPage?.executors, logicalAccounts]);
 
   const visibleAccounts = useMemo(
-    () => (executorFilter ? logicalAccounts.filter((a) => a.executor === executorFilter) : logicalAccounts),
-    [logicalAccounts, executorFilter],
+    () => logicalAccounts.filter(a => (!executorFilter || a.executor === executorFilter) &&
+      (!search || [a.name, ...a.machines.map(m => m.machine.host), ...a.pools.map(p => p.pool_name)].join(' ').toLowerCase().includes(search.toLowerCase()))),
+    [logicalAccounts, executorFilter, search],
   );
 
+  const detail = logicalAccounts.find(account => account.key === detailKey);
   async function refreshCaches(): Promise<void> {
     await Promise.all([
       invalidateDomains(client, ['accounts', 'quota', 'overview']),
@@ -211,7 +217,9 @@ export function ComputeAccountsTab({
     setBusyKey(`check:${accountId}`);
     setError(null);
     try {
-      await post(`/api/accounts/${encodeURIComponent(accountId)}/check`, {});
+      const reply = await post<Record<string, unknown>>(`/api/accounts/${encodeURIComponent(accountId)}/check`, {});
+      const { account_id, ...result } = reply;
+      setCheckResult({ target: accountId, at: new Date().toISOString(), output: JSON.stringify(result, null, 2) });
       await refreshCaches();
     } catch (err) {
       setError(messageOf(err));
@@ -257,7 +265,7 @@ export function ComputeAccountsTab({
     try {
       await put(
         `/api/accounts/${encodeURIComponent(account.id)}`,
-        accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft),
+        { ...accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft), config_version: account.config_version },
       );
       setEditingAccount(null);
       await refreshCaches();
@@ -313,6 +321,7 @@ export function ComputeAccountsTab({
 
   function openRelogin(acc: ResolvedLogicalAccount): void {
     if (!acc.centralAccount || !accountsPage) return;
+    setDetailKey(null);
     const offers = accountsPage.account_logins?.[acc.executor] ?? [];
     const target: Extract<LoginTarget, { mode: 'relogin' }> = {
       mode: 'relogin',
@@ -339,7 +348,7 @@ export function ComputeAccountsTab({
 
   return (
     <div data-slot="v1-compute-accounts" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-5 px-6 py-6">
+      <div className="mx-auto flex w-full flex-col gap-5 px-4 py-4 sm:px-6 wide:px-10">
         {/* Compact toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -372,6 +381,7 @@ export function ComputeAccountsTab({
               <RefreshCw className={cn('size-3.5', (busyKey === 'refresh:all' || anyReading) && 'motion-safe:animate-spin')} aria-hidden="true" />
               <span>{busyKey === 'refresh:all' || anyReading ? t('v1b3.compute.refreshing') : t('v1b3.compute.refreshAllBtn')}</span>
             </V1Button>
+            <V1Button size="sm" variant="secondary" onClick={onPolicy}>{t('w3b.compute.order')}</V1Button>
             {accountsPage ? (
               <V1Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
                 <Plus className="size-3.5" aria-hidden="true" />
@@ -387,6 +397,7 @@ export function ComputeAccountsTab({
           </p>
         ) : null}
 
+        {logicalAccounts.length > 5 && <Input aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} type="search" value={search} onChange={e => setSearch(e.target.value)} />}
         {visibleAccounts.length === 0 ? (
           <V1Empty
             icon={<KeyRound className="size-6" strokeWidth={1.4} />}
@@ -404,9 +415,17 @@ export function ComputeAccountsTab({
             tabIndex={0}
             role="region"
             aria-label={t('v1b3.compute.tabAccounts')}
-            className="overflow-x-auto border-y border-[var(--border-subtle)]"
+            className="compute-account-table overflow-x-auto border-y border-[var(--border-subtle)]"
           >
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full border-collapse text-left text-xs" onKeyDown={event => {
+              if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+              const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('th[scope="row"] button'));
+              const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+              if (at < 0) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : at + (event.key === 'ArrowUp' ? -1 : 1);
+              buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();
+            }}>
               <thead className="sticky top-0 bg-[var(--surface-primary)]">
                 <tr className="border-b border-[var(--border-section)] text-[11px] font-medium text-[var(--fg-tertiary)]">
                   <th scope="col" className="py-2.5 pr-4 pl-2 font-medium">{t('v1b3.compute.colAccount')}</th>
@@ -426,21 +445,22 @@ export function ComputeAccountsTab({
                   const win5h = findWindow(acc.usage, '5h');
                   const win7d = findWindow(acc.usage, '7d');
                   const isMissingCred = acc.centralAccount?.credential === 'missing';
-                  const is401 = acc.needsRelogin || acc.centralAccount?.credential === 'rejected';
+                  const is401 = (!isMissingCred && acc.needsRelogin) || acc.centralAccount?.credential === 'rejected';
                   const has429Window = Boolean(
                     acc.resting && acc.restUntil
                     || (readInfo?.limited && readInfo.retry_at),
                   );
                   const has429NoWindow = Boolean(!has429Window && readInfo?.limited && !readInfo.retry_at);
                   const retryTime = acc.restUntil ?? readInfo?.retry_at ?? null;
-                  const isRowReading = Boolean(readInfo?.reading) || busyKey === `refresh:${acc.refreshLoginId}`;
+                  const offline = !acc.onlineMachines.length && !acc.centralAccount;
+                  const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance):/.test(w.window));
 
                   return (
                     <tr key={acc.key} data-account-key={acc.key} className="transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]">
                       <th scope="row" className="py-3 pr-4 pl-2 align-top font-normal">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-2">
-                            <span className="font-medium text-[var(--fg-primary)]">{acc.name}</span>
+                            <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={() => { setDetailKey(acc.key); setCheckResult(null); }}>{acc.name}</button>
                             <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
                               {acc.providerLabel}
                             </span>
@@ -448,6 +468,7 @@ export function ComputeAccountsTab({
                               <span className="text-[11px] text-[var(--fg-tertiary)]">{acc.planLabel}</span>
                             ) : null}
                           </div>
+                          {balance.map(w => <span key={w.window}>{formatSpecialQuotaWindow(w.window, w.used)}</span>)}
                           {acc.accountLabel ? (
                             <span className="font-mono text-[11px] text-[var(--fg-tertiary)]">{acc.accountLabel}</span>
                           ) : null}
@@ -480,17 +501,17 @@ export function ComputeAccountsTab({
                       ) : (
                         <>
                           <td className="px-3 py-3 align-top">
-                            <QuotaCell figure={win5h} unlimited={null} t={t} />
+                            <QuotaCell figure={win5h} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                           </td>
                           <td className="px-3 py-3 align-top">
-                            <QuotaCell figure={win7d} unlimited={null} t={t} />
+                            <QuotaCell figure={win7d} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                           </td>
                         </>
                       )}
 
                       <td className="px-3 py-3 align-top">
                         <div className="flex flex-col items-start gap-1">
-                          {is401 ? (
+                          {offline ? <span>{t('w3b.compute.offline')} {acc.machines[0] && <a href={'#/compute?machine=' + encodeURIComponent(acc.machines[0].machine.id)}>{t('w3b.compute.viewMachine', { name: acc.machines[0].machine.host })}</a>}</span> : is401 ? (
                             <V1Badge tone="failed">
                               <AlertTriangle className="size-3" aria-hidden="true" />
                               <span>{t('v1b3.compute.statusRelogin')}</span>
@@ -506,7 +527,7 @@ export function ComputeAccountsTab({
                               {t('v1b3.compute.status429NoWindow')}
                             </V1Badge>
                           ) : (
-                            <V1Badge tone="success">{t('v1b3.compute.statusReady')}</V1Badge>
+                            <V1Badge tone="neutral">{t('v1b3.compute.statusReady')}</V1Badge>
                           )}
                           {readInfo?.failure ? (
                             <span className="max-w-[220px] text-[11px] text-[var(--state-failed)] wrap-anywhere">
@@ -518,6 +539,36 @@ export function ComputeAccountsTab({
 
                       <td className="py-3 pr-2 pl-3 align-top text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={() => { setDetailKey(acc.key); setCheckResult(null); }}>{t('w3b.compute.details')}</V1Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {accountsPage ? (
+        <>
+          <Sheet open={Boolean(detail)} onOpenChange={open => { if (!open) setDetailKey(null); }}>
+            {detail && <SheetContent title={detail.name} className="sm:max-w-[38rem]">
+              <div className="grid min-w-0 gap-4 text-sm">
+                <p>{[detail.providerLabel, scopeText(detail), detail.planLabel].filter(Boolean).join(' · ')}</p>
+                <div className="flex flex-wrap gap-5">
+                  {(['5h', '7d'] as const).map(w => <div key={w}><span>{w}</span><QuotaCell figure={findWindow(detail.usage, w)} unlimited={null} t={t} /></div>)}
+                  {detail.usage.map(w => { const label = formatSpecialQuotaWindow(w.window, w.used); return label ? <span key={w.window}>{label}</span> : null; })}
+                </div>
+                <p>{(['standard', 'light'] as const).map(tier => {
+                  const slots = effectiveSlots(logicalAccounts, accountsPage, tier);
+                  return t(tier === 'light' ? 'v1.dispatch.tierLight' : 'v1.dispatch.tierStandard') + ' · ' +
+                    t(slots.off.includes(detail.slotKey) ? 'v1.dispatch.slotOff' : slots.p1.includes(detail.slotKey) ? 'w3b.compute.p1' : 'w3b.compute.p2');
+                }).join('　')}</p>
+                <AccountMembers key={detail.key} account={detail} page={accountsPage} onPolicy={onPolicy} refresh={refreshCaches} />
+                <div className="flex flex-wrap gap-2">
+                  {(() => { const acc = detail; return <>
                           {(() => {
                             const central = acc.centralAccount;
                             if (!central || !accountsPage) return null;
@@ -527,7 +578,7 @@ export function ComputeAccountsTab({
                               signInOffer
                               && (central.signed_in === true
                                 || (central.signed_in == null && !offers.some((o) => o.way === 'key'))
-                                || is401),
+                                || acc.needsRelogin),
                             );
                             const wantsKeyReplace = Boolean(
                               !wantsRelogin
@@ -539,7 +590,7 @@ export function ComputeAccountsTab({
                                 {wantsRelogin && signInOffer ? (
                                   <V1Button
                                     size="xs"
-                                    variant={is401 ? 'primary' : 'ghost'}
+                                    variant={acc.needsRelogin ? 'primary' : 'ghost'}
                                     disabled={Boolean(busyKey) || !signInOffer.available}
                                     title={signInOffer.available ? undefined : signInOffer.why}
                                     onClick={() => openRelogin(acc)}
@@ -571,14 +622,14 @@ export function ComputeAccountsTab({
                               <span>{t('v1b3.compute.retryEarlyBtn')}</span>
                             </V1Button>
                           ) : null}
-                          {!is401 ? (
+                          {!acc.needsRelogin ? (
                             <V1Button
                               size="xs"
                               variant="ghost"
-                              disabled={Boolean(busyKey) || isRowReading}
+                              disabled={Boolean(busyKey)}
                               onClick={() => void handleRefreshQuota(acc.refreshLoginId)}
                             >
-                              <RefreshCw className={cn('size-3', isRowReading && 'motion-safe:animate-spin')} aria-hidden="true" />
+                              <RefreshCw className={'size-3'} aria-hidden="true" />
                               <span>{t('v1b3.compute.refreshOneBtn')}</span>
                             </V1Button>
                           ) : null}
@@ -620,19 +671,14 @@ export function ComputeAccountsTab({
                               <Trash2 className="size-3.5" aria-hidden="true" />
                             </V1Button>
                           ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
 
-      {accountsPage ? (
-        <>
+                  </>; })()}
+                </div>
+                {checkResult?.target === detail.centralAccount?.id && checkResult && <div role="status"><p>{t('w3b.compute.probe')} · {detail.name} · {formatTime(checkResult.at)}</p><pre className="whitespace-pre-wrap wrap-anywhere">{checkResult.output}</pre></div>}
+                {error && <Problem role="alert">{error}</Problem>}
+              </div>
+            </SheetContent>}
+          </Sheet>
           <AddAccountWindow
             open={addOpen}
             page={accountsPage}

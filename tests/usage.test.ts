@@ -17,6 +17,21 @@ const figures = (model: string | undefined, input: number, cost?: number) => ({
   ...(model === undefined ? {} : { model }), inputTokens: input, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, ...(cost === undefined ? {} : { listCostUsd: cost }),
 });
 
+test('scoping a usage report filters units, each model and the top tasks to the same account and agent', t => {
+  const f = fixture(t);
+  const { run } = f.runningRun();
+  f.ledger.settleRun(run.id, 0, DONE, { usage: [figures('large', 227)] });
+  const login = f.ledger.usageReport(DAY).units[0]!.login_id!;
+  for (const [projectId, loginIds, matches] of [
+    [f.projectId, ['another', login], true], ['another', [login], false], [f.projectId, ['another'], false],
+  ] as const) {
+    const report = f.ledger.usageReport({ ...DAY, projectId, loginIds: [...loginIds] });
+    assert.equal(report.units.length, matches ? 1 : 0);
+    assert.equal(report.usage.length, matches ? 1 : 0);
+    assert.equal(report.top_tasks.length, matches ? 1 : 0);
+  }
+});
+
 test('a round records what it used once, with the model the executor named or else the one its tier asked for', (t) => {
   const f = fixture(t);
   const { run } = f.runningRun();

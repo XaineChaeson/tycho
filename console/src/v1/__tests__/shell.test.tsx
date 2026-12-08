@@ -176,7 +176,7 @@ test.each([
   ['#/projects/a1?lead=l2', '#/agents/a1/chat?lead=l2'],
   ['#/projects/a1/wiki', '#/agents/a1/wiki'],
   ['#/projects/a1/collaboration', '#/agents/a1/wiki'],
-  ['#/projects/a1/triggers', '#/agents/a1/work?view=timeline'],
+  ['#/projects/a1/triggers', '#/agents/a1/settings?section=triggers'],
   ['#/task/t-1?run=r-9', '#/dispatch?run=r-9&task=t-1'],
   ['#/work/t-2', '#/dispatch?task=t-2'],
   ['#/machines', '#/compute?tab=machines'],

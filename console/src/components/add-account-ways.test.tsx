@@ -71,7 +71,9 @@ async function page(handler: (call: Call) => unknown = () => undefined) {
 async function choose(p: Awaited<ReturnType<typeof page>>, executor: string, way: RegExp): Promise<void> {
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
   await p.user.click(within(dialog()).getByRole('radio', { name: new RegExp(`^${executor}`) }));
-  await p.user.click(within(dialog()).getByRole('radio', { name: way }));
+  const choices = within(dialog()).queryByRole('group', { name: '怎么登录' });
+  if (choices) await p.user.click(within(choices).getByRole('radio', { name: way }));
+  else expect(within(dialog()).queryByRole('radio', { name: way })).toBeNull();
   expect(within(dialog()).queryByLabelText('名字'), '不问名字').toBeNull();
   await p.user.click(within(dialog()).getByRole('button', { name: '下一步' }));
 }
@@ -367,7 +369,8 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
   });
   const card = await screen.findByRole('row', { name: /gw/ });
   expect(card).toHaveTextContent('自定义线路 · http://10.0.0.8:53000/v1');
-  await p.user.click(within(card).getByRole('button', { name: '修改' }));
+  await p.user.click(within(card).getByRole('button', { name: /账号详情/ }));
+  await p.user.click(within(dialog()).getByRole('button', { name: '修改' }));
   const drawer = await screen.findByRole('dialog', { name: '修改 gw' });
   expect(within(drawer).getByRole('textbox', { name: '地址' })).toHaveValue('http://10.0.0.8:53000/v1');
   await p.user.click(within(drawer).getByRole('radio', { name: /DeepSeek 官方/ }));
@@ -450,19 +453,14 @@ test('添加账号里的 Gemini 官方授权（机器保管）：排第一并标
   });
 
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
+  const owners = within(dialog()).getByLabelText('凭据归属机器');
+  await p.user.selectOptions(owners, within(owners).getByRole('option', { name: /b1/ }));
   await p.user.click(within(dialog()).getByRole('radio', { name: /^gemini/ }));
-  const ways = within(dialog()).getByRole('group', { name: '怎么登录' });
-  const radios = within(ways).getAllByRole('radio');
-  expect(radios.map((radio) => radio.closest('label')!.textContent)).toEqual([
-    expect.stringMatching(/^在官方页面授权（机器保管）.*推荐/),
-    expect.stringMatching(/^填 API 密钥/),
-    expect.stringMatching(/^选一条线路/),
-  ]);
-  expect(radios[0]).toBeChecked();
+  expect(within(dialog()).queryByRole('group', { name: '怎么登录' })).toBeNull();
 
   await p.user.click(within(dialog()).getByRole('button', { name: '下一步' }));
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
-  expect(p.calls.find((call) => call.path === '/api/sign-ins')?.body).toEqual({ machine: 'b1', executor: 'gemini' });
+  expect(p.calls.find((call) => call.path === '/api/sign-ins')?.body).toEqual({ machine: 'b1', machine_uid: geminiBefore.uid, executor: 'gemini' });
 
   const link = await within(dialog()).findByRole('link', { name: '打开授权页' });
   expect(link).toHaveAttribute('href', googleUrl);

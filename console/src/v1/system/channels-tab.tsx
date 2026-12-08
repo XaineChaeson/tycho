@@ -4,10 +4,8 @@
 // - WeCom / WeChat capability matrix, WeCom secret/reconnect, WeChat QR/status, and Bound Group Chats (Agent wording)
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Check,
-  Copy,
   KeyRound,
-  MessageSquare,
+
   Plus,
   Radio,
   RefreshCw,
@@ -15,20 +13,27 @@ import {
   Webhook,
   X,
 } from 'lucide-react';
+import { useSearchParams } from 'react-router';
 import { useEffect, useId, useRef, useState } from 'react';
+import { CopyButton } from '@/components/bits';
+import { GroupBindings } from './group-bindings';
+import { GitHubSetup } from '@/components/github-setup';
+import { WeixinSetup } from '@/components/weixin-setup';
+import { SettingEditor } from './setting-editor';
+import { fireLine } from '@/lib/triggers';
 import { formatTime } from '@shared/time.ts';
 import type { InboundKind } from '@shared/triggers.ts';
-import { api, del, messageOf, post, put } from '@/lib/api';
+import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useLiveState } from '@/lib/live-context';
 import { invalidateDomains } from '@/lib/query-bus';
-import { imGroupsQuery, inboundQuery, PAGE, projectsQuery, settingsQuery, stateQuery } from '@/lib/queries';
-import type { ImGroupBinding, InboundSource, IssuedInboundKey } from '@/lib/types';
+import { inboundQuery, settingsQuery, stateQuery } from '@/lib/queries';
+import type { InboundSource, IssuedInboundKey, WecomState } from '@/lib/types';
 import {
   V1Badge,
   V1Button,
   V1ConfirmDialog,
-  V1SectionLabel,
+
 } from '../primitives.tsx';
 
 export function formatLinkDisconnectStatus(
@@ -47,21 +52,17 @@ export function formatLinkDisconnectStatus(
     : base;
 }
 
-interface WeixinStatusPayload {
-  state: string;
-  account?: string | null;
-  qr?: string | null;
-  error?: string | null;
-}
 
 function CreateInboundDialog({
   open,
+  source,
   agents,
   kinds,
   onClose,
   onCreated,
 }: {
   open: boolean;
+  source: InboundSource | null;
   agents: readonly { id: string; name: string }[];
   kinds: readonly { kind: InboundKind; label: string }[];
   onClose: () => void;
@@ -71,10 +72,10 @@ function CreateInboundDialog({
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const [name, setName] = useState('');
-  const [kind, setKind] = useState<InboundKind>(kinds[0]?.kind ?? 'tycho-v1');
-  const [selectedAgents, setSelectedAgents] = useState<string[]>(() => (agents[0] ? [agents[0].id] : []));
-  const [note, setNote] = useState('');
+  const [name, setName] = useState(source?.name ?? '');
+  const [kind, setKind] = useState<InboundKind>(source?.kind ?? kinds[0]?.kind ?? 'tycho-v1');
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(source?.project_ids ?? []);
+  const [note, setNote] = useState(source?.note ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,12 +103,14 @@ function CreateInboundDialog({
     setBusy(true);
     setError(null);
     try {
-      await post('/api/inbound', {
+      const body = {
         name: name.trim(),
         kind,
-        project_ids: kind === 'standard-webhooks' ? selectedAgents.slice(0, 1) : selectedAgents,
+        project_ids: selectedAgents,
         note: note.trim(),
-      });
+      };
+      if (source) await put(`/api/inbound/${encodeURIComponent(source.id)}`, body);
+      else await post('/api/inbound', body);
       setName('');
       setNote('');
       onClose();
@@ -132,7 +135,7 @@ function CreateInboundDialog({
     >
       <div className="flex flex-col gap-3.5 p-5 text-xs">
         <h2 id={titleId} className="text-sm font-semibold text-[var(--fg-primary)]">
-          {t('v1b3.system.inboundNewBtn')}
+          {source ? t('common.edit') : t('v1b3.system.inboundNewBtn')}
         </h2>
         {error ? (
           <p role="alert" className="rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2.5 py-1.5 text-[var(--state-failed)]">
@@ -158,7 +161,8 @@ function CreateInboundDialog({
           <select
             id="v1-inb-kind"
             value={kind}
-            onChange={(e) => setKind(e.target.value as InboundKind)}
+            disabled={Boolean(source)}
+            onChange={(e) => { setKind(e.target.value as InboundKind); setSelectedAgents([]); }}
             className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
           >
             {(kinds.length > 0 ? kinds : [{ kind: 'tycho-v1' as const, label: 'tycho-v1' }]).map((k) => (
@@ -173,9 +177,11 @@ function CreateInboundDialog({
             {agents.map((a) => (
               <label key={a.id} className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--fg-primary)]">
                 <input
-                  type="checkbox"
+                  type={kind === 'standard-webhooks' ? 'radio' : 'checkbox'}
+                  name="inbound-destination"
+                  required={kind === 'standard-webhooks'}
                   checked={selectedAgents.includes(a.id)}
-                  onChange={() => toggleAgent(a.id)}
+                  onChange={() => kind === 'standard-webhooks' ? setSelectedAgents([a.id]) : toggleAgent(a.id)}
                   className="accent-[var(--cta-bg)]"
                 />
                 <span>{a.name}</span>
@@ -184,6 +190,9 @@ function CreateInboundDialog({
           </div>
         </div>
 
+        <label className="grid gap-1">{t('set.inbound.fieldNote')}
+          <textarea value={note} onChange={(event) => setNote(event.target.value)} />
+        </label>
         <div className="mt-1 flex items-center justify-end gap-2">
           <V1Button ref={cancelRef} size="sm" variant="secondary" autoFocus disabled={busy} onClick={onClose}>
             {t('common.cancel')}
@@ -194,7 +203,7 @@ function CreateInboundDialog({
             disabled={busy || !name.trim() || selectedAgents.length === 0}
             onClick={() => void handleSubmit()}
           >
-            {busy ? t('common.saving') : t('common.save')}
+            {busy ? t('common.saving') : selectedAgents.length ? t('w3b.system.saveTarget', { name: agents.filter(a => selectedAgents.includes(a.id)).map(a => a.name).join(t('set.listSep')) }) : t('common.save')}
           </V1Button>
         </div>
       </div>
@@ -209,33 +218,30 @@ export function SystemChannelsTab() {
 
   const { data: service } = useQuery(stateQuery);
   const { data: inboundPage } = useQuery({ ...inboundQuery, retry: false });
-  const { data: imGroupsPage } = useQuery({ ...imGroupsQuery, retry: false });
   const { data: settingsPage } = useQuery({ ...settingsQuery, retry: false });
-  const { data: projects = [] } = useQuery(projectsQuery);
-  const weixinQuery = useQuery({
-    queryKey: [PAGE, 'v1-weixin'],
-    queryFn: ({ signal }) => api<WeixinStatusPayload>('/api/weixin', { signal }),
-    retry: false,
-  });
-
+  const [params] = useSearchParams();
+  const marked = params.get('setting');
+  useEffect(() => {
+    if (!marked || !settingsPage) return;
+    const control = document.getElementById('setting-' + marked);
+    control?.focus();
+    control?.scrollIntoView?.({block:'center'});
+  }, [marked, settingsPage]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [issuedSecret, setIssuedSecret] = useState<{ sourceName: string; secret: string } | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
+
   const [createInboundOpen, setCreateInboundOpen] = useState(false);
   const [deleteSource, setDeleteSource] = useState<InboundSource | null>(null);
-  const [unbindGroup, setUnbindGroup] = useState<ImGroupBinding | null>(null);
+  const [editingSource, setEditingSource] = useState<InboundSource | null>(null);
 
   // WeCom inline quick config
   const [wecomSecret, setWecomSecret] = useState('');
-  const [bindChatId, setBindChatId] = useState('');
-  const [bindChatName, setBindChatName] = useState('');
-  const [bindAgentId, setBindAgentId] = useState('');
+  const [wecomDraft, setWecomDraft] = useState<Record<string,string>>({});
+  const [handshake, setHandshake] = useState<string | null>(null);
 
-  // Clear one-time secret on unmount so it never leaks across views.
-  useEffect(() => () => setIssuedSecret(null), []);
 
-  const agents = projects.map((p) => ({ id: p.id, name: p.name }));
+  const agents = inboundPage?.projects ?? [];
   const agentNames = new Map(agents.map((a) => [a.id, a.name]));
   const settingsMap = new Map((settingsPage?.settings ?? []).map((s) => [s.key, s.value]));
 
@@ -246,7 +252,7 @@ export function SystemChannelsTab() {
     try {
       const issued = await post<IssuedInboundKey>(`/api/inbound/${encodeURIComponent(source.id)}/key`, {});
       setIssuedSecret({ sourceName: source.name, secret: issued.secret });
-      setCopiedSecret(false);
+
       await client.invalidateQueries({ queryKey: inboundQuery.queryKey });
     } catch (err) {
       setError(messageOf(err));
@@ -299,16 +305,28 @@ export function SystemChannelsTab() {
   }
 
   async function handleSaveWecomSecret(): Promise<void> {
-    if (!wecomSecret.trim() || busyKey) return;
+    if (busyKey) return;
     setBusyKey('wecom:secret');
     setError(null);
     try {
-      await put('/api/wecom/secret', { value: wecomSecret.trim() });
-      setWecomSecret('');
-      await invalidateDomains(client, ['settings', 'state']);
+      if (wecomSecret.trim()) {
+        await put('/api/wecom/secret', { secret: wecomSecret.trim() });
+        setWecomSecret('');
+      }
+      for (const key of ['wecom.owner', 'wecom.botId']) {
+        const value = wecomDraft[key]?.trim();
+        if (value === undefined) continue;
+        if (value !== settingsMap.get(key)) await put(`/api/settings/${key}`, {value});
+        setWecomDraft(current => {
+          const next = {...current};
+          delete next[key];
+          return next;
+        });
+      }
     } catch (err) {
       setError(messageOf(err));
     } finally {
+      await invalidateDomains(client, ['settings', 'state']);
       setBusyKey(null);
     }
   }
@@ -318,45 +336,9 @@ export function SystemChannelsTab() {
     setBusyKey('wecom:reconnect');
     setError(null);
     try {
-      await post('/api/wecom/reconnect', {});
+      const result = await post<{ wecom: WecomState }>('/api/wecom/reconnect', {});
+      setHandshake(result.wecom.connected ? t('v1b3.system.linkConnected') : result.wecom.error || t('w3b.system.handshakePending'));
       await invalidateDomains(client, ['state']);
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleBindGroup(): Promise<void> {
-    const targetAgent = bindAgentId || agents[0]?.id || '';
-    if (!bindChatId.trim() || !targetAgent || busyKey) return;
-    setBusyKey('group:bind');
-    setError(null);
-    try {
-      await post('/api/im/groups', {
-        channel: 'wecom',
-        chat_id: bindChatId.trim(),
-        chat_name: bindChatName.trim() || bindChatId.trim(),
-        project_id: targetAgent,
-      });
-      setBindChatId('');
-      setBindChatName('');
-      await client.invalidateQueries({ queryKey: imGroupsQuery.queryKey });
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleUnbindGroup(): Promise<void> {
-    if (!unbindGroup || busyKey) return;
-    setBusyKey(`group:del:${unbindGroup.id}`);
-    setError(null);
-    try {
-      await del(`/api/im/groups/${encodeURIComponent(unbindGroup.id)}`);
-      setUnbindGroup(null);
-      await client.invalidateQueries({ queryKey: imGroupsQuery.queryKey });
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -366,7 +348,7 @@ export function SystemChannelsTab() {
 
   const wecomState = service?.channels?.wecom;
   const gatewayState = service?.gateway;
-  const weixinState = weixinQuery.data?.state ?? service?.channels?.weixin?.state ?? 'disconnected';
+  const weixinState = service?.channels?.weixin?.state ?? 'disconnected';
 
   const linkRows = [
     {
@@ -401,7 +383,7 @@ export function SystemChannelsTab() {
 
   return (
     <div data-slot="v1-system-channels" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[860px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
+      <div className="mx-auto flex w-full flex-col gap-6 px-4 py-6 wide:grid wide:grid-cols-2 wide:items-start wide:gap-8 wide:px-8">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -437,7 +419,7 @@ export function SystemChannelsTab() {
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.inboundTitle')}</h2>
               <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.system.inboundDesc')}</p>
             </div>
-            <V1Button size="sm" variant="primary" onClick={() => setCreateInboundOpen(true)}>
+            <V1Button size="sm" variant="primary" onClick={() => { setEditingSource(null); setCreateInboundOpen(true); }}>
               <Plus className="size-3.5" aria-hidden="true" />
               <span>{t('v1b3.system.inboundNewBtn')}</span>
             </V1Button>
@@ -464,17 +446,8 @@ export function SystemChannelsTab() {
                 <code className="min-w-0 flex-1 overflow-x-auto rounded-[var(--radius-v1-xs)] bg-[var(--surface-primary)] px-2.5 py-1.5 font-mono text-xs text-[var(--fg-primary)]">
                   {issuedSecret.secret}
                 </code>
-                <V1Button
-                  size="xs"
-                  variant="primary"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(issuedSecret.secret).catch(() => undefined);
-                    setCopiedSecret(true);
-                  }}
-                >
-                  {copiedSecret ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
-                  <span>{copiedSecret ? t('common.copied') : t('common.copy')}</span>
-                </V1Button>
+                <CopyButton value={issuedSecret.secret} valueName={t('v1b3.system.inboundOnceTitle')} showLabel />
+
               </div>
             </div>
           ) : null}
@@ -484,6 +457,8 @@ export function SystemChannelsTab() {
           ) : (
             <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
               {(inboundPage?.sources ?? []).map((src) => {
+                const address = (inboundPage?.reach?.public_url || window.location.origin).replace(/\/$/, '') + src.path;
+                const deliveries = inboundPage?.recent_by_source?.[src.id] ?? inboundPage?.recent?.filter(fire => fire.source_id === src.id) ?? [];
                 const allowedNames = src.project_ids.map((id) => agentNames.get(id) ?? `#${id.slice(-4).toLowerCase()}`);
                 return (
                   <div key={src.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
@@ -497,11 +472,19 @@ export function SystemChannelsTab() {
                         </V1Badge>
                       </div>
                       <span className="text-[11px] text-[var(--fg-secondary)]">
-                        {t('v1b3.system.inboundAgentsLabel')}: {allowedNames.join(', ')}
+                        {t('v1b3.system.inboundAgentsLabel')} · {allowedNames.join(t('set.listSep'))}
                       </span>
+                      <div className="flex min-w-0 items-center gap-1">
+                        <code className="min-w-0 break-all">{address}</code>
+                        <CopyButton value={address} valueName={t('w3b.system.deliveryUrl')} />
+                      </div>
+                      {src.rejected && <p>{formatTime(src.rejected.at)} · {src.rejected.text}</p>}
+                      {src.problem && <p>{src.problem.text}</p>}
+                      {deliveries.length ? <ul>{deliveries.map(fire => <li key={fire.id}>{formatTime(fire.created_at)} · {agentNames.get(fire.project_id)} · {fireLine(fire)}</li>)}</ul> : <span>{t('w3b.system.noDeliveries')}</span>}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <V1Button size="xs" onClick={() => {setEditingSource(src); setCreateInboundOpen(true);}}>{t('common.edit')}</V1Button>
                       <V1Button
                         size="xs"
                         variant="secondary"
@@ -537,7 +520,7 @@ export function SystemChannelsTab() {
         </section>
 
         {/* Section 3: WeCom / WeChat & Bound Group Chats */}
-        <section data-slot="v1-system-im" className="flex flex-col gap-5 pt-6">
+        <section data-slot="v1-system-im" className="grid min-w-0 gap-5 wide:col-span-2">
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.imTitle')}</h2>
 
           {/* Channel capabilities matrix */}
@@ -550,9 +533,9 @@ export function SystemChannelsTab() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--fg-primary)]">{ch.title}</span>
                   {ch.id === 'wecom' ? (
-                    <V1Button size="xs" variant="ghost" disabled={Boolean(busyKey)} onClick={() => void handleReconnectWecom()}>
+                    <V1Button size="xs" variant="ghost" disabled={Boolean(busyKey) || Boolean(wecomSecret) || Object.keys(wecomDraft).length > 0} onClick={() => void handleReconnectWecom()}>
                       <RefreshCw className="size-3" aria-hidden="true" />
-                      <span>{t('set.im.reconnectBtn')}</span>
+                      <span>{t('w3b.system.testHandshake')}</span>
                     </V1Button>
                   ) : null}
                 </div>
@@ -564,7 +547,7 @@ export function SystemChannelsTab() {
                   <label key={cap.key} className="flex cursor-pointer items-center justify-between gap-2 py-0.5 text-[var(--fg-secondary)]">
                     <span>{cap.label}</span>
                     <input
-                      type="checkbox"
+                      type="checkbox" id={'setting-' + cap.key}
                       checked={Boolean(settingsMap.get(cap.key))}
                       disabled={Boolean(busyKey)}
                       onChange={(event) => void toggleSetting(cap.key, event.target.checked)}
@@ -573,9 +556,13 @@ export function SystemChannelsTab() {
                   </label>
                 ))}
                 {ch.id === 'wecom' ? (
-                  <div className="mt-1 flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+                  <div className="mt-1 grid gap-2 border-t border-[var(--border-subtle)] pt-2.5">
+                    {['wecom.botId', 'wecom.owner'].map(key => <label className="grid gap-1" key={key}>{settingsPage?.settings.find(s => s.key === key)?.title ?? key}
+                      <input id={'setting-' + key} disabled={Boolean(busyKey)} className="rounded border bg-background p-2" value={wecomDraft[key] ?? String(settingsMap.get(key) ?? '')}
+                        onChange={e => setWecomDraft({...wecomDraft, [key]:e.target.value})} /></label>)}
                     <input
                       type="password"
+                      disabled={Boolean(busyKey)}
                       value={wecomSecret}
                       onChange={(e) => setWecomSecret(e.target.value)}
                       placeholder={t('set.wecom.secretPlaceholder')}
@@ -583,84 +570,29 @@ export function SystemChannelsTab() {
                       autoComplete="new-password"
                       className="h-7 min-w-0 flex-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
                     />
-                    <V1Button size="xs" variant="secondary" disabled={!wecomSecret.trim() || Boolean(busyKey)} onClick={() => void handleSaveWecomSecret()}>
+                    <V1Button size="xs" variant="secondary" disabled={(!wecomSecret.trim() && !Object.keys(wecomDraft).length) || Boolean(busyKey)} onClick={() => void handleSaveWecomSecret()}>
                       {t('common.save')}
                     </V1Button>
+                    {handshake && <p role="status">{wecomState?.connected ? t('v1b3.system.linkConnected') : wecomState?.error || handshake}</p>}
                   </div>
-                ) : null}
+                ) : <WeixinSetup />}
               </div>
             ))}
           </div>
 
-          {/* Bound group chats */}
-          <div className="flex flex-col gap-3">
-            <V1SectionLabel>{t('v1b3.system.imGroupsTitle')}</V1SectionLabel>
-            {(imGroupsPage?.bindings ?? []).length === 0 ? (
-              <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.system.imGroupsEmpty')}</p>
-            ) : (
-              <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                {(imGroupsPage?.bindings ?? []).map((binding) => (
-                  <div key={binding.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <MessageSquare className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-medium text-[var(--fg-primary)]">{binding.chat_name}</span>
-                      <V1Badge tone="neutral">{binding.channel}</V1Badge>
-                      <span className="text-[var(--fg-secondary)]">
-                        → {agentNames.get(binding.project_id) ?? binding.project_name}
-                      </span>
-                    </div>
-                    <V1Button size="xs" variant="ghost" onClick={() => setUnbindGroup(binding)}>
-                      {t('set.im.unbindBtn')}
-                    </V1Button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Quick bind form */}
-            <div className="grid grid-cols-1 gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 sm:grid-cols-[1fr_1fr_160px_auto]">
-              <input
-                type="text"
-                value={bindChatId}
-                onChange={(e) => setBindChatId(e.target.value)}
-                placeholder={t('set.im.fieldChatIdPlaceholder')}
-                aria-label={t('set.im.fieldChatId')}
-                autoComplete="off"
-                className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-              />
-              <input
-                type="text"
-                value={bindChatName}
-                onChange={(e) => setBindChatName(e.target.value)}
-                placeholder={t('set.im.fieldChatNamePlaceholder')}
-                aria-label={t('set.im.fieldChatName')}
-                autoComplete="off"
-                className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-              />
-              <select
-                aria-label={t('v1b3.inbox.unassignedSelectLabel')}
-                value={bindAgentId || agents[0]?.id || ''}
-                onChange={(e) => setBindAgentId(e.target.value)}
-                className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
-                ))}
-              </select>
-              <V1Button
-                size="xs"
-                variant="primary"
-                disabled={!bindChatId.trim() || agents.length === 0 || Boolean(busyKey)}
-                onClick={() => void handleBindGroup()}
-              >
-                {t('v1b3.system.imBindGroupBtn')}
-              </V1Button>
-            </div>
+          <div className="grid gap-6 wide:grid-cols-2">
+            <GitHubSetup />
+            <section className="min-w-0 space-y-3">
+              <h2 className="font-semibold">{t('w3b.system.remote')}</h2>
+              {(settingsPage?.settings ?? []).filter(item => item.key.startsWith('gateway.') || ['http.publicUrl','http.reverseProxyPort'].includes(item.key)).map(item => <SettingEditor key={item.key} setting={item} />)}
+            </section>
           </div>
+          <GroupBindings />
         </section>
       </div>
 
-      <CreateInboundDialog
+      {createInboundOpen && <CreateInboundDialog
+        source={editingSource}
         open={createInboundOpen}
         agents={agents}
         kinds={inboundPage?.kinds ?? []}
@@ -668,7 +600,7 @@ export function SystemChannelsTab() {
         onCreated={async () => {
           await client.invalidateQueries({ queryKey: inboundQuery.queryKey });
         }}
-      />
+      />}
 
       <V1ConfirmDialog
         open={Boolean(deleteSource)}
@@ -681,16 +613,6 @@ export function SystemChannelsTab() {
         onClose={() => setDeleteSource(null)}
       />
 
-      <V1ConfirmDialog
-        open={Boolean(unbindGroup)}
-        title={t('v1b3.system.imUnbindTitle', { name: unbindGroup?.chat_name ?? '' })}
-        description={t('v1b3.system.imUnbindDesc')}
-        confirmLabel={t('v1b3.system.imUnbindConfirm')}
-        destructive
-        busy={busyKey?.startsWith('group:del:') ?? false}
-        onConfirm={handleUnbindGroup}
-        onClose={() => setUnbindGroup(null)}
-      />
     </div>
   );
 }

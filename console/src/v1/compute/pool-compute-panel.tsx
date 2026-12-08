@@ -455,7 +455,11 @@ export function PoolComputePanel({
             const elig = inst.park_eligibility;
             const parkBlocks = elig && !elig.eligible ? elig.blocks : [];
             const activeOp = inst.open_operation;
-            const parkDisabled = busy || steadyBlocked || !canSleep || Boolean(activeOp);
+            const lastConfirmed = inst.state === 'unknown'
+              ? (data?.operations ?? []).filter(op => op.resource_uid === inst.resource_uid && op.state === 'confirmed')
+                .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]
+              : undefined;
+            const parkDisabled = busy || steadyBlocked || !canSleep || Boolean(activeOp) || !elig?.eligible;
             const wakeDisabled = busy || steadyBlocked || !canWake || Boolean(activeOp);
             const reconcileDisabled = busy || steadyBlocked || !providerReady;
 
@@ -491,6 +495,10 @@ export function PoolComputePanel({
                       </span>
                     ) : null}
                     <V1Badge tone={stateBadge.tone}>{stateBadge.label}</V1Badge>
+                    {activeOp && <span>{t('w3b.compute.lastConfirmed', { state: inst.state === 'unknown'
+                      ? lastConfirmed ? opActionLabel(lastConfirmed.action, t) : t('w3b.compute.noObservation')
+                      : stateBadge.label })}</span>}
+                    {activeOp?.action === 'wake' && <span>{t('w3b.compute.verifyWake')}</span>}
                     {inst.needs_verification ? (
                       <V1Badge tone="waiting">
                         <AlertTriangle className="size-3" aria-hidden="true" />
@@ -580,6 +588,9 @@ export function PoolComputePanel({
                   >
                     <ShieldCheck className="size-3 flex-none" aria-hidden="true" />
                     <span className="font-medium">{t('v1.compute.pool3b.parkBlockedPrefix')}</span>
+                    {elig?.blocks.includes('idle_too_short') && elig.idle_ms !== null &&
+                      <span>{t('w3b.compute.idle', { n: Math.max(0, Math.ceil((elig.required_idle_ms - elig.idle_ms) / 60_000)) })}</span>}
+                    <V1Button size="xs" variant="secondary" disabled={computeQuery.isFetching} onClick={() => void computeQuery.refetch()}>{t('w3b.compute.recheck')}</V1Button>
                     {parkBlocks.map((block) => (
                       <span
                         key={block}

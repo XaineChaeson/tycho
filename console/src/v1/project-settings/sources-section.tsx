@@ -1,4 +1,5 @@
 // Code Repositories, GitHub status, Machine Scope, and Ephemeral Spawning inside Adaptive Agent Settings.
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, GitBranch } from 'lucide-react';
 import { Link } from 'react-router';
@@ -7,18 +8,19 @@ import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { DraftSource } from '@/lib/projects';
 import { PAGE } from '@/lib/queries';
-import { V1Badge } from '../primitives.tsx';
+import { V1Badge, V1ConfirmDialog } from '../primitives.tsx';
 
 interface GitHubStatus {
   connected: boolean;
-  login?: string | null;
-  account?: string | null;
+  connection?: { login?: string | null } | null;
 }
 
 export function AgentSourcesSection({
   sources,
   machines,
   allMachines,
+  goneMachines,
+  onWiden,
   spawnMachines,
   disabled,
   onChangeSources,
@@ -27,7 +29,9 @@ export function AgentSourcesSection({
 }: {
   sources: readonly DraftSource[];
   machines: readonly string[];
-  allMachines: readonly { uid: string; name: string }[];
+  allMachines: readonly { uid: string; name: string; online?: boolean }[];
+  goneMachines: number;
+  onWiden: () => void;
   spawnMachines: boolean;
   disabled: boolean;
   onChangeSources: (next: DraftSource[]) => void;
@@ -36,6 +40,7 @@ export function AgentSourcesSection({
 }) {
   const { t } = useI18n();
 
+  const [confirmWiden, setConfirmWiden] = useState(false);
   const githubQuery = useQuery({
     queryKey: [PAGE, 'v1-github-status'],
     queryFn: ({ signal }) => api<GitHubStatus>('/api/github', { signal }),
@@ -44,7 +49,8 @@ export function AgentSourcesSection({
 
   function toggleMachine(uid: string): void {
     if (machines.includes(uid)) {
-      onChangeMachines(machines.filter((id) => id !== uid));
+      if (machines.length === 1) setConfirmWiden(true);
+      else onChangeMachines(machines.filter((id) => id !== uid));
     } else {
       onChangeMachines([...machines, uid]);
     }
@@ -59,13 +65,13 @@ export function AgentSourcesSection({
         </div>
 
         <Link
-          to="/system/settings"
+          to="/system/channels"
           className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           <GitBranch className="size-3.5" aria-hidden="true" />
           <V1Badge tone={githubQuery.data?.connected ? 'success' : 'neutral'}>
             {githubQuery.data?.connected
-              ? t('v1b3.system.githubConnected', { account: githubQuery.data.login ?? githubQuery.data.account ?? 'GitHub' })
+              ? t('v1b3.system.githubConnected', { account: githubQuery.data.connection?.login ?? 'GitHub' })
               : t('v1b3.system.githubDisconnected')}
           </V1Badge>
           <ArrowUpRight className="size-3" aria-hidden="true" />
@@ -83,8 +89,11 @@ export function AgentSourcesSection({
       {/* Allowed execution machines */}
       <div className="flex flex-col gap-2 text-xs">
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.machinesScopeLabel')}</span>
+        {goneMachines > 0 && <p>{t('w3b.agent.missingMachines',{count:goneMachines})}</p>}
+        {goneMachines > 0 && machines.length===0 && <button type="button" className="w-fit underline" disabled={disabled} onClick={()=>setConfirmWiden(true)}>
+          {t('w3b.agent.widenAction')}</button>}
         {allMachines.length === 0 ? (
-          <span className="text-[var(--fg-tertiary)]">{t('v1b3.agentSettings.machinesScopeAll')}</span>
+          <span className="text-[var(--fg-tertiary)]">{t('w3b.agent.noRegistered')}</span>
         ) : (
           <div className="flex flex-wrap gap-2">
             {allMachines.map((m) => {
@@ -105,9 +114,9 @@ export function AgentSourcesSection({
                 </label>
               );
             })}
-            {machines.length === 0 ? (
+            {machines.length === 0 && !goneMachines ? (
               <span className="self-center text-[11px] text-[var(--fg-tertiary)]">
-                {t('v1b3.agentSettings.machinesScopeAll')}
+                {t('w3b.agent.allowedMachines')}
               </span>
             ) : null}
           </div>
@@ -128,6 +137,9 @@ export function AgentSourcesSection({
           className="mt-1 size-4 accent-[var(--cta-bg)]"
         />
       </label>
+      <V1ConfirmDialog open={confirmWiden} title={t('w3b.agent.machineConfirm')}
+        description={t('w3b.agent.machineWiden')} confirmLabel={t('w3b.agent.allowAllMachines')}
+        onClose={() => setConfirmWiden(false)} onConfirm={() => { onWiden(); setConfirmWiden(false); }} />
     </div>
   );
 }

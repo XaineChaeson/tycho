@@ -41,7 +41,7 @@ export const NODE_HELP = `tycho node：让这台机器自己连回主机
 
 用法：
   tycho node join --to <主机地址> [--name <名字>]
-                             加入：打印一个六位数，在已经登录的控制台上点侧栏的“放行”，
+                             加入：打印一个六位数，在已经登录的控制台上打开“系统设置 → 设备与安全”，
                              输入这个数（配了企业微信也可以在手机卡片上点放行），然后
                              在这个终端里接着运行；要在后台、开机就运行，用
                              tycho node service install。主机就在这台电脑上、--to 填的是
@@ -304,7 +304,7 @@ async function joinLoop(cli: NodeCli, identity: NodeIdentity, origin: string, na
       secret = answer.secret;
       writePendingJoin(identity, { secret, code: answer.code, origin });
       cli.out('');
-      cli.out(`在已经登录的控制台上点侧栏的『放行』，输入 ${answer.code}`);
+      cli.out(`在已经登录的控制台上打开『系统设置 → 设备与安全』，输入 ${answer.code}`);
       cli.out('配了企业微信的话，手机上会收到一张卡片，在上面点『放行』也行。');
       cli.out('只有你自己面前那台机器上显示着同样的数字时才放行。');
       cli.out('');

@@ -1,0 +1,715 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, Users } from 'lucide-react';
+import { useState } from 'react';
+import {
+  IM_CHANNELS, IM_CHANNEL_LABELS, isGroupCapableChannel,
+  IM_COOLDOWN_MAX,
+  IM_COOLDOWN_MIN,
+  IM_INLINE_CONTEXT_MAX,
+  IM_INLINE_CONTEXT_MIN,
+} from '@shared/im.ts';
+import { Dot, Time, Empty, Field, Mono, Note, Problem, Rows, SectionTitle } from '@/components/bits';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Choice } from '@/components/ui/checkbox';
+import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
+import { Input, Textarea } from '@/components/ui/input';
+import { Segmented } from '@/components/ui/segmented';
+import { Option, Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import { del, messageOf, post, put } from '@/lib/api';
+import { translate, useI18n } from '@/lib/i18n';
+import { imGroupsQuery, PAGE, projectGroupsQuery } from '@/lib/queries';
+import type { DiscoveredImGroup, ImChannel, ImGroupBinding, ImGroupTriggerMode } from '@/lib/types';
+import { cn } from '@/lib/utils';
+
+
+
+function channelLabel(channel: ImChannel): string {
+  return translate(channel === 'wecom' ? 'set.im.channel.wecom' : 'set.im.channel.weixin');
+}
+
+interface GroupBindingDraft {
+  channel: ImChannel;
+  chatId: string;
+  chatName: string;
+  projectId: string;
+  enabled: boolean;
+  triggerMode: ImGroupTriggerMode;
+  allowAllSenders: boolean;
+  allowedSendersText: string;
+  ruleKeywordsText: string;
+  cooldownSeconds: string;
+  inlineContextCount: string;
+  acceptMedia: boolean;
+  notifyEvents: boolean;
+}
+
+interface GroupBindingPayload {
+  channel: ImChannel;
+  chat_id: string;
+  chat_name: string;
+  project_id: string;
+  enabled: boolean;
+  trigger_mode: ImGroupTriggerMode;
+  allow_all_senders: boolean;
+  allowed_senders: string[];
+  rule_keywords: string[];
+  cooldown_seconds: number;
+  inline_context_count: number;
+  accept_media: boolean;
+  notify_events: boolean;
+}
+
+function parseLines(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed !== '' && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+function emptyGroupBindingDraft(over: Partial<GroupBindingDraft> = {}): GroupBindingDraft {
+  return {
+    channel: 'wecom',
+    chatId: '',
+    chatName: '',
+    projectId: '',
+    enabled: true,
+    triggerMode: 'mention_only',
+    allowAllSenders: false,
+    allowedSendersText: '',
+    ruleKeywordsText: '',
+    cooldownSeconds: '15',
+    inlineContextCount: '10',
+    acceptMedia: true,
+    notifyEvents: true,
+    ...over,
+  };
+}
+
+function groupBindingDraftOf(binding: ImGroupBinding): GroupBindingDraft {
+  return {
+    channel: binding.channel,
+    chatId: binding.chat_id,
+    chatName: binding.chat_name,
+    projectId: binding.project_id,
+    enabled: binding.enabled,
+    triggerMode: binding.trigger_mode,
+    allowAllSenders: binding.allow_all_senders,
+    allowedSendersText: binding.allowed_senders.join('\n'),
+    ruleKeywordsText: binding.rule_keywords.join('\n'),
+    cooldownSeconds: String(binding.cooldown_seconds),
+    inlineContextCount: String(binding.inline_context_count),
+    acceptMedia: binding.accept_media,
+    notifyEvents: binding.notify_events,
+  };
+}
+
+function parseGroupBindingPayload(draft: GroupBindingDraft):
+  | { ok: true; body: GroupBindingPayload }
+  | { ok: false; error: string } {
+  const chatId = draft.chatId.trim();
+  if (chatId === '') return { ok: false, error: translate('set.im.err.chatIdRequired') };
+  const projectId = draft.projectId.trim();
+  if (projectId === '') return { ok: false, error: translate('set.im.err.projectRequired') };
+  const cooldownRaw = draft.cooldownSeconds.trim();
+  const cooldown = Number(cooldownRaw);
+  if (cooldownRaw === '' || !Number.isInteger(cooldown) || cooldown < IM_COOLDOWN_MIN || cooldown > IM_COOLDOWN_MAX) {
+    return { ok: false, error: translate('set.im.err.cooldownRange', { min: IM_COOLDOWN_MIN, max: IM_COOLDOWN_MAX }) };
+  }
+  const contextRaw = draft.inlineContextCount.trim();
+  const contextCount = Number(contextRaw);
+  if (contextRaw === '' || !Number.isInteger(contextCount) || contextCount < IM_INLINE_CONTEXT_MIN || contextCount > IM_INLINE_CONTEXT_MAX) {
+    return { ok: false, error: translate('set.im.err.contextRange', { min: IM_INLINE_CONTEXT_MIN, max: IM_INLINE_CONTEXT_MAX }) };
+  }
+  return {
+    ok: true,
+    body: {
+      channel: draft.channel,
+      chat_id: chatId,
+      chat_name: draft.chatName.trim(),
+      project_id: projectId,
+      enabled: draft.enabled,
+      trigger_mode: draft.triggerMode,
+      allow_all_senders: draft.allowAllSenders,
+      allowed_senders: parseLines(draft.allowedSendersText),
+      rule_keywords: parseLines(draft.ruleKeywordsText),
+      cooldown_seconds: cooldown,
+      inline_context_count: contextCount,
+      accept_media: draft.acceptMedia,
+      notify_events: draft.notifyEvents,
+    },
+  };
+}
+
+async function invalidateGroupQueries(client: ReturnType<typeof useQueryClient>): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: imGroupsQuery.queryKey }),
+    client.invalidateQueries({ queryKey: [PAGE, 'project-groups'] }),
+    client.invalidateQueries({ queryKey: [PAGE, 'inbound'] }),
+    client.invalidateQueries({ queryKey: [PAGE, 'triggers'] }),
+  ]);
+}
+
+function GroupBindingRow({
+  binding,
+  showProject = true,
+  busy,
+  onPatch,
+  onEdit,
+  onDelete,
+}: {
+  binding: ImGroupBinding;
+  showProject?: boolean;
+  busy: boolean;
+  onPatch: (patch: Partial<GroupBindingPayload>) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+  const displayName = binding.chat_name || binding.chat_id;
+  const senderText = binding.allow_all_senders
+    ? t('set.im.sendersAll')
+    : binding.allowed_senders.length > 0
+      ? t('set.im.sendersWhitelistCount', { count: binding.allowed_senders.length })
+      : t('set.im.sendersOwnerOnly');
+
+  return (
+    <li aria-label={t('set.im.bindingRowAria', { name: displayName })} className="grid gap-2.5 px-4 py-3.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <Dot tone={binding.enabled ? 'success' : 'ended'} pulse={false} />
+        <span className="min-w-0 text-sm font-semibold wrap-anywhere">{displayName}</span>
+        {binding.chat_name ? <Mono className="text-muted-foreground">{binding.chat_id}</Mono> : null}
+        <Badge tone="plain">{channelLabel(binding.channel)}</Badge>
+        {showProject ? <Badge tone="running">{binding.project_name || t('v1b3.inbox.unassignedSelectLabel')}</Badge> : null}
+        <Badge tone="plain">{binding.trigger_mode === 'mention_or_rules' ? t('set.im.triggerMentionOrRules') : t('set.im.triggerMentionOnly')}</Badge>
+        <Badge tone={binding.enabled ? 'success' : 'ended'}>{binding.enabled ? t('common.enabled') : t('common.disabled')}</Badge>
+        <span className="ml-auto flex flex-none items-center gap-0.5">
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>{t('set.im.editBtn')}</Button>
+          <Button size="sm" variant="danger" disabled={busy} onClick={onDelete}>{t('set.im.unbindBtn')}</Button>
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>{t('set.im.metaSenders', { value: senderText })}</span>
+        <span>{t('set.im.metaCooldown', { seconds: binding.cooldown_seconds })}</span>
+        <span>{t('set.im.metaContext', { count: binding.inline_context_count })}</span>
+        {binding.trigger_mode === 'mention_or_rules' && binding.rule_keywords.length > 0 ? (
+          <span className="wrap-anywhere">{t('set.im.metaRules', { rules: binding.rule_keywords.join(t('set.listSep')) })}</span>
+        ) : null}
+        {binding.last_triggered_at ? <Time at={binding.last_triggered_at} prefix={t('set.im.lastTriggeredPrefix')} /> : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border/60 pt-2">
+        <Choice className="min-h-7 text-xs">
+          <Switch
+            aria-label={t('set.im.toggleEnableAria', { name: displayName })}
+            checked={binding.enabled}
+            disabled={busy}
+            onCheckedChange={(on) => onPatch({ enabled: on })}
+          />
+          <span>{t('set.im.enableLabel')}</span>
+        </Choice>
+        <Choice className="min-h-7 text-xs">
+          <Switch
+            aria-label={t('set.im.toggleMediaAria', { name: displayName })}
+            checked={binding.accept_media}
+            disabled={busy}
+            onCheckedChange={(on) => onPatch({ accept_media: on })}
+          />
+          <span>{t('set.im.lazyMediaLabel')}</span>
+        </Choice>
+        <Choice className="min-h-7 text-xs">
+          <Switch
+            aria-label={t('set.im.toggleNotifyAria', { name: displayName })}
+            checked={binding.notify_events}
+            disabled={busy}
+            onCheckedChange={(on) => onPatch({ notify_events: on })}
+          />
+          <span>{t('set.im.notifyEventsLabel')}</span>
+        </Choice>
+      </div>
+    </li>
+  );
+}
+
+function DiscoveredGroupsSection({
+  discovered,
+  discoveredTotal,
+  boundKeys,
+  busy,
+  actionLabel,
+  onQuickBind,
+}: {
+  discovered: DiscoveredImGroup[];
+  discoveredTotal?: number;
+  boundKeys: Set<string>;
+  busy: boolean;
+  actionLabel?: string;
+  onQuickBind: (group: DiscoveredImGroup) => void;
+}) {
+  const { t } = useI18n();
+  const resolvedActionLabel = actionLabel ?? t('set.im.quickBind');
+  const unbound = discovered.filter((group) => !boundKeys.has(`${group.channel}:${group.chat_id}`));
+  if (unbound.length === 0) return null;
+  const hiddenCount = discoveredTotal !== undefined && discoveredTotal > discovered.length
+    ? discoveredTotal - discovered.length
+    : 0;
+  const displayTotal = unbound.length + hiddenCount;
+
+  return (
+    <div className="mt-6">
+      <SectionTitle count={displayTotal}>{t('set.im.discoveredTitle')}</SectionTitle>
+      <Note className="mb-3 text-xs">
+        {t('set.im.discoveredNote', { action: resolvedActionLabel })}
+        {hiddenCount > 0 ? t('set.im.discoveredTruncatedSuffix', { shown: unbound.length, total: displayTotal }) : null}
+      </Note>
+      <div className="grid gap-3 wide:grid-cols-2">
+        {unbound.map((group) => (
+          <div
+            key={`${group.channel}:${group.chat_id}`}
+            className="flex flex-col gap-2 rounded-xl border border-border bg-raised p-3.5 shadow-card"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <Badge tone="plain">{channelLabel(group.channel)}</Badge>
+                <Mono className="font-medium text-foreground">{group.chat_id}</Mono>
+              </div>
+              <Button size="sm" variant="secondary" disabled={busy || !isGroupCapableChannel(group.channel)} onClick={() => onQuickBind(group)}>
+                {resolvedActionLabel}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span className="tabular-nums">{t('set.im.discoveredMsgCount', { count: group.message_count })}</span>
+              <Time at={group.last_seen_at} prefix={t('set.im.discoveredLastSeenPrefix')} />
+              {group.last_actor ? <span className="wrap-anywhere">{t('set.im.discoveredLastActor', { actor: group.last_actor })}</span> : null}
+            </div>
+            {group.last_text ? (
+              <p className="line-clamp-2 border-l-2 border-border pl-2 text-xs text-muted-foreground wrap-anywhere">
+                {group.last_text}
+              </p>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function GroupBindingSheet({
+  open,
+  editingId,
+  draft,
+  projects,
+  fixedProject,
+  busy,
+  error,
+  onChange,
+  onSave,
+  onClose,
+}: {
+  open: boolean;
+  editingId: string | null;
+  draft: GroupBindingDraft | null;
+  projects?: { id: string; name: string }[];
+  fixedProject?: { id: string; name: string };
+  busy: boolean;
+  error: string | null;
+  onChange: (next: GroupBindingDraft) => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const isEdit = editingId !== null;
+  const set = (patch: Partial<GroupBindingDraft>) => {
+    if (draft) onChange({ ...draft, ...patch });
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
+      {draft ? (
+        <SheetContent
+          title={isEdit ? t('set.im.sheetTitleEdit') : t('set.im.sheetTitleCreate')}
+          description={t('set.im.sheetDesc')}
+          footer={(
+            <>
+              <Button type="submit" form="im-group-binding-form" variant="primary" disabled={busy}>
+                {busy ? t('set.saving') : isEdit ? t('set.im.saveEditBtn') : t('set.im.confirmBindBtn')}
+              </Button>
+              <Button variant="ghost" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
+            </>
+          )}
+        >
+          <form
+            id="im-group-binding-form"
+            noValidate
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSave();
+            }}
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('set.im.fieldChannel')} hint={isEdit ? t('set.im.fieldChannelHintEdit') : t('set.im.fieldChannelHintCreate')}>
+                <Select
+                  aria-label={t('set.im.fieldChannelAria')}
+                  value={draft.channel}
+                  disabled={busy || isEdit}
+                  onChange={(event) => set({ channel: event.target.value as ImChannel })}
+                >
+                  {IM_CHANNELS.map(channel => <Option key={channel} value={channel} disabled={!isGroupCapableChannel(channel)}>
+                    {isGroupCapableChannel(channel) ? IM_CHANNEL_LABELS[channel] : t('set.im.channelWeixinDmOnly')}
+                  </Option>)}
+                </Select>
+              </Field>
+              <Field label={t('set.im.fieldChatId')} hint={isEdit ? t('set.im.fieldChatIdHintEdit') : t('set.im.fieldChatIdHintCreate')}>
+                <Input
+                  aria-label={t('set.im.fieldChatId')}
+                  className="font-mono text-xs"
+                  placeholder={t('set.im.fieldChatIdPlaceholder')}
+                  value={draft.chatId}
+                  disabled={busy || isEdit}
+                  onChange={(event) => set({ chatId: event.target.value })}
+                />
+              </Field>
+            </div>
+
+            <Field label={t('set.im.fieldChatName')} hint={t('set.im.fieldChatNameHint')}>
+              <Input
+                aria-label={t('set.im.fieldChatName')}
+                placeholder={t('set.im.fieldChatNamePlaceholder')}
+                value={draft.chatName}
+                disabled={busy}
+                onChange={(event) => set({ chatName: event.target.value })}
+              />
+            </Field>
+
+            {fixedProject ? (
+              <Field label={t('set.im.fieldProject')}>
+                <Input aria-label={t('set.im.fieldProject')} value={fixedProject.name} disabled readOnly />
+              </Field>
+            ) : (
+              <Field label={t('set.im.fieldProject')} hint={t('set.im.fieldProjectHint')}>
+                <Select
+                  aria-label={t('set.im.fieldProject')}
+                  value={draft.projectId}
+                  disabled={busy}
+                  onChange={(event) => set({ projectId: event.target.value })}
+                >
+                  <Option value="">{t('set.im.fieldProjectPlaceholder')}</Option>
+                  {(projects ?? []).map((project) => (
+                    <Option key={project.id} value={project.id}>{project.name}</Option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+
+            <Choice className="items-center">
+              <Switch
+                aria-label={t('set.im.fieldEnableAria')}
+                checked={draft.enabled}
+                disabled={busy}
+                onCheckedChange={(on) => set({ enabled: on })}
+              />
+              <span>{t('set.im.fieldEnableLabel')}</span>
+            </Choice>
+
+            <Field
+              label={t('set.im.fieldTriggerMode')}
+              hint={
+                draft.channel === 'wecom'
+                  ? t('set.im.fieldTriggerHintWecom')
+                  : t('set.im.fieldTriggerHintOther')
+              }
+            >
+              <Segmented
+                label={t('set.im.fieldTriggerMode')}
+                value={draft.triggerMode}
+                disabled={busy}
+                options={[
+                  { value: 'mention_only', label: t('set.im.triggerMentionOnly') },
+                  { value: 'mention_or_rules', label: t('set.im.triggerMentionOrRules') },
+                ]}
+                onChange={(value) => set({ triggerMode: value })}
+              />
+            </Field>
+
+            {draft.triggerMode === 'mention_or_rules' ? (
+              <Field
+                label={t('set.im.fieldRules')}
+                hint={t('set.im.fieldRulesHint')}
+              >
+                <Textarea
+                  aria-label={t('set.im.fieldRulesAria')}
+                  rows={3}
+                  className="font-mono text-xs"
+                  placeholder={t('set.im.fieldRulesPlaceholder')}
+                  value={draft.ruleKeywordsText}
+                  disabled={busy}
+                  onChange={(event) => set({ ruleKeywordsText: event.target.value })}
+                />
+              </Field>
+            ) : null}
+
+            <Field
+              label={t('set.im.fieldSenderPolicy')}
+              hint={t('set.im.fieldSenderPolicyHint')}
+            >
+              <Segmented
+                label={t('set.im.fieldSenderPolicy')}
+                value={draft.allowAllSenders ? 'all' : 'whitelist'}
+                disabled={busy}
+                options={[
+                  { value: 'whitelist', label: t('set.im.senderWhitelistOption') },
+                  { value: 'all', label: t('set.im.sendersAll') },
+                ]}
+                onChange={(value) => set({ allowAllSenders: value === 'all' })}
+              />
+            </Field>
+
+            {!draft.allowAllSenders ? (
+              <Field
+                label={t('set.im.fieldAllowedSenders')}
+                hint={t('set.im.fieldAllowedSendersHint')}
+              >
+                <Textarea
+                  aria-label={t('set.im.fieldAllowedSenders')}
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder={t('set.im.fieldAllowedSendersPlaceholder')}
+                  value={draft.allowedSendersText}
+                  disabled={busy}
+                  onChange={(event) => set({ allowedSendersText: event.target.value })}
+                />
+              </Field>
+            ) : null}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('set.im.fieldCooldown')} hint={t('set.im.fieldCooldownHint', { min: IM_COOLDOWN_MIN, max: IM_COOLDOWN_MAX })}>
+                <Input
+                  aria-label={t('set.im.fieldCooldown')}
+                  type="number"
+                  min={IM_COOLDOWN_MIN}
+                  max={IM_COOLDOWN_MAX}
+                  className="tabular-nums"
+                  value={draft.cooldownSeconds}
+                  disabled={busy}
+                  onChange={(event) => set({ cooldownSeconds: event.target.value })}
+                />
+              </Field>
+              <Field label={t('set.im.fieldContextCount')} hint={t('set.im.fieldContextCountHint', { min: IM_INLINE_CONTEXT_MIN, max: IM_INLINE_CONTEXT_MAX })}>
+                <Input
+                  aria-label={t('set.im.fieldContextCount')}
+                  type="number"
+                  min={IM_INLINE_CONTEXT_MIN}
+                  max={IM_INLINE_CONTEXT_MAX}
+                  className="tabular-nums"
+                  value={draft.inlineContextCount}
+                  disabled={busy}
+                  onChange={(event) => set({ inlineContextCount: event.target.value })}
+                />
+              </Field>
+            </div>
+
+            <Choice className="items-start">
+              <Switch
+                aria-label={t('set.im.fieldMediaAria')}
+                className="mt-1"
+                checked={draft.acceptMedia}
+                disabled={busy}
+                onCheckedChange={(on) => set({ acceptMedia: on })}
+              />
+              <span className="py-0.5">
+                {t('set.im.fieldMediaLabel')}
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {t('set.im.fieldMediaHint')}
+                </span>
+              </span>
+            </Choice>
+
+            <Choice className="items-start">
+              <Switch
+                aria-label={t('set.im.fieldNotifyAria')}
+                className="mt-1"
+                checked={draft.notifyEvents}
+                disabled={busy}
+                onCheckedChange={(on) => set({ notifyEvents: on })}
+              />
+              <span className="py-0.5">
+                {t('set.im.notifyEventsLabel')}
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {t('set.im.fieldNotifyHint')}
+                </span>
+              </span>
+            </Choice>
+
+            {error ? <Problem role="alert">{error}</Problem> : null}
+          </form>
+        </SheetContent>
+      ) : null}
+    </Sheet>
+  );
+}
+
+export function GroupBindings({projectId, projectName}: {projectId?: string; projectName?: string}) {
+  const { t } = useI18n();
+  const query = projectId ? projectGroupsQuery(projectId) : imGroupsQuery;
+  const { data, isPending, error: unread } = useQuery(query);
+  const availableProjects = data && 'projects' in data ? data.projects as {id: string; name: string}[] : [];
+
+  const client = useQueryClient();
+  const [editing, setEditing] = useState<{ id: string | null; draft: GroupBindingDraft } | null>(null);
+  const [confirming, setConfirming] = useState<ImGroupBinding | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  async function act(send: () => Promise<unknown>, okText?: string): Promise<boolean> {
+    setBusy(true);
+    setError(null);
+    setStatusNote(null);
+    try {
+      await send();
+      await invalidateGroupQueries(client);
+      if (okText) setStatusNote(okText);
+      return true;
+    } catch (refused) {
+      setError(messageOf(refused));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(): Promise<void> {
+    if (!editing) return;
+    const parsed = parseGroupBindingPayload(projectId ? {...editing.draft, projectId} : editing.draft);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    const done = await act(
+      () => (editing.id === null
+        ? post('/api/im/groups', parsed.body)
+        : put(`/api/im/groups/${encodeURIComponent(editing.id)}`, parsed.body)),
+      editing.id === null ? t('set.im.boundNotice') : t('set.im.savedNotice'),
+    );
+    if (done) setEditing(null);
+  }
+
+  const openCreate = (over: Partial<GroupBindingDraft> = {}): void => {
+    const defaultProjectId = projectId ?? '';
+    setEditing({
+      id: null,
+      draft: emptyGroupBindingDraft({ projectId: defaultProjectId, ...over }),
+    });
+    setError(null);
+  };
+
+  const bindings = data?.bindings ?? [];
+  const boundKeys = new Set(bindings.map((b) => `${b.channel}:${b.chat_id}`));
+
+  return (
+    <section aria-label={t('set.im.managerAria')} className="grid gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <Note>{t('set.im.managerLead')}</Note>
+        </div>
+        <Button variant="primary" size="sm" disabled={busy || !data} onClick={() => openCreate()}>
+          <Plus />{t('set.im.sheetTitleCreate')}
+        </Button>
+      </div>
+
+      {unread ? <Problem role="alert">{t('set.im.loadFailed', { reason: unread.message })}</Problem> : null}
+      {!editing && !confirming && error ? <Problem role="alert">{error}</Problem> : null}
+      {statusNote ? <span role="status" className="text-xs text-success-foreground">{statusNote}</span> : null}
+      {isPending ? <Skeleton className="h-28" /> : null}
+
+      {data ? (
+        <>
+          {bindings.length > 0 ? (
+            <div>
+              <SectionTitle count={bindings.length}>{t('set.im.boundListTitle')}</SectionTitle>
+              <Rows>
+                <ul aria-label={t('set.im.boundListTitle')} className="divide-y divide-border">
+                  {bindings.map((binding) => (
+                    <GroupBindingRow
+                      key={binding.id}
+                      binding={binding}
+                      showProject={!projectId}
+                      busy={busy}
+                      onPatch={(patch) => void act(
+                        () => put(`/api/im/groups/${encodeURIComponent(binding.id)}`, patch),
+                        t('set.im.updatedNotice'),
+                      )}
+                      onEdit={() => {
+                        setEditing({ id: binding.id, draft: groupBindingDraftOf(binding) });
+                        setError(null);
+                      }}
+                      onDelete={() => {
+                        setConfirming(binding);
+                        setError(null);
+                      }}
+                    />
+                  ))}
+                </ul>
+              </Rows>
+            </div>
+          ) : (
+            <Empty icon={<Users />} title={t('set.im.emptyTitle')}>
+              {t('set.im.emptyDesc')}
+            </Empty>
+          )}
+
+          <DiscoveredGroupsSection
+            discovered={data.discovered}
+            discoveredTotal={data.discovered_total}
+            boundKeys={boundKeys}
+            busy={busy}
+            onQuickBind={(group) => openCreate({
+              channel: group.channel,
+              chatId: group.chat_id,
+              chatName: '',
+            })}
+          />
+        </>
+      ) : null}
+
+      <GroupBindingSheet
+        open={editing !== null}
+        editingId={editing?.id ?? null}
+        draft={editing?.draft ?? null}
+        projects={availableProjects}
+        fixedProject={projectId ? {id: projectId, name: projectName ?? ''} : undefined}
+        busy={busy}
+        error={editing ? error : null}
+        onChange={(draft) => setEditing((curr) => (curr ? { ...curr, draft } : null))}
+        onSave={() => void save()}
+        onClose={() => { setEditing(null); setError(null); }}
+      />
+
+      <Confirm
+        open={confirming !== null}
+        title={t('set.im.unbindConfirmTitle', { name: confirming?.chat_name || confirming?.chat_id || '' })}
+        description={t('set.im.unbindConfirmDesc')}
+        confirm={t('set.im.unbindConfirmBtn')}
+        busy={busy}
+        error={confirming ? error : null}
+        onConfirm={() => {
+          if (!confirming) return;
+          void act(() => del(`/api/im/groups/${encodeURIComponent(confirming.id)}`), t('set.im.unboundNotice')).then((done) => {
+            if (done) setConfirming(null);
+          });
+        }}
+        onCancel={() => { setConfirming(null); setError(null); }}
+      />
+    </section>
+  );
+}

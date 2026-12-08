@@ -548,5 +548,22 @@
   "acct.coverage.unsignedPoolsHeading": "Compute Pools Not Yet Signed In to {executor} ({count})",
   "acct.coverage.unsignedPoolsHint": "These pools allow local {executor}, but no online node has signed in yet; once signed in, they attach automatically to the matching account.",
   "acct.coverage.nodeNotSignedIn": "Not signed in",
-  "acct.coverage.nodeOffline": "Offline"
+  "acct.coverage.nodeOffline": "Offline",
+  "w3b.member.edit": "Edit member tiers and limits",
+  "w3b.member.choose": "Choose login members to update",
+  "w3b.member.operation": "Setting to change",
+  "w3b.member.newModel": "New model",
+  "w3b.member.effort": "Reasoning effort",
+  "w3b.member.tier": "Tier to edit",
+  "w3b.member.reset": "Restore tier inheritance",
+  "w3b.member.permission": "Login permission mode (all tiers)",
+  "w3b.member.timeout": "Run timeout (all tiers)",
+  "w3b.member.minutes": "Minutes, leave blank for the default timeout",
+  "w3b.member.apply": "Apply to {count} members",
+  "w3b.member.confirmed": "Verified",
+  "w3b.member.mismatch": "Readback mismatch. Check and retry.",
+  "w3b.member.unreadable": "Cannot read the current tier. Check the member details first.",
+  "w3b.member.poolScope": "Pool members use the executor configuration of their pool.",
+  "w3b.member.default": "Use default",
+  "w3b.member.verify": "Saving and verifying…"
 }

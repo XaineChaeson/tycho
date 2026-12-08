@@ -828,3 +828,14 @@ test('pool provider_binding persists cleanly, redacts secretRef in responses and
   assert.equal(invalid.status, 400);
   assert.equal((await invalid.text()).includes(secret), false);
 });
+
+test('deleting an empty pool rechecks tracked instances inside the delete request', async t => {
+  const app = await consoleApp(t);
+  await app.send('POST', '/api/pools', { id: 'managed', name: '受管池' });
+  app.f.db().run(`INSERT INTO compute_instance(resource_uid,pool_id,state,revision,observed_at,needs_verification)
+    VALUES ('vm-one','managed','parked',0,?,0)`, new Date().toISOString());
+  assert.equal((await app.send('DELETE', '/api/pools/managed?empty=1')).status, 409);
+  assert.ok(app.f.ledger.nodePools.getPool('managed'));
+  app.f.db().run("UPDATE compute_instance SET state='destroyed' WHERE resource_uid='vm-one'");
+  assert.equal((await app.send('DELETE', '/api/pools/managed?empty=1')).status, 200);
+});

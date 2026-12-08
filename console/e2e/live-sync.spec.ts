@@ -42,7 +42,6 @@ let stage: Stage;
 let browser: Browser | undefined;
 let page: Page;
 const problems: string[] = [];
-let expectingParkConflict = false;
 
 async function startStage(): Promise<Stage> {
   const child = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -71,7 +70,6 @@ test.beforeAll(async ({ playwright }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') {
       const text = message.text();
-      if (expectingParkConflict && /status of 409 \(Conflict\)/.test(text)) return;
       problems.push(text);
     }
   });
@@ -140,19 +138,10 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
   await expect(poolPanel).not.toContainText('vault:stage-gpu-token');
   await expect(poolPanel).not.toContainText('01M9STAGEWAKEUNKNOWN000001');
 
-  // Active instance `gpu-worker-01` shows inline idle_too_short park gate & 409 PARK_BLOCKED refusal inside `<dialog>`.
   const worker01 = poolPanel.locator('[data-compute-instance="gpu-worker-01"]');
-  await expect(worker01.locator('[data-park-blocks="gpu-worker-01"]')).toBeVisible();
-  await worker01.getByRole('button', { name: '休眠' }).click();
-  const parkDialog = page.locator('dialog[open]');
-  await expect(parkDialog).toBeVisible();
-  await expect(parkDialog.getByRole('button', { name: '取消' })).toBeFocused();
-  expectingParkConflict = true;
-  await parkDialog.getByRole('button', { name: '确认休眠' }).click();
-  await expect(parkDialog.getByRole('alert')).toContainText('休眠已被安全门禁拒绝');
-  expectingParkConflict = false;
-  await parkDialog.getByRole('button', { name: '取消' }).click();
-  await expect(parkDialog).toHaveCount(0);
+  await expect(worker01).toContainText(/还差约.*分钟/);
+  await expect(worker01.getByRole('button', { name: '重新核实' })).toBeVisible();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
 
   // Parked instance `gpu-worker-02` wakes cleanly to `active`.
   const worker02 = poolPanel.locator('[data-compute-instance="gpu-worker-02"]');
@@ -188,11 +177,9 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
   await page.reload();
   await expect(page.locator('[id="setting-quota.warnPercent"]').getByRole('spinbutton', { name: '低余量自动切流阈值' })).toHaveValue('75');
 
-  // 5. Live SSE synchronization without page reload: open Trigger drawer on Agent Timeline and create a trigger behind the scenes.
-  await page.goto(`${stage.url}/#/agents/${stage.project}/work?view=timeline`);
-  await expect(page.locator('main')).toBeVisible();
-  await page.getByRole('button', { name: '管理触发器' }).first().click();
-  const drawer = page.getByRole('dialog');
+  // An external rule change must arrive through SSE in the scoped settings section.
+  await page.goto(`${stage.url}/#/agents/${stage.project}/settings?section=triggers`);
+  const drawer = page.getByRole('region', { name: '自动化与触发器' });
   await expect(drawer).toBeVisible();
   const created = await page.evaluate(async (projectId) => {
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/triggers`, {

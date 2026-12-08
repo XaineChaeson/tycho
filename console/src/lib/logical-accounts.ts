@@ -3,8 +3,8 @@ import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 // from Compute Surfaces (centralized credentials, permanent machines, and NodePools).
 //
 // Consumed uniformly by:
-//   - AccountsPage (`console/src/pages/accounts.tsx`)
-//   - DispatchSlotsPanel (`console/src/components/dispatch-slots-panel.tsx`)
+//   - Account list and scheduling policy
+//   - Dispatch heatmap and agent settings
 //   - AccountQuotaPopover (`console/src/components/account-quota-popover.tsx`)
 //
 // Hard invariants enforced here:
@@ -14,7 +14,7 @@ import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 //      NEVER phantom billing accounts; they are surfaced separately via `unsignedPoolsForExecutor()`.
 //   3. Two genuinely distinct identities (different email/org/route, mixed-identity pool, or two
 //      unverified route-less machines) NEVER silently collapse into one row.
-import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
+import { deriveEffectiveTierSlots, type DispatchSlotsConfig, effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, type LoginStatus } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -64,7 +64,7 @@ export interface ResolvedLogicalAccount {
   providerLabel: string;
   /** Display title for Accounts rail / detail / Quota popover. */
   name: string;
-  /** Compact title for DispatchSlotsPanel (prefers concise provider/route when unnamed). */
+  /** Compact title for dispatch priority (prefers concise provider/route when unnamed). */
   slotTitle: string;
   /** Alias target key for `PUT /api/logins/alias`. */
   aliasTarget: string;
@@ -93,10 +93,39 @@ export interface ResolvedLogicalAccount {
   onlineMachines: string[];
   /** Short coverage badge for Accounts rail / Quota popover (e.g. "全机 + 2 池", "5 机 + 2 池"). */
   coverageBadge: string;
-  /** Short coverage label for DispatchSlotsPanel (e.g. "4/5 台 + 2 池"). */
+  /** Short coverage label for dispatch priority (e.g. "4/5 台 + 2 池"). */
   slotScopeShort: string;
   /** Union of supported tiers across covered logins (all true when none declared). */
   supportedTiers: Record<TierId, boolean>;
+}
+
+// The same concrete registrations back both the global concurrency editor and agent allowances.
+export function accountMembers(account: ResolvedLogicalAccount) {
+  const central = account.centralAccount;
+  return [
+    ...(central ? [{ kind: 'central' as const, id: central.id, name: central.name, cap: central.max_runs ?? null, login: central }] : []),
+    ...account.machines.flatMap(({ login, machine }) => login.id ? [{
+      kind: 'machine' as const, id: login.id, name: machine.note || machine.host || machine.id, cap: login.max_runs ?? null, login,
+    }] : []),
+    ...account.pools.map(login => ({ kind: 'pool' as const, id: login.id, name: login.pool_name, cap: login.max_runs ?? null, login })),
+  ];
+}
+
+type SlotAccount = Pick<ResolvedLogicalAccount, 'slotKey' | 'memberLoginIds' | 'fallbackSlotKeys'>;
+
+export function effectiveSlots(accounts: readonly SlotAccount[], page: AccountsAndMachines | undefined, tier: TierId,
+  overrideSlots?: DispatchSlotsConfig | null, overrideLegacyOrder?: Partial<Record<TierId, string[]>> | null) {
+  const idToKey = new Map<string,string>();
+  const fallbacks = new Map<string,string[]>();
+  for (const account of accounts) {
+    idToKey.set(account.slotKey, account.slotKey);
+    for (const member of account.memberLoginIds) idToKey.set(member, account.slotKey);
+    fallbacks.set(account.slotKey, [...account.memberLoginIds, ...account.fallbackSlotKeys]);
+  }
+  const configured = overrideSlots?.[tier] ?? (overrideLegacyOrder?.[tier] ? undefined : page?.dispatch_slots?.[tier]);
+  const order = [...(overrideLegacyOrder?.[tier] ?? []), ...(page?.dispatch_order?.[tier] ?? [])];
+  return deriveEffectiveTierSlots(accounts.map(account=>account.slotKey), configured,
+    order.flatMap(id=>idToKey.has(id) ? [idToKey.get(id)!] : []), fallbacks);
 }
 
 export interface ResolveLogicalAccountsOptions {

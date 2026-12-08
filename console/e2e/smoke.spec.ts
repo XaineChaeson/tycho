@@ -48,7 +48,6 @@ let stage: Stage;
 let browser: Browser | undefined;
 let page: Page;
 const problems: string[] = [];
-let expectingParkConflict = false;
 
 async function startStage(): Promise<Stage> {
   const child = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: REPO, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -77,7 +76,6 @@ test.beforeAll(async ({ playwright }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') {
       const text = message.text();
-      if (expectingParkConflict && /status of 409 \(Conflict\)/.test(text)) return;
       problems.push(`${message.location().url} ${text}`);
     }
   });
@@ -140,7 +138,7 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     [`/#/v1/projects/${stage.demo.tyAgentId}/work?lead=${stage.demo.tyFrontendLeadId}`, new RegExp(`#/agents/${stage.demo.tyAgentId}/work\\?lead=${stage.demo.tyFrontendLeadId}$`)],
     [`/#/projects/${stage.project}`, new RegExp(`#/agents/${stage.project}/chat$`)],
     [`/#/projects/${stage.project}/collaboration`, new RegExp(`#/agents/${stage.project}/wiki$`)],
-    [`/#/projects/${stage.project}/triggers`, new RegExp(`#/agents/${stage.project}/work\\?view=timeline$`)],
+    [`/#/projects/${stage.project}/triggers`, new RegExp(`#/agents/${stage.project}/settings\\?section=triggers$`)],
     [`/#/task/${stage.reported}?run=1`, new RegExp(`#/dispatch\\?run=1&task=${stage.reported}$`)],
     [`/#/work/${stage.work}`, new RegExp(`#/dispatch\\?task=${stage.work}$`)],
     ['/#/decisions', /#\/inbox$/],
@@ -229,18 +227,10 @@ test('Wave 3B compute pool controls enforce dual gates, native dialog focus-on-C
   await expect(poolPanel).not.toContainText('vault:stage-gpu-token');
   await expect(poolPanel).not.toContainText(BARE_ULID_RE);
 
-  // Blocked park shows localized refusal inside `<dialog>` with initial focus on Cancel.
   const worker01 = poolPanel.locator('[data-compute-instance="gpu-worker-01"]');
-  await worker01.getByRole('button', { name: '休眠' }).click();
-  const dialog = page.locator('dialog[open]');
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
-  expectingParkConflict = true;
-  await dialog.getByRole('button', { name: '确认休眠' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('休眠已被安全门禁拒绝');
-  expectingParkConflict = false;
-  await dialog.getByRole('button', { name: '取消' }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(worker01).toContainText(/还差约.*分钟/);
+  await expect(worker01.getByRole('button',{name:'重新核实'})).toBeVisible();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
 
   // Wake parked `gpu-worker-02`.
   const worker02 = poolPanel.locator('[data-compute-instance="gpu-worker-02"]');

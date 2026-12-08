@@ -112,7 +112,7 @@ import type {
   PoolWakeItem,
 } from './compute-pool.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
-import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -591,6 +591,7 @@ export function createStream({
 }
 
 export interface TaskAssignment {
+  login_id: string | null;
   tier: string | null;
   login_name: string | null;
   executor: string | null;
@@ -826,7 +827,10 @@ function usageQuery(url: URL): UsageQuery {
   if (!Number.isInteger(tz) || Math.abs(tz) > 14 * 60) throw new InputError('tz 应为与 UTC 相差的分钟数');
   // The page asks for 90 days at most; a year bounds what one read of the ledger sums.
   if (Date.parse(to) - Date.parse(from) > USAGE_RANGE_MAX_MS || Date.parse(to) < Date.parse(from)) throw new InputError('时间范围应在一年以内，且开始早于结束');
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz };
+  const projectId = url.searchParams.get('project');
+  const loginIds = [...new Set(url.searchParams.getAll('login').filter(Boolean))].sort();
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz,
+    ...(projectId ? { projectId } : {}), ...(loginIds.length ? { loginIds } : {}) };
 }
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -1178,6 +1182,7 @@ export function createHttp(options: HttpOptions) {
 
     return {
       tier,
+      login_id: latestRun?.login_id ?? pinnedLoginId,
       login_name: loginName,
       executor,
       machine_name: machineName,
@@ -7009,9 +7014,17 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'DELETE', path: '/api/pools/:id', outside: true,
-      handle: ({ response, params }) => {
+      handle: ({ response, params, url }) => {
         requireSteady('删除算力池');
-        ledger.nodePools.deletePool(accountId(params[0]!), { actor: CONSOLE_ACTOR });
+        const id = accountId(params[0]!);
+        ledger.transaction(() => {
+          if (url.searchParams.get('empty') === '1') {
+            const pool = ledger.nodePools.getPool(id);
+            if (!pool) throw new NotFoundError(`算力池不存在：${id}`);
+            if (!poolIsEmpty(buildPoolView(pool))) throw new HttpError(409, '池里仍有节点、受管实例、待核实操作或排队任务');
+          }
+          ledger.nodePools.deletePool(id, { actor: CONSOLE_ACTOR });
+        });
         stream.publish('changed', {});
         sendJson(response, 200, { ok: true });
       },

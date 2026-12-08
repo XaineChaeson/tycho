@@ -13,10 +13,9 @@ import { quotaSeverityTone } from '@shared/logical-accounts.ts';
 import type { TierId } from '@shared/tiers.ts';
 import type { QuotaPage } from '@shared/usage.ts';
 import { formatResetCountdown, formatSpecialQuotaLabel, remainingPct } from '@/components/account-quota-popover';
-import { buildLogicalAccountEntries, effectiveSlotsByTier } from '@/components/dispatch-slots-panel';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -170,14 +169,9 @@ export function QuotaSlotHeatmap({
     [accountsPage, quotaOverrideMap],
   );
 
-  const slotsByTier = useMemo(() => {
-    if (!accountsPage) return null;
-    const entries = buildLogicalAccountEntries(accountsPage, quotaOverrideMap);
-    return effectiveSlotsByTier(accountsPage, entries);
-  }, [accountsPage, quotaOverrideMap]);
+  const tierSlots = useMemo(() => effectiveSlots(resolvedAccounts, accountsPage, tier), [accountsPage, resolvedAccounts, tier]);
 
   function slotOf(slotKey: string): DispatchSlotName {
-    const tierSlots = slotsByTier?.[tier];
     if (!tierSlots) return 'p2';
     if (tierSlots.p1.includes(slotKey)) return 'p1';
     if (tierSlots.off.includes(slotKey)) return 'off';
@@ -207,7 +201,7 @@ export function QuotaSlotHeatmap({
   const sortedAccounts = useMemo(
     () => [...resolvedAccounts].sort((a, b) => slotOrder[slotOf(a.slotKey)] - slotOrder[slotOf(b.slotKey)]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [resolvedAccounts, slotsByTier, tier],
+    [resolvedAccounts, tierSlots],
   );
 
   const summaryAccounts = sortedAccounts.filter((acct) => slotOf(acct.slotKey) !== 'off').slice(0, 4);

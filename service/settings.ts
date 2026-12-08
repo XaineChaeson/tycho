@@ -353,7 +353,7 @@ export const SETTINGS = {
   },
   'config.agentAutoApply': {
     group: RUNS, title: '允许 Tycho 自动应用安全调优', type: 'boolean',
-    help: '开启后，负责人调用配置调优工具调整派发优先级、切流阈值、并行会话数等低风险运行参数时自动生效并记录审计日志（可一键回滚）；关闭时一律生成待审批提案，由主人确认后才生效。高风险安全项（凭据、权限、端口、删项目）永远禁止自动修改。',
+    help: '开启后，负责人调用配置调优工具调整派发优先级、切流阈值、并行会话数等低风险运行参数时自动生效并记录审计日志（可一键回滚）；关闭时一律生成待审批提案，由主人确认后才生效。高风险安全项（凭据、权限、端口、删智能体）永远禁止自动修改。',
     default: false,
   },
   'quota.readStaleMs': {
@@ -397,17 +397,17 @@ export const SETTINGS = {
   },
   'router.idleMs': {
     group: ROUTER, title: '负责人空闲退出时长', type: 'duration', unit: 'minutes',
-    help: '每个项目的负责人进程没有消息要处理超过这么久就退出，下一条消息来了再接着这一段对话起来。调小省内存，调大少些重新起进程的等待。从下一回合结束起生效。',
+    help: '每个智能体的负责人进程没有消息要处理超过这么久就退出，下一条消息来了再接着这一段对话起来。调小省内存，调大少些重新起进程的等待。从下一回合结束起生效。',
     default: 30 * MINUTE_MS, min: MINUTE_MS, max: 24 * HOUR_MS,
   },
   'router.contextTokens': {
     group: ROUTER, title: '负责人上下文轮换阈值', type: 'integer',
-    help: '项目负责人的对话上下文达到该 token 上限时，将在下一条消息前自动开启新上下文并从系统记录重建状态（未结束任务、待答问题、未闭合要求均保留），对主人表现为连续对话。填 0 表示不自动轮换。从下一条消息起生效。',
+    help: '智能体负责人的对话上下文达到该 token 上限时，将在下一条消息前自动开启新上下文并从系统记录重建状态（未结束任务、待答问题、未闭合要求均保留），对主人表现为连续对话。填 0 表示不自动轮换。从下一条消息起生效。',
     default: 0, min: 0, max: 1_000_000,
   },
   'router.materialKb': {
     group: ROUTER, title: '负责人恢复摘要上限', type: 'integer',
-    help: '项目负责人切换新上下文时注入的重建摘要上限（含常驻方法、未结束任务、待答问题与未闭合要求）。超出部分不丢失，摘要中会标明按需读取方式。从下次轮换起生效。',
+    help: '智能体负责人切换新上下文时注入的重建摘要上限（含常驻方法、未结束任务、待答问题与未闭合要求）。超出部分不丢失，摘要中会标明按需读取方式。从下次轮换起生效。',
     default: 64, min: 8, max: 1024,
   },
   'site.outputLimitKb': {
@@ -452,7 +452,7 @@ export const SETTINGS = {
   },
   'wiki.patrolIntervalMs': {
     group: KNOWLEDGE, title: '领域 Wiki 自动巡检周期', type: 'duration', unit: 'hours',
-    help: 'Host 后台隔多久对全部已接入的领域 Wiki 做一次全局体检（拉取远端最新提交并检查断链、过期复核期限、冲突页与规则对账），不绑定具体项目、不消耗模型额度。填 0 关闭自动巡检。改完下一分钟生效。',
+    help: 'Host 后台隔多久对全部已接入的领域 Wiki 做一次全局体检（拉取远端最新提交并检查断链、过期复核期限、冲突页与规则对账），不绑定具体智能体、不消耗模型额度。填 0 关闭自动巡检。改完下一分钟生效。',
     default: 6 * HOUR_MS, min: 0, max: 7 * DAY_MS,
   },
   'wiki.patrolSyncRemote': {
@@ -462,7 +462,7 @@ export const SETTINGS = {
   },
   'wiki.consolidationIntervalMs': {
     group: KNOWLEDGE, title: '领域 Wiki 自动整理周期', type: 'duration', unit: 'hours', visibility: 'internal',
-    help: 'Host 维护时钟按作用域与可写知识库限量扫描已采纳结论与决策并写入项目房间的周期。填 0 关闭定时整理；单线程重建与归档整理仍按各自边界触发。',
+    help: 'Host 维护时钟按作用域与可写知识库限量扫描已采纳结论与决策并写入智能体房间的周期。填 0 关闭定时整理；单线程重建与归档整理仍按各自边界触发。',
     default: 24 * HOUR_MS, min: 0, max: 7 * DAY_MS,
   },
   'wiki.consolidationBatchLimit': {
@@ -486,8 +486,8 @@ export const SETTINGS = {
     default: '',
   },
   'im.wecom.chat': {
-    group: IM, title: '企业微信 · 项目对话', type: 'boolean',
-    help: '允许通过企业微信与项目负责人对话、下达任务和在群聊中触发。关闭后企业微信不再接管项目对话消息（已开启登录放行时仍可发“登录”）。',
+    group: IM, title: '企业微信 · 智能体对话', type: 'boolean',
+    help: '允许通过企业微信与智能体负责人对话、下达任务和在群聊中触发。关闭后企业微信不再接管智能体对话消息（已开启登录放行时仍可发“登录”）。',
     default: true,
   },
   'im.wecom.notify': {
@@ -501,8 +501,8 @@ export const SETTINGS = {
     default: true,
   },
   'im.weixin.chat': {
-    group: IM, title: '微信 · 项目对话', type: 'boolean',
-    help: '允许通过微信与项目负责人对话、下达任务和在群聊中触发。关闭后微信不再接管项目对话消息（已开启登录放行时仍可发“登录”）。',
+    group: IM, title: '微信 · 智能体对话', type: 'boolean',
+    help: '允许通过微信私聊与智能体负责人对话和下达任务。关闭后微信不再接管智能体对话消息（已开启登录放行时仍可发“登录”）。',
     default: true,
   },
   'im.weixin.notify': {
@@ -542,13 +542,13 @@ export const SETTINGS = {
     default: 3, min: 0, max: 20,
   },
   'push.resultWindowMs': {
-    group: NOTICES, title: '项目成果通知合并窗口', type: 'duration', unit: 'minutes',
-    help: '一项工作完成等验收、已合入、已上线这类成果，第一条马上推；之后这么久之内同一项目的成果攒起来合成一条推。填 0 就每条各推各的。',
+    group: NOTICES, title: '智能体成果通知合并窗口', type: 'duration', unit: 'minutes',
+    help: '一项工作完成等验收、已合入、已上线这类成果，第一条马上推；之后这么久之内同一智能体的成果攒起来合成一条推。填 0 就每条各推各的。',
     default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
   },
   'push.daily': {
     group: NOTICES, title: '每日简报', type: 'boolean',
-    help: '每天在下一项的时刻推一条简报，按项目列等你的、完成的、在跑的、卡住的。只列有变化的项目，全都没变化就不发。',
+    help: '每天在下一项的时刻推一条简报，按智能体列等你的、完成的、在跑的、卡住的。只列有变化的智能体，全都没变化就不发。',
     default: true,
   },
   'push.dailyAt': {
@@ -594,7 +594,7 @@ export const SETTINGS = {
   },
   'triggers.minIntervalMs': {
     group: TRIGGERS, title: '定时触发器的最小间隔', type: 'duration', unit: 'minutes',
-    help: '固定间隔和 cron 两次触发之间至少隔这么久，更密的规则建不了也改不成。每次触发都会唤醒一次项目负责人，调小会更费额度。只管之后新建和修改的规则。',
+    help: '固定间隔和 cron 两次触发之间至少隔这么久，更密的规则建不了也改不成。每次触发都会唤醒一次智能体负责人，调小会更费额度。只管之后新建和修改的规则。',
     default: 5 * MINUTE_MS, min: MINUTE_MS, max: DAY_MS,
   },
   'triggers.dedupeKeepMs': {
@@ -603,8 +603,8 @@ export const SETTINGS = {
     default: 7 * DAY_MS, min: HOUR_MS, max: 90 * DAY_MS,
   },
   'triggers.queueMax': {
-    group: TRIGGERS, title: '单项目触发队列上限', type: 'integer',
-    help: '一个项目里还没被负责人取走的触发消息（一次性的触发、入站来源投来的事件、内部事件）最多这么多条，满了新来的就拒收、计数（入站请求回 429，调用方可以稍后用同一个事件编号重试）。主人的消息和服务自己的通知不算在里面。周期性的触发器靠合并，每个最多排一条，也不算在里面。',
+    group: TRIGGERS, title: '单智能体触发队列上限', type: 'integer',
+    help: '一个智能体里还没被负责人取走的触发消息（一次性的触发、入站来源投来的事件、内部事件）最多这么多条，满了新来的就拒收、计数（入站请求回 429，调用方可以稍后用同一个事件编号重试）。主人的消息和服务自己的通知不算在里面。周期性的触发器靠合并，每个最多排一条，也不算在里面。',
     default: 20, min: 1, max: 1000,
   },
   'triggers.perTriggerPerMinute': {
@@ -634,7 +634,7 @@ export const SETTINGS = {
   },
   'triggers.problemAfter': {
     group: TRIGGERS, title: '连续异常告警阈值', type: 'integer',
-    help: '一个触发器或入站来源连续这么多次因为同一种原因收不下（签名验不过、项目里待处理的触发消息满了）或者规则算不出来，就算它出了问题，推一次“等你处理”，之后按提醒的设置合并提醒；中间有一次收下了就重新数。',
+    help: '一个触发器或入站来源连续这么多次因为同一种原因收不下（签名验不过、智能体里待处理的触发消息满了）或者规则算不出来，就算它出了问题，推一次“等你处理”，之后按提醒的设置合并提醒；中间有一次收下了就重新数。',
     default: 5, min: 1, max: 1000,
   },
   'triggers.problemAlertWindowMs': {
@@ -780,8 +780,8 @@ export const SETTINGS = {
   },
   // ---- Phase 0 internal engineering & policy settings (CLI / ops API only; never rendered in Console UI) ----
   'lead.softMaxActive': {
-    group: ROUTER, title: '单项目活跃分管负责人软上限', type: 'integer', visibility: 'internal',
-    help: '单个项目活跃分管数达到此上限后，项目负责人调用 ensure_lead 申请新建分管将自动升级为阻塞审批，需主人拍板。',
+    group: ROUTER, title: '单智能体活跃分管负责人软上限', type: 'integer', visibility: 'internal',
+    help: '单个智能体活跃分管数达到此上限后，智能体负责人调用 ensure_lead 申请新建分管将自动升级为阻塞审批，需主人拍板。',
     default: 5, min: 1, max: 50,
   },
   'context.receiptSummaryMaxChars': {
@@ -791,7 +791,7 @@ export const SETTINGS = {
   },
   'context.leadSummaryMaxChars': {
     group: ROUTER, title: '分管回执摘要上限（字符）', type: 'integer', visibility: 'internal',
-    help: '分管负责人向项目总负责人汇报里程碑或阻塞时，回执正文的最大字符数；超出部分自动截断并附带详情查询指引。',
+    help: '分管负责人向智能体总负责人汇报里程碑或阻塞时，回执正文的最大字符数；超出部分自动截断并附带详情查询指引。',
     default: 1200, min: 200, max: 20_000,
   },
   'router.openRequestsPage': {
@@ -830,8 +830,8 @@ export const SETTINGS = {
     default: 120, min: 40, max: 1000,
   },
   'retention.ephemeralFileDays': {
-    group: RETENTION, title: '临时项目文件保留天数', type: 'integer', visibility: 'internal',
-    help: '聊天草稿与对话附件、Worker 验收截图及普通过程文档的保留天数，从上传、更新或最近绑定消息起算。固定为项目文件后长期保留。',
+    group: RETENTION, title: '临时智能体文件保留天数', type: 'integer', visibility: 'internal',
+    help: '聊天草稿与对话附件、Worker 验收截图及普通过程文档的保留天数，从上传、更新或最近绑定消息起算。固定为智能体文件后长期保留。',
     default: 7, min: 1, max: 365,
   },
   'review.maxTotalKb': {
@@ -845,13 +845,13 @@ export const SETTINGS = {
     default: 64, min: 1, max: 500,
   },
   'dispatch.maxProjectFiles': {
-    group: RUNS, title: '单任务附带项目文件数上限', type: 'integer', visibility: 'internal',
-    help: '创建或续接任务时最多允许随快照附带的项目文件个数。',
+    group: RUNS, title: '单任务附带智能体文件数上限', type: 'integer', visibility: 'internal',
+    help: '创建或续接任务时最多允许随快照附带的智能体文件个数。',
     default: 20, min: 1, max: 200,
   },
   'dispatch.maxProjectFilesMb': {
-    group: RUNS, title: '单任务附带项目文件总大小上限（MiB）', type: 'integer', visibility: 'internal',
-    help: '创建或续接任务时随快照附带的项目文件总大小上限（MiB）。',
+    group: RUNS, title: '单任务附带智能体文件总大小上限（MiB）', type: 'integer', visibility: 'internal',
+    help: '创建或续接任务时随快照附带的智能体文件总大小上限（MiB）。',
     default: 10, min: 1, max: 512,
   },
   'node.retireRetryMs': {
@@ -916,7 +916,7 @@ export const SETTINGS = {
   },
   'work.recentEndedPreviewLimit': {
     group: RUNS, title: '近期已结束工作预览条数', type: 'integer', visibility: 'internal',
-    help: '任务列表默认快照在每个项目下附带的最近已结束工作条数。',
+    help: '任务列表默认快照在每个智能体下附带的最近已结束工作条数。',
     default: 8, min: 1, max: 100,
   },
   // ---- Dual hard circuit breaker tunables (Wave 2C/2E: runtime execution policy) ----

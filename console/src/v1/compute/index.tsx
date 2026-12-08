@@ -1,6 +1,7 @@
 // Compute & Models Workspace (`#/v1/compute`):
 // Canonical 48px (`h-12`) top bar with 3 crisp `border-block-end` 1.5px ink Tabs:
 // Accounts & Quota | Dispatch Slots (with presets & prefer_executor) | Machines & Pools.
+import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
 import { useSearchParams } from 'react-router';
@@ -12,7 +13,8 @@ import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
 
-type ComputeTabId = 'accounts' | 'slots' | 'machines';
+const UsageTab = lazy(() => import('./usage-tab'));
+type ComputeTabId = 'accounts' | 'usage' | 'machines';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
@@ -21,19 +23,19 @@ export default function V1ComputePage() {
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
 
   const rawTab = params.get('tab');
-  const activeTab: ComputeTabId = rawTab === 'slots' || rawTab === 'machines' ? rawTab : 'accounts';
+  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'usage' ? 'usage' : 'accounts';
 
   function selectTab(next: ComputeTabId): void {
-    const copy = new URLSearchParams(params);
+    const copy = new URLSearchParams();
     if (next === 'accounts') copy.delete('tab');
     else copy.set('tab', next);
     setParams(copy, { replace: true });
   }
 
   const tabs: readonly { id: ComputeTabId; label: string }[] = [
-    { id: 'accounts', label: t('v1b3.compute.tabAccounts') },
-    { id: 'slots', label: t('v1b3.compute.tabSlots') },
+    { id: 'accounts', label: t('w3b.compute.accounts') },
     { id: 'machines', label: t('v1b3.compute.tabMachines') },
+    { id: 'usage', label: t('w3b.compute.usage') },
   ];
 
   return (
@@ -52,11 +54,11 @@ export default function V1ComputePage() {
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
 
-        <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+        <h1 className="sr-only sm:not-sr-only sm:flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
           {t('v1.shell.navCompute')}
         </h1>
 
-        <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-section)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px sm:block bg-[var(--border-section)]" />
 
         <div
           role="tablist"
@@ -87,9 +89,10 @@ export default function V1ComputePage() {
       </header>
 
       {activeTab === 'accounts' ? (
-        <ComputeAccountsTab accountsPage={accountsPage} />
-      ) : activeTab === 'slots' ? (
-        <ComputeSlotsTab accountsPage={accountsPage} />
+        rawTab === 'slots' ? <ComputeSlotsTab accountsPage={accountsPage} onBack={() => selectTab('accounts')} />
+          : <ComputeAccountsTab accountsPage={accountsPage} onPolicy={() => setParams({ tab: 'slots' })} />
+      ) : activeTab === 'usage' ? (
+        <Suspense><UsageTab /></Suspense>
       ) : (
         <ComputeMachinesTab accountsPage={accountsPage} />
       )}

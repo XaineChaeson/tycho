@@ -308,13 +308,13 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
   await waitFor(() => expect(screen.queryByRole('complementary', { name: '派发诊断' })).toBeNull());
 });
 
-test('switching to delegation tree groups agent hierarchy with Agent terminology', async () => {
+test('the list expands a parent in place to reveal its children', async () => {
   const { user } = open('#/v1/dispatch', (call) => {
     if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [makeTask('w-1', '主工作流', 'running')],
-        children: [makeTask('c-1', '子任务拆解', 'queued', { parent_id: 'w-1' })],
+        children: [makeTask('c-1', '子任务拆解', 'done', { parent_id: 'w-1' })],
       };
     }
     if (call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
@@ -325,9 +325,9 @@ test('switching to delegation tree groups agent hierarchy with Agent terminology
   });
 
   await screen.findByText('主工作流');
-  await user.click(screen.getByRole('tab', { name: '委派树' }));
-
-  expect(await screen.findByText('总控')).toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: '委派树' })).toBeNull();
+  expect(screen.queryByText('子任务拆解')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '展开子任务 · 主工作流' }));
   expect(screen.getByText('子任务拆解')).toBeInTheDocument();
 });
 
@@ -470,7 +470,7 @@ test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pool
   expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=machines');
 });
 
-test('past date window is shared by list, tree and timeline and global pause keeps running work', async () => {
+test('past date window is shared by list and timeline and global pause keeps running work', async () => {
   let paused = false;
   const { user, calls } = open('#/dispatch?from=2020-05-01&to=2020-05-12', call => {
     if (call.path === '/api/state') return { ...IDLE_STATE, dispatch: {...IDLE_STATE.dispatch, paused} };
@@ -482,9 +482,7 @@ test('past date window is shared by list, tree and timeline and global pause kee
   expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
   expect(await screen.findByText('历史核查')).toBeVisible();
   expect(screen.queryByText('本周任务')).toBeNull();
-  await user.click(screen.getByRole('tab',{name:'委派树'}));
-  expect(await screen.findByText('历史核查')).toBeVisible();
-  await user.click(screen.getByRole('tab',{name:'时间轴'}));
+  await user.click(screen.getByRole('tab',{name:'时间线'}));
   expect(await screen.findByText('历史核查')).toBeVisible();
   await user.click(screen.getByRole('button',{name:'暂停全站派发'}));
   expect(calls).toContainEqual({ path:'/api/pause',method:'POST',body:{paused:true} });

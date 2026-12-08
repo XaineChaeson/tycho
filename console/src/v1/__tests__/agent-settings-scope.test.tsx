@@ -1,0 +1,103 @@
+// Guard against writing a representative login, resetting global tier roles, or widening machine scope silently.
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, expect, test } from 'vitest';
+import { open } from '@/test/harness';
+
+beforeEach(() => sessionStorage.clear());
+
+const members = Array.from({length: 7}, (_, i) => ({
+  uid: 'uid-' + i, id: 'node-' + i, pool_id: null,
+  node: { connected: i !== 0, ephemeral: false },
+  logins: [{ id: 'login-' + i, executor: 'codex', name: '成员 ' + i, configured: true,
+    account_label: '研究订阅', tiers: {}, signed_in: true, status: { usage: [], active_runs: 0 } }],
+}));
+const slots = { standard: { p1: ['billing'], off: ['other'], p2: [] }, light: { off: ['billing'], p1: ['other'], p2: [] } };
+function openAgent(options: {offline?: number; allowed?: string[]} = {}) {
+  return open('#/agents/a/settings', call => {
+    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
+      sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
+      category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
+    if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
+    if (call.path === '/api/machines') return {machines:members.map((m,i)=>({...m,node:{...m.node, connected:i !== options.offline}})),pools:[],invites:[]};
+    if (call.path.includes('/leads')) return {leads:[{id:'lead-a',name:'研究分管',charter:'研究',state:'active',wiki_prefixes:['alpha/'],placement_mode:'host',placement_machines:[],offline_policy:'queue',grants_override:null,active_tasks:0}]};
+    if (call.path.endsWith('/groups')) return {bindings:[],discovered:[],projects:[]};
+    if (call.path.endsWith('/triggers')) return {triggers:[],recent:[]};
+    return undefined;
+  });
+}
+test('opening inherited roles preserves standard and light and leaves the draft clean until one role changes', async () => {
+  const { user, calls } = openAgent();
+  await user.click(await screen.findByRole('button',{name:'为本智能体自定义槽位'}));
+  expect(screen.queryByRole('button',{name:/应用 [1-9]/})).toBeNull();
+  const off = await screen.findByRole('group',{name:'other'});
+  expect(within(off).getByRole('button',{pressed:true})).toHaveTextContent('停用');
+  await user.click(screen.getByRole('button',{name:'轻量档'}));
+  expect(within(screen.getByRole('group',{name:'billing'})).getByRole('button',{pressed:true})).toHaveTextContent('停用');
+  await user.click(screen.getByRole('button',{name:'标准档'}));
+  const next = within(off).getByRole('button',{name:/后备/});
+  await user.click(next);
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(() => expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({
+    dispatch_slots:{standard:{p1:['billing'],p2:expect.arrayContaining(['other'])}},
+    dispatch_config_version:'r',
+  }));
+  expect(calls.find(c=>c.method==='PUT')?.body).not.toHaveProperty('dispatch_slots.light');
+});
+test('explicit login members survive reopening with an offline representative', async () => {
+  const {user,calls,unmount} = openAgent();
+  const count = await screen.findByText('2/7');
+  await user.click(count);
+  const member = within(count.closest('details')!).getByRole('checkbox',{name:'node-4'});
+  expect(member).toBeChecked();
+  await user.click(member);
+  await user.click(screen.getByRole('button',{name:'应用 1 项更改'}));
+  await waitFor(() => expect(calls.find(c=>c.method==='PUT')?.body).toEqual({login_mode:'selected',logins:['login-1']}));
+  unmount();
+  const reloaded = openAgent({offline:1,allowed:['login-1']});
+  const updated = await screen.findByText('1/7');
+  await reloaded.user.click(updated);
+  expect(within(updated.closest('details')!).getByRole('checkbox',{name:'node-1'})).toBeChecked();
+  expect(within(updated.closest('details')!).getByRole('checkbox',{name:'node-0'})).not.toBeChecked();
+});
+test('clearing the last machine needs explicit consent and drafts survive refresh', async () => {
+  let page = openAgent();
+  const scope = () => screen.getByText('允许执行的机器').closest<HTMLElement>('[data-slot]')!;
+  await screen.findByText('允许执行的机器');
+  const machine = await within(scope()).findByRole('checkbox',{name:'node-1'});
+  await page.user.click(machine);
+  const dialog = await screen.findByRole('dialog',{name:/放宽/});
+  await page.user.click(within(dialog).getByRole('button',{name:'取消'}));
+  expect(machine).toBeChecked();
+  await page.user.click(machine);
+  await page.user.click(within(screen.getByRole('dialog',{name:/放宽/})).getByRole('button',{name:'允许全部合资格常驻机器'}));
+  fireEvent.change(screen.getByDisplayValue('研究员'),{target:{value:'研究助手'}});
+  page.unmount();
+  page = openAgent();
+  expect(await screen.findByDisplayValue('研究助手')).toBeInTheDocument();
+  expect(await within(scope()).findByRole('checkbox',{name:'node-1'})).not.toBeChecked();
+  await page.user.click(screen.getByRole('button',{name:'放弃更改'}));
+  expect(await screen.findByDisplayValue('研究员')).toBeInTheDocument();
+});
+
+test('editing one lead field preserves inherited placement, access and knowledge scope', async () => {
+  const {user,calls} = openAgent();
+  await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
+  const dialog = await screen.findByRole('dialog',{name:'编辑分管负责人'});
+  fireEvent.change(within(dialog).getByLabelText('分管名称'),{target:{value:'新分管'}});
+  await user.click(within(dialog).getByRole('button',{name:'保存'}));
+  await waitFor(()=>expect(calls).toContainEqual({path:'/api/projects/a/leads/lead-a',method:'PUT',body:{name:'新分管'}}));
+});
+test('force delete discloses impact before choosing interruption and requires the exact name', async () => {
+  const {user,calls} = openAgent();
+  await user.click(await screen.findByRole('button',{name:'删除智能体'}));
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('正在运行 2 个任务')).toBeVisible();
+  expect(within(dialog).getByText('轮次 · 9 轮')).toBeVisible();
+  await user.click(within(dialog).getByRole('button',{name:/选择强制中断/}));
+  const next = screen.getByRole('dialog');
+  const commit = within(next).getByRole('button',{name:/中断.*删除/});
+  expect(commit).toBeDisabled();
+  fireEvent.change(within(next).getByRole('textbox'),{target:{value:'研究员'}});
+  await user.click(commit);
+  await waitFor(()=>expect(calls).toContainEqual({path:'/api/projects/a',method:'DELETE',body:{confirm_name:'研究员',force:true}}));
+});

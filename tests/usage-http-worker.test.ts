@@ -40,6 +40,9 @@ test('file-backed usage returns the same JSON for empty windows, daily groups, a
   assert.equal(response.status, 200);
   assert.equal(await response.text(), JSON.stringify(expected));
 
+  const scoped = await get(pathFor(from) + '&project=' + encodeURIComponent(f.projectId) + '&login=another-login');
+  assert.deepEqual(await scoped.json(), JSON.parse(JSON.stringify(f.ledger.usageReport({ ...query, projectId: f.projectId, loginIds: ['another-login'] }))));
+
   const bad = await get(pathFor('bad'));
   assert.equal(bad.status, 400);
   assert.deepEqual(await bad.json(), { error: 'from 应为一个时刻' });
@@ -77,10 +80,11 @@ test('reports share the two-reader budget and identical usage requests share a r
   const first = reader.readUsage(f.path, query, abort.signal);
   const same = reader.readUsage(f.path, { ...query });
   const performance = reader.readPerformance(f.path, { from: query.from, to: query.to, asOf: query.to, project: null });
-  const overflow = reader.readUsage(f.path, { ...query, tzOffsetMinutes: 0 });
+  const overflow = reader.readUsage(f.path, { ...query, projectId: 'another-agent' });
+  const otherLogin = reader.readUsage(f.path, { ...query, loginIds: ['another-login'] });
   abort.abort();
   await assert.rejects(first, /cancelled/);
-  await assert.rejects(overflow, /busy/);
+  await Promise.all([assert.rejects(overflow, /busy/), assert.rejects(otherLogin, /busy/)]);
   assert.deepEqual(await same, JSON.parse(JSON.stringify(f.ledger.usageReport(query))));
   assert.equal((await performance).version, 1);
 });

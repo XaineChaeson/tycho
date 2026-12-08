@@ -1,6 +1,3 @@
-// Global System Workspace (`#/v1/system/:tab?`):
-// Canonical 48px (`h-12`) top bar with 3 route-backed `<nav>` + `<NavLink>` Tabs (`border-block-end` 1.5px ink):
-// Health & Upgrade (`/v1/system`) | Inbound & Channels (`/v1/system/channels`, alias `/v1/system/inbound`) | Console & Global Settings (`/v1/system/settings`).
 import { Menu as MenuIcon } from 'lucide-react';
 import { NavLink, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
@@ -10,7 +7,7 @@ import { SystemChannelsTab } from './channels-tab.tsx';
 import { SystemHealthTab } from './health-tab.tsx';
 import { SystemSettingsTab } from './settings-tab.tsx';
 
-type SystemTabId = 'health' | 'channels' | 'settings';
+type SystemTabId = 'health' | 'channels' | 'security' | 'settings';
 
 export default function V1SystemPage() {
   const { t } = useI18n();
@@ -19,13 +16,14 @@ export default function V1SystemPage() {
 
   const active: SystemTabId = tab === 'channels' || tab === 'inbound'
     ? 'channels'
-    : tab === 'settings'
+    : tab === 'security' ? 'security' : tab === 'settings'
       ? 'settings'
       : 'health';
 
   const items: readonly { id: SystemTabId; label: string; to: string; end?: boolean }[] = [
     { id: 'health', label: t('v1b3.system.tabHealth'), to: '/system', end: true },
     { id: 'channels', label: t('v1b3.system.tabChannels'), to: '/system/channels' },
+    { id: 'security', label: t('w3b.system.security'), to: '/system/security' },
     { id: 'settings', label: t('v1b3.system.tabSettings'), to: '/system/settings' },
   ];
 
@@ -80,8 +78,8 @@ export default function V1SystemPage() {
 
       {active === 'channels' ? (
         <SystemChannelsTab />
-      ) : active === 'settings' ? (
-        <SystemSettingsTab />
+      ) : active === 'settings' || active === 'security' ? (
+        <SystemSettingsTab key={active} section={active} />
       ) : (
         <SystemHealthTab />
       )}

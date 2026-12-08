@@ -19,6 +19,7 @@ export const CODE_SOURCE_HINT = translate('mach.source.hint');
 export interface SourceMachine {
   uid: string;
   name: string;
+  online?: boolean;
 }
 
 export function SourceEditor({ label, items, machines, disabled, onChange }: {
@@ -44,6 +45,7 @@ export function SourceEditor({ label, items, machines, disabled, onChange }: {
             // A folder on a machine that is not in the list: never started from the console,
             // or gone since. The item is kept and the owner picks a machine.
             const missing = item.kind === 'folder' && (item.machine_uid === '' || !known(item.machine_uid));
+            const offline = item.kind === 'folder' && machines.find(machine => machine.uid === item.machine_uid)?.online === false;
             const n = index + 1;
             return (
               <li key={index} className="grid gap-2 rounded-lg border border-border bg-raised px-3 py-2.5">
@@ -101,7 +103,7 @@ export function SourceEditor({ label, items, machines, disabled, onChange }: {
                         type="button"
                         size="sm"
                         variant="secondary"
-                        disabled={disabled || missing}
+                        disabled={disabled || missing || offline}
                         aria-label={t('mach.source.browseLabel', { n })}
                         onClick={() => setBrowsingIndex(index)}
                       >
@@ -109,6 +111,7 @@ export function SourceEditor({ label, items, machines, disabled, onChange }: {
                         {t('mach.source.browse')}
                       </Button>
                     </div>
+                    {offline && <Note className="text-xs">{t('w3b.agent.offlinePath')}</Note>}
                     {missing ? (
                       <Note className="text-xs text-waiting-foreground">
                         {item.machine_uid === '' ? t('mach.source.missingMachine') : t('mach.source.goneMachine')}

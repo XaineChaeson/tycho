@@ -47,6 +47,8 @@ import type {
   NodeIsolationTrustRecord,
   RealIsolationMechanism,
 } from '../types.ts';
+import { PoolManagement } from './pool-management';
+import { MachineManagement } from './machine-management';
 import { PoolComputePanel } from './pool-compute-panel.tsx';
 
 const REAL_ISOLATION_MECHANISMS: readonly RealIsolationMechanism[] = [
@@ -149,7 +151,7 @@ function IsolationTrustDialog({
 
   const [trusted, setTrusted] = useState(false);
   const [mechanisms, setMechanisms] = useState<RealIsolationMechanism[]>([]);
-  const [expectedBootId, setExpectedBootId] = useState('');
+  const expectedBootId = report?.startupProbe.bootId ?? '';
   const [maxAgeMin, setMaxAgeMin] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -169,10 +171,9 @@ function IsolationTrustDialog({
           ? reportedReal
           : ['linux_namespace'],
     );
-    setExpectedBootId(curTrust?.expectedBootId ?? curReport?.startupProbe.bootId ?? '');
     setMaxAgeMin(
       typeof curTrust?.maxProbeAgeMs === 'number' && curTrust.maxProbeAgeMs > 0
-        ? String(Math.round(curTrust.maxProbeAgeMs / 60_000))
+        ? String(curTrust.maxProbeAgeMs / 60_000)
         : '',
     );
     setValidationError(null);
@@ -225,8 +226,7 @@ function IsolationTrustDialog({
 
   const bootMismatch = Boolean(
     report?.startupProbe.bootId
-    && expectedBootId.trim()
-    && report.startupProbe.bootId !== expectedBootId.trim(),
+    && existingTrust && report.startupProbe.bootId !== existingTrust.expectedBootId,
   );
 
   return (
@@ -327,30 +327,8 @@ function IsolationTrustDialog({
               <label htmlFor={bootInputId} className="text-[11px] font-medium text-[var(--fg-secondary)]">
                 {t('v1.compute.isolationExpectedBootId')}
               </label>
-              {report?.startupProbe.bootId && bootMismatch ? (
-                <button
-                  type="button"
-                  disabled={busy || readOnly}
-                  onClick={() => setExpectedBootId(report.startupProbe.bootId)}
-                  className="cursor-pointer text-[11px] font-medium text-[var(--fg-primary)] underline hover:opacity-80"
-                >
-                  {t('v1.compute.isolationAdoptBootId')}
-                </button>
-              ) : null}
             </div>
-            <input
-              id={bootInputId}
-              type="text"
-              value={expectedBootId}
-              disabled={busy || readOnly}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(event) => {
-                setExpectedBootId(event.target.value);
-                setValidationError(null);
-              }}
-              className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--fg-primary)]"
-            />
+            <output id={bootInputId} className="text-xs">{expectedBootId || t('w3b.compute.probeMissing')}</output>
             {bootMismatch ? (
               <p className="text-[11px] text-[var(--state-waiting)]">{t('v1.compute.isolationBootMismatch')}</p>
             ) : null}
@@ -364,7 +342,7 @@ function IsolationTrustDialog({
               id={ageInputId}
               type="number"
               min={0}
-              step={1}
+              step="any"
               value={maxAgeMin}
               disabled={busy || readOnly}
               onChange={(event) => setMaxAgeMin(event.target.value)}
@@ -394,7 +372,7 @@ function IsolationTrustDialog({
             <V1Button ref={cancelRef} size="sm" variant="secondary" autoFocus disabled={busy} onClick={onClose}>
               {t('common.cancel')}
             </V1Button>
-            <V1Button size="sm" variant="primary" disabled={busy || readOnly} onClick={handleSubmit}>
+            <V1Button size="sm" variant="primary" disabled={busy || readOnly || !expectedBootId} onClick={handleSubmit}>
               {busy ? t('common.saving') : t('v1.compute.isolationSave')}
             </V1Button>
           </div>
@@ -441,10 +419,10 @@ function RetirePoolNodeDialog({
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const [keepExternal, setKeepExternal] = useState(false);
+  const [keepExternal, setKeepExternal] = useState<boolean | null>(null);
 
   useEffect(() => {
-    setKeepExternal(false);
+    setKeepExternal(null);
   }, [machine?.id]);
 
   useEffect(() => {
@@ -483,14 +461,15 @@ function RetirePoolNodeDialog({
 
         <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--fg-primary)]">
           <input
-            type="checkbox"
-            checked={keepExternal}
+            type="radio" name="retire-action"
+            checked={keepExternal === true}
             disabled={busy}
-            onChange={(event) => setKeepExternal(event.target.checked)}
+            onChange={() => setKeepExternal(true)}
             className="mt-0.5 accent-[var(--cta-bg)]"
           />
           <span>{t('v1b3.compute.poolRetireKeepExternal')}</span>
         </label>
+        <label className="flex items-center gap-2 p-3 text-xs"><input type="radio" name="retire-action" checked={keepExternal === false} onChange={() => setKeepExternal(false)} disabled={busy} />{t('w3b.compute.dispose')}</label>
 
         {error ? (
           <p role="alert" className="rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2.5 py-1.5 text-xs text-[var(--state-failed)]">
@@ -502,7 +481,7 @@ function RetirePoolNodeDialog({
           <V1Button ref={cancelRef} size="sm" variant="secondary" autoFocus disabled={busy} onClick={onClose}>
             {t('common.cancel')}
           </V1Button>
-          <V1Button size="sm" variant="danger-solid" disabled={busy} onClick={() => void onConfirm(keepExternal)}>
+          <V1Button size="sm" variant="danger-solid" disabled={busy || keepExternal === null} onClick={() => keepExternal !== null && void onConfirm(keepExternal)}>
             {busy ? t('common.sending') : t('v1b3.compute.poolRetireConfirm')}
           </V1Button>
         </div>
@@ -534,6 +513,9 @@ export function ComputeMachinesTab({
 
   const machines = accountsPage?.machines ?? [];
   const pools = accountsPage?.pools ?? [];
+  const [joining, setJoining] = useState(false);
+  const [checks, setChecks] = useState<Record<string, { at: string; text: string }>>({});
+  const [revokeInvite, setRevokeInvite] = useState<string | null>(null);
 
   const permanentMachines = useMemo(() => machines.filter((m) => !m.pool_id), [machines]);
   const poolMachinesByPool = useMemo(() => {
@@ -593,7 +575,8 @@ export function ComputeMachinesTab({
     setBusyKey(`check:${id}`);
     setError(null);
     try {
-      await post(`/api/machines/${encodeURIComponent(id)}/check`, {});
+      const result = await post<{ host: string; reachable: boolean; error?: string }>(`/api/machines/${encodeURIComponent(id)}/check`, {});
+      setChecks(prev => ({ ...prev, [id]: { at: new Date().toISOString(), text: [result.host, result.reachable ? t('w3b.compute.online') : t('w3b.compute.offline'), result.error].filter(Boolean).join(' · ') } }));
       await refreshAll();
     } catch (err) {
       setError(messageOf(err));
@@ -747,7 +730,7 @@ export function ComputeMachinesTab({
 
   return (
     <div data-slot="v1-compute-machines" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[1160px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+      <div className="mx-auto flex w-full flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -802,6 +785,22 @@ export function ComputeMachinesTab({
             </div>
           ) : null}
         </section>
+
+        <div className="flex flex-wrap items-center gap-3 py-4">
+          <V1Button size="sm" onClick={() => setJoining(v => !v)}>{t('w3b.compute.join')}</V1Button>
+          <PoolManagement refresh={refreshAll} />
+          {joining && <div className="w-full space-y-2 text-sm"><p>{t('w3b.compute.joinWait')}</p>
+            <code className="select-all">tycho node join --to {accountsPage?.public_url || window.location.origin}</code>
+            {!joins.length && <p role="status">{t('w3b.compute.admissions')}</p>}</div>}
+          {accountsPage?.invites?.filter(invite => !invite.revoked_at && Date.parse(invite.expires_at) > Date.now()).map(invite =>
+            <div key={invite.id} className="flex flex-wrap gap-2 text-xs">{formatTime(invite.expires_at)} · {invite.machines.join(', ')}
+              <V1Button size="xs" onClick={() => setRevokeInvite(invite.id)}>{t('w3b.compute.revokeInvite')}</V1Button></div>)}
+        </div>
+        <V1ConfirmDialog open={Boolean(revokeInvite)} title={t('w3b.compute.revokeInvite')} description={formatTime(accountsPage?.invites.find(i => i.id === revokeInvite)?.expires_at ?? null)}
+          confirmLabel={t('w3b.compute.revokeInvite')} destructive onClose={() => setRevokeInvite(null)} onConfirm={async () => {
+            try { await del('/api/invites/' + encodeURIComponent(revokeInvite!)); await refreshAll(); setRevokeInvite(null); }
+            catch (err) { setRevokeInvite(null); setError(messageOf(err)); }
+          }} />
 
         {/* Section 1: Pending Machine Joins (`/api/node/joins`) */}
         {joins.length > 0 ? (
@@ -931,6 +930,8 @@ export function ComputeMachinesTab({
                       </div>
                     </div>
 
+                    {checks[machine.id] && <p role="status">{formatTime(checks[machine.id]!.at)} · {checks[machine.id]!.text}</p>}
+                    <MachineManagement machine={machine} fleet={fleet} refresh={refreshAll} />
                     {/* Executor auth summary strictly via canonical `executorAuthState()` */}
                     {reportedExecutors.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5 pl-5">
@@ -1026,6 +1027,7 @@ export function ComputeMachinesTab({
                       <div className="flex flex-wrap items-center gap-2">
                         <Cpu className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
                         <span className="font-semibold text-[var(--fg-primary)]">{pool.name}</span>
+                        <PoolManagement pool={pool} refresh={refreshAll} />
                         <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                           {pool.online_nodes}/{pool.total_nodes} {t('v1b3.compute.machineOnline')}
                         </span>
@@ -1106,7 +1108,7 @@ export function ComputeMachinesTab({
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1.5">
-                                {!isRetired && !isRetained && !isDestroyed ? (
+                                {!(member.lifecycle === 'retired' || Boolean(ends?.left_at)) && !isRetained && !isDestroyed ? (
                                   <>
                                     <V1Button
                                       size="xs"
@@ -1129,7 +1131,7 @@ export function ComputeMachinesTab({
                                   </>
                                 ) : null}
 
-                                {isRetired && !isRetained && !isDestroyed ? (
+                                {(member.lifecycle === 'retired' || Boolean(ends?.left_at)) && !isRetained && !isDestroyed ? (
                                   <>
                                     <V1Button
                                       size="xs"

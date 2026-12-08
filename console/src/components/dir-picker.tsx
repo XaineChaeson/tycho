@@ -1,18 +1,17 @@
-// Remote directory browser & lightweight folder manager (browse + read-only file context +
-// create folder + rename folder) backed by the online machine's Node channel.
+// Browse existing directories. Folder creation is an explicit immediate machine operation.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check, ChevronRight, CornerLeftUp, FileText, Folder, FolderPlus,
-  GitBranch, Home, Pencil, RefreshCw, Search, X,
+  ChevronRight, CornerLeftUp, FileText, Folder, FolderPlus,
+  GitBranch, Home, RefreshCw, Search, X,
 } from 'lucide-react';
-import type { NodeBrowseDirsResult, NodeCreateDirResult, NodeDirEntry, NodeRenameDirResult } from '@shared/node-protocol.ts';
+import type { NodeBrowseDirsResult, NodeCreateDirResult, NodeDirEntry } from '@shared/node-protocol.ts';
 import { Mono, Note, Problem } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { api, messageOf, post, put } from '@/lib/api';
+import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 
 interface Crumb {
@@ -63,8 +62,6 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
-  const [renaming, setRenaming] = useState<NodeDirEntry | null>(null);
-  const [renameValue, setRenameValue] = useState('');
   const [mutating, setMutating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
@@ -118,7 +115,6 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
   function navigate(nextPath: string): void {
     setFilter('');
     setCreating(false);
-    setRenaming(null);
     setActionError(null);
     void load(nextPath, showHidden);
   }
@@ -142,30 +138,6 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
       setFilter('');
       setMutating(false);
       await load(created.path, showHidden);
-    } catch (err) {
-      setActionError(messageOf(err));
-      setMutating(false);
-    }
-  }
-
-  async function handleRename(): Promise<void> {
-    if (!renaming || !data || mutating) return;
-    const trimmed = renameValue.trim();
-    if (trimmed === '') {
-      setActionError(t('mach.dir.enterNewName'));
-      return;
-    }
-    setMutating(true);
-    setActionError(null);
-    try {
-      await put<NodeRenameDirResult>(
-        `/api/machines/${encodeURIComponent(machineUid)}/dirs`,
-        { path: renaming.path, name: trimmed },
-      );
-      setRenaming(null);
-      setRenameValue('');
-      setMutating(false);
-      await load(data.path, showHidden);
     } catch (err) {
       setActionError(messageOf(err));
       setMutating(false);
@@ -266,7 +238,6 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
             className="ml-auto"
             disabled={busy || !data}
             onClick={() => {
-              setRenaming(null);
               setActionError(null);
               setCreating((prev) => !prev);
               setNewName('');
@@ -340,7 +311,7 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
               }}
             />
             <Button type="button" size="sm" variant="primary" disabled={mutating || newName.trim() === ''} onClick={() => void handleCreate()}>
-              {t('mach.dir.create')}
+              {t('mach.dir.create', {machine: machineName})}
             </Button>
             <Button type="button" size="icon-sm" variant="ghost" aria-label={t('mach.dir.cancelCreate')} disabled={mutating} onClick={() => { setCreating(false); setActionError(null); }}>
               <X className="size-3.5" />
@@ -376,39 +347,9 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
               </div>
             ) : (
               <ul aria-label={t('mach.dir.contentsLabel')} className="divide-y divide-border/60">
-                {visibleEntries.dirs.map((entry) => {
-                  const isRenaming = renaming?.path === entry.path;
-                  return (
-                    <li key={entry.path} className="group flex items-center gap-2 px-3 py-1.5 hover:bg-raised">
-                      {isRenaming ? (
-                        <div className="flex w-full items-center gap-1.5">
-                          <Folder className="size-4 flex-none text-muted-foreground" />
-                          <Input
-                            aria-label={t('mach.dir.renameLabel')}
-                            autoFocus
-                            className="h-7 flex-1 text-xs"
-                            value={renameValue}
-                            disabled={mutating}
-                            onChange={(event) => setRenameValue(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                                event.preventDefault();
-                                void handleRename();
-                              }
-                              if (event.key === 'Escape') { event.preventDefault(); setRenaming(null); setActionError(null); }
-                            }}
-                          />
-                          <Button type="button" size="icon-sm" variant="primary" aria-label={t('mach.dir.confirmRename')} disabled={mutating || renameValue.trim() === ''} onClick={() => void handleRename()}>
-                            <Check className="size-3.5" />
-                          </Button>
-                          <Button type="button" size="icon-sm" variant="ghost" aria-label={t('mach.dir.cancelRename')} disabled={mutating} onClick={() => { setRenaming(null); setActionError(null); }}>
-                            <X className="size-3.5" />
-                          </Button>
-                        </div>
-                      ) : (
-                        <>
-                          <button
+                {visibleEntries.dirs.map((entry) => (
+                  <li key={entry.path} className="flex items-center px-3 py-1.5 hover:bg-raised">
+                    <button
                             type="button"
                             disabled={busy}
                             className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -423,27 +364,8 @@ function DirPickerBody({ machineUid, machineName, initialPath, onSelect, onClose
                               </Badge>
                             ) : null}
                           </button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="opacity-70 hover:opacity-100"
-                            aria-label={t('mach.dir.renameItem', { name: entry.name })}
-                            disabled={busy}
-                            onClick={() => {
-                              setCreating(false);
-                              setActionError(null);
-                              setRenaming(entry);
-                              setRenameValue(entry.name);
-                            }}
-                          >
-                            <Pencil className="size-3.5" />
-                          </Button>
-                        </>
-                      )}
-                    </li>
-                  );
-                })}
+                  </li>
+                ))}
                 {visibleEntries.files.map((entry) => (
                   <li key={entry.path} className="flex items-center gap-2 px-3 py-1.5 text-muted-foreground/75">
                     <FileText className="size-4 flex-none" />

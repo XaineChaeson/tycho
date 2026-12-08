@@ -21,7 +21,7 @@ import { Mono, Note, Problem } from '@/components/bits';
 import { cancelHeld, ClaudeLoginSteps } from '@/components/claude-login';
 import { cancelCodexHeld, CodexLoginSteps } from '@/components/codex-login';
 import { LoginEditor } from '@/components/login-form';
-import { MachineSignInSteps } from '@/components/machine-sign-in';
+import { MachineSignInSteps, signInMachines } from '@/components/machine-sign-in';
 import { ProviderSteps } from '@/components/provider-steps';
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { Badge } from '@/components/ui/badge';
@@ -109,16 +109,13 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
   const { t } = useI18n();
   const id = useId();
   const wayInfo = waysMeta(t);
-  // An executor that offers a way to obtain its login can be an account; those come first,
-  // the rest after them with where their login lives. When an executor already offers a
-  // host-managed subscription login ('page' or 'device'), 'machine' is only for re-signing on
-  // the Machines page; when it has none (e.g. Gemini / agy), 'machine' is offered first here.
-  const waysOf = (executor: string) => {
-    const raw = page.account_logins?.[executor] ?? [];
-    return raw.some((each) => each.way === 'page' || each.way === 'device')
-      ? raw.filter((each) => each.way !== 'machine')
-      : raw;
-  };
+  const [owner, setOwner] = useState('');
+  const machine = page.machines.find(m => m.uid === owner);
+  const machines = page.machines.filter(m => page.executors.some(ex =>
+    page.account_logins?.[ex]?.some(o => o.way === 'machine') && signInMachines(page, ex).some(target => target.uid === m.uid)));
+  const waysOf = (executor: string, on = machine) => (page.account_logins?.[executor] ?? []).filter(offer => on
+    ? offer.way === 'machine' && signInMachines(page, executor).some(m => m.uid === on.uid)
+    : offer.way !== 'machine');
   const accountable = page.executors.filter((each) => waysOf(each).length > 0);
   const executors = [...accountable, ...page.executors.filter((each) => !accountable.includes(each))];
   const onMachines = executors.filter((each) => !accountable.includes(each));
@@ -166,6 +163,17 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
     <DialogContent className="max-w-[560px]" title={t('accounts.addAccount')} description={step === 'choose' ? t('acct.add.chooseLead') : wayInfo[step].lead}>
       {step === 'choose' ? (
         <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); next(); }}>
+          <label className="grid gap-1 text-sm">{t('w3b.compute.machineOwner')}
+            <select value={owner} onChange={e => {
+              const target = page.machines.find(m => m.uid === e.target.value);
+              const ex = page.executors.find(ex => (page.account_logins?.[ex] ?? []).some(o =>
+                target ? o.way === 'machine' && signInMachines(page, ex).some(m => m.uid === target.uid) : o.way !== 'machine'));
+              setOwner(e.target.value); setForm(newAccountForm(ex ?? '')); setPicked(null); setTierProblem(null);
+            }}>
+              <option value="">{t('w3b.compute.host')}</option>
+              {machines.map(m => <option key={m.uid} value={m.uid}>{m.note || m.host}</option>)}
+            </select>
+          </label>
           <fieldset className="grid gap-2">
             <legend className="mb-2 text-sm font-medium">{t('acct.executorTitle')}</legend>
             <div className="grid gap-2">
@@ -192,7 +200,8 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
             ) : null}
           </fieldset>
 
-          {ways.length ? (
+          {ways.length === 1 && !ways[0]!.available && <p role="status">{ways[0]!.why ?? t('acct.add.hostUnavailable')}</p>}
+          {ways.length > 1 ? (
             <fieldset className="grid gap-2">
               <legend className="mb-2 text-sm font-medium">{t('acct.add.howToSignIn')}</legend>
               <div className="grid gap-2">
@@ -248,6 +257,7 @@ function Steps({ page, busy, seen, seenCodex, onCreate, onClose }: {
       {step === 'machine' ? (
         <MachineSignInSteps
           executor={form.executor}
+          {...(machine ? { fixedMachine: machine } : {})}
           page={page}
           busy={busy}
           onBack={() => setStep('choose')}
