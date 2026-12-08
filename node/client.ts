@@ -21,11 +21,16 @@ import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeJoinRequest,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeIsolationCapabilitiesReport, NodeJoinAnswer, NodeJoinRequest,
   NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
+import {
+  createNodeIsolationProbe,
+  type IsolatedSandboxBackend,
+  type IsolationBackendProbe,
+} from './isolated-launch.ts';
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
@@ -285,6 +290,16 @@ interface ClientOptions {
   signIn?: { adapters?: SignInOptions['adapters'] };
   // Optional test injection for node-hosted Domain Lead single-turn execution.
   leadTurn?: { customRunner?: CustomLeadTurnRunner };
+  // Optional v7 execution isolation probe & verified sandbox backend hooks. When omitted, the node
+  // honestly probes its platform and reports `supported: false` unless a measured backend is present.
+  isolation?: {
+    readBootId?: () => string;
+    backendProbe?: IsolationBackendProbe;
+    reprobeIntervalMs?: number;
+    now?: () => number;
+    stateFile?: string;
+    backends?: readonly IsolatedSandboxBackend[];
+  };
   // Where this client follows the host's version from (docs/design/nodes.md §1.4). Absent in a
   // test that does not exercise it: nothing then asks the host which version to run. The
   // program directory is this process's own unless a test runs a client of another one.
@@ -309,6 +324,8 @@ export async function joinHost(options: {
   invite?: { material: string; secret: string };
   // Pool enrollment (docs/design/node-pools.md): pool-scoped token + idempotent claim secret.
   pool_join?: NodePoolJoin;
+  // Optional v7 execution isolation self-report and startup probe proof.
+  isolation?: NodeIsolationCapabilitiesReport;
   fetch?: typeof globalThis.fetch;
 }): Promise<NodeJoinAnswer> {
   const doFetch = options.fetch ?? globalThis.fetch;
@@ -321,6 +338,7 @@ export async function joinHost(options: {
       ...(options.claim === undefined ? {} : { claim: options.claim }),
       ...(options.invite === undefined ? {} : { invite: options.invite }),
       ...(options.pool_join === undefined ? {} : { pool_join: options.pool_join }),
+      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
     } satisfies NodeJoinRequest),
     signal: within(DEFAULT_REQUEST_MS).signal,
   });
@@ -445,6 +463,18 @@ export function createClient(options: ClientOptions) {
     onDone: () => void look(),
   });
 
+  // Honest v7 execution isolation probe tracker: detects OS/node boot changes and probe expiry,
+  // re-probes automatically, and defaults to honest `supported: false` when no verified OS sandbox
+  // backend is installed.
+  const isolationProbe = createNodeIsolationProbe({
+    nodeId: options.facts.node_id,
+    ...(options.isolation?.readBootId === undefined ? {} : { readBootId: options.isolation.readBootId }),
+    ...(options.isolation?.backendProbe === undefined ? {} : { backendProbe: options.isolation.backendProbe }),
+    ...(options.isolation?.reprobeIntervalMs === undefined ? {} : { reprobeIntervalMs: options.isolation.reprobeIntervalMs }),
+    ...(options.isolation?.now === undefined ? {} : { now: options.isolation.now }),
+    ...(options.isolation?.stateFile === undefined ? {} : { stateFile: options.isolation.stateFile }),
+  });
+
   // Supervised single-turn executor manager for machine-hosted Domain Leads (Phase 2).
   const leadTurns = createLeadTurnManager({
     dataDir,
@@ -452,6 +482,8 @@ export function createClient(options: ClientOptions) {
     lookupEnv,
     exclude: roundDirs(dataDir),
     log,
+    isolationBootId: () => isolationProbe.currentBootId(),
+    ...(options.isolation?.backends === undefined ? {} : { isolationBackends: options.isolation.backends }),
     ...(options.leadTurn?.customRunner === undefined ? {} : { customRunner: options.leadTurn.customRunner }),
   });
   const startingLeads = new Map<string, AbortController>();
@@ -807,6 +839,7 @@ export function createClient(options: ClientOptions) {
       ...(githubToken === undefined ? {} : { githubToken }),
       ...(knowledgeToken === undefined ? {} : { knowledgeToken, hostOrigin: base }),
       ...(handedLookup === undefined ? {} : { lookup: handedLookup }),
+      ...(command.isolated_launch === undefined ? {} : { isolatedLaunch: command.isolated_launch, currentBootId: isolationProbe.currentBootId() }),
     })}\n`, { mode: 0o600 });
     const child = spawnWatch(args, dataDir, handoverPath, options.workdirRoot);
     child.unref();
@@ -888,6 +921,15 @@ export function createClient(options: ClientOptions) {
     // The host names the variable; one no system takes is a round that does not start here.
     const wrongWay = wayProblem(command.credential);
     if (wrongWay !== undefined) return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'credential', error: wrongWay };
+    if (command.isolated_launch !== undefined) {
+      if (command.credential !== null || command.invite === true || command.github === true || command.knowledge_mcp === true) {
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: '外部隔离轮次禁止携带任何宿主凭据、邀请材料或 GitHub/Wiki 令牌，已拒绝启动' };
+      }
+      const currentBoot = isolationProbe.currentBootId();
+      if (command.isolated_launch.bootId !== currentBoot) {
+        return { code: 2, confirmed: false, pid: null, started_at: null, not_started_phase: 'launch', error: `节点启动代次已变更（期望 ${command.isolated_launch.bootId}，当前 ${currentBoot}），已拒绝沿用旧隔离证明启动` };
+      }
+    }
     let credential: string | undefined;
     let materials: string[] | null = null;
     let githubToken: string | undefined;
@@ -1477,6 +1519,7 @@ export function createClient(options: ClientOptions) {
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
             ...(outputPage.pending ? { output_survey_pending: true } : {}),
+            isolation: isolationProbe.wireReport(),
           } satisfies Omit<NodePollRequest, 'protocol'>,
           // Until the answer starts: then as long as the host says it holds this poll.
           DEFAULT_REQUEST_MS,

@@ -15,7 +15,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createLeadTurnManager } from '../node/lead-turn.ts';
-import { pickRemoteFallbackExecutor } from '../service/remote-lead-turns.ts';
+import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
+import { createRemoteLeadTurns, pickRemoteFallbackExecutor } from '../service/remote-lead-turns.ts';
+import {
+  REQUIRED_ISOLATION_SWITCHES,
+  parseExecutionRequestSnapshot,
+  parseIsolationCapabilities,
+  parseNodeTrustRecord,
+} from '../service/execution-isolation.ts';
+import type { NodeCommand, NodeLeadTurnStart } from '../shared/node-protocol.ts';
 import { writeProjectFileBytes } from '../service/project-files.ts';
 import { createSessionHost, type RemoteLeadTurnRunner, type RouterLaunch } from '../service/session-host.ts';
 import type { ComposerReference } from '../shared/composer-references.ts';
@@ -959,4 +967,214 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     type: 'image',
     source: { type: 'base64', media_type: 'image/png', data: PARITY_PNG.toString('base64') },
   }], '本地负责人仍应拿到图片视觉输入');
+});
+
+test('Remote Lead isolation routing: external host_typed_query_only strips repo cwd, suspend_unisolated/denied send zero commands, and isolated_native_readonly strips host credentials', async (t) => {
+  const f = fixture(t);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  const repoDir = join(f.dir, 'remote-repo');
+  const isoRoot = join(f.dir, 'remote-iso').replace(/\\/g, '/').replace(/\/+$/, '');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(repoDir, { recursive: true });
+  mkdirSync(isoRoot, { recursive: true });
+
+  const machine = f.ledger.joinMachine({
+    id: 'remote-iso-box',
+    host: 'remote-iso.local',
+    nodeId: 'node-remote-iso',
+    tokenHash: 'hash-remote-iso',
+    platform: 'linux',
+    source: null,
+    ephemeral: false,
+  }, USER);
+  f.ledger.setProjectSources(f.projectId, [{ kind: 'folder', machine_uid: machine.uid, path: repoDir }], USER);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '隔离分管',
+    charter: '测试远程分管执行隔离分流',
+    placement_mode: 'machine',
+    placement_machines: [machine.id],
+  }, USER);
+
+  const sentStarts: NodeLeadTurnStart[] = [];
+  const NOW_MS = Date.parse('2026-12-07T12:00:00.000Z');
+  const passingIso = parseIsolationCapabilities({
+    nodeId: machine.nodeId,
+    supported: true,
+    mechanisms: ['linux_namespace'],
+    modelTransportEndpoint: 'https://model-transport.example.test/v1',
+    isolatedTempDir: isoRoot,
+    filteredReadonlyMounts: true,
+    emptyHome: true,
+    envAllowlist: true,
+    isolatedNetwork: true,
+    inheritToChildren: true,
+    separateModelTransport: true,
+    noSharedNativeSession: true,
+    noPlugins: true,
+    noHostCredentials: true,
+    startupProbe: {
+      bootId: 'boot-r1',
+      probedAt: '2026-12-07T11:58:00.000Z',
+      passed: true,
+      mechanism: 'linux_namespace',
+      checks: Object.fromEntries(REQUIRED_ISOLATION_SWITCHES.map((k) => [k, true])),
+    },
+  });
+
+  let currentReportedIso: ReturnType<typeof parseIsolationCapabilities> | null = null;
+  let capturedCredentialOnIso: unknown = 'unset';
+  let remoteTurnsRef!: ReturnType<typeof createRemoteLeadTurns>;
+  const fakeNodes = {
+    connected: (id: string) => id === machine.id,
+    supportsLeadTurns: (id: string) => id === machine.id,
+    reportedExecutors: () => null,
+    reportedIsolation: (id: string) => (id === machine.id ? currentReportedIso : null),
+    send: async (_machineId: string, command: NodeCommand) => {
+      if (command.kind === 'lead_turn_start') {
+        sentStarts.push(command);
+        if (command.execution_decision === 'isolated_native_readonly') {
+          capturedCredentialOnIso = remoteTurnsRef.credentialForTurn(command.turn_id, machine.id);
+        }
+        return { turn_id: command.turn_id, started: true, pid: 101 };
+      }
+      if (command.kind === 'lead_turn_status') {
+        return { turn_id: command.turn_id, state: 'completed', final_text: 'ok', init_seen: true };
+      }
+      return { ok: true };
+    },
+  } as unknown as ReturnType<typeof createNodes>;
+
+  const leadTurnAuth = createLeadTurnAuth();
+  let adapterSupported = false;
+  remoteTurnsRef = createRemoteLeadTurns({
+    ledger: f.ledger,
+    nodes: fakeNodes,
+    leadTurnAuth,
+    toolNamesFor: () => ['list_tasks'],
+    now: () => NOW_MS,
+    pollIntervalMs: 50,
+    adapterIsolationFor: () => (adapterSupported
+      ? { supported: true, mechanisms: ['linux_namespace'], requirements: REQUIRED_ISOLATION_SWITCHES, notes: ['test fixture'] }
+      : { supported: false, reason: 'unmeasured', requirements: REQUIRED_ISOLATION_SWITCHES }),
+    log: () => {},
+  });
+
+  const segment = f.ledger.ensureSegment(f.projectId, lead.id);
+  const ctx = f.ledger.openContext({
+    projectId: f.projectId,
+    segmentId: segment.id,
+    marker: 'm-remote-iso',
+    leadId: lead.id,
+    hostMachineUid: machine.uid,
+    loginId: null,
+    loginName: 'remote-iso-box/claude',
+    launch: { executor: 'claude' },
+    knowledge: [],
+  });
+  f.ledger.setContextRef(ctx.id, 'existing-native-session-id');
+  const openCtx = f.ledger.getContext(ctx.id)!;
+  const receivedMsg = f.ledger.receiveMessage({
+    channel: 'trigger',
+    externalId: 'ext-remote-1',
+    actor: 'inbound:src1',
+    text: '外部查状态',
+    projectId: f.projectId,
+    leadId: lead.id,
+  });
+  const msg = f.ledger.getMessage(receivedMsg.id);
+
+  const baseArgs = {
+    projectId: f.projectId,
+    leadId: lead.id,
+    machineId: machine.id,
+    machineUid: machine.uid,
+    localAccess: 'readonly' as const,
+    context: openCtx,
+    message: msg,
+    attached: [],
+    prompt: 'sys',
+    material: null,
+    knowledgeCatalog: '',
+    inputText: '外部查状态',
+    spec: { claude: ['claude'], executor: 'claude' as const, token: 'sk-host-secret' },
+    turnTimeoutMs: 10_000,
+    onDraft: () => {},
+  };
+
+  // 1. External host_typed_query_only -> sends lead_turn_start with execution_decision='host_typed_query_only' and cwd omitted!
+  const resTyped = await remoteTurnsRef.runner.runTurn({
+    ...baseArgs,
+    executionRequest: parseExecutionRequestSnapshot({
+      origin: 'external',
+      sessionOrigin: null,
+      requestedCapabilities: ['read_query'],
+      nativeReadonlyTools: false,
+      hasTypedQueryFallback: true,
+    }),
+  });
+  assert.equal(resTyped.ok, true);
+  assert.equal(sentStarts.length, 1);
+  assert.equal(sentStarts[0]!.execution_decision, 'host_typed_query_only');
+  assert.equal(sentStarts[0]!.cwd, undefined, 'host_typed_query_only must strip project repo cwd');
+
+  // 2. External write -> denied, ZERO lead_turn_start sent.
+  const resDenied = await remoteTurnsRef.runner.runTurn({
+    ...baseArgs,
+    executionRequest: parseExecutionRequestSnapshot({
+      origin: 'external',
+      sessionOrigin: null,
+      requestedCapabilities: ['filesystem_write'],
+      nativeReadonlyTools: false,
+      hasTypedQueryFallback: true,
+    }),
+  });
+  assert.equal(resDenied.ok, false);
+  assert.equal(resDenied.executionDenied, true);
+  assert.equal(sentStarts.length, 1, 'denied external write must send zero node commands');
+
+  // 3. External nativeReadonlyTools: true without fallback when untrusted/unsupported -> suspended, ZERO commands sent.
+  const workPath = repoDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  const isoReq = parseExecutionRequestSnapshot({
+    origin: 'external',
+    sessionOrigin: null,
+    requestedCapabilities: ['read_query', 'filesystem_read'],
+    nativeReadonlyTools: true,
+    hasTypedQueryFallback: false,
+    launchRequest: {
+      workdir: workPath,
+      mounts: [{ hostPath: workPath, sandboxPath: workPath }],
+      command: 'node',
+      args: ['-v'],
+      env: { PATH: '/usr/bin' },
+    },
+  });
+  currentReportedIso = passingIso;
+  const resSuspended = await remoteTurnsRef.runner.runTurn({ ...baseArgs, executionRequest: isoReq });
+  assert.equal(resSuspended.ok, false);
+  assert.equal(resSuspended.executionSuspended, true);
+  assert.equal(sentStarts.length, 1, 'untrusted node must suspend without sending lead_turn_start');
+
+  // 4. Grant Host trust + supported adapter -> sends isolated_native_readonly + isolated_launch, omits cwd & session_ref, strips host credential!
+  f.ledger.setMachineIsolationTrust(machine.id, parseNodeTrustRecord({
+    nodeId: machine.nodeId,
+    trustedForExternalIsolation: true,
+    allowedMechanisms: ['linux_namespace'],
+    expectedBootId: 'boot-r1',
+    maxProbeAgeMs: 600_000,
+  }), USER);
+  adapterSupported = true;
+  const resIsolated = await remoteTurnsRef.runner.runTurn({ ...baseArgs, executionRequest: isoReq });
+  assert.equal(resIsolated.ok, true);
+  assert.equal(sentStarts.length, 2);
+  const isoCmd = sentStarts[1]!;
+  assert.equal(isoCmd.execution_decision, 'isolated_native_readonly');
+  assert.ok(isoCmd.isolated_launch !== undefined);
+  assert.equal(isoCmd.cwd, undefined);
+  assert.equal(isoCmd.session_ref, undefined, 'noSharedNativeSession: isolated turn must not send session_ref');
+  assert.deepEqual(
+    (capturedCredentialOnIso as { credential_value?: unknown; tools_token?: string }).credential_value,
+    undefined,
+    'noHostCredentials: isolated turn credential answer must strip host account token',
+  );
+  assert.ok(typeof (capturedCredentialOnIso as { tools_token?: string }).tools_token === 'string');
 });

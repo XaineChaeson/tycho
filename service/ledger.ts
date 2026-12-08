@@ -98,6 +98,14 @@ import {
 } from '../shared/triggers.ts';
 export type { ProjectMessageOrigin, ProjectMessageMeta } from '../shared/triggers.ts';
 import {
+  IsolationError,
+  parseNodeTrustRecord,
+  type ExecutionDecision,
+  type ExecutionIsolationReason,
+  type IsolationMechanism,
+  type NodeTrustRecord,
+} from './execution-isolation.ts';
+import {
   PolicyError,
   mergeOrigins,
   type ActionKind,
@@ -485,6 +493,7 @@ interface MachineRow {
   destroyed_at: string | null; destroyed_by: string | null;
   pool_id: string | null; labels_json: string | null; external_id: string | null;
   transport: string | null; bridge_host: string | null;
+  external_isolation_trust_json: string | null;
   // From the quota the machine came in under (a join): what it is allowed to take.
   scope_project_id: string | null; scope_executors_json: string | null;
 }
@@ -502,8 +511,18 @@ function sourceOf(text: string | null): MachineSource | undefined {
     return undefined;
   }
 }
+function isolationTrustOf(text: string | null): NodeTrustRecord | undefined {
+  if (text === null || text.trim() === '') return undefined;
+  try {
+    return parseNodeTrustRecord(JSON.parse(text));
+  } catch {
+    // Fail closed on corrupt or schema-invalid persisted trust JSON: never silently widen trust.
+    return undefined;
+  }
+}
 function machineOf(row: MachineRow): MachineRecord {
   const source = sourceOf(row.source);
+  const externalIsolationTrust = isolationTrustOf(row.external_isolation_trust_json);
   return {
     id: row.id, uid: row.uid, host: row.host, nodeId: row.node_id,
     ...(row.note === null ? {} : { note: row.note }),
@@ -534,6 +553,7 @@ function machineOf(row: MachineRow): MachineRecord {
     ...(row.external_id === null ? {} : { externalId: row.external_id }),
     ...(row.transport !== null && isNodeTransport(row.transport) ? { transport: row.transport } : {}),
     ...(row.bridge_host === null ? {} : { bridgeHost: row.bridge_host }),
+    ...(externalIsolationTrust === undefined ? {} : { externalIsolationTrust }),
     created_at: row.created_at, updated_at: row.updated_at,
   };
 }
@@ -7233,6 +7253,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         failoverOf?: string;
         sameExecutor?: SameExecutor;
         placedBy?: PlacedBy;
+        executionDecision?: {
+          decision: ExecutionDecision;
+          reasons?: readonly ExecutionIsolationReason[];
+          mechanism?: IsolationMechanism;
+          bootId?: string;
+        };
       },
       ctx: Ctx,
     ): RunRow {
@@ -7409,6 +7435,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(failover ? { early_failover_of: failover.runId, attempt: 1, to_login_uid: loginId, pool_id: failover.poolId } : {}),
           ...(fields.sameExecutor ? { same_executor: fields.sameExecutor } : {}),
           ...(fields.placedBy === undefined ? {} : { placed_by: fields.placedBy }),
+          ...(fields.executionDecision === undefined ? {} : { execution_decision: fields.executionDecision }),
         });
         return loadRun(id);
       });
@@ -9642,6 +9669,41 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         return { changed: true };
       });
     },
+
+    // Host-owned external execution isolation trust configuration (Wave 2A / 2E-6).
+    // Persisted in v67 `machine.external_isolation_trust_json`, validated through
+    // `parseNodeTrustRecord`, and bound strictly to this machine's registered `nodeId`.
+    setMachineIsolationTrust(id: string, trust: NodeTrustRecord | null, ctx: Ctx): { changed: boolean } {
+      return write(() => {
+        const before = currentMachine(id);
+        if (!before) throw new InputError('机器不存在：' + id);
+        let normalized: NodeTrustRecord | null = null;
+        if (trust !== null) {
+          try {
+            normalized = parseNodeTrustRecord(trust);
+          } catch (err) {
+            if (err instanceof IsolationError) throw new InputError(`外部隔离信任配置无效：${err.message}`);
+            throw err;
+          }
+          if (normalized.nodeId !== before.nodeId) {
+            throw new InputError(`外部隔离信任配置的节点标识（${normalized.nodeId}）与机器 ${id} 的注册标识（${before.nodeId}）不一致`);
+          }
+        }
+        const fromJson = before.externalIsolationTrust === undefined ? null : JSON.stringify(before.externalIsolationTrust);
+        const nextJson = normalized === null ? null : JSON.stringify(normalized);
+        if (fromJson === nextJson) return { changed: false };
+        db.run('UPDATE machine SET external_isolation_trust_json = ?, updated_at = ? WHERE id = ?', nextJson, nowIso(), id);
+        writeChange(db, 'machine.isolation_trust', ctx, {}, {
+          machine_id: id,
+          node_id: before.nodeId,
+          trusted: normalized?.trustedForExternalIsolation ?? false,
+          allowed_mechanisms: normalized?.allowedMechanisms ?? [],
+          expected_boot_id: normalized?.expectedBootId ?? null,
+          max_probe_age_ms: normalized?.maxProbeAgeMs ?? null,
+        });
+        return { changed: true };
+      });
+    },
     // Removing a machine is revoking it: its token dies with this write and its next poll
     // is refused (nodes.md §5.4, §9). For a machine the owner let in the row goes with it.
     // For one a task spawned the row stays, carrying its four endings: that it is gone from
@@ -10057,7 +10119,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       write(() => writeProjectDispatch(projectId, order, ctx, "order"));
     },
     noteAction(
-      action: 'router.restart' | 'wecom.secret_set' | 'task.integrate' | 'release.launch' | 'config.proposal' | 'machine.handover_service',
+      action:
+        | 'router.restart'
+        | 'wecom.secret_set'
+        | 'task.integrate'
+        | 'release.launch'
+        | 'config.proposal'
+        | 'machine.handover_service'
+        | 'task.execution_denied'
+        | 'task.execution_routed'
+        | 'task.execution_suspended'
+        | 'execution.denied'
+        | 'execution.suspended',
       ctx: Ctx,
       refs: { taskId?: string; runId?: string } = {},
       detail?: unknown,

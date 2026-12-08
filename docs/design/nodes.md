@@ -168,6 +168,20 @@ portable handoff 仍要求双方相同 schema：双方先升级到43，再由源
 
 默认开启 HOME 投影的常驻节点接收全局且授权给本机的技能。节点分别报告已收镜像和已核实的执行器入口。同名本机技能优先。项目限定技能随授权快照交付。旧节点只报镜像时，服务继续提供逐轮材料。
 
+### 1.6 外部执行隔离声明、Host 独立信任与隔离启动器（协议 v7 可选扩展）
+
+本节固定保持 `NODE_PROTOCOL = 7` 不升版，全部字段为双向可选扩展：
+
+1. **节点可选自报（`NodeJoinRequest.isolation` / `NodePollRequest.isolation`）**：客户端通过 `node/isolated-launch.ts` 的 `createNodeIsolationProbe` 上报当前启动代次（Linux 读 `/proc/sys/kernel/random/boot_id`，其他平台生成进程级 `bootId`）的 `startupProbe` 与 9 项必需隔离开关。客户端重启或 `bootId` 变更、以及超过 `reprobeIntervalMs` 时立即作废旧缓存与磁盘缓存并重新探测。未实测 OS 沙箱后端的平台默认诚实上报 `supported: false`、`mechanism: 'none'`、`passed: false`；老 v7 客户端缺省不上报时，主机照常受理并按不支持外部隔离闭门处理。畸形或含未知字段的报告在 `service/nodes.ts` 经 `parseIsolationCapabilities` 闭门为 `supported: false` 而不打断轮询。
+2. **Host 独立信任记录（`machine.external_isolation_trust_json`）**：节点自报永远不构成信任。仅主人可通过 `PUT /api/machines/:id` 的可选 `external_isolation_trust` 字段配置该节点的信任开关、允许机制集合、`expectedBootId` 与 `maxProbeAgeMs`（经 `parseNodeTrustRecord` 强校验并绑定机器 `nodeId`，变更写入 `machine.isolation_trust` 审计）。`GET /api/machines` 分别只读呈现 `node.isolation` 与 `node.isolation_trust`。
+3. **先分流再起进程与零未隔离降级**：派发器（`service/dispatcher.ts`）、Runner（`runner/runner.ts`，覆盖 `rehost` 与 `host.start` 前终审）、总控/分管会话宿主（`service/session-host.ts`、`service/remote-lead-turns.ts`）统一经 `authorizeNodeExecution`（封装 `service/execution-isolation.ts` 的 `authorizeExecution` 并与 `ADAPTERS[executor].isolation` 取交集）分流：
+   - `owner` / `internal` 走 `standard_trusted`，行为与既有契约一致；
+   - 外部写能力或跨权限域会话复用直接 `denied`，零进程启动；
+   - 默认外部只读查询走 `host_typed_query_only`，强制在空目录执行，不暴露本地项目代码目录；
+   - 需要原生工具的外部只读请求仅在 Host 信任、当次 `bootId` 新鲜探测、适配器显式支持与节点已验证沙箱后端同时满足时走 `isolated_native_readonly`，经 `NodeStart.isolated_launch` / `NodeLeadTurnStart.isolated_launch` 下发冻结启动规格；条件不满足时按 `hasTypedQueryFallback` 降级 `host_typed_query_only` 或 `suspend_unisolated` 挂起，绝不降级为普通未隔离原生进程。
+4. **节点隔离启动器与零宿主凭据**：`node/watch.ts` 与 `node/lead-turn.ts` 收到 `isolated_launch` 时一律经 `node/isolated-launch.ts` 的 `prepareIsolatedLaunch` / `launchIsolatedProcess` 二次校验 `bootId`、只读挂载实路径（拒绝符号链接逃逸与敏感目录）、空 `HOME`、环境变量白名单与已注册沙箱后端；默认内置后端列表为空（`BUILTIN_ISOLATED_SANDBOX_BACKENDS = []`），无已验证后端即以 `UNSUPPORTED_SANDBOX_BACKEND` 闭门拒绝并登记 `not_started`。外部快照轮次同时在 Runner、HTTP（`POST /api/node/runs/:id/credential` 返回 `409`）与节点端三重禁止下发或携带宿主凭据、派生邀请与知识 MCP。
+5. **跟版升级连续性**：v7 节点在跟版升级（§1.4.1）期间继续等待活跃 Worker、命令与登录全部归零后再以退出码 `75` 切换；新版本进程启动后不复用旧启动代次的探测证明。
+
 ## 2. 顺序
 
 改动排成一条队列，前一步跑通再走下一步：

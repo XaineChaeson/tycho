@@ -8,6 +8,12 @@ import { executorCheckTimeoutMs, MODEL_LIST_TIMEOUT_MS } from '../node/executors
 import type { Adapter, Launch, NormalizedEvent, Reading, Turn } from '../adapters/types.ts';
 import { DegradedError, InputError } from '../service/errors.ts';
 import { PolicyError } from '../service/execution-policy.ts';
+import {
+  parseExecutionRequestSnapshot,
+  type ExecutionAuthorization,
+  type ExecutionRequestSnapshot,
+  type NodeIsolationCapabilities,
+} from '../service/execution-isolation.ts';
 import { applicableDirectorySkills, revisionForDirectorySkill } from '../service/skill-catalog.ts';
 import type { Ctx, Ledger, Receipt, RunRow, SettleOptions, UnknownCause } from '../service/ledger.ts';
 import { loginRefused, neverStarted, unconfirmedSince, unknownFrom, unreachableSince, workerNeverRan } from '../service/ledger.ts';
@@ -18,7 +24,7 @@ import { bounded } from './display.ts';
 import { ListingFailed, Unreachable, Unverifiable, runDirOf } from './host.ts';
 import type { Snapshot, SnapshotFile, Login, LoginStore, Machine, MachineStore } from './snapshot.ts';
 import { hider } from './redact.ts';
-import { sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
+import { authorizeNodeExecution, isExternalSnapshot, sameConfig, loginConfig, machineConfig, eligibleMachines, machineInputsHere, runMachineUid, runOnMachine, roundTurn, tierFor, writeSnapshot } from './snapshot.ts';
 import type { Reported } from '../service/executor-status.ts';
 import { loginName } from '../shared/logins.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
@@ -169,6 +175,8 @@ export interface RunnerOptions {
   // What a machine last reported of one of its executors, or null: a round moved there before it
   // started is recorded and started with what it may read on that machine.
   reported?: Reported;
+  // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
+  reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
   // Optional per-machine total concurrent active Run cap (`dispatch.maxRunsPerMachine`). 0 = unlimited.
   maxRunsPerMachine?: () => number;
   // Invoked asynchronously after a Run settles cleanly (receipt present or exitCode === 0)
@@ -678,6 +686,42 @@ export function createRunner(options: RunnerOptions) {
     const adapter = adapters[executor];
     if (!adapter) throw new InputError(`没有执行器 ${executor} 的适配器`);
     return adapter;
+  }
+
+  function executionRequestOf(snapshot: Snapshot): ExecutionRequestSnapshot {
+    if (snapshot.execution_request !== undefined) {
+      return parseExecutionRequestSnapshot(snapshot.execution_request);
+    }
+    const origin = snapshot.policy?.origin === 'owner' || snapshot.policy?.origin === 'external'
+      ? snapshot.policy.origin
+      : 'internal';
+    if (origin === 'external') {
+      return parseExecutionRequestSnapshot({
+        origin: 'external',
+        sessionOrigin: null,
+        requestedCapabilities: ['read_query'],
+        nativeReadonlyTools: false,
+        hasTypedQueryFallback: true,
+      });
+    }
+    return parseExecutionRequestSnapshot({
+      origin,
+      sessionOrigin: null,
+      requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
+      nativeReadonlyTools: false,
+      hasTypedQueryFallback: false,
+    });
+  }
+
+  function authorizeForRun(snapshot: Snapshot, machine: Machine, adapter: Adapter): ExecutionAuthorization {
+    return authorizeNodeExecution({
+      request: executionRequestOf(snapshot),
+      nodeId: machine.nodeId,
+      capabilities: options.reportedIsolation?.(machine.id) ?? null,
+      trust: machine.externalIsolationTrust ?? null,
+      adapterIsolation: adapter.isolation,
+      now,
+    });
   }
 
   function diagnosticsExpired(run: RunRow): boolean {
@@ -1578,6 +1622,18 @@ export function createRunner(options: RunnerOptions) {
             kind: 'lost',
             lost: { basis: 'not_started', detail: '暂停状态变更，启动前撤回' },
           });
+          options.onRunEnded?.(run.id);
+        }
+      });
+      const withdrawUnisolated = (auth: ExecutionAuthorization): Promise<void> => serial(run.id, async () => {
+        const current = ledger.getRun(run.id);
+        if (current.state === 'launching') {
+          const why = auth.reasons.length > 0 ? auth.reasons.join(', ') : auth.decision;
+          ledger.settleRun(run.id, null, null, {
+            kind: 'lost',
+            lost: { basis: 'not_started', detail: `执行隔离复核未通过（${auth.decision}: ${why}），启动前撤回` },
+          });
+          options.onRunEnded?.(run.id);
         }
       });
       try {
@@ -1590,6 +1646,14 @@ export function createRunner(options: RunnerOptions) {
         throw err;
       }
       const adapter = adapterOf(run);
+      const initialMachine = machineOf(run);
+      if (initialMachine) {
+        const preAuth = authorizeForRun(snapshotOf(run), initialMachine, adapter);
+        if (preAuth.decision !== 'standard_trusted' && preAuth.decision !== 'isolated_native_readonly') {
+          await withdrawUnisolated(preAuth);
+          return;
+        }
+      }
       const dir = runDir(run);
       const local = mkdtempSync(join(tmpdir(), 'tycho-snapshot-'));
       try {
@@ -1652,7 +1716,11 @@ export function createRunner(options: RunnerOptions) {
               .filter((each) => (options.outputReady?.(each.id) ?? true)
                 && (options.fits?.(each.id, target.executor, target.machine === undefined) ?? true)
                 && (skillMachines === undefined ? skillRevisions(each.id) === preparedKnowledge
-                  : skillMachines === null || skillMachines.includes(each.id)));
+                  : skillMachines === null || skillMachines.includes(each.id))
+                && (() => {
+                  const rehostAuth = authorizeForRun(snapshot, each, adapter);
+                  return rehostAuth.decision === 'standard_trusted' || rehostAuth.decision === 'isolated_native_readonly';
+                })());
             const next = target && fitting && (await findMachine(target, fitting, false, tried));
             const moved = await serial(run.id, async () => {
               if (!mayStart(run.id)) return undefined;
@@ -1696,14 +1764,33 @@ export function createRunner(options: RunnerOptions) {
           throw err;
         }
         const snapshot = snapshotOf(placed);
+        // Final execution-isolation barrier right before `host.start(...)`: trust revocation, boot
+        // change, or probe expiry during snapshot upload withdraws cleanly as `not_started`.
+        const placedMachine = machineOf(placed);
+        if (!placedMachine) return await withdraw();
+        const launchAuth = authorizeForRun(snapshot, placedMachine, adapter);
+        if (launchAuth.decision !== 'standard_trusted' && launchAuth.decision !== 'isolated_native_readonly') {
+          await withdrawUnisolated(launchAuth);
+          return;
+        }
+        const isolatedLaunch = launchAuth.decision === 'isolated_native_readonly' ? launchAuth.launchSpec : null;
+        if (launchAuth.decision === 'isolated_native_readonly' && isolatedLaunch === null) {
+          await withdrawUnisolated(launchAuth);
+          return;
+        }
+        const externalIsolated = isolatedLaunch !== null || isExternalSnapshot(snapshot);
+        if (externalIsolated && isolatedLaunch === null) {
+          await withdrawUnisolated(launchAuth);
+          return;
+        }
         // The number must be the one the Run was created with: the owner may have
         // replaced or cleared the token while the upload took. A number whose file is
         // gone is the same case, because nothing names a token that is not there.
-        const held = adapter.credential && placed.login_id !== null ? options.credential?.(placed.login_id) : undefined;
-        if ((snapshot.credential_ref ?? null) !== (held?.ref ?? null)) return await withdraw();
+        const held = !externalIsolated && adapter.credential && placed.login_id !== null ? options.credential?.(placed.login_id) : undefined;
+        if (!externalIsolated && (snapshot.credential_ref ?? null) !== (held?.ref ?? null)) return await withdraw();
         // What this round is handed is hidden from its output even once the owner replaces it.
         if (held) handed.set(run.id, held.value);
-        const ghToken = options.githubToken?.();
+        const ghToken = externalIsolated ? null : options.githubToken?.();
         if (ghToken) handedGithub.set(run.id, ghToken);
         // A resumed round is handed the tier and the permission its own snapshot recorded,
         // not the login as it is now: the round that started this session is the one
@@ -1713,7 +1800,7 @@ export function createRunner(options: RunnerOptions) {
         // Which round of its Task this is: the machine lets no earlier one start after it.
         const round = ledger.listRuns(run.task_id).findIndex(({ id }) => id === run.id) + 1;
         const launchTask = ledger.getTask(run.task_id);
-        const wantsKnowledgeMcp = launchTask.project_id !== null;
+        const wantsKnowledgeMcp = !externalIsolated && launchTask.project_id !== null;
         const started = await hostOf(placed).start({
           runDir: dir,
           ...(snapshot.output_capture?{source:snapshot.output_capture.source}:{}),
@@ -1722,11 +1809,12 @@ export function createRunner(options: RunnerOptions) {
           round,
           argv,
           env,
-          credential: held ? adapter.credential!({ ...(snapshot.login?.provider ? { provider: snapshot.login.provider } : {}) }) : null,
+          credential: !externalIsolated && held ? adapter.credential!({ ...(snapshot.login?.provider ? { provider: snapshot.login.provider } : {}) }) : null,
           // When this task may spawn machines (nodes.md §1.3), the machine fetches the join
           // materials with the credential, and says where they join at (node/client.ts).
-          ...(options.invite?.open(run.task_id) === true ? { invite: true } : {}),
+          ...(!externalIsolated && options.invite?.open(run.task_id) === true ? { invite: true } : {}),
           ...(wantsKnowledgeMcp ? { knowledgeMcp: true } : {}),
+          ...(isolatedLaunch !== null ? { isolatedLaunch } : {}),
           ...(snapshot.timeout_ms === undefined ? {} : { timeoutMs: snapshot.timeout_ms }),
           ...(snapshot.model_idle_timeout_ms === undefined ? {} : { modelIdleTimeoutMs: snapshot.model_idle_timeout_ms }),
         });

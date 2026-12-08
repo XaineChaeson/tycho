@@ -447,6 +447,24 @@ export const codexAdapter: Adapter = {
     protocol: 'codex app-server turn/steer (expectedTurnId)',
   },
   ambient: CODEX_AMBIENT,
+  // Honest declaration: Codex CLI's own sandbox flag is not a Host-verified external isolation
+  // proof; no OS sandbox backend has been measured end-to-end with separate credential-free model
+  // transport, empty HOME, filtered readonly mounts, and child-process inheritance.
+  isolation: {
+    supported: false,
+    reason: 'codex 尚未在实测 OS 沙箱后端上完成空 HOME、只读过滤挂载、白名单环境、独立模型传输与零宿主凭据及子进程隔离继承验收',
+    requirements: [
+      'filteredReadonlyMounts',
+      'emptyHome',
+      'envAllowlist',
+      'isolatedNetwork',
+      'inheritToChildren',
+      'separateModelTransport',
+      'noSharedNativeSession',
+      'noPlugins',
+      'noHostCredentials',
+    ],
+  },
   // An API key is a login tycho can keep: `codex exec` takes it from this variable of its
   // launching environment, over whatever login the machine has of its own (recorded,
   // tests/fixtures/codex/0.162.0/api-key). A ChatGPT login is not one — the vendor rotates

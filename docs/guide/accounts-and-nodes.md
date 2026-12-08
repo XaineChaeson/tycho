@@ -40,6 +40,12 @@ tycho node service install --takeover
 
 项目负责人要退池并保留外部实例时，在编排 MCP 调用 `retire_pool_node(machine_id, keep_external: true)`。节点有运行中轮次或未收口任务时，默认拒绝，先处理列出的任务。请求通过后开始排空，`retained_at` 在节点完成注销时才有值。已注销且仍保留的实例可直接调用 `confirm_machine_retained(machine_id)`，重复调用返回首次确认时间。已经实际销毁的实例使用 `confirm_machine_destroyed`。
 
+### 外部执行隔离与机器信任配置
+
+节点通过协议 v7 可选字段上报本机当前启动代次的执行隔离声明与 `startupProbe`；在尚未具备实测 OS 沙箱后端的平台与内置执行器适配器上，节点与适配器均诚实报告 `supported: false`（不支持隔离）。节点自报本身不授予任何外部隔离信任——只有主人在主机侧通过 `PUT /api/machines/:id`（`external_isolation_trust` 字段，存入 `machine.external_isolation_trust_json`）显式配置允许机制与期望 `bootId`，且当次启动探测全部通过且在有效期内时，外部需要原生工具的请求才会走 `isolated_native_readonly`（强制只读过滤挂载、空 HOME、环境变量白名单且不下发任何宿主凭据）。
+
+所有外部来源请求都在起进程前先分流：外部写操作或跨权限域复用会话一律直接拒绝（`denied`）；常规外部查询直接走 Host 结构化只读查询（`host_typed_query_only`，强制空目录，不暴露项目代码目录、不派发普通原生任务）；未满足全部隔离条件时按配置降级到 `host_typed_query_only` 或挂起（`suspend_unisolated`），绝不静默退回普通未隔离原生进程。协议保持 v7 双向兼容，旧版 v7 节点照常承接主人与内部任务，跟版升级期间继续等待活跃任务结束后再空闲切换。
+
 ---
 
 ## 二、两类账号：集中托管 vs 单机本地

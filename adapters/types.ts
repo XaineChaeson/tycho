@@ -2,7 +2,9 @@ import type { ResultLimits, ResultReader } from './result-stream.ts';
 import type { Tier } from './tier.ts';
 import type {
   DiagnosticLevel,
+  ExecutorIsolationCapability,
   FileChange,
+  IsolationBackendMechanism,
   ModelInfo,
   NormalizedEvent,
   QuotaWindow,
@@ -21,7 +23,9 @@ import type { ConfigKind } from '../shared/machine-inputs.ts';
 
 export type {
   DiagnosticLevel,
+  ExecutorIsolationCapability,
   FileChange,
+  IsolationBackendMechanism,
   ModelInfo,
   NormalizedEvent,
   QuotaWindow,
@@ -330,6 +334,11 @@ export interface Adapter {
   // exists to prevent, so every entry point (node/watch.ts, service/session-host.ts,
   // node/lead-turn.ts, service/router-*.ts, service/side-ask.ts) reads it here.
   ambient: AmbientPolicy;
+  // Required explicit declaration of whether this executor has a measured, verified OS-isolated
+  // readonly execution contract for external requests. Adapters without a verified OS sandbox
+  // backend must honestly declare `supported: false`; core orchestration and launchers read this
+  // capability directly instead of guessing or branching on executor names.
+  isolation: ExecutorIsolationCapability;
   // How this executor's own command is asked what it is, on a machine that may run it: the
   // command itself, and the arguments that make it print its version. Declared because the
   // command name and its own switch are the executor's facts, not the caller's. Absent when
@@ -429,5 +438,5 @@ export interface Adapter {
 // which permission modes an account may name and which tier values its command can be
 // given, the model catalog how an account's models are asked for, and the console how a
 // tier of it is written. The adapters themselves are the authority.
-export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
+export type ExecutorDeclarations = Pick<Adapter, 'accountLogin' | 'canRoute' | 'routerSteer' | 'isolation' | 'resumable' | 'resumeWithTierChange' | 'permissionModes' | 'checkTier' | 'tierForm' | 'ownLoginTiers' | 'listModels' | 'minVersion' | 'memory' | 'config' | 'mcpOff' | 'machineQuota' | 'credential' | 'credentialCheck' | 'provider' | 'signIn' | 'credentialLifetimeDays'>;
 export type Executors = Readonly<Record<string, ExecutorDeclarations>>;

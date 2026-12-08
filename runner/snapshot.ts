@@ -2,8 +2,18 @@ import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.t
 import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
-import type { ExecutorDeclarations, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
+import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
 import { dshTierOverlayText } from '../adapters/dsh-routes.ts';
+import {
+  authorizeExecution,
+  parseIsolationCapabilities,
+  parseNodeTrustRecord,
+  type ExecutionAuthorization,
+  type ExecutionRequestSnapshot,
+  type IsolatedLaunchProfile,
+  type NodeIsolationCapabilities,
+  type NodeTrustRecord,
+} from '../service/execution-isolation.ts';
 import type { CredentialState } from '../shared/labels.ts';
 import { InputError } from '../service/errors.ts';
 import type { TaskRow } from '../service/ledger.ts';
@@ -88,6 +98,9 @@ export interface Machine {
   externalId?: string;
   transport?: NodeTransport;
   bridgeHost?: string;
+  // Host-owned external execution isolation trust configuration (`machine.external_isolation_trust_json`).
+  // Written exclusively by the owner on Host; a node's own self-report never populates or replaces this.
+  externalIsolationTrust?: NodeTrustRecord;
 }
 
 // Why an ephemeral machine's registration ended: it left by itself, the owner revoked it,
@@ -382,6 +395,9 @@ export type Snapshot = {
   output_capture?: import('../shared/node-output.ts').CaptureSpec;
   // Frozen Wave 2C/2E execution policy metadata captured at `createRun` (absent on legacy v66 runs).
   policy?: import('../service/ledger-policy.ts').SnapshotPolicyMeta;
+  // Frozen Wave 2A/2E-6 execution isolation request and granted launch profile (absent on legacy runs).
+  execution_request?: ExecutionRequestSnapshot;
+  isolation_profile?: IsolatedLaunchProfile | null;
   brief: string;
   executor?: string;
   // The number of the token file this Run was created with, added by createRun from the
@@ -826,6 +842,8 @@ export function prepareSnapshot(
     fixedKnowledge?: Extract<FixedKnowledgeDecision, { ok: true }>;
     projectFiles?: readonly SnapshotProjectFileInput[];
     wikiVaults?: readonly SnapshotWikiVault[];
+    executionRequest?: ExecutionRequestSnapshot;
+    isolationProfile?: IsolatedLaunchProfile | null;
   },
 ): Snapshot {
   const tier = tierValueOf(task, login, executors);
@@ -872,7 +890,90 @@ export function prepareSnapshot(
     ...(options.resumedDefinitionChanged ? { resumed_definition_changed: true } : {}),
     timeout_ms: options.timeoutMs,
     ...(options.modelIdleTimeoutMs === undefined ? {} : { model_idle_timeout_ms: options.modelIdleTimeoutMs }),
+    ...(options.executionRequest === undefined ? {} : { execution_request: options.executionRequest }),
+    ...(options.isolationProfile === undefined ? {} : { isolation_profile: options.isolationProfile }),
   };
+}
+
+// Fail-closed fallback declaration for a legacy v7 node (or one whose report was absent/malformed).
+// Ensures every dispatch, rehost, and launch decision flows through `authorizeExecution` without bypass.
+export function unsupportedNodeCapabilities(nodeId: string): NodeIsolationCapabilities {
+  const safeId = typeof nodeId === 'string' && nodeId.trim() !== '' ? nodeId.trim() : 'unknown-node';
+  return parseIsolationCapabilities({
+    nodeId: safeId,
+    supported: false,
+    mechanisms: [],
+    modelTransportEndpoint: '',
+    isolatedTempDir: '',
+    filteredReadonlyMounts: false,
+    emptyHome: false,
+    envAllowlist: false,
+    isolatedNetwork: false,
+    inheritToChildren: false,
+    separateModelTransport: false,
+    noSharedNativeSession: false,
+    noPlugins: false,
+    noHostCredentials: false,
+    startupProbe: {
+      bootId: '',
+      probedAt: '',
+      passed: false,
+      mechanism: 'none',
+      checks: {},
+    },
+  });
+}
+
+// Fail-closed default trust record when Host has not explicitly authorized a machine for external isolation.
+export function untrustedNodeRecord(nodeId: string): NodeTrustRecord {
+  const safeId = typeof nodeId === 'string' && nodeId.trim() !== '' ? nodeId.trim() : 'unknown-node';
+  return parseNodeTrustRecord({
+    nodeId: safeId,
+    trustedForExternalIsolation: false,
+    allowedMechanisms: [],
+    expectedBootId: 'unconfigured',
+  });
+}
+
+// Single Host-side bridge into `authorizeExecution`: intersects Host trust with the target adapter's
+// explicit isolation capability so an adapter declaring `supported: false` can never be silently
+// granted an isolated native launch even if a node reports passing probes.
+export function authorizeNodeExecution(input: {
+  request: ExecutionRequestSnapshot;
+  nodeId: string;
+  capabilities?: NodeIsolationCapabilities | null;
+  trust?: NodeTrustRecord | null;
+  adapterIsolation?: ExecutorIsolationCapability | null;
+  now?: () => number;
+}): ExecutionAuthorization {
+  const rawCaps = input.capabilities ?? unsupportedNodeCapabilities(input.nodeId);
+  const rawTrust = input.trust ?? untrustedNodeRecord(input.nodeId);
+  const adapterIso = input.adapterIsolation;
+
+  // Apply adapter's explicit isolation declaration without inventing a second policy engine:
+  // unsupported adapter closes `capabilities.supported`; supported adapter narrows allowedMechanisms.
+  const effectiveCaps: NodeIsolationCapabilities = adapterIso && !adapterIso.supported
+    ? parseIsolationCapabilities({ ...rawCaps, supported: false })
+    : rawCaps;
+  const effectiveTrust: NodeTrustRecord = adapterIso && adapterIso.supported
+    ? parseNodeTrustRecord({
+        nodeId: rawTrust.nodeId,
+        trustedForExternalIsolation: rawTrust.trustedForExternalIsolation,
+        allowedMechanisms: rawTrust.allowedMechanisms.filter((m) =>
+          m !== 'none' && adapterIso.mechanisms.includes(m)),
+        expectedBootId: rawTrust.expectedBootId,
+        ...(rawTrust.maxProbeAgeMs === undefined ? {} : { maxProbeAgeMs: rawTrust.maxProbeAgeMs }),
+      })
+    : rawTrust;
+
+  return authorizeExecution(input.request, effectiveCaps, effectiveTrust, input.now ?? Date.now);
+}
+
+export function isExternalSnapshot(snapshot: Pick<Snapshot, 'execution_request' | 'policy' | 'isolation_profile'> | null | undefined): boolean {
+  if (!snapshot) return false;
+  return snapshot.execution_request?.origin === 'external'
+    || snapshot.policy?.origin === 'external'
+    || snapshot.isolation_profile != null;
 }
 
 // What a Run's snapshot is as files: one authoritative rendering, which the machine fetches
