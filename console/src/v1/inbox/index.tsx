@@ -13,6 +13,7 @@ import {
   MessageSquarePlus,
   Search,
   Sparkles,
+  ListFilter,
 } from 'lucide-react';
 import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -24,6 +25,7 @@ import {
 } from '@shared/task-semantics.ts';
 import { formatTime } from '@shared/time.ts';
 import { api } from '@/lib/api';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { useI18n } from '@/lib/i18n';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { approvalsQuery, configProposalsQuery, nodeJoinsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
@@ -293,6 +295,20 @@ export default function V1InboxPage() {
     { id: 'history', label: t('v1b3.inbox.filterHistory'), count: historyDecisions.length || undefined },
   ];
 
+  const agentSelect = (
+    <select
+      aria-label={t('v1b3.inbox.agentFilterAria')}
+      value={agentFilter}
+      onChange={(event) => updateParam('agent', event.target.value || null)}
+      className="h-8 min-w-0 truncate sm:max-w-40 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+    >
+      <option value="">{t('v1b3.inbox.allAgents')}</option>
+      {shownAgents.map((agent) => (
+        <option key={agent.id} value={agent.id}>{agent.name}</option>
+      ))}
+    </select>
+  );
+
   const detail = selectedItem?.kind === 'decision' ? (
       <InboxDecisionDetail key={selectedItem.id} card={selectedItem.card} agentById={agentById} />
     ) : selectedItem?.kind === 'delivery' ? (
@@ -325,9 +341,9 @@ export default function V1InboxPage() {
       {/* Canonical 48px single-row top bar */}
       <header
         data-slot="v1-topbar"
-        className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
+        className="flex h-12 flex-none items-center justify-between gap-1.5 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
       >
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex h-full min-w-0 flex-1 items-center gap-1 sm:gap-3">
           <button
             type="button"
             onClick={mobileNav.openDrawer}
@@ -338,12 +354,12 @@ export default function V1InboxPage() {
           </button>
         <MobileQuotaButton />
 
-          <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+          <h1 className="sr-only sm:not-sr-only sm:flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {t('v1b3.inbox.title')}
           </h1>
 
           {orderedItems.length > 0 && !['history', 'overridden'].includes(filterKind) ? (
-            <V1Badge tone="waiting" className="font-mono tabular-nums">
+            <V1Badge tone="waiting" className="hidden sm:inline-flex font-mono tabular-nums">
               {t('v1b3.inbox.countPending', { count: orderedItems.length })}
             </V1Badge>
           ) : null}
@@ -353,7 +369,7 @@ export default function V1InboxPage() {
           <div
             role="tablist" onKeyDown={moveTabFocus}
             aria-label={t('v1b3.inbox.title')}
-            className="flex h-12 min-w-0 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+            className="flex h-full min-w-0 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
           >
             {filterChips.map((chip) => {
               const active = filterKind === chip.id;
@@ -384,17 +400,18 @@ export default function V1InboxPage() {
         </div>
 
         <div className="flex shrink-0 items-center">
-          <select
-            aria-label={t('v1b3.inbox.agentFilterAria')}
-            value={agentFilter}
-            onChange={(event) => updateParam('agent', event.target.value || null)}
-            className="h-7 max-w-28 truncate rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-          >
-            <option value="">{t('v1b3.inbox.allAgents')}</option>
-            {shownAgents.map((agent) => (
-              <option key={agent.id} value={agent.id}>{agent.name}</option>
-            ))}
-          </select>
+          {compact ? (
+            <Popover>
+              <PopoverTrigger asChild>
+                <V1Button size="icon" variant={agentFilter ? 'primary' : 'ghost'} aria-label={t('w2b.inbox.filters')}>
+                  <ListFilter className="size-4" aria-hidden="true" />
+                </V1Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="grid w-60 gap-2" aria-label={t('w2b.inbox.filters')}>
+                <label className="grid gap-1.5 text-xs">{t('v1b3.inbox.agentFilterAria')}{agentSelect}</label>
+              </PopoverContent>
+            </Popover>
+          ) : agentSelect}
         </div>
       </header>
 

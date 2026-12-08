@@ -137,18 +137,28 @@ test('priority-sorts tasks on open, freezes order across SSE updates while open,
   await waitFor(() => expect(window.location.hash).toBe('#/compute'));
 });
 
-test('global setting search opens the exact setting without subscribing while closed', async () => {
+test.each([
+  ['gateway.localPort', '网关端口', 'spinbutton', '网关端口'],
+  ['dispatch.presets', '派发预设', 'textbox', '预设标识'],
+] as const)('global search opens the editable control for %s', async (key, title, role, label) => {
   const { reads, user } = open('#/inbox', (call) => {
-    if (call.path === '/api/settings') return { settings: [{ key: 'gateway.localPort', title: '网关端口', help: '', group: 'gateway' }] };
+    if (call.path.startsWith('/api/settings')) return { settings: [{ key, title, help: '', type: 'integer', value: 3000, default: 3000 }] };
     return undefined;
   });
   await screen.findByRole('heading', { level: 1, name: '收件箱' });
   expect(reads).not.toContain('/api/settings');
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const dialog = await screen.findByRole('dialog', { name: '搜索或跳转' });
-  await user.type(within(dialog).getByRole('combobox'), '网关');
-  await user.click(await within(dialog).findByRole('option', { name: /网关端口/ }));
-  await waitFor(() => expect(window.location.hash).toBe('#/system/channels?setting=gateway.localPort'));
+  await user.type(within(dialog).getByRole('combobox'), key);
+  await user.click(await within(dialog).findByRole('option', { name: new RegExp(title) }));
+  const control = await screen.findByRole(role, { name: label });
+  expect(control).toBeVisible();
+  if (key === 'dispatch.presets') expect(control).toHaveFocus();
+});
+
+test('a dispatch.presets bookmark focuses the preset editor', async () => {
+  open('#/settings/dispatch.presets', () => undefined);
+  expect(await screen.findByRole('textbox', { name: '预设标识' })).toHaveFocus();
 });
 
 test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {

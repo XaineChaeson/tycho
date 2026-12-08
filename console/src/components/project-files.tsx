@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, Download, Eye, File as FileIcon, FileText, FolderOpen, Loader2, Paperclip, Pin, Search, Trash2, Upload } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Callout, Empty, Problem, Rows, Time } from '@/components/bits';
-import { ProjectFilePreview } from '@/components/file-preview';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Confirm, Sheet, SheetContent } from '@/components/ui/dialog';
@@ -12,10 +11,14 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { del, messageOf, post, projectFileRawUrl, uploadProjectFile } from '@/lib/api';
 import { canInlinePreview, isArtifactPreview } from '@/lib/file-preview';
+import { formatFileSize } from '@/lib/file-size';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery } from '@/lib/queries';
 import type { ProjectFileOrigin, ProjectFileSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+import { ProjectFilePreview } from './project-file-preview';
+
 
 type FileFilter = 'all' | 'artifact' | 'upload' | 'doc' | 'temp';
 
@@ -42,17 +45,6 @@ const ORIGIN_TONES: Record<ProjectFileOrigin, BadgeTone> = {
   router: 'running',
   worker: 'success',
 };
-
-export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) {
-    const kb = bytes / 1024;
-    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1).replace(/\.0$/, '')} KB`;
-  }
-  const mb = bytes / (1024 * 1024);
-  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, '')} MB`;
-}
 
 function matchesFilter(file: ProjectFileSummary, filter: FileFilter): boolean {
   if (filter === 'temp') return file.is_ephemeral;

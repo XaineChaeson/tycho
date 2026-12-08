@@ -2,7 +2,7 @@
 // All pure. Times typed in the form are the browser's wall clock and go out as instants; a cron
 // rule goes out with the zone it runs in.
 import { t } from '@shared/i18n.ts';
-import { FIRE_MESSAGE_LABELS, MISSED_LABELS, OUTCOME_LABELS, SCHEDULE_LABELS, type MissedPolicy, type ScheduleKind, type TriggerSource } from '@shared/triggers.ts';
+import { FIRE_MESSAGE_LABELS, OUTCOME_LABELS, SCHEDULE_LABELS, type MissedPolicy, type ScheduleKind, type TriggerSource } from '@shared/triggers.ts';
 import { INTERNAL_EVENT_LABELS, type InternalEventKind } from '@shared/internal-events.ts';
 import type { ScheduledTaskWake, Trigger, TriggerFire } from './types.ts';
 

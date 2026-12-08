@@ -1,16 +1,16 @@
 // Reactive React provider for Tycho's hot-pluggable language pack engine (`@shared/i18n.ts`).
 // Zero hardcoded language pairs (`bi()` is intentionally forbidden): every UI string resolves
 // through `t(key, params)` against built-in JSON packs or `<dataDir>/locales/*.json` plugins.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import {
   DEFAULT_LOCALE,
+  canonicalizeLocaleId,
   getActiveLocale,
+  installBuiltinMessages,
   getLocalePack,
   getLocaleRegistryVersion,
   listLocalePackSummaries,
-  normalizeLocale,
   onLocaleChange,
-  registerLocalePack,
   replaceDirectoryLocalePacks,
   setActiveLocale,
   t as translateRaw,
@@ -36,7 +36,7 @@ export interface LocalesDirectoryResponse {
 function readStoredLocale(): Locale {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) return normalizeLocale(saved);
+    if (saved) return saved;
   } catch {
     // Ignore storage refusal.
   }
@@ -51,46 +51,67 @@ function writeStoredLocale(locale: Locale): void {
   }
 }
 
-let directoryPacksDir: string | null = null;
-const dirListeners = new Set<() => void>();
+let directory: LocalesDirectoryResponse | null = null;
+let selection = 0;
+const builtinLoaders = {
+  'zh-CN': () => import('@shared/locales/zh-CN/messages.ts'),
+  en: () => import('@shared/locales/en/messages.ts'),
+};
 
-export function getLocalesDirectory(): string | null {
-  return directoryPacksDir;
+function builtinId(id: string): keyof typeof builtinLoaders | undefined {
+  const base = id.split('-')[0];
+  return base === 'en' ? 'en' : base === 'zh' ? 'zh-CN' : undefined;
 }
 
-export async function syncDirectoryLocalePacks(): Promise<LocalesDirectoryResponse | null> {
+// Load the selected base before applying a drop-in override. The host already resolves
+// custom fallback chains, including other external packs, in the same detail response.
+async function activateLocale(raw: string): Promise<void> {
+  const request = ++selection;
+  const id = canonicalizeLocaleId(raw);
+  const summary = directory?.locales.find(item => item.id === id);
+  const base = summary?.builtin === false ? undefined : builtinId(id);
+  const builtin = base ? builtinLoaders[base]() : undefined;
+  let external: LocalePack | undefined;
+  if (!base || summary?.has_override) {
+    try {
+      const detail = await api<{ pack: LocalePack; resolved_messages?: Record<string, string> }>(
+        '/api/locales/' + encodeURIComponent(id),
+      );
+      external = { ...detail.pack, messages: detail.resolved_messages ?? detail.pack.messages };
+    } catch {
+      // Built-in overrides can fall back to their installed base.
+    }
+  }
+  let target = base ?? id;
+  if (!base && !external) target = DEFAULT_LOCALE;
+  const messages = await (builtin ?? (target === DEFAULT_LOCALE ? builtinLoaders['zh-CN']() : undefined));
+  if (request !== selection) return;
+  if (messages) installBuiltinMessages(base ?? DEFAULT_LOCALE, messages.default);
+  replaceDirectoryLocalePacks(external ? [external] : []);
+  setActiveLocale(target);
+  writeStoredLocale(target);
+}
+
+async function readDirectory(): Promise<LocalesDirectoryResponse | null> {
   try {
-    const listing = await api<LocalesDirectoryResponse>('/api/locales');
-    directoryPacksDir = listing.dir;
-    const external = listing.locales.filter((item) => !item.builtin || item.has_override);
-    const loaded: LocalePack[] = [];
-    await Promise.all(
-      external.map(async (item) => {
-        try {
-          const detail = await api<{ pack: LocalePack }>(`/api/locales/${encodeURIComponent(item.id)}`);
-          if (detail?.pack) loaded.push(detail.pack);
-        } catch {
-          // Ignore individual pack fetch failures.
-        }
-      }),
-    );
-    replaceDirectoryLocalePacks(loaded);
-    for (const fn of dirListeners) fn();
-    return listing;
+    return await api<LocalesDirectoryResponse>('/api/locales');
   } catch {
     return null;
   }
 }
 
-export async function ensureLocalePackLoaded(id: string): Promise<void> {
-  const existing = getLocalePack(id);
-  if (existing) return;
-  try {
-    const detail = await api<{ pack: LocalePack }>(`/api/locales/${encodeURIComponent(id)}`);
-    if (detail?.pack) registerLocalePack(detail.pack);
-  } catch {
-    // Fallback chain handles unavailable packs cleanly.
+export async function initializeConsoleLocale(): Promise<void> {
+  directory = await readDirectory();
+  await activateLocale(directory?.active || readStoredLocale());
+}
+
+async function syncDirectoryLocalePacks(): Promise<LocalesDirectoryResponse | null> {
+  const listing = await readDirectory();
+  if (listing) {
+    directory = listing;
+    await activateLocale(getActiveLocale());
   }
+  return listing;
 }
 
 export interface I18nContextValue {
@@ -106,27 +127,16 @@ export interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children, initialLocale }: { children: ReactNode; initialLocale?: Locale }) {
-  const [localesDir, setLocalesDir] = useState<string | null>(() => directoryPacksDir);
-  const [initialized] = useState<Locale>(() => {
-    const start = initialLocale ? normalizeLocale(initialLocale) : readStoredLocale();
-    setActiveLocale(start);
-    return start;
-  });
+  useEffect(() => {
+    if (initialLocale && initialLocale !== getActiveLocale()) void activateLocale(initialLocale);
+  }, [initialLocale]);
 
   const registryVersion = useSyncExternalStore(
     onLocaleChange,
     getLocaleRegistryVersion,
     getLocaleRegistryVersion,
   );
-  const locale = getActiveLocale() || initialized;
-
-  useEffect(() => {
-    const onDir = () => setLocalesDir(directoryPacksDir);
-    dirListeners.add(onDir);
-    return () => {
-      dirListeners.delete(onDir);
-    };
-  }, []);
+  const locale = getActiveLocale();
 
   useEffect(() => {
     const pack = getLocalePack(locale);
@@ -136,33 +146,15 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
     }
   }, [locale, registryVersion]);
 
-  const setLocale = useCallback((raw: Locale) => {
-    const apply = (resolved: Locale) => {
-      setActiveLocale(resolved);
-      writeStoredLocale(resolved);
-    };
-    if (getLocalePack(raw)) {
-      apply(normalizeLocale(raw));
-      return;
-    }
-    void ensureLocalePackLoaded(raw).then(() => {
-      apply(normalizeLocale(raw));
-    });
-  }, []);
-
-  const refreshPacks = useCallback(async () => {
-    const result = await syncDirectoryLocalePacks();
-    setLocalesDir(directoryPacksDir);
-    return result;
-  }, []);
+  const setLocale = useCallback((raw: Locale) => { void activateLocale(raw); }, []);
 
   const value = useMemo<I18nContextValue>(() => {
     const pack = getLocalePack(locale);
-    const packs = listLocalePackSummaries();
+    const packs = directory?.locales ?? listLocalePackSummaries();
     const t = (key: MessageKey | (string & {}), params?: TranslationParams): string =>
       translateRaw(key, params, locale);
-    return { locale, pack, packs, localesDir, setLocale, refreshPacks, t };
-  }, [locale, registryVersion, localesDir, setLocale, refreshPacks]);
+    return { locale, pack, packs, localesDir: directory?.dir ?? null, setLocale, refreshPacks: syncDirectoryLocalePacks, t };
+  }, [locale, registryVersion, setLocale]);
 
   return <I18nContext value={value}>{children}</I18nContext>;
 }
@@ -174,11 +166,10 @@ export function useI18n(): I18nContextValue {
   return {
     locale: current,
     pack: getLocalePack(current),
-    packs: listLocalePackSummaries(),
-    localesDir: directoryPacksDir,
+    packs: directory?.locales ?? listLocalePackSummaries(),
+    localesDir: directory?.dir ?? null,
     setLocale: (next) => {
-      setActiveLocale(next);
-      writeStoredLocale(normalizeLocale(next));
+      void activateLocale(next);
     },
     refreshPacks: syncDirectoryLocalePacks,
     t: (key, params) => translateRaw(key, params, current),

@@ -3565,6 +3565,8 @@ export function createHttp(options: HttpOptions) {
         state: l.state,
         placement_mode: l.placement_mode,
         active_tasks: l.active_tasks,
+        paused_at: l.paused_at,
+        open_decisions: l.open_decisions,
       })),
       // Where its code comes from, in order, the first being the default; and the sources still
       // waiting for the owner to pick the machine the migration could not name.

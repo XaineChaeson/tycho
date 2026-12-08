@@ -15,7 +15,7 @@ import {
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { TIER_IDS, tierDecl } from '@shared/tiers.ts';
 import { loginName } from '@shared/logins.ts';
 import { TierRowEditor } from '@/components/login-form';
@@ -13,12 +13,16 @@ import type { AccountsAndMachines, Setting } from '@/lib/types';
 import { V1Button } from '../primitives';
 
 type Value = Setting['value'];
-export function SettingEditor({ setting, showKey = false, logins = [], tierForms = {} }: {
+export type SettingDraft = string | string[];
+export function SettingEditor({ setting, showKey = false, logins = [], tierForms = {}, draft: suppliedDraft, onDraftChange }: {
+  draft?: SettingDraft | null; onDraftChange?: Dispatch<SetStateAction<SettingDraft | null>>;
   setting: Setting; showKey?: boolean; logins?: LoginChoice[]; tierForms?: AccountsAndMachines['tier_forms'];
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
-  const [draft, setDraft] = useState<string | string[] | null>(null);
+  const [localDraft, setLocalDraft] = useState<SettingDraft | null>(null);
+  const draft = suppliedDraft === undefined ? localDraft : suppliedDraft;
+  const setDraft = onDraftChange ?? setLocalDraft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const remainingPercent = setting.key === 'quota.warnPercent';
@@ -41,7 +45,7 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
       if (reset) await del(url);
       else await put(url, { value });
       await invalidateDomains(client, ['settings', 'state', 'accounts', 'overview']);
-      setDraft(null);
+      setDraft(current => current === draft ? null : current);
     } catch (err) { setError(messageOf(err)); }
     finally { setBusy(false); }
   }
@@ -86,6 +90,7 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
       </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} type={isNumber(setting) ? 'number' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
         value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
       {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}
+      {dirty && <V1Button size="xs" disabled={busy} onClick={() => setDraft(null)}>{t('common.cancel')}</V1Button>}
       {setting.overridden && <V1Button size="xs" disabled={busy} onClick={() => void save(true)}>{t('v1b3.system.paramsReset')}</V1Button>}
     </div>
     {error && <p role="alert">{error}</p>}

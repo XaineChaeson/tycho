@@ -8,9 +8,9 @@ import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
-import { api, messageOf, post, postMessage } from './api.ts';
+import { api, messageOf, postMessage } from './api.ts';
 import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
-import { PAGE, POLL_MS } from './queries.ts';
+import { PAGE, POLL_MS, stateQuery } from './queries.ts';
 import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
@@ -162,6 +162,7 @@ interface Source {
 // console stops, and the events it pushed while its snapshot was being read. They wait:
 // the snapshot may already be older than they are.
 interface Round {
+  checkingState: boolean;
   source: Source;
   reading: boolean;
   backlog: { key?: string; run: () => void }[];
@@ -421,9 +422,10 @@ export function createLive({
       }
       // Also the first time: what changed between the page's own read and this stream
       // being opened was pushed to nobody.
-      if (connecting && priorReads) {
+      if (connecting && (priorReads || mine.checkingState)) {
         gather(() => {
-          if (mine === round) void client.invalidateQueries({ predicate: (query) => priorReads.has(query) && query.meta?.lasting !== true });
+          if (mine === round) void client.invalidateQueries({ predicate: (query) => (!priorReads || priorReads.has(query)) && query.meta?.lasting !== true
+            && !(mine.checkingState && query.queryKey[0] === stateQuery.queryKey[0]) });
         });
       } else if (connecting) invalidate();
       return true;
@@ -593,9 +595,9 @@ export function createLive({
     else watchdog = schedule(checkStream, remaining);
   }
 
-  function connect(token: number): void {
+  function connect(token: number, checkingState = false): void {
     if (token !== run) return;
-    const mine: Round = { source: open('/api/stream'), reading: false, backlog: [], backlogOverflow: false, lastFrameAt: now() };
+    const mine: Round = { checkingState, source: open('/api/stream'), reading: false, backlog: [], backlogOverflow: false, lastFrameAt: now() };
     round = mine;
     checkStream();
     const heard = (): boolean => {
@@ -654,7 +656,7 @@ export function createLive({
           if (mine !== round) return;
           showError(messageOf(err));
           // The reason may be one the banner explains, and state answers when little else does.
-          refresh('state');
+          if (!mine.checkingState) refresh('state');
           retry(mine);
         },
       );
@@ -675,8 +677,8 @@ export function createLive({
     timer = schedule(() => {
       timer = undefined;
       // EventSource hides the status; this is how an expired login is noticed.
-      api('/api/state').catch(() => undefined);
-      connect(token);
+      void client.fetchQuery({ ...stateQuery, staleTime: 0, retry: false }).catch(() => undefined);
+      connect(token, true);
     }, backoff);
     backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
   }

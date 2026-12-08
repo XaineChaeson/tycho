@@ -33,7 +33,7 @@ import {
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import {
   detectComposerTrigger,
   formatAccountUsageSummary,

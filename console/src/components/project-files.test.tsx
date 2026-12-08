@@ -5,7 +5,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
-import { formatFileSize, ProjectFilesSheet } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
+import { ProjectFilesSheet } from '@/components/project-files';
 import { uploadProjectFile } from '@/lib/api';
 import { createLive } from '@/lib/live';
 import type { Message, ProjectFileSummary } from '@/lib/types';
@@ -172,16 +173,14 @@ test('ProjectFilesSheet lists files with origin badges, filters, uploads with X-
   // Open ArtifactFrame preview for 架构演示.html and verify sandbox invariant
   const artRow = screen.getByText('架构演示.html').closest('.flex.flex-col') as HTMLElement;
   await user.click(within(artRow).getByRole('button', { name: '预览' }));
-  const dialogs = await screen.findAllByRole('dialog');
-  const previewDialog = dialogs.find((dialog) => dialog.querySelector('iframe') !== null);
-  expect(previewDialog).toBeDefined();
-  const iframe = previewDialog!.querySelector('iframe')!;
+  const previewDialog = await screen.findByRole('dialog', { name: /\.html$/ });
+  const iframe = previewDialog.querySelector('iframe')!;
   expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
   expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
   expect(iframe.getAttribute('src')).toMatch(/^\/api\/projects\/p1\/files\/f-art\/preview\?theme=(light|dark)$/);
 
   // Close the artifact preview sheet
-  await user.click(within(previewDialog!).getByRole('button', { name: '关闭' }));
+  await user.click(within(previewDialog).getByRole('button', { name: '关闭' }));
   await waitFor(() => {
     expect(document.querySelector('iframe')).toBeNull();
   });

@@ -8,7 +8,7 @@ import {
   DEFAULT_SKILL_SOURCE_INTERVAL_MS,
   DEFAULT_SKILL_SOURCE_SUBPATH,
 } from '@shared/skill-sources.ts';
-import { Callout, Dot, Empty, Field, Mono, Note, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { Callout, Dot, Empty, Field, Mono, Problem, Rows, SectionTitle, Time } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';

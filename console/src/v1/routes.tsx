@@ -6,6 +6,7 @@
 // bookmarks and every classic bookmark (`/projects/:id/*`, `/task/:id`, `/work/:id`,
 // `/machines`, `/accounts`, `/decisions`, `/usage`, `/inbound`, `/skills`, `/roles`,
 // `/settings/:place`, `/legacy`) without dropping query parameters.
+import { settingDestination } from '@/lib/setting-destination';
 import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
@@ -16,10 +17,10 @@ import { accountsQuery, approvalsQuery, conversationMetaQuery, overviewQuery, pr
 import { fileCatalogPages } from './files/use-file-catalog.ts';
 import { V1AgentWorkspace } from './agent-workspace.tsx';
 import V1DispatchPage from './dispatch/index.tsx';
-import V1ProjectFilesPage from './files/index.tsx';
 import { V1Shell } from './shell.tsx';
 
 const chunks = {
+  files: () => import('./files/index.tsx'),
   chat: () => import('./chat/index.tsx'),
   work: () => import('./work/index.tsx'),
   schedule: () => import('./schedule/global.tsx'),
@@ -31,6 +32,7 @@ const chunks = {
   system: () => import('./system/index.tsx'),
   settings: () => import('./project-settings/index.tsx'),
 };
+const V1ProjectFilesPage = lazy(chunks.files);
 const V1ChatPage = lazy(chunks.chat);
 const GlobalSchedulePage = lazy(async () => ({ default: (await chunks.schedule()).GlobalSchedulePage }));
 const AgentSchedulePage = lazy(async () => ({ default: (await import('./schedule/agent.tsx')).AgentSchedulePage }));
@@ -217,7 +219,7 @@ function LegacySettingsRedirect() {
   if (raw === 'health' || raw === 'upgrade' || raw === 'doctor' || raw === 'backup') {
     return <Navigate replace to={`/system${location.search}`} />;
   }
-  return <Navigate replace to={`/system/settings${mergeSearch(location.search, { setting: raw })}`} />;
+  return <Navigate replace to={settingDestination(raw, location.search)} />;
 }
 
 // Legacy `#/v1` and `#/v1/*` preview bookmarks -> canonical top-level routes preserving all query params.
@@ -304,7 +306,7 @@ export default function V1Routes() {
           <Route path="chat" element={<LazySlot><V1ChatPage /></LazySlot>} />
           <Route path="work" element={<LazySlot><V1WorkPage /></LazySlot>} />
           <Route path="schedule" element={<AgentScheduleRoute />} />
-          <Route path="files" element={<V1ProjectFilesPage />} />
+          <Route path="files" element={<LazySlot><V1ProjectFilesPage /></LazySlot>} />
           <Route path="wiki" element={<LazySlot><V1ProjectWikiRoomPage /></LazySlot>} />
           <Route path="settings" element={<AgentSettingsRoute />} />
           <Route path="*" element={<AgentChatRedirect />} />

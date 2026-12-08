@@ -33,15 +33,14 @@ import { ConsoleVersionNotice } from '@/components/console-version-notice';
 import type { DirectoryView } from '@shared/project-directory.ts';
 import { Palette, type PaletteTarget } from '@/components/palette';
 import { api, messageOf, post, put } from '@/lib/api';
-import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { groupActiveProjects, archivedProjectIds } from '@/lib/projects';
 import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
-import type { ServiceState } from '@/lib/types';
+import type { ProjectLeadBrief, ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
-import type { ProjectLeadBriefWithSignals } from './types.ts';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 const SIDEBAR_WIDTH_KEY = 'tycho.v1.sidebarWidth';
@@ -267,10 +266,6 @@ export function V1Shell() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [paletteOpen, creatingAgent]);
-
-  useEffect(() => {
-    void syncDirectoryLocalePacks();
-  }, []);
 
   // Close mobile drawer and clear stale page error on route change.
   useEffect(() => {
@@ -589,7 +584,7 @@ export function V1Shell() {
               {group.category && <div className="px-2.5 pt-2 pb-1"><V1SectionLabel>{group.category}</V1SectionLabel></div>}
               {group.projects.map(agent => {
               const target = smartAgentHref(location.pathname, agent.id);
-              const nonRetiredLeads = ((directoryById.get(agent.id)?.leads ?? []) as readonly ProjectLeadBriefWithSignals[]).filter(
+              const nonRetiredLeads = (directoryById.get(agent.id)?.leads ?? []).filter(
                 (lead) => lead.state !== 'retired',
               );
               const activeLeads = nonRetiredLeads.filter((lead) => lead.state === 'active');
@@ -637,7 +632,7 @@ export function V1Shell() {
                 );
               }
 
-              const leadStats = (lead: ProjectLeadBriefWithSignals) => {
+              const leadStats = (lead: ProjectLeadBrief) => {
                 const key = `${agent.id}::${lead.id}`;
                 const runningTasks = leadActivity.running.get(key) ?? 0;
                 const waitingCount = Math.max(leadActivity.waiting.get(key) ?? 0, lead.open_decisions ?? 0);
@@ -659,7 +654,7 @@ export function V1Shell() {
               const showDormant = activeIsDormant || Boolean(dormantOpenByAgent[agent.id]);
               const sublistId = `v1-agent-leads-${inDrawer ? 'drawer' : 'rail'}-${agent.id}`;
 
-              const renderLeadRow = (lead: ProjectLeadBriefWithSignals, dormant: boolean) => {
+              const renderLeadRow = (lead: ProjectLeadBrief, dormant: boolean) => {
                 const { runningDisplay, waitingCount, leadPaused } = leadStats(lead);
                 const isLeadActive = isWithinAgent && matchedLeadId === lead.id;
                 return (

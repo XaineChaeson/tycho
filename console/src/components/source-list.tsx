@@ -3,7 +3,6 @@
 // when the list is saved — so the controls only ever move whole items and change their fields.
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, FolderOpen, Plus, X } from 'lucide-react';
-import { t as translate } from '@shared/i18n.ts';
 import { Note } from '@/components/bits';
 import { DirPickerDialog } from '@/components/dir-picker';
 import { Badge } from '@/components/ui/badge';
@@ -12,9 +11,6 @@ import { Input } from '@/components/ui/input';
 import { Option, Select } from '@/components/ui/select';
 import { useI18n } from '@/lib/i18n';
 import { blankSource, moveItem, type DraftSource } from '@/lib/projects';
-
-// What the two kinds mean, in the owner's words, wherever the list is edited.
-export const CODE_SOURCE_HINT = translate('mach.source.hint');
 
 export interface SourceMachine {
   uid: string;

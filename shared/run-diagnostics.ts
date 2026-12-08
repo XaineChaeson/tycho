@@ -5,7 +5,6 @@ import type { WikiLoading } from './wiki.ts';
 import type { MachineInputs } from './machine-inputs.ts';
 import type { HistoricalRole, HistoricalAccess, TierSource } from './historical-run.ts';
 import type { SnapshotSource } from './sources.ts';
-import type { TierId } from './tiers.ts';
 import type { RouterCallTrace } from './trajectory.ts';
 
 export type DiagnosticErrorSource = 'diagnostic' | 'run_error' | 'stderr';

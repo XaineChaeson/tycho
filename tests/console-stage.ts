@@ -692,6 +692,9 @@ try {
     });
   }
 
+  if (process.env.TYCHO_QUOTA_COOLDOWN_STAGE === '1') {
+    ledger.restRouterLogin(otherLogin.id, { message: 'rate limit', resetsAt: new Date(Date.now() + 3600_000).toISOString() });
+  }
   console.log(JSON.stringify({
     wave2,
     waterfallProject,

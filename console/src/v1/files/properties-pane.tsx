@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { formatResetCountdown } from '@/components/account-quota-popover';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { V1SectionLabel } from '../primitives.tsx';

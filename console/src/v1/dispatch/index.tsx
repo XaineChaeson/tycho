@@ -9,7 +9,7 @@
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Menu as MenuIcon, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
 import { messageOf, post } from '@/lib/api';
@@ -28,7 +28,6 @@ import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
-import { TaskDetailPane } from '../task-detail-pane';
 import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
@@ -37,6 +36,8 @@ import { dateWindow, DateFields, inDateWindow } from '../work/date-window';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
+
+const TaskDetailPane = lazy(async () => ({ default: (await import('../task-detail-pane')).TaskDetailPane }));
 
 const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
 const QUOTA_MATRIX_OPEN_KEY = 'tycho.v1.quotaMatrixOpen';
@@ -603,16 +604,18 @@ export default function V1DispatchPage() {
               writeInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
             }}
           />}
-          <TaskDetailPane key={selectedTaskId} dispatch sheet={!showInspector}
-            taskId={selectedTaskId}
-            taskSummary={selectedTaskSummary}
-            agent={selectedTaskSummary?.project_id ? agentById.get(selectedTaskSummary.project_id) : undefined}
-            accountsPage={accountsPage}
-            width={effectiveInspectorWidth}
-            maximized={maximized}
-            onToggleMaximize={() => setMaximized((prev) => !prev)}
-            onClose={() => updateParam('task', null)}
-          />
+          <Suspense fallback={<span role="status">{t('common.loading')}</span>}>
+            <TaskDetailPane key={selectedTaskId} dispatch sheet={!showInspector}
+              taskId={selectedTaskId}
+              taskSummary={selectedTaskSummary}
+              agent={selectedTaskSummary?.project_id ? agentById.get(selectedTaskSummary.project_id) : undefined}
+              accountsPage={accountsPage}
+              width={effectiveInspectorWidth}
+              maximized={maximized}
+              onToggleMaximize={() => setMaximized((prev) => !prev)}
+              onClose={() => updateParam('task', null)}
+            />
+          </Suspense>
         </>
       ) : null}
     </div>

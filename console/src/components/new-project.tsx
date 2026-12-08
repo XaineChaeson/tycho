@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Details, Field, Mono, Problem } from '@/components/bits';
-import { CODE_SOURCE_HINT, SourceEditor } from '@/components/source-list';
+import { SourceEditor } from '@/components/source-list';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
 import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
@@ -66,7 +66,7 @@ function NewProjectForm({ onMade }: { onMade: (project: Project) => void }) {
           </datalist>
         ) : null}
       </Field>
-      <Field label={t('proj.new.codeLabel')} hint={t('proj.new.codeHint', { hint: CODE_SOURCE_HINT })}>
+      <Field label={t('proj.new.codeLabel')} hint={t('proj.new.codeHint', { hint: t('mach.source.hint') })}>
         <SourceEditor items={draft.sources} machines={machines} disabled={saving} onChange={(sources) => setDraft({ ...draft, sources })} />
       </Field>
       <Details id="new-project-more" title={t('proj.new.advanced')}>

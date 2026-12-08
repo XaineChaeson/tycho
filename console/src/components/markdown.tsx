@@ -2,7 +2,6 @@
 // Raw HTML in it is dropped, never rendered (no rehype-raw): it reaches the page as the
 // elements Markdown itself makes and nothing else. Tables, display math and code blocks each
 // scroll sideways on their own, so wide content never widens the page.
-import 'katex/dist/katex.min.css';
 import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { Download, FileText } from 'lucide-react';
 import { createContext, Fragment, isValidElement, lazy, Suspense, useContext, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
@@ -13,7 +12,6 @@ import ReactMarkdown, {
   type UrlTransform,
 } from 'react-markdown';
 import { Link, useInRouterContext } from 'react-router';
-import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { ArtifactFrame, ConversationImage, FilePlaceholder, MermaidBlock } from '@/components/artifact-preview';
@@ -28,14 +26,12 @@ import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { slugifyWikiHeading, splitWikiLinks, type WikiLinkSegment } from '@shared/wiki.ts';
 
-const LazyProjectFilePreview = lazy(() =>
-  import('@/components/file-preview').then((m) => ({ default: m.ProjectFilePreview })),
-);
+import { ProjectFilePreview } from './project-file-preview';
 
 type HastElement = NonNullable<ExtraProps['node']>;
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
-const REHYPE_PLUGINS = [rehypeKatex];
+const Formula = lazy(() => import('./katex-formula'));
 
 const SAME_ORIGIN_PROJECT_IMAGE = /^\/api\/projects\/[^/]+\/files\/[^/]+\/raw(?:\?|$)/;
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,/i;
@@ -220,7 +216,7 @@ function extractText(children: ReactNode): string {
   return '';
 }
 
-function getMermaidSource(node: HastElement | undefined): string | null {
+function fencedSource(node: HastElement | undefined, language: string): string | null {
   if (!node || node.children.length !== 1) return null;
   const child = node.children[0];
   if (!child || child.type !== 'element' || child.tagName !== 'code') return null;
@@ -230,7 +226,7 @@ function getMermaidSource(node: HastElement | undefined): string | null {
     : typeof rawClass === 'string'
       ? rawClass.split(/\s+/)
       : [];
-  if (!classes.includes('language-mermaid')) return null;
+  if (!classes.includes('language-' + language)) return null;
 
   let text = '';
   for (const part of child.children) {
@@ -333,15 +329,13 @@ function ProjectFileLinkView({
           </a>
         </span>
         {previewOpen ? (
-          <Suspense fallback={null}>
-            <LazyProjectFilePreview
-              projectId={projectId}
-              file={cached}
-              footer={<a className="text-xs text-[var(--fg-secondary)] underline" href={`#/agents/${encodeURIComponent(projectId)}/files?file=${encodeURIComponent(fileId)}`}>{t('v1.chat.artifactOpenFiles')}</a>}
-              onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus({ preventScroll: true }); }}
-              onOpenChange={(next) => { if (!next) setPreviewOpen(false); }}
-            />
-          </Suspense>
+          <ProjectFilePreview
+            projectId={projectId}
+            file={cached}
+            footer={<a className="text-xs text-[var(--fg-secondary)] underline" href={`#/agents/${encodeURIComponent(projectId)}/files?file=${encodeURIComponent(fileId)}`}>{t('v1.chat.artifactOpenFiles')}</a>}
+            onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus({ preventScroll: true }); }}
+            onOpenChange={(next) => { if (!next) setPreviewOpen(false); }}
+          />
         ) : null}
       </>
     );
@@ -451,6 +445,10 @@ function ContextualTaskLinkified({ children }: { children: ReactNode }) {
 
 function ContextualInlineCode({ children, ...props }: ComponentProps<'code'>) {
   const { taskMap } = useContext(MarkdownRenderContext);
+  if (props.className?.split(/\s+/).includes('math-inline')) {
+    const source = extractText(children);
+    return <Suspense fallback={<code>{source}</code>}><Formula source={source} /></Suspense>;
+  }
   return <InlineCode taskMap={taskMap} {...props}>{children}</InlineCode>;
 }
 
@@ -499,7 +497,9 @@ function ContextualAnchor({ node: _node, href, children, ...props }: ComponentPr
 }
 
 function ContextualPre({ node, children, ...props }: ComponentProps<'pre'> & ExtraProps) {
-  const mermaidSource = getMermaidSource(node);
+  const math = fencedSource(node, 'math');
+  if (math !== null) return <Suspense fallback={<pre>{math}</pre>}><Formula source={math} display /></Suspense>;
+  const mermaidSource = fencedSource(node, 'mermaid');
   if (mermaidSource !== null) {
     return <MermaidBlock code={mermaidSource} />;
   }
@@ -578,7 +578,6 @@ function MarkdownView({
       <div className={cn('prose', className)}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
           components={MARKDOWN_COMPONENTS}
           urlTransform={safeUrlTransform}
           skipHtml

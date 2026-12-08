@@ -118,6 +118,8 @@ export type LeadLocalAccess = 'readonly' | 'controller';
 export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {
+  paused_at?: string | null;
+  pause_epoch?: number;
   id: string;
   created_at: string;
   updated_at: string;
@@ -296,13 +298,8 @@ export interface TaskAssignment {
 
 export type AcceptanceHandoff = 'router_processing' | 'router_queued' | 'owner';
 
-export interface ProjectLeadBrief {
-  id: string;
-  name: string;
-  state: LeadState;
-  placement_mode: LeadPlacementMode;
-  active_tasks: number;
-}
+export type ProjectLeadBrief = Pick<ProjectLead, 'id' | 'name' | 'state' | 'placement_mode' | 'active_tasks' | 'paused_at'>
+  & Partial<Pick<ProjectLead, 'open_decisions'>>;
 
 export interface Task extends TaskSourceView {
   id: string;
@@ -852,6 +849,8 @@ export interface MachineExecutors {
 // itself last said was alive on it, and `reported_unknown` the rounds it holds whose
 // processes it could not read.
 export interface MachineNode {
+  isolation?: import('@shared/node-protocol.ts').NodeIsolationCapabilitiesReport | null;
+  isolation_trust?: import('@shared/node-protocol.ts').ParsedNodeTrustRecord | null;
   auto_update?: boolean | null;
   capabilities?: NodeCapabilities | null;
   service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;

@@ -14,7 +14,6 @@ import {
   V1Badge,
   V1Button,
   V1ConfirmDialog,
-  V1SectionLabel,
 } from '../primitives.tsx';
 import { isUncertainDelivery, parseOutboxPayload } from './inbox-model.ts';
 

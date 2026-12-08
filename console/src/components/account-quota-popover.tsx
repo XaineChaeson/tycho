@@ -6,8 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, remainingPercent, type LoginStatus } from '@shared/labels.ts';
-import { QUOTA_CRITICAL_PCT, QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
-import { loginName } from '@shared/logins.ts';
+import { QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import { formatTime } from '@shared/time.ts';
 import { latestQuota } from '@shared/usage.ts';
 import { Dot, Mono } from '@/components/bits';
@@ -15,14 +14,14 @@ import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveLogicalAccounts } from '@/lib/logical-accounts';
+import { providerLabelOf, resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
-import type { Account, AccountsAndMachines, LoginTelemetry, MachineLogin, PoolLoginView } from '@/lib/types';
+import type { AccountsAndMachines, LoginTelemetry, PoolLoginView } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type UsageFigure = LoginStatus['usage'][number];
 
-export function formatCompactTokens(tokens: number): string {
+function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
   if (tokens < 1_000) return String(Math.round(tokens));
   if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(1)}k`;
@@ -70,7 +69,7 @@ export function formatSpecialQuotaLabel(windowName: string): { label: string; va
   return null;
 }
 
-export interface QuotaLoginItem {
+interface QuotaLoginItem {
   id: string;
   key: string;
   kind: 'account' | 'machine' | 'group' | 'pool';
@@ -101,21 +100,6 @@ export interface QuotaLoginItem {
   fiveHour: UsageFigure | null;
   sevenDay: UsageFigure | null;
 }
-
-const PROVIDER_LABELS: Record<string, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  gemini: 'Gemini',
-  dsh: 'DSH',
-};
-
-export function formatProviderName(executor: string): string {
-  const key = executor.toLowerCase();
-  if (PROVIDER_LABELS[key]) return PROVIDER_LABELS[key]!;
-  return executor.length > 0 ? `${executor[0]!.toUpperCase()}${executor.slice(1)}` : executor;
-}
-
-export const remainingPct = remainingPercent;
 
 export function formatResetCountdown(iso: string | null | undefined, now: number = Date.now()): string | null {
   if (!iso) return null;
@@ -201,156 +185,15 @@ function summarizeWindows(usage: readonly UsageFigure[]): {
 
   let tightest = 100;
   for (const figure of pool) {
-    const rem = remainingPct(figure.used);
+    const rem = remainingPercent(figure.used);
     if (rem < tightest) tightest = rem;
   }
   return { fiveHour, sevenDay, tightestRemaining: tightest };
 }
 
-function buildAccountItem(
-  account: Account,
-  groupedUsage: ReadonlyMap<string, readonly UsageFigure[]>,
-  telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
-): QuotaLoginItem {
-  const status = account.status;
-  const usage = groupedUsage.get(account.id) ?? status?.usage ?? [];
-  const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(usage);
-  const needsRelogin = account.credential === 'missing'
-    || account.credential === 'rejected'
-    || status?.rejected === true;
-  const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
-  return {
-    id: account.id,
-    key: account.id,
-    kind: 'account',
-    name: account.name,
-    executor: account.executor,
-    providerLabel: formatProviderName(account.executor),
-    machine: null,
-    canRoute: Boolean(account.can_route),
-    status,
-    usage,
-    telemetry: telemetryMap?.[account.id] ?? null,
-    needsRelogin,
-    resting,
-    restUntil: status?.rest?.until ?? null,
-    tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
-    fiveHour,
-    sevenDay,
-  };
-}
-
-export function titleMentionsProvider(name: string, providerLabel: string, executor: string): boolean {
+function titleMentionsProvider(name: string, providerLabel: string, executor: string): boolean {
   const lower = name.toLowerCase();
   return lower.includes(providerLabel.toLowerCase()) || lower.includes(executor.toLowerCase());
-}
-
-function buildMachineLoginItem(
-  machineId: string,
-  login: MachineLogin,
-  telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
-  aliases?: Readonly<Record<string, string>>,
-  compactTitle = true,
-): QuotaLoginItem {
-  const status = login.status;
-  const usage = status?.usage ?? [];
-  const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(usage);
-  const needsRelogin = Boolean(login.refused)
-    || status?.rejected === true
-    || login.signed_in === false;
-  const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
-  const customAlias = login.display_name || (login.id ? aliases?.[login.id] : undefined);
-  const identity = login.account_label?.trim() || null;
-  const displayTitle = compactTitle
-    ? (customAlias ?? identity ?? machineId)
-    : (customAlias ?? (identity ? `${identity} · ${machineId}` : loginName(login.name)));
-  return {
-    id: login.id!,
-    key: `machine:${machineId}:${login.executor}`,
-    kind: 'machine',
-    name: displayTitle,
-    executor: login.executor,
-    providerLabel: formatProviderName(login.executor),
-    machine: machineId,
-    canRoute: Boolean(login.can_route),
-    status,
-    usage,
-    telemetry: login.id ? (telemetryMap?.[login.id] ?? null) : null,
-    needsRelogin,
-    resting,
-    restUntil: status?.rest?.until ?? null,
-    tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
-    fiveHour,
-    sevenDay,
-  };
-}
-
-function buildPoolLoginItem(
-  poolLogin: PoolLoginView,
-  groupedUsage: ReadonlyMap<string, readonly UsageFigure[]>,
-  telemetryMap: Readonly<Record<string, LoginTelemetry>> | undefined,
-  aliases?: Readonly<Record<string, string>>,
-): QuotaLoginItem {
-  const status = poolLogin.status;
-  const usage = groupedUsage.get(poolLogin.id) ?? status?.usage ?? [];
-  const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(usage);
-  const needsRelogin = status?.rejected === true
-    || (poolLogin.online_members > 0 && poolLogin.signed_in_members === 0);
-  const resting = !needsRelogin && (Boolean(status?.rest) || quotaUsedUp(usage));
-  const customAlias = aliases?.[poolLogin.id];
-  const identity = poolLogin.identity_mixed
-    ? translate('acct.pool.identityMixed')
-    : (poolLogin.account_label?.trim() || null);
-  const displayTitle = customAlias
-    ?? (identity ? `${poolLogin.pool_name} · ${identity}` : poolLogin.pool_name);
-  return {
-    id: poolLogin.id,
-    key: poolLogin.id,
-    kind: 'pool',
-    name: displayTitle,
-    executor: poolLogin.executor,
-    providerLabel: formatProviderName(poolLogin.executor),
-    machine: null,
-    pool: {
-      id: poolLogin.pool_id,
-      name: poolLogin.pool_name,
-      memberCount: poolLogin.member_count,
-      onlineMembers: poolLogin.online_members,
-      signedInMembers: poolLogin.signed_in_members,
-      accountLabel: poolLogin.account_label,
-      identityMixed: poolLogin.identity_mixed,
-    },
-    canRoute: false,
-    status,
-    usage,
-    telemetry: telemetryMap?.[poolLogin.id] ?? null,
-    needsRelogin,
-    resting,
-    restUntil: status?.rest?.until ?? null,
-    tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
-    fiveHour,
-    sevenDay,
-  };
-}
-
-export function collectIndividualQuotaLogins(data: AccountsAndMachines | undefined): QuotaLoginItem[] {
-  if (!data) return [];
-  const groupedUsage = resolveGroupedUsage(data);
-  const telemetryMap = data.login_telemetry;
-  const items: QuotaLoginItem[] = [];
-  for (const account of data.accounts ?? []) {
-    items.push(buildAccountItem(account, groupedUsage, telemetryMap));
-  }
-  for (const machine of data.machines ?? []) {
-    for (const login of machine.logins ?? []) {
-      if (!login.configured || login.id === null) continue;
-      items.push(buildMachineLoginItem(machine.id, login, telemetryMap, undefined, false));
-    }
-  }
-  for (const poolLogin of data.pool_logins ?? []) {
-    items.push(buildPoolLoginItem(poolLogin, groupedUsage, telemetryMap, data.login_aliases));
-  }
-  return items;
 }
 
 function collectQuotaLoginsFromBackendSummary(
@@ -412,7 +255,7 @@ function collectQuotaLoginsFromBackendSummary(
       kind,
       name: displayTitle,
       executor: acct.executor,
-      providerLabel: formatProviderName(acct.executor),
+      providerLabel: providerLabelOf(acct.executor),
       machine: singleMachine,
       ...(machineCount > 1 ? { machines: acct.covered_machines } : {}),
       ...(coverageChip ? { coverageChip } : {}),
@@ -437,7 +280,7 @@ function collectQuotaLoginsFromBackendSummary(
       needsRelogin,
       resting,
       restUntil: acct.rest_until,
-      tightestRemaining: resting && tightestRemaining === null ? 0 : tightestRemaining,
+      tightestRemaining,
       fiveHour,
       sevenDay,
     };
@@ -520,14 +363,14 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       needsRelogin: acct.needsRelogin,
       resting: acct.resting,
       restUntil: acct.restUntil,
-      tightestRemaining: acct.resting && tightestRemaining === null ? 0 : tightestRemaining,
+      tightestRemaining,
       fiveHour,
       sevenDay,
     };
   });
 }
 
-export function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone } {
+function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone } {
   if (item.needsRelogin) return { label: translate('acct.quota.badgeRelogin'), tone: 'failed' };
   if (item.resting) return { label: translate('acct.quota.badgeResting'), tone: 'waiting' };
   if (item.unavailable) return { label: translate('w3a.chat.unavailableLogin'), tone: 'ended' };
@@ -543,7 +386,7 @@ function barColorClass(remaining: number): string {
 
 function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
   const { t } = useI18n();
-  const rem = remainingPct(figure.used);
+  const rem = remainingPercent(figure.used);
   const countdown = formatResetCountdown(figure.resets_at);
   const exactReset = figure.resets_at ? t('acct.quota.resetsAt', { time: formatTime(figure.resets_at) }) : undefined;
   return (
@@ -551,7 +394,7 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
       <div className="flex items-center justify-between gap-2 text-2xs leading-4">
         <span className="font-mono text-muted-foreground">{label}</span>
         <span className="flex items-center gap-1.5 tabular-nums">
-          <span className={cn('font-medium', rem <= 10 ? 'text-destructive' : rem <= 20 ? 'text-waiting-foreground' : 'text-foreground')}>
+          <span className={cn('font-medium', quotaSeverityTone(rem) === 'failed' ? 'text-destructive' : quotaSeverityTone(rem) === 'waiting' ? 'text-waiting-foreground' : 'text-foreground')}>
             {t('acct.quota.remainingPct', { pct: rem })}
           </span>
           {countdown ? (
@@ -571,7 +414,7 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
   );
 }
 
-export function QuotaMiniBars({
+function QuotaMiniBars({
   item,
   compact = false,
   compactTelemetry = false,
@@ -668,8 +511,8 @@ export function QuotaMiniBars({
           {!parsed.isUnlimited ? (
             <span aria-hidden="true" className="block h-1 overflow-hidden rounded-full bg-muted">
               <span
-                className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(remainingPct(figure.used)))}
-                style={{ width: `${remainingPct(figure.used)}%` }}
+                className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(remainingPercent(figure.used)))}
+                style={{ width: `${remainingPercent(figure.used)}%` }}
               />
             </span>
           ) : null}
@@ -694,14 +537,12 @@ export function QuotaMiniBars({
   );
 }
 
-const SHORT_WINDOW_ALERT_PCT = QUOTA_LOW_PCT;
-
-export function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: '5h' | '7d' | null } | null {
-  const rem7d = item.sevenDay ? remainingPct(item.sevenDay.used) : null;
-  const rem5h = item.fiveHour ? remainingPct(item.fiveHour.used) : null;
+function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: '5h' | '7d' | null } | null {
+  const rem7d = item.sevenDay ? remainingPercent(item.sevenDay.used) : null;
+  const rem5h = item.fiveHour ? remainingPercent(item.fiveHour.used) : null;
 
   if (rem7d !== null && rem5h !== null) {
-    if (rem5h <= SHORT_WINDOW_ALERT_PCT && rem5h < rem7d) {
+    if (rem5h <= QUOTA_LOW_PCT && rem5h < rem7d) {
       return { remaining: rem5h, windowTag: '5h' };
     }
     return { remaining: rem7d, windowTag: '7d' };
@@ -731,7 +572,8 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
   const logins = useMemo(() => collectQuotaLogins(data), [data, locale]);
 
   const summary = useMemo(() => {
-    const byProvider = new Map<string, { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number; seenGroups: Set<string> }>();
+    type Provider = { label: string; quota: ReturnType<typeof selectPillQuota>; coolingWithoutReading: boolean; groups: Set<string> };
+    const byProvider = new Map<string, Provider>();
     const groupOfId = new Map<string, string>();
     (data?.login_groups ?? []).forEach((group, idx) => {
       for (const id of group) groupOfId.set(id, `lg:${idx}`);
@@ -741,35 +583,30 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
 
     for (const item of logins) {
       const pill = selectPillQuota(item);
-      if (item.needsRelogin || item.resting || item.tightestRemaining === 0) {
+      const severity = pill && quotaSeverityTone(pill.remaining);
+      if (item.needsRelogin || severity === 'failed') {
         hasCritical = true;
-      } else if (pill !== null && pill.remaining <= SHORT_WINDOW_ALERT_PCT) {
+      } else if (item.resting || severity === 'waiting') {
         hasLow = true;
       }
 
-      if (pill !== null) {
-        const key = item.executor.toLowerCase();
-        const groupId = groupOfId.get(item.id) ?? item.key;
-        const prev = byProvider.get(key);
-        if (!prev) {
-          byProvider.set(key, { label: item.providerLabel, remaining: pill.remaining, windowTag: pill.windowTag, count: 1, seenGroups: new Set([groupId]) });
-        } else {
-          if (!prev.seenGroups.has(groupId)) {
-            prev.seenGroups.add(groupId);
-            prev.count += 1;
-          }
-          if (pill.remaining < prev.remaining) {
-            prev.remaining = pill.remaining;
-            prev.windowTag = pill.windowTag;
-          }
-        }
-      }
+      if (!pill && !item.resting) continue;
+      const key = item.executor.toLowerCase();
+      const groupId = groupOfId.get(item.id) ?? item.key;
+      const provider = byProvider.get(key) ?? {
+        label: item.providerLabel, quota: null, coolingWithoutReading: false, groups: new Set<string>(),
+      };
+      provider.groups.add(groupId);
+      if (pill && (!provider.quota || pill.remaining < provider.quota.remaining)) provider.quota = pill;
+      if (!pill && item.resting) provider.coolingWithoutReading = true;
+      byProvider.set(key, provider);
     }
 
     const providers = [...byProvider.values()];
-    const formatEntry = (p: { label: string; remaining: number; windowTag: '5h' | '7d' | null; count: number }): string => {
-      const head = p.count > 1 ? `${p.label}(${p.count})` : p.label;
-      return p.windowTag ? `${head} ${p.windowTag} ${p.remaining}%` : `${head} ${p.remaining}%`;
+    const formatEntry = (p: Provider): string => {
+      const head = p.groups.size > 1 ? `${p.label}(${p.groups.size})` : p.label;
+      return [head, p.quota?.windowTag, p.quota && `${p.quota.remaining}%`,
+        p.coolingWithoutReading && t('acct.quota.badgeResting')].filter(Boolean).join(' ');
     };
     const text = providers.length > 0
       ? providers.slice(0, 2).map(formatEntry).join(' · ')
