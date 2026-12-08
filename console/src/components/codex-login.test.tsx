@@ -89,14 +89,13 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '账号' });
-  await p.user.click(await screen.findByRole('button', { name: '选择账号 codex-sub' }));
-  const oauthCard = await screen.findByRole('region', { name: 'codex-sub' });
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  const oauthCard = await screen.findByRole('row', { name: /codex-sub/ });
   // OAuth Codex account shows "重新登录", while API-key Codex account does not.
   expect(within(oauthCard).getByRole('button', { name: '重新登录' })).toBeEnabled();
-  await p.user.click(screen.getByRole('button', { name: '选择账号 codex-key' }));
-  const keyCard = await screen.findByRole('region', { name: 'codex-key' });
+  const keyCard = await screen.findByRole('row', { name: /codex-key/ });
   expect(within(keyCard).queryByRole('button', { name: '重新登录' })).toBeNull();
+  expect(within(keyCard).getByRole('button', { name: '更换 API 密钥' })).toBeEnabled();
 
   // Add new Codex account via Host device-code flow.
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
@@ -140,8 +139,7 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
   });
 
   // Trigger relogin on existing OAuth Codex account.
-  await p.user.click(screen.getByRole('button', { name: '选择账号 codex-sub' }));
-  const oauthCardAgain = await screen.findByRole('region', { name: 'codex-sub' });
+  const oauthCardAgain = await screen.findByRole('row', { name: /codex-sub/ });
   await p.user.click(within(oauthCardAgain).getByRole('button', { name: '重新登录' }));
   await within(dialog()).findByText(/新令牌已经换上/);
   expect(state.relogins).toEqual([{ account: 'cx-oauth', mode: 'relogin' }]);
@@ -175,8 +173,8 @@ test('Gemini 支持在添加账号窗口填 GEMINI_API_KEY 建全机通用账号
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '账号' });
-  await screen.findByRole('region', { name: 'gpu' });
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('row', { name: /gpu/ });
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
   await p.user.click(within(dialog()).getByRole('radio', { name: /^gemini/ }));
   await p.user.click(within(dialog()).getByRole('button', { name: '下一步' }));
@@ -229,7 +227,7 @@ test('桌面端进入 Codex 等待授权时自动调用 window.open 打开验证
       return undefined;
     });
 
-    await screen.findByRole('heading', { level: 1, name: '账号' });
+    await screen.findByRole('heading', { level: 1, name: '算力与模型' });
     await p.user.click(await screen.findByRole('button', { name: '添加账号' }));
     await p.user.click(within(dialog()).getByRole('radio', { name: /^codex/ }));
     await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));

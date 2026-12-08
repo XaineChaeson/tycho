@@ -124,7 +124,7 @@ export function NewProjectDialog({
               void client.invalidateQueries({ queryKey: projectsQuery.queryKey });
               onOpenChange(false);
               if (onCreated) onCreated(project);
-              else void navigate(`/projects/${encodeURIComponent(project.id)}`);
+              else void navigate(`/agents/${encodeURIComponent(project.id)}/chat`);
             }}
           />
         </DialogContent>

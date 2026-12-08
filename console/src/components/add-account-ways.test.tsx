@@ -63,8 +63,8 @@ async function page(handler: (call: Call) => unknown = () => undefined) {
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
-  await screen.findByRole('heading', { level: 1, name: '账号' });
-  await screen.findByRole('region', { name: 'gpu' });
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('row', { name: /gpu/ });
   return p;
 }
 
@@ -206,15 +206,19 @@ async function machinesPage(handler: (call: Call) => unknown = () => undefined) 
     if (call.method === 'GET' && call.path === '/api/node/joins') return { protocol: 1, joins: [] };
     return handler(call);
   });
-  await screen.findByRole('heading', { level: 1, name: '机器' });
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
   return p;
 }
 
 async function openMachineSignIn(p: Awaited<ReturnType<typeof machinesPage>>): Promise<void> {
-  await p.user.click(await screen.findByRole('button', { name: '选择机器 b1' }));
-  const b1 = await screen.findByRole('region', { name: '机器 b1' });
-  const row = within(b1).getByRole('group', { name: /^b1 上的 codex/ });
-  await p.user.click(within(row).getByRole('button', { name: '重新登录' }));
+  const b1 = await waitFor(() => {
+    const el = document.querySelector('[data-machine-id="b1"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  const execWrap = b1.querySelector('[data-machine-exec="codex"]') as HTMLElement;
+  expect(execWrap).not.toBeNull();
+  await p.user.click(within(execWrap).getByRole('button', { name: /登录|重新登录/ }));
 }
 
 test('机器页上的 Codex 单机登录：网址在新标签页打开、用户码完整可复制；登录好后档位存到那台机器上', async () => {
@@ -337,8 +341,12 @@ test('离线机器上的执行器不开启单机重登流程', async () => {
     if (call.method === 'GET' && call.path === '/api/machines') return { machines: [offlineB1], invites: [] };
     return undefined;
   });
-  const b1 = await screen.findByRole('region', { name: '机器 b1' });
-  await p.user.click(within(b1).getByRole('button', { name: '重新登录' }));
+  const b1 = await waitFor(() => {
+    const el = document.querySelector('[data-machine-id="b1"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  await p.user.click(within(b1).getByRole('button', { name: /登录|重新登录/ }));
   expect(dialog()).toHaveTextContent('这台机器没有在线，或没有报告可用的 codex');
   expect(within(dialog()).getByRole('button', { name: '开始登录' })).toBeDisabled();
 });
@@ -357,8 +365,7 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
     if (call.method === 'PUT' && call.path === '/api/accounts/d1') { saved.push(call); return { account: LINE_ACCOUNT, created: false }; }
     return undefined;
   });
-  await p.user.click(await screen.findByRole('button', { name: '选择账号 gw' }));
-  const card = await screen.findByRole('region', { name: 'gw' });
+  const card = await screen.findByRole('row', { name: /gw/ });
   expect(card).toHaveTextContent('自定义线路 · http://10.0.0.8:53000/v1');
   await p.user.click(within(card).getByRole('button', { name: '修改' }));
   const drawer = await screen.findByRole('dialog', { name: '修改 gw' });

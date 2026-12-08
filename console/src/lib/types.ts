@@ -930,6 +930,37 @@ export interface UnfinishedTaskRef {
   project_id?: string | null;
 }
 
+export type PoolProviderStatus = 'unconfigured' | 'invalid_binding' | 'unsupported_kind' | 'ready';
+
+export interface PoolProviderCapabilities {
+  wake: boolean;
+  sleep: boolean;
+  destroy: boolean;
+  idempotentOps: boolean;
+  authoritativeStatus: boolean;
+}
+
+export interface PoolProviderDiagnosticView {
+  status: PoolProviderStatus;
+  configured: boolean;
+  supported: boolean;
+  kind: string | null;
+  has_secret: boolean;
+  config_keys: string[];
+  capabilities: PoolProviderCapabilities | null;
+  reason: string | null;
+}
+
+export interface PoolComputeSummaryView {
+  instances: number;
+  active: number;
+  parked: number;
+  destroyed: number;
+  unknown: number;
+  needs_verification: number;
+  open_operations: number;
+}
+
 export interface NodePool {
   id: string;
   name: string;
@@ -950,6 +981,8 @@ export interface NodePool {
   idle_nodes: number;
   busy_nodes: number;
   queued_tasks: number;
+  provider?: PoolProviderDiagnosticView;
+  compute?: PoolComputeSummaryView;
 }
 
 // A machine joined by its own client and comes back by itself (docs/design/nodes.md §1.1).

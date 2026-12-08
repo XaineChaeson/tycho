@@ -1,7 +1,7 @@
 // A successful HTTP status with HTML or a broken JSON body is not an empty API
 // object: keeping it as data crashes Home and hides the actual failed read.
 // An HTML upload refusal needs a size-limit hint, while the Host can give an exact reason.
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { Component, StrictMode, type ReactNode } from 'react';
 import { expect, test, vi } from 'vitest';
 import { getActiveLocale, setActiveLocale } from '@shared/i18n.ts';
@@ -32,14 +32,13 @@ test('a malformed overview response stays a visible read error inside the consol
     : normal(path, init));
   render(<StrictMode><RenderFailure><App /></RenderFailure></StrictMode>);
   expect(await screen.findByText(/服务返回的数据无法读取/)).toBeInTheDocument();
-  expect(screen.getByRole('heading', { level: 1, name: '总览' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1, name: '派发态势' })).toBeInTheDocument();
   expect(screen.queryByText(/ROOT_RENDER_ERROR/)).toBeNull();
-  const header = screen.getByRole('heading', { level: 1, name: '总览' });
+  const header = screen.getByRole('heading', { level: 1, name: '派发态势' });
   broken = false;
   await act(async () => { for (const source of sources) source.emit('changed', {}); });
-  expect(await screen.findByRole('article')).toBeInTheDocument();
-  expect(screen.getByRole('heading', { level: 1, name: '总览' })).toBe(header);
-  expect(screen.queryByText(/服务返回的数据无法读取|ROOT_RENDER_ERROR/)).toBeNull();
+  await waitFor(() => expect(screen.queryByText(/服务返回的数据无法读取|ROOT_RENDER_ERROR/)).toBeNull());
+  expect(screen.getByRole('heading', { level: 1, name: '派发态势' })).toBe(header);
 });
 
 test('an HTTP refusal still reports the server reason, and non-JSON errors keep their HTTP status', async () => {

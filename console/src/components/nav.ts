@@ -1,7 +1,5 @@
-// The console's places, in the order the owner most often goes to them: what waits and
-// what moves first, then what is set up once and looked at now and then. The side column
-// and the palette both read this list; a project is a place too, and is listed by name.
-import { BookOpen, ChartColumn, History, Inbox, KeyRound, Radio, Scale, Server, Settings, Sparkles, type LucideIcon } from 'lucide-react';
+// Canonical Console v1.0 navigation destinations for the Ctrl+K command palette.
+import { Activity, BookOpen, Cpu, Inbox, Radio, Server, Settings, SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import { t } from '@shared/i18n.ts';
 import type { MessageKey } from '@/lib/i18n';
 
@@ -19,24 +17,18 @@ function place(to: string, titleKey: MessageKey, icon: LucideIcon): Place {
 }
 
 export const WORK_PLACES: readonly Place[] = [
-  place('/', 'nav.overview', Inbox),
-  place('/decisions', 'nav.decisions', Scale),
-  place('/usage', 'nav.usage', ChartColumn),
+  place('/dispatch', 'v1.shell.navDispatch', Activity),
+  place('/inbox', 'v1.shell.navInbox', Inbox),
+  place('/wiki', 'v1.shell.navWiki', BookOpen),
+  place('/compute', 'v1.shell.navCompute', Cpu),
+  place('/system', 'v1.shell.navSystem', Settings),
 ];
 
 export const SETUP_PLACES: readonly Place[] = [
-  place('/wiki', 'nav.wiki', BookOpen),
-  place('/skills', 'nav.skills', Sparkles),
-  place('/accounts', 'nav.accounts', KeyRound),
-  place('/machines', 'nav.machines', Server),
-  place('/inbound', 'nav.inbound', Radio),
-  place('/settings', 'nav.settings', Settings),
+  place('/compute?tab=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
+  place('/compute?tab=machines', 'v1b3.compute.tabMachines', Server),
+  place('/system/channels', 'v1b3.system.tabChannels', Radio),
+  place('/system/settings', 'v1b3.system.tabSettings', Settings),
 ];
 
-// Secondary destinations omitted from the persistent sidebar to keep top-level nav compact,
-// while remaining 1 keystroke away in the Ctrl+K command palette.
-export const SECONDARY_PLACES: readonly Place[] = [
-  place('/work?show=ended', 'core.palette.endedWorkHistory', History),
-];
-
-export const PLACES: readonly Place[] = [...WORK_PLACES, ...SECONDARY_PLACES, ...SETUP_PLACES];
+export const PLACES: readonly Place[] = [...WORK_PLACES, ...SETUP_PLACES];

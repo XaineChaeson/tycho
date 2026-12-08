@@ -68,24 +68,24 @@ test('history is exempt only at its declared location, with balanced markers', (
   }
 });
 
-test('Console URLs match implemented routes and project tabs, including required parameters', () => {
-  const routes = ['/', '/projects/:id/:tab?', '/work', '/task/:id'];
-  const tabs = ['collaboration', 'settings'];
+test('Console URLs match implemented routes and agent tabs, including required parameters', () => {
+  const routes = ['/', '/dispatch', '/agents/:id/:tab?', '/projects/:id/*', '/task/:id'];
+  const tabs = ['chat', 'work', 'files', 'wiki', 'settings'];
   const check = (value: string) => checkRoutes('README.md', value, routes, tabs);
-  for (const line of ['`/work?show=ended`', '[project](#/projects/123/collaboration)', '`/api/tasks`', '`/task/:id`']) assert.deepEqual(check(line), []);
-  for (const line of ['`/task`', '[x](#/missing)', '`/roles`', '`/projects/a/budget`', '[x](#/api/tasks)']) assert.ok(check(line).length, line);
+  for (const line of ['`/dispatch?status=running`', '[agent](#/agents/123/files)', '[project](#/projects/123/collaboration)', '`/api/tasks`', '`/task/:id`']) assert.deepEqual(check(line), []);
+  for (const line of ['`/task`', '[x](#/missing)', '`/roles`', '`/agents/a/budget`', '`/projects/a/budget`', '[x](#/api/tasks)']) assert.ok(check(line).length, line);
 });
 
 test('each public change surface requires both READMEs and an applicable live Pages source', () => {
   const roots = ['README.md', 'README.zh-CN.md'];
-  for (const [code, doc] of [['console/src/components/shell.tsx', 'docs/clients.md'],
+  for (const [code, doc] of [['console/src/v1/shell.tsx', 'docs/clients.md'],
     ['service/library.ts', 'docs/guide/knowledge-and-skills.md'], ['install/install.sh', 'docs/guide/quickstart.md']]) {
     assert.ok(checkChangedSurfaces([code!, ...roots]).length);
     assert.ok(checkChangedSurfaces([code!, roots[0]!, doc!]).length);
     assert.deepEqual(checkChangedSurfaces([code!, ...roots, doc!]), []);
     assert.ok(checkChangedSurfaces([code!, ...roots, doc!], [...roots]).length);
   }
-  assert.deepEqual(checkChangedSurfaces(['console/src/components/shell.test.tsx', 'tests/ledger.test.ts']), []);
+  assert.deepEqual(checkChangedSurfaces(['console/src/v1/__tests__/shell.test.tsx', 'tests/ledger.test.ts']), []);
   assert.ok(checkChangedSurfaces(['service/library.ts', 'install/install.sh', ...roots, 'docs/guide/knowledge-and-skills.md']).length);
 });
 

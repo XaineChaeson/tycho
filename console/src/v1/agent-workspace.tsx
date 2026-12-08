@@ -83,11 +83,11 @@ export function V1AgentWorkspace() {
 
   const encodedId = encodeURIComponent(id);
   const tabs = [
-    { to: `/v1/agents/${encodedId}/chat`, label: t('v1.project.tabChat') },
-    { to: `/v1/agents/${encodedId}/work`, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
-    { to: `/v1/agents/${encodedId}/files`, label: t('v1.project.tabFiles') },
-    { to: `/v1/agents/${encodedId}/wiki`, label: t('v1.project.tabWiki') },
-    { to: `/v1/agents/${encodedId}/settings`, label: t('v1.project.tabSettings') },
+    { to: `/agents/${encodedId}/chat`, label: t('v1.project.tabChat') },
+    { to: `/agents/${encodedId}/work`, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
+    { to: `/agents/${encodedId}/files`, label: t('v1.project.tabFiles') },
+    { to: `/agents/${encodedId}/wiki`, label: t('v1.project.tabWiki') },
+    { to: `/agents/${encodedId}/settings`, label: t('v1.project.tabSettings') },
   ];
 
   const missing = !isPending && projects !== undefined && !agent;
@@ -168,7 +168,7 @@ export function V1AgentWorkspace() {
             title={t('v1.shell.projectNotFound')}
             action={(
               <Link
-                to="/v1/dispatch"
+                to="/dispatch"
                 className="inline-flex h-7 items-center rounded-[var(--radius-v1-sm)] bg-[var(--cta-bg)] px-3 text-xs font-medium text-[var(--cta-fg)] no-underline hover:bg-[var(--cta-hover)]"
               >
                 {t('v1.shell.backToDispatch')}

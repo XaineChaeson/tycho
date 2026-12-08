@@ -27,16 +27,16 @@ test('the palette offers the host skills directory and opens one on the skills p
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '总览' });
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
-  expect(within(palette).getByText('技能')).toBeInTheDocument();
+  expect(await within(palette).findByText('技能')).toBeInTheDocument();
 
   const option = await within(palette).findByRole('option', { name: /部署到机器/ });
   expect(within(palette).getByRole('option', { name: /从库里带来的/ })).toBeInTheDocument();
   expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
   await user.click(option);
-  await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
+  await waitFor(() => expect(window.location.hash).toBe('#/wiki?skill=deploy'));
 });
 
 test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /task/:id', async () => {
@@ -55,7 +55,7 @@ test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '总览' });
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
 
@@ -64,7 +64,7 @@ test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /
   const option = await within(palette).findByRole('option', { name: /独立审阅：支付回调验签/ });
   expect(option).toHaveTextContent('支付模块重构');
   await user.click(option);
-  await waitFor(() => expect(window.location.hash).toBe('#/task/c1'));
+  await waitFor(() => expect(window.location.hash).toBe('#/dispatch?task=c1'));
 });
 
 test('priority-sorts tasks on open, freezes order across SSE updates while open, and supports Alt+1..6 quick jump', async () => {
@@ -80,7 +80,7 @@ test('priority-sorts tasks on open, freezes order across SSE updates while open,
     return undefined;
   });
 
-  await screen.findByRole('heading', { level: 1, name: '总览' });
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
 
@@ -122,11 +122,11 @@ test('priority-sorts tasks on open, freezes order across SSE updates while open,
 
   // Alt+2 jumps directly to the 2nd task (w-ready) when search is empty
   fireEvent.keyDown(window, { key: '2', code: 'Digit2', altKey: true });
-  await waitFor(() => expect(window.location.hash).toBe('#/work/w-ready'));
+  await waitFor(() => expect(window.location.hash).toBe('#/dispatch?task=w-ready'));
 
   // Contextual quick action: 查看账号与额度
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const reopened = await screen.findByRole('dialog', { name: '搜索或跳转' });
   await user.click(within(reopened).getByRole('option', { name: '查看账号与额度' }));
-  await waitFor(() => expect(window.location.hash).toBe('#/accounts'));
+  await waitFor(() => expect(window.location.hash).toBe('#/compute'));
 });

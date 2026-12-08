@@ -404,7 +404,7 @@ export default function V1AgentChatPage() {
               })}
             </div>
             <Link
-              to="/v1/inbox"
+              to="/inbox"
               className="text-[11px] font-medium text-[var(--fg-primary)] no-underline hover:underline"
             >
               {t('v1.chat.pinnedDecisionsInbox')}
@@ -526,7 +526,7 @@ export default function V1AgentChatPage() {
                       <span>{t('v1.chat.routerRestartBtn')}</span>
                     </V1Button>
                     <Link
-                      to={`/v1/agents/${encodeURIComponent(agentId)}/settings`}
+                      to={`/agents/${encodeURIComponent(agentId)}/settings`}
                       className="text-[11px] font-medium text-[var(--fg-primary)] no-underline hover:underline"
                     >
                       {t('v1.chat.routerSettingsLink')}

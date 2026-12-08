@@ -74,18 +74,18 @@ function v1ReferencePath(ref: ComposerReference, agentId: string): string | null
   switch (ref.kind) {
     case 'skill':
       return ref.origin === 'directory' && ref.slug !== null
-        ? `/v1/system/skills?skill=${encodeURIComponent(ref.slug)}`
+        ? `/wiki?skill=${encodeURIComponent(ref.slug)}`
         : null;
     case 'knowledge':
       return null;
     case 'wiki':
       return wikiPagePath(ref.vault_id, ref.page_id, ref.commit);
     case 'task':
-      return `/v1/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(ref.id)}`;
+      return `/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(ref.id)}`;
     case 'machine':
-      return `/v1/compute?machine=${encodeURIComponent(ref.id)}`;
+      return `/compute?tab=machines&machine=${encodeURIComponent(ref.id)}`;
     case 'pool':
-      return `/v1/compute?pool=${encodeURIComponent(ref.id)}`;
+      return `/compute?tab=machines&pool=${encodeURIComponent(ref.id)}`;
   }
 }
 
@@ -111,7 +111,7 @@ function EmbeddedArtifactCard({
 }) {
   const { t } = useI18n();
   const [inlineOpen, setInlineOpen] = useState(file.kind === 'artifact');
-  const filesUrl = `/v1/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`;
+  const filesUrl = `/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`;
   const downloadUrl = projectFileRawUrl(agentId, file.id, true);
 
   return (
@@ -216,7 +216,7 @@ function ReplyAttachmentsBlock({
           {others.map((file) => (
             <Link
               key={file.id}
-              to={`/v1/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
+              to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
               className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
               title={`${file.name} · ${t('v1.chat.artifactOpenFiles')}`}
             >
@@ -334,7 +334,7 @@ export function V1MessageItem({
                 ) : (
                   <Link
                     key={file.id}
-                    to={`/v1/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
+                    to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`}
                     className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--fg-primary)] no-underline hover:bg-[var(--bg-hover)]"
                   >
                     <Paperclip className="size-3 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
@@ -476,7 +476,7 @@ export function V1MessageItem({
             return (
               <Link
                 key={cap.id}
-                to={`/v1/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(cap.id)}`}
+                to={`/agents/${encodeURIComponent(agentId)}/work?task=${encodeURIComponent(cap.id)}`}
                 className="block no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
               >
                 {inner}
@@ -520,7 +520,7 @@ export function V1MessageItem({
                 </V1Badge>
               ) : null}
               <Link
-                to={`/v1/agents/${encodeURIComponent(meta.from_project_id)}/chat`}
+                to={`/agents/${encodeURIComponent(meta.from_project_id)}/chat`}
                 className="ml-auto inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
               >
                 <span>{t('v1.chat.crossAgentOpen')}</span>
@@ -565,7 +565,7 @@ export function V1MessageItem({
                 {t(status === 'processed' ? 'proj.msgReply.statusProcessed' : status === 'rejected' ? 'proj.msgReply.statusRejected' : 'proj.msgReply.statusUnverified')}
               </V1Badge>
               <Link
-                to={`/v1/agents/${encodeURIComponent(meta.from_project_id)}/chat`}
+                to={`/agents/${encodeURIComponent(meta.from_project_id)}/chat`}
                 className="ml-auto inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
               >
                 <span>{t('v1.chat.crossAgentOpen')}</span>

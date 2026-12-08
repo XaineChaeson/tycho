@@ -25,6 +25,9 @@ export interface LiveStripMetrics {
   outboxGivenUp: number;
   offlineMachines: number;
   launchingRuns: number;
+  poolParked?: number;
+  poolOpenOps?: number;
+  poolNeedsVerify?: number;
 }
 
 interface AnomalyItem {
@@ -65,7 +68,7 @@ export function DispatchInlineMetrics({
       key: 'relogin',
       label: t('v1.dispatch.anomalyRelogin', { count: metrics.reloginAccounts }),
       tone: 'failed',
-      to: '/v1/compute',
+      to: '/compute',
     });
   }
   if (metrics.degraded) {
@@ -80,7 +83,7 @@ export function DispatchInlineMetrics({
       key: 'paused',
       label: t('v1.dispatch.anomalyPaused'),
       tone: 'waiting',
-      to: '/v1/system',
+      to: '/system',
     });
   }
   if (metrics.outboxUnknown > 0) {
@@ -88,14 +91,14 @@ export function DispatchInlineMetrics({
       key: 'outbox_unknown',
       label: t('v1.dispatch.anomalyOutboxUnknown', { count: metrics.outboxUnknown }),
       tone: 'waiting',
-      to: '/v1/inbox?filter=outbox',
+      to: '/inbox?filter=outbox',
     });
   } else if (metrics.outboxGivenUp > 0) {
     anomalies.push({
       key: 'outbox_failed',
       label: t('v1.dispatch.anomalyOutboxFailed', { count: metrics.outboxGivenUp }),
       tone: 'failed',
-      to: '/v1/inbox?filter=outbox',
+      to: '/inbox?filter=outbox',
     });
   }
   if (metrics.pausedAgents > 0) {
@@ -113,12 +116,20 @@ export function DispatchInlineMetrics({
       filter: 'verify',
     });
   }
+  if ((metrics.poolNeedsVerify ?? 0) > 0) {
+    anomalies.push({
+      key: 'pool_verify',
+      label: t('v1.dispatch.anomalyPoolVerify', { count: metrics.poolNeedsVerify ?? 0 }),
+      tone: 'waiting',
+      to: '/compute?tab=machines',
+    });
+  }
   if (metrics.offlineMachines > 0) {
     anomalies.push({
       key: 'offline',
       label: t('v1.dispatch.anomalyOffline', { count: metrics.offlineMachines }),
       tone: 'neutral',
-      to: '/v1/compute?tab=machines',
+      to: '/compute?tab=machines',
     });
   }
   if (metrics.launchingRuns > 0) {
@@ -212,13 +223,32 @@ export function DispatchInlineMetrics({
       <span aria-hidden="true" className="text-[var(--fg-faint)]">·</span>
 
       <Link
-        to="/v1/compute?tab=machines"
+        to="/compute?tab=machines"
         className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-xs text-[var(--fg-secondary)] no-underline whitespace-nowrap transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
       >
         <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">
           {metrics.onlineMachines}/{metrics.totalMachines}
         </span>
         <span>{t('v1.dispatch.stripMachines')}</span>
+        {((metrics.poolParked ?? 0) > 0 || (metrics.poolOpenOps ?? 0) > 0 || (metrics.poolNeedsVerify ?? 0) > 0) ? (
+          <span
+            data-dispatch-metric="pool-state"
+            className="hidden items-center gap-1 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums wide:inline-flex"
+          >
+            <span aria-hidden="true">·</span>
+            {(metrics.poolParked ?? 0) > 0 ? (
+              <span>{t('v1.dispatch.stripPoolParked', { count: metrics.poolParked ?? 0 })}</span>
+            ) : null}
+            {(metrics.poolOpenOps ?? 0) > 0 ? (
+              <span>{t('v1.dispatch.stripPoolTransitioning', { count: metrics.poolOpenOps ?? 0 })}</span>
+            ) : null}
+            {(metrics.poolNeedsVerify ?? 0) > 0 ? (
+              <span className="text-[var(--state-waiting)]">
+                {t('v1.dispatch.stripPoolVerify', { count: metrics.poolNeedsVerify ?? 0 })}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
       </Link>
 
       {/* At most ONE restrained anomaly pill, strictly omitted when healthy */}

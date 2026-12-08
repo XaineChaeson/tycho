@@ -58,16 +58,15 @@ describe('hot-pluggable internationalization engine', () => {
       return undefined;
     });
 
-    expect(await screen.findByRole('link', { name: '总览' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '派发态势' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('zh-CN');
 
     await user.click(screen.getByRole('button', { name: /切换语言|Switch language/ }));
-    await user.click(await screen.findByRole('menuitem', { name: /English/ }));
 
-    expect(await screen.findByRole('link', { name: 'Overview' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Accounts' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Machines' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Dispatch' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Inbox' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Compute & Models' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'System' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('en');
     expect(localStorage.getItem('tycho.locale')).toBe('en');
 
@@ -95,7 +94,7 @@ describe('hot-pluggable internationalization engine', () => {
       return undefined;
     });
 
-    expect(await screen.findByRole('link', { name: 'Overview' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Dispatch' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('en');
   });
 });

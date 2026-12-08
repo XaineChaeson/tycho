@@ -54,9 +54,8 @@ async function page({ supported = true, gate }: { supported?: boolean; gate?: Pr
     if (call.path.endsWith('/save')) { at.login = { ...at.login, saved: true }; return { login: at.login, account: { ...GPU, id: at.login.account } }; }
     return undefined;
   });
-  await screen.findByRole('heading', { level: 1, name: '账号' });
-  // The page's name is in its bar from the start; its accounts are there once they are read.
-  await screen.findByRole('region', { name: 'gpu' });
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  await screen.findByRole('row', { name: /gpu/ });
   const move = (over: Partial<LoginView>): void => { at.login = { ...at.login, ...over }; };
   return { ...p, at, move };
 }
@@ -190,7 +189,7 @@ test('关窗口就是取消；失败只说固定原因，重新授权开一次�
 
 test('已有的 Claude 账号有“重新登录”，打开就开始，成功后说新令牌已换上', async () => {
   const p = await page();
-  const card = screen.getByRole('region', { name: 'gpu' });
+  const card = screen.getByRole('row', { name: /gpu/ });
   await p.user.click(within(card).getByRole('button', { name: '重新登录' }));
   expect(within(dialog()).getByRole('heading', { name: '重新登录 gpu' })).toBeInTheDocument();
   await waitFor(() => expect(changes(p)[0]).toMatchObject({ path: LOGINS, body: { account: 'gpu', mode: 'relogin' } }));
@@ -217,7 +216,7 @@ test('开始的答复还没回来就关窗口：答复一到就取消这一次�
 test('自动开始的重新登录，答复还没回来就关窗口：答复一到就取消', async () => {
   const gate = deferred();
   const p = await page({ gate: gate.promise });
-  await p.user.click(within(screen.getByRole('region', { name: 'gpu' })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
   await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
   await p.user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -227,7 +226,7 @@ test('自动开始的重新登录，答复还没回来就关窗口：答复一�
 
 test('交换中关窗口：取消这一次', async () => {
   const p = await page();
-  await p.user.click(within(screen.getByRole('region', { name: 'gpu' })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await p.user.type(await within(dialog()).findByLabelText('授权码', {}, { timeout: 3000 }), 'c#s');
   await p.user.click(within(dialog()).getByRole('button', { name: '提交授权码' }));
@@ -240,7 +239,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
   test(`开始答复迟到，期间${how}：仍取消服务端会话`, async () => {
     const gate = deferred();
     const p = await page({ gate: gate.promise });
-    await p.user.click(within(screen.getByRole('region', { name: 'gpu' })).getByRole('button', { name: '重新登录' }));
+    await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
     await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
     if (how === '组件卸载') p.unmount();
     else {
@@ -255,7 +254,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
 
 test('已拿到会话后组件卸载：取消正在进行的登录', async () => {
   const p = await page();
-  await p.user.click(within(screen.getByRole('region', { name: 'gpu' })).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await within(dialog()).findByRole('link', { name: '前往 Claude 授权' }, { timeout: 3000 });
   p.unmount();
@@ -275,7 +274,7 @@ test('等填档位时仍在问：服务到时限作废了令牌，页面如实�
 
 test('主机不支持时：官方页面授权选不了并说明原因，没有别的方式就走不下去；重新登录不可用', async () => {
   const p = await page({ supported: false });
-  expect(within(screen.getByRole('region', { name: 'gpu' })).getByRole('button', { name: '重新登录' })).toBeDisabled();
+  expect(within(screen.getByRole('row', { name: /gpu/ })).getByRole('button', { name: '重新登录' })).toBeDisabled();
   await p.user.click(screen.getByRole('button', { name: '添加账号' }));
   const official = within(dialog()).getByRole('radio', { name: /^在官方页面授权/ });
   expect(official).toBeDisabled();

@@ -263,7 +263,7 @@
   "mach.source.browse": "浏览",
   "mach.source.missingMachine": "这一项还没选机器：选一台，活才知道派到哪儿。",
   "mach.source.goneMachine": "这一项记的机器不在了：选一台机器。",
-  "mach.source.empty": "未配置代码来源：该项目的任务将在空白工作目录中执行。",
+  "mach.source.empty": "未配置代码来源：该智能体的任务将在空白工作目录中执行。",
   "mach.source.addRepo": "加一个仓库",
   "mach.source.addFolder": "加一个机器上的文件夹",
   "mach.cli.expandJobs": "展开其余 {count} 条（共 {total} 条）",

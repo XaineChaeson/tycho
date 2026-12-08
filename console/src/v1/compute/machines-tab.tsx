@@ -26,6 +26,8 @@ import { Link } from 'react-router';
 import { cliReference, isVersionBehind } from '@shared/executor-updates.ts';
 import { executorAuthState } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
+import { MachineSignInSteps } from '@/components/machine-sign-in';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -45,6 +47,7 @@ import type {
   NodeIsolationTrustRecord,
   RealIsolationMechanism,
 } from '../types.ts';
+import { PoolComputePanel } from './pool-compute-panel.tsx';
 
 const REAL_ISOLATION_MECHANISMS: readonly RealIsolationMechanism[] = [
   'linux_namespace',
@@ -526,6 +529,7 @@ export function ComputeMachinesTab({
   const [retireNode, setRetireNode] = useState<Machine | null>(null);
   const [destroyNode, setDestroyNode] = useState<Machine | null>(null);
   const [isolationMachine, setIsolationMachine] = useState<Machine | null>(null);
+  const [signInTarget, setSignInTarget] = useState<{ machine: Machine; executor: string } | null>(null);
   const [upgradeExecutor, setUpgradeExecutor] = useState<string | null>(null);
 
   const machines = accountsPage?.machines ?? [];
@@ -932,13 +936,36 @@ export function ComputeMachinesTab({
                       <div className="flex flex-wrap items-center gap-1.5 pl-5">
                         {reportedExecutors.map((ex) => {
                           const auth = executorAuthState(ex);
+                          const offersMachineSignIn = Boolean(
+                            accountsPage?.account_logins?.[ex.executor]?.some((o) => o.way === 'machine'),
+                          );
+                          const canSignIn = Boolean(
+                            ex.installed
+                            && ex.unusable === undefined
+                            && offersMachineSignIn,
+                          );
                           return (
-                            <V1Badge
+                            <span
                               key={ex.executor}
-                              tone={auth === 'signed_in' ? 'success' : auth === 'signed_out' ? 'waiting' : 'neutral'}
+                              data-machine-exec={ex.executor}
+                              className="inline-flex items-center gap-1"
                             >
-                              {ex.executor}{ex.version ? ` ${ex.version}` : ''}
-                            </V1Badge>
+                              <V1Badge
+                                tone={auth === 'signed_in' ? 'success' : auth === 'signed_out' ? 'waiting' : 'neutral'}
+                              >
+                                {ex.executor}{ex.version ? ` ${ex.version}` : ''}
+                              </V1Badge>
+                              {canSignIn ? (
+                                <V1Button
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={Boolean(busyKey)}
+                                  onClick={() => setSignInTarget({ machine, executor: ex.executor })}
+                                >
+                                  {auth === 'signed_in' ? t('mach.exec.reSignIn') : t('mach.pool.signInBtn')}
+                                </V1Button>
+                              ) : null}
+                            </span>
                           );
                         })}
                       </div>
@@ -965,7 +992,7 @@ export function ComputeMachinesTab({
                             {unfinishedTasks.map((task) => (
                               <Link
                                 key={task.task_id}
-                                to={`/v1/dispatch?task=${encodeURIComponent(task.task_id)}`}
+                                to={`/dispatch?task=${encodeURIComponent(task.task_id)}`}
                                 className="inline-flex items-center gap-0.5 underline hover:opacity-80"
                               >
                                 <span>{middleTruncateFilename(humanizeDisplayPath(task.title), 32)}</span>
@@ -996,19 +1023,40 @@ export function ComputeMachinesTab({
                 return (
                   <div key={pool.id} data-pool-id={pool.id} className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Cpu className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
                         <span className="font-semibold text-[var(--fg-primary)]">{pool.name}</span>
                         <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                           {pool.online_nodes}/{pool.total_nodes} {t('v1b3.compute.machineOnline')}
                         </span>
+                        {pool.compute && pool.compute.instances > 0 ? (
+                          <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                            · {t('v1.compute.pool3b.summaryCount', {
+                              active: pool.compute.active,
+                              parked: pool.compute.parked,
+                            })}
+                          </span>
+                        ) : null}
+                        {pool.compute && Math.max(pool.compute.needs_verification, pool.compute.unknown) > 0 ? (
+                          <V1Badge tone="waiting">
+                            {t('v1.compute.pool3b.summaryVerify', {
+                              count: Math.max(pool.compute.needs_verification, pool.compute.unknown),
+                            })}
+                          </V1Badge>
+                        ) : null}
+                        {pool.compute && pool.compute.open_operations > 0 ? (
+                          <V1Badge tone="running">
+                            {t('v1.compute.pool3b.summaryOpenOps', { count: pool.compute.open_operations })}
+                          </V1Badge>
+                        ) : null}
                       </div>
                       {pool.description ? (
                         <span className="text-[11px] text-[var(--fg-tertiary)]">{pool.description}</span>
                       ) : null}
                     </div>
 
-                    <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {members.length > 0 ? (
+                      <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
                       {members.map((member) => {
                         const ends = member.node.ends;
                         const isRetained = Boolean(ends?.retained_at);
@@ -1118,7 +1166,7 @@ export function ComputeMachinesTab({
                                     {unfinishedTasks.map((task) => (
                                       <Link
                                         key={task.task_id}
-                                        to={`/v1/dispatch?task=${encodeURIComponent(task.task_id)}`}
+                                        to={`/dispatch?task=${encodeURIComponent(task.task_id)}`}
                                         className="inline-flex items-center gap-0.5 underline"
                                       >
                                         <span>{middleTruncateFilename(humanizeDisplayPath(task.title), 32)}</span>
@@ -1132,7 +1180,14 @@ export function ComputeMachinesTab({
                           </div>
                         );
                       })}
-                    </div>
+                      </div>
+                    ) : null}
+
+                    <PoolComputePanel
+                      pool={pool}
+                      members={machines}
+                      steadyBlocked={Boolean(service?.dispatch?.recovering || service?.dispatch?.degraded)}
+                    />
                   </div>
                 );
               })}
@@ -1228,6 +1283,26 @@ export function ComputeMachinesTab({
         onConfirm={handleConfirmDestroyed}
         onClose={() => setDestroyNode(null)}
       />
+
+      <Dialog open={signInTarget !== null} onOpenChange={(open) => { if (!open) setSignInTarget(null); }}>
+        {signInTarget && accountsPage ? (
+          <DialogContent
+            title={t('mach.signIn.dialogTitle', { machine: signInTarget.machine.id, executor: signInTarget.executor })}
+          >
+            <MachineSignInSteps
+              executor={signInTarget.executor}
+              page={accountsPage}
+              busy={Boolean(busyKey)}
+              fixedMachine={signInTarget.machine}
+              onBack={() => setSignInTarget(null)}
+              onDone={() => {
+                setSignInTarget(null);
+                void refreshAll();
+              }}
+            />
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <IsolationTrustDialog
         machine={isolationMachine}

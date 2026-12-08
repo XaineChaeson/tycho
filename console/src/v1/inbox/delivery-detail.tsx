@@ -253,7 +253,7 @@ export function InboxDeliveryDetail({
         <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-secondary)]">
           {currentTask.project_id ? (
             <Link
-              to={`/v1/agents/${encodeURIComponent(currentTask.project_id)}/chat`}
+              to={`/agents/${encodeURIComponent(currentTask.project_id)}/chat`}
               className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
             >
               <span>{agentName}</span>
@@ -263,7 +263,7 @@ export function InboxDeliveryDetail({
             <span>{agentName}</span>
           )}
           <Link
-            to={`/v1/dispatch?task=${encodeURIComponent(currentTask.id)}`}
+            to={`/dispatch?task=${encodeURIComponent(currentTask.id)}`}
             className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
           >
             <span>{t('v1b3.inbox.openTaskLink')}</span>
@@ -370,7 +370,7 @@ export function InboxDeliveryDetail({
                 <div className="flex flex-none items-center gap-2">
                   {currentTask.project_id ? (
                     <Link
-                      to={`/v1/agents/${encodeURIComponent(currentTask.project_id)}/files?file=${encodeURIComponent(file.id)}`}
+                      to={`/agents/${encodeURIComponent(currentTask.project_id)}/files?file=${encodeURIComponent(file.id)}`}
                       className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
                     >
                       <span>{t('v1b3.inbox.deliveryPreviewFile')}</span>

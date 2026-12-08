@@ -263,7 +263,7 @@
   "mach.source.browse": "Browse",
   "mach.source.missingMachine": "No machine selected for this entry: choose one so tasks know where to run.",
   "mach.source.goneMachine": "The machine recorded for this entry is gone: select another machine.",
-  "mach.source.empty": "No code sources: tasks in this project will run in an empty working directory.",
+  "mach.source.empty": "No code sources: tasks for this agent will run in an empty working directory.",
   "mach.source.addRepo": "Add repository",
   "mach.source.addFolder": "Add machine folder",
   "mach.cli.expandJobs": "Show {count} more ({total} total)",

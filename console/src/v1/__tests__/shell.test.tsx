@@ -67,30 +67,22 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test('entering v1 sets data-ui="v1" without classic skin bleed and switching back to classic clears data-ui completely', async () => {
+test('default root `/` mounts V1Shell at `#/dispatch` with permanent data-ui="v1", strips legacy data-skin, and removes classic switcher buttons', async () => {
   document.documentElement.setAttribute('data-skin', 'linear');
   localStorage.setItem('tycho.skin', 'linear');
 
-  const { user } = open('#/v1/dispatch', baseHandler());
+  open('#/', baseHandler());
   await screen.findByRole('heading', { level: 1, name: '派发态势' });
 
+  await waitFor(() => expect(window.location.hash).toBe('#/dispatch'));
   expect(document.documentElement).toHaveAttribute('data-ui', 'v1');
   expect(document.documentElement).not.toHaveAttribute('data-skin');
-
-  const backLink = screen.getByRole('link', { name: /经典版/ });
-  await user.click(backLink);
-
-  await screen.findByRole('heading', { level: 1, name: '总览' });
-  expect(document.documentElement.hasAttribute('data-ui')).toBe(false);
-  expect(document.documentElement).toHaveAttribute('data-skin', 'linear');
-
-  // Classic footer exposes the restrained opt-in link back into v1.
-  const tryNew = screen.getByRole('link', { name: '体验新版' });
-  expect(tryNew).toHaveAttribute('href', '#/v1/dispatch');
+  expect(screen.queryByRole('link', { name: /经典版/ })).toBeNull();
+  expect(screen.queryByRole('link', { name: /体验新版/ })).toBeNull();
 });
 
-test('v1 sidebar renders strictly 5 Global Command links and all active Agents under canonical /v1/agents routes', async () => {
-  open('#/v1/dispatch', baseHandler((call) => {
+test('v1 sidebar renders strictly 5 Global Command links and all active Agents under canonical top-level routes', async () => {
+  open('#/dispatch', baseHandler((call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [
@@ -119,11 +111,11 @@ test('v1 sidebar renders strictly 5 Global Command links and all active Agents u
   const globalNav = screen.getByRole('navigation', { name: '全局指挥' });
   const globalLinks = within(globalNav).getAllByRole('link');
   expect(globalLinks.map((a) => a.getAttribute('href'))).toEqual([
-    '#/v1/dispatch',
-    '#/v1/inbox',
-    '#/v1/wiki',
-    '#/v1/compute',
-    '#/v1/system',
+    '#/dispatch',
+    '#/inbox',
+    '#/wiki',
+    '#/compute',
+    '#/system',
   ]);
 
   expect(within(globalNav).getByTitle('1 项算力异常')).toHaveTextContent('1');
@@ -134,14 +126,14 @@ test('v1 sidebar renders strictly 5 Global Command links and all active Agents u
   const agentLinks = within(agentNav).getAllByRole('link');
   expect(agentLinks).toHaveLength(3);
   expect(agentLinks.map((a) => a.getAttribute('href'))).toEqual([
-    '#/v1/agents/a1/chat',
-    '#/v1/agents/a2/chat',
-    '#/v1/agents/a3/chat',
+    '#/agents/a1/chat',
+    '#/agents/a2/chat',
+    '#/agents/a3/chat',
   ]);
   expect(within(agentNav).queryByText('不应该出现在左栏的任务')).toBeNull();
 });
 
-test('legacy /v1/projects/:id/* routes redirect transparently to /v1/agents/:id/* preserving sub-tab and query params', async () => {
+test('legacy `#/v1/*` preview bookmarks and classic bookmarks redirect cleanly with query params preserved', async () => {
   const { user } = open('#/v1/projects/a1/files?lead=lead-9&file=f-1', baseHandler((call) => {
     if (call.path === '/api/projects') {
       return {
@@ -154,7 +146,7 @@ test('legacy /v1/projects/:id/* routes redirect transparently to /v1/agents/:id/
     return undefined;
   }));
 
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/a1/files?lead=lead-9&file=f-1'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/a1/files?lead=lead-9&file=f-1'));
   await screen.findByRole('heading', { level: 1, name: '试跑甲' });
 
   // Verify streamlined 5 agent tabs without redundant "项目" prefix.
@@ -170,11 +162,41 @@ test('legacy /v1/projects/:id/* routes redirect transparently to /v1/agents/:id/
   // 1-click smart switch preserves active sub-tab and drops stale lead/file params.
   const agentNav = screen.getByRole('navigation', { name: '智能体' });
   const second = within(agentNav).getByRole('link', { name: /试跑乙/ });
-  expect(second).toHaveAttribute('href', '#/v1/agents/a2/files');
+  expect(second).toHaveAttribute('href', '#/agents/a2/files');
 
   await user.click(second);
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/a2/files'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/a2/files'));
   expect(await screen.findByRole('heading', { level: 1, name: '试跑乙' })).toBeInTheDocument();
+});
+
+test.each([
+  ['#/v1', '#/dispatch'],
+  ['#/v1/dispatch?status=running', '#/dispatch?status=running'],
+  ['#/v1/compute?tab=machines', '#/compute?tab=machines'],
+  ['#/v1/system/inbound', '#/system/channels'],
+  ['#/v1/agents/a1/work?lead=l1', '#/agents/a1/work?lead=l1'],
+  ['#/projects/a1?lead=l2', '#/agents/a1/chat?lead=l2'],
+  ['#/projects/a1/wiki', '#/agents/a1/wiki'],
+  ['#/projects/a1/collaboration', '#/agents/a1/wiki'],
+  ['#/projects/a1/triggers', '#/agents/a1/work?view=timeline'],
+  ['#/task/t-1?run=r-9', '#/dispatch?run=r-9&task=t-1'],
+  ['#/work/t-2', '#/dispatch?task=t-2'],
+  ['#/machines', '#/compute?tab=machines'],
+  ['#/accounts', '#/compute'],
+  ['#/decisions', '#/inbox'],
+  ['#/usage', '#/compute'],
+  ['#/inbound', '#/system/channels'],
+  ['#/skills', '#/wiki'],
+  ['#/roles', '#/compute?tab=slots'],
+  ['#/settings/dispatch', '#/compute?tab=slots'],
+  ['#/settings/quota.warnPercent', '#/system/settings?setting=quota.warnPercent'],
+  ['#/legacy', '#/inbox'],
+] as const)('compatibility redirect %s -> %s', async (fromHash, expectedHash) => {
+  open(fromHash, baseHandler((call) => {
+    if (call.path === '/api/projects') return { projects: [agent('a1', '试跑甲')] };
+    return undefined;
+  }));
+  await waitFor(() => expect(window.location.hash).toBe(expectedHash));
 });
 
 test('agent workspace distinguishes direct personal agents from orchestrated multi-lead team agents', async () => {
@@ -322,7 +344,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   const tyGroup = agentNav.querySelector('[data-v1-agent-group="team-ty"]') as HTMLElement;
   expect(tyGroup).toHaveAttribute('data-expanded', 'true');
   const feLeadLink = within(tyGroup).getByRole('link', { name: /前端架构/ });
-  expect(feLeadLink).toHaveAttribute('href', '#/v1/agents/team-ty/chat?lead=l-fe');
+  expect(feLeadLink).toHaveAttribute('href', '#/agents/team-ty/chat?lead=l-fe');
   expect(within(feLeadLink).getByTitle('1 项运行中')).toHaveTextContent('1');
   expect(within(feLeadLink).getByTitle('1 项待拍板')).toHaveTextContent('1');
   expect(within(tyGroup).queryByRole('link', { name: /发布归档/ })).toBeNull();
@@ -331,7 +353,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   const dormantToggle = within(tyGroup).getByRole('button', { name: '展开或收起已休眠分管' });
   expect(dormantToggle).toHaveTextContent('已休眠 1');
   await user.click(dormantToggle);
-  expect(within(tyGroup).getByRole('link', { name: /发布归档/ })).toHaveAttribute('href', '#/v1/agents/team-ty/chat?lead=l-rel');
+  expect(within(tyGroup).getByRole('link', { name: /发布归档/ })).toHaveAttribute('href', '#/agents/team-ty/chat?lead=l-rel');
 
   // Idle team starts collapsed and persists expand toggle to localStorage.
   const idleGroup = agentNav.querySelector('[data-v1-agent-group="team-idle"]') as HTMLElement;
@@ -342,29 +364,29 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
 
   // 3. 1-click sub-lead navigation from Dispatch lands in `chat?lead=l-fe` and highlights ONLY the sub-lead row.
   await user.click(feLeadLink);
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/chat?lead=l-fe'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/chat?lead=l-fe'));
   expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page');
   expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).not.toHaveAttribute('aria-current', 'page');
 
   // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
   //    and clicking parent `ty` preserves `work` tab while clearing `?lead=`.
   await user.click(screen.getByRole('link', { name: /工作线/ }));
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
-  expect(coreLeadLink).toHaveAttribute('href', '#/v1/agents/team-ty/work?lead=l-core');
+  expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core');
   await user.click(coreLeadLink);
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work?lead=l-core'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-core'));
   expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page');
 
   await user.click(within(tyGroup).getByRole('link', { name: /^ty$/ }));
-  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work'));
+  await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
   expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page');
   expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).not.toHaveAttribute('aria-current', 'page');
 
   // Verify smartLeadHref directly across tabs.
-  expect(smartLeadHref('/v1/dispatch', 'ty', 'l1')).toBe('/v1/agents/ty/chat?lead=l1');
-  expect(smartLeadHref('/v1/agents/ty/files', 'ty', 'l1')).toBe('/v1/agents/ty/chat?lead=l1');
-  expect(smartLeadHref('/v1/agents/ty/work', 'ty', 'l1')).toBe('/v1/agents/ty/work?lead=l1');
+  expect(smartLeadHref('/dispatch', 'ty', 'l1')).toBe('/agents/ty/chat?lead=l1');
+  expect(smartLeadHref('/agents/ty/files', 'ty', 'l1')).toBe('/agents/ty/chat?lead=l1');
+  expect(smartLeadHref('/agents/ty/work', 'ty', 'l1')).toBe('/agents/ty/work?lead=l1');
 });
 
 test('SSE changed.domain invalidates only matching domain queries without unnecessary full refetch', async () => {

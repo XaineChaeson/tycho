@@ -6,26 +6,24 @@
 
 ## 一句话
 
-主人打开控制台是为了三件事：处理等他的事、和某个项目的总控说话、看一项工作做到哪了。配置是偶尔才做的事。所以打开就是“总览”（等你的事排最前，能当场处理），项目是侧栏里的一级入口，配置收在侧栏下半部分。界面安静而紧凑：主操作和当前位置使用主题的强调色，**状态色只表达状态**，其余是带一点冷调的中性色。
+主人打开控制台（Console v1.0.0，默认 `/` 直达 `#/dispatch`）是为了三件事：看全局派发态势与推进中的任务、在待办信箱当场拍板、以及与任意智能体（直连单层个人助手或带分管的双层团队）对话与协作。知识库、算力与系统收在左侧「全局指挥（5 项）」里；侧栏物理切分全局指挥与智能体树，全站拉通 `48px` 水平基准线，界面采用纯无彩色表面（深 `#171717` / 浅 `#FFFFFF`）与反相墨色主操作，**状态色只表达状态**。
 
 ## 页面与地址
 
 | 位置 | 地址 | 放什么 |
 |---|---|---|
-| 总览 | `/` | 等主人处理的事（问题、待验收、停住的任务、没有机器的登录、待归属的消息），当场能答能验收；旁边是正在进行和刚结束；下面是派发、备份、建议配置、发送失败。 |
-| 决策看板 | `/decisions` | 按项目归集需主人决定的事项，打开后核对证据并处理。 |
-| 工作 | `/work`、`/work?show=ended` | 所有项目的工作。“在办”按等你 / 在推进 / 待验收分组；“已结束”分页，可按标题、编号、项目找。 |
-| 用量 | `/usage` | 各登录还剩多少额度（能刷新），和每轮、总控每回合用掉了多少：按项目、模型、档位、账号分，每日柱状图加明细表（docs/design/usage.md）。 |
-| 项目列表 | `/projects` | 在用的项目，新建项目；已归档的收在底部一个默认折叠的“已归档”区。 |
-| 项目 | `/projects/:id`、`…/work`、`…/collaboration`、`…/triggers`、`…/settings` | 依次为对话（默认，宽屏右侧带本项目在办工作）、工作、上下文、触发器、设置。「上下文」只读展示本项目的有效 Wiki、生效技能与一轮实际注入的预览。 |
-| 工作、任务 | `/work/:id`、`/task/:id` | 有子任务的工作列出子任务；没有子任务的工作就是它那个任务的页面。任务页：要主人处理的在最上面，下面是每一轮的现场，右栏是任务的事实。合并卡片上，回执里带 PR 的那一轮不给“并入”，给 PR 链接：进主线要合 PR。 |
-| 旧全局记录 | `/legacy` | 只读。 |
-| 配置 | `/wiki`、`/skills`、`/accounts`、`/machines`、`/inbound`、`/settings/:place?` | 侧栏“配置”组。`/wiki` 是知识库：库与授权、页面读者（常驻 / 按需）、变更记录（Audit Feed，逐条可一键 `revert`）、项目可写前缀；`/skills` 是两处技能来源：主机自己的 `skills/` 目录及其绑定，和 Git 技能源。`/inbound` 是整个 tycho 的入站来源，不在项目卡片里（docs/design/triggers.md §2.2、§7）。 |
-| 新版控制台 | `/v1/*`（规范智能体路由 `/v1/agents/:id/{chat,work,files,wiki,settings}`，保留 `/v1/projects/:id/*` 兼容重定向） | 懒加载旁路新版控制台（`data-ui="v1"`，与经典 `/` 完全隔离，底栏可一键双向切换）：采用纯无彩色表面（深 `#171717` / 浅 `#FFFFFF`）、全站拉通 `48px` 水平基准线与反相墨色主操作，侧栏物理切分「全局指挥（5 项）」与「智能体」清单（区分直连个人智能体与多层分管团队）。交付全局派发态势中心（`48px` 统一顶栏 + 默认折叠的 `32px` 单行额度摘要带、非跳行实时列表、委派树与选中任务才滑出的无盒右侧检视器）和智能体三栏文件与产物工作台（`256px` 左目录、`74ch` 编辑级正文阅读排版与 `1920px` 展开的右大纲属性栏）。 |
+| 默认入口 / 派发态势 | `/`、`/dispatch` | 打开 `/` 即进入全局派发态势中心（`data-ui="v1"`）：`48px` 统一顶栏、默认折叠的 `32px` 单行额度摘要带、实时运行与等待列表、委派树、按需滑出的任务检视器（含 `dispatch-diagnostics` 派发预测与已登记轮次），以及在配置了 Wave 3B 弹性算力池时克制呈现的休眠/唤醒状态提示（未配置或全静默时零额外噪声）。 |
+| 待办信箱 | `/inbox` | 汇总全部等主人拍板的问题、待验收交付与通知，支持当场答复与验收。 |
+| 知识库与技能 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）与受管目录技能 / Git 技能源。 |
+| 算力中心 | `/compute` | 统一承载账号池与用量（默认 Tab）、派发策略槽位（`?tab=slots`）与机器/算力池（`?tab=machines`）。机器与算力池页并列展示托管账号覆盖、本机 CLI 登录、算力池健康度及 Wave 3B 弹性算力池休眠/唤醒/对账面板（消费 `GET /api/pools/:id/compute` 与 `POST /api/pools/:id/compute/{park,wake,reconcile}`；脱敏展示 provider 摘要、实例状态与未决操作，危险/变更动作经原生 `<dialog>` 二次确认且默认焦点落「取消」，中文直白展示双门禁拒绝原因，绝不裸露 26 位 ULID）。 |
+| 系统 | `/system`（含 `/system/channels`、`/system/settings`） | 主机健康与升级中心、IM 渠道与入站来源、全局设置（支持 `?setting=<key>` 深度定位与筛选）以及备份/部署信息。 |
+| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时工作线）、工作与触发器（`?view=timeline`）、三栏并排文件与产物工作台（`256px` 左目录、`74ch` 编辑级正文阅读排版与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（基础信息、代码源与远端目录浏览、分管、权限与机器/账号范围）。 |
 
-服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）只用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`。改地址要同时改 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
+旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` → `work?view=timeline`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` 与 `/usage` → `/compute`、`/inbound` → `/system/channels`、`/skills` → `/wiki`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
 
-侧栏从上到下：品牌和版本、搜索（Ctrl K，去任何页面、项目、在办的工作）、总览（带等你的件数）、决策看板、用量、项目列表（有事等你的带琥珀点和件数，在推进的带蓝点）、配置、运行状况（一切正常时一行，有问题时展开成每个部件一行）、放行、设备、深浅色。窄屏上侧栏是抽屉，打开它的按钮在页面自己的顶栏里。
+服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）可继续使用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`，由上述兼容路由无缝落到对应新视图。改地址要同时核对 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
+
+侧栏结构（桌面宽屏常驻，窄屏为抽屉）：顶部 `48px` 品牌与版本区、搜索（`Ctrl K` 命令面板）；第一区「全局指挥（5 项）」固定为派发态势、待办信箱（带等你件数）、知识库、算力、系统；第二区「智能体」清单采用自适应 1–2 层树——无分管的直连个人智能体保持单行零折叠箭头，带分管的团队智能体支持行首轻箭头展开/收起，用 `7%` 细竖线列出活跃分管（含运行/待拍板计数）并把休眠分管折进尾部轻计数，点击分管一步直达对应 `chat`/`work` 并携带 `?lead=`；底部提供语言切换、深浅色切换、放行、设备管理与服务状态指示。
 
 任务页另有「任务反馈」和「回放与隔离重跑」折叠区。反馈可标记值得复用、太慢或结论错误，绑定任务修订和可选来源轮次；总控可经 `get_task` 读取。标记不会启动新任务或直接发布知识。录制事件回放、冻结规则评测与真实现场分开展示，具体用法见 [回放与评测](replay.md)。
 
@@ -43,15 +41,15 @@
 
 ## 视觉语言
 
-所有颜色、字号、圆角、阴影、断点都在 `console/src/index.css` 里声明一次，页面只用 Tailwind 的语义名，不写色值、不写任意像素字号。
+所有颜色、字号、圆角、阴影与断点集中在两处唯一入口声明：`console/src/v1/tokens.css` 是全站唯一的纯无彩色设计变量源（页面始终运行在 `data-ui="v1"` 下，已彻底移除多套旧主题样式），`console/src/index.css` 负责引入 `v1/tokens.css`、映射 Tailwind `@theme inline`、声明自定义断点（`sm`/`shell`/`wide`/`xwide`）及基础排版样式。页面代码只用设计变量和 Tailwind 语义名，不写硬编码色值。
 
-- **颜色**。中性色分四层底（`canvas` 窗口、`background` 页面、`raised` 卡片和浮层、`muted` 安静的填充；`hover` 是指针下的填充）和三档文字（`foreground` 读的、`muted-foreground` 解释的、`faint` 只做标签的）。主色是钴蓝（`primary`，浅底用 `brand-soft`/`brand-foreground`）：主按钮、当前位置、被选中的选项、焦点、链接。状态色全站同义：蓝 `running` 在跑，琥珀 `waiting` 等主人，红 `failed` 出错，绿 `success` 通过或正常，灰 `ended` 结束；每种有四个值：标记本身、浅底上的文字（`-foreground`）、浅底（`-soft`）、浅底的边（`-border`）。颜色从不单独承担信息，旁边总有字。浅色和深色是同一组变量的两个值（`light-dark()`）。
-- **文字**。拉丁字母和数字用 Inter，中文用 Noto Sans SC，等宽用 JetBrains Mono，三种都随包带（中文按字切片，页面只加载用到的片），所以每台机器画出来一样。正文 `text-sm`（13px）到 `text-base`（14px），标签 `text-xs`（12px），对话和 Markdown 正文 `text-base`、行高更松；页内大标题 `text-2xl`。强调用 `font-semibold`，`font-medium` 只用在导航当前项、按钮这类有底色配合的地方。
-- **表面**。窗口底色带一点主色的渐变，页面是它上面一块带柔和阴影的圆角面板。卡片和列表不画粗边框，用一像素的环加很轻的多层阴影（`shadow-card`）。同类对象用一个圆角容器加行间分隔线（`Rows`），不要一个对象一张大卡片；确实要成组的用 `Card`，卡片不套卡片，卡片里再分组用分隔线或小标题。要主人处理的卡片用琥珀色的边和页眉。
-- **状态的记号**。任务的状态用形状各不相同的小图标（`StatusDot`：转动的弧是在跑，圆环加点是排队，问号是等你，实心环是待验收，暂停是停住，对勾是完成），颜色随状态；项目有按名字算出色相的标识（`ProjectMark`）。
-- **图表**。系列色是 `series-1` 到 `series-5`（按这个顺序给用得最多的几组，其余合成灰色的“其他”），只表达“是哪一组”，从不表达状态；颜色旁边总有图例文字，图下总有同样内容的表。柱子从零起、一根轴，悬停说出这一天每组的数。
-- **控件**。高度是 `--hit`（鼠标 32px，触屏 44px）。一处只有一个实心主按钮（`primary`，上亮下暗）；其余是描边的 `secondary`；行内和工具栏里的动作用 `ghost`；不可撤销的用 `danger`，到了确认那一步才是实心的 `danger-solid`。
-- **动效**。只有浮层出现、抽屉滑入、悬停变色，都在 0.2 秒内；`prefers-reduced-motion` 时全部关掉。
+- **颜色**。采用纯无彩色阶梯：深色底三层为 `#171717`（画布）、`#1B1B1B`（侧栏与次表面）、`#1D1D1D`（浮层/卡片），浅色底三层为 `#FFFFFF`、`#F7F7F7`、`#FCFCFC`；细线一律保持约 `7%` 透明度；主操作采用反相墨色按钮（深底白键黑字、浅底黑键白字），不引入多余装饰品牌色。状态色仅表达五类语义状态且满足 WCAG AA：蓝 `running` 在跑，琥珀 `waiting` 等主人或待核实，红 `failed` 失败/告警，绿 `success` 在线/通过，灰 `ended` 休眠/结束；颜色从不单独承担信息，旁边总有文字标签。深浅色同步更新 `<meta name="color-scheme">` 与 `data-theme` 属性，并在 `:root` 保持浏览器原生表单与滚动条一致。
+- **文字**。拉丁字母和数字用 Inter，中文用 Noto Sans SC，等宽用 JetBrains Mono，三种字体均随构建包离线打包。全站顶栏与侧栏首行拉通 `48px` 水平基准线；正文阅读区（对话、Markdown 与三栏文件工作台）行宽封顶约 `74ch`。
+- **表面与层次**。以纯无彩色层次和 `1px` 低对比细线区分区域，不嵌套厚重外框或多余阴影；检视器与表单按需滑出或以原生 `<dialog>` / Radix 抽屉承载，列表与操作互不挤压。
+- **状态的记号**。任务的状态用形状各不相同的小图标（`StatusDot`），颜色随状态；智能体有按名字稳定映射的极简标识（`ProjectMark`）。
+- **图表**。用量图表的系列色按顺序分配，只表达分组不表达状态；颜色旁边总有图例文字，图下总有明细表。
+- **控件与对话框**。主要确认与危险操作使用 `V1ConfirmDialog`（基于原生 `<dialog>` + `showModal()`，支持 `::backdrop` 滚动隔离与 `Escape` 关闭，打开时默认焦点落在「取消」以防误触）；表单控件支持键盘完整操作。
+- **动效**。浮层、抽屉与悬停过渡控制在 0.2 秒内；`prefers-reduced-motion` 时关闭过渡。
 
 现场和诊断共用工具退出码判定。已识别的单条检索、条件或差异命令返回 1，用中性文字保留退出码；执行器明确报错、其他非零退出码和无法辨认的命令都显示失败。
 
@@ -59,19 +57,15 @@
 
 | 要做的事 | 用什么 | 在哪 |
 |---|---|---|
-| 页面骨架：顶栏（标题或面包屑、动作、标签）加滚动区 | `Page`，或 `PageBar` + `PageBody`；标签 `PageTabs`；页首一句话 `PageLead`；详情页的大标题 `PageTitle` | `components/page.tsx` |
-| 一组同类对象 | `Rows`（里面每行自己定内容）；工作和任务的行用 `WorkRow` | `components/bits.tsx`、`components/work-row.tsx` |
-| 小标题、标签加值、空状态、要主人先看到的提示 | `SectionTitle`、`Facts`/`Fact`、`Empty`、`Callout` | `components/bits.tsx` |
-| 状态、项目标识、空状态的图 | `Dot`/`StatusDot`、`Badge`、`StateBadge`、`ProjectMark`、`Orbits` | `components/bits.tsx`、`components/ui/badge.tsx` |
-| 时间、等宽值、可复制的值、要到别处运行的命令 | `Time`、`Mono`、`Copyable`、`CommandLine` | `components/bits.tsx` |
-| 折叠的内容 | `Details`（打开过的在控制台开着期间一直记得） | `components/bits.tsx` |
-| 表单控件 | `Input`、`Textarea`、`Select`/`Option`（浏览器原生 select）、`Checkbox`/`Radio`/`Choice`、`Switch`、`Segmented`；带标签和说明的一项用 `Field` | `components/ui/`、`components/bits.tsx` |
-| 在页面旁边编辑一个对象 | `Sheet` + `SheetContent`（标题、说明、固定在底部的保存和取消） | `components/ui/dialog.tsx` |
-| 走几步的窗口、短表单 | `Dialog` + `DialogContent` | 同上 |
-| 不可撤销的事再问一次 | `Confirm`（服务端拒绝的原因显示在它里面） | 同上 |
-| 不常用的动作、图标按钮的名字 | `Menu…`、`Tooltip` | `components/ui/menu.tsx` |
-| Markdown | `Markdown`（原始 HTML 一律丢掉） | `components/markdown.tsx` |
-| 聊天框里的技能与上下文引用、引用胶囊 | `ComposerReferenceMenu`、`ComposerReferenceTray` | `components/composer-references.tsx` |
+| Console v1 壳层、自适应 1–2 层侧栏树、顶栏与工作区框架 | `V1Shell`、`V1AgentWorkspace` | `v1/shell.tsx`、`v1/agent-workspace.tsx` |
+| v1 原子组件（按钮、状态徽章、原生 `<dialog>` 确认框、空态、可拖拽分栏手柄、区块标题） | `V1Button`、`V1Badge`、`V1ConfirmDialog`、`V1Empty`、`V1ResizeHandle`、`V1SectionLabel` | `v1/primitives.tsx` |
+| Wave 3B 算力池休眠/唤醒/对账面板 | `PoolComputePanel` | `v1/compute/pool-compute-panel.tsx` |
+| 通用小件（时间、等宽、可复制、命令条、折叠、空态、状态图标与徽章） | `Dot`、`StatusDot`、`StateBadge`、`ProjectMark`、`Time`、`Mono`、`Copyable`、`CommandLine`、`Details`、`Callout` | `components/bits.tsx`、`components/ui/badge.tsx` |
+| 表单控件 | `Input`、`Textarea`、`Select`/`Option`、`Checkbox`/`Radio`/`Choice`、`Switch`、`Field`、`Button` | `components/ui/`、`components/bits.tsx` |
+| 抽屉、短弹窗与二次确认 | `Sheet` + `SheetContent`、`Dialog` + `DialogContent`、`Confirm` | `components/ui/dialog.tsx` |
+| 菜单、提示、骨架与命令面板 | `Menu…`、`Tooltip`、`Skeleton`、`CommandPalette` | `components/ui/menu.tsx`、`components/ui/skeleton.tsx`、`components/palette.tsx` |
+| 账号与机器登录表单、代码源与远端目录浏览 | `AddAccountDialog`、`LoginEditor`、`LineFields`、`MachineSignInSteps`、`SourceEditor`、`DirPickerDialog` | `components/add-account-dialog.tsx`、`components/login-editor.tsx`、`components/source-editor.tsx`、`components/dir-picker.tsx` |
+| Markdown 与聊天引用 | `Markdown`（原始 HTML 一律丢掉）、`ComposerReferenceMenu`、`ComposerReferenceTray` | `components/markdown.tsx`、`components/composer-references.tsx` |
 
 缺什么加在这些文件里，不在页面里另起一套样式。
 

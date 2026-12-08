@@ -291,7 +291,7 @@ export function DispatchInspector({
                 </V1Badge>
                 {agent ? (
                   <Link
-                    to={`/v1/agents/${encodeURIComponent(agent.id)}/chat`}
+                    to={`/agents/${encodeURIComponent(agent.id)}/chat`}
                     title={t('v1.dispatch.inspectorAgentLabel')}
                     className="inline-flex min-w-0 items-center gap-1.5 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
                   >

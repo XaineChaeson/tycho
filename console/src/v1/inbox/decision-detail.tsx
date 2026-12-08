@@ -257,7 +257,7 @@ export function InboxDecisionDetail({
         <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-secondary)]">
           {card.project_id ? (
             <Link
-              to={`/v1/agents/${encodeURIComponent(card.project_id)}/chat`}
+              to={`/agents/${encodeURIComponent(card.project_id)}/chat`}
               className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
             >
               <span>{agentName}</span>
@@ -268,7 +268,7 @@ export function InboxDecisionDetail({
           )}
           {card.task_id ? (
             <Link
-              to={`/v1/dispatch?task=${encodeURIComponent(card.task_id)}`}
+              to={`/dispatch?task=${encodeURIComponent(card.task_id)}`}
               className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
             >
               <span>{t('v1b3.inbox.openTaskLink')}</span>

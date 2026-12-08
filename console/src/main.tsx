@@ -1,13 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app.tsx';
-import { applyTheme, applyThemeSkin, readTheme, readThemeSkin } from './lib/theme.ts';
+import { applyTheme, readTheme } from './lib/theme.ts';
 import './index.css';
 
-// The scheme and skin this browser chose, before the first paint: without them a page that
-// is not following the defaults would flash on load.
+// Lock v1 root attribute and apply the browser's colour scheme before the first paint
+// so the achromatic palette renders without a flash of the wrong scheme.
+document.documentElement.removeAttribute('data-skin');
+document.documentElement.setAttribute('data-ui', 'v1');
 applyTheme(readTheme());
-applyThemeSkin(readThemeSkin());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -8,7 +8,7 @@
 //   `已退池 · 外部实例已保留` vs `已销毁`, and Retire native `<dialog>` passing `keep_external: true`.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open } from '@/test/harness';
+import { open, refusal } from '@/test/harness';
 
 const LOGIN_1 = '01M99LOGIN1111111111111111';
 const LOGIN_2 = '01M99LOGIN2222222222222222';
@@ -311,7 +311,7 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   // Blocked machine row disables Remove and links directly to the blocking task.
   const blockedRow = document.querySelector('[data-machine-id="gpu-blocked"]') as HTMLElement;
   expect(within(blockedRow).getByRole('button', { name: '移除机器' })).toBeDisabled();
-  expect(within(blockedRow).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/v1/dispatch?task=${BLOCKING_TASK}`);
+  expect(within(blockedRow).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
 
   // Pool nodes distinguish `已退池 · 外部实例已保留` vs `已销毁` and truncate long `external_id`.
   expect(screen.getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
@@ -510,5 +510,227 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
     path: '/api/machines/iso-trusted',
     method: 'PUT',
     body: { external_isolation_trust: null },
+  }));
+});
+
+test('Wave 3B compute-pool panel renders redacted provider, dual-gate park blocks, native <dialog> cancel focus, and park/wake/reconcile calls without bare ULIDs', async () => {
+  const ULID_RES_PARKED = '01M99RESPK2222222222222222';
+  const ULID_OP = '01M99OP0013333333333333333';
+  const machinesData = {
+    ...machinesFixture(),
+    pools: [
+      {
+        id: 'pool-gpu',
+        name: 'GPU 算力池',
+        description: '弹性休眠演示池',
+        project_ids: null,
+        max_nodes: 4,
+        trust_local_executors: [],
+        tier_defaults: null,
+        token_prefix: 'tp',
+        token_expires_at: null,
+        has_token: true,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-08T00:00:00Z',
+        outdated_nodes: 0,
+        unreported_nodes: 0,
+        total_nodes: 3,
+        online_nodes: 1,
+        idle_nodes: 0,
+        busy_nodes: 1,
+        queued_tasks: 0,
+        provider: {
+          status: 'ready',
+          configured: true,
+          supported: true,
+          kind: 'cluster-api',
+          has_secret: true,
+          config_keys: ['endpoint', 'namespace'],
+          capabilities: { wake: true, sleep: true, destroy: false, idempotentOps: true, authoritativeStatus: true },
+          reason: null,
+        },
+        compute: {
+          instances: 3,
+          active: 1,
+          parked: 1,
+          destroyed: 0,
+          unknown: 1,
+          needs_verification: 1,
+          open_operations: 1,
+        },
+      },
+    ],
+  };
+
+  const poolComputePayload = {
+    pool_id: 'pool-gpu',
+    provider: machinesData.pools[0]!.provider,
+    instances: [
+      {
+        pool_id: 'pool-gpu',
+        resource_uid: 'inst-gpu-01',
+        machine_uid: 'm-p1',
+        state: 'active',
+        revision: 5,
+        last_idle_at: '2026-12-08T01:00:00Z',
+        observed_at: '2026-12-08T01:05:00Z',
+        needs_verification: false,
+        verification_reason: null,
+        provider_configured: true,
+        open_operation: null,
+        park_eligibility: {
+          eligible: false,
+          blocks: ['active_runs', 'idle_too_short'],
+          idle_ms: 240_000,
+          required_idle_ms: 900_000,
+        },
+      },
+      {
+        pool_id: 'pool-gpu',
+        resource_uid: ULID_RES_PARKED,
+        machine_uid: null,
+        state: 'parked',
+        revision: 3,
+        last_idle_at: '2026-12-08T00:10:00Z',
+        observed_at: '2026-12-08T01:00:00Z',
+        needs_verification: false,
+        verification_reason: null,
+        provider_configured: true,
+        open_operation: null,
+        park_eligibility: {
+          eligible: false,
+          blocks: ['state_not_active'],
+          idle_ms: null,
+          required_idle_ms: 900_000,
+        },
+      },
+      {
+        pool_id: 'pool-gpu',
+        resource_uid: 'inst-gpu-03',
+        machine_uid: null,
+        state: 'unknown',
+        revision: 7,
+        last_idle_at: null,
+        observed_at: '2026-12-08T01:02:00Z',
+        needs_verification: true,
+        verification_reason: 'provider timeout unconfirmed',
+        provider_configured: true,
+        open_operation: {
+          id: ULID_OP,
+          pool_id: 'pool-gpu',
+          resource_uid: 'inst-gpu-03',
+          expected_revision: 7,
+          action: 'wake',
+          state: 'unknown',
+          intent_hash: 'h-1',
+          provider_op_ref: null,
+          reason: 'timeout',
+          next_at: '2026-12-08T01:10:00Z',
+          created_at: '2026-12-08T01:00:00Z',
+          updated_at: '2026-12-08T01:02:00Z',
+        },
+        park_eligibility: null,
+      },
+    ],
+    open_operations: [
+      {
+        id: ULID_OP,
+        pool_id: 'pool-gpu',
+        resource_uid: 'inst-gpu-03',
+        expected_revision: 7,
+        action: 'wake',
+        state: 'unknown',
+        intent_hash: 'h-1',
+        provider_op_ref: null,
+        reason: 'timeout',
+        next_at: '2026-12-08T01:10:00Z',
+        created_at: '2026-12-08T01:00:00Z',
+        updated_at: '2026-12-08T01:02:00Z',
+      },
+    ],
+    operations: [],
+  };
+
+  const { user, calls } = open('#/compute?tab=machines', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return machinesData;
+    if (call.path === '/api/node/joins') return { joins: [] };
+    if (call.path === '/api/executors/updates') {
+      return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+    }
+    if (call.path === '/api/pools/pool-gpu/compute?include_park_eligibility=1') {
+      return poolComputePayload;
+    }
+    if (call.path === '/api/pools/pool-gpu/compute/park' && call.method === 'POST') {
+      throw refusal('park blocked by active_runs, pending_outputs', 409, {
+        code: 'PARK_BLOCKED',
+        detail: { blocks: ['active_runs', 'pending_outputs', 'scheduled_wake'] },
+      });
+    }
+    if (call.path === '/api/pools/pool-gpu/compute/wake' && call.method === 'POST') {
+      return { ok: true, operation: poolComputePayload.open_operations[0], instance: poolComputePayload.instances[1], replayed: false, merged: false };
+    }
+    if (call.path === '/api/pools/pool-gpu/compute/reconcile' && call.method === 'POST') {
+      return { ok: true, pool_id: 'pool-gpu', outcomes: [{ operation_id: ULID_OP, resource_uid: 'inst-gpu-03', state: 'confirmed', settled: true }] };
+    }
+    return undefined;
+  });
+
+  // Redacted provider summary rendered cleanly.
+  const panel = await waitFor(() => {
+    const el = document.querySelector('[data-pool-compute="pool-gpu"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(await within(panel).findByText('cluster-api')).toBeInTheDocument();
+  expect(within(panel).getByText('已就绪')).toBeInTheDocument();
+  expect(within(panel).getByText('凭据已引用')).toBeInTheDocument();
+  expect(within(panel).getByText('配置项：endpoint, namespace')).toBeInTheDocument();
+
+  // Inline park-gate blocks shown for active instance, and bare ULIDs never leak in visible text.
+  expect(within(panel).getByText('存在在途运行')).toBeInTheDocument();
+  expect(within(panel).getByText('空闲时长不足（已空闲 4 分钟，需满 15 分钟）')).toBeInTheDocument();
+  expect(within(panel).getByText('受管实例 #2')).toBeInTheDocument();
+  expect(document.body.textContent ?? '').not.toContain(ULID_RES_PARKED);
+  expect(document.body.textContent ?? '').not.toContain(ULID_OP);
+
+  // Park opens native `<dialog>` with initial focus strictly on Cancel, and renders localized 409 PARK_BLOCKED refusal.
+  const activeRow = panel.querySelector('[data-compute-instance="inst-gpu-01"]') as HTMLElement;
+  await user.click(within(activeRow).getByRole('button', { name: '休眠' }));
+  const parkDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(parkDialog).not.toBeNull();
+  const parkCancelBtn = within(parkDialog!).getByRole('button', { name: '取消' });
+  expect(document.activeElement).toBe(parkCancelBtn);
+
+  await user.click(within(parkDialog!).getByRole('button', { name: '确认休眠' }));
+  expect(await within(parkDialog!).findByRole('alert')).toHaveTextContent(
+    '休眠已被安全门禁拒绝：存在在途运行、存在未确认待传输出、近期已有预约唤醒',
+  );
+  expect(parkDialog!.textContent ?? '').not.toContain('park blocked');
+  await user.click(parkCancelBtn);
+
+  // Wake opens native `<dialog>` (Cancel focused first) and submits exact payload.
+  const parkedRow = panel.querySelector(`[data-compute-instance="${ULID_RES_PARKED}"]`) as HTMLElement;
+  await user.click(within(parkedRow).getByRole('button', { name: '唤醒' }));
+  const wakeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(wakeDialog).not.toBeNull();
+  expect(document.activeElement).toBe(within(wakeDialog!).getByRole('button', { name: '取消' }));
+  await user.click(within(wakeDialog!).getByRole('button', { name: '确认唤醒' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/pools/pool-gpu/compute/wake',
+    method: 'POST',
+    body: { resource_uid: ULID_RES_PARKED, expected_revision: 3 },
+  }));
+
+  // Reconcile on unknown instance sends exact operation_id payload.
+  const unknownRow = panel.querySelector('[data-compute-instance="inst-gpu-03"]') as HTMLElement;
+  await user.click(within(unknownRow).getByRole('button', { name: '核实状态' }));
+  const recDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(recDialog).not.toBeNull();
+  await user.click(within(recDialog!).getByRole('button', { name: '立即核实' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/pools/pool-gpu/compute/reconcile',
+    method: 'POST',
+    body: { operation_id: ULID_OP },
   }));
 });

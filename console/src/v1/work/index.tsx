@@ -638,7 +638,7 @@ export default function V1AgentWorkPage() {
 
             {showRowMeta ? (
               <Link
-                to={`/v1/dispatch?agent=${encodeURIComponent(agentId)}`}
+                to={`/dispatch?agent=${encodeURIComponent(agentId)}`}
                 className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
               >
                 <span>{t('v1.work.openGlobalDispatch')}</span>

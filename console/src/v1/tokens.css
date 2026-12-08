@@ -1,12 +1,13 @@
-/* Tycho Console v1.5 Design Language — twenty × dub × orca achromatic craft + paperclip Tailwind v4 contract.
- * Strictly scoped to `:root[data-ui="v1"]` so classic `#/` remains 100% isolated and unpolluted.
- * Returning to `#/` removes `data-ui` from `<html>` and restores classic theme/skin cleanly.
+/* Tycho Console v1.0 Sole Design Token Source — pure achromatic craft (dark #171717/#1B1B1B/#1D1D1D,
+ * light #FFFFFF/#F7F7F7/#FCFCFC), anti-glare 4-tier neutral ink, inverted achromatic CTA, and 5 WCAG-AA
+ * semantic status tones. Imported directly by `console/src/index.css`.
  */
 
+:root,
 :root[data-ui="v1"] {
   color-scheme: light dark;
 
-  /* 0. Site-wide shared horizontal baseline (twenty AppHeaderHeight = 48px). */
+  /* 0. Site-wide shared horizontal baseline (48px). */
   --v1-topbar-height: 48px;
 
   /* 1. Pure achromatic surfaces (C === 0, R === G === B): zero blue tint, zero dead black. */
@@ -59,13 +60,16 @@
   --state-ended: light-dark(#6B7280, #8E95A0);
   --state-ended-soft: light-dark(rgb(107 114 128 / 10%), rgb(142 149 160 / 14%));
 
-  /* 6. Single radius knob (paperclip scaling) + elevation strictly for popovers/dialogs/composers. */
+  /* 6. Single radius knob + elevation strictly for popovers/dialogs/composers. */
   --radius: 8px;
   --radius-v1-xs: calc(var(--radius) * 0.5);
   --radius-v1-sm: calc(var(--radius) * 0.75);
   --radius-v1-md: var(--radius);
   --radius-v1-lg: calc(var(--radius) * 1.25);
   --radius-v1-xl: calc(var(--radius) * 1.5);
+  --shadow: light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 32%));
+  --shadow-strong: light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 56%));
+  --shine: light-dark(rgb(255 255 255 / 70%), rgb(255 255 255 / 6%));
   --shadow-popover:
     0 0 0 1px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%)),
     0 8px 24px -4px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 48%));
@@ -77,12 +81,23 @@
   --dur-normal: 240ms;
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 
+  /* Compact desktop hit targets (enlarged for coarse pointers below). */
+  --hit: 30px;
+  --hit-sm: 26px;
+
+  /* Categorical chart series (identity only). */
+  --series-1: light-dark(#2563EB, #60A5FA);
+  --series-2: light-dark(#C26D0A, #FBBF24);
+  --series-3: light-dark(#15803D, #34D399);
+  --series-4: light-dark(#DC2626, #F87171);
+  --series-5: light-dark(#6B7280, #9CA3AF);
+
   /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
   --v1-scrollbar-thumb: light-dark(#8C8C8C, #5C5C5C);
   --v1-scrollbar-track: transparent;
 
-  /* Bridge classic semantic tokens inside data-ui="v1" so reused shared components (Markdown,
-     Palette, NewProjectDialog, and Batch 2/3 mounted pages) adopt the achromatic v1 palette seamlessly. */
+  /* Semantic forwarding aliases so shared components (Markdown, Palette, NewProjectDialog,
+     DispatchSlotsPanel, SideAskDrawer) automatically resolve to the pure achromatic v1 palette. */
   --canvas: var(--surface-chrome);
   --background: var(--surface-primary);
   --raised: var(--surface-elevated);
@@ -128,59 +143,33 @@
   --shadow-dialog: var(--shadow-popover);
 }
 
-:root[data-ui="v1"][data-theme="light"] {
+@media (pointer: coarse) {
+  :root {
+    --hit: 44px;
+    --hit-sm: 40px;
+  }
+}
+
+/* Color-scheme override driven by `<meta name="color-scheme">` (modern-web-guidance `dark-mode-toggle`)
+   and `[data-theme]` fallback for environments without `:has()` support. */
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+:root[data-theme="light"] {
   color-scheme: light;
 }
 
-:root[data-ui="v1"][data-theme="dark"] {
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="dark"] {
   color-scheme: dark;
 }
 
-/* Remove classic dot-grid / radial glow completely under v1; enforce crisp solid surface. */
-:root[data-ui="v1"] body {
-  background-color: var(--surface-primary);
-  background-image: none;
-  color: var(--fg-primary);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-:root[data-ui="v1"] * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--v1-scrollbar-thumb) var(--v1-scrollbar-track);
-}
-
-@supports not (scrollbar-color: auto) {
-  :root[data-ui="v1"] *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  :root[data-ui="v1"] *::-webkit-scrollbar-thumb {
-    background: var(--v1-scrollbar-thumb);
-    border-radius: 999px;
-  }
-  :root[data-ui="v1"] *::-webkit-scrollbar-track {
-    background: var(--v1-scrollbar-track);
-  }
-}
-
-:root[data-ui="v1"] ::selection {
-  background: light-dark(rgb(34 34 34 / 16%), rgb(234 234 234 / 20%));
-}
-
-:root[data-ui="v1"] :focus-visible {
-  outline: 2px solid var(--accent-focus);
-  outline-offset: 2px;
-}
-
 /* Native <select> dark-mode readability on Windows. */
-:root[data-ui="v1"] select {
+:root select {
   background-color: var(--surface-elevated);
   color: var(--fg-primary);
 }
 
 /* v1 native <dialog> styling: never set unconditional display so closed state stays hidden. */
-:root[data-ui="v1"] dialog.v1-dialog {
+dialog.v1-dialog {
   margin: auto;
   padding: 0;
   border: 1px solid var(--border-strong);
@@ -192,23 +181,23 @@
   width: 100%;
 }
 
-:root[data-ui="v1"] dialog.v1-dialog[open] {
+dialog.v1-dialog[open] {
   display: flex;
   flex-direction: column;
 }
 
-:root[data-ui="v1"] dialog.v1-dialog:modal {
+dialog.v1-dialog:modal {
   overscroll-behavior: contain;
 }
 
-:root[data-ui="v1"] dialog.v1-dialog::backdrop {
+dialog.v1-dialog::backdrop {
   background: var(--overlay);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
 /* Mobile drawer native <dialog>: full-height left sheet. */
-:root[data-ui="v1"] dialog.v1-drawer-dialog {
+dialog.v1-drawer-dialog {
   margin: 0;
   padding: 0;
   border: 0;
@@ -221,15 +210,15 @@
   inset: 0;
 }
 
-:root[data-ui="v1"] dialog.v1-drawer-dialog[open] {
+dialog.v1-drawer-dialog[open] {
   display: flex;
 }
 
-:root[data-ui="v1"] dialog.v1-drawer-dialog:modal {
+dialog.v1-drawer-dialog:modal {
   overscroll-behavior: contain;
 }
 
-:root[data-ui="v1"] dialog.v1-drawer-dialog::backdrop {
+dialog.v1-drawer-dialog::backdrop {
   background: var(--overlay);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -282,63 +271,18 @@
   }
 }
 
-/* Base prose inside v1 (inline live streams, inspector) removes heavy wireframe borders. */
-:root[data-ui="v1"] .prose {
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: var(--fg-primary);
-}
-
-:root[data-ui="v1"] .prose code {
-  border: 0;
-  background: var(--surface-muted);
-  padding: 0.1em 0.38em;
-  border-radius: var(--radius-v1-xs);
-  font-size: 0.86em;
-}
-
-:root[data-ui="v1"] .prose pre {
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-subtle);
-  border-radius: var(--radius-v1-md);
-}
-
-:root[data-ui="v1"] .prose pre code {
-  background: transparent;
-  padding: 0;
-}
-
-:root[data-ui="v1"] .prose-table {
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: 0;
-  background: transparent;
-}
-
-:root[data-ui="v1"] .prose-table th {
-  background: transparent;
-  color: var(--fg-tertiary);
-  font-weight: 500;
-  border-bottom: 1px solid var(--border-section);
-}
-
-:root[data-ui="v1"] .prose-table td {
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-/* Editorial-grade typography for the Files & Artifacts document reading stage (`74ch` measure). */
-:root[data-ui="v1"] .v1-doc-prose {
+/* Editorial-grade typography for the Files & Artifacts and Wiki document reading stages (`74ch` measure). */
+.v1-doc-prose {
   font-size: 14.5px;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose {
+.v1-doc-prose .prose {
   font-size: 14.5px;
   line-height: 1.78;
   color: var(--fg-primary);
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose h1 {
+.v1-doc-prose .prose h1 {
   margin: 0 0 1rem;
   font-size: 1.375rem;
   line-height: 1.32;
@@ -349,7 +293,7 @@
   scroll-margin-top: 1.5rem;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose h2 {
+.v1-doc-prose .prose h2 {
   margin: 2.15rem 0 0.75rem;
   padding-bottom: 0.45rem;
   border-bottom: 1px solid var(--border-subtle);
@@ -362,7 +306,7 @@
   scroll-margin-top: 1.5rem;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose h3 {
+.v1-doc-prose .prose h3 {
   margin: 1.6rem 0 0.5rem;
   font-size: 0.9375rem;
   line-height: 1.45;
@@ -373,7 +317,7 @@
   scroll-margin-top: 1.5rem;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose h4 {
+.v1-doc-prose .prose h4 {
   margin: 1.25rem 0 0.4rem;
   font-size: 0.875rem;
   font-weight: 600;
@@ -381,54 +325,54 @@
   scroll-margin-top: 1.5rem;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose p {
+.v1-doc-prose .prose p {
   margin: 0 0 1.05rem;
   color: var(--fg-primary);
   text-wrap: pretty;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose ul,
-:root[data-ui="v1"] .v1-doc-prose .prose ol {
+.v1-doc-prose .prose ul,
+.v1-doc-prose .prose ol {
   margin: 0 0 1.1rem;
   padding-left: 1.4rem;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose li {
+.v1-doc-prose .prose li {
   margin: 0.35rem 0;
   text-wrap: pretty;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose .prose-table {
+.v1-doc-prose .prose .prose-table {
   margin: 1.4rem 0;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose .prose-table th,
-:root[data-ui="v1"] .v1-doc-prose .prose .prose-table td {
+.v1-doc-prose .prose .prose-table th,
+.v1-doc-prose .prose .prose-table td {
   padding: 0.65rem 0.85rem;
   font-size: 13px;
   line-height: 1.55;
   vertical-align: top;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose .prose-table th {
+.v1-doc-prose .prose .prose-table th {
   font-size: 11px;
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose .prose-table td:first-child {
+.v1-doc-prose .prose .prose-table td:first-child {
   white-space: nowrap;
   font-weight: 500;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose pre {
+.v1-doc-prose .prose pre {
   margin: 1.35rem 0;
   padding: 1rem 1.25rem;
   font-size: 12.5px;
   line-height: 1.65;
 }
 
-:root[data-ui="v1"] .v1-doc-prose .prose blockquote {
+.v1-doc-prose .prose blockquote {
   margin: 1.25rem 0;
   padding: 0.25rem 0 0.25rem 1rem;
   border-left: 2px solid var(--border-strong);
@@ -452,31 +396,4 @@
   .v1-inspector-enter {
     animation: v1-inspector-in var(--dur-fast) var(--ease-out-expo);
   }
-}
-
-/* Embedded Batch 2/3 classic project subviews suppress duplicate top PageBar because
-   V1AgentWorkspace already provides the canonical 48px single-row agent top bar. */
-[data-v1-embed="project-body"] > [data-slot="page-bar"] {
-  display: none;
-}
-
-/* Classic buttons mounted inside v1 lose heavy HUD shadows for flat inverted-ink craft. */
-:root[data-ui="v1"] .btn-primary {
-  background: var(--cta-bg);
-  color: var(--cta-fg);
-  box-shadow: none;
-}
-
-:root[data-ui="v1"] .btn-primary:hover:not(:disabled) {
-  background: var(--cta-hover);
-}
-
-:root[data-ui="v1"] .btn-secondary {
-  background: var(--surface-subtle);
-  color: var(--fg-primary);
-  box-shadow: inset 0 0 0 1px var(--border-input);
-}
-
-:root[data-ui="v1"] .btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover);
 }

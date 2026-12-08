@@ -5,8 +5,16 @@ import { PAGE, POLL_MS } from '@/lib/queries';
 import type {
   DispatchDiagnosticsResponse,
   FileCatalogApiKind,
+  PoolComputeResponse,
   ProjectFileCatalogResponse,
 } from './types.ts';
+
+export const poolComputeQuery = (poolId: string) => ({
+  queryKey: [PAGE, 'v1-pool-compute', poolId] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    api<PoolComputeResponse>(`/api/pools/${encodeURIComponent(poolId)}/compute?include_park_eligibility=1`, { signal }),
+  refetchInterval: POLL_MS,
+});
 
 export const dispatchDiagnosticsQuery = (taskId: string) => ({
   queryKey: [PAGE, 'v1-dispatch-diagnostics', taskId] as const,

@@ -1,11 +1,10 @@
-// Console v1 Shell (IA v2.1 + twenty × dub × orca pure achromatic craft).
-// Physically divides Global Command (5 items) and Agents (all active agents, zero task-list duplication)
+// Console v1.0 Shell (IA v2.1 + twenty × dub × orca pure achromatic craft).
+// Physically divides Global Command (5 items) and Agents (adaptive 1–2 level tree, zero task-list duplication)
 // with a 14% translucent hairline, locks the left header strictly to the site-wide 48px baseline,
-// and manages `:root[data-ui="v1"]` cleanly without polluting classic `#/`.
+// and holds `:root[data-ui="v1"]` as the sole Console design language.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
-  ArrowLeft,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -33,7 +32,7 @@ import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, doctorQuery, overviewQuery, PAGE, projectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
-import { applyTheme, applyThemeSkin, readTheme, readThemeSkin, saveTheme, type ThemeChoice } from '@/lib/theme';
+import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
 import type { Project, ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
@@ -92,16 +91,6 @@ function writeSidebarWidth(width: number): void {
   }
 }
 
-function syncColorSchemeMeta(choice: ThemeChoice): void {
-  let meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  if (!meta) {
-    meta = document.createElement('meta');
-    meta.name = 'color-scheme';
-    document.head.appendChild(meta);
-  }
-  meta.content = choice === 'system' ? 'light dark' : choice;
-}
-
 export interface V1MobileNavState {
   open: boolean;
   openDrawer: () => void;
@@ -132,17 +121,17 @@ function V1BrandMark({ className }: { className?: string }) {
 // Compute smart target URL when clicking an agent in the left sidebar:
 // preserves current agent sub-tab (`chat|work|files|wiki|settings`) and drops `?lead=`/`?file=`.
 export function smartAgentHref(pathname: string, targetAgentId: string): string {
-  const match = /^\/v1\/(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
+  const match = /^\/(?:v1\/)?(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
   const currentTab = match?.[1] && AGENT_TABS.has(match[1]) ? match[1] : 'chat';
-  return `/v1/agents/${encodeURIComponent(targetAgentId)}/${currentTab}`;
+  return `/agents/${encodeURIComponent(targetAgentId)}/${currentTab}`;
 }
 
 // Compute 1-click target URL for a level-2 sub-lead row in the left sidebar:
 // preserves `work` when already viewing Worklines, otherwise lands directly on the sub-lead's Chat.
 export function smartLeadHref(pathname: string, targetAgentId: string, leadId: string): string {
-  const match = /^\/v1\/(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
+  const match = /^\/(?:v1\/)?(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
   const targetTab = match?.[1] === 'work' ? 'work' : 'chat';
-  return `/v1/agents/${encodeURIComponent(targetAgentId)}/${targetTab}?lead=${encodeURIComponent(leadId)}`;
+  return `/agents/${encodeURIComponent(targetAgentId)}/${targetTab}?lead=${encodeURIComponent(leadId)}`;
 }
 
 export const smartProjectHref = smartAgentHref;
@@ -232,25 +221,14 @@ export function V1Shell() {
   const drawerRef = useRef<HTMLDialogElement | null>(null);
   const closeDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  // Activate `:root[data-ui="v1"]` before first paint, stripping classic skin bleed,
-  // and cleanly restore classic theme/skin when leaving `/v1/*`.
+  // Keep `:root[data-ui="v1"]` locked before first paint and synchronize the active color scheme.
   useLayoutEffect(() => {
     const root = document.documentElement;
-    const prevStyle = root.getAttribute('style');
-    const prevSkin = root.getAttribute('data-skin');
     root.removeAttribute('data-skin');
-    root.removeAttribute('style');
     root.setAttribute('data-ui', 'v1');
     const initial = readTheme();
     applyTheme(initial);
     syncColorSchemeMeta(initial);
-    return () => {
-      root.removeAttribute('data-ui');
-      if (prevSkin !== null) root.setAttribute('data-skin', prevSkin);
-      if (prevStyle !== null) root.setAttribute('style', prevStyle);
-      applyTheme(readTheme());
-      applyThemeSkin(readThemeSkin());
-    };
   }, []);
 
   // Cross-tab theme sync via storage event.
@@ -361,8 +339,14 @@ export function V1Shell() {
     ).length;
     const reloginQuota = (quota?.logins ?? []).filter((l) => l.status?.rejected === true).length;
     issues += Math.max(reloginAccounts, reloginQuota);
+    for (const pool of accountsAndMachines?.pools ?? []) {
+      issues += pool.compute?.needs_verification ?? 0;
+      if (pool.provider?.status === 'invalid_binding' || pool.provider?.status === 'unsupported_kind') {
+        issues += 1;
+      }
+    }
     return issues;
-  }, [overview?.counts.pool_outdated_nodes, accountsAndMachines?.accounts, quota?.logins]);
+  }, [overview?.counts.pool_outdated_nodes, accountsAndMachines?.accounts, accountsAndMachines?.pools, quota?.logins]);
 
   const doctorIssuesCount = useMemo(() => {
     if (!doctor || !doctor.checks) return 0;
@@ -383,7 +367,7 @@ export function V1Shell() {
   ], [connected, lastUpdate, service, t]);
 
   const activeAgentId = useMemo(() => {
-    const match = /^\/v1\/(?:agents|projects)\/([^/]+)/.exec(location.pathname);
+    const match = /^\/(?:v1\/)?(?:agents|projects)\/([^/]+)/.exec(location.pathname);
     return match?.[1] ? decodeURIComponent(match[1]) : null;
   }, [location.pathname]);
 
@@ -465,25 +449,25 @@ export function V1Shell() {
 
   const globalItems = [
     {
-      to: '/v1/dispatch',
+      to: '/dispatch',
       label: t('v1.shell.navDispatch'),
       icon: Activity,
       badge: runningCount > 0 ? { text: String(runningCount), tone: 'running' as const } : null,
     },
     {
-      to: '/v1/inbox',
+      to: '/inbox',
       label: t('v1.shell.navInbox'),
       icon: Inbox,
       badge: inboxCount > 0 ? { text: String(inboxCount), tone: 'waiting' as const } : null,
     },
     {
-      to: '/v1/wiki',
+      to: '/wiki',
       label: t('v1.shell.navWiki'),
       icon: BookOpen,
       badge: null,
     },
     {
-      to: '/v1/compute',
+      to: '/compute',
       label: t('v1.shell.navCompute'),
       icon: Cpu,
       badge: computeIssuesCount > 0 ? {
@@ -493,7 +477,7 @@ export function V1Shell() {
       } : null,
     },
     {
-      to: '/v1/system',
+      to: '/system',
       label: t('v1.shell.navSystem'),
       icon: Settings,
       badge: doctorIssuesCount > 0 ? {
@@ -868,7 +852,7 @@ export function V1Shell() {
         </nav>
       </div>
 
-      {/* Streamlined chrome footer: borderless theme switcher, compact locale toggle, restrained Classic link */}
+      {/* Streamlined chrome footer: borderless theme switcher & compact locale toggle */}
       <div className="flex h-10 flex-none items-center justify-between gap-1 border-t border-[var(--border-subtle)] px-2.5">
         <div
           role="radiogroup"
@@ -900,26 +884,15 @@ export function V1Shell() {
           })}
         </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={toggleLocale}
-            aria-label={t('common.switchLanguage')}
-            title={t('common.switchLanguage')}
-            className="inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-v1-xs)] px-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-          >
-            {pack?.shortLabel ?? locale}
-          </button>
-          <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
-          <Link
-            to="/"
-            title={t('v1.shell.backClassicTitle')}
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] text-[var(--fg-tertiary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-          >
-            <ArrowLeft className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>{t('v1.shell.backClassic')}</span>
-          </Link>
-        </div>
+        <button
+          type="button"
+          onClick={toggleLocale}
+          aria-label={t('common.switchLanguage')}
+          title={t('common.switchLanguage')}
+          className="inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-v1-xs)] px-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+        >
+          {pack?.shortLabel ?? locale}
+        </button>
       </div>
     </div>
   );
@@ -992,7 +965,7 @@ export function V1Shell() {
           title={t('v1.shell.newAgent')}
           description={t('v1.project.newAgentDesc')}
           onCreated={(created) => {
-            void navigate(`/v1/agents/${encodeURIComponent(created.id)}/chat`);
+            void navigate(`/agents/${encodeURIComponent(created.id)}/chat`);
           }}
         />
       </div>

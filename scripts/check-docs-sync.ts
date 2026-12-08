@@ -85,17 +85,44 @@ function sameSet(label: string, actual: string[], expected: readonly string[]): 
   return missing.length || extra.length ? [`${label}: missing [${missing}], unexpected [${extra}]`] : [];
 }
 
-// React Router uses the wildcard for Home. A Navigate redirect is a bookmark alias, not a page.
-function consoleRoutes(): string[] {
-  const routes = [...read('console/src/app.tsx').matchAll(/<Route\s+path="([^"]+)"\s+element=\{<(\w+)/g)]
-    .filter(match => match[2] !== 'Navigate').map(match => match[1] === '*' ? '/' : match[1]!);
-  if (!routes.includes('/')) throw new Error('Cannot read the Console route declarations');
-  return routes;
+// Canonical v1.0 Console routes & compatibility bookmark aliases, parsed straight from `v1/routes.tsx`.
+function consoleRoutes(): { canonical: string[]; all: string[] } {
+  const source = read('console/src/v1/routes.tsx');
+  // Collapse the nested `agents/:id` child block so nested `wiki`/`work`/`settings` tabs
+  // are never confused with top-level `/wiki`, `/work`, or `/settings/:place?` routes.
+  const topLevel = source.replace(
+    /<Route\s+path="agents\/:id"[^>]*>[\s\S]*?<\/Route>/,
+    '<Route path="agents/:id" element={<V1AgentWorkspace />} />',
+  );
+  const canonical = ['/'];
+  const compat: string[] = [];
+  for (const match of topLevel.matchAll(/<Route\s+path="([^"]+)"\s+element=\{<(\w+)/g)) {
+    const raw = match[1]!;
+    const component = match[2]!;
+    if (raw === '*') continue;
+    const isRedirect = component === 'Navigate' || component.endsWith('Redirect');
+    if (isRedirect) {
+      if (raw === 'roles') continue;
+      compat.push(raw.startsWith('/') ? raw : `/${raw}`);
+      continue;
+    }
+    const normalized = raw === 'agents/:id' ? '/agents/:id/:tab?' : (raw.startsWith('/') ? raw : `/${raw}`);
+    canonical.push(normalized);
+  }
+  if (!canonical.includes('/dispatch') || !canonical.includes('/wiki') || !canonical.includes('/agents/:id/:tab?')) {
+    throw new Error('Cannot read the Console v1 route declarations');
+  }
+  return { canonical, all: [...canonical, ...compat] };
 }
 
 function pathMatches(route: string, target: string): boolean {
   const segments = route.split('/');
   const parts = target.split('/');
+  if (segments.at(-1) === '*') {
+    const prefix = segments.slice(0, -1);
+    return parts.length >= prefix.length && prefix.every((segment, i) =>
+      segment.startsWith(':') ? Boolean(parts[i]) : segment === parts[i]);
+  }
   return parts.length <= segments.length && segments.every((segment, i) =>
     segment.startsWith(':') ? Boolean(parts[i]) || segment.endsWith('?') : segment === parts[i]);
 }
@@ -106,8 +133,9 @@ const technicalPath = /^\/(?:api|home|feishu\/events|v1\/messages|etc|var|tmp|us
 
 export function checkRoutes(file: string, source: string, routes: string[], tabs: string[]): string[] {
   const errors: string[] = [];
+  const legacyProjectTabs = new Set([...tabs, 'collaboration', 'triggers']);
   source.split('\n').forEach((line, i) => {
-    // The demo constructs links such as '#/projects/' + DEFAULT_PROJECT + '/settings'.
+    // The demo constructs links such as '#/agents/' + DEFAULT_PROJECT + '/chat'.
     const links = file === 'scripts/gen-demo-bundle.ts'
       ? line.replace(/(['"])\s*\+\s*DEFAULT_PROJECT(?:\s*\+\s*\1)?/g, ':id')
       : line;
@@ -115,8 +143,11 @@ export function checkRoutes(file: string, source: string, routes: string[], tabs
       const raw = (match[1] ?? match[2])!;
       if (!match[1] && technicalPath.test(raw)) continue;
       const path = raw.split(/[?#]/)[0]!;
-      const tab = /^\/projects\/[^/]+\/([^/]+)$/.exec(path)?.[1];
-      if (!routes.some(route => pathMatches(route, path)) || (tab && !tab.startsWith(':') && !tabs.includes(tab))) {
+      const agentTab = /^\/agents\/[^/]+\/([^/]+)$/.exec(path)?.[1];
+      const projectTab = /^\/projects\/[^/]+\/([^/]+)$/.exec(path)?.[1];
+      const badAgentTab = agentTab && !agentTab.startsWith(':') && !tabs.includes(agentTab);
+      const badProjectTab = projectTab && !projectTab.startsWith(':') && !legacyProjectTabs.has(projectTab);
+      if (!routes.some(route => pathMatches(route, path)) || badAgentTab || badProjectTab) {
         errors.push(`${file}:${i + 1}: unknown Console route ${raw}`);
       }
     }
@@ -154,22 +185,22 @@ export function checkReadmeDefaults(file: string, doc: string, tier: string, rev
 
 export function checkContracts(): string[] {
   const files = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).filter(file => isUserDoc(file) && existsSync(resolve(root, file)));
-  const routes = consoleRoutes();
-  const tabs = [...read('console/src/pages/project.tsx').matchAll(/to:\s*projectPath\(id, '([^']+)'\)/g)].map(m => m[1]!);
+  const { canonical, all } = consoleRoutes();
+  const tabs = [...read('console/src/v1/agent-workspace.tsx').matchAll(/to:\s*`\/agents\/\$\{encodedId\}\/([\w-]+)`/g)].map(m => m[1]!);
   const errors: string[] = [];
   for (const file of files) {
     const source = read(file);
-    errors.push(...checkTerms(file, source), ...checkRoutes(file, visibleDoc(file, source, []), routes, tabs));
+    errors.push(...checkTerms(file, source), ...checkRoutes(file, visibleDoc(file, source, []), all, tabs));
   }
 
   // Require coverage as well as valid mentions, so removing an entire table row fails.
   const table = visibleDoc('docs/design/console.md', read('docs/design/console.md'), []).split('## 页面与地址')[1]?.split('\n\n服务端')[0] ?? '';
   const documented = [...table.matchAll(/`(\/[^`]*)`/g)].map(match => match[1]!);
-  for (const route of routes) {
+  for (const route of canonical) {
     const pattern = route.replace('/:tab?', '');
     if (!documented.includes(pattern)) errors.push(`docs/design/console.md: missing page ${route}`);
   }
-  errors.push(...sameSet('docs/design/console.md project tabs', [...table.matchAll(/`…\/([\w-]+)`/g)].map(m => m[1]!), tabs));
+  errors.push(...sameSet('docs/design/console.md agent tabs', [...table.matchAll(/`…\/([\w-]+)`/g)].map(m => m[1]!), tabs));
 
   const dir = mkdtempSync(join(tmpdir(), 'tycho-docs-check-'));
   let db: ReturnType<typeof openLedger> | undefined;
@@ -194,7 +225,7 @@ export function checkContracts(): string[] {
 
 // The same path categories and required reader entry points are published in CONTRIBUTING.md.
 const surfaces = [
-  { name: 'Console UI', code: /^console\/src\/(?:app\.tsx|index\.css|lib\/theme\.ts|(?:pages|components|themes)\/)/,
+  { name: 'Console UI', code: /^console\/src\/(?:app\.tsx|index\.css|lib\/theme\.ts|(?:pages|components|themes|v1)\/)/,
     docs: /^docs\/(?:guide\/(?:architecture|operations|quickstart|accounts-and-nodes)|clients)\.md$|^scripts\/build-docs-site\.ts$/ },
   { name: 'control plane', code: /^(?:adapters\/|shared\/(?:tiers?|review|grants|logins)\.ts$|service\/(?:ledger|dispatcher|dispatch-loop|accept|review|library|tools|settings|http)\.ts$)/,
     docs: /^docs\/(?:guide\/[^/]+|reference\/(?:settings|cli))\.md$/ },

@@ -13,7 +13,8 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { formatTime } from '@shared/time.ts';
 import { api, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -68,15 +69,17 @@ function SettingRow({
   onReset: (key: string) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<string>(() =>
-    Array.isArray(setting.value) ? setting.value.join(', ') : String(setting.value ?? ''),
-  );
+  const formattedValue = Array.isArray(setting.value) ? setting.value.join(', ') : String(setting.value ?? '');
+  const [draft, setDraft] = useState<string>(formattedValue);
+  useEffect(() => {
+    setDraft(formattedValue);
+  }, [formattedValue]);
   const isBool = setting.type === 'boolean';
-  const isNum = setting.type === 'number' || setting.type === 'duration' || setting.type === 'int';
-  const dirty = !isBool && draft !== (Array.isArray(setting.value) ? setting.value.join(', ') : String(setting.value ?? ''));
+  const isNum = setting.type === 'number' || setting.type === 'duration' || setting.type === 'integer' || setting.type === 'int' || setting.type === 'port';
+  const dirty = !isBool && draft !== formattedValue;
 
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4 py-3 text-xs">
+    <div id={`setting-${setting.key}`} className="flex flex-wrap items-start justify-between gap-4 py-3 text-xs">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-[var(--fg-primary)]">{setting.title || setting.key}</span>
@@ -134,6 +137,8 @@ function SettingRow({
 export function SystemSettingsTab() {
   const { t } = useI18n();
   const client = useQueryClient();
+  const [params] = useSearchParams();
+  const settingQueryParam = params.get('setting') ?? '';
 
   const settingsInternalQuery = useQuery({
     queryKey: [PAGE, 'v1-settings-internal'],
@@ -151,7 +156,10 @@ export function SystemSettingsTab() {
     retry: false,
   });
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => settingQueryParam);
+  useEffect(() => {
+    if (settingQueryParam) setSearch(settingQueryParam);
+  }, [settingQueryParam]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
