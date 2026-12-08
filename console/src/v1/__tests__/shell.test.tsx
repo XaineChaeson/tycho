@@ -370,7 +370,9 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
 
   // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
   //    and clicking parent `ty` preserves `work` tab while clearing `?lead=`.
-  await user.click(screen.getByRole('link', { name: /工作线/ }));
+  await user.click(
+    within(screen.getByRole('navigation', { name: '智能体工作区导航' })).getByRole('link', { name: /^工作线/ }),
+  );
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
   expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core');
