@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import type { PerfV1, PerformanceLatency, PerformancePhase } from '@shared/performance.ts';
-import { formatProviderName } from '@/components/account-quota-popover';
+import { providerLabelOf } from '@/lib/logical-accounts';
 import { Details, Note, Problem, SectionTitle } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
@@ -93,7 +93,7 @@ function PerformanceReport({ report }: { report: PerfV1 }) {
   const total = phases.reduce((sum, phase) => sum + phase.task_ms, 0);
   const labelGroup = (entry: PerformanceLatency) => {
     if (entry.group === 'unknown') return t('acct.perf.unknown');
-    if (entry.dimension === 'executor') return formatProviderName(entry.group);
+    if (entry.dimension === 'executor') return providerLabelOf(entry.group);
     if (entry.group === 'unpooled') return t('acct.perf.unpooled');
     return t('acct.perf.poolNumber', { number: Number(entry.group.slice(5)) });
   };

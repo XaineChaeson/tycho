@@ -75,7 +75,27 @@ test('mobile Wiki dedicates the reading surface to the page and keeps directory 
     await expect(drawer.getByRole('searchbox')).toHaveValue('值班');
     await page.keyboard.press('Escape');
     await expect(directory).toBeFocused();
-    await page.goto('/#/inbox');
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/#/system/settings');
+      await expect(page.getByRole('link', { name: '高级系统参数' })).toBeInViewport({ ratio: 1 });
+      await page.getByRole('searchbox').fill('router.materialKb');
+      await expect(page.locator('[id="setting-router.materialKb"] input')).toBeVisible();
+      if (width === 360 && process.env.TYCHO_WAVE2B_SHOTS) {
+        await page.screenshot({ animations: 'disabled', path: join(process.env.TYCHO_WAVE2B_SHOTS, '03-system-360.png') });
+      }
+      await page.goto('/#/inbox');
+      const filters = page.getByRole('tablist', { name: '收件箱' });
+      await expect(filters.getByRole('tab').first()).toBeInViewport({ ratio: 1 });
+      await expect(filters.getByRole('tab').nth(1)).toBeInViewport({ ratio: 1 });
+      await page.getByRole('button', { name: '筛选收件箱' }).click();
+      await expect(page.getByRole('combobox', { name: '按智能体筛选收件箱' })).toBeInViewport({ ratio: 1 });
+      if (width === 360 && process.env.TYCHO_WAVE2B_SHOTS) {
+        await page.screenshot({ animations: 'disabled', path: join(process.env.TYCHO_WAVE2B_SHOTS, '04-inbox-360.png') });
+      }
+      await page.keyboard.press('Escape');
+    }
+    await page.getByRole('button', { name: '筛选收件箱' }).click();
     const agent = page.getByRole('combobox',{name:'按智能体筛选收件箱'});
     await expect(agent).toBeInViewport();
     await agent.selectOption(project);

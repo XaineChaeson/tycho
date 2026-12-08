@@ -1,8 +1,9 @@
 import { Menu as MenuIcon } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
 import { NavLink, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { SystemChannelsTab } from './channels-tab.tsx';
 import { SystemHealthTab } from './health-tab.tsx';
 import { SystemSettingsTab } from './settings-tab.tsx';
@@ -19,6 +20,11 @@ export default function V1SystemPage() {
     : tab === 'security' ? 'security' : tab === 'settings'
       ? 'settings'
       : 'health';
+
+  const currentLink = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    currentLink.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
 
   const items: readonly { id: SystemTabId; label: string; to: string; end?: boolean }[] = [
     { id: 'health', label: t('v1b3.system.tabHealth'), to: '/system', end: true },
@@ -60,11 +66,12 @@ export default function V1SystemPage() {
             return (
               <NavLink
                 key={item.id}
+                ref={isCurrent ? currentLink : undefined}
                 to={item.to}
                 end={item.end}
                 aria-current={isCurrent ? 'page' : undefined}
                 className={cn(
-                  'v1-workspace-tab inline-flex h-full flex-none items-center px-2.5 text-[12.5px] whitespace-nowrap no-underline transition-[color] duration-[75ms]',
+                  'v1-workspace-tab scroll-mx-1 last:me-1 inline-flex h-full flex-none items-center px-2.5 text-[12.5px] whitespace-nowrap no-underline transition-[color] duration-[75ms]',
                   isCurrent
                     ? 'font-medium text-[var(--fg-primary)]'
                     : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',

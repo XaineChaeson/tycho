@@ -7,7 +7,7 @@ import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { Message, Task, TurnChanges } from '@/lib/types';
 import { V1Button } from '../primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
 const EMPTY_TASKS = new Map<string, Task>();

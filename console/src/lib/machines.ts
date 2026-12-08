@@ -161,8 +161,6 @@ export function joinGuide(publicUrl: string | null | undefined, origin: string):
     unreachable: publicUrl ? null : t('mach.join.unreachable', { address }),
   };
 }
-// A machine's name is its identity, said by its own client when it joined.
-export const MACHINE_NAME_FIXED = t('mach.nameFixed');
 
 // What removing a machine is. A spawned machine still registered is revoked: its token dies
 // and its row stays, with how it ended. Once its registration has ended, what is left to

@@ -1,11 +1,8 @@
 // Hot-pluggable internationalization engine shared across Service, Runner, Shared, and Console.
 // Built-in JSON packs live in `shared/locales/{zh-CN,en}/*.json`; external packs drop into
 // `<dataDir>/locales/<id>.json` and activate at runtime with zero restarts or code changes.
-import {
-  BUILTIN_LOCALE_DEFINITIONS,
-  CANONICAL_LOCALE_KEYS,
-  type MessageKey,
-} from './locales/index.ts';
+import { BUILTIN_LOCALE_DEFINITIONS } from '#tycho-builtin-locales';
+import type { MessageKey } from './locales/index.ts';
 
 export type { MessageKey };
 export type Locale = string;
@@ -63,6 +60,17 @@ for (const def of BUILTIN_LOCALE_DEFINITIONS) {
     builtin: true,
     hasOverride: false,
   });
+}
+
+// The browser loads either full built-in first. Their keys are identical.
+let canonicalKeys = Object.keys(builtinById.get(DEFAULT_LOCALE)!.messages);
+
+export function installBuiltinMessages(id: string, messages: Record<string, string>): void {
+  const pack = builtinById.get(id);
+  if (!pack || pack.messages === messages) return;
+  pack.messages = messages;
+  if (!canonicalKeys.length) canonicalKeys = Object.keys(messages);
+  notify();
 }
 
 let activeLocale: string = DEFAULT_LOCALE;
@@ -216,19 +224,20 @@ function mergePack(id: string): LocalePack | undefined {
   return undefined;
 }
 
-export function getLocalePack(id: string): LocalePack | undefined {
-  const exact = mergePack(id);
-  if (exact) return exact;
+function packId(id: string): string | undefined {
+  if (builtinById.has(id) || directoryById.has(id)) return id;
   const canonical = canonicalizeLocaleId(id);
-  if (canonical !== id) {
-    const byCanonical = mergePack(canonical);
-    if (byCanonical) return byCanonical;
-  }
+  if (builtinById.has(canonical) || directoryById.has(canonical)) return canonical;
   const lower = canonical.toLowerCase();
   for (const key of new Set([...builtinById.keys(), ...directoryById.keys()])) {
-    if (key.toLowerCase() === lower) return mergePack(key);
+    if (key.toLowerCase() === lower) return key;
   }
   return undefined;
+}
+
+export function getLocalePack(id: string): LocalePack | undefined {
+  const exact = packId(id);
+  return exact ? mergePack(exact) : undefined;
 }
 
 export function registerLocalePack(pack: LocalePack): void {
@@ -266,9 +275,9 @@ export function listLocalePacks(): LocalePack[] {
 }
 
 export function summarizeLocalePack(pack: LocalePack): LocalePackSummary {
-  const total = CANONICAL_LOCALE_KEYS.length;
+  const total = canonicalKeys.length;
   let translated = 0;
-  for (const key of CANONICAL_LOCALE_KEYS) {
+  for (const key of canonicalKeys) {
     const val = pack.messages[key];
     if (typeof val === 'string' && val.trim() !== '') translated += 1;
   }
@@ -342,11 +351,13 @@ function lookupRaw(key: string, localeId: string): string | undefined {
   let current: string | undefined = localeId;
   while (current && !visited.has(current)) {
     visited.add(current);
-    const pack = getLocalePack(current);
-    if (pack && typeof pack.messages[key] === 'string') {
-      return pack.messages[key];
-    }
-    current = pack?.fallback;
+    const id = packId(current);
+    if (!id) break;
+    const override = directoryById.get(id);
+    const builtin = builtinById.get(id);
+    const value = override?.messages[key] ?? builtin?.messages[key];
+    if (typeof value === 'string') return value;
+    current = override?.fallback ?? builtin?.fallback;
   }
   const enFallback = builtinById.get('en')?.messages[key];
   if (typeof enFallback === 'string') return enFallback;
@@ -364,7 +375,7 @@ export function getResolvedMessages(localeId: string = activeLocale): Record<str
   const out: Record<string, string> = {};
   const pack = getLocalePack(localeId);
   const allKeys = new Set<string>([
-    ...CANONICAL_LOCALE_KEYS,
+    ...canonicalKeys,
     ...(pack ? Object.keys(pack.messages) : []),
   ]);
   for (const key of allKeys) {

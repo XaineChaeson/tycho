@@ -8,11 +8,11 @@ import { ChevronDown, ChevronUp, Infinity as InfinityIcon, RefreshCw, ShieldAler
 import { Fragment, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
-import type { LoginStatus } from '@shared/labels.ts';
+import { remainingPercent, type LoginStatus } from '@shared/labels.ts';
 import { quotaSeverityTone } from '@shared/logical-accounts.ts';
 import type { TierId } from '@shared/tiers.ts';
 import type { QuotaPage } from '@shared/usage.ts';
-import { formatResetCountdown, formatSpecialQuotaLabel, remainingPct } from '@/components/account-quota-popover';
+import { formatResetCountdown, formatSpecialQuotaLabel } from '@/components/account-quota-popover';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
@@ -24,8 +24,12 @@ import { quotaQuery } from '../queries.ts';
 
 type UsageFigure = LoginStatus['usage'][number];
 
-function barFillClass(remaining: number): string {
+function windowTone(remaining: number, reservePct: number | null) {
   const tone = quotaSeverityTone(remaining);
+  return tone === 'success' && reservePct !== null && remaining <= reservePct ? 'waiting' : tone;
+}
+
+function barFillClass(tone: ReturnType<typeof windowTone>): string {
   if (tone === 'failed') return 'bg-[var(--state-failed)]';
   if (tone === 'waiting') return 'bg-[var(--state-waiting)]';
   return 'bg-[var(--state-success)]';
@@ -54,8 +58,9 @@ function summarizeAccountQuota(
     ?? null;
   const primary = fiveHour ?? sevenDay;
   if (primary) {
-    const rem = remainingPct(primary.used);
-    const tone = rem <= 10 ? 'failed' : rem <= Math.max(20, reservePct ?? 0) ? 'waiting' : 'neutral';
+    const rem = remainingPercent(primary.used);
+    const severity = windowTone(rem, reservePct);
+    const tone = severity === 'success' ? 'neutral' : severity;
     return { value: `${rem}%`, tone };
   }
   for (const u of acct.usage) {
@@ -82,7 +87,8 @@ function MicroQuotaBar({
   reservePct: number | null;
 }) {
   const { t } = useI18n();
-  const rem = remainingPct(figure.used);
+  const rem = remainingPercent(figure.used);
+  const tone = windowTone(rem, reservePct);
   const countdown = formatResetCountdown(figure.resets_at);
 
   return (
@@ -93,9 +99,9 @@ function MicroQuotaBar({
           <span
             className={cn(
               'font-medium',
-              rem <= 10
+              tone === 'failed'
                 ? 'text-[var(--state-failed)]'
-                : rem <= Math.max(20, reservePct ?? 0)
+                : tone === 'waiting'
                   ? 'text-[var(--state-waiting)]'
                   : 'text-[var(--fg-primary)]',
             )}
@@ -111,7 +117,7 @@ function MicroQuotaBar({
         title={reservePct === null ? undefined : t('v1.dispatch.quotaWarnMark', { pct: reservePct })}
       >
         <div
-          className={cn('h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none', barFillClass(rem))}
+          className={cn('h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none', barFillClass(tone))}
           style={{ width: `${rem}%` }}
         />
         {reservePct !== null && reservePct > 0 && reservePct < 100 ? (

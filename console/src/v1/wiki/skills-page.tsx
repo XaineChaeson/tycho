@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, projectsQuery, skillsQuery, SKILLS } from '@/lib/queries';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { SkillDirectoryPanel } from './skill-directory-panel.tsx';
 import { SkillSourcesPanel } from './skill-sources-panel.tsx';

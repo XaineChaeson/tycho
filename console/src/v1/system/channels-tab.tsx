@@ -475,7 +475,10 @@ export function SystemChannelsTab() {
                         {t('v1b3.system.inboundAgentsLabel')} · {allowedNames.join(t('set.listSep'))}
                       </span>
                       <div className="flex min-w-0 items-center gap-1">
-                        <code className="min-w-0 break-all">{address}</code>
+                        <details className="min-w-0">
+                          <summary className="cursor-pointer">{t('w2b.system.connectionInfo')}</summary>
+                          <code className="block break-all py-1">{address}</code>
+                        </details>
                         <CopyButton value={address} valueName={t('w3b.system.deliveryUrl')} />
                       </div>
                       {src.rejected && <p>{formatTime(src.rejected.at)} · {src.rejected.text}</p>}

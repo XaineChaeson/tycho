@@ -33,7 +33,7 @@ import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, FilePlaceholder } from '@/components/artifact-preview';
 import { Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import { QuotedMessageBody } from '@/components/quote-tray';
 import { RouterTrajectory } from '@/components/router-trajectory';
 import { projectFileRawUrl } from '@/lib/api';

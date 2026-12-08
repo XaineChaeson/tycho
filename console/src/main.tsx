@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './app.tsx';
+import { initializeConsoleLocale } from './lib/i18n.tsx';
 import { applyTheme, readTheme } from './lib/theme.ts';
 import './index.css';
 
@@ -10,6 +10,8 @@ document.documentElement.removeAttribute('data-skin');
 document.documentElement.setAttribute('data-ui', 'v1');
 applyTheme(readTheme());
 
+await initializeConsoleLocale();
+const { App } = await import('./app.tsx');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

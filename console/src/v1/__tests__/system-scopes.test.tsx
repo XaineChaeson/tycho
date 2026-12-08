@@ -60,7 +60,12 @@ test('editing an existing generic webhook keeps exactly its checked destinations
     }
     return undefined;
   });
-  expect(await screen.findByText('https://example.test/inbound/event')).toBeInTheDocument();
+  const address = await screen.findByText('https://example.test/inbound/event');
+  expect(address).not.toBeVisible();
+  await user.click(screen.getByRole('button', { name: /复制.*投递地址/ }));
+  expect(await navigator.clipboard.readText()).toBe('https://example.test/inbound/event');
+  await user.click(screen.getByText('接入信息', { selector: 'summary' }));
+  expect(address).toBeVisible();
   expect(screen.getByText(/签名不匹配/)).toBeInTheDocument();
   const area = document.querySelector('[data-slot="v1-system-inbound"]') as HTMLElement;
   await user.click(within(area).getByRole('button',{name:'修改'}));
@@ -101,7 +106,17 @@ test('advanced settings preserve fractional minutes, explicit zero, and ordered 
   const row = within(screen.getByRole('region',{name:'等待时间'}));
   expect(row.getByRole('button',{name:'保存'})).toBeDisabled();
   await user.type(duration,'0');
-  await user.click(row.getByRole('button',{name:'保存'}));
+  const search = screen.getByRole('searchbox');
+  await user.type(search, 'dispatch.order.light');
+  expect(screen.queryByRole('spinbutton', { name: '等待时间' })).toBeNull();
+  await user.clear(search);
+  const restored = await screen.findByRole('spinbutton', { name: '等待时间' });
+  expect(restored).toHaveValue(0);
+  await user.click(within(screen.getByRole('region', { name: '等待时间' })).getByRole('button', { name: '取消' }));
+  expect(restored).toHaveValue(1.5);
+  await user.clear(restored);
+  await user.type(restored, '0');
+  await user.click(within(screen.getByRole('region',{name:'等待时间'})).getByRole('button',{name:'保存'}));
   await waitFor(() => expect(calls).toContainEqual({method:'PUT',path:'/api/settings/run.timeoutMs',body:{value:0}}));
   const order = within(screen.getByRole('region',{name:'轻量档顺序'}));
   await user.selectOptions(order.getByRole('combobox'), 'a');

@@ -1326,5 +1326,13 @@
   "w3b.compute.deletePoolDesc": "Deleting this pool invalidates its join token.",
   "w3b.compute.lastConfirmed": "Last confirmed · {state}",
   "w3b.compute.noObservation": "No observation",
-  "w3b.compute.verifyWake": "Wake awaiting verification"
+  "w3b.compute.verifyWake": "Wake awaiting verification",
+  "w2b.compute.recoveryLoading": "Checking…",
+  "w2b.compute.recoveryError": "Verification failed",
+  "w2b.compute.recoveryRefreshError": "Refresh failed. Showing the last successful reading.",
+  "w2b.compute.recoveryReadError": "Could not read the data needed for verification.",
+  "w2b.compute.joinLoopback": "Use this address to join from the host itself. On a remote machine it points back to that machine.",
+  "w2b.compute.joinAddress": "Configure a reachable address",
+  "w2b.system.connectionInfo": "Connection details",
+  "w2b.inbox.filters": "Filter inbox"
 }

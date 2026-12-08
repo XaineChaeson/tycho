@@ -1,3 +1,4 @@
+import type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 import type { LoginTelemetry } from '@shared/usage.ts';
 import type { ImChannel, ImGroupTriggerMode, ImGroupBindingView as ImGroupBinding, DiscoveredImGroup } from '@shared/im.ts';
 import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
@@ -112,12 +113,14 @@ export interface Question {
 export type DecisionMode = CanonicalDecisionMode;
 
 export type LeadState = CanonicalLeadState;
-export type LeadPlacementMode = 'host' | 'machine';
+export type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
 export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {
+  paused_at?: string | null;
+  pause_epoch?: number;
   id: string;
   created_at: string;
   updated_at: string;
@@ -296,13 +299,6 @@ export interface TaskAssignment {
 
 export type AcceptanceHandoff = 'router_processing' | 'router_queued' | 'owner';
 
-export interface ProjectLeadBrief {
-  id: string;
-  name: string;
-  state: LeadState;
-  placement_mode: LeadPlacementMode;
-  active_tasks: number;
-}
 
 export interface Task extends TaskSourceView {
   id: string;
@@ -852,6 +848,8 @@ export interface MachineExecutors {
 // itself last said was alive on it, and `reported_unknown` the rounds it holds whose
 // processes it could not read.
 export interface MachineNode {
+  isolation?: import('@shared/node-protocol.ts').NodeIsolationCapabilitiesReport | null;
+  isolation_trust?: import('@shared/node-protocol.ts').ParsedNodeTrustRecord | null;
   auto_update?: boolean | null;
   capabilities?: NodeCapabilities | null;
   service_manager?: import('@shared/service-manager.ts').ServiceManagerReport | null;

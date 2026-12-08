@@ -615,6 +615,20 @@ export interface NodeLeadTurnCredentialAnswer {
 // second parser. Omitted by older v7 nodes and safely ignored by older v7 Hosts.
 export type NodeIsolationMechanism = 'linux_namespace' | 'macos_sandbox' | 'container' | 'none';
 
+// Host-owned configuration, returned by the machine API separately from node self-report.
+export interface NodeTrustRecord {
+  readonly nodeId: string;
+  readonly trustedForExternalIsolation: boolean;
+  readonly allowedMechanisms: readonly NodeIsolationMechanism[];
+  readonly expectedBootId: string;
+  readonly maxProbeAgeMs?: number;
+}
+
+// The Host parser rejects 'none' before publishing a trust record to the console.
+export interface ParsedNodeTrustRecord extends NodeTrustRecord {
+  readonly allowedMechanisms: readonly Exclude<NodeIsolationMechanism, 'none'>[];
+}
+
 export interface NodeIsolationStartupProbe {
   bootId: string;
   probedAt: string;

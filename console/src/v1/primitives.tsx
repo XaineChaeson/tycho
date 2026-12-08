@@ -1,19 +1,10 @@
+import { toneOf, type Tone } from '@/components/bits';
 // Core UI primitives for Console v1 (twenty × orca pure achromatic craft + native web APIs).
 import { useEffect, useId, useRef, type ComponentProps, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { taskDotClasses } from '@shared/labels.ts';
-import { isTaskState } from '@shared/task-semantics.ts';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
-export type V1Tone = 'running' | 'waiting' | 'failed' | 'success' | 'ended';
-
-export function v1ToneOf(state: string | undefined): V1Tone {
-  if (state === 'done') return 'success';
-  const tone = state && isTaskState(state) ? taskDotClasses[state] : undefined;
-  return tone === 'running' || tone === 'waiting' || tone === 'failed' ? tone : 'ended';
-}
-
-const TONE_TEXT: Record<V1Tone, string> = {
+const TONE_TEXT: Record<Tone, string> = {
   running: 'text-[var(--state-running)]',
   waiting: 'text-[var(--state-waiting)]',
   failed: 'text-[var(--state-failed)]',
@@ -21,7 +12,7 @@ const TONE_TEXT: Record<V1Tone, string> = {
   ended: 'text-[var(--state-ended)]',
 };
 
-const TONE_PILL: Record<V1Tone, string> = {
+const TONE_PILL: Record<Tone, string> = {
   running: 'bg-[var(--state-running-soft)] text-[var(--state-running)]',
   waiting: 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
   failed: 'bg-[var(--state-failed-soft)] text-[var(--state-failed)]',
@@ -37,7 +28,7 @@ export function V1StatusGlyph({
   state: string;
   className?: string;
 }) {
-  const tone = v1ToneOf(state);
+  const tone = toneOf(state);
   const ring = <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />;
   const disc = <circle cx="8" cy="8" r="6.75" fill="currentColor" />;
   const cutout = {
@@ -166,7 +157,7 @@ export function V1Badge({
   children,
   title,
 }: {
-  tone?: V1Tone | 'neutral';
+  tone?: Tone | 'neutral';
   className?: string;
   children: ReactNode;
   title?: string;

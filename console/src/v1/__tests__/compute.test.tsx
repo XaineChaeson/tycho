@@ -6,9 +6,9 @@
 // - Machines & Pools: recovery verification states (Confirmed/Partial/Unknown), `bounded_output` +
 //   unverified run disabling destructive actions with clickable blocking task links, truncated `external_id`,
 //   `已退池 · 外部实例已保留` vs `已销毁`, and Retire native `<dialog>` passing `keep_external: true`.
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open, refusal } from '@/test/harness';
+import { open, refusal, shellStream } from '@/test/harness';
 
 const LOGIN_1 = '01M99LOGIN1111111111111111';
 const LOGIN_2 = '01M99LOGIN2222222222222222';
@@ -234,6 +234,43 @@ afterEach(() => {
   localStorage.clear();
 });
 
+test('account details restore the opener or the account filters when the row disappears; tabs support arrow keys', async () => {
+  const data = accountsFixture();
+  const { user } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return data;
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    return undefined;
+  });
+  await screen.findByRole('button', { name: '主力 Codex' });
+  for (const name of ['主力 Codex', '账号详情 · 主力 Codex']) {
+    const trigger = screen.getByRole('button', { name });
+    await user.click(trigger);
+    expect(await screen.findByRole('dialog')).toBeVisible();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(trigger).toHaveFocus());
+  }
+  const tabs = screen.getAllByRole('tab');
+  tabs[0]!.focus();
+  await user.keyboard('{ArrowRight}');
+  expect(tabs[1]).toHaveFocus();
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1]);
+  await user.keyboard('{End}');
+  expect(tabs[2]).toHaveFocus();
+  await user.keyboard('{Home}');
+  expect(tabs[0]).toHaveFocus();
+
+  await user.click(await screen.findByRole('button', { name: '主力 Codex' }));
+  await screen.findByRole('dialog');
+  const original = data.accounts;
+  data.accounts = data.accounts.filter(account => account.id !== LOGIN_1);
+  act(() => shellStream().emit('changed', { domain: 'accounts' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '全部执行器' })).toHaveFocus());
+  data.accounts = original;
+  act(() => shellStream().emit('changed', { domain: 'accounts' }));
+  await screen.findByText('主力 Codex', { selector: 'tr button' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab saves dispatch.presets', async () => {
   const { user, calls } = open('#/v1/compute', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
@@ -294,7 +331,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
 });
 
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
-  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
+  const { calls } = open('#/v1/compute?tab=machines', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return machinesFixture();
     if (call.path === '/api/node/joins') return { joins: [] };

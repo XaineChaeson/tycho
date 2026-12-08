@@ -12,11 +12,10 @@ import { invalidateDomains } from '@/lib/query-bus';
 import type { ProjectLead, ProjectRootRuntime } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { moveTabFocus, V1Button } from '../primitives.tsx';
-import type { ProjectLeadRuntime } from '../types.ts';
 
 type CapsulePresence = 'error' | 'offline' | 'paused' | 'thinking' | 'running' | 'attention' | 'idle';
 
-function classifyLead(lead: ProjectLeadRuntime): CapsulePresence {
+function classifyLead(lead: ProjectLead): CapsulePresence {
   if (lead.error) return 'error';
   if (lead.offline_reason) return 'offline';
   if (lead.paused_at != null) return 'paused';

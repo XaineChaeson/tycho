@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, FileText, X } from 'lucide-react';
 import { useState } from 'react';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, usageLine } from '@shared/labels.ts';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import type { Account, AccountsAndMachines } from '@/lib/types';

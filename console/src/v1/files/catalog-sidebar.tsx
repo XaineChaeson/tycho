@@ -22,7 +22,7 @@ import {
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { FINAL_MESSAGE_REF } from '@shared/report.ts';
 import { formatResetCountdown } from '@/components/account-quota-popover';
-import { formatFileSize } from '@/components/project-files';
+import { formatFileSize } from '@/lib/file-size';
 import { messageOf, uploadProjectFile } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';

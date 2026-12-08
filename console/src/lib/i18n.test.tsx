@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { BUILTIN_EN_MESSAGES, BUILTIN_ZH_CN_MESSAGES } from '@shared/locales/index.ts';
 import { registerLocalePack, replaceDirectoryLocalePacks, setActiveLocale, t } from '@shared/i18n.ts';
-import { open } from '@/test/harness';
+import { open, serve } from '@/test/harness';
+import { App } from '@/app';
+import { initializeConsoleLocale } from './i18n';
 
 describe('hot-pluggable internationalization engine', () => {
   afterEach(() => {
@@ -77,6 +79,24 @@ describe('hot-pluggable internationalization engine', () => {
         body: { value: 'en' },
       });
     });
+  });
+
+  test('starts in the active directory language and fetches only its overridden messages', async () => {
+    const { reads } = serve(({ path }) => {
+      if (path === '/api/locales') return { dir: '/locales', active: 'en', locales: [
+        { id: 'en', builtin: true, has_override: true },
+        { id: 'ja', builtin: false, has_override: false },
+      ] };
+      if (path === '/api/locales/en') return {
+        pack: { id: 'en', name: 'English', nativeName: 'English', shortLabel: 'EN', direction: 'ltr', messages: { 'v1.shell.navDispatch': 'Dispatch override' } },
+      };
+      return undefined;
+    });
+    await initializeConsoleLocale();
+    render(<App />);
+    expect(await screen.findByRole('link', { name: 'Dispatch override' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Inbox' })).toBeVisible();
+    expect(reads).not.toContain('/api/locales/ja');
   });
 
   test('server state.locale synchronizes console language on load', async () => {
