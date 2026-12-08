@@ -112,6 +112,9 @@ export default function V1DispatchPage() {
   const hasFilterQuery = Boolean(from || to || agentFilter || executorFilter || machineFilter || searchText.trim());
   const historyOpen = params.get('history') === '1';
   const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
+  useEffect(() => {
+    if (from || to) setFilterBarOpen(true);
+  }, [from, to]);
 
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
   useEffect(() => {

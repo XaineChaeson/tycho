@@ -1,5 +1,4 @@
-// Guards against eager diagnostic reads, missing execution evidence, a competence report
-// for the wrong window, and a facts card that fetches or renders when it should stay quiet.
+// Guards on-demand diagnostic reads, first-error evidence and explicit clean facts coverage.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -71,14 +70,14 @@ const CLEAN_FACTS: TaskRunFacts = {
   noteworthy: false, noteworthy_reasons: [], ping_pong: [], tool_repeats: [], error_facts: [],
 };
 
-test('a clean task still renders nothing after its facts are loaded', async () => {
+test('a clean task still reports coverage after its facts are loaded', async () => {
   holdClock();
-  const app = mount(<RunFactsCard taskId="task-1" projectId="proj-1" />, ({ path, method }) => {
+  const app = mount(<RunFactsCard taskId="task-1" runs={[]} />, ({ path, method }) => {
     if (method === 'GET' && path === FACTS_PATH) return CLEAN_FACTS;
   });
   await pass();
 
   expect(app.reads).toEqual([FACTS_PATH]);
   expect(app.waiting(FACTS_PATH)).toBe(0);
-  expect(app.container).toBeEmptyDOMElement();
+  expect(app.container).toHaveTextContent(`已分析 ${CLEAN_FACTS.analyzed_runs} 轮`);
 });

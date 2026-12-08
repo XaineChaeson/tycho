@@ -337,6 +337,7 @@ function ProjectFileLinkView({
             <LazyProjectFilePreview
               projectId={projectId}
               file={cached}
+              footer={<a className="text-xs text-[var(--fg-secondary)] underline" href={`#/agents/${encodeURIComponent(projectId)}/files?file=${encodeURIComponent(fileId)}`}>{t('v1.chat.artifactOpenFiles')}</a>}
               onOpenChange={(next) => { if (!next) setPreviewOpen(false); }}
             />
           </Suspense>

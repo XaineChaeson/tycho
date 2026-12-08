@@ -122,6 +122,8 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'acc-codex' } }]));
   await waitFor(() => expect(within(dialog).getByText('剩 60%')).toBeInTheDocument());
 
+  await user.click(within(dialog).getByRole('button', { name: '刷新全部额度' }));
+  await waitFor(() => expect(calls.at(-1)).toEqual({ path: '/api/quota/refresh', method: 'POST', body: { all: true } }));
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '账号与额度' })).toBeNull());
 });

@@ -373,6 +373,7 @@ export interface TaskInput {
 
 // A release package a Run brought back, and how the last time one was put in place ended.
 export interface ReleasePackage {
+  blocked_reason?: string;
   run_id: string;
   at: string;
   // The package's name on the host, not its path: what a launch names.

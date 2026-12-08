@@ -15,7 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import {
   decisionAttribution,
   isTaskReadyForOwner,
@@ -53,6 +53,7 @@ import {
   type InboxFilterKind,
   type InboxSelection,
 } from './inbox-model.ts';
+import { InboxOperationDetail, operationTitle } from './operation-detail.tsx';
 import { InboxOutboxDetail } from './outbox-detail.tsx';
 import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 
@@ -219,13 +220,10 @@ export default function V1InboxPage() {
   }, [unassigned, agentFilter, kw]);
 
   const operations = [
-    ...(!agentFilter ? (joins.data ?? []).map(join => ({
-      title: join.name || join.hostname, label: t('w3.join'),
-      to: `/compute?tab=machines&join=${encodeURIComponent(join.code)}`,
-    })) : []),
+    ...(!agentFilter ? (joins.data ?? []).map(join => ({ kind: 'join' as const, id: join.code, join })) : []),
     ...(proposals.data?.proposals ?? []).filter(p => p.status === 'pending' && (!agentFilter || p.project_id === agentFilter))
-      .map(p => ({ title: p.summary, label: t('w3.proposal'), to: `/compute?tab=slots&proposal=${encodeURIComponent(p.id)}` })),
-  ].filter(item => !kw || (item.title + item.label).toLowerCase().includes(kw));
+      .map(proposal => ({ kind: 'proposal' as const, id: proposal.id, proposal })),
+  ].filter(item => !kw || (operationTitle(item) + t(item.kind === 'join' ? 'w3.join' : 'w3.proposal')).toLowerCase().includes(kw));
   const visibleOps = filterKind === 'all' ? operations : [];
   const visibleDecisions = filterKind === 'ai_unreviewed' ? activeDecisions.filter(isUnreviewedAiDecision) : filterKind === 'all' || filterKind === 'decisions' ? activeDecisions : [];
   const visibleDeliveries = filterKind === 'all' || filterKind === 'delivery' ? deliveries : [];
@@ -240,9 +238,10 @@ export default function V1InboxPage() {
     for (const task of visibleDeliveries) list.push({ kind: 'delivery', id: task.id, task });
     for (const failure of visibleOutbox) list.push({ kind: 'outbox', id: failure.id, failure });
     for (const message of visibleUnassigned) list.push({ kind: 'unassigned', id: message.id, message });
+    list.push(...visibleOps);
     for (const card of visibleHistory) list.push({ kind: 'decision', id: card.id, card });
     return list;
-  }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleHistory]);
+  }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleOps, visibleHistory]);
 
   const selectedItem = useMemo<InboxSelection | null>(() => {
     if (selectedParam) {
@@ -292,6 +291,9 @@ export default function V1InboxPage() {
       <InboxDeliveryDetail key={selectedItem.id} task={selectedItem.task} agentById={agentById} />
     ) : selectedItem?.kind === 'outbox' ? (
       <InboxOutboxDetail failure={selectedItem.failure} failures={visibleOutbox} />
+    ) : selectedItem?.kind === 'join' || selectedItem?.kind === 'proposal' ? (
+      <InboxOperationDetail key={selectionParamKey(selectedItem.kind, selectedItem.id)} item={selectedItem}
+        onDecided={() => updateParam('item', null)} />
     ) : selectedItem?.kind === 'unassigned' ? (
       <InboxUnassignedDetail
         message={selectedItem.message}
@@ -427,7 +429,7 @@ export default function V1InboxPage() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
-            {orderedItems.length + visibleOps.length === 0 && (pending || problem) ? (pending && <p className="p-4 text-xs" role="status">{t('common.loading')}</p>) : orderedItems.length + visibleOps.length === 0 ? (
+            {orderedItems.length === 0 && (pending || problem) ? (pending && <p className="p-4 text-xs" role="status">{t('common.loading')}</p>) : orderedItems.length === 0 ? (
               <V1Empty
                 icon={<Inbox className="size-6" strokeWidth={1.4} />}
                 title={t(kw || agentFilter || filterKind !== 'all' ? 'w2.noMatch' : 'v1b3.inbox.emptyTitle')}
@@ -646,10 +648,12 @@ export default function V1InboxPage() {
                 ) : null}
 
                 {visibleOps.length > 0 && <section data-inbox-group="operations">
-                  {visibleOps.map(item => <Link key={item.to} to={item.to}
-                    className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-3 text-sm hover:bg-[var(--bg-hover)]">
-                    <span className="truncate">{item.title}</span><span className="shrink-0 text-xs">{item.label}</span>
-                  </Link>)}
+                  {visibleOps.map(item => <button key={selectionParamKey(item.kind, item.id)} type="button" onClick={() => selectItem(item)}
+                    aria-pressed={selectedItem?.kind === item.kind && selectedItem.id === item.id}
+                    className="flex w-full items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-3 text-left text-sm hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)]">
+                    <span className="truncate">{operationTitle(item)}</span>
+                    <span className="shrink-0 text-xs">{t(item.kind === 'join' ? 'w3.join' : 'w3.proposal')}</span>
+                  </button>)}
                 </section>}
                 {/* Group 5: Recent Decision History */}
                 {visibleHistory.length > 0 ? (

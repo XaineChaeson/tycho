@@ -381,11 +381,32 @@ test('filtered notification confirmation lists and submits the same two deliveri
   expect(calls).toContainEqual({ path: '/api/outbox/confirm-all', method: 'POST', body: { ids: ['msg-0','msg-1'] } });
 });
 
-test('infrastructure work links to the selected node request and tuning proposal', async () => {
-  open('#/inbox', call => {
-    if (call.path === '/api/node/joins') return { joins: [{ code:'join-a', name:'测试机', hostname:'test-host' }] };
-    if (call.path === '/api/config-proposals') return { proposals: [{id:'proposal-a', status:'pending', summary:'提高并发', scope:'global'}] };
+test('infrastructure triage displays and decides only the selected join or proposal', async () => {
+  const joins = ['甲','乙'].map((name,i) => ({code: String(153442+i), name: name+'号测试机', hostname: 'host-'+i, platform:'linux'}));
+  const proposals = ['甲','乙'].map((name,i) => ({id:'prop-'+i,status:'pending',summary:name+'组并发调整',reason:'等待时间增加',before_text:'1',after_text:'2',scope:'global'}));
+  const { user, calls } = open('#/inbox?item=proposal%3Aprop-1', call => {
+    if (call.path === '/api/config-proposals') return {proposals};
+    if (call.path === '/api/node/joins') return {joins};
+    if (call.path === '/api/accounts') return {logical_accounts:[],logins:[]};
+    if (call.path === '/api/machines') return {machines:[]};
+    if (call.path === '/api/admissions/approve') { joins.splice(1, 1); return {}; }
+    if (call.path === '/api/config-proposals/prop-1/reject') { proposals.pop(); return {}; }
   });
-  expect(await screen.findByRole('link', {name:/测试机/})).toHaveAttribute('href', '#/compute?tab=machines&join=join-a');
-  expect(await screen.findByRole('link', {name:/提高并发/})).toHaveAttribute('href', '#/compute?tab=slots&proposal=proposal-a');
+  await screen.findByText('甲号测试机', {exact:true});
+  const detail = within(document.querySelector('[data-slot="v1-inbox-detail"]')! as HTMLElement);
+  expect(await detail.findByRole('heading', {name:'乙组并发调整'})).toBeVisible();
+  expect(detail.getByText('等待时间增加')).toBeVisible();
+  await user.click(detail.getByRole('button', {name:'拒绝'}));
+  await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/config-proposals/prop-1/reject',body:{}}));
+  const queue = within(document.querySelector('[data-slot="v1-inbox-queue"]')! as HTMLElement);
+  await waitFor(() => expect(queue.queryByRole('button',{name:/乙组并发调整/})).toBeNull());
+  expect(queue.getByRole('button',{name:/甲组并发调整/})).toBeVisible();
+  await user.click(queue.getByRole('button',{name:/乙号测试机/}));
+  expect(await detail.findByRole('heading',{name:'乙号测试机'})).toBeVisible();
+  expect(detail.getByText(/host-1/)).toBeVisible();
+  await user.click(detail.getByRole('button',{name:'放行接入'}));
+  await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/admissions/approve',body:{kind:'machine',code:'153443'}}));
+  await waitFor(() => expect(queue.queryByRole('button',{name:/乙号测试机/})).toBeNull());
+  expect(queue.getByRole('button',{name:/甲号测试机/})).toBeVisible();
+  expect(calls.filter(c => c.method === 'POST')).toHaveLength(2);
 });

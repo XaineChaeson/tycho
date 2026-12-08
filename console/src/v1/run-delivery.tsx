@@ -20,9 +20,12 @@ export function RunDelivery({ data, run }: { data: TaskPage; run: Run }) {
   const fetch = releases?.earlier_fetches?.find(item => item.run_id === run.id) ?? (releases?.fetch?.run_id === run.id ? releases.fetch : null);
   const packages = releases?.packages?.filter(pkg => pkg.run_id === run.id) ?? [];
   const pr = pullRequestReading(run.receipt);
-  const reading = pr && 'url' in pr ? pr.url : null;
   const land = data.landable;
-  const canMerge = land?.landable && land.pr && land.commit && land.pr === reading && run.id === data.runs.at(-1)?.id;
+  const current = run.id === data.runs.at(-1)?.id;
+  // A reviewed fix-up round may inherit the PR opened by an earlier round.
+  const reading = current && land?.pr ? land.pr : pr && 'url' in pr ? pr.url : null;
+  const merge = current && land?.landable && land.pr && land.commit
+    ? { kind: 'merge' as const, pr: land.pr, commit: land.commit } : null;
   const retry = Boolean(data.task.state === 'done' && !releases?.dropped?.some(item => item.run_id === run.id) &&
     (fetch?.failed || run.receipt?.artifacts?.some(item => item.kind === 'file') && !fetch?.registered));
   const registered = fetch?.registered?.files ?? [];
@@ -56,17 +59,21 @@ export function RunDelivery({ data, run }: { data: TaskPage; run: Run }) {
     {retry && <V1Button size="xs" disabled={busy} onClick={() => void perform('retry')}>{t('tsk.deliverables.refetchBtn')}</V1Button>}
     {reading && <div className="flex flex-wrap items-center gap-2">
       <a href={reading} className="break-all underline" target="_blank" rel="noreferrer">{reading}</a>
-      {canMerge && <V1Button size="xs" onClick={() => { setError(''); setConfirm({ kind:'merge', pr: land.pr!, commit: land.commit! }); }}>{t('tsk.land.title')}</V1Button>}
+      {merge && <V1Button size="xs" onClick={() => { setError(''); setConfirm(merge); }}>{t('tsk.land.title')}</V1Button>}
       {land?.pr === reading && land.active_landing_task_id && <Link to={`/dispatch?task=${encodeURIComponent(land.active_landing_task_id)}`}>{t('tsk.land.viewLandingTask')}</Link>}
     </div>}
     {packages.map(pkg => <div key={pkg.file} className="flex flex-wrap items-center gap-2">
       <span>{humanizeDisplayPath(pkg.file)} · {pkg.version}</span>
-      <V1Button size="xs" disabled={busy || releases.host_busy || releases.attempting} onClick={() => { setError(''); setConfirm({ kind:'install', pkg }); }}>{t('tsk.release.title')}</V1Button>
+      <V1Button size="xs" disabled={busy || releases.host_busy || releases.attempting || Boolean(pkg.blocked_reason)} onClick={() => { setError(''); setConfirm({ kind:'install', pkg }); }}>{t('tsk.release.title')}</V1Button>
+      {pkg.blocked_reason && <p>{pkg.blocked_reason}</p>}
     </div>)}
     {error && !confirm && <p role="alert">{error}</p>}
     {confirm && <V1ConfirmDialog open title={title} confirmLabel={title} destructive busy={busy} error={error}
-      description={confirm.kind === 'merge' ? `${data.task.title} · ${confirm.pr} · ${confirm.commit}`
-        : `${data.task.title} · ${confirm.pkg.file} · ${confirm.pkg.version} · SHA-256 ${confirm.pkg.sha256}`}
-      onClose={() => { if (!busy) setConfirm(null); }} onConfirm={() => perform(confirm)} />}
+      description={t(confirm.kind === 'merge' ? 'tsk.land.ownerConfirm' : 'tsk.release.ownerConfirm', {
+        task: data.task.title, round: data.runs.indexOf(run) + 1,
+      })} onClose={() => { if (!busy) setConfirm(null); }} onConfirm={() => perform(confirm)}>
+      <p className="break-all text-sm">{confirm.kind === 'merge' ? `${data.task.title} · ${confirm.pr} · ${confirm.commit}`
+        : `${confirm.pkg.file} · ${confirm.pkg.version} · SHA-256 ${confirm.pkg.sha256}`}</p>
+    </V1ConfirmDialog>}
   </section>;
 }

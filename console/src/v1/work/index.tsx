@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Ellipsis,
   ExternalLink,
   GitFork,
   List,
@@ -28,7 +29,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
-import { isTaskInReview, taskRecencyMs } from '@shared/task-semantics.ts';
+import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
@@ -37,7 +38,7 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
-import { taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
+import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { DelegationTree } from '../dispatch/delegation-tree.tsx';
@@ -54,6 +55,7 @@ import {
   moveTabFocus,
 } from '../primitives.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
@@ -92,7 +94,7 @@ function writeWidth(w: number): void {
 
 function WorkInlineStream({ task }: { task: Task }) {
   const { t } = useI18n();
-  const { data: detail, isPending } = useQuery(taskQuery(task.id));
+  const { data: detail, isPending, error } = useQuery(taskQuery(task.id));
   const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
   const runsForStream = useMemo(
     () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
@@ -114,7 +116,11 @@ function WorkInlineStream({ task }: { task: Task }) {
         ) : null}
         {diagText ? <span>· {diagText}</span> : null}
       </div>
-      {isPending && events.length === 0 ? (
+      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && <p role="alert">
+        {error ? messageOf(error) : streams.status || (latestRun && streams.history(latestRun.id))}
+      </p>}
+      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && !events.length ? null :
+        (isPending || (latestRun && !streams.snapshot(latestRun.id))) && events.length === 0 ? (
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
       ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
         <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
@@ -378,9 +384,7 @@ export default function V1AgentWorkPage() {
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
     const elapsed = taskElapsed(task, nowMs);
-    const isRunning = task.state === 'running';
-    const canResume = task.state === 'held' || task.state === 'waiting_person';
-    const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+    const { isRunning, canResume, canAccept } = taskControls(task);
 
     return (
       <div key={task.id}>
@@ -447,31 +451,29 @@ export default function V1AgentWorkPage() {
             </span>
           </div>
 
-          {task.state === 'done' && !task.thread_archived_at && <V1Button size="xs" variant="ghost"
-            onClick={() => { setActionError(null); setConfirmAction({ task, action: 'archive' }); }}>{t('v1.work.archiveThread')}</V1Button>}
-          {/* Hover/focus row controls: Pin, Snooze, Quick action (hidden when center is compact; inspector carries actions) */}
+          <Menu>
+            <MenuTrigger asChild>
+              <V1Button size="icon" variant="ghost" aria-label={t('common.more')} title={task.title}>
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </V1Button>
+            </MenuTrigger>
+            <MenuContent>
+              <MenuItem onSelect={() => void togglePin(task)}>
+                {task.thread_pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+                {t(task.thread_pinned ? 'v1.work.unpinThread' : 'v1.work.pinThread')}
+              </MenuItem>
+              <MenuItem onSelect={() => toggleSnooze(task)}>
+                {snoozed ? <BellRing aria-hidden="true" /> : <BellOff aria-hidden="true" />}
+                {t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze')}
+              </MenuItem>
+              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => {
+                setActionError(null);
+                setConfirmAction({ task, action: 'archive' });
+              }}>{t('v1.work.archiveThread')}</MenuItem>}
+            </MenuContent>
+          </Menu>
           {showRowHoverActions ? (
-            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
-              <V1Button
-                size="icon"
-                variant="ghost"
-                className="size-6"
-                aria-label={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
-                title={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
-                onClick={() => void togglePin(task)}
-              >
-                {task.thread_pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
-              </V1Button>
-              <V1Button
-                size="icon"
-                variant="ghost"
-                className="size-6"
-                aria-label={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-                title={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-                onClick={() => toggleSnooze(task)}
-              >
-                {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
-              </V1Button>
+            <div className="flex flex-none items-center gap-1 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100">
               {isRunning ? (
                 <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
                   <Square className="size-2.5" aria-hidden="true" />

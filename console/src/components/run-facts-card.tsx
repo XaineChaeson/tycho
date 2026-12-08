@@ -1,13 +1,13 @@
-// Quiet-by-default execution facts card ("执行病历") for a Task page.
+// The inspector fetches these task-wide facts only when the owner opens them.
 import { useQuery } from '@tanstack/react-query';
 import type { TaskRunFacts } from '@shared/run-facts.ts';
 import { Card, Mono, Note, SectionTitle } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
-import { api } from '@/lib/api';
+import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 
-export function RunFactsCard({ taskId }: { taskId: string; projectId: string | null }) {
+export function RunFactsCard({ taskId, runs }: { taskId: string; runs: readonly { id: string }[] }) {
   const { t } = useI18n();
 
   const query = useQuery({
@@ -18,7 +18,9 @@ export function RunFactsCard({ taskId }: { taskId: string; projectId: string | n
 
   const facts = query.data;
   const incompleteRuns = facts?.coverage?.incomplete_runs ?? 0;
-  if (query.isPending || query.isError || !facts || (!facts.noteworthy && incompleteRuns === 0)) return null;
+  if (query.isError) return <p role="alert">{messageOf(query.error)}</p>;
+  if (query.isPending || !facts) return <p role="status">{t('common.loading')}</p>;
+  if (!facts.noteworthy && incompleteRuns === 0) return <Note>{t('tsk.facts.analyzedRounds', { count: facts.analyzed_runs })}</Note>;
 
   if (!facts.noteworthy) {
     return (
@@ -96,7 +98,7 @@ export function RunFactsCard({ taskId }: { taskId: string; projectId: string | n
                 </div>
                 <span className="text-muted-foreground">
                   {t('tsk.facts.firstSeenRound')}
-                  <Mono>{item.first_run_id}</Mono>
+                  <Mono>{runs.findIndex(run => run.id === item.first_run_id) + 1 || '—'}</Mono>
                 </span>
               </li>
             ))}

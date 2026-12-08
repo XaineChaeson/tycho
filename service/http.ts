@@ -2693,7 +2693,10 @@ export function createHttp(options: HttpOptions) {
       && last.task_release.run_id === requested.run_id;
     const intent = requested && ownsRun(requested.run_id) && !answered ? requested : null;
     const packages = task.project_id === null ? [] : mine.flatMap((release) =>
-      release.packages.map((each) => ({ run_id: release.run_id, at: release.at, ...each })));
+      release.packages.map(each => {
+        const blocked = ledger.releaseGate(release.run_id, { name: each.file, sha256: each.sha256, bytes: each.bytes });
+        return { run_id: release.run_id, at: release.at, ...each, ...(blocked ? { blocked_reason: blocked } : {}) };
+      }));
     const fetches = held.filter(run => run.releases_dropped_at === null && (run.registration || run.problem)).map(run => ({
       run_id: run.run_id,
       registered: run.registration === null ? null : {

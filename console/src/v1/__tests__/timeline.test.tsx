@@ -173,7 +173,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   const recentIso = new Date(Date.now() - 25 * MIN).toISOString();
   const nextIso = new Date(Date.now() + 90 * MIN).toISOString();
 
-  const { user } = open('#/v1/dispatch', (call) => {
+  const { user, calls } = open('#/v1/dispatch', (call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [{
@@ -219,6 +219,7 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
         children: [],
       };
     }
+    if (call.path === '/api/projects/p1/triggers' && call.method === 'POST') return {ok:true};
     if (call.path === '/api/projects/p1/triggers') {
       return {
         triggers: [
@@ -258,11 +259,16 @@ test('Dispatch 3rd Timeline tab renders NOW axis, disabled badge, and opens Mana
   await waitFor(() => expect(within(drawer!).getByText('每日巡检')).toBeInTheDocument());
   await user.click(within(drawer!).getByRole('button', { name: '复制为草稿' }));
   expect((within(drawer!).getByRole('textbox', { name: '规则名称' }) as HTMLInputElement).value).toContain('每日巡检');
-  await user.selectOptions(within(drawer!).getByLabelText('来源'), 'event');
+  await user.selectOptions(within(drawer!).getByLabelText('触发方式'), 'event');
   await user.selectOptions(within(drawer!).getByLabelText('选择监听任务'), 't-1');
   await user.click(within(drawer!).getByRole('checkbox',{ name: /播报到.*群|广播到.*群/ }));
   await user.click(within(drawer!).getByLabelText('研发讨论'));
-  await user.click(within(drawer!).getAllByRole('button', { name: '取消' })[0]!);
+  await user.click(within(drawer!).getByRole('button', { name: '保存规则' }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
+    method:'POST', path:'/api/projects/p1/triggers', body:expect.objectContaining({
+      event: {kind:'work_ready',task_id:'t-1'}, broadcast_groups:true, broadcast_group_ids:['g1'],
+    }),
+  })));
   holdClock();
   vi.setSystemTime(new Date('2026-12-08T23:59:55Z')); // Five seconds before 08:00 in Shanghai.
   await user.click(within(drawer!).getByRole('button', {name:'新建触发器'}));

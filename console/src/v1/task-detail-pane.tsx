@@ -17,8 +17,9 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
-import { canContinueTaskState, isTaskInReview, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
 import { DispatchForm, QueuedInputCard } from './task-inputs';
+import { taskControls } from './task-presentation';
 import { RunDelivery } from './run-delivery';
 import { TaskFeedbackPanel } from '@/components/task-feedback';
 import { RunDiagnosticsButton } from '@/components/run-diagnostics';
@@ -270,6 +271,7 @@ function Detail({
   const readSteps = !!activeRun && (activeTab === 'diff' || (activeTab === 'live' && stepsOpen));
   const streams = useRunStreams(readSteps ? runs : undefined, readSteps ? activeRun.id : null);
   const events = readSteps ? streams.events(activeRun.id) : [];
+  const streamProblem = readSteps ? streams.history(activeRun.id) || streams.status : null;
   const site = useMemo(() => projectSite(events, activeRun?.state === 'ended'), [events, activeRun?.state]);
   const [quote, setQuote] = useState('');
   const streamBox = useRef<HTMLDivElement>(null);
@@ -382,10 +384,7 @@ function Detail({
     };
   })();
 
-  const isRunning = task?.state === 'running';
-  const canResume = task?.state === 'held' || task?.state === 'waiting_person';
-  const canHold = task?.state === 'queued' || task?.state === 'waiting_timer';
-  const canAccept = task?.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+  const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(task);
   const diag = diagQuery.data;
 
   if (outsideScope || (taskDetail.error && !task)) return (
@@ -489,7 +488,7 @@ function Detail({
               </select>
             ) : null}
 
-            {task && !isTerminalTaskState(task.state) && <V1Button size="xs" variant="ghost" onClick={() => { setActionError(null); setPendingAction('abandon'); }}>{t('tsk.actions.abandonTask')}</V1Button>}
+            {canAbandon && <V1Button size="xs" variant="ghost" onClick={() => { setActionError(null); setPendingAction('abandon'); }}>{t('tsk.actions.abandonTask')}</V1Button>}
             {canAccept ? (
               <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
                 <Check className="size-3" aria-hidden="true" />
@@ -749,12 +748,12 @@ function Detail({
                 <V1Button size="xs" aria-expanded={showFacts} onClick={() => setShowFacts(!showFacts)}>{t('tsk.facts.title')}</V1Button>
                 <V1Button size="xs" aria-expanded={showFeedback} onClick={() => setShowFeedback(!showFeedback)}>{t('tsk.feedback.sectionLabel')}</V1Button>
               </div>}
-              {activeRun?.resume_command && task?.resumable && runs.at(-1)?.id === activeRun.id &&
+              {activeRun?.resume_command && task?.resumable && !isRunning && task.state !== 'stopping' && runs.at(-1)?.id === activeRun.id &&
                 accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected) &&
                 <details className="text-xs"><summary>{t('tsk.details.roundSession', { round: runs.indexOf(activeRun) + 1 })}</summary>
                   <p className="break-all">{t('tsk.details.resumeCmdHint', { cmd: activeRun.resume_command })}</p>
                 </details>}
-              {showFacts && <RunFactsCard taskId={taskId} projectId={task?.project_id ?? null} />}
+              {showFacts && <RunFactsCard taskId={taskId} runs={runs} />}
               {showFeedback && activeRun && <TaskFeedbackPanel key={activeRun.id} taskId={taskId} runs={runs} selectedRun={activeRun.id} />}
               {activeRun && <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
                 <button type="button" aria-expanded={stepsOpen} onClick={() => setStepDisclosure({ run: activeRun.id, open: !stepsOpen })} className="inline-flex cursor-pointer items-center justify-between gap-2 text-left">
@@ -771,9 +770,8 @@ function Detail({
                   <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
                 </button>
 
-                {!stepsOpen ? null : (streams.history(activeRun.id) || streams.status) && !site.rows.length ? (
-                  <p role="alert" className="text-xs">{streams.history(activeRun.id) || streams.status}</p>
-                ) : !streams.snapshot(activeRun.id) && events.length === 0 ? (
+                {stepsOpen && streamProblem && <p role="alert" className="text-xs">{streamProblem}</p>}
+                {!stepsOpen || (streamProblem && !events.length) ? null : !streams.snapshot(activeRun.id) && events.length === 0 ? (
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
                 ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
                   <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>

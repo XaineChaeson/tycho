@@ -491,3 +491,10 @@ test('past date window is shared by list, tree and timeline and global pause kee
   await user.click(await screen.findByRole('button',{name:'恢复全站派发'}));
   expect(calls).toContainEqual({ path:'/api/pause',method:'POST',body:{paused:false} });
 });
+
+test('opening a dated bookmark in an already-mounted dispatch page reveals the selected dates', async () => {
+  open('#/dispatch');
+  await screen.findByRole('heading', {name:'派发态势'});
+  await act(async () => { window.location.hash = '#/dispatch?from=2020-05-01&to=2020-05-12'; });
+  expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
+});

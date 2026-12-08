@@ -373,7 +373,7 @@ export function V1Shell() {
     const tabs: Record<string, string> = { chat: 'v1.project.tabChat', work: 'v1.project.tabWork', files: 'v1.project.tabFiles',
       wiki: 'v1.project.tabWiki', settings: 'v1.project.tabSettings' };
     const pageKey = area === 'agents' ? tabs[tab ?? 'chat'] : pages[area ?? ''];
-    document.title = [task && task.title, lead?.name, agent?.name, pageKey && t(pageKey), 'Tycho'].filter(Boolean).join(' · ');
+    document.title = [task && task.title, lead?.name, agent?.name, pageKey && t(pageKey), 'tycho'].filter(Boolean).join(' · ');
   }, [activeAgentId, activeLeadId, allTasks, directoryById, location.pathname, location.search, projects, t]);
 
   // Aggregate per-sub-lead live counts from shared tasks and approvals (zero N+1 calls).

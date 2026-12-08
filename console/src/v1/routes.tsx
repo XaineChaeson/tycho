@@ -6,10 +6,11 @@
 // bookmarks and every classic bookmark (`/projects/:id/*`, `/task/:id`, `/work/:id`,
 // `/machines`, `/accounts`, `/decisions`, `/usage`, `/inbound`, `/skills`, `/roles`,
 // `/settings/:place`, `/legacy`) without dropping query parameters.
-import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { useLive } from '@/lib/live-context';
 import { accountsQuery, approvalsQuery, conversationMetaQuery, overviewQuery, projectTeamQuery, settingsQuery, taskQuery, tasksQuery, wikiQuery } from '@/lib/queries';
 import { fileCatalogPages } from './files/use-file-catalog.ts';
@@ -108,6 +109,65 @@ function PreserveSearchRedirect({ to, extraParams }: { to: string; extraParams?:
   const location = useLocation();
   const search = extraParams ? mergeSearch(location.search, extraParams) : location.search;
   return <Navigate replace to={`${to}${search}`} />;
+}
+
+function ComputeRoute() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const tab = params.get('tab') ?? 'accounts';
+  const account = tab === 'accounts' ? params.get('account') : null;
+  const machine = tab === 'machines' ? params.get('machine') : null;
+  const pool = tab === 'machines' ? params.get('pool') : null;
+  const { data } = useQuery({ ...accountsQuery, enabled: Boolean(account), refetchInterval: false });
+  const accountKey = account && data && resolveLogicalAccounts(data).find(row => row.key === account || row.memberLoginIds.includes(account))?.key;
+  const target = accountKey || machine || pool;
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const view = root.current;
+    if (!target || !view) return;
+    const attributes = machine ? ['data-machine-id', 'data-pool-node'] : pool ? ['data-pool-id'] : ['data-account-key'];
+    let found: HTMLElement | undefined;
+    function locate() {
+      const candidates = view!.querySelectorAll<HTMLElement>(attributes.map(attr => '[' + attr + ']').join(','));
+      found = Array.from(candidates).find(el => attributes.some(attr => el.getAttribute(attr) === target));
+      if (!found) return;
+      found.tabIndex = -1;
+      found.dataset.linkTarget = '';
+      found.focus({ preventScroll: true });
+      found.scrollIntoView({ block: 'center', inline: 'nearest' });
+      observer.disconnect();
+    }
+    // The chunk and its rows can arrive separately. Stop observing as soon as the requested row exists.
+    const observer = new MutationObserver(locate);
+    observer.observe(view, { subtree: true, childList: true });
+    locate();
+    return () => {
+      observer.disconnect();
+      found?.removeAttribute('tabindex');
+      found?.removeAttribute('data-link-target');
+    };
+  }, [target, machine, pool]);
+  return <div ref={root} className="contents [&_[data-link-target]]:outline [&_[data-link-target]]:outline-1 [&_[data-link-target]]:-outline-offset-1 [&_[data-link-target]]:outline-[var(--fg-secondary)]">
+    <V1ComputePage key={account || machine || pool || ''} />
+  </div>;
+}
+
+function LegacyAccountRedirect() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const login = params.get('login') || params.get('account');
+  if (login) {
+    params.delete('login');
+    params.set('tab', 'accounts');
+    params.set('account', login);
+  }
+  return <Navigate replace to={{ pathname: '/compute', search: params.toString() }} />;
+}
+
+function GlobalWikiRoute() {
+  const { search } = useLocation();
+  if (new URLSearchParams(search).has('skill')) return <Navigate replace to={'/skills' + search} />;
+  return <LazySlot><V1WikiPage /></LazySlot>;
 }
 
 function LegacyListRedirect({ area }: { area: 'work' | 'decisions' }) {
@@ -210,8 +270,8 @@ export default function V1Routes() {
         {/* Canonical v1.0 global routes */}
         <Route path="dispatch" element={<V1DispatchPage />} />
         <Route path="inbox" element={<LazySlot><V1InboxPage /></LazySlot>} />
-        <Route path="wiki" element={<LazySlot><V1WikiPage /></LazySlot>} />
-        <Route path="compute" element={<LazySlot><V1ComputePage /></LazySlot>} />
+        <Route path="wiki" element={<GlobalWikiRoute />} />
+        <Route path="compute" element={<LazySlot><ComputeRoute /></LazySlot>} />
         <Route path="system/:tab?" element={<LazySlot><V1SystemPage /></LazySlot>} />
 
         {/* Canonical v1.0 Personal Agent workspace routes */}
@@ -238,7 +298,7 @@ export default function V1Routes() {
         <Route path="work/:id" element={<LegacyTaskRedirect />} />
         <Route path="decisions" element={<LegacyListRedirect area="decisions" />} />
         <Route path="machines" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'machines' }} />} />
-        <Route path="accounts" element={<PreserveSearchRedirect to="/compute" />} />
+        <Route path="accounts" element={<LegacyAccountRedirect />} />
         <Route path="usage" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'usage' }} />} />
         <Route path="inbound" element={<PreserveSearchRedirect to="/system/channels" />} />
         <Route path="skills" element={<LazySlot><SkillsPage /></LazySlot>} />

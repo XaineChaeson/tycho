@@ -4,7 +4,7 @@
 //   Snooze mute, and Trigger.dev non-jumping live refresh.
 // - On-demand right `V1WorkInspector` supporting Live Stream / Dispatch Diagnostics / Orca Diff
 //   tabs and gating state writes behind native `<dialog>` confirmation with Cancel focused first.
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
 
@@ -223,9 +223,16 @@ test('history stays collapsed until searched and reports stay bound to the selec
   expect(screen.queryByText('本轮报告')).toBeNull();
   await user.click(screen.getByRole('button', { name: '查看报告 report.md' }));
   expect(await screen.findByText('上轮报告')).toBeVisible();
+  const report = screen.getByText('上轮报告');
+  window.getSelection()!.selectAllChildren(report);
+  fireEvent.pointerUp(report);
+  await user.click(screen.getByRole('button',{name:'引用选中输出'}));
+  expect(screen.getByRole('textbox', {name:/补充指令/})).toHaveValue('上轮报告');
   expect(reads).toContain('/api/runs/old/report?ref=report.md');
   await user.click(screen.getByRole('button', { name: '关闭检视器' }));
   expect(row).toHaveFocus();
+  await user.click(row);
+  expect(await screen.findByRole('textbox',{name:/补充指令/})).toHaveValue('上轮报告');
 });
 
 test('a task link from another lead cannot expose its interrupt control', async () => {
@@ -333,7 +340,9 @@ test('a completed thread can be archived and historical evidence opens its exact
     if (call.method === 'POST') return {ok:true};
     return undefined;
   });
-  await user.click(await screen.findByRole('button', {name:'归档线程'}));
+  const row = (await screen.findByRole('button',{ name: /月度报告/ })).closest('[data-slot="v1-work-row"]') as HTMLElement;
+  await user.click(within(row).getByRole('button', {name:'更多'}));
+  await user.click(await screen.findByRole('menuitem', {name:'归档线程'}));
   const dialog = await screen.findByRole('dialog');
   expect(dialog).toHaveTextContent('月度报告');
   await user.click(within(dialog).getByRole('button',{name:'归档线程'}));
@@ -356,6 +365,6 @@ test('a refused run history never becomes the no-events state', async () => {
     return undefined;
   });
   await user.click(await screen.findByRole('button',{name:/实时执行流/}));
-  expect(await screen.findByText(/现场暂时不可读取/)).toBeVisible();
+  expect(await screen.findByText(/执行日志读取失败/)).toBeVisible();
   expect(screen.queryByText('暂无流式工具调用记录。')).toBeNull();
 });

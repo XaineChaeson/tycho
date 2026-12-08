@@ -814,7 +814,7 @@ export function AccountQuotaPopover({ className, container, onNavigate }: { clas
           data-slot="account-quota-trigger"
           aria-label={t('acct.quota.triggerAria', { summary: triggerText })}
           className={cn(
-            'flex min-h-7 w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors duration-100 focus-visible:-outline-offset-2',
+            'flex min-h-7 w-full grayscale items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors duration-100 focus-visible:-outline-offset-2',
             summary.hasCritical
               ? 'border-failed-border/80 bg-failed-soft/65 text-foreground hover:bg-failed-soft'
               : summary.hasLow
@@ -837,7 +837,7 @@ export function AccountQuotaPopover({ className, container, onNavigate }: { clas
         align="start"
         sideOffset={8}
         aria-label={t('acct.quota.popoverTitle')}
-        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0"
+        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0 grayscale"
       >
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <span className="text-xs font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>

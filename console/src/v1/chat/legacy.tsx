@@ -5,11 +5,12 @@ import { api } from '@/lib/api';
 import { buildTurnChangesMap, conversationItems } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
-import type { Message, TurnChanges } from '@/lib/types';
+import type { Message, Task, TurnChanges } from '@/lib/types';
 import { V1Button } from '../primitives.tsx';
 import { useV1MobileNav } from '../shell.tsx';
 import { V1MessageItem } from './message-item.tsx';
 
+const EMPTY_TASKS = new Map<string, Task>();
 interface HistoryPage { messages: Message[]; changes?: Record<string, TurnChanges>; has_more?: boolean }
 
 export default function LegacyConversation() {
@@ -31,7 +32,7 @@ export default function LegacyConversation() {
   const pages = (read.data?.pages ?? []).slice().reverse();
   const messages = pages.flatMap(page => page.messages);
   const owners = new Map(messages.map(message => [message.id, message.project_id]));
-  const tasks = new Map();
+
   const items = conversationItems({ messages, changes: buildTurnChangesMap(messages, Object.assign({}, ...pages.map(page => page.changes))), approvals: [], sending: null });
   return <>
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4">
@@ -45,7 +46,7 @@ export default function LegacyConversation() {
         {read.isPending && <p role="status">{t('common.loading')}</p>}
         {read.error && <p role="alert">{read.error.message}</p>}
         {read.hasNextPage && <V1Button disabled={read.isFetchingNextPage} onClick={() => void read.fetchNextPage()}>{t('proj.legacy.loadEarlier')}</V1Button>}
-        {items.map(item => <V1MessageItem key={item.key} item={item} agentId={project ?? owners.get(item.key.slice(item.key.indexOf(':') + 1)) ?? ''} liveTasks={tasks} speakerName={t('v1.chat.speakerAgent')} />)}
+        {items.map(item => <V1MessageItem key={item.key} item={item} agentId={project ?? owners.get(item.key.slice(item.key.indexOf(':') + 1)) ?? ''} liveTasks={EMPTY_TASKS} speakerName={t('v1.chat.speakerAgent')} />)}
       </div>
     </section>
   </>;

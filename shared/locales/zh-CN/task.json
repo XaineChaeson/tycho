@@ -402,6 +402,8 @@
   "tsk.land.asideIntegrated": "已合入",
   "tsk.land.asideIntegrating": "合入中",
   "tsk.land.asideReady": "可合入",
+  "tsk.land.ownerConfirm": "确认后，执行器会合入「{task}」第 {round} 轮对应的已审提交。代码托管平台会核对提交号和分支保护。",
+  "tsk.release.ownerConfirm": "确认后，主机会安装「{task}」第 {round} 轮的这个版本包。",
   "tsk.land.title": "合入 PR",
   "tsk.land.mergedOk": "已并入主线 ✓",
   "tsk.land.merging": "正在并入主线",

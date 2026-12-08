@@ -365,6 +365,8 @@ function AgentConversation() {
     || quota.data?.accounts?.find(row => row.id === accountId)?.name
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
   const tier = activeLead?.router_account ? activeLead.router_tier : agent?.router?.account ? agent.router.tier : defaultValue('router.tier');
+  const fallbackAccount = accountId || defaults.isError ? t('core.home.unknownLogin')
+    : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin');
   const tierName = tier === 'light' ? t('v1.dispatch.tierLight') : tier === 'standard' ? t('v1.dispatch.tierStandard') : t('proj.settings.routerDefaultTier');
   const speakerName = activeLead?.name ?? agentName;
 
@@ -629,7 +631,7 @@ function AgentConversation() {
 
             <div className="mx-auto flex w-full max-w-[960px] items-center px-5 pt-1.5">
               <Link to={`/agents/${encodeURIComponent(agentId)}/settings`} className="truncate text-[11px] text-[var(--fg-secondary)] hover:underline">
-                {t('w3a.chat.responding')} · {accountName || (accountId ? t('core.home.unknownLogin') : defaults.isPending ? t('common.loading') : defaults.isError ? t('core.home.unknownLogin') : t('acct.usage.hostLogin'))} · {tierName}
+                {t('w3a.chat.responding')} · {accountName || fallbackAccount} · {tierName}
               </Link>
             </div>
             <V1ChatComposer
