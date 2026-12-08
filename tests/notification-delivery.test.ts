@@ -188,7 +188,7 @@ test('classification tiers, conditional interrupts, and blocking priority in out
   assert.equal(blocking.record?.tier, 'interrupt');
   assert.equal(blocking.outboxRows.length, 1);
 
-  const due = f.ledger.outbox.takeDue(new Date(clock.now() + 5000));
+  const due = f.ledger.outbox.takeDue(new Date(Math.max(Date.now(), clock.now()) + 5000));
   const blockingIdx = due.findIndex((row) => row.id === blocking.outboxRows[0]!.id);
   const batchIdx = due.findIndex((row) => row.id === batch.outboxRows[0]!.id);
   assert.ok(blockingIdx >= 0 && batchIdx >= 0);
@@ -770,7 +770,7 @@ test('legacy v66 push rows (route_status IS NULL) and legacy outbox rows drain c
 
   // Drain legacy outbox & routed batch outbox cleanly.
   f.ledger.outbox.markSent(legacyOutbox.id);
-  for (const row of f.ledger.outbox.takeDue(clock.date())) f.ledger.outbox.markSent(row.id);
+  for (const row of f.ledger.outbox.takeDue(new Date(Math.max(Date.now(), clock.now()) + 5000))) f.ledger.outbox.markSent(row.id);
   assert.equal(f.ledger.notifications.getBatch(routedBatches[0]!.batchKey)?.status, 'delivered');
   assert.equal(f.ledger.notifications.get(routed.record!.id)?.status, 'delivered');
 

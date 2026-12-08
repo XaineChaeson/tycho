@@ -474,7 +474,11 @@ test('热升级连续性：真实长任务跨 v66→v67 主机升级重启由旧
   }, '升级前 Worker 进程证据落盘');
   assert.equal(isAlive(watchBefore.pid!), true);
   assert.equal(isAlive(workerBefore.pid!), true);
-  const launchesBefore = readFileSync(launchLogFile, 'utf8').trim().split('\n').filter(Boolean);
+  const launchesBefore = await until(() => {
+    if (!existsSync(launchLogFile)) return undefined;
+    const lines = readFileSync(launchLogFile, 'utf8').trim().split('\n').filter(Boolean);
+    return lines.length > 0 ? lines : undefined;
+  }, 'Worker 首次启动日志落盘');
   assert.equal(launchesBefore.length, 1, '升级前只启动了一次 Worker');
 
   // Stop Host #1 while keeping the old-shape v7 node client & live watch+Worker running.
