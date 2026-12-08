@@ -59,6 +59,7 @@ import {
   type WikiVault,
 } from '../shared/wiki.ts';
 import { createWikiPatrolRunner, WikiPatrolStaleError } from './wiki-patrol-worker.ts';
+import { recordWikiRevertForConsolidation } from './wiki-consolidation.ts';
 
 
 const MAX_NAME_CHARS = 120;
@@ -1994,6 +1995,56 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return serialized(String(fields.vault_id), () => submitUpdate(fields, ctx));
     },
 
+    // Reconciles an already-landed `operation_key` from `wiki_commit` or its Git commit trailer
+    // without creating a new commit. Used by consolidation crash recovery before any write retry.
+    reconcileOperationKey(
+      vaultId: string,
+      _path: string,
+      operationKey: string,
+      ctx: Ctx = { actor: 'system' },
+    ): Promise<{ found: boolean; commit: string | null }> {
+      return serialized(vaultId, async () => {
+        const vault = requireVault(vaultId);
+        const existing = db.get<CommitRow>(
+          'SELECT * FROM wiki_commit WHERE vault_id = ? AND operation_key = ? LIMIT 1',
+          vault.id,
+          operationKey,
+        );
+        if (existing) {
+          return { found: true, commit: existing.commit_sha };
+        }
+        const recovered = await recoverCommitByOperationKey(vault, operationKey);
+        if (!recovered) {
+          return { found: false, commit: null };
+        }
+        const head = await resolveCommit(vault.repo_path, vault.branch).catch(() => null);
+        if (head === recovered.commit_sha && vault.published_commit !== recovered.commit_sha) {
+          await syncVault(vault.id, ctx, recovered.commit_sha, {
+            skipFetch: true,
+            incremental: true,
+            onPublished: () => {
+              db.run(
+                `INSERT OR IGNORE INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                recovered.vault_id, recovered.commit_sha, recovered.parent_sha, recovered.at, recovered.actor_ref,
+                recovered.origin, recovered.operation_key, recovered.reverts_sha, recovered.summary, recovered.paths_json,
+              );
+            },
+          });
+        } else {
+          write(() => {
+            db.run(
+              `INSERT OR IGNORE INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              recovered.vault_id, recovered.commit_sha, recovered.parent_sha, recovered.at, recovered.actor_ref,
+              recovered.origin, recovered.operation_key, recovered.reverts_sha, recovered.summary, recovered.paths_json,
+            );
+          });
+        }
+        return { found: true, commit: recovered.commit_sha };
+      });
+    },
+
     grantProject(vaultId: string, fields: { project_id: unknown; pinned_commit?: unknown; write_path_prefixes?: unknown; path_prefixes?: unknown }, ctx: Ctx) {
       return serialized(vaultId, async () => {
         const vault = requireVault(vaultId);
@@ -2441,6 +2492,19 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           if (violation) throw new InputError('回退会动到人类锁定区块：' + violation);
         }
         const parent = await resolveCommit(vault.repo_path, 'HEAD');
+        let revertedOperationKey = db.get<{ operation_key: string | null }>(
+          'SELECT operation_key FROM wiki_commit WHERE vault_id = ? AND commit_sha = ?',
+          vault.id,
+          sha,
+        )?.operation_key ?? null;
+        if (!revertedOperationKey) {
+          const origMsg = await runGit(vault.repo_path, ['show', '-s', '--format=%B', sha]).catch(() => '');
+          const keyLine = origMsg.split(/\r?\n/).find((line) => line.startsWith(OPERATION_KEY_TRAILER));
+          if (keyLine) {
+            const extracted = keyLine.slice(OPERATION_KEY_TRAILER.length).trim();
+            if (extracted !== '') revertedOperationKey = extracted;
+          }
+        }
         const trailer = (s: string) => s.replace(/[\r\n]+/g, ' ');
         try {
           await runGit(vault.repo_path, ['revert', '--no-commit', sha]);
@@ -2453,12 +2517,27 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         }
         const commit = await resolveCommit(vault.repo_path, 'HEAD');
         const touched = (await commitPaths(vault.repo_path, commit)).filter((path) => path.toLowerCase().endsWith('.md'));
+        const revertedAt = nowIso();
         await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
           db.run(
             `INSERT INTO wiki_commit (vault_id, commit_sha, parent_sha, at, actor_ref, origin, operation_key, reverts_sha, summary, paths_json)
              VALUES (?, ?, ?, ?, ?, 'revert', NULL, ?, ?, ?)`,
-            vault.id, commit, parent, nowIso(), ctx.actor, sha, 'wiki(revert): ' + sha.slice(0, 8), JSON.stringify(touched));
-          writeChange(db, 'wiki.revert', ctx, {}, { vault_id: vault.id, commit, reverts: sha, paths: touched });
+            vault.id, commit, parent, revertedAt, ctx.actor, sha, 'wiki(revert): ' + sha.slice(0, 8), JSON.stringify(touched));
+          const revertedDigests = recordWikiRevertForConsolidation(db, {
+            vaultId: vault.id,
+            revertedSha: sha,
+            revertCommitSha: commit,
+            operationKey: revertedOperationKey,
+            touchedPaths: touched,
+            atIso: revertedAt,
+          });
+          writeChange(db, 'wiki.revert', ctx, {}, {
+            vault_id: vault.id,
+            commit,
+            reverts: sha,
+            paths: touched,
+            ...(revertedDigests.length > 0 ? { reverted_consolidation_digests: revertedDigests } : {}),
+          });
         } });
         return { vault, commit, parent };
       });

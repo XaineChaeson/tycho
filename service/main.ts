@@ -169,6 +169,8 @@ export interface ServiceOptions {
   // How often finished work's copies are looked at for their retention period. Absent means
   // the hourly housekeeping.
   retentionIntervalMs?: number;
+  // Optional override for the background Wiki consolidation cadence (defaults to `wiki.consolidationIntervalMs`).
+  consolidationIntervalMs?: number;
   connect?: RunnerOptions['connect'];
   // In place of what the machines' clients reported of their executors, for a test whose
   // machines are stand-ins with no client to report (beside `connect`).
@@ -432,7 +434,11 @@ export async function startService(options: ServiceOptions) {
     teardown.unshift(['关闭账本', () => ledger.close()]);
     // Abort Git immediately, including requests made while the Host is starting.
     // The teardown step drains their cleanup before closing the database.
-    const gitStops = [() => ledger.skillSources.stop(), () => ledger.wiki.stopBackground()];
+    const gitStops = [
+      () => ledger.skillSources.stop(),
+      () => ledger.consolidation.stop(),
+      () => ledger.wiki.stopBackground(),
+    ];
     const stopGit = () => Promise.all(gitStops.map(stop => stop()));
     let gitStopped: ReturnType<typeof stopGit> | undefined;
     stopRequest.signal.addEventListener('abort', () => { gitStopped = stopGit(); }, { once: true });
@@ -1523,6 +1529,13 @@ export async function startService(options: ServiceOptions) {
       }),
       idleMs: () => options.routerIdleMs ?? settings.get('router.idleMs'),
       contextTokens: () => settings.get('router.contextTokens'),
+      beforeContextRebuild: async ({ projectId, leadId, segmentId }) => {
+        if (stopping() || recovering || ledger.dispatchConditions().degraded) return;
+        const report = await ledger.consolidation.consolidatePreCompact({ projectId, leadId, segmentId });
+        if (report.runs.some((run) => run.result?.outcomes.some((o) => o.disposition === 'committed'))) {
+          stream.publish('changed', {});
+        }
+      },
       // Only the recorded local registration identifies this host's own login. With no
       // binding, the context records its display name without inventing a login reference.
       hostLogin: () => { const machine = ledger.hostMachine(); return machine == null ? null : ledger.getMachineLogin(machine, 'claude')?.id ?? null; },
@@ -2329,7 +2342,52 @@ export async function startService(options: ServiceOptions) {
         if (r.error) log(`技能源「${r.source.name}」自动同步失败：${r.error}`);
       }
     }, log);
-    gitStops.push(stopSkillPoll, stopWikiPatrol);
+    // Built-in Host-level evidence-backed Wiki consolidation maintenance clock: runs bounded
+    // per-(agent, vault) nightly scans and drains any pending pre_archive intents outside SQLite
+    // transactions. Strictly separate from the read-only Wiki patrol worker above.
+    const nowMs = (): number => (options.now ? options.now() : Date.now());
+    let wikiConsolidatedAt = nowMs();
+    if (!stopping() && !recovering && !ledger.dispatchConditions().degraded) {
+      ledger.consolidation.kickPreArchive();
+    }
+    const stopWikiConsolidation = startGitSyncTimer('领域 Wiki 定期整理', () => {
+      if (stopping() || recovering || ledger.dispatchConditions().degraded) return false;
+      const intervalMs = options.consolidationIntervalMs ?? settings.get('wiki.consolidationIntervalMs');
+      if (intervalMs > 0 && nowMs() - wikiConsolidatedAt >= intervalMs) return true;
+      return ledger.consolidation.listPendingPreArchiveIntents(1).length > 0;
+    }, async () => {
+      const intervalMs = options.consolidationIntervalMs ?? settings.get('wiki.consolidationIntervalMs');
+      const nightlyDue = intervalMs > 0 && nowMs() - wikiConsolidatedAt >= intervalMs;
+      if (nightlyDue) {
+        wikiConsolidatedAt = nowMs();
+        const report = await ledger.consolidation.runNightly({ limit: settings.get('wiki.consolidationBatchLimit') });
+        const committed = report.runs.reduce(
+          (sum, run) => sum + (run.result?.outcomes.filter((o) => o.disposition === 'committed').length ?? 0),
+          0,
+        ) + report.drainedPreArchive.reports.reduce(
+          (sum, item) => sum + item.runs.reduce(
+            (inner, run) => inner + (run.result?.outcomes.filter((o) => o.disposition === 'committed').length ?? 0),
+            0,
+          ),
+          0,
+        );
+        if (committed > 0) {
+          stream.publish('changed', {});
+          log(`领域 Wiki 定期整理完成：新提交 ${committed} 条结论`);
+        }
+        return;
+      }
+      const drained = await ledger.consolidation.drainPreArchiveIntents();
+      const committed = drained.reports.reduce(
+        (sum, item) => sum + item.runs.reduce(
+          (inner, run) => inner + (run.result?.outcomes.filter((o) => o.disposition === 'committed').length ?? 0),
+          0,
+        ),
+        0,
+      );
+      if (committed > 0) stream.publish('changed', {});
+    }, log);
+    gitStops.push(stopSkillPoll, stopWikiPatrol, stopWikiConsolidation);
     notify.started(settings.get('wecom.botId'));
     void backups?.start();
     models.start();

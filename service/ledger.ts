@@ -54,6 +54,13 @@ import { ConfirmationRequired, DegradedError, InputError, RevisionConflict } fro
 import { ulid } from './ids.ts';
 import { createSkillSources } from './skill-sources.ts';
 import { createWiki } from './wiki.ts';
+import {
+  clearProjectConsolidationBookkeeping,
+  createWikiConsolidation,
+  registerPreArchiveIntent,
+  type WikiConsolidationTestHooks,
+} from './wiki-consolidation.ts';
+import type { LedgerDistiller } from './ledger-consolidation-store.ts';
 import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, matchDispatchSlot, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
@@ -1135,6 +1142,9 @@ export interface LedgerOptions {
   testHooks?: DbHooks & { afterSettleRunWrite?: () => void; beforeOutboxMarkSent?: (db: Db) => void };
   // Optional virtual clock for policy breaker windows/cooldowns (defaults to `Date.now`).
   clock?: Clock;
+  // Optional distiller / test hooks for evidence-backed Wiki consolidation (Wave 2E-9).
+  consolidationDistill?: LedgerDistiller;
+  consolidationTestHooks?: WikiConsolidationTestHooks;
   // What each executor declares — here, whether it has a read-only way at all. The program's
   // own adapters unless a test stands in others.
   executors?: Executors;
@@ -1431,8 +1441,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function openLedger(path: string, options: LedgerOptions = {}) {
   const dispatchListeners = new Set<(actions: readonly string[]) => void>();
+  let pendingPreArchiveKick = false;
   // Tests may arm a crash hook after the ledger opens.
   const hooks: DbHooks = Object.assign(Object.create(options.testHooks ?? null), {
+    beforeRollback() {
+      pendingPreArchiveKick = false;
+      options.testHooks?.beforeRollback?.();
+    },
     afterCommit(actions: string[], retire: () => void) {
       options.testHooks?.afterCommit?.(actions, retire);
       if (actions.length > 0) {
@@ -1682,6 +1697,21 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const wiki = createWiki(db, write, {
     dataDir: dirname(path),
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+  });
+  const consolidation = createWikiConsolidation({
+    db,
+    write,
+    wiki,
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.consolidationDistill ? { distill: options.consolidationDistill } : {}),
+    batchLimit: () => tuned('wiki.consolidationBatchLimit'),
+    ...(options.log ? { log: options.log } : {}),
+    ...(options.consolidationTestHooks ? { testHooks: options.consolidationTestHooks } : {}),
+  });
+  db.onCommit(() => {
+    if (!pendingPreArchiveKick) return;
+    pendingPreArchiveKick = false;
+    consolidation.kickPreArchive();
   });
   const skillSources = createSkillSources(db, write, {
     dataDir: dirname(path),
@@ -4119,6 +4149,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       db.run('DELETE FROM front_desk WHERE project_id = ?', projectId);
       db.run('DELETE FROM im_group_binding WHERE project_id = ?', projectId);
       db.run('DELETE FROM wiki_grant WHERE project_id = ?', projectId);
+      clearProjectConsolidationBookkeeping(db, projectId, taskIds);
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
@@ -4244,6 +4275,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     policy,
     scopePaused: (projectId: string | null, leadId: string | null = null): boolean => policy.isScopePaused(projectId, leadId),
     wiki,
+    consolidation,
     skillSources,
     nodePools,
     listPoolLocalLogins: poolLocalLogins,
@@ -5225,6 +5257,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     recover: degraded.recover,
     close: () => {
+      consolidation.cancel();
       wiki.closeSearchIndex();
       db.close();
     },
@@ -7294,7 +7327,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
 
     concludeThread(taskId: string, reason: string | undefined, ctx: Ctx): { id: string; archived_at: string } {
-      return write(() => {
+      let registeredIntent = false;
+      const result = write(() => {
         const task = loadTask(taskId);
         if (task.state !== 'done') {
           throw new InputError(`只有已完成（done）的线程才能结案归档，当前状态：${task.state}`);
@@ -7309,9 +7343,26 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             ...(reason && reason.trim() !== '' ? { reason: reason.trim().slice(0, 200) } : {}),
             archived_at: archivedAt,
           });
+          if (task.project_id !== null) {
+            // Persist archive consolidation intent inside the archive transaction; all Git writes
+            // happen strictly asynchronously outside SQLite locks via `consolidation.kickPreArchive()`.
+            registerPreArchiveIntent(db, {
+              taskId,
+              projectId: task.project_id,
+              leadId: task.lead_id ?? null,
+              archivedAt,
+              ctx,
+            });
+            registeredIntent = true;
+          }
         }
         return { id: taskId, archived_at: archivedAt };
       });
+      if (registeredIntent) {
+        if (db.sqlite.isTransaction) pendingPreArchiveKick = true;
+        else consolidation.kickPreArchive();
+      }
+      return result;
     },
 
     earlyFailoverPlacement(task: TaskRow): { runId: string; poolId: string | null; loginIds: string[]; excludeMachineUids?: string[]; failureReason?: string } | undefined {

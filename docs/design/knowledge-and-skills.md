@@ -163,6 +163,18 @@
 - **推送**（`pushVault`）：配了 `remote_url` 的库在提交后和 Host 启动时共用后台推送队列，一律**非强制**。没配远端就明说「没有配远端」，不报错。每次推送后读远端 ref 核验它确实持有目标提交，失败写 `push_error` 等下次。启动补推跳过已登记推送成功或已由目标远端跟踪分支包含的发布提交。推送成功入账后，若 `origin` 的拉取地址对应本次推送目标，主机会快进本地 `origin/<branch>` 跟踪引用；与并发同步冲突时保留同步结果。
 - **备份**（`service/wiki-backup.ts`）：对每个受管库做 `git bundle`，连同账本钉住的提交（已发布提交 `published_commit`、授权锁定的 `pinned_commit`）一起打包；恢复时先验证每个 bundle 再安装，已有检出原样停到一边。
 
+### 5.1 有证据的自动整理（Wave 2E-9）
+
+除人工与总控主动 `write_wiki` 外，Host 通过 `service/wiki-consolidation.ts` 把 `service/ledger-consolidation-store.ts`（`ConsolidationStore` / `ConsolidationSourceReader`，保留两阶段 SQL 分页下推，绝不退回全表扫描 `run.snapshot_json`）与 `service/consolidation.ts`（`runConsolidation`）接入实时服务；存储与读取器经 `Db` 句柄按需重绑透明兼容降级恢复（`Db.reopen()`）。既有只读巡检 Worker（`patrolVault` / `patrolAll`）保持只报告、零写入行为不变，账本维持 `SCHEMA_VERSION = 67`。
+
+- **首版结构化提取边界。** 只提取具备明确 claim/正文与可复核出处的结构化结论：主人决策（`approval`，含修订覆盖）、已采纳 Run（含回执提交记录、运行报告与独立通过复核印证，自动剔除未采纳/失败轮次、`run.settle_late` 及 `tellRouter` 生命周期通知回声）与显式任务反馈（`task.feedback` 的 `reuse` → `procedure`、`slow`/`incorrect` → `pitfall`，标记 `incorrect` 的轮次不再产出正向事实）。普通聊天消息首版不单独建页，仅作证据与主人确认原件。普通事实须 ≥2 份不同非外部证据，主人决策须主人原件，外部来源污染的结论须同证据集绑定确认过的主人原件才可放行。
+- **三大触发边界与故障隔离。**
+  1. **维护时钟（`nightly`）**：`service/main.ts` 按设置项 `wiki.consolidationIntervalMs`（默认 24 小时，填 `0` 关闭）和 `wiki.consolidationBatchLimit`（默认 50）按活跃作用域与可写知识库限量扫描，并在整页结果全部确定后才推进 `consolidation_cursor`。
+  2. **上下文重建前（`pre_compact`）**：`service/session-host.ts` 在 Host 可观测的上下文重建边界（不假定可观测所有原生 Harness 内部压缩）调用 `beforeContextRebuild`，仅整理当前分段。
+  3. **线程归档前（`pre_archive`）**：`service/ledger.ts` 的 `concludeThread` 在原归档事务内原子落账 `setting['consolidation.intent.pre_archive:<taskId>']` 与 `consolidation.intent` 变更记录，提交后再在事务外异步排空（启动与维护时钟亦会续排未清空意图）。
+  单线程 `pre_compact` 与 `pre_archive` 绝不移动 nightly 全局游标；任意整理异常（只读或脏工作区、CAS 冲突、锁定区命中、Git 失败等）只隔离记录并保持游标/意图等待后续重试，绝不阻断或回滚原归档、上下文重建或 Run 结算。
+- **事务外 Git 写、崩溃对账与撤回防复活。** 所有写入经由事务外的 `wiki.submitUpdate` 统一执行四道硬护栏（房间边界、凭据扫描、人类锁定区、`external` 只读）、页级 CAS 与同键幂等；并发同 `(vaultId, operationKey)` 在进程内单飞合流。若在 Git 提交或 `wiki_commit` 落账后、`consolidation_attempt`/游标回写前崩溃，恢复时先按 `operation_key` 核对 `wiki_commit` 与 Git `Tycho-Operation-Key` trailer（`wiki.reconcileOperationKey`）认领既有提交；对已标为 `indeterminate` 且核对不到的尝试拒绝盲重试。主人经 `wiki.revertCommit` 回退某次整理提交时，在同一发布事务内关联被撤回提交的 `operation_key` / `consolidation_attempt` 摘要并记入 `setting['consolidation.reverted:<digest>']`，确保后续任意模式、多库或重启后均不会复活已被撤回的内容。
+
 ## 6. 迁移（一次性，显式操作）
 
 ### v61：把结构化知识并成一台 Git Wiki（历史）
