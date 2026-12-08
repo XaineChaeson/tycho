@@ -22,6 +22,7 @@ import { providerCapabilities, type ComputeInstanceState } from '../shared/compu
 import { fakeRemote } from './fake-remote.ts';
 import { seedWave3aKnowledge } from './wave3a-knowledge-stage.ts';
 import { seedComposerFixture } from './composer-seed.ts';
+import { executionModelProject } from './execution-model-stage.ts';
 import { machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
 import { LOGIN, MACHINE, until } from './stage.ts';
 
@@ -604,14 +605,15 @@ try {
       const release = complete('核对本周发布候选', 0, 2, 36);
       releaseId = release.taskId;
       const build = complete('构建候选包并登记校验值', 2, 5, 17, release.taskId);
-      complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, true);
+      const desktop = complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, true);
       complete('验证节点兼容性', 6, 8, 30, release.taskId);
       const report = Buffer.from('候选包校验值已核对');
       const reg = ledger.registerArtifacts(build.runId,[{name:'核验摘要.txt',bytes:report.length,sha256:createHash('sha256').update(report).digest('hex')}]);
       const dir = registrationDir(dataDir,build.runId,reg);
       mkdirSync(dir, {recursive:true});
       writeFileSync(join(dir,'核验摘要.txt'),report);
-      complete('独立复核构建回执',17,21,33,build.taskId,{...build,registration:reg});
+      const reviewParent = process.env.TYCHO_REVIEW_PARENT === 'desktop' ? desktop : process.env.TYCHO_REVIEW_PARENT === 'release' ? release : build;
+      complete('独立复核构建回执',17,21,33,reviewParent.taskId,{...build,registration:reg});
       if (executionStage) {
         complete('冻结上周审阅基线', -4*1440, -4*1440+1, -4*1440+10);
         complete('归档昨日演练结果', -1440, -1438, -1432);
@@ -704,6 +706,7 @@ try {
   console.log(JSON.stringify({
     wave2,
     waterfallProject,
+    modelProject: process.env.TYCHO_EXECUTION_MODEL_STAGE === '1' ? executionModelProject(ledger, ownLogin, service.machines.get(ownLogin.machine!)!) : undefined,
     url: `http://127.0.0.1:${service.port}`,
     project: projectId,
     neighbour,

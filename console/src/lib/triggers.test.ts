@@ -4,7 +4,7 @@
 // time; an edit that cannot read back what the service holds; and the next moment shown without
 // its zone and UTC, or a trigger with none left shown as if one were coming.
 import { describe, expect, test } from 'vitest';
-import { buildScheduleTimeline, draftOf, emptyDraft, fireLine, formatCountdown, inputTime, nextLine, triggerBody, triggerClockMeta } from './triggers';
+import { buildScheduleTimeline, cloneDraftOf, draftOf, emptyDraft, fireLine, formatCountdown, inputTime, nextLine, triggerBody, triggerClockMeta } from './triggers';
 import type { Trigger } from './types';
 
 const trigger = (over: Partial<Trigger> = {}): Trigger => ({
@@ -16,6 +16,20 @@ const trigger = (over: Partial<Trigger> = {}): Trigger => ({
 });
 
 describe('the form', () => {
+  test.each([
+    { independent_review: true, review_focus: '核对回读结果', owner_accept_required: false },
+    { independent_review: false, review_focus: null, owner_accept_required: true },
+    {},
+  ])('edits and copies preserve explicit task requirements and omitted defaults: %j', (intent) => {
+    for (const fields of [{}, {source:'event', schedule:null, event:{kind:'merged' as const, task_id:null}}]) {
+      const original = trigger({...fields, ...intent});
+      for (const draft of [draftOf(original), cloneDraftOf(original, 'UTC')]) {
+        const body = JSON.parse(JSON.stringify(triggerBody(draft)));
+        expect(Object.fromEntries(['independent_review', 'review_focus', 'owner_accept_required']
+          .filter(key => key in body).map(key => [key, body[key]]))).toEqual(intent);
+      }
+    }
+  });
   test('a new trigger starts as a daily cron in the host zone, catching up the latest moment', () => {
     const draft = emptyDraft('Asia/Shanghai');
     expect(draft).toMatchObject({ kind: 'cron', cron: '0 8 * * *', zone: 'Asia/Shanghai', missed: 'latest', pushFinal: false, expires: '' });

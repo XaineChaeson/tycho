@@ -15,7 +15,7 @@ import type { MachineInputs } from '@shared/machine-inputs.ts';
 // What the service's /api answers hold, as far as the pages read them.
 import type { Lost, RemoteLeadNotice, RouterState, Summary, LoginStatus, Wait, CredentialState, MachineEnds, MachineSourceView } from '@shared/labels.ts';
 import type { DirectorySkill, IgnoredSkillEntry, SkillRegistryMap } from '@shared/skill-catalog.ts';
-import type { ReviewGateInfo, ReviewOf, SameExecutor, VerdictRecord } from '@shared/review.ts';
+import type { ReviewGateInfo, ReviewOf, SameExecutor, TaskCreationIntent, VerdictRecord } from '@shared/review.ts';
 import type { DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import type { AccountLoginOffer, ExecutorIdentity } from '@shared/logins.ts';
 import type { ExecutorAuthState, NodeCapabilities } from '@shared/node-protocol.ts';
@@ -225,7 +225,10 @@ export interface Approval {
   created_at?: string;
 }
 
+export interface ExecutionModel { name: string; source: 'reported' | 'configured'; }
+
 export interface Run {
+  model?: ExecutionModel | null;
   id: string;
   task_id: string;
   task_revision: number;
@@ -287,6 +290,7 @@ export interface TaskRunSpan {
 }
 
 export interface TaskAssignment {
+  model?: ExecutionModel | null;
   login_id?: string | null;
   tier: string | null;
   tier_source?: string | null;
@@ -1277,7 +1281,7 @@ type TriggerSchedule =
   | { kind: 'every'; every_ms: number; anchor: string }
   | { kind: 'cron'; expr: string; zone: string };
 
-export interface Trigger {
+export interface Trigger extends TaskCreationIntent {
   id: string;
   project_id: string;
   lead_id?: string | null;

@@ -74,6 +74,8 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
           className="graph-owner flex items-center gap-2 rounded-[var(--radius-v1-md)] border border-[var(--border-section)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-semibold text-[var(--fg-primary)]">
           <Network className="size-4 shrink-0" aria-hidden="true" /><span>{ownerName}</span>
         </div>;
+        const parentTitle = task.parent_id && graph.byId.get(task.parent_id)?.task?.title;
+        const reviewedTitle = node.reviewedId && graph.byId.get(node.reviewedId)?.task?.title;
         return <button type="button" key={task.id} data-task-open={task.id} style={style} title={[task.title,metadata].join(' · ')}
           aria-current={task.id === selectedTaskId || undefined} data-muted={related && !related.has(task.id) || undefined}
           onPointerEnter={() => setHover(task.id)} onFocus={() => setHover(task.id)} onClick={() => { setHover(task.id); onSelectTask(task.id); }}
@@ -83,6 +85,10 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
             {task.review_of_json && <GitFork className="size-3 shrink-0" aria-label={t('w3b.work.review')}/>}
             <span className="min-w-0 flex-1 truncate">{metadata}</span><span className="shrink-0">{taskStateLabel(task.state,locale)}</span>
           </span>
+          {compact && node.reviewedId && <span className="grid gap-0.5 text-xs wrap-anywhere text-[var(--fg-secondary)]">
+            {task.parent_id && <span>{parentTitle ? t('proj.graph.dispatchedBy', { title:parentTitle }) : t('proj.graph.dispatchParentOutside')}</span>}
+            <span>{reviewedTitle ? t('proj.graph.reviewsTask', { title:reviewedTitle }) : t('proj.graph.reviewTargetOutside')}</span>
+          </span>}
         </button>;
       })}
     </div>

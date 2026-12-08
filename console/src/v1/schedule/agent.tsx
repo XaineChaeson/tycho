@@ -6,10 +6,10 @@ import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { tasksQuery, triggersQuery } from '@/lib/queries';
 import { buildScheduleTimeline, cloneDraftOf, draftOf, emptyDraft, fireLine, triggerBody, type TriggerDraft } from '@/lib/triggers';
-import type { TriggersPage } from '@/lib/types';
+import type { Trigger, TriggersPage } from '@/lib/types';
 import { V1Badge, V1Button, V1ConfirmDialog, V1Empty } from '../primitives.tsx';
 import { DayBand } from './day-band';
-import { cadence, localTime, nextTimes, scheduleItems, scheduleKinds, scheduleStatuses, type Kind, type ScheduleItem } from './items';
+import { cadence, localTime, nextTimes, ruleItem, scheduleItems, scheduleKinds, scheduleStatuses, type Kind, type ScheduleItem } from './items';
 import { RuleForm } from './rule-form';
 
 export function AgentSchedulePage({projectId}:{projectId:string}) {
@@ -55,31 +55,32 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
     setParams(search,{replace:true,state:location.state});
   }
   function cancel() { view(kind,status,target); }
-  async function act(action:()=>Promise<unknown>,wake=false) {
-    if(busy) return false;
+  async function act<T,>(action:()=>Promise<T>,wake=false) {
+    if(busy) return;
     setBusy(true);
     setError(null);
-    let ok=true;
-    try { await action(); } catch(err) {setError(messageOf(err));ok=false;}
+    try { return await action(); } catch(err) {setError(messageOf(err));}
     finally {
       await client.invalidateQueries({queryKey:triggersQuery(projectId).queryKey});
       if(wake) await client.invalidateQueries({queryKey:tasksQuery.queryKey});
       setBusy(false);
     }
-    return ok;
   }
   async function save(draft:TriggerDraft) {
     if(!editing) return;
-    if(await act(()=>editing.id
-      ? put('/api/triggers/'+encodeURIComponent(editing.id),triggerBody(draft))
-      : post('/api/projects/'+encodeURIComponent(projectId)+'/triggers',triggerBody(draft)))) {
-      view(draft.source,'active');
+    const saved=await act(()=>editing.id
+      ? put<{trigger:Trigger}>('/api/triggers/'+encodeURIComponent(editing.id),triggerBody(draft))
+      : post<{trigger:Trigger}>('/api/projects/'+encodeURIComponent(projectId)+'/triggers',triggerBody(draft)));
+    if(saved) {
+      const item=ruleItem(saved.trigger);
+      view(item.kind,item.status,item);
     }
   }
   async function confirmRemove() {
     if(!remove) return;
     const ok=await act(async()=>{
       for(const item of remove) await del('/api/triggers/'+encodeURIComponent(item.id));
+      return true;
     });
     setRemove(null);
     if(ok) view(kind,status);

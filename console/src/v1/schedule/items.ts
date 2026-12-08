@@ -14,15 +14,18 @@ export interface ScheduleItem {
 }
 
 export function scheduleItems(page: TriggersPage): ScheduleItem[] {
-  const rules = page.triggers.map((rule): ScheduleItem => ({
-    id: rule.id, name: rule.name, kind: rule.source === 'event' ? 'event' : 'schedule',
-    status: isTriggerEnded(rule) ? 'ended' : isTriggerActive(rule) ? 'active' : 'disabled',
-    at: isTriggerActive(rule) && !rule.next_error ? rule.next_at : null, rule,
-  }));
-  return [...rules, ...(page.scheduled_tasks ?? []).map((wake): ScheduleItem => ({
+  return [...page.triggers.map(ruleItem), ...(page.scheduled_tasks ?? []).map((wake): ScheduleItem => ({
     id: wake.id, name: wake.title, kind: 'wakes', status: wake.paused ? 'disabled' : 'active',
     at: wake.wake_at, wake,
   }))].sort(byNext);
+}
+
+export function ruleItem(rule: Trigger): ScheduleItem {
+  return {
+    id: rule.id, name: rule.name, kind: rule.source === 'event' ? 'event' : 'schedule',
+    status: isTriggerEnded(rule) ? 'ended' : isTriggerActive(rule) ? 'active' : 'disabled',
+    at: isTriggerActive(rule) && !rule.next_error ? rule.next_at : null, rule,
+  };
 }
 
 export function byNext(a: ScheduleItem, b: ScheduleItem) {

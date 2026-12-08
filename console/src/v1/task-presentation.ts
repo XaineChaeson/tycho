@@ -1,6 +1,7 @@
 import { isTaskInReview, isTerminalTaskState, taskBucketOf } from '@shared/task-semantics.ts';
 import type { Run, Task } from '@/lib/types';
 import { parseLoginName } from '@shared/logins.ts';
+import { t } from '@shared/i18n.ts';
 import { formatElapsedCompact, isBareUlid } from './primitives';
 
 export const taskGroupOrder = ['attention', 'active', 'pinned', 'history'] as const;
@@ -23,7 +24,9 @@ export function taskExecutionLabel(task: Task, selectedRun?: Run): string {
   const account = ref?.kind === 'account' && ref.account !== executor ? ref.account : null;
   const machine = [assignment?.machine_name, run?.host, ref?.kind === 'machine' && ref.machine]
     .find(name => typeof name === 'string' && name && !isBareUlid(name));
-  return [[executor, account].filter(Boolean).join(' / '), machine].filter(Boolean).join(' · ');
+  const model = selectedRun ? selectedRun.model : task.latest_run?.model ?? assignment?.model;
+  const modelName = model?.source === 'configured' ? t('tsk.diag.tierModelLabel') + ' ' + model.name : model?.name;
+  return [modelName, [executor, account].filter(Boolean).join(' / '), machine].filter(Boolean).join(' · ');
 }
 
 export function taskElapsed(task: Task, nowMs: number): string {

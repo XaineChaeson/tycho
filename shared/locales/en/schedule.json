@@ -1,4 +1,8 @@
 {
+  "schedule.taskRequirements": "Review and acceptance",
+  "schedule.taskDefault": "Use task default",
+  "schedule.required": "Required",
+  "schedule.notRequired": "Not required",
   "schedule.title": "Schedule",
   "schedule.global": "Global schedule",
   "schedule.back": "Back to global schedule",

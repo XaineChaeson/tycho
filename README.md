@@ -26,9 +26,9 @@ In an agent conversation, follow the current tool and elapsed time above the com
 
 Check account quota from the sidebar or phone header. A cooling account without a quota reading shows its cooldown status. A measured zero stays visible as 0%. Preview documents directly in chat. Each agent’s Memory shows its private and authorized shared pages. Use Library for vaults and Skills for the skill directory. Filter the inbox by agent and review the listed notifications before confirming receipt in bulk. Open **Dispatch brief and run input** in a task to compare its current instructions with the inputs saved for a particular run.
 
-Open **Dispatch** to trace parent threads and independent reviews in the graph, or compare runs by time in the swimlanes. **Schedule** shows upcoming rules and wake-ups across agents. On a phone, the header opens account quotas in one tap. Chat drafts survive a reload in the same browser tab and are kept separately for each topic.
+Open **Dispatch** to trace parent threads and independent reviews in the graph, or compare runs by time in the swimlanes. On a phone, a review card names the thread that dispatched it and the task it reviews. **Schedule** shows upcoming rules and wake-ups across agents. Saving a copied rule opens its own details, even when the original has the same name. On a phone, the header opens account quotas in one tap. Chat drafts survive a reload in the same browser tab and are kept separately for each topic.
 
-Each agent has Chat, Threads, Schedule, Files, Memory and Settings. Live threads show the model and machine. Switch the timeline’s activity window to see idle breaks. On mobile you can scroll back while a reply streams and keep your reading position.
+Each agent has Chat, Threads, Schedule, Files, Memory and Settings. The dispatch graph, live thread rows and task details show the model reported for the run. Before a model is reported, **Tier model** identifies the model configured at dispatch. Switch the timeline’s activity window to see idle breaks. On mobile you can scroll back while a reply streams and keep your reading position.
 
 ## Why Tycho
 

@@ -2,7 +2,7 @@
 // Layout architecture (Batch 1.5):
 // - Horizontal split `[Center Column | On-Demand Right Inspector]` so left sidebar, center
 //   header, and inspector header share the EXACT single 48px (`h-12`) horizontal baseline.
-// - Top chrome strictly <= 80px in default view:
+// - Wide layouts keep the default top chrome within 80px:
 //   Layer 1 (48px): Title + inline status metrics + <= 1 anomaly pill | List/Timeline switch + Filter trigger + Quota trigger.
 //   Layer 2 (32px): Single-row collapsed quota summary ribbon (expands to borderless slot matrix on demand).
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
@@ -359,12 +359,11 @@ export default function V1DispatchPage() {
         style={{containerType:"inline-size",containerName:"dispatch"}}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
-        {/* Layer 1: Unified 48px (`h-12`) Top Bar aligned flush with left sidebar & right inspector */}
         <header
           data-slot="v1-topbar"
-          className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 @min-[640px]/dispatch:gap-3 @min-[640px]/dispatch:px-4"
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-1 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 @max-[500px]/dispatch:py-1 @min-[640px]/dispatch:gap-x-3 @min-[640px]/dispatch:px-4 @max-[640px]/dispatch:[&_button]:min-h-11 @max-[640px]/dispatch:[&_button]:min-w-11"
         >
-          <div className="flex min-w-0 items-center gap-1 @min-[640px]/dispatch:gap-3">
+          <div className="flex min-w-0 items-center gap-1 @max-[500px]/dispatch:w-full @min-[640px]/dispatch:gap-3">
             <button
               type="button"
               onClick={mobileNav.openDrawer}
@@ -379,7 +378,7 @@ export default function V1DispatchPage() {
               {t('v1.dispatch.title')}
             </h1>
 
-            <V1Button size="xs" disabled={typeof service?.dispatch?.paused !== 'boolean' || pause.isPending}
+            <V1Button size="xs" className="@max-[500px]/dispatch:ms-auto" disabled={typeof service?.dispatch?.paused !== 'boolean' || pause.isPending}
               title={t(service?.dispatch?.paused ? 'w3.paused' : 'w3.running', { count: metrics.running })}
               onClick={() => pause.mutate(!service?.dispatch?.paused)}>
               {t(service?.dispatch?.paused ? 'w3.resume' : 'w3.pause')}
@@ -392,7 +391,7 @@ export default function V1DispatchPage() {
           </div>
 
           {/* Right cluster: List/Timeline segmented toggle + compact Filter trigger + Quota matrix trigger */}
-          <div className="flex flex-none items-center gap-1.5">
+          <div className="ms-auto flex flex-none flex-wrap items-center justify-end gap-1.5 @max-[500px]/dispatch:w-full @max-[500px]/dispatch:[&_[role=tablist]]:me-auto">
             <ViewSwitch value={viewMode} compact onChange={view => updateParam('view', view)} />
 
             <Sheet>

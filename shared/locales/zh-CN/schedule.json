@@ -1,5 +1,9 @@
 {
   "schedule.title": "定时",
+  "schedule.taskRequirements": "复核与验收",
+  "schedule.taskDefault": "使用任务默认值",
+  "schedule.required": "要求",
+  "schedule.notRequired": "不要求",
   "schedule.global": "全局定时",
   "schedule.back": "返回全局定时",
   "schedule.create": "新建定时",

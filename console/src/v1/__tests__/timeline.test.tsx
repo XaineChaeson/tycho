@@ -82,7 +82,7 @@ function openSurface(route: string) {
         children: [],
       };
     }
-    if (call.path === '/api/projects/p1/triggers' && call.method === 'POST') return {ok:true};
+    if (call.path === '/api/projects/p1/triggers' && call.method === 'POST') return {trigger: makeTrigger({id:'trig-copy'})};
     if (call.path === '/api/projects/p2/triggers') return {triggers:[],scheduled_tasks:[],recent:[],zone:'Asia/Shanghai',groups:[],leads:[]};
     if (call.path === '/api/projects/p1/triggers') {
       return {
