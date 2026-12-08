@@ -83,7 +83,7 @@ export function InboxOutboxDetail({
 
         {parsed.taskId ? (
           <Link
-            to={`/v1/dispatch?task=${encodeURIComponent(parsed.taskId)}`}
+            to={`/dispatch?task=${encodeURIComponent(parsed.taskId)}`}
             className="inline-flex w-fit items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
           >
             <span>{t('v1b3.inbox.openTaskLink')}</span>

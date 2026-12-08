@@ -29,12 +29,12 @@ import {
 
 function remapFixHref(raw: string): string {
   const clean = raw.replace(/^#/, '');
-  if (clean.startsWith('/accounts')) return '/v1/compute';
-  if (clean.startsWith('/machines')) return '/v1/compute?tab=machines';
-  if (clean.startsWith('/inbound')) return '/v1/system/channels';
-  if (clean.startsWith('/settings')) return '/v1/system/settings';
-  if (clean.startsWith('/wiki')) return '/v1/wiki';
-  if (clean.startsWith('/decisions')) return '/v1/inbox';
+  if (clean.startsWith('/accounts')) return '/compute';
+  if (clean.startsWith('/machines')) return '/compute?tab=machines';
+  if (clean.startsWith('/inbound')) return '/system/channels';
+  if (clean.startsWith('/settings')) return '/system/settings';
+  if (clean.startsWith('/wiki')) return '/wiki';
+  if (clean.startsWith('/decisions')) return '/inbox';
   return clean;
 }
 

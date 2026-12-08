@@ -283,7 +283,7 @@ test('delivery detail exposes artifact preview link and supports rework with opt
   });
 
   expect(await screen.findByText('weekly-summary.md')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: /在文件工作台预览/ })).toHaveAttribute('href', '#/v1/agents/a-1/files?file=f-report');
+  expect(screen.getByRole('link', { name: /在文件工作台预览/ })).toHaveAttribute('href', '#/agents/a-1/files?file=f-report');
 
   await user.type(screen.getByLabelText('返工说明'), '补充第 3 节图表来源');
   await user.click(screen.getByRole('button', { name: '打回返工' }));

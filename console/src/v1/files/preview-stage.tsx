@@ -530,7 +530,7 @@ export function FilesPreviewStage({
 
             {item.task_id ? (
               <Link
-                to={`/v1/dispatch?task=${encodeURIComponent(item.task_id)}`}
+                to={`/dispatch?task=${encodeURIComponent(item.task_id)}`}
                 className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-2xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3" strokeWidth={1.65} aria-hidden="true" />

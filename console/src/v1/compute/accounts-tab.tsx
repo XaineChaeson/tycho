@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Infinity as InfinityIcon,
   KeyRound,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -17,15 +18,21 @@ import type { ProviderDraft } from '@shared/provider-form.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { QuotaLogin } from '@shared/usage.ts';
 import { AddAccountWindow } from '@/components/add-account';
+import { Field, Problem } from '@/components/bits';
 import { ReloginWindow, type LoginTarget } from '@/components/claude-login';
 import { CodexReloginWindow } from '@/components/codex-login';
-import { accountBody, type AccountForm } from '@/lib/accounts';
-import { ApiError, del, messageOf, post } from '@/lib/api';
+import { LoginEditor } from '@/components/login-form';
+import { LineFields, sendableLine } from '@/components/provider-steps';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogActions, DialogContent, Sheet, SheetContent } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { accountBody, formOf, tierEditorOf, tierRefusal, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
+import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery } from '@/lib/queries';
-import type { AccountsAndMachines } from '@/lib/types';
+import type { Account, AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
   V1Badge,
@@ -117,6 +124,8 @@ export function ComputeAccountsTab({
   const [addOpen, setAddOpen] = useState(false);
   const [reloginPageTarget, setReloginPageTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
   const [reloginDeviceTarget, setReloginDeviceTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
+  const [editingAccount, setEditingAccount] = useState<{ account: Account; form: AccountForm; line?: ProviderDraft; error: string | null; tierProblem: TierProblem | null } | null>(null);
+  const [tokenAccount, setTokenAccount] = useState<{ account: Account; value: string; error: string | null } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; forceInfo?: { queued: number; active: number } } | null>(null);
@@ -215,8 +224,61 @@ export function ComputeAccountsTab({
     setBusyKey('create');
     setError(null);
     try {
-      await post('/api/accounts', accountBody(form, accountsPage?.permission_modes?.[form.executor] ?? [], provider));
+      const raw = accountBody(form, accountsPage?.permission_modes?.[form.executor] ?? [], provider);
+      const { name, ...rest } = raw;
+      const body = name === '' ? rest : raw;
+      await post('/api/accounts', body);
       await refreshCaches();
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSaveEditAccount(): Promise<void> {
+    if (!editingAccount || !accountsPage || busyKey) return;
+    const { account, form, line } = editingAccount;
+    const providerForm = accountsPage.provider_forms?.[account.executor];
+    const providerDraft = line && providerForm ? sendableLine(line, providerForm) : undefined;
+    const lineRoute = providerDraft && providerForm
+      ? providerForm.lines.find((l) => l.id === providerDraft.line)?.route
+      : undefined;
+    const editor = tierEditorOf(accountsPage.tier_forms, account.executor);
+    const tiers = lineRoute
+      ? withField(form.tiers, editor, 'provider', lineRoute)
+      : form.tiers;
+    const problem = tierRefusal(tiers, editor);
+    if (problem) {
+      setEditingAccount((prev) => (prev ? { ...prev, tierProblem: problem, error: null } : null));
+      return;
+    }
+    const nextForm: AccountForm = { ...form, tiers };
+    setBusyKey(`edit:${account.id}`);
+    setEditingAccount((prev) => (prev ? { ...prev, error: null, tierProblem: null } : null));
+    try {
+      await put(
+        `/api/accounts/${encodeURIComponent(account.id)}`,
+        accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft),
+      );
+      setEditingAccount(null);
+      await refreshCaches();
+    } catch (err) {
+      setEditingAccount((prev) => (prev ? { ...prev, error: messageOf(err) } : null));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSaveCredential(): Promise<void> {
+    if (!tokenAccount || busyKey) return;
+    const { account, value } = tokenAccount;
+    setBusyKey(`cred:${account.id}`);
+    setTokenAccount((prev) => (prev ? { ...prev, error: null } : null));
+    try {
+      await put(`/api/accounts/${encodeURIComponent(account.id)}/credential`, { value });
+      setTokenAccount(null);
+      await refreshCaches();
+    } catch (err) {
+      setTokenAccount((prev) => (prev ? { ...prev, error: messageOf(err) } : null));
     } finally {
       setBusyKey(null);
     }
@@ -398,6 +460,16 @@ export function ComputeAccountsTab({
                           {acc.route ? (
                             <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)]">{acc.route}</span>
                           ) : null}
+                          {acc.centralAccount?.provider && accountsPage?.provider_forms?.[acc.executor] ? (() => {
+                            const prov = acc.centralAccount!.provider!;
+                            const lineLabel = accountsPage.provider_forms![acc.executor]!.lines.find((l) => l.id === prov.line)?.label ?? prov.line;
+                            const baseURL = typeof prov.baseURL === 'string' && prov.baseURL.trim() ? prov.baseURL.trim() : null;
+                            return (
+                              <span className="text-[10.5px] text-[var(--fg-tertiary)]">
+                                {baseURL ? `${lineLabel} · ${baseURL}` : lineLabel}
+                              </span>
+                            );
+                          })() : null}
                         </div>
                       </td>
 
@@ -446,11 +518,48 @@ export function ComputeAccountsTab({
 
                       <td className="py-3 pr-2 pl-3 align-top text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                          {is401 && acc.centralAccount ? (
-                            <V1Button size="xs" variant="primary" onClick={() => openRelogin(acc)}>
-                              {t('v1b3.compute.reloginBtn')}
-                            </V1Button>
-                          ) : null}
+                          {(() => {
+                            const central = acc.centralAccount;
+                            if (!central || !accountsPage) return null;
+                            const offers = accountsPage.account_logins?.[acc.executor] ?? [];
+                            const signInOffer = offers.find((o) => o.way === 'page' || o.way === 'device') ?? null;
+                            const wantsRelogin = Boolean(
+                              signInOffer
+                              && (central.signed_in === true
+                                || (central.signed_in == null && !offers.some((o) => o.way === 'key'))
+                                || is401),
+                            );
+                            const wantsKeyReplace = Boolean(
+                              !wantsRelogin
+                              && !central.signed_in
+                              && (accountsPage.credential_executors ?? []).includes(acc.executor),
+                            );
+                            return (
+                              <>
+                                {wantsRelogin && signInOffer ? (
+                                  <V1Button
+                                    size="xs"
+                                    variant={is401 ? 'primary' : 'ghost'}
+                                    disabled={Boolean(busyKey) || !signInOffer.available}
+                                    title={signInOffer.available ? undefined : signInOffer.why}
+                                    onClick={() => openRelogin(acc)}
+                                  >
+                                    {t('acct.action.relogin')}
+                                  </V1Button>
+                                ) : null}
+                                {wantsKeyReplace ? (
+                                  <V1Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={Boolean(busyKey)}
+                                    onClick={() => setTokenAccount({ account: central, value: '', error: null })}
+                                  >
+                                    {t('sh.labels.cred.typed.change')}
+                                  </V1Button>
+                                ) : null}
+                              </>
+                            );
+                          })()}
                           {acc.resting ? (
                             <V1Button
                               size="xs"
@@ -481,6 +590,23 @@ export function ComputeAccountsTab({
                               onClick={() => void handleCheckAccount(acc.centralAccount!.id)}
                             >
                               {t('v1b3.compute.testBtn')}
+                            </V1Button>
+                          ) : null}
+                          {acc.centralAccount ? (
+                            <V1Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => setEditingAccount({
+                                account: acc.centralAccount!,
+                                form: formOf(acc.centralAccount!),
+                                line: acc.centralAccount!.provider ?? undefined,
+                                error: null,
+                                tierProblem: null,
+                              })}
+                            >
+                              <Pencil className="size-3" aria-hidden="true" />
+                              <span>{t('common.edit')}</span>
                             </V1Button>
                           ) : null}
                           {acc.centralAccount ? (
@@ -530,6 +656,85 @@ export function ComputeAccountsTab({
               void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
             }}
           />
+          <Sheet
+            open={editingAccount !== null}
+            onOpenChange={(open) => { if (!open && !busyKey) setEditingAccount(null); }}
+          >
+            {editingAccount ? (
+              <SheetContent title={t('acct.sheet.editTitle', { name: editingAccount.account.name })}>
+                <LoginEditor
+                  account={editingAccount.account}
+                  form={editingAccount.form}
+                  saving={busyKey === `edit:${editingAccount.account.id}`}
+                  busy={Boolean(busyKey)}
+                  page={accountsPage}
+                  problem={editingAccount.tierProblem}
+                  {...(editingAccount.line && accountsPage.provider_forms?.[editingAccount.account.executor] ? {
+                    hidden: ['provider'] as const,
+                    before: (
+                      <LineFields
+                        form={accountsPage.provider_forms[editingAccount.account.executor]!}
+                        draft={editingAccount.line}
+                        disabled={Boolean(busyKey)}
+                        onChange={(next) => setEditingAccount((prev) => (prev ? { ...prev, line: next } : null))}
+                      />
+                    ),
+                  } : {})}
+                  onEdit={(name, value) => setEditingAccount((prev) => {
+                    if (!prev) return null;
+                    return {
+                      ...prev,
+                      form: { ...prev.form, [name]: value as string & TierRow[] },
+                      ...(name === 'tiers' ? { tierProblem: null } : {}),
+                    };
+                  })}
+                  onSave={() => void handleSaveEditAccount()}
+                  onCancel={() => setEditingAccount(null)}
+                />
+                {editingAccount.error ? <Problem role="alert" className="mt-3">{editingAccount.error}</Problem> : null}
+              </SheetContent>
+            ) : null}
+          </Sheet>
+          <Dialog
+            open={tokenAccount !== null}
+            onOpenChange={(open) => { if (!open && !busyKey) setTokenAccount(null); }}
+          >
+            {tokenAccount ? (
+              <DialogContent
+                title={t('acct.dialog.replaceCredTitle', { name: tokenAccount.account.name, label: t('sh.labels.cred.typed.label') })}
+                description={t('acct.dialog.replaceCredDesc')}
+              >
+                <form
+                  className="grid gap-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleSaveCredential();
+                  }}
+                >
+                  <Field label={t('sh.labels.cred.typed.label')} htmlFor="v1-replace-cred-input">
+                    <Input
+                      id="v1-replace-cred-input"
+                      type="password"
+                      autoFocus
+                      autoComplete="off"
+                      value={tokenAccount.value}
+                      disabled={Boolean(busyKey)}
+                      onChange={(event) => setTokenAccount((prev) => (prev ? { ...prev, value: event.target.value } : null))}
+                    />
+                  </Field>
+                  {tokenAccount.error ? <Problem role="alert">{tokenAccount.error}</Problem> : null}
+                  <DialogActions>
+                    <Button type="button" variant="ghost" disabled={Boolean(busyKey)} onClick={() => setTokenAccount(null)}>
+                      {t('common.cancel')}
+                    </Button>
+                    <Button type="submit" variant="primary" disabled={Boolean(busyKey) || tokenAccount.value.trim() === ''}>
+                      {t('common.save')}
+                    </Button>
+                  </DialogActions>
+                </form>
+              </DialogContent>
+            ) : null}
+          </Dialog>
         </>
       ) : null}
 

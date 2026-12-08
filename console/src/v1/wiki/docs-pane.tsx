@@ -155,8 +155,8 @@ export function WikiDocsPane({
         return { label: label || target, tone: 'missing' };
       }
       const base = agentId
-        ? `/v1/agents/${encodeURIComponent(agentId)}/wiki`
-        : '/v1/wiki';
+        ? `/agents/${encodeURIComponent(agentId)}/wiki`
+        : '/wiki';
       const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found.page_id)}`;
       const rep = found.superseded_by ? pageById.get(found.superseded_by) : null;
       return {

@@ -185,7 +185,7 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
   expect(artifactCard).not.toBeNull();
   expect(within(artifactCard).getByRole('link', { name: '在文件台打开' })).toHaveAttribute(
     'href',
-    '#/v1/agents/p-direct/files?file=file-art-1',
+    '#/agents/p-direct/files?file=file-art-1',
   );
 
   // External cross-agent card displays `外部 · 只读` and folds body in <details> (closed by default).

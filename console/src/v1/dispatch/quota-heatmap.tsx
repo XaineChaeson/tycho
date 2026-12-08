@@ -403,7 +403,7 @@ export function QuotaSlotHeatmap({
 
                     {acct.needsRelogin ? (
                       <Link
-                        to="/v1/compute"
+                        to="/compute"
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--state-failed)] no-underline hover:underline"
                       >
                         <ShieldAlert className="size-3 flex-none" strokeWidth={1.75} aria-hidden="true" />

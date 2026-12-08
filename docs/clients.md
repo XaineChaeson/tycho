@@ -1,9 +1,9 @@
 # Tycho 客户端分发与使用指南
 
-Tycho 采用 **「服务端统一承载 UI + 3.6 MB 原生薄壳 / 手机全屏 PWA」** 架构：所有界面、工作流与功能升级均由 Tycho 服务端实时下发，客户端只需极少更新。
+Tycho 采用 **「服务端统一承载 Console v1.0.0 工作台 + 3.6 MB 原生薄壳 / 手机全屏 PWA」** 架构：打开默认 `/` 即直达 Console v1.0.0（自适应 1–2 层侧栏智能体树、全局派发态势中心与算力控制面板），所有界面、工作流与功能升级均由 Tycho 服务端实时下发，客户端只需极少更新。
 
 <p align="center">
-  <img src="./assets/preview-clients.png" alt="同一决策看板在宽屏与窄屏中的布局" width="100%" />
+  <img src="./assets/preview-clients.png" alt="Console v1.0.0 在宽屏与移动端视口下的自适应布局" width="100%" />
 </p>
 
 > [!TIP]

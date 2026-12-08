@@ -8,7 +8,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
-import { ReportArtifact } from '@/components/report-artifact';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { isSafeInlineImage, Markdown } from './markdown.tsx';
@@ -356,48 +355,6 @@ test('ProjectFileLink reacts when projectFilesQuery resolves and never mounts if
   const pdfLink = container.querySelector('a[download="spec.pdf"]');
   expect(pdfLink).not.toBeNull();
   expect(pdfLink).toHaveAttribute('href', '/api/projects/p1/files/live_pdf/raw?download=1');
-});
-
-test('ReportArtifact forwards projectId to Markdown so tycho-file:// links resolve inside report sheet', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
-    const url = String(input);
-    if (url === '/api/runs/r1/report?ref=report.md') {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ source: 'registered', text: '查看 [报告图](tycho-file://rep_html)' }),
-      };
-    }
-    if (url === '/api/projects/p1/files') {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          files: [makeProjectFile({ id: 'rep_html', name: 'chart.html', mime: 'text/html' })],
-        }),
-      };
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  }));
-
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <ReportArtifact
-        runId="r1"
-        projectId="p1"
-        report={{ kind: 'file', ref: 'report.md', name: 'report.md' }}
-      />
-    </QueryClientProvider>,
-  );
-
-  fireEvent.click(screen.getByRole('button', { name: '查看报告 report.md' }));
-  const sheet = await screen.findByRole('dialog');
-  await waitFor(() => {
-    const iframe = sheet.querySelector('iframe');
-    expect(iframe).not.toBeNull();
-    expect(iframe).toHaveAttribute('title', '报告图');
-  });
 });
 
 test('transforms known 26-char task ULIDs in prose and inline code into clickable readable task pills without mangling unknown tokens or code blocks', () => {

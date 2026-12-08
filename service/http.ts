@@ -5763,7 +5763,9 @@ export function createHttp(options: HttpOptions) {
   // never made into a file name. Whatever it spells that is not in the build is not there.
   async function serveConsole(response: ServerResponse, { pathname, search }: URL): Promise<boolean> {
     if (pathname === '/v1' || pathname.startsWith('/v1/')) {
-      const location = '/#' + pathname.replace(/\/{2,}/g, '/') + search;
+      const stripped = pathname.replace(/^\/v1(?=\/|$)/, '').replace(/\/{2,}/g, '/');
+      const target = stripped && stripped !== '/' ? stripped : '/dispatch';
+      const location = '/#' + target + search;
       response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
       response.end();
       return true;

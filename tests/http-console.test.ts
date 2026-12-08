@@ -178,10 +178,27 @@ test('the built console is served whole: the page fresh on every visit, its hash
   assert.match(await (await get('/assets/index-0a1b2c3d.js')).text(), /^document\.title = "Tycho";/);
   assert.equal((await get('/index.html')).status, 404, '页面只有 / 一个地址');
   assert.equal((await get('/assets/index-ffffffff.js')).status, 404);
-  for (const path of ['/', '/assets/index-0a1b2c3d.js', '/favicon.svg']) {
+  for (const path of ['/', '/assets/index-0a1b2c3d.js', '/favicon.svg', '/v1', '/v1/compute']) {
     const response = await get(path, {});
     assert.equal(response.status, 302, `没登录也拿到了 ${path}`);
     assert.equal(response.headers.get('location'), '/login');
+  }
+});
+
+test('GET /v1 and /v1/* redirect cleanly to canonical top-level Console v1 hash routes preserving query params', async (t) => {
+  const { get } = await consoleApp(t);
+  for (const [path, expectedLocation] of [
+    ['/v1', '/#/dispatch'],
+    ['/v1/', '/#/dispatch'],
+    ['/v1/dispatch?status=running', '/#/dispatch?status=running'],
+    ['/v1/compute?tab=machines', '/#/compute?tab=machines'],
+    ['/v1/agents/agent-1/chat?lead=lead-2', '/#/agents/agent-1/chat?lead=lead-2'],
+    ['/v1///system/settings?setting=quota.warnPercent', '/#/system/settings?setting=quota.warnPercent'],
+  ] as const) {
+    const response = await get(path);
+    assert.equal(response.status, 302, path);
+    assert.equal(response.headers.get('location'), expectedLocation, path);
+    assert.equal(response.headers.get('cache-control'), 'no-store', path);
   }
 });
 

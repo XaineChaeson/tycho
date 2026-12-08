@@ -42,6 +42,6 @@ export function useAsk(project: string) {
   const navigate = useNavigate();
   return (text: string): void => {
     live.typeFor(project, text);
-    void navigate(`/projects/${encodeURIComponent(project)}`, { state: { compose: true } });
+    void navigate(`/agents/${encodeURIComponent(project)}/chat`, { state: { compose: true } });
   };
 }

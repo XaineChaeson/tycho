@@ -202,7 +202,7 @@ export default function V1ProjectSettingsPage() {
       await del(`/api/projects/${encodeURIComponent(agent.id)}`, forceDeleteNeeded ? { force: true } : undefined);
       setConfirmDeleteOpen(false);
       await invalidateDomains(client, ['projects', 'overview', 'tasks']);
-      void navigate('/v1/dispatch', { replace: true });
+      void navigate('/dispatch', { replace: true });
     } catch (err) {
       if (err instanceof ApiError && (err.status === 409 || err.status === 400) && !forceDeleteNeeded) {
         setForceDeleteNeeded(true);
@@ -392,7 +392,7 @@ export default function V1ProjectSettingsPage() {
               <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.computeDesc')}</p>
             </div>
             <Link
-              to="/v1/compute?tab=slots"
+              to="/compute?tab=slots"
               className="inline-flex items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
             >
               <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>

@@ -24,9 +24,9 @@ export default function V1SystemPage() {
       : 'health';
 
   const items: readonly { id: SystemTabId; label: string; to: string; end?: boolean }[] = [
-    { id: 'health', label: t('v1b3.system.tabHealth'), to: '/v1/system', end: true },
-    { id: 'channels', label: t('v1b3.system.tabChannels'), to: '/v1/system/channels' },
-    { id: 'settings', label: t('v1b3.system.tabSettings'), to: '/v1/system/settings' },
+    { id: 'health', label: t('v1b3.system.tabHealth'), to: '/system', end: true },
+    { id: 'channels', label: t('v1b3.system.tabChannels'), to: '/system/channels' },
+    { id: 'settings', label: t('v1b3.system.tabSettings'), to: '/system/settings' },
   ];
 
   return (

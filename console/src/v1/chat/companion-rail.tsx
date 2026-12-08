@@ -327,7 +327,7 @@ export function V1ChatCompanionRail({
                     <FileText className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
                   )}
                   <Link
-                    to={`/v1/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(item.id)}`}
+                    to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(item.id)}`}
                     className="min-w-0 flex-1 no-underline"
                     title={item.name}
                   >
@@ -360,14 +360,14 @@ export function V1ChatCompanionRail({
       {/* Footer shortcuts */}
       <footer className="flex flex-none items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
         <Link
-          to={`/v1/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`}
+          to={`/agents/${encodeURIComponent(agentId)}/work${leadId ? `?lead=${encodeURIComponent(leadId)}` : ''}`}
           className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           <span>{t('v1.chat.companionOpenWork')}</span>
           <ArrowUpRight className="size-3" aria-hidden="true" />
         </Link>
         <Link
-          to={`/v1/agents/${encodeURIComponent(agentId)}/files`}
+          to={`/agents/${encodeURIComponent(agentId)}/files`}
           className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           <span>{t('v1.chat.companionOpenFiles')}</span>

@@ -103,7 +103,7 @@ test('review escalation card renders structured Markdown, link to review task, a
 
   const app = mountCard(card);
   const region = screen.getByRole('region', { name: '等你决定 · 修复报警缺陷' });
-  expect(within(region).getByRole('link', { name: '查看复审报告' })).toHaveAttribute('href', '#/task/task-review-2');
+  expect(within(region).getByRole('link', { name: '查看复审报告' })).toHaveAttribute('href', '#/dispatch?task=task-review-2');
   expect(within(region).getByText('审阅在决策档的产物上又打回了（2 项问题），系统不再升档，要你来定')).toBeInTheDocument();
   expect(within(region).getByText('src/tasks/alerts.py:245')).toBeInTheDocument();
 

@@ -276,8 +276,8 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
   expect(within(inspector).getByText('已配置槽位')).toBeInTheDocument();
   expect(within(inspector).getByText('账号冷却中')).toBeInTheDocument();
   expect(within(inspector).getByText('32%')).toBeInTheDocument();
-  // Attribution links cleanly to `/v1/agents/:id/chat`.
-  expect(within(inspector).getByRole('link', { name: /控制台升级/ })).toHaveAttribute('href', '#/v1/agents/p1/chat');
+  // Attribution links cleanly to `/agents/:id/chat`.
+  expect(within(inspector).getByRole('link', { name: /控制台升级/ })).toHaveAttribute('href', '#/agents/p1/chat');
 
   // Strictly zero bare 26-char ULIDs anywhere in visible DOM text.
   expect(inspector.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
@@ -386,9 +386,9 @@ test('dispatch surfaces Wave 2E breaker_open diagnostics callout, paused agent b
     return undefined;
   });
 
-  // Top bar surfaces the Wave 2E-8 unconfirmed outbox anomaly linking to `#/v1/inbox?filter=outbox`.
+  // Top bar surfaces the Wave 2E-8 unconfirmed outbox anomaly linking to `#/inbox?filter=outbox`.
   const outboxPill = await screen.findByRole('link', { name: '1 通知未确认' });
-  expect(outboxPill).toHaveAttribute('href', '#/v1/inbox?filter=outbox');
+  expect(outboxPill).toHaveAttribute('href', '#/inbox?filter=outbox');
 
   // Queued row under a paused agent shows restrained `已暂停` badge.
   expect(screen.getByText('已暂停')).toBeInTheDocument();
@@ -399,4 +399,69 @@ test('dispatch surfaces Wave 2E breaker_open diagnostics callout, paused agent b
   expect(await within(inspector).findByText('熔断保护已触发')).toBeInTheDocument();
   expect(within(inspector).getByText(/熔断已打开，冷却或复位后恢复派发/)).toBeInTheDocument();
   expect(inspector.textContent).not.toContain('breaker_open');
+});
+
+test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pools are managed and zero noise when absent', async () => {
+  open('#/dispatch', (call) => {
+    if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
+    if (call.path === '/api/tasks?top=1') return { tasks: [makeTask('t-1', '池状态观察任务', 'running')], children: [] };
+    if (call.path === '/api/accounts') {
+      return { accounts: [], executors: ['codex'], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
+    }
+    if (call.path === '/api/machines') {
+      return {
+        machines: [{
+          id: 'kr-gpu-01',
+          uid: 'm-1',
+          host: 'kr-gpu-01',
+          note: null,
+          node: { node_id: 'n1', platform: 'linux', joined_at: null, last_seen_at: null, connected: true, reported_runs: 1, reported_unknown: 0, source: null, ephemeral: false, scope: null, ends: null, executors: null, release: null },
+        }],
+        invites: [],
+        pools: [{
+          id: 'pool-gpu',
+          name: 'GPU 池',
+          description: null,
+          project_ids: null,
+          max_nodes: 4,
+          trust_local_executors: [],
+          tier_defaults: null,
+          token_prefix: null,
+          token_expires_at: null,
+          has_token: true,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-08T00:00:00Z',
+          outdated_nodes: 0,
+          unreported_nodes: 0,
+          total_nodes: 3,
+          online_nodes: 1,
+          idle_nodes: 0,
+          busy_nodes: 1,
+          queued_tasks: 0,
+          compute: {
+            instances: 3,
+            active: 1,
+            parked: 1,
+            destroyed: 0,
+            unknown: 1,
+            needs_verification: 1,
+            open_operations: 1,
+          },
+        }],
+      };
+    }
+    if (call.path === '/api/quota') return { stale_ms: 60_000, logins: [] };
+    if (call.path === '/api/settings') return { settings: [], deployment: [], wecom: { secret_set: false }, router: IDLE_STATE.router };
+    return undefined;
+  });
+
+  expect(await screen.findByText('池状态观察任务')).toBeInTheDocument();
+  const poolHint = document.querySelector('[data-dispatch-metric="pool-state"]') as HTMLElement | null;
+  expect(poolHint).not.toBeNull();
+  expect(poolHint).toHaveTextContent('1 休眠');
+  expect(poolHint).toHaveTextContent('1 唤醒/变更');
+  expect(poolHint).toHaveTextContent('1 待核实');
+
+  const verifyAnomaly = await screen.findByRole('link', { name: '1 台算力池实例待核实' });
+  expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=machines');
 });

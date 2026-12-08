@@ -589,9 +589,9 @@ export function ApprovalCard({
 
   const headerTitle = card.task_title || t('tsk.approval.projectFallback');
   const titleHref = card.task_id
-    ? `/task/${encodeURIComponent(card.task_id)}`
+    ? `/dispatch?task=${encodeURIComponent(card.task_id)}`
     : card.project_id
-      ? `/projects/${encodeURIComponent(card.project_id)}`
+      ? `/agents/${encodeURIComponent(card.project_id)}/chat`
       : null;
 
   const HeaderIcon = open
@@ -647,15 +647,15 @@ export function ApprovalCard({
           {showProject && card.project_name && card.project_id ? (
             <Link
               to={card.lead_id
-                ? `/projects/${encodeURIComponent(card.project_id)}?lead=${encodeURIComponent(card.lead_id)}`
-                : `/projects/${encodeURIComponent(card.project_id)}`}
+                ? `/agents/${encodeURIComponent(card.project_id)}/chat?lead=${encodeURIComponent(card.lead_id)}`
+                : `/agents/${encodeURIComponent(card.project_id)}/chat`}
               className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
             >
               {card.lead_name ? `${card.project_name} · ${card.lead_name}` : card.project_name}
             </Link>
           ) : card.lead_name && card.project_id && card.lead_id ? (
             <Link
-              to={`/projects/${encodeURIComponent(card.project_id)}?lead=${encodeURIComponent(card.lead_id)}`}
+              to={`/agents/${encodeURIComponent(card.project_id)}/chat?lead=${encodeURIComponent(card.lead_id)}`}
               className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
             >
               {card.lead_name}
@@ -672,7 +672,7 @@ export function ApprovalCard({
           ) : null}
           {card.review_task_id ? (
             <Link
-              to={`/task/${encodeURIComponent(card.review_task_id)}`}
+              to={`/dispatch?task=${encodeURIComponent(card.review_task_id)}`}
               className="flex-none rounded px-1.5 py-0.5 text-2xs font-medium no-underline hover:underline"
             >
               {t('tsk.approval.viewReviewReport')}

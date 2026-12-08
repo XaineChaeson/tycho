@@ -192,7 +192,7 @@ export function FilesPropertiesPane({
             </dl>
             <div className="flex flex-col gap-1">
               <Link
-                to={`/v1/dispatch?task=${encodeURIComponent(item.task_id)}`}
+                to={`/dispatch?task=${encodeURIComponent(item.task_id)}`}
                 className="inline-flex h-7 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
               >
                 <ExternalLink className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />

@@ -12,6 +12,7 @@ import { Clock, Gauge, GitFork, List, Menu as MenuIcon, Search, SlidersHorizonta
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { taskNeedsOwnerAttention, taskRecencyMs } from '@shared/task-semantics.ts';
+import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { isActiveMachine } from '@/lib/machines';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
@@ -139,8 +140,8 @@ export default function V1DispatchPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedTaskId, params, setParams]);
 
-  const { data: listing } = useQuery(tasksQuery);
-  const { data: overview } = useQuery(overviewQuery);
+  const { data: listing, error: tasksError } = useQuery(tasksQuery);
+  const { data: overview, error: overviewError } = useQuery(overviewQuery);
   const { data: projects } = useQuery(projectsQuery);
   const { data: service } = useQuery(stateQuery);
   const { data: accountsPage } = useQuery({ ...accountsQuery, retry: false });
@@ -205,6 +206,15 @@ export default function V1DispatchPage() {
       outboxFailures.length,
       overview?.outbox?.given_up ?? service?.outbox?.given_up ?? 0,
     );
+    let poolParked = 0;
+    let poolOpenOps = 0;
+    let poolNeedsVerify = 0;
+    for (const pool of accountsPage?.pools ?? []) {
+      if (!pool.compute) continue;
+      poolParked += pool.compute.parked;
+      poolOpenOps += pool.compute.open_operations;
+      poolNeedsVerify += Math.max(pool.compute.needs_verification, pool.compute.unknown);
+    }
 
     return {
       running,
@@ -223,6 +233,9 @@ export default function V1DispatchPage() {
       outboxGivenUp,
       offlineMachines,
       launchingRuns: service?.launching_runs?.length ?? 0,
+      poolParked,
+      poolOpenOps,
+      poolNeedsVerify,
     };
   }, [accountsPage, allTasks, overview?.outbox, overview?.state?.outbox, quotaPage?.logins, service, shownAgents]);
 
@@ -468,6 +481,15 @@ export default function V1DispatchPage() {
           open={quotaMatrixOpen}
           onToggleOpen={toggleQuotaMatrix}
         />
+
+        {(overviewError || tasksError) ? (
+          <div
+            role="alert"
+            className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
+          >
+            <span>{messageOf(overviewError ?? tasksError)}</span>
+          </div>
+        ) : null}
 
         {/* On-Demand Compact Filter Row (collapsed by default so default top chrome stays strictly 80px) */}
         {filterBarOpen ? (

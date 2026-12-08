@@ -6,6 +6,8 @@ import type {
 import type {
   MachineNode,
   OutboxFailure,
+  PoolComputeSummaryView,
+  PoolProviderDiagnosticView,
   ProjectFileKind,
   ProjectFileOrigin,
   ProjectLead,
@@ -145,3 +147,64 @@ export interface ProjectFileCatalogResponse {
 }
 
 export type FileCatalogApiKind = 'artifact' | 'doc' | 'upload' | 'report' | 'ephemeral' | null;
+
+// Wave 3B compute-pool sleep/wake/reconcile wire contracts (`GET /api/pools/:id/compute`).
+export type ComputeInstanceState = 'active' | 'parked' | 'destroyed' | 'unknown';
+export type ComputeOperationAction = 'wake' | 'sleep' | 'destroy';
+export type ComputeOperationState = 'queued' | 'pending' | 'confirmed' | 'refused' | 'cancelled' | 'unknown';
+export type ParkBlockReason =
+  | 'state_not_active'
+  | 'active_runs'
+  | 'unfinished_dependent_work'
+  | 'pending_outputs'
+  | 'scheduled_wake'
+  | 'open_operation'
+  | 'idle_too_short'
+  | 'guard_facts_unavailable';
+
+export interface ComputeOperationApiView {
+  id: string;
+  pool_id: string;
+  resource_uid: string;
+  expected_revision: number;
+  action: ComputeOperationAction;
+  state: ComputeOperationState;
+  intent_hash: string;
+  provider_op_ref: string | null;
+  reason: string | null;
+  next_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComputeInstanceParkEligibility {
+  eligible: boolean;
+  blocks: ParkBlockReason[];
+  idle_ms: number | null;
+  required_idle_ms: number;
+}
+
+export interface ComputeInstanceApiView {
+  pool_id: string;
+  resource_uid: string;
+  machine_uid: string | null;
+  state: ComputeInstanceState;
+  revision: number;
+  last_idle_at: string | null;
+  observed_at: string | null;
+  needs_verification: boolean;
+  verification_reason: string | null;
+  provider_configured: boolean;
+  open_operation: ComputeOperationApiView | null;
+  park_eligibility?: ComputeInstanceParkEligibility | null;
+}
+
+export interface PoolComputeResponse {
+  pool_id: string;
+  provider: PoolProviderDiagnosticView;
+  instances: ComputeInstanceApiView[];
+  open_operations: ComputeOperationApiView[];
+  operations: ComputeOperationApiView[];
+}
+
+export type { PoolComputeSummaryView, PoolProviderDiagnosticView };

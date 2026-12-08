@@ -5,7 +5,7 @@
 //   - AccountQuotaPopover (`console/src/components/account-quota-popover.tsx`)
 //   - AccountsPage (`console/src/pages/accounts.tsx`)
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, test } from 'vitest';
@@ -423,43 +423,26 @@ test('DispatchSlotsPanel scrubs legacy absorbed pool:* keys when saving canonica
   expect(saved[0]!.p2).not.toContain('pool:cluster:gemini');
 });
 
-test('AccountsPage renders 4 unified accounts with embedded Compute Pool coverage, unsigned pool sign-in, and deep-link resolution from pool:*', async () => {
+test('Compute Accounts tab renders 4 unified logical accounts with zero pool duplication or unsigned phantoms', async () => {
   const page = buildRealisticMultiPoolFixture(0);
-  const { user } = open('#/accounts?login=pool:cluster:gemini', (call: Call) => {
+  open('#/accounts?login=pool:cluster:gemini', (call: Call) => {
     const pathname = new URL(call.path, 'http://test.local').pathname;
     if (pathname === '/api/state') return IDLE_STATE;
     if (pathname === '/api/accounts') return page;
     if (pathname === '/api/machines') return { machines: page.machines, pools: page.pools, invites: [] };
+    if (pathname === '/api/quota') return { stale_ms: 60_000, logins: [] };
     if (pathname === '/api/settings') return { settings: [] };
     return undefined;
   });
 
-  // Tab badge shows 4 logical accounts (NOT 10!).
-  expect(await screen.findByRole('tab', { name: '账号池 · 4' })).toBeInTheDocument();
-
-  // Left rail lists ONLY 4 buttons (one per logical account).
-  const rail = screen.getByRole('complementary', { name: '账号列表' });
-  expect(within(rail).getAllByRole('button')).toHaveLength(4);
-  expect(within(rail).queryByRole('button', { name: /研究集群算力池/ })).toBeNull();
-  expect(within(rail).queryByRole('button', { name: /训练算力池/ })).toBeNull();
-
-  // Deep-link `?login=pool:cluster:gemini` opened the unified Gemini account showing BOTH permanent machines & Compute Pool coverage!
-  const gemDetail = await screen.findByRole('region', { name: 'Gemini 汇总账号' });
-  expect(within(gemDetail).getByText('算力池覆盖（2）')).toBeInTheDocument();
-  expect(within(gemDetail).getByText('研究集群算力池')).toBeInTheDocument();
-  expect(within(gemDetail).getByText('生产工作空间算力池')).toBeInTheDocument();
-  // Hard invariant: Gemini nodes report `logged_in: null` + identity -> MUST render as green `已登录`
-  // with subtle `重新登录`, NEVER contradicting the `2/2 已登录` / `1/1 已登录` header with `未登录`!
-  const poolNodesSignedIn = within(gemDetail).getAllByText('已登录');
-  expect(poolNodesSignedIn.length).toBeGreaterThanOrEqual(3);
-  expect(within(gemDetail).getAllByRole('button', { name: '重新登录' }).length).toBeGreaterThanOrEqual(3);
-  expect(within(gemDetail).getByText('未登录 Gemini 的算力池（1）')).toBeInTheDocument();
-  expect(within(gemDetail).getByText('训练算力池')).toBeInTheDocument();
-
-  // Click `codex 账号` -> also embeds its 2 covered pools + 1 unsigned pool with inline Sign-In buttons!
-  await user.click(within(rail).getByRole('button', { name: '选择账号 codex 账号' }));
-  const codexDetail = await screen.findByRole('region', { name: 'codex 账号' });
-  expect(within(codexDetail).getByText('全机 + 2 池')).toBeInTheDocument();
-  expect(within(codexDetail).getByText('算力池覆盖（2）')).toBeInTheDocument();
-  expect(within(codexDetail).getByText('未登录 Codex 的算力池（1）')).toBeInTheDocument();
+  await screen.findByRole('heading', { level: 1, name: '算力与模型' });
+  const rows = await waitFor(() => {
+    const found = document.querySelectorAll('tr[data-account-key]');
+    expect(found).toHaveLength(4);
+    return Array.from(found);
+  });
+  const text = rows.map((r) => r.textContent ?? '').join('\n');
+  expect(text).toContain('codex 账号');
+  expect(text).not.toContain('研究集群算力池');
+  expect(text).not.toContain('训练算力池');
 });

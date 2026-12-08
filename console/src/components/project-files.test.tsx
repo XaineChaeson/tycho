@@ -1,19 +1,15 @@
 // Guards against losing chat uploads, exposing temporary files in the project library, broken file actions,
 // and reconciling a send against another attachment message.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { MESSAGE_REQUEST_HEADER } from '@shared/contracts/messages.ts';
-import { App } from '@/app';
-import { ItemView } from '@/components/conversation';
 import { formatFileSize, ProjectFilesSheet } from '@/components/project-files';
-import { ProjectWorkspaceRail } from '@/components/project-workspace-rail';
 import { uploadProjectFile } from '@/lib/api';
 import { createLive } from '@/lib/live';
 import type { Message, ProjectFileSummary } from '@/lib/types';
-import { deferred, FakeEventSource, IDLE_STATE, P1_CONVERSATION } from '@/test/harness';
+import { deferred, FakeEventSource } from '@/test/harness';
 
 function makeFile(overrides: Partial<ProjectFileSummary> & { id: string; name: string }): ProjectFileSummary {
   return {
@@ -201,7 +197,7 @@ test('ProjectFilesSheet lists files with origin badges, filters, uploads with X-
   expect(requests.some((req) => req.method === 'DELETE' && req.url === '/api/projects/p1/files/f-doc')).toBe(true);
 });
 
-test.each([false, true])('file filters follow the API classification before and after pinning (compact=%s)', async (compact) => {
+test('file filters follow the API classification before and after pinning', async () => {
   const user = userEvent.setup();
   let files = [
     makeFile({ id: 'proof', name: '验收.png', origin: 'worker', mime: 'image/png', is_image: true, is_ephemeral: true }),
@@ -221,16 +217,11 @@ test.each([false, true])('file filters follow the API classification before and 
   }));
   render(
     <QueryClientProvider client={makeQueryClient()}>
-      {compact ? (
-        <MemoryRouter>
-          <ProjectWorkspaceRail projectId="p1" activeTab="files" onTabChange={() => {}} onSelectThread={() => {}} />
-        </MemoryRouter>
-      ) : <ProjectFilesSheet projectId="p1" open onOpenChange={() => {}} />}
+      <ProjectFilesSheet projectId="p1" open onOpenChange={() => {}} />
     </QueryClientProvider>,
   );
   expect(await screen.findByText('已固定.md')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /项目资料/ })).toHaveTextContent('1');
-  if (compact) expect(screen.getByRole('tab', { name: /文件/ })).toHaveTextContent('1');
   expect(screen.getByRole('button', { name: /文档/ })).toHaveTextContent('1');
   await user.click(screen.getByRole('button', { name: /上传附件/ }));
   expect(screen.queryByText('草稿.png')).toBeNull();
@@ -241,99 +232,10 @@ test.each([false, true])('file filters follow the API classification before and 
   await user.click(screen.getByRole('button', { name: /固定.*验收.png/ }));
   await waitFor(() => expect(screen.queryByText('验收.png')).toBeNull());
   expect(screen.getByRole('button', { name: /项目资料/ })).toHaveTextContent('2');
-  if (compact) expect(screen.getByRole('tab', { name: /文件/ })).toHaveTextContent('2');
   expect(screen.getByRole('button', { name: /临时附件/ })).toHaveTextContent('1');
   await user.click(screen.getByRole('button', { name: /上传附件/ }));
   expect(screen.getByText('验收.png')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /固定.*验收.png/ })).toBeNull();
-});
-
-test('Conversation ItemView renders mine image thumbnail with lightbox, file chip, and reply tycho-file:// artifact iframe without duplicating cited attachments', async () => {
-  const user = userEvent.setup();
-  const imageAttachment = makeFile({
-    id: 'img1',
-    name: '报错截图.png',
-    mime: 'image/png',
-    size: 3072,
-    is_image: true,
-  });
-  const docAttachment = makeFile({
-    id: 'pdf1',
-    name: '接口规范.pdf',
-    mime: 'application/pdf',
-    size: 51200,
-    kind: 'doc',
-  });
-  const citedArtifact = makeFile({
-    id: 'art1',
-    name: '性能面板.html',
-    mime: 'text/html',
-    size: 8192,
-    kind: 'artifact',
-    origin: 'router',
-    previewable: true,
-  });
-  const extraArtifact = makeFile({
-    id: 'art2',
-    name: '依赖图.svg',
-    mime: 'image/svg+xml',
-    size: 2048,
-    kind: 'artifact',
-    origin: 'worker',
-    previewable: true,
-  });
-
-  render(
-    <MemoryRouter>
-      <div>
-        <ItemView
-          projectId="p1"
-          item={{
-            key: 'in:m1',
-            kind: 'mine',
-            text: '帮我看看这个报错',
-            attachments: [imageAttachment, docAttachment],
-          }}
-        />
-        <ItemView
-          projectId="p1"
-          item={{
-            key: 'out:r1',
-            kind: 'reply',
-            id: 'r1',
-            text: '已生成可视化面板：[性能面板](tycho-file://art1)',
-            attachments: [citedArtifact, extraArtifact],
-            incomplete: false,
-          }}
-        />
-      </div>
-    </MemoryRouter>,
-  );
-
-  // Mine image thumbnail + clickable lightbox
-  const thumb = screen.getByAltText('报错截图.png');
-  expect(thumb).toHaveAttribute('src', '/api/projects/p1/files/img1/raw');
-  await user.click(thumb.closest('button')!);
-  const lightbox = await screen.findByRole('dialog');
-  expect(within(lightbox).getByRole('img', { name: '报错截图.png' })).toHaveAttribute('src', '/api/projects/p1/files/img1/raw');
-  await user.click(within(lightbox).getByRole('button', { name: '关闭预览' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-  // Mine file chip + download link
-  expect(screen.getByText('接口规范.pdf')).toBeInTheDocument();
-  expect(screen.getByText('50 KB')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: '下载 接口规范.pdf' })).toHaveAttribute('href', '/api/projects/p1/files/pdf1/raw?download=1');
-
-  // Reply renders tycho-file://art1 via Markdown AND non-cited art2 via ReplyAttachments, without duplicating art1
-  const iframes = Array.from(document.querySelectorAll('iframe'));
-  expect(iframes).toHaveLength(2);
-  const srcs = iframes.map((frame) => frame.getAttribute('src') ?? '');
-  expect(srcs.filter((src) => src.includes('/files/art1/preview'))).toHaveLength(1);
-  expect(srcs.filter((src) => src.includes('/files/art2/preview'))).toHaveLength(1);
-  for (const frame of iframes) {
-    expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
-    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
-  }
 });
 
 test('createLive manages per-project attachment drafts, sends empty-text attachment messages, and restores attachments on failure', async () => {
@@ -389,96 +291,6 @@ test('createLive manages per-project attachment drafts, sends empty-text attachm
   live.addAttachment(f1);
   live.removeAttachment('f1');
   expect(live.getState().attachments).toEqual([]);
-});
-
-test('ProjectPage opens ProjectFilesSheet from header button, attaches to Composer, supports image paste upload, and sends attachment_ids', async () => {
-  const user = userEvent.setup();
-  const initialFile = makeFile({
-    id: 'f-existing',
-    name: '已有设计图.png',
-    mime: 'image/png',
-    size: 4096,
-    is_image: true,
-  });
-  let files: ProjectFileSummary[] = [initialFile];
-  let draftHeader: string | undefined;
-  const sentMessages: unknown[] = [];
-
-  vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
-    const url = String(input);
-    const method = init?.method ?? 'GET';
-    const headers = init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
-      ? (init.headers as Record<string, string>)
-      : undefined;
-
-    if (method === 'GET' && url === '/api/summary') return { ok: true, status: 200, json: async () => ({ since: '2026-11-20T00:00:00Z', delivered: 0, running: 0, waiting: 0 }) };
-    if (method === 'GET' && url === '/api/state') return { ok: true, status: 200, json: async () => IDLE_STATE };
-    if (method === 'GET' && url === '/api/tasks?top=1') return { ok: true, status: 200, json: async () => ({ tasks: [], children: [] }) };
-    if (method === 'GET' && url === '/api/approvals') return { ok: true, status: 200, json: async () => ({ approvals: [] }) };
-    if (method === 'GET' && url === '/api/projects') return { ok: true, status: 200, json: async () => ({ projects: [] }) };
-    if (method === 'GET' && url === '/api/projects/p1/conversation') return { ok: true, status: 200, json: async () => P1_CONVERSATION };
-    if (method === 'GET' && url === '/api/messages?segment=s1&limit=50') return { ok: true, status: 200, json: async () => ({ messages: [] }) };
-    if (method === 'GET' && url === '/api/projects/p1/files') return { ok: true, status: 200, json: async () => ({ files }) };
-    if (method === 'POST' && url === '/api/projects/p1/files') {
-      const pasted = makeFile({
-        id: 'f-pasted',
-        name: decodeURIComponent(headers?.['X-File-Name'] ?? 'paste.png'),
-        mime: headers?.['X-File-Mime'] ?? headers?.['Content-Type'] ?? 'image/png',
-        size: 100,
-        is_image: true,
-        is_ephemeral: true,
-      });
-      draftHeader = headers?.['X-File-Draft'];
-      files = [pasted, ...files];
-      return { ok: true, status: 201, json: async () => ({ file: pasted }) };
-    }
-    if (method === 'POST' && url === '/api/messages') {
-      sentMessages.push(JSON.parse(String(init?.body ?? '{}')));
-      return { ok: true, status: 200, json: async () => ({ id: 'm-sent' }) };
-    }
-    return { ok: false, status: 404, json: async () => ({ error: `unexpected ${method} ${url}` }) };
-  }));
-
-  window.location.hash = '#/projects/p1';
-  render(<App />);
-
-  // Header shows 项目文件 button with count pill
-  const filesButton = await screen.findByRole('button', { name: /项目文件/ });
-  await waitFor(() => expect(filesButton).toHaveTextContent('1'));
-
-  // Open drawer and attach existing file to composer
-  await user.click(filesButton);
-  const sheet = await screen.findByRole('dialog');
-  expect(within(sheet).getByText('已有设计图.png')).toBeInTheDocument();
-  await user.click(within(sheet).getByRole('button', { name: '引用' }));
-
-  // Drawer closes and attachment strip shows in composer
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(screen.getByRole('button', { name: '移除附件 已有设计图.png' })).toBeInTheDocument();
-
-  // Paste an image into composer textarea
-  const textarea = screen.getByRole('textbox', { name: '给负责人发消息' });
-  const pastedFile = new File(['pngdata'], 'clip.png', { type: 'image/png' });
-  fireEvent.paste(textarea, {
-    clipboardData: {
-      items: [{ kind: 'file', getAsFile: () => pastedFile }],
-      files: [pastedFile],
-      getData: () => '',
-    },
-  });
-
-  await waitFor(() => expect(screen.getByRole('button', { name: '移除附件 clip.png' })).toBeInTheDocument());
-  expect(draftHeader).toBe('1');
-  expect(filesButton).toHaveTextContent('1');
-
-  // Remove the first attachment, then send attachment-only message
-  await user.click(screen.getByRole('button', { name: '移除附件 已有设计图.png' }));
-  expect(screen.queryByRole('button', { name: '移除附件 已有设计图.png' })).toBeNull();
-
-  await user.click(screen.getByRole('button', { name: '发送' }));
-  await waitFor(() => expect(sentMessages).toEqual([
-    { text: '', project_id: 'p1', attachment_ids: ['f-pasted'] },
-  ]));
 });
 
 test('uploadProjectFile always sends application/octet-stream with X-File-Mime and encoded X-File-Name even for JSON files', async () => {
@@ -780,47 +592,4 @@ test('ProjectFilesSheet previews Markdown, JSON, CSV, and PDF inline without for
     createObjUrlSpy.mockRestore();
     revokeObjUrlSpy.mockRestore();
   }
-});
-
-test('Conversation attachment chip opens inline document preview on click while keeping direct download link', async () => {
-  const user = userEvent.setup();
-  const mdAttachment = makeFile({
-    id: 'md-chip-1',
-    name: '排查结论.md',
-    mime: 'text/markdown',
-    size: 256,
-    kind: 'doc',
-  });
-
-  vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
-    if (String(input) === '/api/projects/p1/files/md-chip-1/raw') {
-      return { ok: true, status: 200, text: async () => '## 根因定位\n\n配置缺失已补齐。' };
-    }
-    return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
-  }));
-
-  render(
-    <MemoryRouter>
-      <ItemView
-        projectId="p1"
-        item={{
-          key: 'in:m-chip',
-          kind: 'mine',
-          text: '请审阅这份结论文档',
-          attachments: [mdAttachment],
-        }}
-      />
-    </MemoryRouter>,
-  );
-
-  // Secondary download link remains intact
-  expect(screen.getByRole('link', { name: '下载 排查结论.md' })).toHaveAttribute(
-    'href',
-    '/api/projects/p1/files/md-chip-1/raw?download=1',
-  );
-
-  // Clicking the chip opens inline preview directly
-  await user.click(screen.getByRole('button', { name: /排查结论\.md/ }));
-  expect(await screen.findByRole('heading', { name: '根因定位' })).toBeInTheDocument();
-  expect(screen.getByText('配置缺失已补齐。')).toBeInTheDocument();
 });

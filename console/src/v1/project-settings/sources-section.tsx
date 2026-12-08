@@ -1,13 +1,13 @@
 // Code Repositories, GitHub status, Machine Scope, and Ephemeral Spawning inside Adaptive Agent Settings.
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, FolderGit2, GitBranch, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { ArrowUpRight, GitBranch } from 'lucide-react';
 import { Link } from 'react-router';
+import { SourceEditor } from '@/components/source-list';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { DraftSource } from '@/lib/projects';
 import { PAGE } from '@/lib/queries';
-import { V1Badge, V1Button } from '../primitives.tsx';
+import { V1Badge } from '../primitives.tsx';
 
 interface GitHubStatus {
   connected: boolean;
@@ -35,20 +35,12 @@ export function AgentSourcesSection({
   onChangeSpawnMachines: (next: boolean) => void;
 }) {
   const { t } = useI18n();
-  const [newUrl, setNewUrl] = useState('');
 
   const githubQuery = useQuery({
     queryKey: [PAGE, 'v1-github-status'],
     queryFn: ({ signal }) => api<GitHubStatus>('/api/github', { signal }),
     retry: false,
   });
-
-  function handleAddRepo(): void {
-    const trimmed = newUrl.trim();
-    if (!trimmed) return;
-    onChangeSources([...sources, { id: null, kind: 'repo', url: trimmed }]);
-    setNewUrl('');
-  }
 
   function toggleMachine(uid: string): void {
     if (machines.includes(uid)) {
@@ -67,7 +59,7 @@ export function AgentSourcesSection({
         </div>
 
         <Link
-          to="/v1/system/settings"
+          to="/system/settings"
           className="inline-flex items-center gap-1.5 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           <GitBranch className="size-3.5" aria-hidden="true" />
@@ -80,54 +72,13 @@ export function AgentSourcesSection({
         </Link>
       </div>
 
-      {/* Bound repositories & folders */}
-      <div className="flex flex-col gap-2">
-        {sources.length === 0 ? (
-          <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.agentSettings.sourcesEmpty')}</p>
-        ) : (
-          <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-            {sources.map((src, idx) => (
-              <div key={src.id ?? `new-${idx}`} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <div className="flex min-w-0 items-center gap-2">
-                  <FolderGit2 className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                  <span className="truncate font-mono text-[var(--fg-primary)]">
-                    {src.kind === 'repo' ? src.url : `${src.path}`}
-                  </span>
-                  <V1Badge tone="neutral">{src.kind}</V1Badge>
-                </div>
-                <V1Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-6 text-[var(--fg-tertiary)] hover:text-[var(--state-failed)]"
-                  disabled={disabled}
-                  aria-label={t('v1b3.agentSettings.sourcesRemoveBtn')}
-                  onClick={() => onChangeSources(sources.filter((_, i) => i !== idx))}
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                </V1Button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={newUrl}
-            disabled={disabled}
-            onChange={(e) => setNewUrl(e.target.value)}
-            placeholder={t('v1b3.agentSettings.sourcesAddUrlPlaceholder')}
-            aria-label={t('v1b3.agentSettings.sourcesAddBtn')}
-            autoComplete="off"
-            spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
-          />
-          <V1Button size="sm" variant="secondary" disabled={disabled || !newUrl.trim()} onClick={handleAddRepo}>
-            <Plus className="size-3.5" aria-hidden="true" />
-            <span>{t('v1b3.agentSettings.sourcesAddBtn')}</span>
-          </V1Button>
-        </div>
-      </div>
+      {/* Bound repositories & local/remote folders (reuses shared SourceEditor with DirPickerDialog) */}
+      <SourceEditor
+        items={[...sources]}
+        machines={[...allMachines]}
+        disabled={disabled}
+        onChange={onChangeSources}
+      />
 
       {/* Allowed execution machines */}
       <div className="flex flex-col gap-2 text-xs">

@@ -13,6 +13,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import type { ProjectKnowledgeAccess } from '../shared/collaboration.ts';
+import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
+import { computeProviderRegistry } from '../service/compute-providers.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { createTools } from '../service/tools.ts';
@@ -65,7 +67,7 @@ review_after: 2027-06-01
   - [[playbooks/cross-model-review]] — 跨模型独立审阅流程与交付证据规范
 - **领域隔离层（按项目显式授权目录前缀）**
   - [[domains/payments/webhook-backoff]] — EU 集群 Webhook 退避上限与幂等键设计
-- **项目目录**：在左侧展开「atlas-payments」或「tycho-core」，按标题查看项目手册。
+- **项目目录**：在左侧展开「ty」或「cluster」，按标题查看智能体专属记忆页。
 - **元规范**
   - [[SCHEMA]] — 目录分层、Frontmatter 元数据、巡检周期与人类锁定区块约定
 
@@ -349,10 +351,149 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     stopWaitMs: 2000,
   });
 
+  // Register a deterministic in-memory Wave 3B compute-pool provider for the real Demo ledger snapshot.
+  const demoComputeStates = new Map<string, ComputeInstanceState>([
+    ['gpu-worker-01', 'active'],
+    ['gpu-worker-02', 'parked'],
+    ['gpu-worker-03', 'active'],
+  ]);
+  let demoVerifyFirstWakeUnknown = true;
+  computeProviderRegistry.register({
+    kind: 'cluster-api',
+    create: () => ({
+      kind: 'cluster-api',
+      capabilities: providerCapabilities({ wake: true, sleep: true, destroy: false, idempotentOps: true, authoritativeStatus: true }),
+      async status(resourceUid) {
+        return {
+          state: demoComputeStates.get(resourceUid) ?? 'active',
+          observedAt: new Date().toISOString(),
+          evidence: 'demo-provider-status',
+        };
+      },
+      async wake(req) {
+        if (req.resourceUid === 'gpu-worker-03' && demoVerifyFirstWakeUnknown) {
+          demoVerifyFirstWakeUnknown = false;
+          return { outcome: 'unknown', reason: 'provider timeout unconfirmed' };
+        }
+        demoComputeStates.set(req.resourceUid, 'active');
+        return { outcome: 'confirmed', observedState: 'active', providerOpRef: `op-wake-${req.operationId.slice(-6)}` };
+      },
+      async sleep(req) {
+        demoComputeStates.set(req.resourceUid, 'parked');
+        return { outcome: 'confirmed', observedState: 'parked', providerOpRef: `op-sleep-${req.operationId.slice(-6)}` };
+      },
+      async destroy() {
+        return { outcome: 'refused', reason: 'destroy forbidden' };
+      },
+    }),
+  }, { replace: true });
+
   try {
     const { ledger } = service;
-    const p1 = ledger.createProject({ name: 'atlas-payments', logins: [primaryLogin.id, secondaryLogin.id], category: '核心业务', pinned: true }, USER);
-    const p2 = ledger.createProject({ name: 'tycho-core', logins: [primaryLogin.id], category: '基础设施', pinned: false }, USER);
+    // Two-level orchestrated agents (`ty` and `cluster`, each with active + dormant sub-leads)
+    // alongside a zero-lead direct personal agent (`养生小天才`) to showcase adaptive 1-2 level sidebar trees.
+    const p1 = ledger.createProject({ name: 'ty', logins: [primaryLogin.id, secondaryLogin.id], category: '核心业务', pinned: true }, USER);
+    const p2 = ledger.createProject({ name: 'cluster', logins: [primaryLogin.id], category: '基础设施', pinned: false }, USER);
+    const tyReleaseLead = ledger.createLead(p1, {
+      name: '发布归档',
+      charter: '版本打包、回归校验与变更留档',
+      dormant_after_days: 1,
+    }, USER);
+    const tyFrontendLead = ledger.createLead(p1, {
+      name: '前端架构',
+      charter: '负责 Console v1 视觉语言、自适应侧栏与实时交互',
+      pinned: true,
+    }, USER);
+    const tyCoreLead = ledger.createLead(p1, {
+      name: '引擎核心',
+      charter: '负责账本迁移、调度槽位与节点执行隔离',
+      pinned: true,
+    }, USER);
+    const clusterOfflineLead = ledger.createLead(p2, {
+      name: '离线扩容',
+      charter: '低峰期弹性实例扩容与批量预热',
+      dormant_after_days: 1,
+    }, USER);
+    const clusterScheduleLead = ledger.createLead(p2, {
+      name: 'GPU 调度',
+      charter: '多机显存均衡与高优作业队列调度',
+      pinned: true,
+    }, USER);
+    const clusterOncallLead = ledger.createLead(p2, {
+      name: '集群值守',
+      charter: '节点心跳、算力池休眠巡检与告警处置',
+      pinned: true,
+    }, USER);
+    void tyReleaseLead;
+    void clusterOfflineLead;
+    void clusterOncallLead;
+    // Transition unpinned dormant leads via canonical ledger sweep.
+    ledger.dormantSweepLeads(new Date(Date.now() + 2 * 86_400_000));
+    const p3 = ledger.createProject({ name: '养生小天才', logins: [primaryLogin.id], pinned: true }, USER);
+    ledger.transaction(() => {
+      const wellnessMsg = ledger.receiveMessage({
+        channel: 'console',
+        externalId: 'demo-wellness-1',
+        actor: 'console',
+        text: '帮我安排今天下午的护眼和颈椎放松节奏，顺便提醒喝水。',
+        projectId: p3,
+      });
+      while (true) {
+        const taken = ledger.takeNextTurn(p3, undefined, null);
+        if (!taken) break;
+        if (taken.message.id === wellnessMsg.id) {
+          ledger.writeOutbound({
+            channel: 'console',
+            text: '已按你的下午专注时段排好三组轻提醒：\n\n- **14:30** 补水 250 ml，远眺窗外 20 秒\n- **16:00** 颈肩后缩与胸椎伸展 2 分钟\n- **17:30** 起身活动手腕与下背，准备收尾',
+            final: true,
+            replyTo: taken.message.id,
+          });
+        }
+        ledger.finishMessage(taken.message.id, 'processed');
+      }
+    });
+
+    // Wave 3B Compute Pool showcase: redacted `cluster-api` provider + 3 tracked instances
+    // (active with idle-too-short guard block, parked ready to wake, unknown with open wake op).
+    const demoNowMs = Date.now();
+    ledger.nodePools.createPool({
+      id: 'gpu-elastic',
+      name: '弹性 GPU 算力池',
+      description: '支持按闲置窗口自动休眠与按需唤醒的弹性算力池',
+      max_nodes: 4,
+      provider_binding: {
+        kind: 'cluster-api',
+        config: { cluster: 'cn-sh-gpu', namespace: 'tycho-workers' },
+        secretRef: 'vault:demo-gpu-token',
+      },
+    }, USER);
+    ledger.computePool.registerInstance({
+      poolId: 'gpu-elastic',
+      resourceUid: 'gpu-worker-01',
+      state: 'active',
+      lastIdleAt: new Date(demoNowMs - 4 * 60_000).toISOString(),
+      observedAt: new Date(demoNowMs - 30_000).toISOString(),
+    });
+    ledger.computePool.registerInstance({
+      poolId: 'gpu-elastic',
+      resourceUid: 'gpu-worker-02',
+      state: 'parked',
+      lastIdleAt: new Date(demoNowMs - 2 * 3600_000).toISOString(),
+      observedAt: new Date(demoNowMs - 60_000).toISOString(),
+    });
+    ledger.computePool.registerInstance({
+      poolId: 'gpu-elastic',
+      resourceUid: 'gpu-worker-03',
+      state: 'parked',
+      lastIdleAt: new Date(demoNowMs - 3 * 3600_000).toISOString(),
+      observedAt: new Date(demoNowMs - 120_000).toISOString(),
+    });
+    await ledger.computePool.requestWake({
+      poolId: 'gpu-elastic',
+      resourceUid: 'gpu-worker-03',
+      operationId: '01M9DEMOWAKEUNKNOWN0000001',
+      expectedRevision: 1,
+    });
     // One directory skill is bound to the demo project, the other stays global. The binding is the
     // same ledger row `PUT /api/skills/registry/:slug` writes for the console.
     ledger.putSkillBinding('webhook-triage', { enabled: true, loading: 'resident', project_ids: [p1], roles: [], machine_ids: null }, USER);
@@ -367,6 +508,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
 
     const work = ledger.createTask({
       projectId: p1,
+      leadId: tyFrontendLead.id,
       title: 'EU 集群 Webhook 重试抖动修复与全链路验证',
       goal: '定位重试退避溢出、补齐边界与压测回归、执行跨模型独立审阅，并同步灰度播报。',
       acceptance: '全部 18 项边界单测与 10k 并发压测通过，独立审阅无阻断项',
@@ -456,6 +598,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     });
     const runTask = ledger.createTask({
       projectId: p1, parentId: work.id,
+      leadId: tyCoreLead.id,
       title: '跨模型独立审阅 retry.ts 与向后兼容性',
       goal: '由独立执行器交叉审查 commit e4a91bc，确认无死锁、无旧账本兼容回归。',
       acceptance: '审阅无 P0/P1 阻断项',
@@ -471,6 +614,20 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       + toolCall('r1', 'Read', { file: 'src/webhooks/retry.ts' }) + toolDone('r1')
       + toolCall('r2', 'Bash', { command: 'git diff HEAD~1 -- src/webhooks/retry.ts' }) + toolDone('r2')
       + said('边界截断逻辑清晰，正在核对 18 个单测覆盖率与回滚方案...');
+
+    // Active task under `cluster` -> `GPU 调度` so both multi-lead teams show live signals in the sidebar tree.
+    const clusterTask = ledger.createTask({
+      projectId: p2,
+      leadId: clusterScheduleLead.id,
+      title: '均衡 Q4 批量回测队列的 GPU 显存水位',
+      goal: '按弹性算力池可用槽位重排回测作业并发窗口，减少队列抖动。',
+      acceptance: '并发利用率提升且零 OOM',
+      loginId: primaryLogin.id,
+    }, USER);
+    ledger.queueTask(clusterTask.id, USER);
+    const clusterRun = await launched(clusterTask.id);
+    remote.runOf(clusterRun.id).stdout = said('正在采样集群节点显存水位与弹性算力池排队情况。')
+      + toolCall('cl1', 'Read', { file: 'cluster/scheduler.toml' }) + toolDone('cl1');
 
     // Child 4: ASKING (waiting for owner approval)
     const askTask = ledger.createTask({
@@ -784,6 +941,8 @@ status: draft
       ['/api/project-directory', false],
       ['/api/accounts', true],
       ['/api/machines', true],
+      ['/api/pools', true],
+      ['/api/pools/gpu-elastic/compute?include_park_eligibility=1', true],
       ['/api/node/joins', false],
       ['/api/executors/updates', false],
       ['/api/wiki', true],
@@ -795,32 +954,45 @@ status: draft
       ['/api/inbound', true],
       ['/api/im/groups', false],
       ['/api/settings', true],
+      ['/api/settings?include_internal=1', true],
       ['/api/quota', false],
       [`/api/usage?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}&tz=${tzOffset}`, false],
       [`/api/usage/competence?from=${encodeURIComponent(from30d)}&to=${encodeURIComponent(toNow)}`, false],
-      ['/api/themes', false],
       ['/api/console-sessions', false],
       ['/api/auth/passphrase', false],
       ['/api/github', false],
       ['/api/weixin', false],
       ['/api/replay/cases', false],
       ['/api/messages/unassigned', false],
+      [`/api/projects/${p1}/leads`, true],
+      [`/api/projects/${p2}/leads`, true],
+      [`/api/projects/${p3}/leads`, true],
+      [`/api/projects/${p1}/file-catalog`, false],
+      [`/api/projects/${p2}/file-catalog`, false],
+      [`/api/projects/${p3}/file-catalog`, false],
       [`/api/projects/${p1}/composer-references`, true],
       [`/api/projects/${p2}/composer-references`, true],
+      [`/api/projects/${p3}/composer-references`, true],
       [`/api/projects/${p1}/conversation`, true],
       [`/api/projects/${p2}/conversation`, false],
+      [`/api/projects/${p3}/conversation`, true],
       [`/api/projects/${p1}/collaboration`, true],
       [`/api/projects/${p2}/collaboration`, true],
+      [`/api/projects/${p3}/collaboration`, true],
       [`/api/projects/${p1}/triggers`, false],
       [`/api/projects/${p2}/triggers`, false],
+      [`/api/projects/${p3}/triggers`, false],
       [`/api/projects/${p1}/files`, false],
       [`/api/projects/${p2}/files`, false],
+      [`/api/projects/${p3}/files`, false],
       [`/api/projects/${p1}/groups`, false],
       [`/api/projects/${p2}/groups`, false],
+      [`/api/projects/${p3}/groups`, false],
       [`/api/projects/${p1}/history-evidence?limit=20`, false],
       [`/api/projects/${p2}/history-evidence?limit=20`, false],
       [`/api/messages?project=${p1}&limit=50`, true],
       [`/api/messages?project=${p2}&limit=50`, false],
+      [`/api/messages?project=${p3}&limit=50`, true],
       [`/api/messages?limit=50`, true],
     ];
     for (const [p, req] of paths) {
@@ -860,7 +1032,7 @@ status: draft
           }
         }
       }
-      for (const suffix of ['feedback', 'facts', 'diff', 'deliverables']) {
+      for (const suffix of ['feedback', 'facts', 'diff', 'deliverables', 'dispatch-diagnostics']) {
         const sub = await apiGet(`/api/tasks/${tid}/${suffix}`, false);
         if (sub !== null) seedMap[`/api/tasks/${tid}/${suffix}`] = sub;
       }
@@ -992,6 +1164,11 @@ status: draft
       }
     }
 
+    const conv3 = seedMap[`/api/projects/${p3}/conversation`] as { segment?: string } | undefined;
+    if (conv3?.segment) {
+      seedMap[`/api/messages?segment=${conv3.segment}&limit=50`] = await apiGet(`/api/messages?segment=${conv3.segment}&limit=50`);
+    }
+
     return { projectId: p1, workId: work.id, seedMap };
   } finally {
     await service.stop();
@@ -1017,19 +1194,33 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   } catch {}
 
   const routes = {
-    overview: '#/',
-    decisions: '#/decisions',
-    performance: '#/usage?view=performance',
-    project: '#/projects/' + DEFAULT_PROJECT,
-    work: '#/projects/' + DEFAULT_PROJECT + '/work',
-    collab: '#/projects/' + DEFAULT_PROJECT + '/collaboration',
-    triggers: '#/projects/' + DEFAULT_PROJECT + '/triggers',
+    overview: '#/dispatch',
+    dispatch: '#/dispatch',
+    decisions: '#/inbox',
+    inbox: '#/inbox',
+    performance: '#/compute',
+    compute: '#/compute',
+    project: '#/agents/' + DEFAULT_PROJECT + '/chat',
+    work: '#/agents/' + DEFAULT_PROJECT + '/work',
+    files: '#/agents/' + DEFAULT_PROJECT + '/files',
+    collab: '#/agents/' + DEFAULT_PROJECT + '/wiki',
+    triggers: '#/agents/' + DEFAULT_PROJECT + '/work?view=timeline',
     wiki: '#/wiki',
-    skills: '#/skills',
-    accounts: '#/accounts',
-    machines: '#/machines',
-    inbound: '#/inbound',
+    skills: '#/wiki',
+    accounts: '#/compute',
+    machines: '#/compute?tab=machines',
+    inbound: '#/system/channels',
+    system: '#/system',
   };
+  function syncMetaScheme(theme) {
+    let meta = document.querySelector('meta[name="color-scheme"]');
+    if (!meta && document.head) {
+      meta = document.createElement('meta');
+      meta.setAttribute('name', 'color-scheme');
+      document.head.appendChild(meta);
+    }
+    if (meta) meta.setAttribute('content', theme === 'dark' || theme === 'light' ? theme : 'light dark');
+  }
   function navigate(route) {
     if (Object.hasOwn(routes, route)) window.location.hash = routes[route];
   }
@@ -1043,11 +1234,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (d.type === 'tycho-demo-nav') {
       navigate(d.route);
     } else if (d.type === 'tycho-demo-theme') {
+      document.documentElement.setAttribute('data-ui', 'v1');
       if (d.theme === 'dark' || d.theme === 'light') {
         document.documentElement.setAttribute('data-theme', d.theme);
+        syncMetaScheme(d.theme);
         try { localStorage.setItem('tycho.theme', d.theme); } catch {}
       } else {
         document.documentElement.removeAttribute('data-theme');
+        syncMetaScheme('system');
         try { localStorage.removeItem('tycho.theme'); } catch {}
       }
     }
@@ -1362,6 +1556,89 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ ok: true });
     }
+    // Interactive Wave 3B compute-pool sleep / wake / reconcile handlers
+    const poolComputeMatch = method === 'POST' && /^\\/api\\/pools\\/([^/]+)\\/compute\\/(park|wake|reconcile)$/.exec(parsed.pathname);
+    if (poolComputeMatch) {
+      const pid = decodeURIComponent(poolComputeMatch[1]);
+      const action = poolComputeMatch[2];
+      const key = '/api/pools/' + encodeURIComponent(pid) + '/compute?include_park_eligibility=1';
+      const payload = db[key];
+      if (!payload) return jsonRes({ error: 'pool not found', code: 'RESOURCE_NOT_FOUND', detail: {} }, 404);
+      const syncPoolSummary = () => {
+        const insts = payload.instances || [];
+        const summary = {
+          instances: insts.length,
+          active: insts.filter((i) => i.state === 'active').length,
+          parked: insts.filter((i) => i.state === 'parked').length,
+          destroyed: insts.filter((i) => i.state === 'destroyed').length,
+          unknown: insts.filter((i) => i.state === 'unknown').length,
+          needs_verification: insts.filter((i) => i.needs_verification).length,
+          open_operations: (payload.open_operations || []).length,
+        };
+        for (const listKey of ['/api/machines', '/api/pools']) {
+          const pools = db[listKey]?.pools || [];
+          for (const pool of pools) {
+            if (pool.id === pid) pool.compute = summary;
+          }
+        }
+      };
+      if (action === 'park') {
+        const inst = (payload.instances || []).find((i) => i.resource_uid === body.resource_uid);
+        if (!inst) return jsonRes({ error: 'instance not found', code: 'RESOURCE_NOT_FOUND', detail: {} }, 404);
+        if (inst.park_eligibility && !inst.park_eligibility.eligible) {
+          return jsonRes({
+            error: 'park blocked by safety gate',
+            code: 'PARK_BLOCKED',
+            detail: {
+              blocks: inst.park_eligibility.blocks,
+              idleMs: inst.park_eligibility.idle_ms,
+              requiredIdleMs: inst.park_eligibility.required_idle_ms,
+            },
+          }, 409);
+        }
+        inst.state = 'parked';
+        inst.revision = (inst.revision || 1) + 1;
+        inst.observed_at = new Date().toISOString();
+        inst.park_eligibility = { eligible: false, blocks: ['state_not_active'], idle_ms: null, required_idle_ms: 1800000 };
+        syncPoolSummary();
+        emitSSE('changed', { domain: 'machines' });
+        return jsonRes({ ok: true, instance: deepClone(inst), replayed: false, merged: false });
+      }
+      if (action === 'wake') {
+        const inst = (payload.instances || []).find((i) => i.resource_uid === body.resource_uid);
+        if (!inst) return jsonRes({ error: 'instance not found', code: 'RESOURCE_NOT_FOUND', detail: {} }, 404);
+        inst.state = 'active';
+        inst.revision = (inst.revision || 1) + 1;
+        inst.observed_at = new Date().toISOString();
+        inst.needs_verification = false;
+        inst.verification_reason = null;
+        inst.park_eligibility = { eligible: true, blocks: [], idle_ms: 3600000, required_idle_ms: 1800000 };
+        syncPoolSummary();
+        emitSSE('changed', { domain: 'machines' });
+        return jsonRes({ ok: true, instance: deepClone(inst), replayed: false, merged: false });
+      }
+      // reconcile
+      const targetOpId = typeof body.operation_id === 'string' && body.operation_id ? body.operation_id : null;
+      const ops = (payload.open_operations || []).filter((op) => !targetOpId || op.id === targetOpId);
+      payload.open_operations = (payload.open_operations || []).filter((op) => targetOpId && op.id !== targetOpId);
+      const outcomes = ops.map((op) => {
+        const inst = (payload.instances || []).find((i) => i.resource_uid === op.resource_uid);
+        if (inst) {
+          inst.state = 'active';
+          inst.revision = (inst.revision || 1) + 1;
+          inst.needs_verification = false;
+          inst.verification_reason = null;
+          inst.open_operation = null;
+          inst.observed_at = new Date().toISOString();
+          inst.park_eligibility = { eligible: true, blocks: [], idle_ms: 3600000, required_idle_ms: 1800000 };
+        }
+        return { operation_id: op.id, resource_uid: op.resource_uid, state: 'confirmed', settled: true };
+      });
+      syncPoolSummary();
+      emitSSE('changed', { domain: 'machines' });
+      return jsonRes({ ok: true, pool_id: pid, outcomes });
+    }
+
     // One-click revert from the Audit Feed: append a reverse commit to the snapshot list, keeping
     // the reverts_sha back-reference on the new row exactly as the service does.
     const wikiRevertMatch = method === 'POST' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/revert$/.exec(parsed.pathname);
@@ -1470,6 +1747,9 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname.endsWith('/facts')) return jsonRes({ facts: [], runs: [] });
       if (parsed.pathname.endsWith('/diff')) return jsonRes({ files: [], stat: '', diff: '', empty: true });
       if (parsed.pathname.endsWith('/deliverables')) return jsonRes({ deliverables: [] });
+      if (parsed.pathname.endsWith('/file-catalog')) return jsonRes({ items: [], next_cursor: null });
+      if (parsed.pathname.endsWith('/leads')) return jsonRes({ leads: [], root: null });
+      if (parsed.pathname.endsWith('/dispatch-diagnostics')) return jsonRes({ as_of: new Date().toISOString(), revision: 1, tier: 'standard', policy_source: 'global_slots', candidates: [], blocked_by: null, prediction: null, registered_runs: [] });
       if (parsed.pathname.includes('/history-evidence')) return jsonRes({ items: [], total: 0 });
       if (parsed.pathname.includes('/files')) return jsonRes({ files: [] });
       if (parsed.pathname.includes('/groups')) return jsonRes({ bindings: [], discovered: [] });
@@ -1492,8 +1772,8 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   if (window.self === window.top) {
     window.addEventListener('DOMContentLoaded', () => {
       const bar = document.createElement('div');
-      bar.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9999;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(13,19,34,0.92);color:#E4ECF8;border:1px solid rgba(56,189,248,0.35);font:12px/1.4 system-ui,-apple-system,sans-serif;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,0.45)';
-      bar.innerHTML = '<span style="color:#38BDF8;font-weight:700">● 交互式模拟工作台</span><a href="../index.html" style="color:#CBD5E1;text-decoration:none;border-left:1px solid rgba(148,163,184,0.25);padding-left:8px">返回官网</a><button id="tycho-demo-reset" style="cursor:pointer;background:rgba(56,189,248,0.16);color:#7DD3FC;border:1px solid rgba(56,189,248,0.3);border-radius:999px;padding:2px 9px;font-size:11px">重置</button>';
+      bar.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9999;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(27,27,27,0.92);color:#EAEAEA;border:1px solid rgba(255,255,255,0.14);font:12px/1.4 system-ui,-apple-system,sans-serif;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,0.45)';
+      bar.innerHTML = '<span style="color:#EAEAEA;font-weight:600">● 交互式模拟工作台</span><a href="../index.html" style="color:#ADADAD;text-decoration:none;border-left:1px solid rgba(255,255,255,0.14);padding-left:8px">返回官网</a><button id="tycho-demo-reset" style="cursor:pointer;background:rgba(255,255,255,0.1);color:#EAEAEA;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 9px;font-size:11px">重置</button>';
       document.body.appendChild(bar);
       document.getElementById('tycho-demo-reset')?.addEventListener('click', () => {
         db = deepClone(INITIAL.seedMap);

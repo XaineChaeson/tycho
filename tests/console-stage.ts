@@ -7,10 +7,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { computeProviderRegistry } from '../service/compute-providers.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { windowsCommandLine } from '../service/ptybridge.ts';
 import { createTools } from '../service/tools.ts';
+import { providerCapabilities, type ComputeInstanceState } from '../shared/compute-provider.ts';
 import { fakeRemote } from './fake-remote.ts';
 import { seedComposerFixture } from './composer-seed.ts';
 import { machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
@@ -51,6 +53,43 @@ Object.assign(process.env, {
   FAKE_CLAUDE_LOG: join(dataDir, 'fake.log'),
   FAKE_CLAUDE_TOOLS: JSON.stringify(tools.names.map((name) => `mcp__tycho__${name}`)),
 });
+
+// Register a realistic in-memory Wave 3B compute-pool provider (`cluster-api`) for stage & E2E verification.
+const stageComputeStates = new Map<string, ComputeInstanceState>([
+  ['gpu-worker-01', 'active'],
+  ['gpu-worker-02', 'parked'],
+  ['gpu-worker-03', 'active'],
+]);
+let stageVerifyFirstWakeUnknown = true;
+computeProviderRegistry.register({
+  kind: 'cluster-api',
+  create: () => ({
+    kind: 'cluster-api',
+    capabilities: providerCapabilities({ wake: true, sleep: true, destroy: false, idempotentOps: true, authoritativeStatus: true }),
+    async status(resourceUid) {
+      return {
+        state: stageComputeStates.get(resourceUid) ?? 'active',
+        observedAt: new Date().toISOString(),
+        evidence: 'stage-provider-status',
+      };
+    },
+    async wake(req) {
+      if (req.resourceUid === 'gpu-worker-03' && stageVerifyFirstWakeUnknown) {
+        stageVerifyFirstWakeUnknown = false;
+        return { outcome: 'unknown', reason: 'provider timeout unconfirmed' };
+      }
+      stageComputeStates.set(req.resourceUid, 'active');
+      return { outcome: 'confirmed', observedState: 'active', providerOpRef: `op-wake-${req.operationId.slice(-6)}` };
+    },
+    async sleep(req) {
+      stageComputeStates.set(req.resourceUid, 'parked');
+      return { outcome: 'confirmed', observedState: 'parked', providerOpRef: `op-sleep-${req.operationId.slice(-6)}` };
+    },
+    async destroy() {
+      return { outcome: 'refused', reason: 'destroy forbidden' };
+    },
+  }),
+}, { replace: true });
 const otherLogin = machineLogin('h2', 'claude', { tiers: LOGIN.tiers });
 const ownLogin = { ...LOGIN };
 const initial = openLedger(join(dataDir, 'ledger.db'));
@@ -372,6 +411,48 @@ try {
     '帮我安排今天下午的护眼和颈椎放松节奏，顺便提醒喝水。',
     '已按你的下午专注时段排好三组轻提醒：\n\n- **14:30** 补水 250 ml，远眺窗外 20 秒\n- **16:00** 颈肩后缩与胸椎伸展 2 分钟\n- **17:30** 起身活动手腕与下背，准备收尾',
   );
+
+  // Wave 3B Compute Pool showcase: redacted `cluster-api` provider + 3 tracked instances
+  // (active with idle-too-short guard block, parked ready to wake, unknown with open wake op).
+  const nowMs = Date.now();
+  ledger.nodePools.createPool({
+    id: 'gpu-elastic',
+    name: '弹性 GPU 算力池',
+    description: '支持按闲置窗口自动休眠与按需唤醒的弹性算力池',
+    max_nodes: 4,
+    provider_binding: {
+      kind: 'cluster-api',
+      config: { cluster: 'cn-sh-gpu', namespace: 'tycho-workers' },
+      secretRef: 'vault:stage-gpu-token',
+    },
+  }, USER);
+  ledger.computePool.registerInstance({
+    poolId: 'gpu-elastic',
+    resourceUid: 'gpu-worker-01',
+    state: 'active',
+    lastIdleAt: new Date(nowMs - 4 * 60_000).toISOString(),
+    observedAt: new Date(nowMs - 30_000).toISOString(),
+  });
+  ledger.computePool.registerInstance({
+    poolId: 'gpu-elastic',
+    resourceUid: 'gpu-worker-02',
+    state: 'parked',
+    lastIdleAt: new Date(nowMs - 2 * 3600_000).toISOString(),
+    observedAt: new Date(nowMs - 60_000).toISOString(),
+  });
+  ledger.computePool.registerInstance({
+    poolId: 'gpu-elastic',
+    resourceUid: 'gpu-worker-03',
+    state: 'parked',
+    lastIdleAt: new Date(nowMs - 3 * 3600_000).toISOString(),
+    observedAt: new Date(nowMs - 120_000).toISOString(),
+  });
+  await ledger.computePool.requestWake({
+    poolId: 'gpu-elastic',
+    resourceUid: 'gpu-worker-03',
+    operationId: '01M9STAGEWAKEUNKNOWN000001',
+    expectedRevision: 1,
+  });
 
   console.log(JSON.stringify({
     url: `http://127.0.0.1:${service.port}`,
