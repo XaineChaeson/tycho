@@ -1692,3 +1692,17 @@ test('启动器和 TS 对 current 的空白和多行输入采用同一判定', t
     }
   }
 });
+
+test('升级遇到未确认的 systemd stop 时保留旧指针并报告原因', async t => {
+  const s = stage(t, { respond: ({ file, args }) => {
+    if (file === 'systemctl' && args.includes('stop')) return { code: 1, stderr: 'stop denied' };
+    return undefined;
+  } });
+  const { prefix } = await install(s, '1.0.0');
+  systemdInstalled(s, staleOwn(s, prefix));
+  await startStub(t, s.dataDir, {}, installedStub(prefix, '1.0.0'));
+  assert.equal((await install(s, '1.1.0', prefix)).code, 1);
+  assert.equal(readCurrent(prefix), '1.0.0');
+  assert.match(s.err.join('\n'), /stop denied/);
+  assert.equal(startRequests(s), 0);
+});

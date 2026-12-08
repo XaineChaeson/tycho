@@ -49,7 +49,7 @@ import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, dropRun, dropTaskCode, UNOWNED_RUN, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
+import { aliveOf, boxOf, dropRun, dropTaskCode, gateTaken, UNOWNED_RUN, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
 import { machineScope, runOutputPath } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
@@ -1180,6 +1180,10 @@ export function createClient(options: ClientOptions) {
 
   async function stop(command: { run_dir: string }): Promise<NodeStopResult> {
     const box = boxOf(dataDir, command.run_dir);
+    if (gateTaken(box) && !existsSync(join(box.procDir, 'watch-pid'))) {
+      const state = await runState(box, procs);
+      if (state.unknown === UNOWNED_RUN) return aliveOf(state);
+    }
     // The revocation first, then the gate, then the processes: whatever a start on its way
     // does from here on, it sees the stop (nodes.md §4.1).
     requestStop(box);

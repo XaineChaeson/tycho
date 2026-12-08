@@ -462,6 +462,11 @@ test('普通 poll 汇报本机进程、启动窗和归属待核实的历史目�
   assert.equal(client.swapRequested(), false);
   const sample = host.calls.reports.map(r => (r.upgrade as { sample?: Record<string, unknown> })?.sample).find(Boolean);
   assert.ok(sample);
+  const foreign = boxes[2]!;
+  const stopped = await client.execute({ id: 'stop', kind: 'stop', run_dir: foreign.relative });
+  assert.equal((stopped as { alive: boolean | null }).alive, null);
+  assert.equal(existsSync(join(foreign.procDir, 'stop')), false);
+  await assert.rejects(client.execute({ id: 'drop', kind: 'drop_run', run_dir: foreign.relative }), /不能清理/);
   assert.ok(Number.isFinite(Date.parse(String(sample.at))));
   assert.deepEqual({ ...sample, at: null }, { at: null, workers: 1, unknown: 1, unowned: 1, leads: 0, rescan: 0, commands: 0, sign_ins: 0 });
 });

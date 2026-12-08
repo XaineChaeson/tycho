@@ -71,6 +71,7 @@ function call(
         method,
         agent: false,
         timeout: timeoutMs,
+        ...(options.maxBytes === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
         headers: {
           ...(token === '' ? {} : { Authorization: `Bearer ${token}` }),
           ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
@@ -195,12 +196,9 @@ async function ask(
   path: string,
   token: string,
   what: string,
-  options: { json?: unknown; timeoutMs?: number } = {},
+  options: { json?: unknown; timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<string> {
-  const response = await call(method, running.port, path, token, {
-    ...(options.json === undefined ? {} : { json: options.json }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-  }).catch((err: Error) => {
+  const response = await call(method, running.port, path, token, options).catch((err: Error) => {
     throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
   });
   // 201 for a link, 202 for a stop that has begun.
@@ -228,7 +226,10 @@ export async function loginLink(dataDir: string, running: Running): Promise<{ pa
   } catch (err) {
     throw new Error(`读不到 ${loginTokenFile(dataDir)}：${(err as Error).message}`);
   }
-  const { path, url, external } = JSON.parse(await ask('POST', running, '/api/login-links', token, '生成登录链接')) as { path: string; url?: string; external: boolean };
+  const { path, url, external } = JSON.parse(await ask('POST', running, '/api/login-links', token, '生成登录链接', { maxBytes: 16 * 1024 })) as { path: string; url?: string; external: boolean };
+  if (typeof path !== 'string' || !path.startsWith('/') || typeof external !== 'boolean' || (url !== undefined && typeof url !== 'string')) {
+    throw new Error('服务返回的登录链接格式不对');
+  }
   const local = localUrl(running.port, path);
   return { path, local, url: url ?? local, external };
 }
@@ -444,10 +445,13 @@ export async function releaseFacts(running: Running): Promise<ReleaseFacts> {
   const response = await call('GET', running.port, '/api/release-check', running.token, { maxBytes: 16 * 1024 });
   if (response.status !== 200) throw new Error(`服务没有回答它自己的状态（${response.status}）：${response.body}`);
   const { ledger, degraded, recovering, health_window_ms: window, recovery_wait_ms: recoveryWait } = JSON.parse(response.body) as Record<string, unknown>;
-  if (typeof ledger !== 'string' || typeof degraded !== 'boolean' || typeof recovering !== 'boolean' || !Number.isInteger(window)) {
-    throw new Error(`服务对自己状态的回答看不懂：${response.body}`);
+  const duration = (value: unknown, max: number): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+  if (typeof ledger !== 'string' || typeof degraded !== 'boolean' || typeof recovering !== 'boolean' || !duration(window, SETTINGS['release.healthWindowMs'].max)
+    || (recoveryWait !== undefined && !duration(recoveryWait, SETTINGS['release.recoveryWaitMs'].max))) {
+    throw new Error('服务对自己状态的回答看不懂');
   }
-  return { ledger, degraded, recovering, healthWindowMs: window as number, recoveryWaitMs: Number.isInteger(recoveryWait) ? (recoveryWait as number) : 0 };
+  return { ledger, degraded, recovering, healthWindowMs: window, recoveryWaitMs: recoveryWait ?? 0 };
 }
 
 // ---- The console, as a browser reaches it ----
@@ -471,9 +475,10 @@ export async function consoleSession(dataDir: string, running: Running): Promise
     // Keep that compatibility here, where the response enters the CLI's health check.
     const credential = /^\/login#([0-9a-f]{64})$/.exec(path)?.[1];
     const endpoint = credential === undefined ? path : '/login';
-    const shown = await call('GET', running.port, endpoint, '');
+    const shown = await call('GET', running.port, endpoint, '', { maxBytes: 1024 * 1024 });
     if (shown.status !== 200) return { problem: `登录链接打不开（${shown.status}）` };
     const entered = await call('POST', running.port, endpoint, '', {
+      maxBytes: 16 * 1024,
       headers: { Origin: `http://127.0.0.1:${running.port}` },
       ...(credential === undefined ? {} : { form: { credential } }),
     });

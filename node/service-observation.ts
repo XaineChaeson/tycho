@@ -29,8 +29,8 @@ export async function observeWorkerHost(appRoot: string, read = (role: Role) => 
       if (service.installed === false) return 'not_installed';
       if (service.running === true) return 'running';
       if (service.installed === true && service.running === false) {
-        const raw = (value as ServiceManagerReport & { services: { role: Role; failed?: true }[] }).services;
-        return raw.some(s => s.role === role && 'failed' in s && s.failed === true) ? 'service_failed' : 'inactive';
+        const raw = (value as { services: { role: Role; failed?: unknown }[] }).services;
+        return raw.some(s => s.role === role && s.failed === true) ? 'service_failed' : 'inactive';
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;

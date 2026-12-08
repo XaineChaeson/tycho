@@ -31,3 +31,18 @@ test('status --json 无需打开账本或创建身份，输出有界', async t =
   assert.deepEqual(Object.keys(JSON.parse(s.out[0]!)).sort(), ['host', 'node', 'observed_at']);
   assert.ok(Buffer.byteLength(s.out[0]!) < 256);
 });
+
+test('各平台的正常、停用、未安装与无法观测状态均不携带原始输出', async () => {
+  for (const manager of ['systemd', 'launchd', 'windows-task', 'startup']) {
+    for (const [installed, running, expected] of [[true, true, 'running'], [true, false, 'inactive'],
+      [false, false, 'not_installed'], [true, null, 'unknown']] as const) {
+      const observation = await observeWorkerHost('', async role => ({
+        observed_at: new Date().toISOString(),
+        services: [{ role, manager, installed, enabled: null, running, entry: 'PRIVATE', main_pid: 12345 }],
+      }));
+      assert.equal(observation.host, expected);
+      assert.equal(observation.node, expected);
+      assert.doesNotMatch(JSON.stringify(observation), /PRIVATE|12345/);
+    }
+  }
+});

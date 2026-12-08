@@ -157,6 +157,7 @@ async function fetchPublicRelease(
     return null;
   }
   if (!metaRes.ok) {
+    await metaRes.body?.cancel();
     throw new Error(`公开 GitHub 发行接口返回 HTTP ${metaRes.status}。${OFFLINE}`);
   }
 
@@ -189,6 +190,8 @@ async function fetchPublicRelease(
       }
       if (sumsRes.ok) {
         sha256 = parseSha256Sums(await boundedText(sumsRes, MAX_SUMS_BYTES), ASSET);
+      } else {
+        await sumsRes.body?.cancel();
       }
     }
   }
@@ -210,6 +213,7 @@ async function fetchPublicRelease(
     throw new Error(`GitHub 发布包下载失败，请检查网络后重试。${OFFLINE}`);
   }
   if (!downloadRes.ok) {
+    await downloadRes.body?.cancel();
     throw new Error(`GitHub 发布包下载失败（HTTP ${downloadRes.status}）。${OFFLINE}`);
   }
 

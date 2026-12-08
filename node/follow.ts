@@ -244,7 +244,10 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
 
   async function report(): Promise<void> {
     try {
-      await askRelease({ origin: options.origin, token: options.token, version: own, upgrade, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
+      // Existing v7 hosts retain detail even when they discard unknown structured fields.
+      const reported = upgrade?.state === 'waiting' && upgrade.sample
+        ? { ...upgrade, detail: `${upgrade.detail} · ${upgrade.sample.at}` } : upgrade;
+      await askRelease({ origin: options.origin, token: options.token, version: own, upgrade: reported, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
     } catch (err) {
       // A report that cannot go out is not a reason to stop working: the host asks again when
       // it is reachable (it keeps the last one otherwise).

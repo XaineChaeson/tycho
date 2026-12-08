@@ -32,3 +32,27 @@ test('超长 GitHub 元数据在读取中途取消', async t => {
   await assert.rejects(fetchGitHubRelease(system, join(tempDir(t), 'pkg'), { fetch: async () => response }), /上限/);
   assert.ok(cancelled);
 });
+
+test('校验清单按实际接收量截断，写盘失败取消包的下载', async t => {
+  const { mkdirSync } = await import('node:fs');
+  const dir = tempDir(t);
+  const url = 'https://github.com/example/release/';
+  for (const sums of [true, false]) {
+    let cancelled = false;
+    const asset = { id: 1, name: 'tycho.tar.gz', state: 'uploaded', size: 64 * 1024 * 1024,
+      digest: sums ? null : 'sha256:' + '0'.repeat(64), browser_download_url: url + 'bundle' };
+    const assets = [asset, { ...asset, name: 'SHA256SUMS', size: 1, browser_download_url: url + 'sums' }];
+    const fetch = async (input: Parameters<typeof globalThis.fetch>[0]) => {
+      if (String(input).includes('api.github.com')) return Response.json({ tag_name: 'v1', draft: false, prerelease: false, assets });
+      return new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(8192)); },
+        cancel() { cancelled = true; },
+      }));
+    };
+    const destination = join(dir, String(sums));
+    mkdirSync(destination);
+    await assert.rejects(fetchGitHubRelease({ env: {}, exec() { throw Error('unexpected gh'); } }, destination, { fetch }),
+      sums ? /上限/ : /EISDIR|EPERM|EACCES/);
+    assert.ok(cancelled);
+  }
+});
