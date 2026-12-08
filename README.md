@@ -144,6 +144,8 @@ tycho node service install          # add --takeover to stop an idle manual clie
   <img src="docs/assets/diagram-architecture.png" alt="Tycho system architecture" width="100%" />
 </p>
 
+Run queries, HTTP event streams and page views, and node transport and run surveys live in dedicated modules. The ledger owns settlement, the HTTP entry point owns routing and authentication, and the node client owns polling and shutdown. CI runs `npm run check:arch` to cap new handwritten runtime files at 800 source lines (SLOC) and lower the ceilings for existing oversized files as they shrink. See the [architecture guide](docs/guide/architecture.md).
+
 <details>
 <summary>Accounts pool, compute tiers &amp; drop-in local quota probe plugins</summary>
 

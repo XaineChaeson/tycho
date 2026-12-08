@@ -143,6 +143,8 @@ tycho node service install          # 已有空闲手工客户端占锁时可加
   <img src="docs/assets/diagram-architecture.png" alt="Tycho 系统架构图" width="100%" />
 </p>
 
+Run 查询、HTTP 事件流和页面视图、节点传输与轮次调查各有独立模块。账本负责结算，HTTP 入口负责路由和鉴权，节点客户端负责轮询和停止。CI 运行 `npm run check:arch`，新增手写运行逻辑文件最多 800 行源码（SLOC），已有超限文件每次缩短后同步降低上限。详见[架构指南](docs/guide/architecture.md)。
+
 <details>
 <summary>统一账号池、算力档位与本机即插即用额度探针插件</summary>
 
