@@ -221,3 +221,36 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     await host.stop();
   }
 });
+
+test('beforeContextRebuild runs before Host-observable context rebuild and isolates consolidation failures', options, async (t) => {
+  let limit = 30_000;
+  const events: string[] = [];
+  let shouldFail = false;
+  const { f, host, send, settled, starts } = setup(t, {}, {
+    contextTokens: () => limit,
+    beforeContextRebuild: async ({ segmentId, reason }) => {
+      events.push(`rebuild:${segmentId}:${reason}`);
+      if (shouldFail) throw new Error('simulated consolidation error');
+    },
+  });
+  await host.start(1);
+  assert.equal(await settled(send('第一句')), 'processed');
+  assert.equal(await settled(send('上下文很长')), 'processed');
+  const first = f.ledger.currentContext(f.projectId)!;
+  limit = 20_000;
+  assert.equal(await settled(send('触发第一次重建')), 'processed');
+  assert.equal(starts().length, 2);
+  assert.equal(events.length, 1);
+  assert.equal(events[0], `rebuild:${first.segment_id}:上下文超过设定的长度`);
+
+  // Inject failure: rebuild must still proceed cleanly without dropping or stalling the turn.
+  shouldFail = true;
+  limit = 30_000;
+  assert.equal(await settled(send('上下文很长')), 'processed');
+  const second = f.ledger.currentContext(f.projectId)!;
+  limit = 20_000;
+  assert.equal(await settled(send('触发带故障重建')), 'processed');
+  assert.equal(starts().length, 3);
+  assert.equal(events.length, 2);
+  assert.equal(events[1], `rebuild:${second.segment_id}:上下文超过设定的长度`);
+});

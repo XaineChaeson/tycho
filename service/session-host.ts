@@ -311,6 +311,15 @@ export interface SessionHostOptions {
   // How large a context may grow before it is rebuilt from the ledger (§3); 0 never. Read before
   // each message.
   contextTokens?: () => number;
+  // Invoked before Host-observable context rebuild/rotation (`pre_compact` consolidation boundary).
+  // Runs outside any SQLite transaction; errors are isolated and never block context rebuild.
+  beforeContextRebuild?: (input: {
+    readonly projectId: string;
+    readonly leadId: string | null;
+    readonly segmentId: string;
+    readonly contextId: string;
+    readonly reason: string;
+  }) => Promise<void> | void;
   // The login a Router bound to no account runs as: this computer's own login of the executor,
   // under this computer's machine name, so that it rests and is refused as one login with a
   // Worker's on the same machine (project-sessions §3). Read at each use.
@@ -1615,6 +1624,28 @@ export function createSessionHost(options: SessionHostOptions) {
   // that large: rebuilding it would give the same, at every message. It goes on, said once.
   const warnedLarge = new Set<string>();
   const contextOpening = new Map<string, number | null>();
+  // Bounded dedupe for Host-observable `pre_compact` consolidation per closing context.
+  const preCompactedContexts = new Set<string>();
+  async function runPreCompactBeforeRebuild(d: Driver, context: ContextRow, reason: string): Promise<void> {
+    if (!options.beforeContextRebuild || !context.segment_id) return;
+    if (preCompactedContexts.has(context.id)) return;
+    preCompactedContexts.add(context.id);
+    if (preCompactedContexts.size > 512) {
+      const oldest = preCompactedContexts.values().next().value;
+      if (oldest !== undefined) preCompactedContexts.delete(oldest);
+    }
+    try {
+      await options.beforeContextRebuild({
+        projectId: d.projectId,
+        leadId: d.leadId,
+        segmentId: context.segment_id,
+        contextId: context.id,
+        reason,
+      });
+    } catch (err) {
+      log(`重建负责人上下文前触发 Wiki 整理失败（不阻断重建）：${String(err)}`);
+    }
+  }
   const remoteResumeRetried = new Set<string>();
   const remoteQuotaRetried = new Set<string>();
   // How many automatic tries a message has already had after a transient network failure, by the
@@ -1663,9 +1694,13 @@ export function createSessionHost(options: SessionHostOptions) {
       if (!mayStart()) return;
       // Never got an init, so there is nothing to resume and the id may be taken.
       if (context.segment_id !== segment.id) {
+        await runPreCompactBeforeRebuild(d, context, '这一段已经结束');
+        if (stopped || !mayStart()) return;
         closeContext(context, '这一段已经结束');
         context = undefined;
       } else if (context.host_machine_uid != null) {
+        await runPreCompactBeforeRebuild(d, context, '候选机器离线，切回主机重建上下文');
+        if (stopped || !mayStart()) return;
         closeContext(context, '候选机器离线，切回主机重建上下文');
         context = undefined;
       } else if (!context.session_ref) {
@@ -1683,38 +1718,34 @@ export function createSessionHost(options: SessionHostOptions) {
     // CLI was asked about: the segment and the context are read again, not taken from before.
     if (!spec || !mayStart() || d.binding !== bindingOf(d)) return;
     segment = ledger.ensureSegment(d.projectId, d.leadId);
+    let knowledge = knowledgeOf(d.projectId, d.leadId);
+    let resident = 'failed' in knowledge ? [] : knowledge.resident;
+    const executor = routerExecutorOf(spec.executor);
     if (context) {
       const now = ledger.getContext(context.id);
+      let rebuildReason: string | undefined;
       if (now?.state !== 'open' || now.segment_id !== segment.id) {
-        closeContext(context, '这一段已经结束');
-        context = undefined;
+        rebuildReason = '这一段已经结束';
+      } else if ((heldDir(context).executor ?? 'claude') !== (spec.executor ?? 'claude')) {
+        rebuildReason = '换了执行器';
+      } else if (loginChanged(context, spec)) {
+        rebuildReason = '换了登录';
+      } else if (tooLong(now) && !startsLarge(now)) {
+        rebuildReason = TOO_LONG;
+      } else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) {
+        rebuildReason = '适用知识的正文变了';
+      } else if (privilegeDomainChanged(context, d.projectId, d.leadId)) {
+        rebuildReason = '权限域切换，另建隔离上下文';
       }
-    }
-    const knowledge = knowledgeOf(d.projectId, d.leadId);
-    const resident = 'failed' in knowledge ? [] : knowledge.resident;
-    const executor = routerExecutorOf(spec.executor);
-    if (context && (heldDir(context).executor ?? 'claude') !== (spec.executor ?? 'claude')) {
-      closeContext(context, '换了执行器');
-      context = undefined;
-    }
-    if (context && loginChanged(context, spec)) {
-      closeContext(context, '换了登录');
-      context = undefined;
-    }
-    if (context) {
-      const latest = ledger.getContext(context.id) ?? context;
-      if (tooLong(latest) && !startsLarge(latest)) {
-        closeContext(context, TOO_LONG);
+      if (rebuildReason !== undefined) {
+        await runPreCompactBeforeRebuild(d, context, rebuildReason);
+        closeContext(context, rebuildReason);
         context = undefined;
+        if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+        segment = ledger.ensureSegment(d.projectId, d.leadId);
+        knowledge = knowledgeOf(d.projectId, d.leadId);
+        resident = 'failed' in knowledge ? [] : knowledge.resident;
       }
-    }
-    if (context && !('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) {
-      closeContext(context, '适用知识的正文变了');
-      context = undefined;
-    }
-    if (context && privilegeDomainChanged(context, d.projectId, d.leadId)) {
-      closeContext(context, '权限域切换，另建隔离上下文');
-      context = undefined;
     }
     // Wave 2E-6: authorize execution isolation before spawning any local Router/Lead process.
     const nextMsg = ledger.peekNextMessage(d.projectId, d.leadId);
@@ -1762,8 +1793,13 @@ export function createSessionHost(options: SessionHostOptions) {
       d.suspendedIsolationKey = undefined;
     }
     if (context && changedDir(ledger.getContext(context.id) ?? context, effectiveWorkDir.dir)) {
+      await runPreCompactBeforeRebuild(d, context, WORKDIR_CHANGED);
       closeContext(context, WORKDIR_CHANGED);
       context = undefined;
+      if (stopped || !mayStart() || d.binding !== bindingOf(d)) return;
+      segment = ledger.ensureSegment(d.projectId, d.leadId);
+      knowledge = knowledgeOf(d.projectId, d.leadId);
+      resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
     if (context) {
       d.sentCatalog = undefined;
@@ -2458,10 +2494,10 @@ export function createSessionHost(options: SessionHostOptions) {
             : await launchSpec(d);
           if (!spec || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
 
-          const segment = ledger.ensureSegment(d.projectId, d.leadId);
+          let segment = ledger.ensureSegment(d.projectId, d.leadId);
           let context = ledger.currentContext(d.projectId, d.leadId);
-          const knowledge = knowledgeOf(d.projectId, d.leadId);
-          const resident = 'failed' in knowledge ? [] : knowledge.resident;
+          let knowledge = knowledgeOf(d.projectId, d.leadId);
+          let resident = 'failed' in knowledge ? [] : knowledge.resident;
           const executor = routerExecutorOf(spec.executor);
           if (context) {
             const held = heldDir(context);
@@ -2482,8 +2518,15 @@ export function createSessionHost(options: SessionHostOptions) {
             else if (!('failed' in knowledge) && !sameSet(JSON.parse(context.knowledge_json ?? '[]') as string[], resident)) closeReason = '适用知识的正文变了';
             else if (privilegeDomainChanged(context, d.projectId, d.leadId)) closeReason = '权限域切换，另建隔离上下文';
             if (closeReason) {
+              if (closeReason !== '上一次没有起来') {
+                await runPreCompactBeforeRebuild(d, context, closeReason);
+              }
               closeContext(context, closeReason);
               context = undefined;
+              if (stopped || !mayStart() || heldBack() || d.binding !== bindingOf(d)) return;
+              segment = ledger.ensureSegment(d.projectId, d.leadId);
+              knowledge = knowledgeOf(d.projectId, d.leadId);
+              resident = 'failed' in knowledge ? [] : knowledge.resident;
             }
           }
           const nextRemoteMsg = ledger.peekNextMessage(d.projectId, d.leadId);
@@ -2854,6 +2897,7 @@ export function createSessionHost(options: SessionHostOptions) {
           if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
           const live = d.proc;
           d.acceptingTools = false;
+          await runPreCompactBeforeRebuild(d, live.context, stale);
           closeContext(live.context, stale);
           await reap(live);
           continue;

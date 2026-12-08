@@ -457,6 +457,16 @@ export const SETTINGS = {
     help: '开启后，Host 定期巡检前会自动对配置了 GitHub / 远端地址的 Wiki 执行拉取与增量索引；关闭则仅对本地已有快照运行健康检查。',
     default: true,
   },
+  'wiki.consolidationIntervalMs': {
+    group: KNOWLEDGE, title: '领域 Wiki 自动整理周期', type: 'duration', unit: 'hours', visibility: 'internal',
+    help: 'Host 维护时钟按作用域与可写知识库限量扫描已采纳结论与决策并写入项目房间的周期。填 0 关闭定时整理；单线程重建与归档整理仍按各自边界触发。',
+    default: 24 * HOUR_MS, min: 0, max: 7 * DAY_MS,
+  },
+  'wiki.consolidationBatchLimit': {
+    group: KNOWLEDGE, title: '单次 Wiki 整理扫描上限', type: 'integer', visibility: 'internal',
+    help: '维护时钟单次按作用域与知识库扫描账本原件的最大条数，仅在整页结果全部确定后才推进游标。',
+    default: 50, min: 1, max: 500,
+  },
   'wecom.botId': {
     group: IM, title: '机器人 Bot ID', type: 'text', empty: '不启用企业微信',
     help: '企业微信智能机器人的 Bot ID。填上就启用，清空就停用。启用前先填好 Secret 和接收人。改完马上按新值重连。',
