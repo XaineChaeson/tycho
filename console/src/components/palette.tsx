@@ -314,7 +314,7 @@ export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onD
               <CommandGroup heading={t('core.palette.pagesGroup')}>
                 {PLACES.map(({ to, titleKey, icon: Icon }) => {
                   const label = t(titleKey);
-                  const extra = to.startsWith('/work') ? ` ${t('core.palette.kwEndedWork')}` : '';
+                  const extra = to === '/schedule' ? ' ' + t('v1.shell.scheduleSearch') : to.startsWith('/work') ? ` ${t('core.palette.kwEndedWork')}` : '';
                   return (
                     <CommandItem key={to} value={`${t('core.palette.kwPage')} ${label}${extra}`} onSelect={go(to, label)}><Icon aria-hidden="true" />{label}</CommandItem>
                   );

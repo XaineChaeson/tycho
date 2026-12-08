@@ -943,7 +943,7 @@
   "v1b3.compute.tabAccounts": "账号与额度",
   "v1b3.compute.tabSlots": "调度槽位",
   "v1b3.compute.tabMachines": "机器与算力池",
-  "v1b3.compute.tabsAria": "算力与模型视图",
+  "v1b3.compute.tabsAria": "账号与机器视图",
   "v1b3.compute.addAccountBtn": "添加账号",
   "v1b3.compute.refreshAllBtn": "刷新全部额度",
   "v1b3.compute.refreshing": "刷新中…",

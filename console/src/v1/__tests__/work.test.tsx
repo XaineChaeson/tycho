@@ -40,10 +40,10 @@ afterEach(() => {
 
 test('Agent Worklines switches across List / Timeline, groups pinned threads, and opens 3-tab inspector with Orca Diff', async () => {
   const pinnedTask = makeWorkTask('w-pinned', '长期性能守护线程', 'done', { thread_pinned: true, lead_id: null });
-  const runningTask = makeWorkTask('w-run', '重构前端工作线页面', 'running', { lead_id: 'lead-fe', lead_name: '前端分管' });
+  const runningTask = makeWorkTask('w-run', '重构前端线程页面', 'running', { lead_id: 'lead-fe', lead_name: '前端分管' });
   let tasks = [pinnedTask, runningTask];
 
-  const { user, calls } = open('#/v1/agents/p1/work', (call) => {
+  const { user, calls } = open('#/v1/agents/p1/work?view=list', (call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [{
@@ -99,7 +99,7 @@ test('Agent Worklines switches across List / Timeline, groups pinned threads, an
     if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
     if (call.path === '/api/tasks/w-run') {
       return {
-        task: { ...runningTask, goal: '重构工作线' },
+        task: { ...runningTask, goal: '重构线程' },
         work: runningTask,
         children: [],
         runs: [{
@@ -154,27 +154,29 @@ test('Agent Worklines switches across List / Timeline, groups pinned threads, an
   // Pinned thread renders inside Pinned Threads group, and Member filter appears because hasSubLeads=true.
   expect(await screen.findByText('置顶常驻')).toBeInTheDocument();
   expect(screen.getByText('长期性能守护线程')).toBeInTheDocument();
-  expect(screen.getByText('重构前端工作线页面')).toBeInTheDocument();
+  expect(screen.getByText('重构前端线程页面')).toBeInTheDocument();
 
+  await user.click(screen.getByRole('button', {name:'筛选'}));
   const memberGroup = document.querySelector('[data-slot="v1-work-member-filter"]') as HTMLElement;
   expect(memberGroup).not.toBeNull();
   expect(within(memberGroup).getByRole('button', { name: '全部' })).toBeInTheDocument();
   expect(within(memberGroup).getByRole('button', { name: '主智能体' })).toBeInTheDocument();
   expect(await within(memberGroup).findByRole('button', { name: '前端分管' })).toBeInTheDocument();
 
+  await user.keyboard('{Escape}');
   // Trigger.dev non-jumping live refresh buffers brand-new workline behind pill.
   tasks = [
-    makeWorkTask('w-new', '刚触发的新工作线', 'queued'),
+    makeWorkTask('w-new', '刚触发的新线程', 'queued'),
     ...tasks,
   ];
   await act(async () => {
     shellStream().emit('changed', {});
   });
   expect(await screen.findByRole('button', { name: '新增 1 条任务 · 并入列表' })).toBeInTheDocument();
-  expect(screen.queryByText('刚触发的新工作线')).toBeNull();
+  expect(screen.queryByText('刚触发的新线程')).toBeNull();
 
   // Open on-demand 3-tab inspector on running task, inspect Orca Diff tab, and verify native `<dialog>` write gate.
-  await user.click(screen.getByRole('button', { name: /重构前端工作线页面/ }));
+  await user.click(screen.getByRole('button', { name: /重构前端线程页面/ }));
   const inspector = await screen.findByRole('complementary', { name: '任务检视页签' });
   await user.click(within(inspector).getByRole('tab', { name: '变更 Diff' }));
   expect(await within(inspector).findByText('console/src/v1/work/index.tsx')).toBeInTheDocument();
@@ -189,15 +191,15 @@ test('Agent Worklines switches across List / Timeline, groups pinned threads, an
 
   expect(screen.queryByRole('tab', { name: '委派树' })).toBeNull();
   await user.click(screen.getByRole('tab', { name: '列表' }));
-  await user.keyboard('{End}');
-  expect(screen.getByRole('tab', { name: '时间线' })).toHaveFocus();
+  await user.keyboard('{ArrowLeft}');
+  expect(screen.getByRole('tab', { name: '泳道时间线' })).toHaveFocus();
   expect(document.querySelector('[data-slot="v1-timeline-panel"]')).not.toBeNull();
 });
 
 test('history stays collapsed until searched and reports stay bound to the selected round', async () => {
   const task = makeWorkTask('archive', '巡检记录 53', 'done', { resumable: true });
   const tasks = Array.from({ length: 53 }, (_, i) => i === 52 ? task : { ...task, id: 'old-' + i, title: '巡检记录 ' + i });
-  const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+  const { user, reads } = open('#/agents/p1/work?view=list', ({ path }) => {
     if (path === '/api/projects' || path === '/api/projects?view=sidebar') return { projects: [{ id: 'p1', name: '审校', sources: [], logins: [], machines: [] }] };
     if (path === '/api/tasks?top=1') return { tasks, children: [] };
     if (path === '/api/tasks/archive') return { task, runs: ['old', 'new'].map(id => ({
@@ -207,9 +209,11 @@ test('history stays collapsed until searched and reports stay bound to the selec
     if (path.includes('/report?ref=')) return { text: path.includes('/old/') ? '上轮报告' : '本轮报告' };
     return undefined;
   });
-  expect(await screen.findByRole('button', { name: '已结束的工作线' })).toHaveAttribute('aria-expanded', 'false');
+  expect(await screen.findByRole('button', { name: '已结束的线程' })).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByText('巡检记录 53')).toBeNull();
-  await user.type(screen.getByRole('searchbox', { name: '搜索智能体工作线' }), '记录 53');
+  await user.click(screen.getByRole('button',{name:'筛选'}));
+  await user.type(screen.getByRole('searchbox', { name: '搜索智能体线程' }), '记录 53');
+  await user.keyboard('{Escape}');
   const row = await screen.findByRole('button', { name: /巡检记录 53/ });
   await user.click(row);
   expect(await screen.findByText('结论 new')).toBeVisible();
@@ -248,14 +252,14 @@ test('a task link from another lead cannot expose its interrupt control', async 
 test('opens and pages ended work that has aged out of the current work feed', async () => {
   const first = makeWorkTask('old-1', '历史甲', 'done');
   const second = makeWorkTask('old-2', '历史乙', 'done');
-  const { user, reads } = open('#/agents/p1/work', ({ path }) => {
+  const { user, reads } = open('#/agents/p1/work?view=list', ({ path }) => {
     if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [], leads: [] }] };
     if (path === '/api/tasks?top=1') return { tasks: [], children: [] };
     if (path === '/api/tasks/ended?limit=50&project=p1') return { total: 2, works: [first], children: [], next: 'cursor' };
     if (path === '/api/tasks/ended?limit=50&project=p1&after=cursor') return { total: 2, works: [second], children: [], next: null };
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: /已结束的工作线/ }));
+  await user.click(await screen.findByRole('button', { name: /已结束的线程/ }));
   await waitFor(() => expect(reads.filter(path => path.includes('ended'))).toContain('/api/tasks/ended?limit=50&project=p1'));
   expect(await screen.findByText('历史甲')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '加载更多' }));
@@ -331,7 +335,7 @@ test('historical deliveries download and retry by round, while PR and install co
 // The server records permanent thread archival and owns the history search and its round bindings.
 test('a completed thread can be archived and historical evidence opens its exact round', async () => {
   const task = makeWorkTask('archivable', '月度报告', 'done', { thread_pinned:true });
-  const { user, calls, reads } = open('#/agents/p1/work', call => {
+  const { user, calls, reads } = open('#/agents/p1/work?view=list', call => {
     if (call.path === '/api/projects') return {projects:[{id:'p1', name:'研究',sources:[]}]};
     if (call.path === '/api/tasks?top=1') return {tasks:[task], children:[]};
     if (call.path.includes('/history-evidence?')) return {items:[{task_id:'archivable',task_revision:1,run_id:'feb',title:'二月结论',exit_kind:'completed',commits:[],ended_at:NOW_ISO}],next_cursor:null};
@@ -345,6 +349,7 @@ test('a completed thread can be archived and historical evidence opens its exact
   expect(dialog).toHaveTextContent('月度报告');
   await user.click(within(dialog).getByRole('button',{name:'归档线程'}));
   await waitFor(()=>expect(calls).toContainEqual({method:'POST',path:'/api/tasks/archivable/thread',body:{archived:true}}));
+  await user.click(screen.getByRole('button',{name:'筛选'}));
   await user.click(screen.getByText('按关键词、提交号或知识版本查历史证据'));
   const form = screen.getByRole('search', {name:'搜索历史证据'});
   await user.type(within(form).getByRole('searchbox'),'release');
@@ -403,20 +408,25 @@ test('current brief and explicitly opened frozen input stay separate across revi
 });
 
 test('workline search stays editable in every view and clears on switching agent', async () => {
-  const { user } = open('#/agents/p1/work', ({path}) => {
+  const { user } = open('#/agents/p1/work?view=list', ({path}) => {
     if(path === '/api/projects') return {projects:['p1','p2'].map(id => ({id,name:id,sources:[]}))};
     if(path === '/api/tasks?top=1') return {tasks:[makeWorkTask('w1','探针','running')],children:[]};
   });
-  const search = () => screen.getByRole('searchbox',{name:'搜索智能体工作线'});
+  const search = () => screen.getByRole('searchbox',{name:'搜索智能体线程'});
   await screen.findByText('探针');
+  const openFilter = () => user.click(screen.getByRole('button',{name:'筛选'}));
+  await openFilter();
   await user.type(search(),'探针');
-  for (const view of ['列表','时间线']) {
+  for (const view of ['列表','泳道时间线']) {
+    await user.keyboard('{Escape}');
     await user.click(screen.getByRole('tab',{name:view}));
+    await openFilter();
     expect(search()).toHaveValue('探针');
   }
   await user.clear(search());
   await user.type(search(),'新的搜索');
   await act(async () => { window.location.hash='#/agents/p2/work'; });
+  if (!screen.queryByRole('searchbox',{name:'搜索智能体线程'})) await openFilter();
   await waitFor(() => expect(search()).toHaveValue(''));
 });
 

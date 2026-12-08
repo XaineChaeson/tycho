@@ -69,7 +69,7 @@ test('chat and follow-up drafts grow to the viewport cap, keep the caret visible
       await page.goto('/#/agents/' + chatId + '/chat');
       await checkDraft(page.getByRole('textbox', {name:/发消息给/}), page.getByRole('button', {name:'发送', exact:true}), viewport.height);
       await page.goto('/#/agents/' + chatId + '/work?task=' + cardId);
-      const note = page.getByRole('textbox', {name:/向该工作线补充/});
+      const note = page.getByRole('textbox', {name:/向该线程补充/});
       await checkDraft(note, note.locator('xpath=ancestor::form').getByRole('button', {name:/发送补充|附说明并续跑/}), viewport.height);
     }
 

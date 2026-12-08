@@ -1,113 +1,105 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/lib/i18n';
-import type { Project, Run, Task, TaskRunSpan } from '@/lib/types';
-import { isBareUlid, V1Empty } from '../primitives';
-import { taskForest } from '../work/task-hierarchy';
+import { formatElapsedCompact, isBareUlid, V1Empty } from '../primitives';
+import { taskElapsed, taskExecutionLabel } from '../task-presentation';
+import { activeAxis, runSegments, type Phase } from './active-axis';
+import type { ExecutionPanelProps } from './dispatch-graph';
+import './execution.css';
 
-type Phase = 'queue' | 'run' | 'review' | 'retry';
-const treatments: Record<Phase, string> = {
-  queue: 'border border-dashed border-[var(--fg-secondary)] bg-[var(--surface-primary)]',
-  run: 'bg-[var(--fg-primary)]',
-  review: 'border-[3px] border-double border-[var(--fg-primary)] bg-[var(--surface-primary)]',
-  retry: 'border-y-2 border-[var(--fg-primary)] bg-[var(--surface-muted)]',
-};
-type Segment = { phase: Phase; start: number; end: number; run: TaskRunSpan | Run; round: number };
-
-function segments(task: Task, now: number): Segment[] {
-  const result: Segment[] = [];
-  const runs = task.run_spans ?? (task.latest_run ? [task.latest_run] : []);
-  runs.forEach((run, i) => {
-    const created = Date.parse(run.created_at);
-    const started = Date.parse(run.started_at ?? '');
-    const end = run.ended_at ? Date.parse(run.ended_at) : ['running','launching','stopping'].includes(run.state) ? now : NaN;
-    const waitEnd = Number.isFinite(started) ? started : end;
-    if (waitEnd > created) result.push({phase:'queue', start:created, end:waitEnd, run, round:i+1});
-    if (end >= started) {
-      const retry = i > 0 && runs[i-1]?.exit_kind && runs[i-1]?.exit_kind !== 'completed';
-      result.push({phase:task.review_of_json ? 'review' : retry ? 'retry' : 'run', start:started, end, run, round:i+1});
-    }
-  });
-  return result;
+const HOUR = 3600_000;
+const windows = [
+  {hours:1,label:'proj.graph.ganttZoom1h'}, {hours:6,label:'proj.graph.ganttZoom6h'},
+  {hours:24,label:'proj.graph.ganttZoom24h'}, {hours:168,label:'acct.telemetry.last7d'}, {hours:Infinity,label:'proj.graph.scopeAll'},
+];
+const phases: Phase[] = ['queue','run','review','retry'];
+export function PhaseLegend() {
+  const {t} = useI18n();
+  return <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-secondary)]">
+    {phases.map(phase => <span key={phase} className="inline-flex items-center gap-1.5"><i className="execution-span h-2 w-4 rounded-sm" data-phase={phase}/>{t('w3b.work.'+phase)}</span>)}
+  </div>;
 }
 
-export function V1TimelinePanel({ tasks, agentById, selectedTaskId, onSelectTask, fromMs, toMs }: {
-  tasks: readonly Task[]; agentById: ReadonlyMap<string,Project>; selectedTaskId: string | null;
-  onSelectTask: (task: string, run?: string) => void; fromMs?: number; toMs?: number;
-}) {
+export function V1TimelinePanel({ tasks, agentById, scope, complete, selectedTaskId, onSelectTask, fromMs, toMs }: ExecutionPanelProps & {fromMs?: number; toMs?: number}) {
   const { t, locale } = useI18n();
   const [now, setNow] = useState(Date.now);
-  const [zoom, setZoom] = useState(1);
-  const [focus, setFocus] = useState<string | null>(null);
+  const [hours, setHours] = useState<number | null>(null);
+  const ruler = useRef<HTMLDivElement>(null);
+  const [rulerWidth,setRulerWidth] = useState(360);
+  const live = tasks.some(task => task.state === 'running' || task.state === 'stopping');
   useEffect(() => {
-    const clock = window.setInterval(() => setNow(Date.now()), 10_000);
-    return () => window.clearInterval(clock);
-  }, []);
-  const lanes = useMemo(() => {
-    const byId = new Map(tasks.map(task => [task.id, segments(task,now)]));
-    const {roots,children} = taskForest(tasks);
-    const rows: {task:Task; spans:Segment[]; depth:number}[] = [];
-    function visit(task: Task, depth: number) {
-      const spans = byId.get(task.id)!.filter(s => s.end >= (fromMs ?? -Infinity) && s.start < (toMs ?? Infinity));
-      if (spans.length) rows.push({task, spans, depth});
-      children.get(task.id)?.forEach(child => visit(child,depth+1));
-    }
-    roots.forEach(task => visit(task,0));
-    return rows;
-  }, [tasks, now, fromMs, toMs]);
-  const time = new Intl.DateTimeFormat(locale, {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-  const first = fromMs ?? lanes.reduce((min,lane) => lane.spans.reduce((a,s) => Math.min(a,s.start),min), Infinity);
-  const last = toMs ?? lanes.reduce((max,lane) => lane.spans.reduce((a,s) => Math.max(a,s.end),max), -Infinity);
-  const position = (ms:number) => Math.min(100, Math.max(0, (ms-first) / Math.max(1,last-first) * 100));
-  const laneIndex = new Map(lanes.map((row,i) => [row.task.id,i]));
-  const active = focus ?? selectedTaskId;
-  const selectedRow = lanes.find(row => row.task.id === active);
-  const connected = (id: string) => Boolean(active && (active === id || selectedRow?.task.parent_id === id || lanes[laneIndex.get(id) ?? -1]?.task.parent_id === active));
-  return <section data-slot="v1-timeline-panel" className="flex min-h-0 flex-1 flex-col">
-    <header className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
-      <div className="flex flex-wrap items-center gap-4 text-xs">{(Object.keys(treatments) as Phase[]).map(phase =>
-        <span key={phase} className="inline-flex items-center gap-1.5"><i className={'h-2 w-4 rounded-sm '+treatments[phase]}/>{t('w3b.work.'+phase)}</span>
-      )}</div>
-      <label className="inline-flex items-center gap-1.5 text-xs">{t('w3b.work.zoom')}
-        <select value={zoom} onChange={e => setZoom(Number(e.target.value))} className="rounded border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 py-1">
-          {[1,2,4,8].map(f => <option key={f} value={f}>{f}×</option>)}
-        </select>
-      </label>
+    if (!live) return;
+    const clock = window.setInterval(() => setNow(Date.now()),10_000);
+    return () => clearInterval(clock);
+  },[live]);
+  const model = useMemo(() => {
+    const all = tasks.map(task => ({ task, spans:runSegments(task,now) }));
+    const segments = all.flatMap(lane => lane.spans).filter(s => s.end >= (fromMs ?? -Infinity) && s.start <= (toMs ?? Infinity));
+    const latest = segments.reduce((max,s) => Math.max(max,s.end),-Infinity);
+    const earliest = segments.reduce((min,s) => Math.min(min,s.start),Infinity);
+    const windowHours = hours ?? (fromMs !== undefined || toMs !== undefined ? Infinity : 1);
+    const end = Math.min(toMs ?? Infinity, hours !== null && hours !== Infinity ? now : latest);
+    const start = Math.max(fromMs ?? -Infinity, windowHours === Infinity ? earliest : end-windowHours*HOUR);
+    const lanes = all.map(lane => ({task:lane.task,spans:lane.spans.filter(s => s.end >= start && s.start <= end)})).filter(lane => lane.spans.length);
+    lanes.sort((a,b) => a.spans[0]!.start - b.spans[0]!.start);
+    return { lanes, axis:activeAxis(segments,start,Math.max(end,start+1)), windowHours, start, end, hasSpans:segments.length>0 };
+  },[tasks,now,hours,fromMs,toMs]);
+  const {lanes,axis,start,end} = model;
+  useEffect(() => {
+    const el = ruler.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => { if (entry) setRulerWidth(entry.contentRect.width); });
+    observer.observe(el);
+    return () => observer.disconnect();
+  },[Boolean(lanes.length)]);
+  const time = new Intl.DateTimeFormat(locale, {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const dayLabels = new Date(start).toDateString() !== new Date(end).toDateString();
+  const tickFormat = new Intl.DateTimeFormat(locale, {month:dayLabels?'2-digit':undefined,day:dayLabels?'2-digit':undefined,hour:'2-digit',minute:'2-digit',second:end-start<5*60_000?'2-digit':undefined,hourCycle:'h23'});
+  const tickCount = Math.max(2, Math.min(9,Math.floor(rulerWidth/(dayLabels?112:72))));
+  const breaks = axis.breaks.map(gap => {
+    const left = axis.project(gap.start), right = axis.project(gap.end);
+    const duration = formatElapsedCompact(new Date(gap.start).toISOString(),new Date(gap.end).toISOString(),now);
+    return <i key={gap.start} title={t('v1.dispatch.idleBreak',{duration})} className="pointer-events-auto absolute inset-y-0 border-x border-dashed border-[var(--border-section)] bg-[var(--surface-subtle)]"
+      style={{left:left*100+'%',width:(right-left)*100+'%'}}/>;
+  });
+  return <section data-slot="v1-timeline-panel" className="execution-lanes flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="flex min-h-9 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1 text-xs">
+      <div role="group" aria-label={t('proj.graph.ganttZoomAria')} className="flex items-center gap-1">
+        {windows.map(choice => <button key={choice.label} type="button" aria-pressed={choice.hours === model.windowHours}
+          onClick={() => setHours(choice.hours)} className="min-h-7 rounded-[var(--radius-v1-sm)] px-2 tabular-nums text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)] aria-pressed:font-semibold aria-pressed:text-[var(--fg-primary)]">{t(choice.label)}</button>)}
+      </div>
     </header>
-    {!lanes.length ? <V1Empty title={t('w3b.work.empty')} /> :
-      <div className="min-h-0 overflow-auto" onMouseLeave={() => setFocus(null)} onBlur={e => {if (!e.currentTarget.contains(e.relatedTarget)) setFocus(null);}}>
-        <div style={{width: (zoom*100)+'%'}} className="grid min-w-[38rem] grid-cols-[clamp(12rem,22vw,20rem)_minmax(0,1fr)]">
-          <div className="sticky left-0 z-10 border-b border-r border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-2 text-xs">{t('v1.dispatch.colTask')}</div>
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-1 text-[10px] tabular-nums text-[var(--fg-secondary)]">
-            {[0,0.25,0.5,0.75,1].map(f => <time key={f}>{time.format(first+(last-first)*f)}</time>)}
+    {!lanes.length ? complete && <V1Empty title={t(model.hasSpans?'v1.w2.noMatches':'w3b.work.empty')} /> :
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="execution-lane execution-ruler sticky top-0 z-10 min-h-8 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[11px] text-[var(--fg-secondary)]">
+          <span className="lane-label pl-3">{t('v1.dispatch.colTask')}</span>
+          <div ref={ruler} className="track relative flex h-7 items-center justify-between gap-1 overflow-hidden tabular-nums">
+            {axis.breaks.map(gap => <i key={gap.start} aria-hidden="true" className="axis-break" style={{left:100*(axis.project(gap.start)+axis.project(gap.end))/2+'%'}} />)}
+            {Array.from({length:tickCount},(_,i) => <time className="whitespace-nowrap" key={i}>{tickFormat.format(axis.at(i/(tickCount-1)))}</time>)}
           </div>
-          <div className="sticky left-0 z-10 bg-[var(--surface-primary)]">{lanes.map(({task,depth}) =>
-            <button key={task.id} onMouseEnter={() => setFocus(task.id)} onFocus={() => setFocus(task.id)}
-              onClick={() => onSelectTask(task.id)} style={{paddingInlineStart:16+Math.min(depth,5)*10}}
-              className="flex h-12 w-full flex-col justify-center border-b border-r border-[var(--border-subtle)] pr-2 text-left hover:bg-[var(--bg-hover)]">
-              <span className="w-full truncate text-xs font-medium">{task.title}</span>
-              <span className="w-full truncate text-[11px] text-[var(--fg-secondary)]">{[agentById.get(task.project_id ?? '')?.name,task.lead_name].filter(Boolean).join(' / ')}</span>
-            </button>)}</div>
-          <div className="relative">
-            <svg aria-hidden="true" viewBox={'0 0 1000 '+48*lanes.length} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full text-[var(--fg-secondary)]">
-              {lanes.map(({task,spans},i) => {
-                const p = laneIndex.get(task.parent_id ?? '') ?? -1;
-                if (p < 0) return null;
-                const x1 = position(lanes[p]!.spans[0]!.start)*10;
-                const x2 = position(spans[0]!.start)*10;
-                return <path key={task.id} d={`M${x1},${p*48+24} V${i*48+24} H${x2}`} fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" strokeWidth={connected(task.id)?2:1} strokeDasharray={connected(task.id)?undefined:'2 3'}/>;
-              })}
-            </svg>
-            {lanes.map(({task,spans}) => <div key={task.id} className="relative h-12 border-b border-[var(--border-subtle)]">
-              {spans.map(({phase,start,end,run,round}) => {
-                const text = [t('w3b.work.'+phase), task.title, t('w3b.work.round')+' '+round, time.format(start)+' – '+time.format(end),
-                  ((end-start)/1000).toLocaleString(locale,{maximumFractionDigits:3})+' s', run.host && !isBareUlid(run.host) ? run.host : t('w3b.work.machine'),run.login_name && !isBareUlid(run.login_name) ? run.login_name : t('w3b.work.login')].join(' · ');
-                return <button key={run.id+phase} title={text} aria-label={text} onFocus={() => setFocus(task.id)} onMouseEnter={() => setFocus(task.id)}
-                  onClick={() => onSelectTask(task.id, run.id)} className={'absolute top-1/2 h-4 min-w-px -translate-y-1/2 rounded-sm hover:outline '+treatments[phase]}
-                  style={{left:position(start)+'%',width:(position(end)-position(start))+'%'}}/>;
-              })}
-            </div>)}
-          </div>
+          <span className="pr-3 text-right">{t('proj.graph.ganttColDuration')}</span>
         </div>
+        {lanes.map(({task,spans}) => {
+          const elapsed = taskElapsed(task,now);
+          const metadata = [scope === 'global' && agentById.get(task.project_id ?? '')?.name,taskExecutionLabel(task)].filter(Boolean).join(' · ');
+          return <div key={task.id} className="execution-lane border-b border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]" data-selected={selectedTaskId===task.id || undefined}>
+            <button type="button" onClick={() => onSelectTask(task.id)} className="lane-label flex min-w-0 flex-col gap-0.5 px-3 py-2 text-left">
+              <span className="w-full truncate text-xs font-semibold" title={task.title}>{task.title}</span>
+              <span className="w-full truncate text-[11px] text-[var(--fg-secondary)]" title={metadata}>{metadata}</span>
+            </button>
+            <div className="track relative h-7">
+              {breaks}
+              {spans.map(({phase,start:began,end:ended,run,round}) => {
+                const left = axis.project(began), right = axis.project(ended);
+                const text = [t('w3b.work.'+phase),task.title,t('w3b.work.round')+' '+round,time.format(began)+' – '+time.format(ended),run.login_name && !isBareUlid(run.login_name) && run.login_name,run.host && !isBareUlid(run.host) && run.host].filter(Boolean).join(' · ');
+                return <button type="button" key={run.id+phase} title={text} aria-label={text} onClick={() => onSelectTask(task.id,run.id)}
+                  className="absolute inset-y-0 flex cursor-pointer items-center hover:brightness-90" style={{left:`min(${left*100}%, calc(100% - 2px))`,width:`max(2px,${(right-left)*100}%)`}}>
+                  <i data-phase={phase} className="execution-span block h-2.5 w-full rounded-sm"/>
+                </button>;
+              })}
+            </div>
+            <span className="pr-2 text-right text-xs whitespace-nowrap tabular-nums text-[var(--fg-secondary)]">{elapsed}</span>
+          </div>;
+        })}
       </div>}
   </section>;
 }

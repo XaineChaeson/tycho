@@ -1,6 +1,7 @@
 import { isTaskInReview, isTerminalTaskState, taskBucketOf } from '@shared/task-semantics.ts';
-import type { Task } from '@/lib/types';
-import { formatElapsedCompact } from './primitives';
+import type { Run, Task } from '@/lib/types';
+import { parseLoginName } from '@shared/logins.ts';
+import { formatElapsedCompact, isBareUlid } from './primitives';
 
 export const taskGroupOrder = ['attention', 'active', 'pinned', 'history'] as const;
 
@@ -9,6 +10,20 @@ export function taskGroup(task: Task): typeof taskGroupOrder[number] {
   if (bucket === 'attention_owner') return 'attention';
   if (bucket !== 'ended') return 'active';
   return task.thread_pinned ? 'pinned' : 'history';
+}
+
+export function taskExecutionLabel(task: Task, selectedRun?: Run): string {
+  const latest = task.latest_run ?? task.run_spans?.at(-1);
+  const run = selectedRun ?? latest;
+  const current = !selectedRun || selectedRun.id === latest?.id;
+  const assignment = current ? task.assignment : undefined;
+  const login = run?.login_name || assignment?.login_name || (current ? task.login_name : null);
+  const ref = login && !isBareUlid(login) ? parseLoginName(login) : null;
+  const executor = selectedRun?.executor || assignment?.executor || (current ? task.latest_run?.executor : null) || (ref?.kind === 'machine' ? ref.executor : null);
+  const account = ref?.kind === 'account' && ref.account !== executor ? ref.account : null;
+  const machine = [assignment?.machine_name, run?.host, ref?.kind === 'machine' && ref.machine]
+    .find(name => typeof name === 'string' && name && !isBareUlid(name));
+  return [[executor, account].filter(Boolean).join(' / '), machine].filter(Boolean).join(' · ');
 }
 
 export function taskElapsed(task: Task, nowMs: number): string {

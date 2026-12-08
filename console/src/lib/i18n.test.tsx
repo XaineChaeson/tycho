@@ -58,14 +58,14 @@ describe('hot-pluggable internationalization engine', () => {
       return undefined;
     });
 
-    expect(await screen.findByRole('link', { name: '派发态势' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '派发' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('zh-CN');
 
     await user.click(screen.getByRole('button', { name: /切换语言|Switch language/ }));
 
     expect(await screen.findByRole('link', { name: 'Dispatch' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Inbox' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Compute & Models' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Accounts & Nodes' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'System' })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('en');
     expect(localStorage.getItem('tycho.locale')).toBe('en');

@@ -65,9 +65,10 @@ const Sheet = DialogPrimitive.Root;
 const SheetTrigger = DialogPrimitive.Trigger;
 const SheetClose = DialogPrimitive.Close;
 
-function SheetContent({ title, description, footer, side = 'right', className, bodyClassName, children, ...props }: Omit<React.ComponentProps<typeof DialogPrimitive.Content>, 'title'> & {
+function SheetContent({ title, bodyOwnsHeader, description, footer, side = 'right', className, bodyClassName, children, ...props }: Omit<React.ComponentProps<typeof DialogPrimitive.Content>, 'title'> & {
   title: React.ReactNode;
   description?: React.ReactNode;
+  bodyOwnsHeader?: boolean;
   // Stays at the foot while the body scrolls: the buttons that save or drop what was typed.
   footer?: React.ReactNode;
   side?: 'right' | 'left';
@@ -86,13 +87,13 @@ function SheetContent({ title, description, footer, side = 'right', className, b
         {...(description ? {} : { 'aria-describedby': undefined })}
         {...props}
       >
-        <header className="flex flex-none items-start justify-between gap-4 border-b border-border px-5 py-3.5">
+        {bodyOwnsHeader ? <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title> : <header className="flex flex-none items-start justify-between gap-4 border-b border-border px-5 py-3.5">
           <div className="min-w-0">
             <DialogPrimitive.Title className="text-base font-semibold">{title}</DialogPrimitive.Title>
             {description ? <DialogPrimitive.Description className="mt-0.5 text-muted-foreground">{description}</DialogPrimitive.Description> : null}
           </div>
           <CloseButton />
-        </header>
+        </header>}
         <div className={cn('min-h-0 flex-1 overflow-y-auto px-5 py-4', bodyClassName)}>{children}</div>
         {footer ? <footer className="flex flex-none flex-wrap items-center gap-2 border-t border-border px-5 py-3">{footer}</footer> : null}
       </DialogPrimitive.Content>

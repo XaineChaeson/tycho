@@ -14,18 +14,18 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { taskLine } from '@shared/labels.ts';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { formatFileSize } from '@/components/project-files';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
-import { taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
+import { taskElapsed, taskExecutionLabel, taskGroup, taskGroupOrder } from '../task-presentation';
 import { projectSite } from '@/lib/timeline';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { moveTabFocus, V1Button, V1SectionLabel, V1StatusGlyph } from '../primitives.tsx';
 import { projectFileCatalogQuery } from '../queries.ts';
+import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
 
 type CompanionTab = 'work' | 'files';
@@ -52,10 +52,9 @@ function SingleLineLiveStep({ task }: { task: Task }) {
     return null;
   }, [site.rows]);
 
-  const fallback = taskLine(task);
   const text = latestStep
     ? t('v1.chat.companionLiveStep', { step: latestStep })
-    : fallback;
+    : null;
 
   if (!text) return null;
   return (
@@ -88,14 +87,17 @@ export function V1ChatCompanionRail({
   const [historyOpen, setHistoryOpen] = useState(false);
   const { data: listing, error: tasksError, isPending: loadingTasks } = useQuery(tasksQuery);
 
+  const history = useEndedTasks(agentId, leadId ?? '', filter, historyOpen);
+  const hasMoreHistory = (listing?.ended_counts?.[agentId] ?? 0) > 0;
   const scopedTasks = useMemo(() => {
-    const raw = (listing?.tasks ?? []).filter((task) => {
+    const rows = [...listing?.tasks ?? [], ...listing?.children ?? [], ...history.tasks];
+    const raw = [...new Map(rows.map(task => [task.id, task])).values()].filter((task) => {
       if (task.project_id !== agentId) return false;
       if (leadId !== null) return task.lead_id === leadId;
       return true;
     });
     return raw.sort((a, b) => taskRecencyMs(b) - taskRecencyMs(a));
-  }, [listing?.tasks, agentId, leadId]);
+  }, [listing, history.tasks, agentId, leadId]);
 
   const { isSnoozed, toggleSnooze } = useSnoozedTasks(scopedTasks);
   const groups = { attention: [], active: [], pinned: [], history: [] } as Record<ReturnType<typeof taskGroup>, Task[]>;
@@ -108,6 +110,7 @@ export function V1ChatCompanionRail({
   const labels = { attention: 'v1.chat.attention', active: 'v1.work.groupActive', pinned: 'v1.work.groupPinned', history: 'v1.chat.history' } as const;
   function renderWorkItem(task: Task, snoozed: boolean) {
     const selected = selectedTaskId === task.id;
+    const identity = taskExecutionLabel(task);
     const elapsed = taskElapsed(task, Date.now());
     return (
       <div
@@ -135,6 +138,7 @@ export function V1ChatCompanionRail({
                 {elapsed}
               </span>
             </span>
+            {identity && <span className="block break-words text-[11px] text-[var(--fg-secondary)]">{identity}</span>}
             {task.state === 'running' ? (
               <SingleLineLiveStep task={task} />
             ) : null}
@@ -214,20 +218,21 @@ export function V1ChatCompanionRail({
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2.5">
         {tab === 'work' && tasksError && <p role="alert" className="px-2 py-2 text-xs">{listing ? t('v1.w2.stale', { reason: tasksError.message }) : tasksError.message}</p>}
         {tab === 'work' ? (
-          loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 ? (
+          loadingTasks ? <p role="status">{t('v1.shell.loadingView')}</p> : scopedTasks.length === 0 && !hasMoreHistory ? (
             tasksError ? null : <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">{t('v1.chat.companionWorkEmpty')}</p>
           ) : (
             <div className="flex flex-col gap-4">
               {taskGroupOrder.map(group => {
                 const tasks = groups[group];
-                if (!tasks.length) return null;
+                if (!tasks.length && !(group === 'history' && hasMoreHistory)) return null;
                 return group === 'history' ? (
                   <details key={group} onToggle={event => setHistoryOpen(event.currentTarget.open)} className="border-t border-[var(--border-subtle)] pt-2">
-                    <summary className="cursor-pointer px-2 py-1 text-xs text-[var(--fg-secondary)]">{t(labels.history)} ({tasks.length})</summary>
+                    <summary className="cursor-pointer px-2 py-1 text-xs text-[var(--fg-secondary)]">{t(labels.history)}{!hasMoreHistory ? ` (${tasks.length})` : null}</summary>
                     <input aria-label={t('v1.chat.historyFilter')} placeholder={t('v1.chat.historyFilter')}
                       value={filter} onChange={e => setFilter(e.target.value)}
                       className="m-1 w-[calc(100%-8px)] rounded border border-[var(--border-input)] px-2 py-1 text-xs" />
                     {historyOpen && tasks.filter(task => task.title.toLowerCase().includes(filter.toLowerCase())).map(task => renderWorkItem(task, false))}
+                    {historyOpen && <EndedPageStatus history={history} />}
                   </details>
                 ) : (
                   <section key={group} className="flex flex-col gap-1">

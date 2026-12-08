@@ -1,3 +1,4 @@
+import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleHelp, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,11 +14,13 @@ import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
-import type { Message, Task } from '@/lib/types';
+import type { Conversation, Message, Segment, Task } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import type { ProjectLeadRuntime } from '../types.ts';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
+import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
+import { ChatAttachment } from './attachment';
 import { RouterActivity } from './router-activity.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
@@ -80,7 +83,7 @@ function AgentConversation() {
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
-  const [segmentChoice, setSegmentChoice] = useState<{ lead: string | null; segment: string | null } | null>(null);
+  const [segmentChoice, setSegmentChoice] = useState<{ agentId: string; lead: string | null; segment: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [railChoice, setRailChoice] = useState<boolean | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -103,7 +106,7 @@ function AgentConversation() {
 
   const rawLead = params.get('lead');
   const activeLeadId = rawLead && rawLead !== 'root' ? rawLead : null;
-  const askedSegment = segmentChoice?.lead === activeLeadId ? segmentChoice.segment : null;
+  const askedSegment = segmentChoice?.agentId === agentId && segmentChoice.lead === activeLeadId ? segmentChoice.segment : null;
   const selectedTaskId = params.get('thread') || params.get('task') || null;
 
   useEffect(() => {
@@ -162,7 +165,9 @@ function AgentConversation() {
 
   useEffect(() => {
     if (meta.data) {
-      live.focusOn({ project: agentId, segment: shownSegment, ...(activeLeadId ? { lead: activeLeadId } : {}) });
+      const first = meta.data.segments.reduce<Segment | undefined>((earliest, item) =>
+        !earliest || item.seq < earliest.seq ? item : earliest, undefined);
+      live.focusOn({ project: agentId, segment: shownSegment, lead: activeLeadId }, first?.id);
     }
   }, [live, agentId, meta.data, shownSegment, activeLeadId]);
 
@@ -195,7 +200,7 @@ function AgentConversation() {
     [approvals, agentId],
   );
 
-  const { messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
+  const { draft, references, attachments, quotes, messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;
   const ready = loaded && meta.data !== undefined && focused;
 
@@ -246,6 +251,7 @@ function AgentConversation() {
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
   const canStartNewTopic = Boolean(meta.data) && writable && !archived && !busy && rows.length > 0;
+  const scrollOutput = useMemo(() => ({ items, steps: routerSteps.get(turnId ?? '') }), [items, routerSteps, turnId]);
 
   const projectRouter = serviceState?.router.projects?.find(
     (each) => each.project_id === agentId && (each.lead_id ?? null) === activeLeadId,
@@ -263,7 +269,14 @@ function AgentConversation() {
     setNewTopicBusy(true);
     setProblem(null);
     try {
-      await post(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const { segment } = await post<{ segment: Segment }>(`/api/projects/${encodeURIComponent(agentId)}/new-topic`, activeLeadId ? { lead_id: activeLeadId } : undefined);
+      const current = conversationMetaQuery(agentId, activeLeadId);
+      await client.cancelQueries({ queryKey: current.queryKey, exact: true });
+      client.setQueryData<Conversation>(current.queryKey, previous => previous && ({
+        ...previous, segment: segment.id, writable: true,
+        segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
+          item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
+      }));
       setSegmentChoice(null);
       setConfirmNewTopic(false);
       await client.invalidateQueries({ queryKey: [PAGE, 'conversation', agentId] });
@@ -418,7 +431,7 @@ function AgentConversation() {
 
   const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
-    onAttachFile={writable && !archived ? file => live.addAttachment(file, activeLeadId) : undefined}
+    onAttachFile={writable && !archived ? file => live.addAttachment(file, activeLeadId, shownSegment) : undefined}
     onClose={closeCompanion} />;
 
   return (
@@ -486,7 +499,7 @@ function AgentConversation() {
         ) : null}
 
         {/* Editorial Scrollable Transcript (`max-w-[960px]`) */}
-        <PageScroll follow opens="latest" resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
+        <PageScroll follow opens="latest" output={scrollOutput} resetKey={`${agentId}:${activeLeadId ?? 'root'}:${shownSegment ?? ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-[960px] px-3 pt-5 pb-8 sm:px-5">
             {problem ? (
               <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
@@ -532,7 +545,7 @@ function AgentConversation() {
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
                 <span>{t('v1.chat.readOnlyNotice')}</span>
                 <SegmentSelect agentId={agentId} legacyCount={meta.data.legacy} segments={meta.data.segments} currentSegmentId={shownSegment}
-                  onSelectSegment={segment => setSegmentChoice({ lead: activeLeadId, segment })} />
+                  onSelectSegment={segment => setSegmentChoice({ agentId, lead: activeLeadId, segment })} />
               </div>
             ) : null}
 
@@ -658,17 +671,27 @@ function AgentConversation() {
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
-              onSelectSegment={(seg) => setSegmentChoice({ lead: activeLeadId, segment: seg })}
+              onSelectSegment={(seg) => setSegmentChoice({ agentId, lead: activeLeadId, segment: seg })}
               onRequestNewTopic={() => setConfirmNewTopic(true)}
               onToggleSideAsk={() => setSideAskOpen((prev) => !prev)}
             />
           </>
+        ) : focused && (draft || attachments.length || references.length || quotes.length) ? (
+          <details className="max-h-[34dvh] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] px-4 py-2 text-xs">
+            <summary className="cursor-pointer">{t('v1.chat.historicalDraft')}</summary>
+            <p className="my-2 whitespace-pre-wrap break-words">{draft}</p>
+            {references.map(item => <p key={composerReferenceKey(item)}>{composerReferenceDisplayName(item)}</p>)}
+            {quotes.map(item => <blockquote key={item.id}>{item.excerpt} {item.reply}</blockquote>)}
+            <AttachmentPreviewGroup projectId={agentId} files={attachments} draft>
+              {attachments.map(file => <ChatAttachment key={file.id} projectId={agentId} file={file} draft />)}
+            </AttachmentPreviewGroup>
+          </details>
         ) : null}
       </div>
 
       {/* On-Demand Task Inspector (when clicking a receipt card or companion workline) OR 340px Companion Rail */}
       {selectedTaskId ? (
-        <TaskDetailPane key={selectedTaskId} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId} sheet={!canFitInspector}
+        <TaskDetailPane key={selectedTaskId} taskId={selectedTaskId} projectId={agentId} leadId={activeLeadId ?? undefined} sheet={!canFitInspector}
           taskSummary={liveTasks.get(selectedTaskId)} accountsPage={accountsPage}
           width={effectiveInspectorW} maximized={inspectorMax}
           onToggleMaximize={() => setInspectorMax(previous => !previous)} onClose={() => selectTask(null)} />
@@ -680,7 +703,7 @@ function AgentConversation() {
         </>
       ) : (
         <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>
-          <SheetContent title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => { e.preventDefault(); toggleRef.current?.focus(); }}>
+          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => { e.preventDefault(); toggleRef.current?.focus(); }}>
             <div id="chat-companion" className="h-full">{companion}</div>
           </SheetContent>
         </Sheet>

@@ -22,6 +22,7 @@ import { V1Shell } from './shell.tsx';
 const chunks = {
   chat: () => import('./chat/index.tsx'),
   work: () => import('./work/index.tsx'),
+  schedule: () => import('./schedule/global.tsx'),
   inbox: () => import('./inbox/index.tsx'),
   wiki: () => import('./wiki/index.tsx'),
   skills: () => import('./wiki/skills-page.tsx'),
@@ -31,6 +32,8 @@ const chunks = {
   settings: () => import('./project-settings/index.tsx'),
 };
 const V1ChatPage = lazy(chunks.chat);
+const GlobalSchedulePage = lazy(async () => ({ default: (await chunks.schedule()).GlobalSchedulePage }));
+const AgentSchedulePage = lazy(async () => ({ default: (await import('./schedule/agent.tsx')).AgentSchedulePage }));
 const V1WorkPage = lazy(chunks.work);
 const V1InboxPage = lazy(chunks.inbox);
 const V1WikiPage = lazy(chunks.wiki);
@@ -66,8 +69,8 @@ function prefetchRoute(client: QueryClient, href: string): void {
   if (task) void client.prefetchQuery(taskQuery(task));
 }
 
-const VALID_AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
-const VALID_GLOBAL_TOP = new Set(['dispatch', 'inbox', 'wiki', 'skills', 'compute', 'system']);
+const VALID_AGENT_TABS = new Set(['chat', 'work', 'schedule', 'files', 'wiki', 'settings']);
+const VALID_GLOBAL_TOP = new Set(['dispatch', 'inbox', 'schedule', 'wiki', 'skills', 'compute', 'system']);
 
 function LazySlot({ children }: { children: ReactNode }) {
   const { t } = useI18n();
@@ -99,7 +102,7 @@ function mapLegacyProjectTarget(id: string, rawSubpath: string, existingSearch: 
     return `/agents/${encodeURIComponent(id)}/wiki${existingSearch}`;
   }
   if (firstSegment === 'triggers') {
-    return `/agents/${encodeURIComponent(id)}/settings${mergeSearch(existingSearch, { section: 'triggers' })}`;
+    return `/agents/${encodeURIComponent(id)}/schedule${existingSearch}`;
   }
   const targetTab = VALID_AGENT_TABS.has(firstSegment) ? firstSegment : 'chat';
   return `/agents/${encodeURIComponent(id)}/${targetTab}${existingSearch}`;
@@ -241,6 +244,21 @@ function LegacyV1PrefixRedirect() {
   return <Navigate replace to={`/dispatch${location.search}`} />;
 }
 
+function AgentScheduleRoute() {
+  const { id = '' } = useParams();
+  return <LazySlot><AgentSchedulePage projectId={id} /></LazySlot>;
+}
+
+function AgentSettingsRoute() {
+  const { id = '' } = useParams();
+  const params = new URLSearchParams(useLocation().search);
+  if (params.get('section') === 'triggers') {
+    params.delete('section');
+    return <Navigate replace to={{ pathname: '/agents/' + encodeURIComponent(id) + '/schedule', search: params.toString() }} />;
+  }
+  return <LazySlot><V1ProjectSettingsPage /></LazySlot>;
+}
+
 function AgentChatRedirect() {
   const { id = '' } = useParams();
   return <PreserveSearchRedirect to={`/agents/${encodeURIComponent(id)}/chat`} />;
@@ -274,6 +292,7 @@ export default function V1Routes() {
 
         {/* Canonical v1.0 global routes */}
         <Route path="dispatch" element={<V1DispatchPage />} />
+        <Route path="schedule" element={<LazySlot><GlobalSchedulePage /></LazySlot>} />
         <Route path="inbox" element={<LazySlot><V1InboxPage /></LazySlot>} />
         <Route path="wiki" element={<GlobalWikiRoute />} />
         <Route path="compute" element={<LazySlot><ComputeRoute /></LazySlot>} />
@@ -284,9 +303,10 @@ export default function V1Routes() {
           <Route index element={<AgentChatRedirect />} />
           <Route path="chat" element={<LazySlot><V1ChatPage /></LazySlot>} />
           <Route path="work" element={<LazySlot><V1WorkPage /></LazySlot>} />
+          <Route path="schedule" element={<AgentScheduleRoute />} />
           <Route path="files" element={<V1ProjectFilesPage />} />
           <Route path="wiki" element={<LazySlot><V1ProjectWikiRoomPage /></LazySlot>} />
-          <Route path="settings" element={<LazySlot><V1ProjectSettingsPage /></LazySlot>} />
+          <Route path="settings" element={<AgentSettingsRoute />} />
           <Route path="*" element={<AgentChatRedirect />} />
         </Route>
 

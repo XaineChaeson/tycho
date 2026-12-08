@@ -30,9 +30,9 @@ test('the palette offers the host skills directory and opens one on the skills p
   await screen.findByRole('heading', { level: 1, name: '派发态势' });
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
-  expect(within(palette).queryByText('技能')).toBeNull();
+  expect(within(palette).getByRole('option', { name: /^技能$/ })).toBeVisible();
   await user.type(within(palette).getByRole('combobox'), '技能');
-  expect(await within(palette).findByText('技能')).toBeInTheDocument();
+  expect(await within(palette).findByRole('group', { name: '技能' })).toBeInTheDocument();
 
   const option = await within(palette).findByRole('option', { name: /部署到机器/ });
   expect(within(palette).getByRole('option', { name: /从库里带来的/ })).toBeInTheDocument();
@@ -148,7 +148,7 @@ test('global setting search opens the exact setting without subscribing while cl
   const dialog = await screen.findByRole('dialog', { name: '搜索或跳转' });
   await user.type(within(dialog).getByRole('combobox'), '网关');
   await user.click(await within(dialog).findByRole('option', { name: /网关端口/ }));
-  await waitFor(() => expect(window.location.hash).toBe('#/system/settings?setting=gateway.localPort'));
+  await waitFor(() => expect(window.location.hash).toBe('#/system/channels?setting=gateway.localPort'));
 });
 
 test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {
@@ -169,4 +169,14 @@ test('opening from the sidebar puts actions ahead of cold history and Escape ret
   await screen.findByRole('dialog', { name: '新建智能体' });
   await user.keyboard('{Escape}');
   await waitFor(() => expect(create).toHaveFocus());
+});
+
+test.each(['定时', '日程', '触发器', 'schedule', 'triggers'])('search %s opens the global schedule', async term => {
+  const { user } = open('#/dispatch', () => undefined);
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const palette = within(await screen.findByRole('dialog', { name: '搜索或跳转' }));
+  await user.type(palette.getByRole('combobox'), term);
+  await user.click(await palette.findByRole('option', { name: /^定时$/ }));
+  await waitFor(() => expect(window.location.hash).toBe('#/schedule'));
 });

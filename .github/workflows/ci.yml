@@ -76,7 +76,7 @@ jobs:
 
       - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console
-        run: npx playwright test e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts
+        run: npx playwright test e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts e2e/chat-mobile-scroll.spec.ts e2e/chat-topic-drafts.spec.ts e2e/execution-views.spec.ts e2e/schedule.spec.ts
 
   desktop-rust:
     name: Desktop Rust Tests

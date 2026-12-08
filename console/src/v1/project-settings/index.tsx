@@ -8,7 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link } from 'react-router';
 import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { messageOf, post, put } from '@/lib/api';
@@ -33,7 +33,6 @@ import { CategoryRename } from './category-rename';
 import { DeleteAgent } from './delete-agent';
 import { MemberSelection } from './member-selection';
 import { GroupBindings } from '../system/group-bindings';
-import { TriggerSettings } from './trigger-settings';
 
 interface SettingsDraft {
   fields?: Partial<ProjectDraft>;
@@ -61,7 +60,6 @@ function AgentSettings({agent}: {agent: Project}) {
   const {agentId, hasSubLeads, hasCodeSources} = useV1Agent();
   const {t} = useI18n();
   const client = useQueryClient();
-  const location = useLocation();
   const { data: accountsPage } = useQuery({...accountsQuery, retry:false});
   const isDirectPersonalAgent = !hasSubLeads && !hasCodeSources;
   const storageKey = 'tycho.agent.settings.' + agentId;
@@ -73,13 +71,6 @@ function AgentSettings({agent}: {agent: Project}) {
       else sessionStorage.removeItem(storageKey);
     } catch { /* The in-memory draft remains editable when browser storage is unavailable. */ }
   }, [storageKey, draft]);
-  useEffect(() => {
-    if (new URLSearchParams(location.search).get('section') === 'triggers') {
-      const region = document.getElementById('triggers');
-      region?.scrollIntoView({block:'start'});
-      region?.focus({preventScroll:true});
-    }
-  }, [location.search]);
   const [slotTier, setSlotTier] = useState<TierId>('standard');
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(() => !isDirectPersonalAgent);
   const [busy, setBusy] = useState<string | null>(null);
@@ -514,7 +505,9 @@ function AgentSettings({agent}: {agent: Project}) {
         <div className="min-w-0 divide-y divide-[var(--border-subtle)]">
           <h2 className="pb-2 text-base font-semibold">{t('w3b.agent.immediate')}</h2>
           <section className="min-w-0 py-6"><AgentLeadsSection agent={agent}/></section>
-          <div className="min-w-0 py-6"><TriggerSettings projectId={agent.id}/></div>
+          <Link to={`/agents/${encodeURIComponent(agent.id)}/schedule`} className="flex items-center justify-between gap-2 py-4 text-sm font-medium hover:underline">
+            {t('schedule.manage')} <ChevronRight aria-hidden="true" className="size-4" />
+          </Link>
           <section className="min-w-0 py-6" data-slot="v1-settings-channels">
             <h3 className="mb-3 text-sm font-semibold">{t('w3b.agent.groupBindings')}</h3>
             <GroupBindings projectId={agent.id} projectName={agent.name} />

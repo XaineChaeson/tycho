@@ -14,10 +14,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Ellipsis,
   ExternalLink,
-  List,
+  SlidersHorizontal,
   Pin,
   PinOff,
   Play,
@@ -50,18 +49,19 @@ import {
   V1ResizeHandle,
   V1SectionLabel,
   V1StatusGlyph,
-  moveTabFocus,
 } from '../primitives.tsx';
 import { useTaskHierarchy, ChildToggle } from './task-hierarchy';
-import { V1TimelinePanel } from '../timeline/index.tsx';
+import { executionView, ViewSwitch } from '../timeline/view-switch';
+import { DispatchGraph } from '../timeline/dispatch-graph';
+import { Sheet, SheetTrigger, SheetContent } from '@/components/ui/dialog';
+import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
-import { dateWindow, DateFields } from './date-window';
+import { dateWindow, DateFields, inDateWindow } from './date-window';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
-type WorkViewMode = 'list' | 'timeline';
 type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
@@ -152,7 +152,7 @@ export default function V1AgentWorkPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const rawView = params.get('view');
-  const viewMode: WorkViewMode = rawView === 'timeline' ? 'timeline' : 'list';
+  const viewMode = executionView(rawView);
   const memberFilter = params.get('lead') || 'all';
   const selectedTaskId = params.get('task') || null;
   const rawTab = params.get('tab');
@@ -174,7 +174,7 @@ export default function V1AgentWorkPage() {
     if (!selectedTaskId) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open], [role="dialog"][data-state="open"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
       const next = new URLSearchParams(params);
@@ -205,7 +205,7 @@ export default function V1AgentWorkPage() {
   }, [teamData?.leads, briefLeads]);
 
   const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
-  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, !invalidDates && (historyOpen || viewMode === 'timeline' || Boolean(search.trim()) || memberFilter !== 'all'), dateStart, dateEnd);
+  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, !invalidDates && (historyOpen || viewMode !== 'list' || Boolean(from || to || search.trim()) || memberFilter !== 'all'), dateStart, dateEnd);
   const agentTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
@@ -232,6 +232,7 @@ export default function V1AgentWorkPage() {
   const filteredTasks = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return agentTasks.filter((task) => {
+      if (viewMode !== 'timeline' && !inDateWindow(task, dateStart, dateEnd)) return false;
       if (hasSubLeads && memberFilter !== 'all') {
         if (memberFilter === 'root' && task.lead_id) return false;
         if (memberFilter !== 'root' && task.lead_id !== memberFilter) return false;
@@ -244,10 +245,11 @@ export default function V1AgentWorkPage() {
       }
       return true;
     });
-  }, [agentTasks, hasSubLeads, memberFilter, search]);
+  }, [agentTasks, hasSubLeads, memberFilter, search, dateStart, dateEnd, viewMode]);
 
   const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}|${history.tasks.length}`;
-  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, viewMode === 'list');
+  const complete = !listingError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
 
   const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
   const awake = visibleTasks.filter(task => !isSnoozed(task.id));
@@ -272,7 +274,7 @@ export default function V1AgentWorkPage() {
       next.delete('tab');
     }
     if (clearSearch) next.delete('q');
-    if (!value || (key === 'view' && value === 'list') || (key === 'lead' && value === 'all')) {
+    if (!value || (key === 'lead' && value === 'all')) {
       next.delete(key);
     } else {
       next.set(key, value);
@@ -519,37 +521,11 @@ export default function V1AgentWorkPage() {
           data-slot="v1-work-toolbar"
           className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Execution views */}
-            <div
-              role="tablist" onKeyDown={moveTabFocus}
-              aria-label={t('v1.work.viewSwitchAria')}
-              className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
-            >
-              {([
-                { id: 'list' as const, label: t('v1.work.viewList'), icon: List },
-
-                { id: 'timeline' as const, label: t('v1.work.viewTimeline'), icon: Clock },
-              ]).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab" tabIndex={viewMode === id ? 0 : -1}
-                  aria-selected={viewMode === id}
-                  onClick={() => updateParam('view', id)}
-                  className={cn(
-                    'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                    viewMode === id
-                      ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                      : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                  )}
-                >
-                  <Icon className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-
+          <ViewSwitch value={viewMode} onChange={view => updateParam('view',view)} />
+          <Sheet>
+            <SheetTrigger asChild><V1Button size="xs" variant="ghost"><SlidersHorizontal className="size-3.5" aria-hidden="true"/>{t('v1.dispatch.filterToggle')}</V1Button></SheetTrigger>
+            <SheetContent title={t('v1.dispatch.filterToggle')} className="sm:max-w-sm">
+              <div className="flex flex-col gap-4">
             {/* Agent Member Filter — ONLY shown when `hasSubLeads` */}
             {hasSubLeads ? (
               <div
@@ -602,10 +578,7 @@ export default function V1AgentWorkPage() {
                 ))}
               </div>
             ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
+            <div className="relative w-full">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
                 strokeWidth={1.65}
@@ -648,7 +621,12 @@ export default function V1AgentWorkPage() {
                 <ExternalLink className="size-3" aria-hidden="true" />
               </Link>
             ) : null}
-          </div>
+              <DateFields from={from} to={to} change={updateParam} />
+              {viewMode === 'timeline' && <PhaseLegend />}
+              <details className="text-xs"><summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary><HistoryEvidence key={agentId} projectId={agentId} /></details>
+              </div>
+            </SheetContent>
+          </Sheet>
         </div>
 
         {/* Trigger.dev non-jumping live arrival pill */}
@@ -667,25 +645,18 @@ export default function V1AgentWorkPage() {
 
         {/* Active View Body */}
         {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
-        <details className="max-h-[45%] overflow-auto border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
-          <summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary>
-          <HistoryEvidence key={agentId} projectId={agentId} />
-        </details>
-        {viewMode === 'timeline' && <div className="flex flex-wrap gap-3 border-b border-[var(--border-subtle)] px-4 py-2">
-          <DateFields from={from} to={to} change={updateParam} />
-        </div>}
         <EndedPageStatus history={history} />
         {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (
+          : !visibleTasks.length && complete && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
               <V1Button size="xs" onClick={() => updateParam('lead', 'all', true)}>{t('v1.dispatch.filterClear')}</V1Button>
             </div>
+          ) : viewMode === 'graph' ? (
+            <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="agent" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => selectTask(id)} />
           ) : viewMode === 'timeline' ? (
-          <V1TimelinePanel fromMs={dateStart} toMs={dateEnd}
+          <V1TimelinePanel scope="agent" complete={complete} fromMs={dateStart} toMs={dateEnd}
             tasks={visibleTasks}
             agentById={agentById}
-
-
             selectedTaskId={selectedTaskId}
             onSelectTask={(taskId, runId) => {
               const next = new URLSearchParams(params);
@@ -696,7 +667,7 @@ export default function V1AgentWorkPage() {
           />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-            {!visibleTasks.length && !history.query.isFetching && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
+            {!visibleTasks.length && complete && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
               const items = groups[group];
               if (!items.length && group !== 'history') return null;

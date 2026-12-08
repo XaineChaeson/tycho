@@ -13,7 +13,7 @@ import { projectsQuery } from '@/lib/queries';
 import type { Project, ProjectLeadBrief } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Badge, V1Button, V1Empty } from './primitives.tsx';
-import { useV1MobileNav } from './shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from './shell.tsx';
 
 export type AgentTopologyMode = 'direct' | 'orchestrated';
 
@@ -95,6 +95,7 @@ export function V1AgentWorkspace() {
   const tabs = [
     { to: `/agents/${encodedId}/chat`, search: leadSearch, label: t('v1.project.tabChat') },
     { to: `/agents/${encodedId}/work`, search: leadSearch, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
+    { to: `/agents/${encodedId}/schedule`, label: t('v1.shell.navSchedule') },
     { to: `/agents/${encodedId}/files`, label: t('v1.project.tabFiles') },
     { to: `/agents/${encodedId}/wiki`, label: t('v1.project.tabWiki') },
     { to: `/agents/${encodedId}/settings`, label: t('v1.project.tabSettings') },
@@ -124,6 +125,7 @@ export function V1AgentWorkspace() {
         >
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
+        <MobileQuotaButton />
 
         <div className="hidden min-w-0 max-w-[28%] items-center gap-2 sm:flex">
           <ProjectMark name={agent?.name ?? '·'} className="size-4 rounded-[4px] text-[10px]" />
@@ -153,14 +155,14 @@ export function V1AgentWorkspace() {
               to={{ pathname: tab.to, search: tab.search }}
               data-v1-agent-tab=""
               className={cn(
-                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1.5 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
+                'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
                 'text-[var(--fg-secondary)] transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]',
                 'aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
               )}
             >
               <span>{tab.label}</span>
               {tab.count ? (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none text-[var(--state-waiting)] tabular-nums">
+                <span className="hidden sm:inline-flex h-4 min-w-4 items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none text-[var(--state-waiting)] tabular-nums">
                   {tab.count}
                 </span>
               ) : null}

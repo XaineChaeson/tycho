@@ -138,7 +138,7 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     [`/#/v1/projects/${stage.demo.tyAgentId}/work?lead=${stage.demo.tyFrontendLeadId}`, new RegExp(`#/agents/${stage.demo.tyAgentId}/work\\?lead=${stage.demo.tyFrontendLeadId}$`)],
     [`/#/projects/${stage.project}`, new RegExp(`#/agents/${stage.project}/chat$`)],
     [`/#/projects/${stage.project}/collaboration`, new RegExp(`#/agents/${stage.project}/wiki$`)],
-    [`/#/projects/${stage.project}/triggers`, new RegExp(`#/agents/${stage.project}/settings\\?section=triggers$`)],
+    [`/#/projects/${stage.project}/triggers`, new RegExp(`#/agents/${stage.project}/schedule$`)],
     [`/#/task/${stage.reported}?run=1`, new RegExp(`#/dispatch\\?run=1&task=${stage.reported}$`)],
     [`/#/work/${stage.work}`, new RegExp(`#/dispatch\\?task=${stage.work}$`)],
     ['/#/decisions', /#\/inbox$/],

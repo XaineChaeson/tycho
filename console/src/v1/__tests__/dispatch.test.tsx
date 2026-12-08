@@ -59,7 +59,7 @@ test('quota matrix starts collapsed as a single-row ribbon, inspector starts clo
     makeTask('t-2', '核对文件分页接口', 'queued'),
   ];
 
-  const { user, reads } = open('#/v1/dispatch', (call) => {
+  const { user, reads } = open('#/v1/dispatch?view=list', (call) => {
     if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') return { tasks, children: [] };
     if (call.path === '/api/accounts') {
@@ -135,6 +135,8 @@ test('quota matrix starts collapsed as a single-row ribbon, inspector starts clo
   await user.click(screen.getByRole('button', { name: '展开或收起筛选栏' }));
   expect(screen.getByRole('combobox', { name: '全部智能体' })).toBeInTheDocument();
 
+  await user.keyboard('{Escape}');
+
   // Simulate SSE `changed`: existing task t-2 transitions to running, and a brand-new task t-3 arrives.
   tasks = [
     makeTask('t-3', '刚到达的紧急巡检', 'running'),
@@ -156,7 +158,7 @@ test('quota matrix starts collapsed as a single-row ribbon, inspector starts clo
 });
 
 test('selecting a task opens on-demand inspector with dispatch-diagnostics, hides ULIDs, and gates actions behind native <dialog>', async () => {
-  const { user, calls, reads } = open('#/v1/dispatch', (call) => {
+  const { user, calls, reads } = open('#/v1/dispatch?view=list', (call) => {
     if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
       return {
@@ -309,7 +311,7 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
 });
 
 test('the list expands a parent in place to reveal its children', async () => {
-  const { user } = open('#/v1/dispatch', (call) => {
+  const { user } = open('#/v1/dispatch?view=list', (call) => {
     if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
       return {
@@ -332,7 +334,7 @@ test('the list expands a parent in place to reveal its children', async () => {
 });
 
 test('dispatch surfaces Wave 2E breaker_open diagnostics callout, paused agent badge, and outbox unknown anomaly link', async () => {
-  const { user } = open('#/v1/dispatch', (call) => {
+  const { user } = open('#/v1/dispatch?view=list', (call) => {
     if (call.path === '/api/projects') {
       return { projects: [{ ...agent('p1', '告警值守团队'), paused_at: '2026-12-08T00:00:00Z' }] };
     }
@@ -472,17 +474,19 @@ test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pool
 
 test('past date window is shared by list and timeline and global pause keeps running work', async () => {
   let paused = false;
-  const { user, calls } = open('#/dispatch?from=2020-05-01&to=2020-05-12', call => {
+  const { user, calls } = open('#/dispatch?view=list&from=2020-05-01&to=2020-05-12', call => {
     if (call.path === '/api/state') return { ...IDLE_STATE, dispatch: {...IDLE_STATE.dispatch, paused} };
     if (call.path === '/api/pause') { paused = !!(call.body as {paused:boolean}).paused; return {}; }
     if (call.path === '/api/projects') return { projects: [agent('p1','研究')] };
     if (call.path === '/api/tasks?top=1') return { tasks:[makeTask('new','本周任务','running')], children:[] };
     if (call.path.startsWith('/api/tasks/ended?')) return { works:[makeTask('old','历史核查','done',{created_at:'2020-05-03',updated_at:'2020-05-04',run_spans:[{id:'old-run',state:'ended',started_at:'2020-05-03',ended_at:'2020-05-04'}]})], children:[], next:null,total:1 };
   });
+  await user.click(await screen.findByRole('button',{name:'展开或收起筛选栏'}));
   expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
+  await user.keyboard('{Escape}');
   expect(await screen.findByText('历史核查')).toBeVisible();
   expect(screen.queryByText('本周任务')).toBeNull();
-  await user.click(screen.getByRole('tab',{name:'时间线'}));
+  await user.click(screen.getByRole('tab',{name:'泳道时间线'}));
   expect(await screen.findByText('历史核查')).toBeVisible();
   await user.click(screen.getByRole('button',{name:'暂停全站派发'}));
   expect(calls).toContainEqual({ path:'/api/pause',method:'POST',body:{paused:true} });
@@ -491,14 +495,17 @@ test('past date window is shared by list and timeline and global pause keeps run
 });
 
 test('opening a dated bookmark in an already-mounted dispatch page reveals the selected dates', async () => {
-  open('#/dispatch');
+  const {user} = open('#/dispatch');
   await screen.findByRole('heading', {name:'派发态势'});
   await act(async () => { window.location.hash = '#/dispatch?from=2020-05-01&to=2020-05-12'; });
+  await user.click(await screen.findByRole('button',{name:'展开或收起筛选栏'}));
   expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
+  await user.keyboard('{Escape}');
 });
 
 test('dispatch keyword follows editable bookmarks and can be cleared', async () => {
   const {user} = open('#/dispatch?q=初稿');
+  await user.click(await screen.findByRole('button',{name:'展开或收起筛选栏'}));
   const search = await screen.findByDisplayValue('初稿');
   await user.clear(search);
   await user.type(search,'all');

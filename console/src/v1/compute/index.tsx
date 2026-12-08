@@ -8,7 +8,7 @@ import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
@@ -53,6 +53,7 @@ export default function V1ComputePage() {
         >
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
+        <MobileQuotaButton />
 
         <h1 className="sr-only sm:not-sr-only sm:flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
           {t('v1.shell.navCompute')}

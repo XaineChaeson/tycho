@@ -15,11 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { PageScroll } from '@/components/page-scroll';
 import { Link, useSearchParams } from 'react-router';
-import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { runStateLabel, taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
 import { DispatchForm, QueuedInputCard } from './task-inputs';
-import { taskControls } from './task-presentation';
+import { taskControls, taskExecutionLabel } from './task-presentation';
 import { TaskBrief } from './task-brief';
 import { RunDelivery } from './run-delivery';
 import { TaskFeedbackPanel } from '@/components/task-feedback';
@@ -38,6 +39,7 @@ import type { AccountsAndMachines, Project, ReportContent, Run, Task } from '@/l
 import { cn } from '@/lib/utils';
 import { V1DiffPanel, type V1CheckpointCommit } from './diff/index.tsx';
 import {
+  formatElapsedCompact,
   isBareUlid,
   moveTabFocus,
   humanizeDisplayPath,
@@ -276,12 +278,6 @@ function Detail({
   const streamProblem = readSteps ? streams.history(activeRun.id) || streams.status : null;
   const site = useMemo(() => projectSite(events, activeRun?.state === 'ended'), [events, activeRun?.state]);
   const [quote, setQuote] = useState('');
-  const streamBox = useRef<HTMLDivElement>(null);
-  const followEnd = useRef(true);
-  useEffect(() => {
-    const box = streamBox.current;
-    if (box && followEnd.current && activeRun && activeRun.state !== 'ended') box.scrollTop = box.scrollHeight;
-  }, [events.length, activeRun?.id, activeTab]);
   const diagSummary = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
   const checkpointCommits = useMemo(() => extractCheckpointCommits(runs), [runs]);
 
@@ -441,6 +437,12 @@ function Detail({
             </V1Button>
           </div>
         </header>
+        {activeRun && task && (
+          <p data-slot="v1-run-identity" className="flex-none break-words border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs tabular-nums text-[var(--fg-secondary)]">
+            {[taskExecutionLabel(task, activeRun), activeRun.state === 'ended' && !activeRun.ended_at ? null :
+              formatElapsedCompact(activeRun.started_at ?? activeRun.created_at, activeRun.ended_at), runStateLabel(activeRun.state, locale)].filter(Boolean).join(' · ')}
+          </p>
+        )}
 
         {/* Tabs + Run switcher + Write Actions */}
         <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5">
@@ -694,10 +696,8 @@ function Detail({
         ) : (
           /* Live Stream Tab */
           <div className="flex min-h-0 flex-1 flex-col overflow-clip">
-            <div ref={streamBox} onScroll={e => {
-              const box = e.currentTarget;
-              followEnd.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32;
-            }} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto [scrollbar-gutter:stable] p-5">
+            <PageScroll resetKey={activeRun?.id ?? taskId} follow={!!activeRun} opens={activeRun?.state === 'ended' ? 'head' : 'latest'}
+              output={events.length} className="[scrollbar-gutter:stable]" contentClassName="flex flex-col gap-5 p-5">
               {task ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
                   <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
@@ -784,7 +784,7 @@ function Detail({
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
                 )}
               </section>}
-            </div>
+            </PageScroll>
 
             {/* Follow-up / rework note footer */}
             {task ? (

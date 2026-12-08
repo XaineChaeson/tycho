@@ -10,7 +10,7 @@ import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
-import { useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';
@@ -304,6 +304,7 @@ export default function V1WikiPage() {
           >
             <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
           </button>
+        <MobileQuotaButton />
           <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {t('v1b3.wiki.title')}
           </h1>

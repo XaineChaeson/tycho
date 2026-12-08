@@ -116,8 +116,8 @@ test('both execution phases link to the observed run without loading automation'
 });
 test('legacy automation bookmark edits only that agent, copies a rule and toggles through enabled', async () => {
   const { user, calls } = openSurface('#/projects/p1/triggers');
-  const section = within(await screen.findByRole('region', {name:'自动化与触发器'}));
-  await section.findByText('每日巡检');
+  const section = within(await screen.findByRole('region', {name:'定时'}));
+  await section.findByRole('heading',{name:'每日巡检'});
   await user.click(section.getByRole('button',{name:'停用'}));
   await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/triggers/trig-on/enabled',body:{enabled:false}}));
   await user.click(section.getByRole('button', { name: '复制为草稿' }));

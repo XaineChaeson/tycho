@@ -104,7 +104,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
       await page.keyboard.press('Escape');
       await expect(sheet).toHaveCount(0);
       await expect(receipt).toBeFocused();
-      for (const label of ['工作线', '文件与产物', '记忆', '设置', '对话']) {
+      for (const label of ['线程', '定时', '文件', '记忆', '设置', '对话']) {
         const tab = page.locator('[data-v1-agent-tab]').getByText(label, { exact: true });
         await tab.scrollIntoViewIfNeeded();
         await insideViewport(tab);
@@ -127,7 +127,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
 
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`/#/agents/${historyId}/work?task=${reportId}`);
+    await page.goto(`/#/agents/${historyId}/work?view=list&task=${reportId}`);
     const history = page.locator('[data-slot="v1-work-history"]');
     await expect(history.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
     await expect(history.locator('[data-slot="v1-work-row"]')).toHaveCount(0);

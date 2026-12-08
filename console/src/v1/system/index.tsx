@@ -2,7 +2,7 @@ import { Menu as MenuIcon } from 'lucide-react';
 import { NavLink, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
 import { SystemChannelsTab } from './channels-tab.tsx';
 import { SystemHealthTab } from './health-tab.tsx';
 import { SystemSettingsTab } from './settings-tab.tsx';
@@ -42,6 +42,7 @@ export default function V1SystemPage() {
         >
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
+        <MobileQuotaButton />
 
         <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
           {t('v1.shell.navSystem')}

@@ -1,7 +1,7 @@
 // Compact multi-account quota chip for the Shell footer, with an upward popover showing
 // per-account status, 5h/7d remaining bars, reset countdowns, and 1-click refresh.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronUp, RefreshCw } from 'lucide-react';
+import { ChevronUp, Gauge, RefreshCw } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { t as translate } from '@shared/i18n.ts';
@@ -712,7 +712,7 @@ export function selectPillQuota(item: QuotaLoginItem): { remaining: number; wind
   return null;
 }
 
-export function AccountQuotaPopover({ className, container, onNavigate }: { className?: string; container?: HTMLElement | null; onNavigate?: () => void }) {
+export function AccountQuotaPopover({ className, container, onNavigate, compact = false }: { compact?: boolean; className?: string; container?: HTMLElement | null; onNavigate?: () => void }) {
   const { t, locale } = useI18n();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -820,20 +820,23 @@ export function AccountQuotaPopover({ className, container, onNavigate }: { clas
               : summary.hasLow
                 ? 'border-waiting-border bg-waiting-soft/75 text-waiting-foreground hover:bg-waiting-soft'
                 : 'border-border/80 bg-raised/75 text-muted-foreground hover:bg-hover hover:text-foreground',
+            compact && 'size-7 w-7 flex-none justify-center border-0 bg-transparent p-0',
             className,
           )}
         >
+          {compact ? <Gauge aria-hidden="true" className="size-4" /> : <>
           <Dot tone={dotTone} pulse={false} className="size-1.5" />
           <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{triggerText}</span>
           <ChevronUp
             aria-hidden="true"
             className={cn('size-3 flex-none text-faint transition-transform duration-150 motion-reduce:transition-none', open && 'rotate-180')}
           />
+          </>}
         </button>
       </PopoverTrigger>
       <PopoverContent
         container={container}
-        side="top"
+        side={compact ? "bottom" : "top"}
         align="start"
         sideOffset={8}
         aria-label={t('acct.quota.popoverTitle')}
