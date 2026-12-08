@@ -33,6 +33,7 @@ import {
   readReleaseIntent,
   readReleaseResult,
   writeReleaseIntent,
+  writeReleaseResult,
   type ReleaseIntent,
   type ReleaseResult,
 } from './releases.ts';
@@ -359,15 +360,19 @@ export async function createPreUpgradeLedgerBackup(dataDir: string, currentVersi
   const safeVersion = currentVersion.replace(/[^0-9A-Za-z._-]/g, '_');
   const target = join(backupsDir, `ledger-pre-upgrade-${stamp}-v${safeVersion}.db`);
   const partial = `${target}.partial`;
-  const source = new DatabaseSync(sourcePath, { readOnly: true });
   try {
-    await backup(source, partial, { rate: 2 ** 31 - 1 });
+    const source = new DatabaseSync(sourcePath, { readOnly: true });
+    try {
+      await backup(source, partial, { rate: 2 ** 31 - 1 });
+    } finally {
+      source.close();
+    }
+    verifySnapshot(partial);
+    await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
+    renameSync(partial, target);
   } finally {
-    source.close();
+    rmSync(partial, { force: true });
   }
-  verifySnapshot(partial);
-  await backupSnapshotObjects({ ledgerFile: partial, from: dataDir, to: backupsDir });
-  renameSync(partial, target);
   // Keep only the most recent pre-upgrade safety snapshots.
   try {
     const entries = readdirSync(backupsDir)
@@ -393,7 +398,6 @@ export interface HostUpdateOptions {
   githubToken?: () => string | null;
   startUpgrade: UpgradeStarter;
   isUpgrading?: () => boolean;
-  setUpgrading?: (active: boolean) => void;
   autostartCheck?: () => { managed: boolean; why?: string };
   inspectTarball?: (tarFile: string) => TarballPackageManifest;
   runBackup?: () => Promise<string | null>;
@@ -632,7 +636,6 @@ export function createHostUpdateService(options: HostUpdateOptions) {
     }
 
     localLaunching = true;
-    options.setUpgrading?.(true);
     let started = false;
     try {
       if (latest === null) {
@@ -700,16 +703,24 @@ export function createHostUpdateService(options: HostUpdateOptions) {
         file: pkg.file,
       });
 
-      const trouble = options.startUpgrade({
-        launcher,
-        packageFile: pkg.file,
-        version: target.version,
-        sha256: pkg.sha256,
-        dataDir: options.dataDir,
-        ...(input.allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
-      });
-      if (trouble !== null) {
-        throw new Error(`没能启动升级命令（${trouble}）：可在终端运行 tycho update --from ${pkg.file}`);
+      try {
+        const trouble = options.startUpgrade({
+          launcher,
+          packageFile: pkg.file,
+          version: target.version,
+          sha256: pkg.sha256,
+          dataDir: options.dataDir,
+          ...(input.allowLedgerMigration === true ? { allowLedgerMigration: true } : {}),
+        });
+        if (trouble !== null) {
+          throw new Error(`没能启动升级命令（${trouble}）：可在终端运行 tycho update --from ${pkg.file}`);
+        }
+      } catch (err) {
+        writeReleaseResult(options.dataDir, {
+          at: new Date().toISOString(), from: currentVersion, to: target.version,
+          ok: false, verified: false, rolled_back: false, in_use: currentVersion, lines: [String(err)],
+        });
+        throw err;
       }
       started = true;
       log(`开始一键升级主机：v${currentVersion} → v${target.version}（包 ${pkg.file}）`);
@@ -723,7 +734,6 @@ export function createHostUpdateService(options: HostUpdateOptions) {
     } finally {
       if (!started) {
         localLaunching = false;
-        options.setUpgrading?.(false);
       }
     }
   }
@@ -890,6 +900,7 @@ export function createHostUpdateService(options: HostUpdateOptions) {
 
   return {
     status,
+    isUpgrading: isUpgradingNow,
     checkNow,
     applyUpdate,
     desktopLatestManifest,

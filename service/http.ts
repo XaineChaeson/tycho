@@ -2031,7 +2031,7 @@ export function createHttp(options: HttpOptions) {
 
   // A start that was never confirmed can still arrive, whatever the Run is called now.
   function launchingRuns() {
-    const licensed = ledger.listActiveRuns().filter((run) => run.state === 'launching' || unknownFrom(run) === 'launching');
+    const licensed = ledger.listActiveRunsMeta().filter((run) => run.state === 'launching' || unknownFrom(run) === 'launching');
     return licensed.map((run) => ({
       id: run.id,
       task_id: run.task_id,
@@ -2060,7 +2060,7 @@ export function createHttp(options: HttpOptions) {
         return { id, task_id, task_title: ledger.getTask(task_id).title, host, state, exit_kind };
       }),
       // The name captured when each missing login ran; a later namesake is a different login.
-      missing_logins: [...new Set(ledger.listActiveRuns().filter(loginMissing).map((run) => run.login_name))],
+      missing_logins: [...new Set(ledger.listActiveRunsMeta().filter(loginMissing).map((run) => run.login_name))],
       missing_credentials: options.accounts.list().filter(({ credential }) => credential === 'missing').map(({ id, name }) => ({ id, name })),
       orphan_runs: options.orphans?.() ?? [],
     };

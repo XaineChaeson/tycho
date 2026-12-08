@@ -6,7 +6,7 @@ const RECONCILE_MS = 60_000;
 type State = { id: string; state: string };
 
 export function createStreamState(
-  ledger: Pick<Ledger, 'listTaskStates' | 'runStates'>,
+  ledger: Pick<Ledger, 'listTaskStates' | 'runStates' | 'dispatchConditions'>,
   subscriptions: Map<string, { stop(): void }>,
   publish: (row: State) => void,
 ) {
@@ -27,13 +27,13 @@ export function createStreamState(
       baseline = false;
     },
     changed(news: CommitNews) {
-      if (news.actions.includes('project.delete')) full = true;
       for (const id of news.taskIds ?? []) dirtyTasks.add(id);
       for (const id of news.runIds ?? []) if (subscriptions.has(id)) dirtyRuns.add(id);
     },
     tick(now: number) {
       if (now >= reconcileAt) full = true;
       if (!full && !dirtyTasks.size && !dirtyRuns.size) return;
+      if (full && ledger.dispatchConditions().paused === null) return;
       const runs = full ? [...subscriptions.keys()] : [...dirtyRuns];
       if (runs.length) {
         const live = new Set(ledger.runStates(runs).filter(row => row.state !== 'ended').map(row => row.id));

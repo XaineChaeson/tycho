@@ -290,9 +290,50 @@ test('idle stream ticks read zero SQL at fixed subscriptions as history grows an
   assert.equal(subs.size, 0);
 });
 
+test('a force stop retires a subscribed run on the next tick even if project deletion does not follow', (t) => {
+  const f = fixture(t);
+  const { run, task } = f.runningRun();
+  const queued = f.queuedTask();
+  const subs = new Map([[run.id, { stop() {} }]]);
+  const events: { id: string; state: string }[] = [];
+  const state = createStreamState(f.ledger, subs, row => events.push(row));
+  t.after(f.ledger.onChange(news => state.changed(news)));
+  state.tick(0);
+  f.ledger.forceEndProjectRuns(f.projectId, 'stop', USER);
+  state.tick(1000);
+  assert.deepEqual(events.map(row => row.id).sort(), [task.id, queued.id].sort());
+  assert.ok(events.every(row => row.state === 'abandoned'));
+  assert.equal(subs.size, 0);
+});
+
+test('the orphan card and review preserve their different historical executor values', (t) => {
+  const f = fixture(t);
+  const binding = JSON.stringify({ task_id: 'product', run_id: 'product-round' });
+  const cases = [
+    { snapshot: { login: { executor: 'nested' } }, card: null, review: 'nested' },
+    { snapshot: { executor: '', login: { executor: 'nested' } }, card: null, review: '' },
+    { snapshot: { executor: 17, login: { executor: 'fallback' } }, card: null, review: 'fallback' },
+    { snapshot: { executor: { old: 1 } }, card: '{"old":1}', review: undefined },
+    { snapshot: { executor: 'top', login: { executor: 'nested' } }, card: 'top', review: 'top' },
+  ];
+  const ids: string[] = [];
+  for (const row of cases) {
+    const { task, run } = f.runningRun();
+    f.force('UPDATE task SET review_of_json = ? WHERE id = ?', binding, task.id);
+    f.force('UPDATE run SET login_id = NULL, snapshot_json = ? WHERE id = ?', JSON.stringify(row.snapshot), run.id);
+    ids.push(run.id);
+  }
+  const cards = f.ledger.runExecutorsOf(ids);
+  assert.deepEqual(ids.map(id => cards.get(id)), cases.map(row => row.card));
+  assert.deepEqual(f.ledger.spreadExecutorsOf({ id: 'new-review', review_of_json: binding }),
+    cases.flatMap(row => row.review === undefined ? [] : [row.review]));
+});
+
 test('review dispatch looks up bound runs by task and never reads their snapshots', (t) => {
   const f = fixture(t);
   const binding = JSON.stringify({ task_id: 'product', run_id: 'product-round' });
+  const unrelated = f.newTask();
+  f.force('UPDATE task SET review_of_json = ? WHERE id = ?', '{broken', unrelated.id);
   const sql: string[] = [];
   const orig = Db.prototype.all;
   t.mock.method(Db.prototype, 'all', function (this: Db, query: string, ...params: string[]) {
@@ -305,6 +346,7 @@ test('review dispatch looks up bound runs by task and never reads their snapshot
     // The projection is satisfied from the materialized index expression.
     assert.ok(query.includes('run_by_task_executor_views'));
     const plan = explainDetails(f.peek, query, ...Array<string>(query.split('?').length - 1).fill('x'));
+    assert.match(plan.join(' '), /SEARCH review USING INDEX task_review_binding/);
     assert.match(plan.join(' '), /SEARCH run USING COVERING INDEX run_by_task_executor_views/);
   }
 });

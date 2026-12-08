@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Snapshot, SnapshotProjectFile } from '../runner/snapshot.ts';
 import { prepareOwnerOnlyDirectory } from './secrets.ts';
@@ -12,7 +12,7 @@ function objectPath(root: string, digest: unknown): string {
   return join(objectDir(root), digest);
 }
 
-export function readSnapshotObject(root: string, digest: unknown): Buffer {
+function readSnapshotObject(root: string, digest: unknown): Buffer {
   const path = objectPath(root, digest);
   if (!lstatSync(objectDir(root)).isDirectory() || !lstatSync(path).isFile()) throw new Error('冻结附件不是普通文件');
   const bytes = readFileSync(path);
@@ -29,41 +29,55 @@ function syncDirectory(dir: string): void {
 // The ledger can commit only after the object and its directory entry are durable.
 // Atomic rename also works on backup volumes without hardlinks. Concurrent publishers
 // of one digest can only replace a file with the same bytes.
-export function storeSnapshotObject(root: string, digest: string, bytes: Buffer): void {
-  const path = objectPath(root, digest);
+export function snapshotObjectWriter(root: string) {
   const dir = objectDir(root);
-  if (!existsSync(dir)) {
-    prepareOwnerOnlyDirectory(dir);
-    syncDirectory(root);
+  let privateDirectory = false;
+  function put(digest: string, bytes: Buffer): void {
+    const path = objectPath(root, digest);
+    const current = lstatSync(dir, { throwIfNoEntry: false });
+    if (current && !current.isDirectory()) throw new Error('冻结附件对象目录无效');
+    if (!current || !privateDirectory) {
+      prepareOwnerOnlyDirectory(dir);
+      if (!current) syncDirectory(root);
+      privateDirectory = true;
+    }
+    const stored = lstatSync(path, { throwIfNoEntry: false });
+    if (stored) {
+      if (!stored.isFile()) throw new Error('冻结附件不是普通文件');
+      if (stored.size === bytes.length && readFileSync(path).equals(bytes)) {
+        if (process.platform !== 'win32' && (stored.mode & 0o777) !== 0o600) chmodSync(path, 0o600);
+        return;
+      }
+      // The caller has verified the replacement, so restore can repair damaged local bytes.
+    }
+    const draft = join(dir, randomUUID() + '.partial');
+    try {
+      writeFileSync(draft, bytes, { mode: 0o600, flag: 'wx', flush: true });
+      renameSync(draft, path);
+      syncDirectory(dir);
+    } finally {
+      rmSync(draft, { force: true });
+    }
   }
-  if (!lstatSync(dir).isDirectory()) throw new Error('冻结附件对象目录无效');
-  const stored = lstatSync(path, { throwIfNoEntry: false });
-  if (stored) {
-    if (!stored.isFile()) throw new Error('冻结附件不是普通文件');
-    if (stored.size === bytes.length && readFileSync(path).equals(bytes)) return;
-    // The caller has verified the replacement, so restore can repair damaged local bytes.
-  }
-  const draft = join(dir, randomUUID() + '.partial');
-  try {
-    writeFileSync(draft, bytes, { mode: 0o600, flag: 'wx', flush: true });
-    renameSync(draft, path);
-    syncDirectory(dir);
-  } finally {
-    rmSync(draft, { force: true });
-  }
-}
 
-export function freezeSnapshotAttachments(root: string, snapshot: Record<string, unknown>): Record<string, unknown> {
-  if (!Array.isArray(snapshot.project_files)) return snapshot;
-  const project_files = snapshot.project_files.map((file: SnapshotProjectFile) => {
-    const { text, ...metadata } = file;
-    if (typeof text !== 'string') throw new Error('冻结附件缺少正文');
-    const bytes = Buffer.from(text, metadata.encoding === 'base64' ? 'base64' : 'utf8');
-    const object_sha256 = digestOf(bytes);
-    storeSnapshotObject(root, object_sha256, bytes);
-    return { ...metadata, object_sha256 };
-  });
-  return { ...snapshot, project_files };
+  function freeze(snapshot: Record<string, unknown>): Record<string, unknown> {
+    if (!Array.isArray(snapshot.project_files)) return snapshot;
+    const project_files = snapshot.project_files.map((file: SnapshotProjectFile) => {
+      const { text, ...metadata } = file;
+      if (typeof text !== 'string') throw new Error('冻结附件缺少正文');
+      const bytes = Buffer.from(text, metadata.encoding === 'base64' ? 'base64' : 'utf8');
+      const object_sha256 = digestOf(bytes);
+      put(object_sha256, bytes);
+      return { ...metadata, object_sha256 };
+    });
+    return { ...snapshot, project_files };
+  }
+
+  function copyFrom(source: string, digest: unknown): void {
+    const bytes = readSnapshotObject(source, digest);
+    put(digest as string, bytes);
+  }
+  return { copyFrom, freeze };
 }
 
 type StoredFile = Omit<SnapshotProjectFile, 'text'> & { object_sha256: unknown };

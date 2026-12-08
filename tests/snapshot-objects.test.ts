@@ -3,10 +3,11 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createBackups } from '../service/backup.ts';
+import { createPreUpgradeLedgerBackup } from '../service/host-update.ts';
 import { restoreBackup } from '../service/restore.ts';
 import { writeSnapshot } from '../runner/snapshot.ts';
 import { consoleApp } from './console-helpers.ts';
@@ -45,6 +46,10 @@ test('five rounds freeze each payload once and restore their original worker byt
   assert.ok(storedBytes < inlineBytes / 100);
   const objects = join(f.dir, 'snapshot-objects');
   assert.deepEqual(readdirSync(objects).sort(), [digest(binary), digest(Buffer.from(text))].sort());
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(objects).mode & 0o777, 0o700);
+    assert.equal(statSync(join(objects, digest(binary))).mode & 0o777, 0o600);
+  }
   t.diagnostic(`five rounds: inline=${inlineBytes} bytes, stored=${storedBytes} bytes, distinct objects=${binary.length + Buffer.byteLength(text)} bytes`);
 
   const legacy = f.runningRun().run;
@@ -77,16 +82,30 @@ test('five rounds freeze each payload once and restore their original worker byt
     assert.equal(digest(readFileSync(join(output, 'project-files', 'large.bin'))), digest(binary));
     assert.equal(readFileSync(join(output, 'project-files', 'notes.txt'), 'utf8'), text);
   }
+  const preUpgradeFile = await createPreUpgradeLedgerBackup(f.dir, '1.1.0');
+  const rollback = join(f.dir, 'rollback');
+  restoreBackup(rollback, preUpgradeFile);
+  const rollbackLedger = f.open({}, join(rollback, 'ledger.db'));
+  assert.deepEqual(rollbackLedger.readRunSnapshot(rollbackLedger.getRun(ids[0]!)).project_files, projectFiles);
+
   const repairDir = join(f.dir, 'repair');
   const damagedObjects = join(repairDir, 'snapshot-objects');
-  mkdirSync(damagedObjects, { recursive: true });
+  mkdirSync(damagedObjects, { recursive: true, mode: 0o755 });
   writeFileSync(join(damagedObjects, digest(binary)), 'broken');
+  const recoveredText = join(damagedObjects, digest(Buffer.from(text)));
+  writeFileSync(recoveredText, text, { mode: 0o644 });
   restoreBackup(repairDir, backup);
   assert.equal(digest(readFileSync(join(damagedObjects, digest(binary)))), digest(binary));
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(damagedObjects).mode & 0o777, 0o700);
+    assert.equal(statSync(recoveredText).mode & 0o777, 0o600);
+  }
 
   writeFileSync(join(objects, digest(binary)), Buffer.alloc(binary.length, 0));
   assert.throws(() => f.ledger.readRunSnapshot(f.run(ids[0]!)), /摘要/);
   assert.equal((await backups.trigger()).ok, false);
+  await assert.rejects(createPreUpgradeLedgerBackup(f.dir, '1.1.0'), /摘要/);
+  assert.equal(readdirSync(join(f.dir, 'host-updates', 'backups')).some(name => name.endsWith('.partial')), false);
   writeFileSync(join(backup, 'snapshot-objects', digest(binary)), 'bad');
   assert.throws(() => restoreBackup(join(f.dir, 'broken'), backup), /摘要/);
 });

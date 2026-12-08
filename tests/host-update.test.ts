@@ -138,6 +138,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   const launched: Parameters<Parameters<typeof createHostUpdateService>[0]['startUpgrade']>[0][] = [];
   let backupCalls = 0;
   let backupBroken = true;
+  let launchBroken = true;
 
   const service = createHostUpdateService({
     dataDir,
@@ -158,6 +159,7 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
       return join(dataDir, 'mock-backup.db');
     },
     startUpgrade: (plan) => {
+      if (launchBroken) return 'launcher unavailable';
       launched.push(plan);
       return null;
     },
@@ -187,12 +189,16 @@ test('createHostUpdateService verifies sha256, gates ledger migration with expli
   await assert.rejects(service.applyUpdate(confirmed), /backup unavailable/);
   assert.equal(service.status().upgrading, false);
   backupBroken = false;
+  await assert.rejects(service.applyUpdate(confirmed), /launcher unavailable/);
+  assert.equal(service.status().upgrading, false);
+  assert.equal(service.status().last_result?.ok, false);
+  launchBroken = false;
   const pending = service.applyUpdate(confirmed);
   assert.equal(service.status().upgrading, true);
   assert.equal((await service.applyUpdate(confirmed)).started, false);
   const second = await pending;
   assert.equal(second.started, true);
-  assert.equal(backupCalls, 1);
+  assert.equal(backupCalls, 2);
   assert.equal(launched.length, 1);
   assert.equal(launched[0]!.version, '0.2.24');
   assert.equal(launched[0]!.sha256, tarballSha);

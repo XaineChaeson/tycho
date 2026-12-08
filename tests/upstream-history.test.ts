@@ -55,7 +55,7 @@ test('only a complete first-step rejection proves the history error preceded all
 function round(t: TestContext, resumed: boolean, backup = true, online = true) {
   let available: NonNullable<LedgerOptions['healthyHistoryFallback']>;
   const f = fixture(t, { healthyHistoryFallback: (...args) => available(...args) });
-  f.ledger.putAccount({ id: 'a', executor: 'dsh', tiers: { standard: content('- id: test') } }, USER, 'a-ref');
+  f.ledger.putAccount({ id: 'a', executor: 'dsh', provider: {line:'official'}, tiers: { standard: content('- id: test') } }, USER, 'a-ref');
   f.ledger.putAccount({ id: 'b', executor: 'codex', tiers: { standard: content('model="m"') } }, USER, 'b-ref');
   f.ledger.setProjectLogins(f.projectId, backup ? ['a','b'] : ['a'], USER, 'selected');
   const logins = memoryLogins({a: f.ledger.getAccount('a')!, b: f.ledger.getAccount('b')!});
@@ -150,11 +150,28 @@ test('Runner verifies the sealed native result before requeueing a resumed round
   assert.equal(JSON.parse(f.run(run.id).error_json!).failure_code, cause);
 });
 
+test('the same failed route under a second account rests with its peer and cannot act as a fallback', t => {
+  const {f,task,run,opts} = round(t, false);
+  f.ledger.putAccount({id:'peer', executor:'dsh', provider:{line:'official'}, tiers:{standard:content('- id: test')}}, USER, 'another-key');
+  f.ledger.setProjectLogins(f.projectId, ['a','peer'], USER, 'selected');
+  f.ledger.settleRun(run.id, 1, null, opts);
+  assert.equal(f.task(task.id).state, 'held');
+  assert.ok(f.ledger.loginState('peer').rest_until);
+  assert.equal(f.ledger.loginState('b').rest_until, null);
+});
+
 test('an offline fallback cannot consume the one retry', t => {
   const {f,task,run,opts} = round(t, false, true, false);
   f.ledger.settleRun(run.id, 1, null, opts);
   assert.equal(f.task(task.id).state, 'held');
   assert.equal(f.ledger.earlyFailoverPlacement(task), undefined);
+});
+
+test('an unavailable clean-rebuild candidate leaves the rejected session in place', t => {
+  const {f,task,run,opts} = round(t, true, false, false);
+  f.ledger.settleRun(run.id, 1, null, opts);
+  assert.equal(f.task(task.id).state, 'held');
+  assert.equal(f.run(run.id).session_ref, 'old');
 });
 
 test('the circuit breaker counts a provider history rejection as a protocol error', () => {

@@ -1660,7 +1660,6 @@ export function createRunner(options: RunnerOptions) {
       const local = mkdtempSync(join(tmpdir(), 'tycho-snapshot-'));
       try {
         const evidence = options.reviewFiles?.(run) ?? [];
-        writeSnapshot(ledger.readRunSnapshot(run), local, evidence);
         let placed = run;
         // The target changed, or lost this machine, after the Run was created for it:
         // nothing more is sent, and the Run ends the way one on a removed machine does.

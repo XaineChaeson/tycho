@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { isMainThread, Worker, workerData } from 'node:worker_threads';
-import { readSnapshotObject, storeSnapshotObject } from './snapshot-objects.ts';
+import { snapshotObjectWriter } from './snapshot-objects.ts';
 
 interface CopyJob {
   ledgerFile: string;
@@ -19,10 +19,8 @@ export function copySnapshotObjects({ ledgerFile, from, to }: CopyJob): void {
     const refs = db.prepare(`SELECT DISTINCT json_extract(file.value, '$.object_sha256') AS digest
       FROM run, json_each(CASE WHEN json_valid(snapshot_json) THEN snapshot_json END, '$.project_files') file
       WHERE CASE WHEN file.type = 'object' THEN json_type(file.value, '$.object_sha256') IS NOT NULL END`);
-    for (const { digest } of refs.iterate()) {
-      const bytes = readSnapshotObject(from, digest);
-      if (from !== to) storeSnapshotObject(to, digest as string, bytes);
-    }
+    const objects = snapshotObjectWriter(to);
+    for (const { digest } of refs.iterate()) objects.copyFrom(from, digest);
   } finally {
     db.close();
   }

@@ -1,4 +1,4 @@
-import { freezeSnapshotAttachments, readRunSnapshot } from './snapshot-objects.ts';
+import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
 import { hostInstanceId } from './host-instance-id.ts';
 import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type CaptureDisposition} from './capture-result.ts';
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
@@ -1189,7 +1189,7 @@ export interface LedgerOptions {
   onOAuthLeaseAuthFailure?: (loginId: string, ref: string) => void | Promise<void>;
   // Optional Host-managed GitHub token reader used by Git LLM Wiki clone/pull/push operations.
   githubToken?: () => string | null;
-  healthyHistoryFallback?: (task: TaskRow, loginIds: readonly string[], poolId: string | null) => boolean;
+  healthyHistoryFallback?: (task: TaskRow, endingRunId: string, placement?: { loginIds: readonly string[]; poolId: string | null }) => boolean;
   sourceFailoverAvailable?: (task: TaskRow, loginId: string, poolId: string, failedMachineUid: string) => boolean;
   // Optional compute-pool provider registry and guard tuning (Wave 3B-b). Defaults to the
   // process-wide `computeProviderRegistry` and `DEFAULT_IDLE_PARK_MS`.
@@ -1473,6 +1473,7 @@ const RELEASE_HANDLED_KEY = 'release_handled';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function openLedger(path: string, options: LedgerOptions = {}) {
+  const snapshotObjects = snapshotObjectWriter(dirname(path));
   const dispatchListeners = new Set<(actions: readonly string[]) => void>();
   let pendingPreArchiveKick = false;
   // Tests may arm a crash hook after the ledger opens.
@@ -2206,14 +2207,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   const reviewsOf = (taskId: string): TaskRow[] =>
-    db.all<TaskRow>(`${TASK_SELECT} WHERE json_extract(task.review_of_json, '$.task_id') = ? ORDER BY task.rowid`, taskId);
+    db.all<TaskRow>(`${TASK_SELECT} WHERE json_valid(task.review_of_json) AND json_extract(task.review_of_json, '$.task_id') = ? ORDER BY task.rowid`, taskId);
+
+  // A read-only CLI can open a ledger before the new Host installs its physical indexes.
+  const executorIndex = options.readOnly ? '' : 'INDEXED BY run_by_task_executor_views';
 
   function cardExecutors(ids: readonly string[]): Map<string, string | null> {
     const result = new Map<string, string | null>();
     for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
       const chunk = ids.slice(i, i + SQL_IN_CHUNK);
       const rows = db.all<{ id: string; executor: unknown }>(
-        `SELECT id, ${CARD_EXECUTOR_SQL} AS executor FROM run INDEXED BY run_by_task_executor_views
+        `SELECT id, ${CARD_EXECUTOR_SQL} AS executor FROM run ${executorIndex}
          WHERE (task_id, id) IN (SELECT task_id, id FROM run WHERE id IN (${sqlMarks(chunk)}))`, ...chunk);
       for (const { id, executor } of rows) result.set(id, typeof executor === 'string' && executor !== '' ? executor : null);
     }
@@ -2238,8 +2242,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     const binding = parseReviewOf(task.review_of_json);
     if (binding === null) return [];
     const rows = db.all<{ executor: unknown }>(
-      `SELECT ${REVIEW_EXECUTOR_SQL} AS executor FROM task AS review CROSS JOIN run INDEXED BY run_by_task_executor_views
-       WHERE review.id != ? AND json_extract(review.review_of_json, '$.task_id') = ?
+      `SELECT ${REVIEW_EXECUTOR_SQL} AS executor FROM task AS review CROSS JOIN run ${executorIndex}
+       WHERE json_valid(review.review_of_json) AND review.id != ? AND json_extract(review.review_of_json, '$.task_id') = ?
          AND json_extract(review.review_of_json, '$.run_id') = ?
          AND run.task_id = review.id ORDER BY run.rowid`,
       task.id, binding.task_id, binding.run_id,
@@ -4203,6 +4207,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const idsOf = (sql: string): string[] => db.all<{ id: string }>(sql, projectId).map(({ id }) => id);
       const taskIds = idsOf(plan.queries.tasks);
       const runIds = idsOf(plan.queries.runs);
+      db.noteStateChanges(taskIds, runIds);
       // Read before anything is unlinked: the messages this deletion takes are the project's own
       // and those about no project that one of its Tasks carries.
       const messageIds = idsOf(plan.queries.messages);
@@ -7803,7 +7808,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         // The snapshot and its narrow metadata are parsed and written together, so that a round is
         // never stored with a snapshot and metadata that disagree.
         const snapshot: Record<string, unknown> = {
-          ...freezeSnapshotAttachments(dirname(path), fields.snapshot),
+          ...snapshotObjects.freeze(fields.snapshot),
           policy: snapshotPolicy,
           review_of: review?.task_id ?? null, output_capture: (() => {
             const publisher=hostInstanceId(dirname(path));
@@ -8229,10 +8234,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ? { v: 1, revision: task.revision, attempt: 1, from_login_uid: run.login_id, pool_id: placement.placement_pool_id ?? null,
               proof: 'upstream_history_incompatible', elapsed_ms: elapsed } : undefined;
         const historyFailover = historyAttempt && options.healthyHistoryFallback?.(
-          task, failoverLogins(task, { run, mark: historyAttempt }), historyAttempt.pool_id,
+          task, run.id, {loginIds: failoverLogins(task, { run, mark: historyAttempt }), poolId: historyAttempt.pool_id},
         ) ? historyAttempt : undefined;
         const earlyFailover = notStartedFailover ?? startupFailover ?? historyFailover;
-        const resumeAutoFallback = (emptyRejectedRequest && usedSessionRef !== null) || failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
+        const rebuildHistory = emptyRejectedRequest && usedSessionRef !== null && options.healthyHistoryFallback?.(task, run.id);
+        const resumeAutoFallback = rebuildHistory || failedWithoutWork && opts.workerNotStarted === undefined && !budgetSpent && !deterministicConfigFailure && invalidRef
           && !opts.residue && !opts.lost && !opts.quota && (opts.toolCalls ?? 0) === 0
           && !priorRunsOnTask.some((prior) => retryHistory(prior).resume_failed && db.get(
             "SELECT 1 FROM run WHERE id = ? AND json_extract(snapshot_json, '$.session_ref') = ?", prior.id, usedSessionRef,
@@ -8244,6 +8250,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const lostReasonText = lostDetail ? `${LOST_TEXT[basis]}（${lostDetail}）` : LOST_TEXT[basis];
         const reason = outcome.state === 'held'
           ? (earlyFamily && !budgetSpent && !notStartedFailover ? `${outcome.reason}。${machineFailure ? NO_BACKUP_MACHINE : EARLY_FAILOVER_NO_BACKUP}`
+            : emptyRejectedRequest && !freshRejected && !rebuildHistory ? `${outcome.reason}。当前没有可重建会话的健康登录`
             : freshRejected && !historyFailover ? `${outcome.reason}。没有可切换的独立健康线路`
             : startupNetworkFailure && !startupFailover ? `${outcome.reason}。${STARTUP_NETWORK_NO_BACKUP}`
             : outcome.reason)
@@ -10744,6 +10751,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             `SELECT id, task_id FROM run WHERE task_id IN (${marks}) AND state != 'ended'`,
             ...allTaskIds,
           );
+          db.noteStateChanges(allTaskIds, activeRuns.map(run => run.id));
           endedCount = activeRuns.length;
           if (activeRuns.length > 0) {
             const runMarks = activeRuns.map(() => '?').join(', ');

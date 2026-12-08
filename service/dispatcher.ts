@@ -1517,12 +1517,12 @@ export function createDispatcher(options: DispatcherOptions) {
     },
     tick: loop.tick,
     sourceFailoverAvailable,
-    healthyHistoryFallback(task: TaskRow, loginIds: readonly string[], poolId: string | null): boolean {
-      const candidates = loginIds.map(id => logins.get(id)).filter((login): login is Login => login !== undefined);
+    healthyHistoryFallback(task: TaskRow, endingRunId: string, placement?: { loginIds: readonly string[]; poolId: string | null }): boolean {
+      const candidates = candidatesOf(task).filter(login => !placement || placement.loginIds.includes(login.id));
       const at = now();
-      return standing(task, candidates, new Set(), undefined, at).some(row => usable(row, at)
+      return standing(task, candidates, new Set(), endingRunId, at).some(row => usable(row, at)
         && !nearQuotaLimit(row, options.usageWarnAt())
-        && fittingMachines(row.login, task).some(machine => (machine.poolId ?? null) === poolId
+        && fittingMachines(row.login, task).some(machine => (!placement || (machine.poolId ?? null) === placement.poolId)
           && options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)));
     },
     wake: loop.wake,

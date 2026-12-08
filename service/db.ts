@@ -141,6 +141,7 @@ const HOT_PATH_INDEX_NAMES = [
   'run_by_task_resumable',
   'run_by_task_summary',
   'run_by_task_executor_views',
+  'task_review_binding',
   'run_active_by_login',
   'change_by_task_seq',
   'change_by_message_seq',
@@ -155,6 +156,8 @@ CREATE INDEX IF NOT EXISTS run_by_machine_state ON run(machine_id, state, exit_k
 CREATE INDEX IF NOT EXISTS run_by_machine_activity ON run(machine_id, ended_at, started_at, created_at);
 CREATE INDEX IF NOT EXISTS run_by_task_machine ON run(task_id, machine_id) WHERE machine_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS run_by_task_resumable ON run(task_id, state, session_ref, exit_kind);
+CREATE INDEX IF NOT EXISTS task_review_binding ON task(json_extract(review_of_json, '$.task_id'), json_extract(review_of_json, '$.run_id'))
+  WHERE json_valid(review_of_json);
 CREATE INDEX IF NOT EXISTS run_by_task_executor_views ON run(task_id, id, ${CARD_EXECUTOR_SQL}, ${REVIEW_EXECUTOR_SQL});
 CREATE INDEX IF NOT EXISTS run_by_task_summary ON run(task_id, id, created_at, started_at, ended_at, state, exit_kind, login_id, login_name, machine_id, host);
 CREATE INDEX IF NOT EXISTS run_active_by_login ON run(login_id, state) WHERE state != 'ended';
@@ -3653,7 +3656,13 @@ export class Db {
     this.#actions.push(action);
   }
 
-  // The change row an action wrote, so the commit can say which scopes it touched.
+  // Bulk transitions need the same post-commit refresh as individually recorded actions.
+  noteStateChanges(taskIds: readonly string[], runIds: readonly string[]): void {
+    if (taskIds.length || runIds.length) this.#news = true;
+    for (const id of taskIds) this.#taskIds.add(id);
+    for (const id of runIds) this.#runIds.add(id);
+  }
+
   noteChange(id: string, refs: { taskId?: string; runId?: string }): void {
     if (refs.taskId) this.#taskIds.add(refs.taskId);
     if (refs.runId) this.#runIds.add(refs.runId);
