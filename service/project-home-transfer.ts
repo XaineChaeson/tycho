@@ -183,9 +183,12 @@ function requirePortable(db: Db, projectId: string, materials = false): void {
     ['未结算的负责人工具', `SELECT 1 FROM router_call WHERE project_id = ?1 AND finished_at IS NULL`],
     ['未结算的负责人回合', `SELECT 1 FROM router_exchange WHERE message_id IN (${messageIds}) AND finished_at IS NULL`],
     ['正在处理或待核实的消息', `SELECT 1 FROM message WHERE id IN (${messageIds}) AND state IN ('processing', 'unverified')`],
-    ['还在等待发送的成果或提醒', `SELECT 1 FROM push WHERE ${pushBelongsToProjectSql} AND (state = 'open' OR route_status IN ('pending', 'batched'))`],
-    ['存在尚未送达或待核实的汇总通知批次', `SELECT 1 FROM notification_batch WHERE status NOT IN ('delivered', 'released') AND (${agentKeyMatchesProjectSql('recipient_key')} OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(item_ids_json) AND json_type(item_ids_json) = 'array' THEN item_ids_json ELSE '[]' END) item WHERE item.value IN (${projectPushIds})))`],
+    // Check physical in-flight/unsettled outbox rows before batch and logical push rows: routed
+    // interrupts keep push.route_status='pending' until outbox settles, so checking push first
+    // would shadow active outbox delivery failures/uncertain rows.
     ['还在发送、失败待核实的通知', `SELECT 1 FROM outbox queued WHERE state != 'sent' AND ?1 IN (${projectOutboxScopes('queued').join(' UNION ')})`],
+    ['存在尚未送达或待核实的汇总通知批次', `SELECT 1 FROM notification_batch WHERE status NOT IN ('delivered', 'released') AND (${agentKeyMatchesProjectSql('recipient_key')} OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(item_ids_json) AND json_type(item_ids_json) = 'array' THEN item_ids_json ELSE '[]' END) item WHERE item.value IN (${projectPushIds})))`],
+    ['还在等待发送的成果或提醒', `SELECT 1 FROM push WHERE ${pushBelongsToProjectSql} AND (state = 'open' OR route_status IN ('pending', 'batched'))`],
     ['领域分管仍绑定本服务的负责人、机器、节点池或远程放置配置', `SELECT 1 FROM project_lead WHERE project_id = ?1 AND (router_account IS NOT NULL OR default_machine_id IS NOT NULL OR default_pool_id IS NOT NULL OR placement_mode != 'host' OR placement_machines_json != '[]')`],
     ['存在进行中的熔断探针或异常熔断记录', `SELECT 1 FROM breaker_scope WHERE ${breakerScopeSelectSql} AND (NOT json_valid(record_json) OR json_type(record_json) != 'object' OR json_extract(record_json, '$.state') = 'half_open' OR json_extract(record_json, '$.probeLeaseId') IS NOT NULL)`],
     ['存在未确认结果的知识整理提交', `SELECT 1 FROM consolidation_attempt WHERE status != 'committed' AND substr(target_path, 1, length('projects/' || ?1 || '/')) = 'projects/' || ?1 || '/'`],
