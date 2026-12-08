@@ -186,6 +186,18 @@ v67 是原地增量升级（`setting.schema_version = 67`、`PRAGMA user_version
 - 在 v67 账本上运行 `tycho wiki migrate-v66` 仍会按 `wiki_commit` 核实并补齐未完成的 Wiki 页面索引与发布指针收敛；全部已到位时零写入并返回 `already_migrated`（`schema_version: "67"`）；遇到高于当前程序支持的未知未来版本（`> 67`）会明确拒绝并退出 1。
 - 离线项目移交（`export` → `stage` → `freeze` → `import`）会完整搬运项目的 `pause_epoch`、便携领域分管（含 `pause_epoch`/`paused_at`）、`accepted_event`、`approval.{origin_event_id, answer_revision}`、`breaker_scope` 及项目归属的已结清 `push` 路由记录；若存在在途熔断探针、未结清的汇总通知批次、待发送的路由通知或本项目房间未确认的知识整理提交，导出前会明确拒绝而不静默丢数。宿主本地的 `notification_batch`、`consolidation_cursor`/`consolidation_attempt` 与 `machine.external_isolation_trust_json` 留在各自宿主机，不随项目包复制。
 
+**升级前隔离副本演练（14 项 GO 线）。** 正式升级生产账本前，先取一份脱机副本（最新已验证备份的 `ledger.db`，或停服后经 `VACUUM INTO` 导出的独立文件）放到 `~/.tycho` 与 `TYCHO_DATA` 之外的路径，在一个空隔离目录内运行演练脚本：
+
+```bash
+node scripts/rehearse-ledger-v67.ts \
+  --source /path/to/offline-copy/ledger-v66.db \
+  --workdir /path/to/empty-isolated-workdir \
+  --label production-copy \
+  --samples 15
+```
+
+脚本严格拒绝操作默认生产目录（`~/.tycho`、`TYCHO_DATA`、`TYCHO_PREFIX`）、含 `lock` / `service.json` 的在线目录及原地/重叠目录，全程离线不连外部渠道或模型服务，演练后复核输入副本 SHA-256 零改写，并输出脱敏的 JSON 与 Markdown 报告（覆盖 14 项 GO / NO-GO 判据、schema 100% 同形、存量列按主键有序 SHA-256 保真、回退副本与 Wiki 重跑幂等，以及峰值磁盘/写锁耗时/窄读延迟实测；建议维护窗预留 ≥ 2.5× 账本体积的磁盘空间）。完整落地与样本演练记录见 [Wave 2E 内核集成与发布证明](../notes/wave-2e-integration.md)。
+
 **回退。** 停服（`tycho stop`），把 `<dataDir>/ledger.before-v67.db` 放回 `<dataDir>/ledger.db`（删掉旁边的 `ledger.db-wal` / `ledger.db-shm`），再装回 v66 发布包（`tycho update --from <旧版发布包>`）：旧程序拒绝打开 v67 账本，升级过的账本不是回退路径。
 
 ### 控制台自动检测与安全一键升级（推荐）

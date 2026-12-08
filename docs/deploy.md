@@ -13,7 +13,7 @@
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
 - **常驻节点技能**：授权的全局技能默认投影到原生目录。共享 HOME 可关闭投影，项目限定技能始终随授权轮次交付。
 - **知识只剩一台 Git Markdown Wiki（默认 `<dataDir>/wiki/`，零配置；可绑定远端）、节点技能分发与 Wiki MCP** → [知识库、技能分发与 MCP](guide/knowledge-and-skills.md)
-- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66` 与 `v66 → v67` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；`tycho wiki migrate-v66` 在 v66/v67 账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本，收尾被中断可重跑补齐）
+- **开机自启、账本与 Wiki `git bundle` 备份恢复、v60 知识离线导出、`v60 → v61`、`v65 → v66` 与 `v66 → v67` 升级回退、双实例隔离** → [生产运维手册](guide/operations.md)（POSIX 的日备份与迁移前账本副本权限为 `0600`；`v66 → v67` 生产放行前可对独立脱机副本运行 `node scripts/rehearse-ledger-v67.ts --source <副本> --workdir <空隔离目录>` 核验 14 项 GO 判据，详见 [Wave 2E 集成与发布证明](notes/wave-2e-integration.md)；`tycho wiki migrate-v66` 在 v66/v67 账本上都会核实并收敛页面索引与发布指针，拒绝未知未来版本，收尾被中断可重跑补齐）
 - 绑定远端的 Wiki 在主机启动后，会在后台补推升级导出或上次停机前积压的提交（提交后自动非强制推送并核验远端 ref）；远端分叉或连接失败时，可在控制台 Wiki 页查看推送错误。
 - **v60 知识离线迁移与 v61 升级的两条硬约束**：运行离线迁移脚本前先 `tycho stop`，或改用 SQLite 一致性快照当输入；系统 `/usr/bin/node` 低于 24 时，显式使用 Tycho 托管的 `~/.tycho/app/node/bin/node`（Node >= 24.3.0）。
 - **全量命令与配置项速查** → [CLI 命令参考](reference/cli.md) · [全量配置项参考](reference/settings.md)
