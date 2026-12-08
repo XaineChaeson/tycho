@@ -36,11 +36,14 @@ tycho service install
 
 ```bash
 tycho status              # 查看运行状态、已装版本、运行版本与自启定义
+tycho status --json       # 从系统服务管理器读取本机 host、node 状态及采样时间 observed_at
 tycho open                # 为后台服务生成一次性登录链接并打开浏览器
 tycho stop                # 干净停止（不会触发自动重启）
 tycho service start       # 重新拉起后台服务
 tycho service uninstall   # 仅卸载自启定义，不删程序与数据
 ```
+
+脚本读取 JSON 时，`service_failed` 表示服务管理器已确认服务失败，`permission_limited` 表示当前用户读取权限受限，`unknown` 表示状态尚未查明。
 
 ### 排查主机事件循环停顿
 
@@ -251,6 +254,8 @@ tycho update                # 升级到最新稳定服务端发行版
 tycho update --to 0.2.62    # 明确指定某个版本或预发行版（不带 v 前缀）
 ```
 
+CLI 优先查询 GitHub 公开发行接口，需要授权时使用本机的 `gh` 登录。下载时按发行资产声明的字节数限制包大小，并在安装前核对 SHA-256。
+
 ### 离线包升级
 
 ```bash
@@ -262,7 +267,7 @@ tycho update --from tycho.tar.gz
 2. 等待正在进行的项目总控回合自然收尾，再停止旧服务并原子切换 `current`。
 3. 拉起新版本并执行完整自检（进程、账本读写、真实登录换会话、核心 API、10 秒稳定观察）。
 4. 若新版本健康检查失败且账本版本未升，自动回退到上一版本。
-5. 主机升级完成后，所有在线的执行节点会在空闲时自动拉取同版本并平滑更新。
+5. 开启自动更新的节点会在空闲时切换到主机版本。在「机器」页查看等待原因，可分辨活跃 Worker、待核实的本机轮次、分管回合、命令和登录。归属待核实的历史目录单独计数。
 
 > 涉及账本 schema 升级的版本会在切换前保留升级前账本副本；如需人工回退，请先 `tycho stop`，恢复旧账本副本后再执行 `tycho update --from <旧版发布包>`。
 

@@ -181,9 +181,20 @@ export const NODE_RELEASE_SHA256_HEADER = 'x-tycho-sha256';
 
 // What a client says about itself: the version it is running, and what it last did about
 // being behind the host. `target` is the version it was told to move to.
+export interface NodeDrainSample {
+  at: string;
+  workers: number;
+  unknown: number;
+  unowned: number;
+  leads: number;
+  rescan: number;
+  commands: number;
+  sign_ins: number;
+}
+
 export interface NodeReleaseReport {
   version: string;
-  upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string };
+  upgrade: null | { state: 'waiting' | 'failed'; target: string; detail: string; sample?: NodeDrainSample };
 }
 
 // What the host answers: the version it runs, the package for it (null with `why` when this

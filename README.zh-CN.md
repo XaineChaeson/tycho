@@ -99,6 +99,8 @@ tycho run --open
 tycho node join --to http://127.0.0.1:8787
 ```
 
+运行 `tycho update` 可从 GitHub 下载并校验最新稳定版。已开启自动更新的节点会在空闲时切换版本。用 `tycho status --json` 可查看本机的主机服务与节点服务状态。
+
 要卸载程序并保留数据，运行 `tycho uninstall`。Windows 上由安装器下载的 Node 可能在命令退出后才删除。见[运维指南](docs/guide/operations.md#五卸载)。
 
 ### 公网云服务器 / VPS（推荐 24×7 多机与手机主力方案）

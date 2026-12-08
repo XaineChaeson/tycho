@@ -332,7 +332,7 @@ async function stopServices(cli: Cli, layout: Layout, record: InstallRecord, ver
     if (system.platform === 'linux') {
       // Wait for systemd to finish transitioning the unit from deactivating to inactive
       // so the subsequent `autostart.start` does not no-op on the exiting unit.
-      try { autostartFor(system, 'host').stop(spec); } catch {}
+      autostart.stop(spec);
     }
     cli.out('已停止原来的服务。');
     synced.restart = { dataDir, spec };

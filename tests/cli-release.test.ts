@@ -512,7 +512,9 @@ test('核对新版：窗口里服务换成另一个进程（崩了又起来）�
     if (request.url === '/api/release-check') json({ ledger: 'ok', degraded: false, recovering: false, health_window_ms: 300 });
     else if (request.url === '/') response.writeHead(200, { 'content-type': 'text/html' }).end('<html><script src="/assets/index.js"></script></html>');
     else if (request.url === '/assets/index.js') response.writeHead(200, { 'content-type': 'text/javascript' }).end('export {};\n');
-    else if (request.url?.startsWith('/api/')) json({ stub: request.url });
+    else if (request.url === '/api/tasks') json({ tasks: [] });
+    else if (request.url === '/api/overview') json({ counts: {} });
+    else if (request.url === '/api/messages?limit=1') json({ messages: [] });
     else response.writeHead(404).end();
   });
   t.after(() => server.close());

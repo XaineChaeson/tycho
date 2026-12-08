@@ -14,7 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -158,6 +158,9 @@ test('安装 A 的机器经看守跑着，连上给 B 的主机：自己装 B、
   const identity = identityOf(dataDir);
   writeToken(identity, 'f'.repeat(64));
   const log = join(dir, 'client.log');
+  const foreign = join(dataDir, 'tasks', 'shared', 'runs', 'old');
+  mkdirSync(join(foreign, 'started'), { recursive: true });
+  writeFileSync(join(foreign, 'exit'), '0');
   const supervisor = spawn(process.execPath, [join(prefix, 'versions', A, 'cli', 'main.ts'), 'node', 'run', '--to', host.origin, '--log', log], {
     env, stdio: 'ignore', windowsHide: true,
   });
@@ -175,6 +178,7 @@ test('安装 A 的机器经看守跑着，连上给 B 的主机：自己装 B、
   } catch (err) {
     throw new Error(`${(err as Error).message}\n${diagnose()}`);
   }
+  assert.equal(readFileSync(join(foreign, 'exit'), 'utf8'), '0');
   const moved = clientFacts(identity.dir);
   assert.equal(moved.version, B);
   assert.notEqual(moved.pid, supervisorPid, '客户端不是看守自己');

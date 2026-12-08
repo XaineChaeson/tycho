@@ -404,6 +404,8 @@ export async function runState(box: RunBox, procs: HostProcesses): Promise<NodeS
   }
 }
 
+export const UNOWNED_RUN = '共享启动记录缺少本机启动或进程证据，归属待核实';
+
 async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   const started = gateTaken(box);
   if (!started) return { started: false, launcher_alive: false, pid_alive: false, marked: false, exit: readExit(box), unknown: null };
@@ -447,10 +449,19 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
     // saying it is would be the answer that settles a live round as lost (nodes.md §4.3).
     return { started: true, launcher_alive: false, pid_alive: true, marked: false, exit: first.exit, unknown: null };
   }
-  if (watch.pid === undefined) {
-    // Between the gate and the pid there is a watch that has not registered yet, and nothing
-    // can tell that from one that died there: it counts as alive, and the wall clock ends it.
-    return { started: true, launcher_alive: !stop, pid_alive: false, marked: false, exit: first.exit, unknown: null };
+  if (watch.pid === undefined && !workerStarted(box)) {
+    let local: string[] | null;
+    try {
+      local = readdirSync(box.procDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Unreadable('无法读取本机进程证据目录');
+      local = null;
+    }
+    const launching = local?.some(name => /^launching-\d+$/.test(name)) === true;
+    // Older watches have no intent marker. Preserve their unfinished local registration window.
+    const legacyWindow = local !== null && first.exit === null;
+    const unknown = first.unreadable ?? (launching || legacyWindow ? null : UNOWNED_RUN);
+    return { started: true, launcher_alive: !stop && unknown === null, pid_alive: false, marked: false, exit: first.exit, unknown };
   }
 
   // Whether anything survived the round is a question about the processes there are now, not

@@ -58,8 +58,8 @@ function call(
   port: number,
   path: string,
   token: string,
-  options: { timeoutMs?: number; cookie?: string; headers?: Record<string, string>; json?: unknown; form?: Record<string, string> } = {},
-): Promise<{ status: number; body: string; setCookie: string | null }> {
+  options: { maxBytes?: number; countOnly?: boolean; timeoutMs?: number; cookie?: string; headers?: Record<string, string>; json?: unknown; form?: Record<string, string> } = {},
+): Promise<{ status: number; bytes: number; body: string; setCookie: string | null }> {
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const body = options.form === undefined
     ? (options.json === undefined ? undefined : Buffer.from(JSON.stringify(options.json)))
@@ -71,6 +71,7 @@ function call(
         method,
         agent: false,
         timeout: timeoutMs,
+        ...(options.maxBytes === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
         headers: {
           ...(token === '' ? {} : { Authorization: `Bearer ${token}` }),
           ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
@@ -81,12 +82,18 @@ function call(
       },
       (response) => {
         const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let bytes = 0;
+        response.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (options.maxBytes !== undefined && bytes > options.maxBytes) {
+            response.destroy(new Error('健康检查回包超过字节上限'));
+          } else if (!options.countOnly) chunks.push(chunk);
+        });
         response.on('end', () => {
           const sent = response.headers['set-cookie'];
           resolve({
             status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
+            bytes, body: options.countOnly ? '' : Buffer.concat(chunks).toString('utf8'),
             setCookie: Array.isArray(sent) ? (sent[0] ?? null) : (sent ?? null),
           });
         });
@@ -107,7 +114,7 @@ const cookieOf = (setCookie: string | null): string | undefined => setCookie?.sp
 // What answers on this port, when it is a service that knows this token.
 async function identify(port: number, token: string): Promise<Omit<Running, 'state' | 'token'> | null> {
   try {
-    const response = await call('GET', port, '/api/instance', token, { timeoutMs: IDENTITY_TIMEOUT_MS });
+    const response = await call('GET', port, '/api/instance', token, { timeoutMs: IDENTITY_TIMEOUT_MS, maxBytes: 16 * 1024 });
     if (response.status !== 200) return null;
     const { pid, version, program_dir: programDir, data_dir: dataDir, started_at: startedAt } = JSON.parse(response.body) as Record<string, unknown>;
     if (!Number.isInteger(pid) || typeof version !== 'string' || typeof programDir !== 'string' || typeof dataDir !== 'string' || typeof startedAt !== 'string') return null;
@@ -189,12 +196,9 @@ async function ask(
   path: string,
   token: string,
   what: string,
-  options: { json?: unknown; timeoutMs?: number } = {},
+  options: { json?: unknown; timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<string> {
-  const response = await call(method, running.port, path, token, {
-    ...(options.json === undefined ? {} : { json: options.json }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-  }).catch((err: Error) => {
+  const response = await call(method, running.port, path, token, options).catch((err: Error) => {
     throw new Error(`连不上端口 ${running.port} 上的服务（进程 ${running.pid}）：${err.message}`);
   });
   // 201 for a link, 202 for a stop that has begun.
@@ -222,7 +226,10 @@ export async function loginLink(dataDir: string, running: Running): Promise<{ pa
   } catch (err) {
     throw new Error(`读不到 ${loginTokenFile(dataDir)}：${(err as Error).message}`);
   }
-  const { path, url, external } = JSON.parse(await ask('POST', running, '/api/login-links', token, '生成登录链接')) as { path: string; url?: string; external: boolean };
+  const { path, url, external } = JSON.parse(await ask('POST', running, '/api/login-links', token, '生成登录链接', { maxBytes: 16 * 1024 })) as { path: string; url?: string; external: boolean };
+  if (typeof path !== 'string' || !path.startsWith('/') || typeof external !== 'boolean' || (url !== undefined && typeof url !== 'string')) {
+    throw new Error('服务返回的登录链接格式不对');
+  }
   const local = localUrl(running.port, path);
   return { path, local, url: url ?? local, external };
 }
@@ -435,13 +442,16 @@ export interface ReleaseFacts {
 }
 
 export async function releaseFacts(running: Running): Promise<ReleaseFacts> {
-  const response = await call('GET', running.port, '/api/release-check', running.token);
+  const response = await call('GET', running.port, '/api/release-check', running.token, { maxBytes: 16 * 1024 });
   if (response.status !== 200) throw new Error(`服务没有回答它自己的状态（${response.status}）：${response.body}`);
   const { ledger, degraded, recovering, health_window_ms: window, recovery_wait_ms: recoveryWait } = JSON.parse(response.body) as Record<string, unknown>;
-  if (typeof ledger !== 'string' || typeof degraded !== 'boolean' || typeof recovering !== 'boolean' || !Number.isInteger(window)) {
-    throw new Error(`服务对自己状态的回答看不懂：${response.body}`);
+  const duration = (value: unknown, max: number): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+  if (typeof ledger !== 'string' || typeof degraded !== 'boolean' || typeof recovering !== 'boolean' || !duration(window, SETTINGS['release.healthWindowMs'].max)
+    || (recoveryWait !== undefined && !duration(recoveryWait, SETTINGS['release.recoveryWaitMs'].max))) {
+    throw new Error('服务对自己状态的回答看不懂');
   }
-  return { ledger, degraded, recovering, healthWindowMs: window as number, recoveryWaitMs: Number.isInteger(recoveryWait) ? (recoveryWait as number) : 0 };
+  return { ledger, degraded, recovering, healthWindowMs: window, recoveryWaitMs: recoveryWait ?? 0 };
 }
 
 // ---- The console, as a browser reaches it ----
@@ -465,9 +475,10 @@ export async function consoleSession(dataDir: string, running: Running): Promise
     // Keep that compatibility here, where the response enters the CLI's health check.
     const credential = /^\/login#([0-9a-f]{64})$/.exec(path)?.[1];
     const endpoint = credential === undefined ? path : '/login';
-    const shown = await call('GET', running.port, endpoint, '');
+    const shown = await call('GET', running.port, endpoint, '', { maxBytes: 1024 * 1024 });
     if (shown.status !== 200) return { problem: `登录链接打不开（${shown.status}）` };
     const entered = await call('POST', running.port, endpoint, '', {
+      maxBytes: 16 * 1024,
       headers: { Origin: `http://127.0.0.1:${running.port}` },
       ...(credential === undefined ? {} : { form: { credential } }),
     });
@@ -481,14 +492,14 @@ export async function consoleSession(dataDir: string, running: Running): Promise
 
 // The console page as a browser gets it, with the session it holds.
 export async function consolePage(port: number, cookie: string): Promise<{ status: number; body: string }> {
-  return call('GET', port, '/', '', { cookie });
+  return call('GET', port, '/', '', { cookie, maxBytes: 1024 * 1024 });
 }
 
 // Whether a local file the page names is really served. The bytes are thrown away: what
 // is asked is whether they are there.
 export async function consoleAsset(port: number, path: string, cookie: string): Promise<{ status: number; bytes: number }> {
-  const response = await call('GET', port, path, '', { cookie });
-  return { status: response.status, bytes: Buffer.byteLength(response.body) };
+  const response = await call('GET', port, path, '', { cookie, countOnly: true, maxBytes: 64 * 1024 * 1024 });
+  return { status: response.status, bytes: response.bytes };
 }
 
 // The interfaces a working console reads on every page: the messages, the tasks and the
@@ -499,12 +510,15 @@ export async function coreReads(port: number, cookie: string): Promise<string[]>
   const failed: string[] = [];
   for (const path of CORE_READS) {
     try {
-      const response = await call('GET', port, path, '', { cookie });
+      const response = await call('GET', port, path, '', { cookie, maxBytes: 16 * 1024 * 1024 });
       if (response.status !== 200) {
         failed.push(`${path} 答 ${response.status}`);
         continue;
       }
-      JSON.parse(response.body);
+      const data = JSON.parse(response.body);
+      const valid = path === '/api/overview' ? data?.counts && typeof data.counts === 'object' && !Array.isArray(data.counts)
+        : Array.isArray(path === '/api/tasks' ? data?.tasks : data?.messages);
+      if (!valid) failed.push(`${path} 回包格式不对`);
     } catch (err) {
       failed.push(`${path} ${(err as Error).message}`);
     }

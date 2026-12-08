@@ -979,12 +979,16 @@ export function machineEndLines(ends: MachineEnds, now: Date = new Date()): Mach
 // The host's own version and the machine's report are the whole of it: a client that never
 // reported is an old one, not a machine with nothing to say. A machine behind the host says
 // what it is doing about it, and a failure says how long ago it was reported.
-export function nodeReleaseText(held: { version: string; at: string; upgrade: { state: 'waiting' | 'failed'; target: string; detail: string } | null } | null | undefined, hostVersion: string | null | undefined, now: number = Date.now()): string {
+export function nodeReleaseText(held: import('./node-protocol.ts').NodeReleaseHeld | null | undefined, hostVersion: string | null | undefined, now: number = Date.now()): string {
   if (!held) return t('sh.labels.nodeRelease.unreported');
   if (hostVersion == null || held.version === hostVersion) return `tycho ${held.version}`;
   const behind = t('sh.labels.nodeRelease.behind', { version: held.version, hostVersion });
   if (held.upgrade === null) return behind;
-  if (held.upgrade.state === 'waiting') return t('sh.labels.nodeRelease.waiting', { behind, detail: held.upgrade.detail });
+  if (held.upgrade.state === 'waiting') {
+    const sample = held.upgrade.sample;
+    const detail = sample ? `${held.upgrade.detail} · ${agoText(sample.at, now)}` : held.upgrade.detail;
+    return t('sh.labels.nodeRelease.waiting', { behind, detail });
+  }
   return t('sh.labels.nodeRelease.failed', { behind, detail: held.upgrade.detail, ago: agoText(held.at, now) });
 }
 

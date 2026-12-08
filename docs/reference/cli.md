@@ -36,7 +36,7 @@ tycho：个人工作流编排服务
                              --port 只对这一次运行换一个端口
   tycho open [--print]       给运行中的服务取一条登录链接，并在浏览器里打开；--print 只打印链接
   tycho stop                 停止运行中的服务
-  tycho status               服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装
+  tycho status [--json]      服务在不在跑、装的和在跑的版本、数据目录、开机自启装没装
   tycho service install      装成开机自启：你登录后自动运行
   tycho service uninstall    卸掉开机自启
   tycho service start        让开机自启的那个服务现在就启动
@@ -45,7 +45,7 @@ tycho：个人工作流编排服务
                              开机自启与系统服务运行状态；--json 只读结构化输出
   tycho doctor [--fix]       自检；--fix 修掉安装器自己写的、已经过期的东西
   tycho update [--to <版本> | --from <发布包或解开的目录>]
-                             默认用本机 gh 登录取稳定发行版；--to 可选预发行版
+                             默认从公开 GitHub 接口取稳定发行版，需授权时转用本机 gh 登录；--to 可选预发行版
   tycho restore --from <备份文件或目录>
                              用备份恢复账本（先停服务）
   tycho node <join|run|bridge|status|leave|service>

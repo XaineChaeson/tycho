@@ -43,7 +43,7 @@ fail() {
 }
 
 need() {
-  command -v "$1" >/dev/null 2>&1 || fail "这台机器上没有 $1，请先装上它。"
+  command -v "$1" >/dev/null 2>&1 || fail "这台机器上没有 ${1}，请先装上它。"
 }
 
 # 解包之前看一遍包里有什么：每个成员都得是普通文件或目录，而且落在解包目录之内。
@@ -53,11 +53,11 @@ check_archive() {
   local names kinds bad
   names="$(cd "$1" && LC_ALL=C tar -tzf "$2" 2>/dev/null)" || fail "读不出 $3 里有什么：它不是 .tar.gz，或者已经损坏。"
   bad="$(printf '%s\n' "$names" | LC_ALL=C awk '!found && (/^\// || /^[A-Za-z]:/ || /\\/ || /(^|\/)\.\.(\/|$)/) { print; found = 1 }')" || true
-  [ -z "$bad" ] || fail "$3 里有会落到解包目录之外的成员（$bad），没有解开它，什么都没装。"
+  [ -z "$bad" ] || fail "$3 里有会落到解包目录之外的成员（${bad}），没有解开它，什么都没装。"
   # 每行的第一个字符是成员的类型：- 普通文件，d 目录，l 符号链接，h 硬链接。
   kinds="$(cd "$1" && LC_ALL=C tar -tzvf "$2" 2>/dev/null)" || fail "读不出 $3 里有什么：它不是 .tar.gz，或者已经损坏。"
   bad="$(printf '%s\n' "$kinds" | LC_ALL=C awk '!found && !/^[-d]/ { print; found = 1 }')" || true
-  [ -z "$bad" ] || fail "$3 里有不是普通文件或目录的成员（符号链接、硬链接或特殊文件：$bad），没有解开它，什么都没装。"
+  [ -z "$bad" ] || fail "$3 里有不是普通文件或目录的成员（符号链接、硬链接或特殊文件：${bad}），没有解开它，什么都没装。"
 }
 
 # 发布包声明的最低 Node 版本：package.json 里 engines.node 的 ">=24.3.0" 这一类。
@@ -68,7 +68,7 @@ required_node() {
   printf '%s\n' "$found"
 }
 
-# 版本 $1 是不是不低于 $2。两者都是“主.次.修订”，缺的段按 0。
+# 版本 $1 是不是不低于 ${2}。两者都是“主.次.修订”，缺的段按 0。
 at_least() {
   local have="${1%%-*}" h1 h2 h3 n1 n2 n3 rest
   case "$have" in '' | *[!0-9.]*) return 1 ;; esac
@@ -126,10 +126,10 @@ download_node() {
   SCRATCH="$(mktemp -d "$prefix/.node-download-XXXXXX")"
   curl -fsSL -o "$SCRATCH/$name" "$NODE_DIST_URL/$name" || fail "下载 $NODE_DIST_URL/$name 没成功。"
   actual="$(sha256_of "$SCRATCH/$name")"
-  [ "$actual" = "$sha" ] || fail "下载的 $name 校验不过（官方给的是 $sha，实际 $actual），没有安装它。"
-  (cd "$SCRATCH" && tar -xzf "$name") || fail "解不开下载的 $name。"
+  [ "$actual" = "$sha" ] || fail "下载的 $name 校验不过（官方给的是 ${sha}，实际 ${actual}），没有安装它。"
+  (cd "$SCRATCH" && tar -xzf "$name") || fail "解不开下载的 ${name}。"
   fresh="$SCRATCH/${name%.tar.gz}/bin/node"
-  qualified_node "$fresh" >/dev/null || fail "下载到的 $name 低于 tycho 要求的 Node $MIN_NODE，或者在这台机器上运行不了，没有安装它。"
+  qualified_node "$fresh" >/dev/null || fail "下载到的 $name 低于 tycho 要求的 Node ${MIN_NODE}，或者在这台机器上运行不了，没有安装它。"
   mkdir -p "$prefix/node/bin"
   cp "$fresh" "$prefix/node/bin/.node.$$"
   chmod 755 "$prefix/node/bin/.node.$$"
@@ -150,7 +150,7 @@ main() {
         echo "环境变量：TYCHO_PREFIX（程序目录，默认 ~/.tycho/app）、TYCHO_RELEASE_URL、TYCHO_NODE_DIST_URL、TYCHO_NO_MODIFY_PATH"
         exit 0
         ;;
-      *) fail "不认识的参数：$1（只有 --from <发布包文件或已解开的目录>）。" ;;
+      *) fail "不认识的参数：${1}（只有 --from <发布包文件或已解开的目录>）。" ;;
     esac
   done
 
@@ -176,11 +176,11 @@ main() {
     elif [ -f "$from" ]; then
       cp "$from" "$STAGE.tar.gz"
     else
-      fail "找不到 $from。"
+      fail "找不到 ${from}。"
     fi
     # 用相对 versions 目录的名字：tar 会把带冒号的路径当成远程主机上的文件。
     check_archive "$prefix/versions" "${STAGE##*/}.tar.gz" "$from"
-    (cd "$prefix/versions" && tar -xzf "${STAGE##*/}.tar.gz" -C "${STAGE##*/}") || fail "解不开 $from。"
+    (cd "$prefix/versions" && tar -xzf "${STAGE##*/}.tar.gz" -C "${STAGE##*/}") || fail "解不开 ${from}。"
   fi
   if [ ! -f "$STAGE/cli/main.ts" ] || [ ! -f "$STAGE/package.json" ]; then
     fail "$from 不是 tycho 的发布包。"

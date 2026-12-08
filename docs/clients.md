@@ -57,6 +57,7 @@ xattr -dr com.apple.quarantine /Applications/Tycho.app
   chmod +x Tycho-*-linux-x86_64.AppImage
   ./Tycho-*-linux-x86_64.AppImage
   ```
+  使用应用内更新时，Tycho 会保留旧 AppImage，直到新版界面启动就绪。如果新版提前退出或超时，且文件仍是本次安装的版本，更新程序会恢复并启动旧版。
 - **Debian / Ubuntu `.deb`**：
   ```bash
   sudo apt install ./Tycho-*-linux-amd64.deb

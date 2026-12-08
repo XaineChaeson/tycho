@@ -15,7 +15,7 @@ import { archiveProblem } from '../cli/archive.ts';
 import { appVersion, isVersion, nodeIsEnough, prefixOf, readCurrent, releaseVersion, requiredNode } from '../cli/paths.ts';
 import { readRecord, slotOf } from '../cli/record.ts';
 import { realSystem, said, tool, type System } from '../cli/system.ts';
-import type { NodeReleaseAnswer, NodeReleaseReport } from '../shared/node-protocol.ts';
+import type { NodeDrainSample, NodeReleaseAnswer, NodeReleaseReport } from '../shared/node-protocol.ts';
 import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER } from '../shared/node-protocol.ts';
 
 // Set in the child environment after one `--sync-release-before-join` re-exec so a node
@@ -88,6 +88,7 @@ export interface ReleaseBusy {
   runs: number;
   commands: number;
   signIns: number;
+  counts?: Omit<NodeDrainSample, 'at'>;
 }
 
 // The one definition of "this machine may change version now": nothing running or unclear,
@@ -99,6 +100,10 @@ export function releaseIdle(busy: ReleaseBusy): boolean {
 
 // What this machine is waiting for, in the words the host's page and the client's log share.
 export function releaseWaiting(target: string, busy: ReleaseBusy): string {
+  if (busy.counts) {
+    const c = busy.counts;
+    return `${releaseIdle(busy) ? '现在' : '等待空闲后'}换到 ${target}（活 Worker ${c.workers}，本机待核实 ${c.unknown}，分管 ${c.leads}，待重扫 ${c.rescan}，命令 ${c.commands}，登录 ${c.sign_ins}；归属待核实 ${c.unowned}）`;
+  }
   if (busy.runs > 0) return `等 ${busy.runs} 轮跑完后换到 ${target}`;
   if (busy.signIns > 0) return '等机器上的登录结束';
   if (busy.commands > 0) return '等手头的命令做完';
@@ -184,7 +189,7 @@ export function readReleaseStatus(identityDir: string): ReleaseStatus | null {
     const up = held.upgrade;
     const upgrade = up === null || up === undefined ? null
       : typeof up === 'object' && (up.state === 'waiting' || up.state === 'failed') && typeof up.target === 'string' && typeof up.detail === 'string'
-        ? { state: up.state, target: up.target, detail: up.detail }
+        ? { state: up.state, target: up.target, detail: up.detail, ...(up.sample && { sample: up.sample }) }
         : null;
     return {
       version: held.version,
@@ -239,7 +244,10 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
 
   async function report(): Promise<void> {
     try {
-      await askRelease({ origin: options.origin, token: options.token, version: own, upgrade, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
+      // Existing v7 hosts retain detail even when they discard unknown structured fields.
+      const reported = upgrade?.state === 'waiting' && upgrade.sample
+        ? { ...upgrade, detail: `${upgrade.detail} · ${upgrade.sample.at}` } : upgrade;
+      await askRelease({ origin: options.origin, token: options.token, version: own, upgrade: reported, ...(options.fetch === undefined ? {} : { fetch: options.fetch }) });
     } catch (err) {
       // A report that cannot go out is not a reason to stop working: the host asks again when
       // it is reachable (it keeps the last one otherwise).
@@ -249,12 +257,12 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
 
   // Says what this machine is waiting for, and reports it when it changed. The host's page and
   // the client's log say the same thing.
-  async function sayWaiting(detail: string): Promise<void> {
+  async function sayWaiting(detail: string, busy?: ReleaseBusy): Promise<void> {
     if (target === null) return;
     const changed = upgrade === null || upgrade.state !== 'waiting' || upgrade.detail !== detail;
     if (changed) {
-      upgrade = { state: 'waiting', target, detail };
       at = new Date(now()).toISOString();
+      upgrade = { state: 'waiting', target, detail, ...(busy?.counts && { sample: { at, ...busy.counts } }) };
       writeStatus();
       // The host already has this state: a machine that keeps waiting is not a new report
       // with every poll.
@@ -464,7 +472,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
     startCheckTimer();
     const version = swapTarget();
     if (version === null) return Promise.resolve();
-    return sayWaiting(releaseWaiting(version, busy));
+    return sayWaiting(releaseWaiting(version, busy), busy);
   }
 
   // The synchronous "is this installation on the target already, and which version is it"
@@ -483,12 +491,12 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
   // The caller has decided the machine is idle on the target (node/client.ts, at the top of
   // the poll loop). The last report is best-effort: a host that cannot be reached must not
   // keep a machine that is ready to move on the version it already replaced.
-  function swapNow(): void {
+  function swapNow(busy?: ReleaseBusy): void {
     const version = swapTarget();
     if (version === null) return;
-    const detail = `现在换到 ${version}`;
-    upgrade = { state: 'waiting', target: version, detail };
+    const detail = busy ? releaseWaiting(version, busy) : `现在换到 ${version}`;
     at = new Date(now()).toISOString();
+    upgrade = { state: 'waiting', target: version, detail, ...(busy?.counts && { sample: { at, ...busy.counts } }) };
     writeStatus();
     log(`换版本：${detail}`);
     swapped = true;
@@ -506,6 +514,7 @@ export function createReleaseFollow(options: ReleaseFollowOptions) {
   async function leaveWhenIdle(signal?: AbortSignal): Promise<void> {
     while (!swapped && !stopped && signal?.aborted !== true) {
       const busy = await options.busy();
+      if (target && upgrade?.state !== 'failed') await sayWaiting(releaseWaiting(target, busy), busy);
       if (releaseIdle(busy)) {
         swapped = true;
         if (checkTimer !== undefined) clearInterval(checkTimer);
