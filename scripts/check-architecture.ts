@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { API } from 'typescript/unstable/sync';
 import {
   isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText, isLiteralExpression,
-  isStringLiteral, isTemplateLiteralToken, SyntaxKind, type Node as AstNode, type SourceFile,
+  isIdentifier, isStringLiteralLikeNode, isTemplateLiteralToken, SyntaxKind, type Node as AstNode, type SourceFile,
 } from 'typescript/unstable/ast';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -164,12 +164,22 @@ export function sourceSloc(file: SourceFile): number {
 }
 
 export function runtimeImports(file: SourceFile): string[] {
-  return file.imports.filter(isStringLiteral).filter(specifier => {
-    const decl = specifier.parent;
-    if (isImportDeclaration(decl)) return decl.importClause?.phaseModifier !== SyntaxKind.TypeKeyword;
-    if (isExportDeclaration(decl)) return !decl.isTypeOnly;
-    return isCallExpression(decl); // Literal dynamic import() or require(), excluding import types.
-  }).map(specifier => specifier.text);
+  const dependencies: string[] = [];
+  function visit(node: AstNode): void {
+    let specifier: AstNode | undefined;
+    if (isImportDeclaration(node) && node.importClause?.phaseModifier !== SyntaxKind.TypeKeyword) {
+      specifier = node.moduleSpecifier;
+    } else if (isExportDeclaration(node) && !node.isTypeOnly) {
+      specifier = node.moduleSpecifier;
+    } else if (isCallExpression(node) && (node.expression.kind === SyntaxKind.ImportKeyword
+      || (isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      specifier = node.arguments[0];
+    }
+    if (specifier && isStringLiteralLikeNode(specifier)) dependencies.push(specifier.text);
+    node.forEachChild(visit);
+  }
+  visit(file);
+  return dependencies;
 }
 
 // A PR cannot buy headroom by increasing the checked-in number or adding a new grandfathered path.

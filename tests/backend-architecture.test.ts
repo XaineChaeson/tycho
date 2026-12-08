@@ -44,6 +44,8 @@ test('the compiler distinguishes executable imports, literal content and comment
     "export { value } from './helper.ts';",
     "import { type Shape } from './side-effect.ts';",
     "void import('./lazy.ts');",
+    'void import(`./template.ts`);',
+    "require('./common.cts');",
     'const query = `',
     '// literal, counted',
     '/* literal, counted */',
@@ -56,8 +58,8 @@ test('the compiler distinguishes executable imports, literal content and comment
   const config = join(dir, 'tsconfig.json');
   writeFileSync(config, JSON.stringify({ files: [path] }));
   const source = api.updateSnapshot({ openProjects: [config] }).getProjects()[0]!.program.getSourceFile(path)!;
-  assert.equal(sourceSloc(source), 10);
-  assert.deepEqual(runtimeImports(source).sort(), ['./helper.ts', './lazy.ts', './side-effect.ts']);
+  assert.equal(sourceSloc(source), 12);
+  assert.deepEqual(runtimeImports(source).sort(), ['./common.cts', './helper.ts', './lazy.ts', './side-effect.ts', './template.ts']);
 });
 
 test('a baseline edit cannot grandfather a new file or undo an earlier reduction', () => {
