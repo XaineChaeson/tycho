@@ -10,6 +10,7 @@
 // `describeBinding()`.
 import type { DatabaseSync } from 'node:sqlite';
 import { COMPUTE_POOL_TABLES_AND_INDEXES_DDL } from './ledger-compute-store.ts';
+import { migrateInTransaction as inTransaction, migrateReadSchemaVersion as readSchemaVersion } from './migrate-helpers.ts';
 
 export const V67_SCHEMA_VERSION = 67;
 export const V68_SCHEMA_VERSION = 68;
@@ -39,30 +40,6 @@ export interface V68MigrationResult {
   readonly applied: boolean;
   readonly fromVersion: number;
   readonly toVersion: number;
-}
-
-function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  if (db.isTransaction) return fn();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw err;
-  }
-}
-
-function readSchemaVersion(db: DatabaseSync): number | undefined {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting'").get()) {
-    return undefined;
-  }
-  const row = db.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get() as
-    | { value_json: string }
-    | undefined;
-  if (!row || !/^\d+$/.test(row.value_json)) return undefined;
-  return Number(row.value_json);
 }
 
 function hasColumn(db: DatabaseSync, table: 'node_pool', column: string): boolean {

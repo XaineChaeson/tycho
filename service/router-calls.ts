@@ -2,7 +2,7 @@ import type { Db } from './db.ts';
 import { createHash } from 'node:crypto';
 import { nowIso } from './db.ts';
 import { InputError } from './errors.ts';
-import type { RouterCallTrace, RouterExchangeOutcome, RouterToolCatalog, RouterTurnTrace } from '../shared/trajectory.ts';
+import type { RouterCallTrace, RouterExchangeOutcome, RouterStepRow, RouterStepSummary, RouterToolCatalog, RouterTurnTrace } from '../shared/trajectory.ts';
 import type { Tools } from './tools.ts';
 
 const TEMPLATE_KIND = 'tycho.router-template.v1';
@@ -117,6 +117,57 @@ export function createRouterCalls(db: Db, write: <T>(fn: () => T) => T) {
     routerCall(projectId: string, id: string): RouterCallTrace | undefined {
       const call = db.get<Call>(`SELECT ${callFields} FROM router_call WHERE project_id = ? AND id = ?`, projectId, id);
       return call ? showCall(call) : undefined;
+    },
+
+    // One call as the live step stream needs it: its scope comes from the message it belongs to,
+    // and its stored result is not read.
+    routerStepRow(id: string): RouterStepRow | undefined {
+      return db.get<RouterStepRow>(
+        `SELECT c.id, c.message_id, c.project_id, COALESCE(m.lead_id, ctx.lead_id) AS lead_id,
+           c.name, c.request, c.started_at, c.finished_at, c.result_state
+         FROM router_call c
+         LEFT JOIN message m ON m.id = c.message_id
+         LEFT JOIN router_context ctx ON ctx.id = c.context_id
+         WHERE c.id = ?`,
+        id,
+      );
+    },
+
+    // One page of turns at once: how many steps each called and when the first started and the
+    // last finished. Served by `router_call_message`; a turn with no call is left out.
+    routerCallSummaries(messageIds: readonly string[]): Map<string, RouterStepSummary> {
+      const grouped = new Map<string, RouterStepSummary>();
+      const unique = [...new Set(messageIds)];
+      for (let i = 0; i < unique.length; i += 400) {
+        const chunk = unique.slice(i, i + 400);
+        const rows = db.all<{ message_id: string; count: number; started_at: string | null; finished_at: string | null }>(
+          `SELECT message_id, COUNT(*) AS count, MIN(started_at) AS started_at, MAX(finished_at) AS finished_at
+           FROM router_call WHERE message_id IN (${chunk.map(() => '?').join(', ')}) GROUP BY message_id`,
+          ...chunk,
+        );
+        for (const { message_id, ...summary } of rows) grouped.set(message_id, summary);
+      }
+      return grouped;
+    },
+
+    // Each call's own span, for the live step rail: ordered as the calls were made.
+    routerTurnSpans(messageIds: readonly string[]): Map<string, { id: string; started_at: string; finished_at: string | null; result_state: RouterCallTrace['result_state'] }[]> {
+      const grouped = new Map<string, { id: string; started_at: string; finished_at: string | null; result_state: RouterCallTrace['result_state'] }[]>();
+      const unique = [...new Set(messageIds)];
+      for (let i = 0; i < unique.length; i += 400) {
+        const chunk = unique.slice(i, i + 400);
+        const rows = db.all<{ message_id: string; id: string; started_at: string; finished_at: string | null; result_state: RouterCallTrace['result_state'] }>(
+          `SELECT message_id, id, started_at, finished_at, result_state FROM router_call
+           WHERE message_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY message_id, id`,
+          ...chunk,
+        );
+        for (const { message_id, ...span } of rows) {
+          const list = grouped.get(message_id);
+          if (list) list.push(span);
+          else grouped.set(message_id, [span]);
+        }
+      }
+      return grouped;
     },
 
     taskOperation(projectId: string, operation: TaskOperation): string | undefined {

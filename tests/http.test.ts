@@ -5,12 +5,21 @@
 // reach, a slow reader growing the process, and the stream leaking a shutdown.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { connect } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { changedPayloadOf } from '../service/change-domains.ts';
+import { createStream } from '../service/http.ts';
+import { DISPATCH_PRESETS_KEY } from '../service/settings.ts';
+import { isCompressibleType } from '../service/static-compression.ts';
 import { consoleApp, LOGIN_TOKEN, SHUTDOWN_TOKEN, TOOL_TOKEN } from './console-helpers.ts';
 import { fixture, USER } from './helpers.ts';
 import type { ToolResult } from '../service/tool-schema.ts';
@@ -512,3 +521,236 @@ test('an unknown route is a 404', async (t) => {
   assert.equal((await get('/nope')).status, 404);
   assert.equal((await get('/api/nope')).status, 404);
 });
+
+// --- Wave 1: the narrow reads the rail, the conversation and the files page use. ---
+
+test('the project rail reads a lightweight sidebar view, and the default view keeps every field', async (t) => {
+  const { f, get } = await setup(t);
+  const task = f.newTask();
+  f.ledger.queueTask(task.id, USER);
+  f.newTask();
+
+  const full = (await (await get('/api/projects')).json()) as { projects: Record<string, unknown>[] };
+  const sidebar = (await (await get('/api/projects?view=sidebar')).json()) as { projects: Record<string, unknown>[] };
+  assert.equal(sidebar.projects.length, full.projects.length, '侧栏与完整视图是同一批项目');
+  const fullOne = full.projects.find((project) => project.id === f.projectId)!;
+  const light = sidebar.projects.find((project) => project.id === f.projectId)!;
+
+  // Everything the rail draws keeps the value the full answer gives, not a second derivation.
+  for (const key of ['id', 'name', 'category', 'pinned', 'sort_order', 'paused_at', 'archived_at', 'moving', 'waiting', 'unfinished']) {
+    assert.deepEqual(light[key], fullOne[key], `${key} 与完整视图不一致`);
+  }
+  assert.ok(Number(fullOne.moving) >= 1, '有一条排在队里');
+  assert.ok(Number(fullOne.unfinished) >= 1);
+  assert.ok('deletable' in fullOne, '完整视图保留删除影响面统计');
+  assert.equal('deletable' in light, false, '侧栏不读 11 张表的删除影响面');
+  assert.equal('sources' in light, false);
+  assert.equal('machines' in light, false);
+});
+
+test('a conversation read with meta_only answers the segment metadata without the message bodies', async (t) => {
+  const { f, get, post } = await setup(t);
+  await post('/api/messages', { text: '一', project_id: f.projectId });
+  await post('/api/messages', { text: '二', project_id: f.projectId });
+  const full = (await (await get(`/api/projects/${f.projectId}/conversation`)).json()) as Record<string, unknown> & { messages: unknown[]; messages_total: number };
+  assert.equal(full.messages.length, 2);
+  assert.equal(full.messages_total, 2);
+  assert.equal(full.messages_truncated, false);
+
+  const meta = (await (await get(`/api/projects/${f.projectId}/conversation?meta_only=1`)).json()) as Record<string, unknown> & { messages: unknown[]; messages_total: number };
+  assert.deepEqual(meta.messages, [], '不拉正文');
+  assert.equal(meta.messages_total, full.messages_total, '分段元数据与完整读口径一致');
+  assert.equal(meta.messages_truncated, false);
+  const withoutBodies = Object.entries(meta).filter(([key]) => key !== 'messages');
+  for (const [key, value] of withoutBodies) assert.deepEqual(value, full[key], `${key} 与完整读不一致`);
+  assert.deepEqual(Object.keys(meta), Object.keys(full), '字段名与顺序不变，只是 messages 空');
+});
+
+test('a file catalog answers ephemeral_count over the same rule as its own items', async (t) => {
+  const { f, get } = await setup(t);
+  for (const [name, kind, origin] of [['草稿.png', 'upload', 'owner'], ['固定.txt', 'upload', 'owner'], ['报告.md', 'doc', 'worker']] as const) {
+    f.ledger.createProjectFile({
+      projectId: f.projectId, name, mime: name.endsWith('.png') ? 'image/png' : name.endsWith('.md') ? 'text/markdown' : 'text/plain',
+      size: 10, sha256: `${name}-sha`, kind, origin,
+    });
+  }
+  const catalog = (await (await get(`/api/projects/${f.projectId}/file-catalog`)).json()) as { items: { is_ephemeral: boolean }[]; ephemeral_count: number };
+  const listed = (await (await get(`/api/projects/${f.projectId}/files`)).json()) as { files: { is_ephemeral: boolean }[] };
+  assert.equal(catalog.ephemeral_count, listed.files.filter((file) => file.is_ephemeral).length);
+  assert.ok(catalog.ephemeral_count >= 1, '至少有一件是临时的，计数才有意义');
+  // The same number a page would have counted for itself, over a page one item long.
+  const page = (await (await get(`/api/projects/${f.projectId}/file-catalog?limit=1`)).json()) as { items: unknown[]; ephemeral_count: number };
+  assert.equal(page.items.length, 1);
+  assert.equal(page.ephemeral_count, catalog.ephemeral_count, '计数与页长无关');
+});
+
+test('a dispatch intent preset is readable through the ordinary settings path', async (t) => {
+  const { settings, get } = await setup(t);
+  settings.set(DISPATCH_PRESETS_KEY, { quick: { tier: 'light', prefer_executor: 'codex' } } as never, USER);
+  const body = (await (await get('/api/settings')).json()) as { settings: { key: string; value: unknown; visibility: string }[] };
+  const entry = body.settings.find(({ key }) => key === DISPATCH_PRESETS_KEY);
+  assert.ok(entry, '常规读取路径要能看到派发预设');
+  assert.deepEqual(entry.value, { quick: { tier: 'light', prefer_executor: 'codex' } });
+  assert.equal(entry.visibility, 'advanced');
+});
+
+test('a changed frame the commit narrowed says its domains and scope; anything unknown says everything', async (t) => {
+  // The commit's own words, before any stream: an action this table does not know is "everything",
+  // and a window reaching several scopes names none of them rather than guessing one.
+  assert.deepEqual(changedPayloadOf({ actions: [], scopes: [] }), {}, '没有变更就是通配');
+  assert.deepEqual(changedPayloadOf({ actions: ['not.a.domain'], scopes: [] }), {}, '不认识的域退化成整刷');
+  assert.deepEqual(changedPayloadOf({ actions: ['task.queue'], scopes: [] }), { domains: ['tasks', 'overview'], domain: 'tasks,overview' });
+  assert.deepEqual(
+    changedPayloadOf({ actions: ['task.queue'], scopes: [{ project_id: 'p1', lead_id: null }] }),
+    { domains: ['tasks', 'overview'], domain: 'tasks,overview', project_id: 'p1', lead_id: null },
+  );
+  assert.deepEqual(
+    changedPayloadOf({ actions: ['task.queue', 'project.update'], scopes: [] }),
+    { domains: ['tasks', 'overview', 'projects', 'state'], domain: 'tasks,overview,projects,state' },
+    '一个窗口里两个域取并集',
+  );
+
+  // The coalescing window unions what it heard, and one unknown signal makes the whole frame wild.
+  const chunks: string[] = [];
+  const stream = createStream({ keepaliveMs: 60_000, changedCoalesceMs: 30 });
+  t.after(() => stream.close());
+  stream.attach(Object.assign(new EventEmitter(), {
+    writableLength: 0, writeHead: () => {}, write: (chunk: string) => { chunks.push(chunk); return true; }, end: () => {}, destroy: () => {},
+  }) as unknown as ServerResponse, 'visitor-1');
+  const frames = () => chunks.filter((chunk) => chunk.startsWith('event: changed')).map((chunk) => JSON.parse(chunk.slice(chunk.indexOf('data: ') + 6)));
+  chunks.length = 0;
+  stream.publish('changed', { domains: ['tasks'], project_id: 'p1', lead_id: null });
+  stream.publish('changed', { domains: ['projects'], project_id: 'p1', lead_id: null });
+  await sleep(70);
+  assert.deepEqual(frames(), [{ domains: ['tasks', 'projects'], domain: 'tasks,projects', project_id: 'p1', lead_id: null }]);
+
+  chunks.length = 0;
+  stream.publish('changed', { domains: ['tasks'], project_id: 'p1', lead_id: null });
+  stream.publish('changed', {});
+  await sleep(70);
+  assert.deepEqual(frames(), [{}], '窗口里有一个说不清的就整刷，绝不漏推');
+
+  chunks.length = 0;
+  stream.publish('changed', { domains: ['tasks'], project_id: 'p1', lead_id: null });
+  stream.publish('changed', { domains: ['tasks'], project_id: 'p2', lead_id: null });
+  await sleep(70);
+  assert.deepEqual(frames(), [{ domains: ['tasks'], domain: 'tasks' }], '跨项目时作用域收窄不了，域照旧');
+});
+
+test('a commit reaches the stream with the domains and scope it touched', async (t) => {
+  const { f, url, cookie, stream } = await setup(t);
+  const client = await openStream(url, cookie);
+  t.after(client.close);
+  while (stream.size === 0) await sleep(5);
+  const task = f.newTask();
+  f.ledger.queueTask(task.id, USER);
+  const text = await client.until(/"domains":\["tasks","overview"\]/);
+  // A changed frame opened by something else (a session write) must not answer for this commit.
+  const frame = text.split('\n\n')
+    .filter((part) => part.startsWith('event: changed'))
+    .map((part) => JSON.parse(part.slice(part.indexOf('data: ') + 6)) as Record<string, unknown>)
+    .find((payload) => (payload.domains as string[] | undefined)?.includes('overview'))!;
+  assert.deepEqual(frame, { domains: ['tasks', 'overview'], domain: 'tasks,overview', project_id: f.projectId, lead_id: null });
+});
+
+// The bytes as they arrive, without a client that would undo the encoding for us: what the
+// negotiation really put on the wire. `fetch` decompresses a brotli body on its own, which would
+// hide whether the body was compressed at all.
+function rawGet(port: number, path: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ port, path, method: 'GET', headers }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+test('a static text body goes out compressed in the form the request accepts, and unchanged otherwise', async (t) => {
+  // A build with one body big enough to be worth compressing, and a font that is already packed.
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-console-'));
+  mkdirSync(join(dir, 'assets'), { recursive: true });
+  const script = `console.log(${JSON.stringify('派发'.repeat(4000))});\n`;
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
+  writeFileSync(join(dir, 'assets', 'index-deadbeef.js'), script);
+  writeFileSync(join(dir, 'assets', 'font.woff2'), Buffer.alloc(4096, 7));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); });
+  const app = await consoleApp(t, { consoleDir: dir });
+  const auth = { Cookie: app.cookie };
+
+  // Nothing the client accepts at all: the very bytes of the file, and the same headers.
+  const plain = await rawGet(app.port, '/assets/index-deadbeef.js', { ...auth, 'Accept-Encoding': 'identity' });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(plain.body.toString('utf8'), script);
+  assert.equal(plain.headers.vary, 'Accept-Encoding', '可压缩的类型在任何请求上都声明这一点');
+  assert.equal(plain.headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.match(String(plain.headers['cache-control']), /immutable/, '压缩不改缓存约定');
+
+  const brotli = await rawGet(app.port, '/assets/index-deadbeef.js', { ...auth, 'Accept-Encoding': 'br' });
+  assert.equal(brotli.headers['content-encoding'], 'br');
+  assert.equal(brotli.headers.vary, 'Accept-Encoding');
+  assert.equal(brotliDecompressSync(brotli.body).toString('utf8'), script);
+  assert.ok(brotli.body.length < plain.body.length, '确实压小了');
+  assert.equal(brotli.headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.equal(brotli.headers['content-security-policy'], plain.headers['content-security-policy']);
+
+  const gzipped = await rawGet(app.port, '/assets/index-deadbeef.js', { ...auth, 'Accept-Encoding': 'gzip;q=0.5, br;q=0' });
+  assert.equal(gzipped.headers['content-encoding'], 'gzip');
+  assert.equal(gunzipSync(gzipped.body).toString('utf8'), script);
+
+  // An already packed font is passed through byte for byte, whoever asks for what.
+  const font = await rawGet(app.port, '/assets/font.woff2', { ...auth, 'Accept-Encoding': 'br, gzip' });
+  assert.equal(font.headers['content-encoding'], undefined);
+  assert.equal(font.headers.vary, undefined);
+  assert.equal(font.body.byteLength, 4096);
+  assert.equal(isCompressibleType('font/woff2'), false);
+  assert.equal(isCompressibleType('text/javascript; charset=utf-8'), true, '脚本的类型按本质认，不看参数');
+});
+
+test('the default read answers keep every field the pages already read, and add only what is new', async (t) => {
+  const { f, get, post, state } = await setup(t);
+  f.ledger.queueTask(f.newTask().id, USER);
+  const message = f.ledger.receiveMessage({ channel: 'console', externalId: 'compat', actor: 'console', text: '看看', projectId: f.projectId });
+  state.current = message.id;
+  await post('/tools/call', { name: 'list_tasks', arguments: {} }, { Authorization: `Bearer ${TOOL_TOKEN}` });
+
+  // A turn's changes: the fields stay, `steps` comes only from a turn that called a tool.
+  const changes = (await (await get(`/api/messages/${message.id}/changes`)).json()) as { changes: unknown[]; tasks: unknown[]; steps?: unknown };
+  assert.deepEqual(Object.keys(changes).sort(), ['changes', 'steps', 'tasks']);
+  const quiet = f.ledger.receiveMessage({ channel: 'console', externalId: 'compat-quiet', actor: 'console', text: '没有工具', projectId: f.projectId });
+  const quietChanges = (await (await get(`/api/messages/${quiet.id}/changes`)).json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(quietChanges).sort(), ['changes', 'tasks'], '没有调用就不多一个键');
+
+  // The page's own answer: a turn with steps but no change is in the map too.
+  const page = (await (await get(`/api/messages?project=${f.projectId}&limit=50`)).json()) as {
+    messages: unknown[]; changes: Record<string, { changes: unknown[]; tasks: unknown[]; steps?: { count: number } }>; total: number; has_more: boolean;
+  };
+  assert.deepEqual(Object.keys(page).sort(), ['changes', 'has_more', 'messages', 'total']);
+  assert.deepEqual(page.changes[message.id]?.changes, []);
+  assert.equal(page.changes[message.id]?.steps?.count, 1);
+  assert.equal(page.changes[quiet.id], undefined);
+
+  // The rail's default listing is still the full projection, not the capsule.
+  const tasks = (await (await get('/api/tasks?top=1')).json()) as { tasks: Record<string, unknown>[]; children: unknown[]; ended_counts: unknown };
+  assert.deepEqual(Object.keys(tasks).sort(), ['children', 'ended_counts', 'tasks']);
+  assert.ok(tasks.tasks.length > 0);
+  for (const key of ['assignment', 'summary', 'run_spans', 'source', 'source_state', 'source_label']) {
+    assert.ok(key in tasks.tasks[0]!, `默认任务列表少了 ${key}`);
+  }
+  const capsule = (await (await get('/api/tasks?top=1&view=summary')).json()) as { tasks: Record<string, unknown>[] };
+  assert.deepEqual(Object.keys(capsule.tasks[0]!).sort(), ['id', 'lead_id', 'project_id', 'run_spans', 'state', 'summary', 'title']);
+
+  // The full project answer is untouched; the sidebar projection is the opt-in.
+  const projects = (await (await get('/api/projects')).json()) as { projects: Record<string, unknown>[] };
+  for (const key of ['deletable', 'sources', 'machines', 'grants', 'router', 'home', 'logins', 'pool']) {
+    assert.ok(key in projects.projects[0]!, `默认项目视图少了 ${key}`);
+  }
+  const conversation = (await (await get(`/api/projects/${f.projectId}/conversation`)).json()) as Record<string, unknown>;
+  for (const key of ['project', 'segments', 'segment', 'writable', 'home', 'messages', 'messages_total', 'messages_truncated', 'contexts', 'legacy', 'busy', 'router_error', 'remote_status_unknown']) {
+    assert.ok(key in conversation, `默认对话视图少了 ${key}`);
+  }
+});
+

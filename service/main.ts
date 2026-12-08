@@ -1,4 +1,5 @@
 import type {OutputCapacity} from '../shared/node-output.ts';
+import type { SseChangedPayload } from '../shared/contracts/sse.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -664,7 +665,7 @@ export async function startService(options: ServiceOptions) {
         )
         : [];
     };
-    let publishChanged: () => void = () => {};
+    let publishChanged: (payload?: SseChangedPayload) => void = () => {};
     let ingestRunDeliverablesForRunner: ((run: RunRow) => Promise<{ files: ProjectFileSummary[]; problem: string | null }>) | undefined;
     let autoRequestReviewForRunner: ((run: RunRow) => Promise<void>) | undefined;
     github = createGitHubService({ dataDir, ledger });
@@ -807,7 +808,7 @@ export async function startService(options: ServiceOptions) {
           ledger.queueTask(review.id, { actor: 'service' });
           return review.id;
         });
-        if (createdId !== null) publishChanged();
+        if (createdId !== null) publishChanged({ domains: ['tasks', 'overview'], project_id: task.project_id, lead_id: task.lead_id ?? null });
       } finally {
         autoReviewInFlight.delete(taskId);
       }
@@ -844,7 +845,7 @@ export async function startService(options: ServiceOptions) {
           const slept = ledger.dormantSweepLeads(new Date(options.now ? options.now() : Date.now()));
           if (slept.length > 0) {
             log(`分管负责人自动休眠巡检：${slept.map((each) => each.name).join('、')} 已转入休眠`);
-            publishChanged();
+            publishChanged({ domains: ['projects', 'leads'] });
           }
         } catch (err) {
           log(`分管负责人休眠巡检这一遍没有做完：${String(err)}`);
@@ -906,7 +907,7 @@ export async function startService(options: ServiceOptions) {
       detach: rawStream.detach,
       close: rawStream.close,
     };
-    publishChanged = () => stream.publish('changed', {});
+    publishChanged = (payload) => stream.publish('changed', payload ?? {});
     const loginToken = randomBytes(32).toString('hex');
     const shutdownToken = randomBytes(32).toString('hex');
     const identity: Instance = { pid: process.pid, version: programVersion(), program_dir: PROGRAM_DIR, started_at: new Date().toISOString() };

@@ -86,6 +86,44 @@ export interface LogicalAccountTelemetry {
   last_at: string | null;
 }
 
+// One login's figure as a store reports it: the short windows are always there, the longer ones
+// may be absent and then stand for the window they cover.
+export type AccountTelemetryFigure = Pick<
+  LogicalAccountTelemetry,
+  'five_hour_tokens' | 'five_hour_runs' | 'day_tokens' | 'day_runs'
+> & Partial<Omit<LogicalAccountTelemetry, 'five_hour_tokens' | 'five_hour_runs' | 'day_tokens' | 'day_runs'>>;
+
+// The one accumulation of a logical account's telemetry over its member logins: absent longer
+// windows fall back to the window they contain, and the latest reading wins for `last_at`.
+export function mergeAccountTelemetry(list: readonly (AccountTelemetryFigure | undefined)[]): LogicalAccountTelemetry | null {
+  let five_hour_tokens = 0;
+  let five_hour_runs = 0;
+  let day_tokens = 0;
+  let day_runs = 0;
+  let week_tokens = 0;
+  let week_runs = 0;
+  let total_tokens = 0;
+  let total_runs = 0;
+  let last_at: string | null = null;
+  let any = false;
+  for (const item of list) {
+    if (!item) continue;
+    any = true;
+    five_hour_tokens += item.five_hour_tokens;
+    five_hour_runs += item.five_hour_runs;
+    day_tokens += item.day_tokens;
+    day_runs += item.day_runs;
+    week_tokens += item.week_tokens ?? item.day_tokens;
+    week_runs += item.week_runs ?? item.day_runs;
+    total_tokens += item.total_tokens ?? item.week_tokens ?? item.day_tokens;
+    total_runs += item.total_runs ?? item.week_runs ?? item.day_runs;
+    if (item.last_at && (!last_at || item.last_at > last_at)) last_at = item.last_at;
+  }
+  return any
+    ? { five_hour_tokens, five_hour_runs, day_tokens, day_runs, week_tokens, week_runs, total_tokens, total_runs, last_at }
+    : null;
+}
+
 export interface LogicalAccountSummary {
   key: string;
   slot_key: string;

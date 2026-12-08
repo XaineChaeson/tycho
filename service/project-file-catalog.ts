@@ -3,7 +3,7 @@ import { FINAL_MESSAGE_REF } from '../shared/report.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 import type { RunRow } from './ledger.ts';
-import { isProjectFileKind, projectFilePath, toProjectFileSummary, type ProjectFileRow } from './project-files.ts';
+import { isEphemeralProjectFile, isProjectFileKind, projectFilePath, toProjectFileSummary, type ProjectFileRow } from './project-files.ts';
 import { containedArtifactPath, nameIsSafe, registrationDir } from './releases.ts';
 import { reportFilesOf } from './reports.ts';
 import type { HeldArtifacts } from './review.ts';
@@ -83,13 +83,14 @@ export function projectFileCatalog(db: Pick<Db, 'all' | 'get'>, heldOf: (run: Ru
     params.push(projectId, RUN_REPORT_ACTION);
   }
 
-  function* entries(group: Group, skip: number) {
+  function* entries(group: Group, skip: number, files: ReadonlyMap<string, ProjectFileRow>, runsById: ReadonlyMap<string, Run>) {
     if (skip && (group.source === 'project_file' || group.source === 'report')) return;
     if (group.source === 'project_file') {
-      const row = db.get<ProjectFileRow>('SELECT * FROM project_file WHERE project_id = ? AND id = ?', projectId, group.owner)!;
+      const row = files.get(group.owner);
+      if (!row) return;
       const file = toProjectFileSummary(row);
       if (kind === 'ephemeral' && !file.is_ephemeral) return;
-      const present = statSync(projectFilePath(dataDir, projectId, row.id), { throwIfNoEntry: false })?.isFile();
+      const present = fileIsOnDisk(projectFilePath(dataDir, projectId, row.id));
       const base = `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(row.id)}`;
       // Live references may protect a file past the time it becomes eligible for sweeping.
       const expires = Math.max(Date.parse(row.created_at), Date.parse(row.updated_at)) + ephemeralTtlMs;
@@ -99,9 +100,8 @@ export function projectFileCatalog(db: Pick<Db, 'all' | 'get'>, heldOf: (run: Ru
         raw_url: present ? base + '/raw' : null, preview_url: present && file.previewable ? base + '/preview' : null };
       return;
     }
-    const run = db.get<Run>(`SELECT run.id, task_id, task.title AS task_title, task_revision, releases_dropped_at,
-      ${group.source === 'report' ? 'NULL AS receipt_json, NULL AS artifacts_json' : 'receipt_json, artifacts_json'}
-      FROM run JOIN task ON task.id = run.task_id WHERE run.id = ? AND task.project_id = ?`, group.owner, projectId)!;
+    const run = runsById.get(group.owner);
+    if (!run) return;
     const base = { task_id: run.task_id, task_title: run.task_title, task_revision: run.task_revision,
       run_id: run.id, created_at: group.at, is_ephemeral: false };
     const runUrl = '/api/runs/' + encodeURIComponent(run.id);
@@ -150,6 +150,22 @@ export function projectFileCatalog(db: Pick<Db, 'all' | 'get'>, heldOf: (run: Ru
 
   type Item = ReturnType<typeof entries> extends Generator<infer T> ? T : never;
   const items: Item[] = [];
+  // The same path named by several groups is looked at once.
+  const onDisk = new Map<string, boolean>();
+  const fileIsOnDisk = (path: string): boolean => {
+    let present = onDisk.get(path);
+    if (present === undefined) {
+      present = statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+      onDisk.set(path, present);
+    }
+    return present;
+  };
+  // What the rail's "temporary" badge counts, by the same rule the page's items use, without
+  // the page reading a hundred items itself.
+  const ephemeralCount = db.all<Pick<ProjectFileRow, 'kind' | 'origin' | 'message_id' | 'retention' | 'mime'>>(
+    'SELECT kind, origin, message_id, retention, mime FROM project_file WHERE project_id = ?', projectId,
+  ).filter((row) => isEphemeralProjectFile(row as ProjectFileRow)).length;
+  const answer = (next: string | null) => ({ items, next_cursor: next, ephemeral_count: ephemeralCount });
   let last: Position | undefined;
   let boundary = after;
   let inclusive = after !== undefined;
@@ -157,16 +173,32 @@ export function projectFileCatalog(db: Pick<Db, 'all' | 'get'>, heldOf: (run: Ru
     const rows: Group[] = db.all(`SELECT * FROM (${sources.join(' UNION ALL ')})
       ${boundary ? `WHERE (at, id) ${inclusive ? '<=' : '<'} (?, ?)` : ''} ORDER BY at DESC, id DESC LIMIT ?`,
       ...params, ...(boundary ? [boundary[0], boundary[1]] : []), limit + 1);
+    // The page's own metadata, read once per kind rather than once per item.
+    const fileIds = [...new Set(rows.filter((row) => row.source === 'project_file').map((row) => row.owner))];
+    const fileRows = fileIds.length === 0 ? [] : db.all<ProjectFileRow>(
+      `SELECT * FROM project_file WHERE project_id = ? AND id IN (${fileIds.map(() => '?').join(', ')})`,
+      projectId,
+      ...fileIds,
+    );
+    const files = new Map(fileRows.map((row) => [row.id, row]));
+    const runIds = [...new Set(rows.filter((row) => row.source !== 'project_file').map((row) => row.owner))];
+    const runRows = runIds.length === 0 ? [] : db.all<Run>(
+      `SELECT run.id, task_id, task.title AS task_title, task_revision, releases_dropped_at, receipt_json, artifacts_json
+       FROM run JOIN task ON task.id = run.task_id WHERE run.id IN (${runIds.map(() => '?').join(', ')}) AND task.project_id = ?`,
+      ...runIds,
+      projectId,
+    );
+    const runsById = new Map(runRows.map((row) => [row.id, row]));
     for (const row of rows) {
       const skip = after && row.at === after[0] && row.id === after[1] ? after[2] + 1 : 0;
       let index = skip;
-      for (const item of entries(row, skip)) {
-        if (items.length === limit) return { items, next_cursor: Buffer.from(JSON.stringify([projectId, kind, ...last!])).toString('base64url') };
+      for (const item of entries(row, skip, files, runsById)) {
+        if (items.length === limit) return answer(Buffer.from(JSON.stringify([projectId, kind, ...last!])).toString('base64url'));
         items.push(item);
         last = [row.at, row.id, index++];
       }
     }
-    if (rows.length <= limit) return { items, next_cursor: null };
+    if (rows.length <= limit) return answer(null);
     const tail = rows.at(-1)!;
     boundary = [tail.at, tail.id, 0];
     inclusive = false;

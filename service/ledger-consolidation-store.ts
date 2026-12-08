@@ -45,6 +45,7 @@ import {
 } from './consolidation.ts';
 import type { Db } from './db.ts';
 import { ulid } from './ids.ts';
+import { firstNonEmptyLine, parseJsonObject, safePathSegment } from './consolidation-utils.ts';
 import type { ChangeRow } from './messages.ts';
 import { RUN_REPORT_ACTION, reportFromChange } from './run-report.ts';
 import type { RunReport } from '../shared/report.ts';
@@ -832,18 +833,6 @@ function readSourcePositions(
   return page;
 }
 
-function parseJsonObject(raw: string | null): Record<string, unknown> | null {
-  if (raw === null) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function parseJsonArray(raw: string | null): unknown[] | null {
   if (raw === null) return null;
   try {
@@ -866,20 +855,6 @@ function dedupeEvidence(entries: readonly EvidenceRef[]): EvidenceRef[] {
     }
   }
   return [...byKey.values()].sort((left, right) => sourceRefKey(left).localeCompare(sourceRefKey(right)));
-}
-
-function firstNonEmptyLine(text: string, maxLen = 200): string {
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed !== '') return trimmed.slice(0, maxLen);
-  }
-  return text.trim().slice(0, maxLen);
-}
-
-function safePathSegment(id: string): string {
-  const cleaned = id.normalize('NFC').replace(/[^A-Za-z0-9._-]/g, '_');
-  if (cleaned === '' || cleaned === '.' || cleaned === '..') return 'item';
-  return cleaned;
 }
 
 // ------------------------------------------------------------------------------------------------

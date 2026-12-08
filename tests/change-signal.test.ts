@@ -38,7 +38,7 @@ test('a committed change is told once per transaction; a rolled back one and a w
   assert.equal(told, 2);
 });
 
-test('the stream says `changed`, with nothing of the change in it, when the ledger commits one', async (t) => {
+test('the stream says `changed`, naming the domains and scope the commit touched and nothing else', async (t) => {
   const { f, url, cookie, stream } = await consoleApp(t);
   const abort = new AbortController();
   t.after(() => abort.abort());
@@ -53,7 +53,16 @@ test('the stream says `changed`, with nothing of the change in it, when the ledg
     if (done) throw new Error(`流已结束：${text}`);
     text += decoder.decode(value, { stream: true });
   }
-  assert.match(text, /event: changed\ndata: \{\}\n\n/);
+  // The frame narrows the read; it carries no detail of the change itself, which is what the
+  // page reads again over its own APIs.
+  assert.match(text, /event: changed\ndata: \{"domains":\["tasks","overview"\],"domain":"tasks,overview",(?:"project_id":".*","lead_id":null|"project_id":null,"lead_id":null)\}\n\n/);
+  const payload = JSON.parse(
+    text.slice(text.indexOf('data: ') + 6).split('\n')[0]!,
+  ) as { domains?: string[]; domain?: string; project_id?: string | null; lead_id?: string | null };
+  assert.deepEqual(payload.domains, ['tasks', 'overview']);
+  assert.equal(payload.project_id, f.projectId, '这一笔就落在它自己的项目里');
+  assert.equal(payload.lead_id, null);
+  assert.equal(Object.keys(payload).length, 4, '帧里没有变更正文');
 });
 
 test('a conversation is read with what each request committed, in one answer', async (t) => {

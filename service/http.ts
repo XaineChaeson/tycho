@@ -1,6 +1,6 @@
 import {outputReport,releasesFor,policyOf} from './node-output.ts';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
-import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
+import type { SseChangedPayload, SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, RECENT_ENDED, WORK_GROUPS, workGroup } from '../shared/labels.ts';
 import { grantsOf } from '../shared/grants.ts';
@@ -58,8 +58,11 @@ import { accountNameProblem, loginName, organizationIdOf, takesTypedLogin, typed
 import { isTierId, resolveTier, TIER_IDS, type TierId } from '../shared/tiers.ts';
 import { equivalentSlotKeys, normalizeDispatchSlotsConfig, normalizeTierSlots, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import { dispatchOrderKey } from './settings.ts';
-import { ROUTER_RECEIPT, type RouterCallTrace } from '../shared/trajectory.ts';
+import { ROUTER_RECEIPT, routerCallReceipt, routerStepEvent, type RouterCallTrace } from '../shared/trajectory.ts';
+import { changedPayloadOf } from './change-domains.ts';
+import { isCompressibleType, StaticCompressionCache } from './static-compression.ts';
 import { repoUrlsOf } from '../shared/sources.ts';
+import type { TaskSourceView } from '../shared/sources.ts';
 import { parseTaskPrefer, type PlacedBy } from '../shared/tasks.ts';
 import { NO_PAGE_LOGIN_TEXT, UNSUPPORTED_TEXT } from '../shared/claude-login.ts';
 import { NO_DEVICE_LOGIN_TEXT } from '../shared/codex-login.ts';
@@ -101,6 +104,7 @@ import {
 } from '../shared/compute-provider.ts';
 import type {
   ComputeInstanceView,
+  ComputeOpHandle,
   ComputeOperationRecord,
   ParkEligibility,
   PoolWakeItem,
@@ -394,6 +398,24 @@ function messageAttachments(ids: readonly string[], byId?: ReadonlyMap<string, P
   };
 }
 
+// What a message's stored `attachments_json` adds to an answer: the ids it names, the files the
+// reader still has (when the caller looked them up) with the ones it no longer does, and the
+// grouped citation references. One conversion serves the single live event and a whole page.
+function messagePayloadOf(
+  raw: string | null,
+  files?: ReadonlyMap<string, ProjectFileSummary>,
+): { ids: string[]; payload: Record<string, unknown> } {
+  const ids = parseAttachmentIds(raw);
+  const references = groupComposerReferences(parseMessageReferences(raw));
+  return {
+    ids,
+    payload: {
+      ...(files === undefined ? {} : messageAttachments(ids, files)),
+      ...(countComposerReferences(references) > 0 ? { references } : {}),
+    },
+  };
+}
+
 // Best effort by design: a client that missed something reads the snapshot again.
 export function hydrateMessageEvent(
   ledger: Pick<Ledger, 'listProjectFilesByIds' | 'confirmedTurnMessageIds'>,
@@ -415,24 +437,12 @@ export function hydrateMessageEvent(
     : undefined;
   if (Array.isArray(record.attachments)) return turnPatch ? { ...record, ...turnPatch } : payload;
   const raw = typeof record.attachments_json === 'string' ? record.attachments_json : null;
-  const references = groupComposerReferences(parseMessageReferences(raw));
-  const hasReferences = countComposerReferences(references) > 0;
-  const apply = (extra: Record<string, unknown>): Record<string, unknown> => ({
-    ...record,
-    ...(turnPatch ?? {}),
-    ...extra,
-  });
-  if (typeof record.project_id !== 'string' || raw === null) {
-    return hasReferences || turnPatch ? apply(hasReferences ? { references } : {}) : payload;
-  }
   const ids = parseAttachmentIds(raw);
-  if (ids.length === 0) {
-    return hasReferences || turnPatch ? apply(hasReferences ? { references } : {}) : payload;
-  }
-  const byId = new Map(
-    ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]),
-  );
-  return apply({ ...messageAttachments(ids, byId), ...(hasReferences ? { references } : {}) });
+  const files = typeof record.project_id === 'string' && ids.length > 0
+    ? new Map(ledger.listProjectFilesByIds(record.project_id, ids).map((row) => [row.id, fileSummaryWithAvailability(row, dataDir)]))
+    : undefined;
+  const { payload: extra } = messagePayloadOf(raw, files);
+  return Object.keys(extra).length > 0 || turnPatch ? { ...record, ...(turnPatch ?? {}), ...extra } : payload;
 }
 
 const CHANGED_COALESCE_MS = 200;
@@ -443,6 +453,44 @@ export function createStream({
 }: { keepaliveMs?: number; changedCoalesceMs?: number } = {}): Stream {
   const clients = new Map<ServerResponse, { owner: string | undefined; runs: Set<string>; valid?: () => boolean }>();
   let changedTimer: ReturnType<typeof setTimeout> | undefined;
+  // What the coalescing window has heard so far. The domains are a union; the scope survives
+  // only while every signal names the same project and lead. A signal that names neither is
+  // "unknown", and the frame goes out without narrowing anything.
+  let pendingDomains: Set<string> | undefined;
+  let pendingDomainWildcard = false;
+  let pendingScopes = new Set<string>();
+  let pendingScopeWildcard = false;
+
+  function resetPendingChanged(): void {
+    pendingDomains = undefined;
+    pendingDomainWildcard = false;
+    pendingScopes = new Set();
+    pendingScopeWildcard = false;
+  }
+
+  function absorbChanged(payload: SseChangedPayload): void {
+    const domains = payload.domains ?? (payload.domain ? payload.domain.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean) : []);
+    if (domains.length === 0) pendingDomainWildcard = true;
+    else {
+      pendingDomains ??= new Set();
+      for (const domain of domains) pendingDomains.add(domain);
+    }
+    if (payload.project_id === undefined || payload.project_id === null) pendingScopeWildcard = true;
+    else pendingScopes.add(JSON.stringify([payload.project_id, payload.lead_id ?? null]));
+  }
+
+  function pendingChangedFrame(): string {
+    const frame: { domains?: string[]; domain?: string; project_id?: string | null; lead_id?: string | null } = {};
+    if (!pendingDomainWildcard && pendingDomains !== undefined && pendingDomains.size > 0) {
+      const domains = [...pendingDomains];
+      Object.assign(frame, { domains, domain: domains.join(',') });
+    }
+    if (!pendingScopeWildcard && pendingScopes.size === 1) {
+      const [projectId, leadId] = JSON.parse([...pendingScopes][0]!) as [string, string | null];
+      Object.assign(frame, { project_id: projectId, lead_id: leadId });
+    }
+    return `event: changed\ndata: ${JSON.stringify(frame)}\n\n`;
+  }
 
   // Whatever a slow reader has not taken stays in this process. Cut off, it reads the
   // snapshot again when it reconnects, which is the same as having missed an event.
@@ -462,8 +510,13 @@ export function createStream({
 
   function flushChanged(): void {
     changedTimer = undefined;
-    if (clients.size === 0) return;
-    broadcast('event: changed\ndata: {}\n\n');
+    if (clients.size === 0) {
+      resetPendingChanged();
+      return;
+    }
+    const frame = pendingChangedFrame();
+    resetPendingChanged();
+    broadcast(frame);
   }
 
   function heartbeat(): void {
@@ -483,14 +536,20 @@ export function createStream({
     },
     publish(event, data) {
       // Fixed-window coalescing for invalidation-only `changed` signals: a rapid burst of
-      // ledger writes collapses into one `event: changed\ndata: {}\n\n` frame per window
-      // without delaying live `message`, `delta`, `task`, or `run_event` frames.
-      if (event === 'changed' && changedCoalesceMs > 0) {
+      // ledger writes collapses into one frame per window, with the domains unioned and the
+      // scope kept only while every signal names the same one. Live `message`, `delta`, `task`,
+      // `run_event` and `router_step` frames are never delayed.
+      if (event === 'changed') {
         if (clients.size === 0) return;
-        if (changedTimer === undefined) {
-          changedTimer = setTimeout(flushChanged, changedCoalesceMs);
-          changedTimer.unref?.();
+        absorbChanged(data as SseChangedPayload);
+        if (changedCoalesceMs > 0) {
+          if (changedTimer === undefined) {
+            changedTimer = setTimeout(flushChanged, changedCoalesceMs);
+            changedTimer.unref?.();
+          }
+          return;
         }
+        flushChanged();
         return;
       }
       const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -891,12 +950,6 @@ export function createHttp(options: HttpOptions) {
     return { handoffs, ownerRequested, readySince, nowMs, isScopeHealthy, isScopeBusy, isDelegatedReady, isDelegatedReadyById };
   }
 
-  function workSummary(taskId: string, attentionCtx?: AttentionContext) {
-    const all = ledger.listTasks();
-    const ctx = attentionCtx ?? buildAttentionContext(all);
-    return summarizeWork(taskId, all, ledger.listApprovalCards(), { isDelegatedReady: ctx.isDelegatedReadyById });
-  }
-
   // Every top-level work with its summary, over one reading of the ledger. A work has ended
   // when its summary says so; the ledger keeps every ended one, and the listings that are
   // read on every change carry only the most recent (`RECENT_ENDED`). The others are read a
@@ -1011,17 +1064,61 @@ export function createHttp(options: HttpOptions) {
     latestAssignments?: ReadonlyMap<string, RunAssignmentRow>;
     placements?: ReadonlyMap<string, PlacedBy>;
     resumableIds?: ReadonlySet<string>;
+    sourceViews?: ReadonlyMap<string, TaskSourceView>;
+    activeRuns?: ReadonlyMap<string, RunRow>;
+    runExecutors?: ReadonlyMap<string, string | null>;
+    loginsById?: ReadonlyMap<string, Login | undefined>;
+    machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
   }
 
-  function batchPresentContext(taskIds: readonly string[]): PresentBatch {
-    if (taskIds.length === 0) {
-      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set() };
+  // The logins of a page's rounds, each asked for once: reading one is three queries of its own,
+  // so a listing never asks twice for the same one. Null for a round whose login is gone.
+  function loginsOf(runs: readonly { login_id: string | null }[]): Map<string, Login | undefined> {
+    const logins = new Map<string, Login | undefined>();
+    for (const run of runs) {
+      if (run.login_id === null || logins.has(run.login_id)) continue;
+      logins.set(run.login_id, options.logins.get(run.login_id));
     }
+    return logins;
+  }
+
+  // The same for the machines a page's rounds ran on: one registration read each, not one per row.
+  function machinesOf(runs: readonly { machine_id: string | null }[]): Map<string, MachineRecord | undefined> {
+    const machines = new Map<string, MachineRecord | undefined>();
+    for (const run of runs) {
+      if (run.machine_id === null || machines.has(run.machine_id)) continue;
+      machines.set(run.machine_id, options.machines.get(run.machine_id));
+    }
+    return machines;
+  }
+
+  // The executor of each of a page's rounds as the ledger's own fallback reads it, for the rounds
+  // whose login is gone: one read for the page. A round whose login is still there answers from
+  // the login, and one that recorded no executor says `null` without being read again.
+  function runExecutorsFor(
+    runs: readonly { id: string; login_id: string | null }[],
+    logins: ReadonlyMap<string, Login | undefined>,
+  ): Map<string, string | null> {
+    const orphaned = runs.filter((run) => run.login_id === null || logins.get(run.login_id) === undefined).map((run) => run.id);
+    return ledger.runExecutorsOf(orphaned);
+  }
+
+  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[]): PresentBatch {
+    if (tasks.length === 0) {
+      return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
+    }
+    const taskIds = tasks.map((task) => task.id);
     const latestAssignments = ledger.latestRunAssignments(taskIds);
     const runIds = [...latestAssignments.values()].map((run) => run.id);
     const placements = ledger.placementsOf(runIds);
     const resumableIds = ledger.resumableTaskIds(taskIds);
-    return { latestAssignments, placements, resumableIds };
+    // The page's Tasks' pins and rounds, read once for the page rather than once per Task.
+    const sourceViews = ledger.taskSourceViews(tasks);
+    const activeRuns = ledger.activeRunsByTask(taskIds);
+    const loginsById = loginsOf([...latestAssignments.values()]);
+    const machinesById = machinesOf([...latestAssignments.values()]);
+    const runExecutors = runExecutorsFor([...latestAssignments.values()], loginsById);
+    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById };
   }
 
   function assignmentOf(
@@ -1046,18 +1143,29 @@ export function createHttp(options: HttpOptions) {
     let placedBy: string | null = null;
 
     if (latestRun) {
-      const runLogin = latestRun.login_id ? options.logins.get(latestRun.login_id) : undefined;
+      const runLogin = latestRun.login_id
+        ? (batch?.loginsById !== undefined ? batch.loginsById.get(latestRun.login_id) : options.logins.get(latestRun.login_id))
+        : undefined;
       loginName = runLogin?.name ?? latestRun.login_name ?? latestRun.login_id ?? null;
       // Login executor is immutable; only fall back to PK json_extract when the login was deleted.
-      executor = runLogin?.executor ?? ledger.runExecutorOf(latestRun.id) ?? null;
-      const machine = latestRun.machine_id ? options.machines.get(latestRun.machine_id) : undefined;
+      // A page read that fallback for all of its rounds at once, so the per-round read is only
+      // reached where the page did not ask about this round.
+      const runExecutor = batch?.runExecutors?.get(latestRun.id);
+      executor = runLogin?.executor ?? (runExecutor !== undefined ? runExecutor : ledger.runExecutorOf(latestRun.id)) ?? null;
+      const machine = latestRun.machine_id
+        ? (batch?.machinesById !== undefined && batch.machinesById.has(latestRun.machine_id)
+          ? batch.machinesById.get(latestRun.machine_id)
+          : options.machines.get(latestRun.machine_id))
+        : undefined;
       machineName = machine?.id ?? latestRun.machine_id ?? (latestRun.host || null);
       placedBy = batch?.placements !== undefined
         ? (batch.placements.get(latestRun.id) ?? null)
         : (ledger.placementOf(latestRun.id) ?? null);
     } else {
       if (pinnedLoginId !== null) {
-        const pinnedLogin = options.logins.get(pinnedLoginId);
+        const pinnedLogin = batch?.loginsById !== undefined && batch.loginsById.has(pinnedLoginId)
+          ? batch.loginsById.get(pinnedLoginId)
+          : options.logins.get(pinnedLoginId);
         loginName = pinnedLogin?.name ?? null;
         executor = pinnedLogin?.executor ?? null;
         machineName = pinnedLogin?.machine ?? null;
@@ -1171,7 +1279,7 @@ export function createHttp(options: HttpOptions) {
     const shown = {
       ...row,
       lead_name: leadName,
-      ...ledger.taskSourceView(task),
+      ...(batch?.sourceViews?.get(task.id) ?? ledger.taskSourceView(task)),
       ...(targetLabels === undefined ? {} : { target_labels: targetLabels }),
       assignment: assignmentOf(task, batch),
       resumable,
@@ -1192,7 +1300,7 @@ export function createHttp(options: HttpOptions) {
     if (task.state !== 'queued' && task.state !== 'needs_verification') return shown;
     const waiting = options.taskWait?.(ledger.getTask(task.id)) ?? null;
     if (task.state === 'queued') return waiting ? { ...shown, waiting } : shown;
-    const run = ledger.listActiveRuns().find((active) => active.task_id === task.id);
+    const run = batch?.activeRuns?.get(task.id) ?? ledger.listActiveRuns().find((active) => active.task_id === task.id);
     const since = run && (unreachableSince(run) ?? unconfirmedSince(run));
     return {
       ...shown,
@@ -1416,6 +1524,25 @@ export function createHttp(options: HttpOptions) {
     }
   }
 
+  // A Router's step goes out live, from the row the ledger just wrote: the same `router_call.id`,
+  // the redacted request as the input, and never the result body. Best effort: a page that misses
+  // one reads the turn's steps with its next snapshot.
+  function announceRouterStep(callId: string, phase: 'start' | 'end'): void {
+    if (stream.size === 0) return;
+    try {
+      const row = ledger.routerStepRow(callId);
+      if (!row) return;
+      const payload = routerStepEvent(row, phase);
+      if (phase === 'start') {
+        const count = ledger.routerCallSummaries([row.message_id]).get(row.message_id)?.count;
+        if (count !== undefined) payload.turn_count = count;
+      }
+      stream.publish('router_step', payload);
+    } catch (err) {
+      log(`广播负责人步骤 ${callId} 失败：${String(err)}`);
+    }
+  }
+
   async function callTool(request: IncomingMessage, response: ServerResponse): Promise<void> {
     // Before the first await: the call belongs to the process whose token it shows, the turn
     // that process is in and so that turn's project, however long its body takes
@@ -1443,9 +1570,11 @@ export function createHttp(options: HttpOptions) {
         name: knownTool ? name : '未知工具',
         request: knownTool ? routerCallText(args ?? {}, redact) : null,
       });
+      announceRouterStep(toolCallId, 'start');
       const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
         try {
           ledger.finishRouterCall(toolCallId, state, text);
+          announceRouterStep(toolCallId, 'end');
         } catch {
           log(`记录负责人工具 ${toolCallId} 的返回失败`);
         }
@@ -1465,10 +1594,13 @@ export function createHttp(options: HttpOptions) {
             ...(crossProject === undefined ? {} : { crossProject }),
           },
         );
-        const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
-        const safeResult = result.isError ? null : routerCallText(result, redact);
-        finish(state, safeResult);
-        if (!response.destroyed) sendJson(response, 200, { ...result, _meta: { [ROUTER_RECEIPT]: toolCallId } });
+        const receipt = routerCallReceipt(result, {
+          callId: toolCallId,
+          storedText: result.isError ? null : routerCallText(result, redact),
+          clientGone: response.destroyed || request.socket.destroyed,
+        });
+        finish(receipt.state, receipt.text);
+        if (!response.destroyed) sendJson(response, 200, receipt.reply);
       } catch (error) {
         finish('failed', null);
         throw error;
@@ -1566,22 +1698,24 @@ export function createHttp(options: HttpOptions) {
         }
         for (const id of ids) set.add(id);
       }
-      return { msg, ids, references: groupComposerReferences(parseMessageReferences(msg.attachments_json)) };
+      return { msg, ids };
     });
     const filesByProject = new Map<string, Map<string, ProjectFileSummary>>();
     for (const [projectId, idSet] of byProject) {
       const rows = ledger.listProjectFilesByIds(projectId, [...idSet]);
       filesByProject.set(projectId, new Map(rows.map((row) => [row.id, fileSummaryWithAvailability(row, requireDataDir())])));
     }
-    return parsed.map(({ msg, ids, references }) => {
-      const hasReferences = countComposerReferences(references) > 0;
+    return parsed.map(({ msg, ids }) => {
+      const files = ids.length > 0 && msg.project_id !== null
+        ? filesByProject.get(msg.project_id)
+        : undefined;
+      const { payload: extra } = messagePayloadOf(msg.attachments_json, files);
       const isInbound = msg.direction === 'in';
-      if (!isInbound && ids.length === 0 && !hasReferences) return msg;
+      if (!isInbound && Object.keys(extra).length === 0) return msg;
       return {
         ...msg,
         ...(isInbound ? { turn_message_id: turns.get(msg.id) ?? null } : {}),
-        ...(msg.project_id ? messageAttachments(ids, filesByProject.get(msg.project_id)) : {}),
-        ...(hasReferences ? { references } : {}),
+        ...extra,
       };
     });
   }
@@ -1889,7 +2023,7 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     if (ledger.dispatchConditions().paused === null) return;
-    for (const { id, state } of ledger.listTasks()) {
+    for (const { id, state } of ledger.listTaskStates()) {
       if (taskStates.get(id) === state) continue;
       taskStates.set(id, state);
       if (baselined) stream.publish('task', { id, state });
@@ -1944,7 +2078,7 @@ export function createHttp(options: HttpOptions) {
       locale: normalizeLocale(options.settings.get('ui.locale')),
       dispatch,
       router: session.status(),
-      active_runs: reachable ? ledger.listActiveRuns().length : null,
+      active_runs: reachable ? ledger.countActiveRuns() : null,
       // §5: already past the check, so these may still start after the pause.
       launching_runs: dispatch.paused ? launchingRuns() : [],
       channels: options.channels?.() ?? { wecom: null },
@@ -1967,7 +2101,12 @@ export function createHttp(options: HttpOptions) {
     ledger.getMessage(messageId);
     const changes = ledger.listChanges({ messageId });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
-    return { changes, tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [] };
+    const steps = ledger.routerCallSummaries([messageId]).get(messageId);
+    return {
+      changes,
+      tasks: ids.length ? ledger.listTaskSummaries({ ids }).map((task) => present(task)) : [],
+      ...(steps === undefined ? {} : { steps }),
+    };
   }
 
   function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
@@ -2209,11 +2348,16 @@ export function createHttp(options: HttpOptions) {
   function taskPage(taskId: string): unknown {
     const task = ledger.getTask(taskId);
     const runs = ledger.listRuns(taskId);
+    // One reading of the ledger serves the Task, its root work and every direct child: the
+    // summaries and the child list used to re-read every Task once per row.
+    const all = ledger.listTasks();
+    const byId = new Map(all.map((row) => [row.id, row]));
     let work = task;
-    while (work.parent_id !== null) work = ledger.getTask(work.parent_id);
+    while (work.parent_id !== null) work = byId.get(work.parent_id) ?? ledger.getTask(work.parent_id);
     const leadNames = ledger.leadNamesById();
-    const attentionCtx = buildAttentionContext();
+    const attentionCtx = buildAttentionContext(all);
     const { handoffs } = attentionCtx;
+    const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const routerStatus = session.status() as {
       turn?: string | null;
       resting_until?: string | null;
@@ -2230,14 +2374,14 @@ export function createHttp(options: HttpOptions) {
       ?? routerStatus.resting_until
       ?? (fallbackRestingMs !== undefined ? new Date(fallbackRestingMs).toISOString() : null);
     const activeRev = task.state === 'ready' ? ledger.activeReview(task.id) : null;
-    const taskSum = workSummary(task.id, attentionCtx);
-    const workSum = workSummary(work.id, attentionCtx);
-    const childrenRows = ledger.listTasks().filter(({ parent_id }) => parent_id === taskId);
+    const taskSum = summarize(task.id);
+    const workSum = summarize(work.id);
+    const childrenRows = all.filter(({ parent_id }) => parent_id === taskId);
     const childIds = childrenRows.map((child) => child.id);
-    const childBatch = batchPresentContext(childIds);
+    const childBatch = batchPresentContext([task, work, ...childrenRows]);
     const childLatestMeta = ledger.latestRunsMeta(childIds);
     return {
-      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx }), summary: taskSum },
+      task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
       review: reviewView(task),
       landable: landableOf(ledger, task),
       dispatch_info: dispatchInfoOf(task, runs),
@@ -2248,9 +2392,9 @@ export function createHttp(options: HttpOptions) {
         active_review_state: activeRev?.state ?? null,
       },
       summary: taskSum,
-      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx }), summary: workSum },
+      work: { ...present({ ...work, summary: workSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: workSum },
       children: childrenRows.map((child) => {
-        const childSum = workSummary(child.id, attentionCtx);
+        const childSum = summarize(child.id);
         const latestMeta = childLatestMeta.get(child.id);
         return {
           ...present({ ...child, summary: childSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }),
@@ -2311,7 +2455,7 @@ export function createHttp(options: HttpOptions) {
     const { handoffs } = attentionCtx;
     const shownWorks = currentWorks(activeListed);
     const shownWorkIds = shownWorks.map((work) => work.id);
-    const workBatch = batchPresentContext(shownWorkIds);
+    const workBatch = batchPresentContext(shownWorks.map((work) => tasks.get(work.id)!));
     const latestWorkRuns = ledger.latestRunsMeta(shownWorkIds);
     const works = shownWorks.map((work) => {
       const latestMeta = latestWorkRuns.get(work.id);
@@ -3348,10 +3492,22 @@ export function createHttp(options: HttpOptions) {
 
   // A project as the console shows it: what it may run on, and how much of its work is
   // moving or waiting for the owner. The counts are of top-level work, as the overview's are.
-  function projectView({ id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order }: ProjectRow) {
-    const own = ledger.listTasks({ projectId: id });
-    const attentionCtx = buildAttentionContext(own);
-    const summarize = workSummaries(own, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
+  // `sidebar` answers with the rail's own projection only: its place in the tree, whether it is
+  // put away, and the counts. Nothing that costs a look at the tables behind deleting it, its
+  // machines or its dispatch slots is read for a rail drawn on every change.
+  function projectView(
+    row: ProjectRow,
+    context: {
+      sidebar?: boolean;
+      all?: readonly TaskRow[];
+      attentionCtx?: AttentionContext;
+      approvals?: ReturnType<Ledger['listApprovalCards']>;
+    } = {},
+  ) {
+    const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
+    const own = context.all === undefined ? ledger.listTasks({ projectId: id }) : context.all.filter((task) => task.project_id === id);
+    const attentionCtx = context.attentionCtx ?? buildAttentionContext(own);
+    const summarize = workSummaries(own, context.approvals ?? ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
     const topWorks = own
       .filter(({ parent_id }) => parent_id === null)
       .map((work) => {
@@ -3361,6 +3517,24 @@ export function createHttp(options: HttpOptions) {
           : undefined;
         return { summary, group: workGroup({ state: work.state, summary, attention_owner }) };
       });
+    const moving = topWorks.filter(({ group }) => group === WORK_GROUPS.moving).length;
+    const waiting = topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length + ledger.listProjectOpenDecisions(id).length;
+    // Every work not over: what the archive confirmation counts.
+    const unfinished = topWorks.filter(({ group }) => group !== WORK_GROUPS.ended).length;
+    if (context.sidebar) {
+      return {
+        id,
+        name,
+        category: category ?? null,
+        pinned: pinned === 1,
+        sort_order: sort_order ?? 0,
+        paused_at,
+        archived_at,
+        moving,
+        waiting,
+        unfinished,
+      };
+    }
     const sources = ledger.projectSourceViews(id);
     const projectLeads = ledger.listLeads(id, { includeDormant: true, includeRetired: false });
     return {
@@ -3407,10 +3581,9 @@ export function createHttp(options: HttpOptions) {
       // nothing, so a list of only them allows no machine (service/ledger.ts machineRange).
       // Each by its registration, which is what a save sends back, and the name it goes by now.
       ...((({ machines, gone }) => ({ machines, machines_gone: gone }))(ledger.projectMachines(id))),
-      moving: topWorks.filter(({ group }) => group === WORK_GROUPS.moving).length,
-      waiting: topWorks.filter(({ group, summary }) => group === WORK_GROUPS.waiting || summary.dot === 'ready').length + ledger.listProjectOpenDecisions(id).length,
-      // Every work not over: what the archive confirmation counts.
-      unfinished: topWorks.filter(({ group }) => group !== WORK_GROUPS.ended).length,
+      moving,
+      waiting,
+      unfinished,
     };
   }
 
@@ -3430,7 +3603,7 @@ export function createHttp(options: HttpOptions) {
 
   // A project as the console's project page shows it. Its code sources are the same list the
   // Router's get_project answers with; nothing about a checkout is asked of the disk any more.
-  async function shownProject(row: ProjectRow): Promise<Record<string, unknown>> {
+  function shownProject(row: ProjectRow): Record<string, unknown> {
     return projectView(row);
   }
 
@@ -3455,7 +3628,7 @@ export function createHttp(options: HttpOptions) {
       ...(body.category !== undefined ? { category: body.category as string | null } : {}),
       ...(body.pinned === true ? { pinned: true } : {}),
     }, { actor: CONSOLE_ACTOR });
-    sendJson(response, 201, { project: await shownProject(ledger.getProject(id)) });
+    sendJson(response, 201, { project: shownProject(ledger.getProject(id)) });
   }
 
   function requireProjectLead(projectId: string, leadId: string) {
@@ -3468,8 +3641,9 @@ export function createHttp(options: HttpOptions) {
   // A project's conversation (project-sessions §1): its segments, the one asked for (the current
   // one by default) with its messages, and whether it can be written to — only the current one
   // can. Before its first segment, what waits for it. Supports optional `lead` scope (`root` / null
-  // for Project Router, or a Domain Lead ID).
-  function conversationOf(projectId: string, asked: string | null, askedLead: string | null = null) {
+  // for Project Router, or a Domain Lead ID). `metaOnly` answers the segment metadata alone, for a
+  // client changing segments before it reads the one it lands on.
+  function conversationOf(projectId: string, asked: string | null, askedLead: string | null = null, metaOnly = false) {
     const project = ledger.getProject(projectId);
     const leadId = askedLead && askedLead !== 'root' ? askedLead : null;
     const lead = leadId ? requireProjectLead(projectId, leadId) : null;
@@ -3478,7 +3652,7 @@ export function createHttp(options: HttpOptions) {
     const current = ledger.currentSegment(projectId, leadId);
     const shown = asked ? segments.find(({ id }) => id === asked) : current;
     if (asked && !shown) throw new HttpError(404, `项目 ${project.name} 没有这一段对话：${asked}`);
-    const messages = shown
+    const messages = metaOnly ? [] : shown
       ? ledger.listMessages({ segmentId: shown.id, limit: CONVERSATION_LIMIT })
       : ledger.listMessages({ projectId, leadId, limit: CONVERSATION_LIMIT });
     const messagesTotal = shown
@@ -3506,7 +3680,7 @@ export function createHttp(options: HttpOptions) {
       home,
       messages: hydrateMessages(messages),
       messages_total: messagesTotal,
-      messages_truncated: messagesTotal > messages.length,
+      messages_truncated: metaOnly ? false : messagesTotal > messages.length,
       // The executor contexts of the segment: a line in the conversation where one was rebuilt.
       contexts: shown
         ? ledger.listContexts(projectId).filter(({ segment_id }) => segment_id === shown.id)
@@ -3616,12 +3790,10 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { leads, root });
   }
 
-  async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
-    requireSteady('新建分管负责人');
-    const body = await readJson(request);
-    const lead = ledger.createLead(projectId, {
-      name: String(body.name ?? ''),
-      charter: String(body.charter ?? ''),
+  // The optional fields a lead create or update may carry, converted once: an empty string names
+  // nothing, and a field the body does not have is left for the ledger to keep as it is.
+  function leadFieldsOf(body: Record<string, unknown>) {
+    return {
       ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
       ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
       ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
@@ -3635,6 +3807,16 @@ export function createHttp(options: HttpOptions) {
       ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
       ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+    };
+  }
+
+  async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
+    requireSteady('新建分管负责人');
+    const body = await readJson(request);
+    const lead = ledger.createLead(projectId, {
+      name: String(body.name ?? ''),
+      charter: String(body.charter ?? ''),
+      ...leadFieldsOf(body),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
@@ -3647,19 +3829,7 @@ export function createHttp(options: HttpOptions) {
     const lead = ledger.updateLead(leadId, {
       ...(typeof body.name === 'string' ? { name: body.name } : {}),
       ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
-      ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
-      ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
-      ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
-      ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
-      ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
-      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
-      ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
-      ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
-      ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
-      ...(Array.isArray(body.wiki_prefixes) ? { wiki_prefixes: body.wiki_prefixes as string[] } : {}),
-      ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
-      ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
-      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+      ...leadFieldsOf(body),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
@@ -3750,7 +3920,7 @@ export function createHttp(options: HttpOptions) {
     requireSteady(body.paused ? '暂停项目' : '恢复项目');
     const project = ledger.setProjectPaused(projectId, body.paused, { actor: CONSOLE_ACTOR });
     session.kick();
-    sendJson(response, 200, { project: await shownProject(project) });
+    sendJson(response, 200, { project: shownProject(project) });
   }
 
   // Putting a project away, and taking it out again (project-sessions, "项目的生命周期"). Like
@@ -3768,7 +3938,7 @@ export function createHttp(options: HttpOptions) {
     } else {
       session.kick();
     }
-    sendJson(response, 200, { project: await shownProject(project) });
+    sendJson(response, 200, { project: shownProject(project) });
   }
 
   // A project that never left a record behind goes at any time; one with history goes once it
@@ -4252,7 +4422,7 @@ export function createHttp(options: HttpOptions) {
       if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
     });
     if (router) session.kick();
-    sendJson(response, 200, { project: await shownProject(ledger.getProject(id)) });
+    sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
   async function renameProjectCategory(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -4261,7 +4431,7 @@ export function createHttp(options: HttpOptions) {
     if (body.to !== undefined && body.to !== null && typeof body.to !== 'string') throw new InputError('目标分类名要是文字或 null');
     requireSteady('修改项目分类');
     const updated = ledger.renameProjectCategory(body.from, (body.to ?? null) as string | null, { actor: CONSOLE_ACTOR });
-    const projects = await Promise.all(ledger.listProjects().map((project) => shownProject(project)));
+    const projects = ledger.listProjects().map((project) => shownProject(project));
     sendJson(response, 200, { updated, projects });
   }
 
@@ -4272,7 +4442,7 @@ export function createHttp(options: HttpOptions) {
     }
     requireSteady('调整项目顺序');
     const updated = ledger.reorderProjects(body.project_ids as string[], { actor: CONSOLE_ACTOR });
-    const projects = await Promise.all(ledger.listProjects().map((project) => shownProject(project)));
+    const projects = ledger.listProjects().map((project) => shownProject(project));
     sendJson(response, 200, { updated, projects });
   }
 
@@ -4767,6 +4937,28 @@ export function createHttp(options: HttpOptions) {
               },
         }),
   });
+
+  // What a park or a wake answers with, whatever the pool's own shape is: the operation it
+  // recorded, the instance as it now stands (the stored view, or the one the handle carries when
+  // the pool has not listed it yet), and whether this call was a replay or merged into an open one.
+  const presentComputeHandle = (
+    handle: ComputeOpHandle,
+    poolId: string,
+  ) => {
+    const view = ledger.computePool.getInstance(handle.instance.resourceUid);
+    return {
+      operation: presentComputeOperation(handle.operation),
+      instance: view
+        ? presentComputeInstance(view)
+        : presentComputeInstance({
+            instance: handle.instance,
+            providerConfigured: ledger.computePool.providerConfigured(poolId),
+            openOperation: null,
+          }),
+      replayed: handle.replayed,
+      merged: handle.merged,
+    };
+  };
 
   const computePoolSummaryOf = (
     poolId: string,
@@ -5362,9 +5554,11 @@ export function createHttp(options: HttpOptions) {
       name: knownTool ? name : '未知工具',
       request: knownTool ? routerCallText(args ?? {}) : null,
     });
+    announceRouterStep(toolCallId, 'start');
     const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
       try {
         ledger.finishRouterCall(toolCallId, state, text);
+        announceRouterStep(toolCallId, 'end');
       } catch {
         log(`记录节点托管分管工具 ${toolCallId} 的返回失败`);
       }
@@ -5384,10 +5578,13 @@ export function createHttp(options: HttpOptions) {
           ...(batch.crossProject === undefined ? {} : { crossProject: batch.crossProject }),
         },
       );
-      const state = result.isError ? 'refused' : response.destroyed || request.socket.destroyed ? 'interrupted' : 'returned';
-      const safeResult = result.isError ? null : routerCallText(result);
-      finish(state, safeResult);
-      if (!response.destroyed) sendJson(response, 200, { ...result, _meta: { [ROUTER_RECEIPT]: toolCallId } });
+      const receipt = routerCallReceipt(result, {
+        callId: toolCallId,
+        storedText: result.isError ? null : routerCallText(result),
+        clientGone: response.destroyed || request.socket.destroyed,
+      });
+      finish(receipt.state, receipt.text);
+      if (!response.destroyed) sendJson(response, 200, receipt.reply);
     } catch (error) {
       finish('failed', null);
       throw error;
@@ -5744,6 +5941,8 @@ export function createHttp(options: HttpOptions) {
   }
 
   const consoleDir = options.consoleDir ?? CONSOLE_DIST;
+  // One compressed form per resource build, kept for the process's life (bounded by the cache).
+  const staticCompression = new StaticCompressionCache();
 
   // The files of the build, by the path each is asked for. Listed on every request: a
   // build made while the service runs is served without a restart. A link is not a file.
@@ -5761,7 +5960,7 @@ export function createHttp(options: HttpOptions) {
 
   // A request names a file only by being equal to one the listing holds; its path is
   // never made into a file name. Whatever it spells that is not in the build is not there.
-  async function serveConsole(response: ServerResponse, { pathname, search }: URL): Promise<boolean> {
+  async function serveConsole(request: IncomingMessage, response: ServerResponse, { pathname, search }: URL): Promise<boolean> {
     if (pathname === '/v1' || pathname.startsWith('/v1/')) {
       const stripped = pathname.replace(/^\/v1(?=\/|$)/, '').replace(/\/{2,}/g, '/');
       const target = stripped && stripped !== '/' ? stripped : '/dispatch';
@@ -5791,16 +5990,22 @@ export function createHttp(options: HttpOptions) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw err;
     }
+    const contentType = CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+    // A text body goes out in the form the request accepts (brotli, else gzip) — the same URL,
+    // the same headers; only the bytes and Content-Encoding differ.
+    const negotiated = staticCompression.negotiate(request, body, contentType);
     response.writeHead(200, {
-      'Content-Type': CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Type': contentType,
       // The type is the one said here: a browser does not guess another from the bytes.
       'X-Content-Type-Options': 'nosniff',
       // A hashed file never changes under its name; the page that names them is asked for
       // each time. Private: it is given behind a login, so no proxy on the way keeps a copy.
       'Cache-Control': file.startsWith(HASHED_PREFIX) ? HASHED_CACHE : 'no-cache',
       'Content-Security-Policy': CONSOLE_POLICY,
+      ...(isCompressibleType(contentType) ? { Vary: 'Accept-Encoding' } : {}),
+      ...(negotiated.encoding === null ? {} : { 'Content-Encoding': negotiated.encoding }),
     });
-    response.end(body);
+    response.end(negotiated.body);
     return true;
   }
 
@@ -5841,9 +6046,22 @@ export function createHttp(options: HttpOptions) {
       if (msg.turn_message_id) changeIds.add(msg.turn_message_id);
     }
     const changes: Record<string, unknown> = {};
-    for (const id of changeIds) {
-      const turn = changesOf(id) as { changes: unknown[] };
-      if (turn.changes.length > 0) changes[id] = turn;
+    // One read for the page: every turn's changes and every turn's steps, not one query per turn.
+    const ids = [...changeIds];
+    const byMessage = ledger.listChangesForMessages(ids);
+    const stepSummaries = ledger.routerCallSummaries(ids);
+    const capsuleIds = [...new Set(ids.flatMap((id) => (byMessage.get(id) ?? []).flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []))))];
+    const capsules = capsuleIds.length ? ledger.listTaskSummaries({ ids: capsuleIds }).map((task) => present(task)) : [];
+    for (const id of ids) {
+      const rows = byMessage.get(id) ?? [];
+      const steps = stepSummaries.get(id);
+      if (rows.length === 0 && steps === undefined) continue;
+      const created = new Set(rows.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : [])));
+      changes[id] = {
+        changes: rows,
+        tasks: created.size ? capsules.filter((task) => created.has(task.id)) : [],
+        ...(steps === undefined ? {} : { steps }),
+      };
     }
     sendJson(response, 200, { messages: hydrated, changes, total, has_more: hasMore });
     // Only the whole picture counts as having seen it; a page of newer rows does not.
@@ -5858,7 +6076,7 @@ export function createHttp(options: HttpOptions) {
       const attentionCtx = buildAttentionContext(all);
       const summarize = workSummaries(all, ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
       const summaries = ledger.listTaskSummaries();
-      const batch = batchPresentContext(summaries.map((task) => task.id));
+      const batch = batchPresentContext(summaries);
       sendJson(response, 200, {
         tasks: summaries.map((task) => {
           const sum = summarize(task.id);
@@ -5875,7 +6093,33 @@ export function createHttp(options: HttpOptions) {
     const kids = descendants(all, shown);
     const taskIds = [...shown.map((t) => t.id), ...kids.map((t) => t.id)];
     const spansByTask = ledger.listRunSpans(taskIds);
-    const batch = batchPresentContext(taskIds);
+    // `?view=summary`: the rail's own projection (a capsule per work), optionally narrowed to
+    // one project and lead. The default answer is every field it always had.
+    if (url.searchParams.get('view') === 'summary') {
+      const project = url.searchParams.get('project');
+      const rawLead = url.searchParams.get('lead');
+      const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
+      const matches = (task: { project_id: string | null; lead_id?: string | null }): boolean =>
+        (project === null || task.project_id === project)
+        && (leadId === undefined || (task.lead_id ?? null) === leadId);
+      const capsule = (task: { id: string; title: string; state: string; project_id: string | null; lead_id?: string | null; summary?: WorkSummary }) => ({
+        id: task.id,
+        title: task.title,
+        state: task.state,
+        project_id: task.project_id,
+        lead_id: task.lead_id ?? null,
+        summary: task.summary ?? null,
+        run_spans: spansByTask.get(task.id) ?? [],
+      });
+      const visible = shown.filter(matches);
+      sendJson(response, 200, {
+        tasks: visible.map(capsule),
+        children: kids.filter(matches).map(capsule),
+        ended_counts: endedCountsByProject(works),
+      });
+      return;
+    }
+    const batch = batchPresentContext([...shown, ...kids]);
     sendJson(response, 200, {
       tasks: shown.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
       children: kids.map((task) => ({ ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }), run_spans: spansByTask.get(task.id) ?? [] })),
@@ -5915,7 +6159,7 @@ export function createHttp(options: HttpOptions) {
     const rest = mark ? matched.filter((work) => byEnding(mark, work) < 0) : matched;
     const page = rest.slice(0, limit);
     const kids = descendants(all, page);
-    const batch = batchPresentContext([...page.map((w) => w.id), ...kids.map((c) => c.id)]);
+    const batch = batchPresentContext([...page, ...kids]);
     const last = page.at(-1);
     sendJson(response, 200, {
       total: matched.length,
@@ -6643,18 +6887,7 @@ export function createHttp(options: HttpOptions) {
           expectedRevision: body.expected_revision as number,
         });
         stream.publish('changed', {});
-        const view = ledger.computePool.getInstance(handle.instance.resourceUid);
-        sendJson(response, 200, {
-          ok: true,
-          operation: presentComputeOperation(handle.operation),
-          instance: view ? presentComputeInstance(view) : presentComputeInstance({
-            instance: handle.instance,
-            providerConfigured: ledger.computePool.providerConfigured(poolId),
-            openOperation: null,
-          }),
-          replayed: handle.replayed,
-          merged: handle.merged,
-        });
+        sendJson(response, 200, { ok: true, ...presentComputeHandle(handle, poolId) });
       },
     },
     {
@@ -6679,20 +6912,7 @@ export function createHttp(options: HttpOptions) {
             ok: true,
             outcomes: outcomes.map((entry) => ({
               resource_uid: entry.resourceUid,
-              handle: entry.handle
-                ? {
-                    operation: presentComputeOperation(entry.handle.operation),
-                    instance: presentComputeInstance(
-                      ledger.computePool.getInstance(entry.handle.instance.resourceUid) ?? {
-                        instance: entry.handle.instance,
-                        providerConfigured: ledger.computePool.providerConfigured(poolId),
-                        openOperation: null,
-                      },
-                    ),
-                    replayed: entry.handle.replayed,
-                    merged: entry.handle.merged,
-                  }
-                : null,
+              handle: entry.handle ? presentComputeHandle(entry.handle, poolId) : null,
               error: entry.error,
             })),
           });
@@ -6706,18 +6926,7 @@ export function createHttp(options: HttpOptions) {
           expectedRevision: body.expected_revision as number,
         });
         stream.publish('changed', {});
-        const view = ledger.computePool.getInstance(handle.instance.resourceUid);
-        sendJson(response, 200, {
-          ok: true,
-          operation: presentComputeOperation(handle.operation),
-          instance: view ? presentComputeInstance(view) : presentComputeInstance({
-            instance: handle.instance,
-            providerConfigured: ledger.computePool.providerConfigured(poolId),
-            openOperation: null,
-          }),
-          replayed: handle.replayed,
-          merged: handle.merged,
-        });
+        sendJson(response, 200, { ok: true, ...presentComputeHandle(handle, poolId) });
       },
     },
     {
@@ -7263,7 +7472,22 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, view ?? { local: null, peers: [] });
       },
     },
-    { method: 'GET', path: '/api/projects', outside: true, handle: async ({ request, response, url }) => sendJson(response, 200, { projects: await Promise.all(ledger.listProjects().map((project) => shownProject(project))) }) },
+    {
+      method: 'GET', path: '/api/projects', outside: true,
+      handle: ({ response, url }) => {
+        const projects = ledger.listProjects();
+        // `?view=sidebar`: the rail's projection only, over one reading of the Tasks and one of
+        // the approvals. The full answer (what may be deleted, machines, slots) is the default.
+        if (url.searchParams.get('view') !== 'sidebar') {
+          sendJson(response, 200, { projects: projects.map((project) => shownProject(project)) });
+          return;
+        }
+        const all = ledger.listTasks();
+        const attentionCtx = buildAttentionContext(all);
+        const approvals = ledger.listApprovalCards();
+        sendJson(response, 200, { projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals })) });
+      },
+    },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
     { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => reorderProjects(request, response) },
     { method: 'POST', path: '/api/projects/categories/rename', outside: true, handle: ({ request, response }) => renameProjectCategory(request, response) },
@@ -7305,7 +7529,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await composerRefs.catalogue(params[0]!, url.searchParams.get('q') ?? undefined, offset, scope));
       },
     },
-    { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'))) },
+    { method: 'GET', path: '/api/projects/:id/conversation', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, conversationOf(params[0]!, url.searchParams.get('segment'), url.searchParams.get('lead'), url.searchParams.get('meta_only') === '1')) },
     { method: 'GET', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params, url }) => listProjectLeads(response, params[0]!, url.searchParams.get('include_retired') === '1') },
     { method: 'POST', path: '/api/projects/:id/leads', outside: true, handle: ({ request, response, params }) => createProjectLead(request, response, params[0]!) },
     { method: 'PUT', path: '/api/projects/:id/leads/:leadId', outside: true, handle: ({ request, response, params }) => updateProjectLead(request, response, params[0]!, params[1]!) },
@@ -7765,7 +7989,7 @@ export function createHttp(options: HttpOptions) {
     }
 
     if (request.method === 'GET' && PUBLIC_PWA_ASSET.test(url.pathname)) {
-      if (await serveConsole(response, url)) return;
+      if (await serveConsole(request, response, url)) return;
       throw new HttpError(404, '没有这个资源');
     }
 
@@ -7800,7 +8024,7 @@ export function createHttp(options: HttpOptions) {
     }
     // Reachable from outside: past the table there are only the pages, which both
     // listeners serve to a browser that is signed in. Anything else goes in the table.
-    if (request.method === 'GET' && !url.pathname.startsWith('/api/') && (await serveConsole(response, url))) return;
+    if (request.method === 'GET' && !url.pathname.startsWith('/api/') && (await serveConsole(request, response, url))) return;
     throw new HttpError(404, '没有这个接口');
   }
 
@@ -8025,17 +8249,11 @@ export function createHttp(options: HttpOptions) {
   const outside = outsideListener();
   const reverseProxy = outsideListener();
   // The one word that what a page shows may be out of date: no content, the page reads again
-  // what it has on screen (docs/design/console.md, 数据怎么保持新).
-  // Said once the operation that committed has finished: several commits of one request are one
-  // word, and a stream that request ends (a revoked device) hears nothing after its end.
-  let saying = false;
-  const stopChanged = ledger.onChange(() => {
-    if (saying) return;
-    saying = true;
-    queueMicrotask(() => {
-      saying = false;
-      stream.publish('changed', {});
-    });
+  // what it has on screen (docs/design/console.md, 数据怎么保持新). Each commit carries the
+  // domains and scope it touched; the stream's window unions them, so several commits of one
+  // request are still one word, and none of them is lost.
+  const stopChanged = ledger.onChange((news) => {
+    stream.publish('changed', changedPayloadOf(news));
   });
   const poll = setInterval(() => {
     try {
