@@ -268,9 +268,11 @@ function remoteHeadFacts(runDir: string, fetch: FetchTransport, mayPush: boolean
       // A sub-environment of its own: by this point the Worker's environment has been exported into
       // this script, and its git switches are not this program's transport.
       '      __said=$(',
+      '        shopt -s nocasematch',
       '        for __name in $(compgen -e); do',
-      '          case "${__name,,}" in',
-      `            ${scrubGit}) unset "$__name" ;;`,
+      '          case "$__name" in',
+      // Bash 3.2 needs paired pattern parentheses inside command substitution.
+      `            (${scrubGit}) unset "$__name" ;;`,
       '          esac',
       '        done',
       ...(workerGitKeys.length === 0 ? [] : [`        unset ${workerGitKeys.join(' ')}`]),
@@ -803,17 +805,17 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
           : []),
         ...(readOnly
           ? [
-              '# Nothing of the host\'s GitHub credential reaches the Worker: whatever the machine\'s',
-              '# own profile or the host\'s panel spelled, the four names are gone before it starts — in',
-              '# any case, because an environment that is not case-sensitive reads Gh_Token as GH_TOKEN.',
-              '# Bash\'s own name expansion and its list of exported names: no process is started for',
-              '# a question this script can answer itself.',
+              // Bash 3.2 supports nocasematch. Restore the incoming setting before running the Worker.
+              '__tycho_had_nocasematch=0',
+              'shopt -q nocasematch && __tycho_had_nocasematch=1',
+              'shopt -s nocasematch',
               'for __tycho_name in $(compgen -e); do',
-              '  case "${__tycho_name,,}" in',
+              '  case "$__tycho_name" in',
               '    gh_token|github_token|tycho_github_token|git_askpass) unset "$__tycho_name" ;;',
               '  esac',
               'done',
-              'unset __tycho_name',
+              '[ "$__tycho_had_nocasematch" = 1 ] || shopt -u nocasematch',
+              'unset __tycho_name __tycho_had_nocasematch',
             ]
           : []),
         ...(tokenFetch && !readOnly
