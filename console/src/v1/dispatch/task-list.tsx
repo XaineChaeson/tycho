@@ -105,17 +105,19 @@ function InlineRunStream({ task }: { task: Task }) {
 
 export function DispatchTaskList({
   tasks: inputTasks,
+  allTasks,
   agentById,
   selectedTaskId,
   onSelectTask,
 }: {
   tasks: readonly Task[];
+  allTasks?: readonly Task[];
   agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
 }) {
   const { locale, t } = useI18n();
-  const hierarchy = useTaskHierarchy(inputTasks);
+  const hierarchy = useTaskHierarchy(inputTasks, allTasks);
   const tasks = hierarchy.rows;
   const client = useQueryClient();
   const scrollRef = useRef<HTMLDivElement | null>(null);

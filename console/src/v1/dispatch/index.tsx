@@ -617,6 +617,7 @@ export default function V1DispatchPage() {
           <>
           {listTasks.length > 0 || historyCount === 0 ? <DispatchTaskList
             tasks={listTasks}
+            allTasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}

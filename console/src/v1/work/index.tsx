@@ -250,7 +250,8 @@ export default function V1AgentWorkPage() {
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
   const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
-  const hierarchy = useTaskHierarchy(visibleTasks.filter(task => !isSnoozed(task.id) && (history.enabled || taskGroup(task) !== 'history')));
+  const awake = visibleTasks.filter(task => !isSnoozed(task.id));
+  const hierarchy = useTaskHierarchy(history.enabled ? awake : awake.filter(task => taskGroup(task) !== 'history'), awake);
   // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
   const groups = useMemo(() => {
     const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {

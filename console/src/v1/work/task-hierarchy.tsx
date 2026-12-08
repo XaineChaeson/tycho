@@ -17,9 +17,23 @@ export function taskForest(tasks: readonly Task[]) {
   return { roots, children };
 }
 
-export function useTaskHierarchy(tasks: readonly Task[]) {
+export function useTaskHierarchy(primary: readonly Task[], tasks: readonly Task[] = primary) {
   const [expanded, setExpanded] = useState(new Set<string>());
-  const forest = useMemo(() => taskForest(tasks), [tasks]);
+  const forest = useMemo(() => {
+    const tree = taskForest(tasks);
+    if (tasks === primary) return tree;
+    const order = new Map(primary.map((task,index) => [task.id,index]));
+    const roots: Task[] = [];
+    // An active child of an archived parent stays visible; an archived child of an
+    // active parent remains reachable from that parent's disclosure.
+    function findRoots(task: Task) {
+      if (order.has(task.id)) roots.push(task);
+      else tree.children.get(task.id)?.forEach(findRoots);
+    }
+    tree.roots.forEach(findRoots);
+    roots.sort((a,b) => order.get(a.id)! - order.get(b.id)!);
+    return { ...tree, roots };
+  }, [primary,tasks]);
   const { rows, depths } = useMemo(() => {
     const rows: Task[] = [];
     const depths = new Map<string, number>();
