@@ -7,7 +7,7 @@
 // - Unretrieved artifacts trigger `POST /api/tasks/:taskId/artifacts` only on explicit click.
 // - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.
 import { screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { deferred, open, refusal } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
 
@@ -156,7 +156,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
       return { text: async () => '# 设计标题\n\n正文内容可读。' };
     }
     if (call.path === '/api/tasks/task-9/artifacts' && call.method === 'POST') {
-      return { ok: true };
+      return { stored: [], problem: '节点离线，产物尚未取回' };
     }
     if (call.path === '/api/projects/p1/files/f-md' && call.method === 'DELETE') {
       return { deleted: true };
@@ -217,6 +217,7 @@ test('file catalog paginates with cursor, isolates ephemeral counts, and selects
     method: 'POST',
     body: { run_id: 'run-1' },
   }));
+  expect(await screen.findByText('节点离线，产物尚未取回')).toBeVisible();
 
   // Switch back to file #1 and verify delete requires native `<dialog>` confirmation with Cancel focused.
   await user.click(within(catalog).getByRole('button', { name: /architecture-notes\.md/ }));
@@ -303,4 +304,37 @@ test('file Diff opens the specified task and round', async () => {
   await user.click(await screen.findByRole('button',{name:'属性与大纲'}));
   await user.click(await screen.findByRole('link',{name:'查看任务 Diff'}));
   await waitFor(()=>expect(reads).toContain('/api/tasks/task-9/diff?run=run-1'));
+});
+
+test('project search requests matching files outside the first page and shows the project total', async () => {
+  const { user, reads } = open('#/agents/p1/files', ({ path }) => {
+    if (path === '/api/projects') return { projects: [agent] };
+    if (path.includes('file-catalog?')) {
+      const q = new URL(path, 'http://local').searchParams.get('q');
+      return q ? { items: PAGE2_ITEMS, total: 55, next_cursor: 'next', ephemeral_count: 0 }
+        : { items: PAGE1_ITEMS, next_cursor: 'next', ephemeral_count: 0 };
+    }
+  });
+  const search = await screen.findByRole('searchbox', { name: '搜索智能体文件与产物' });
+  await user.type(search, 'benchmarks');
+  expect(await screen.findByText('找到 55 个文件')).toBeVisible();
+  expect(await screen.findByRole('button', { name: /benchmarks.csv/ })).toBeVisible();
+  expect(reads.some(path => path.includes('q=benchmarks'))).toBe(true);
+});
+
+test('long previews disclose their boundary and a rejected citation exposes the stable reference for manual copy', async () => {
+  const { user } = open('#/agents/p1/files', ({ path }) => {
+    if (path === '/api/projects') return { projects: [agent] };
+    if (path.endsWith('file-catalog?limit=50')) return { items: [PAGE1_ITEMS[0]], next_cursor: null, ephemeral_count: 0 };
+  });
+  const normalFetch = window.fetch;
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => url.endsWith('/raw')
+    ? Promise.resolve(new Response('x'.repeat(300_000) + 'tail')) : normalFetch(url, init));
+  expect(await screen.findByText(/预览已截断，仅展示前 30 万字符/)).toBeVisible();
+  expect(screen.getByRole('button', { name: /复制预览/ })).toBeVisible();
+  expect(screen.getByRole('link', { name: '下载完整文件' })).toHaveAttribute('href', '/api/projects/p1/files/f-md/raw?download=1');
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
+  await user.click(screen.getByRole('button', { name: '复制对话引用' }));
+  expect(await screen.findByRole('textbox', { name: '手动复制引用' })).toHaveValue('[architecture-notes.md](tycho-file://f-md)');
+  expect(screen.queryByText('已复制引用')).toBeNull();
 });

@@ -2,6 +2,8 @@ export class InputError extends Error {
   override name = 'InputError';
 }
 
+export class WikiPageMissingError extends InputError {}
+
 export class RevisionConflict extends InputError {
   readonly revision: number;
 

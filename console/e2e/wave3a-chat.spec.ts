@@ -28,6 +28,7 @@ test('the owner can inspect a draft or sent file and check quota without losing 
     const editor = composer.locator('textarea');
     const attach = composer.locator('input[type=file]');
     const documentName = '发布窗口核对清单.md';
+    await expect(attach).toBeEnabled();
     await attach.setInputFiles({ name: documentName, mimeType: 'text/markdown', buffer: Buffer.from(
       '# 发布窗口核对清单\n\n本次核对覆盖发布前检查、观察窗口和交接。\n\n| 项目 | 验收条件 |\n| --- | --- |\n| 请求延迟 | 对照上次发布的同段采样 |\n| 回退版本 | 核对交接记录中的版本号 |\n| 值班交接 | 当班人员确认收到清单 |\n\n## 观察窗口\n\n记录切换时间，并跟踪三个连续采样窗口。') });
     const draft = composer.getByRole('button', { name: '预览 ' + documentName });
@@ -74,6 +75,39 @@ test('the owner can inspect a draft or sent file and check quota without losing 
     await expect(readings.getByRole('link').first()).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(mobileQuota).toBeFocused();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1728, height: 1000 });
+    await page.getByRole('tab', { name: '最近文件' }).click();
+    const rail = page.locator('[data-slot="v1-chat-companion"]');
+    await rail.getByRole('searchbox').fill('接班手册');
+    const found = rail.getByRole('link', { name: '接班手册.md' });
+    await expect(found).toBeVisible();
+    await expect(rail.getByRole('link', { name: /找到 1 个文件/ })).toBeVisible();
+    await found.click();
+    const catalog = page.getByRole('complementary', { name: '文件与产物' });
+    const docName = '交班记录.md';
+    const longSection = Array.from({ length: 35 }, (_, i) => '记录 ' + (i + 1)).join('\n\n');
+    await catalog.locator('input[type=file]').setInputFiles({
+      name: docName, mimeType: 'text/markdown',
+      buffer: Buffer.from(['# 交班记录', '## 当日核对', longSection, '## 当日核对', longSection].join('\n\n')),
+    });
+    await catalog.getByRole('searchbox').fill(docName);
+    await expect(catalog.getByText('找到 1 个文件')).toBeVisible();
+    await catalog.getByRole('button', { name: /交班记录.md/ }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const properties = page.getByRole('button', { name: '属性与大纲' });
+    await properties.click();
+    const drawer = page.getByRole('dialog', { name: '属性与大纲' });
+    await expect(drawer).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(properties).toBeFocused();
+    await properties.click();
+    await drawer.getByRole('button', { name: '当日核对', exact: true }).nth(1).click();
+    await expect(drawer).toBeHidden();
+    const headings = page.getByRole('heading', { name: '当日核对', exact: true });
+    await expect(headings.nth(1)).toBeInViewport();
+    await expect(headings.first()).not.toBeInViewport();
+
   } finally {
     await browser.close();
     if (child.exitCode === null) {

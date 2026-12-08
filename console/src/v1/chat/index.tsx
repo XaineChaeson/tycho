@@ -229,6 +229,17 @@ function AgentConversation() {
   const processing = ready ? rows.find(row => row.direction === 'in' && row.state === 'processing') : undefined;
   const busy = processing !== undefined;
   const turnId = processing?.turn_message_id || processing?.id;
+  const [inlineActivityNode, setInlineActivityNode] = useState<HTMLDivElement | null>(null);
+  const [inlineVisible, setInlineVisible] = useState(false);
+  useEffect(() => {
+    setInlineVisible(false);
+    if (!inlineActivityNode || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setInlineVisible(Boolean(entry?.isIntersecting)), {
+      root: inlineActivityNode.closest('[data-scroll]'),
+    });
+    observer.observe(inlineActivityNode);
+    return () => observer.disconnect();
+  }, [inlineActivityNode]);
   const activity = turnId ? {
     messageId: turnId, steps: routerSteps.get(turnId),
     count: changes.get(turnId)?.steps?.count ?? 0,
@@ -546,7 +557,7 @@ function AgentConversation() {
                   item={item}
                   processingTurn={turnId}
                   activity={activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                    ? <RouterActivity {...activity} /> : undefined}
+                    ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : undefined}
                   agentId={agentId}
                   speakerName={speakerName}
                   liveTasks={liveTasks}
@@ -640,7 +651,7 @@ function AgentConversation() {
               leadId={activeLeadId}
               leadName={activeLead?.name ?? null}
               enabled={writable && focused}
-              activity={writable && activity ? <RouterActivity {...activity} compact /> : null}
+              activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
               focusSignal={focusSignal}
               legacyCount={meta.data?.legacy}
               segments={meta.data?.segments ?? []}

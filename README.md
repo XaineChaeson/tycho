@@ -24,7 +24,7 @@ Tycho orchestrates the CLI agents you already use and pay for — **Claude Code*
 
 In an agent conversation, follow the current tool and elapsed time above the composer. Open a completed reply’s step count to inspect its trajectory. The sidebar keeps Dispatch and Inbox at the top, groups agents by category, and puts archived agents at the end of the list.
 
-Check account quota from the sidebar and preview documents directly in chat. Each agent’s Memory shows its private and authorized shared pages. The global library includes both vault administration and the skill directory. Filter the inbox by agent and review the listed notifications before confirming receipt in bulk.
+Check account quota from the sidebar and preview documents directly in chat. Each agent’s Memory shows its private and authorized shared pages. The global library includes both vault administration and the skill directory. Filter the inbox by agent and review the listed notifications before confirming receipt in bulk. Open **Dispatch brief and run input** in a task to compare its current instructions with the inputs saved for a particular run.
 
 ## Why Tycho
 

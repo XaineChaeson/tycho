@@ -181,6 +181,17 @@ export function V1TriggerDrawer({
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
   };
 
+  const agentSelect = !scopedAgentId && (
+    <select aria-label={t('v1.timeline.drawerAgentSelect')} value={activeAgentId}
+      disabled={busy || Boolean(editing?.id)}
+      onChange={event => {
+        setSelectedAgentId(event.target.value);
+        if (editing) updateDraft({ leadId: '', eventTask: '', broadcastGroups: false, broadcastGroupIds: [], held: {} });
+      }}
+      className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]">
+      {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+    </select>
+  );
   const rule = editing?.draft;
   const expiresField = rule && (
     <label className="flex flex-col gap-1 text-xs">
@@ -301,24 +312,7 @@ export function V1TriggerDrawer({
 
           {/* Agent scope selector (global Dispatch mode) + filter tabs */}
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-2">
-            {!scopedAgentId ? (
-              <select
-                aria-label={t('v1.timeline.drawerAgentSelect')}
-                value={activeAgentId}
-                disabled={busy}
-                onChange={(event) => {
-                  setSelectedAgentId(event.target.value);
-                  setEditing(null);
-                }}
-                className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-              >
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>{agent.name}</option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.timeline.drawerSubtitle')}</span>
-            )}
+            {!editing && (agentSelect || <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.timeline.drawerSubtitle')}</span>)}
 
             {!editing ? (
               <div role="group" className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5 text-xs">
@@ -377,6 +371,9 @@ export function V1TriggerDrawer({
                   </V1Button>
                 </div>
 
+                {agentSelect && <label className="flex flex-col gap-1 text-xs">
+                  <span>{t('v1.timeline.drawerAgentSelect')}</span>{agentSelect}
+                </label>}
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldName')}</span>
                   <input

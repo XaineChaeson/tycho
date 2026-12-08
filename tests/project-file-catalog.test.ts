@@ -22,7 +22,7 @@ test('catalogue GET preserves all three sources, reports local presence and neve
   f.force('UPDATE project_file SET created_at=?, updated_at=? WHERE id=?',
     '2026-10-01T00:00:00.000Z', '2026-10-03T00:00:00.000Z', missing.id);
   const bytes = Buffer.from('<b>hello</b>');
-  const html = ledger.createProjectFile({ id: 'html', projectId, name: 'chart.html', kind: 'artifact', origin: 'router',
+  const html = ledger.createProjectFile({ id: 'html', projectId, name: 'chart.html', kind: 'artifact', origin: 'router', summary: '供当班巡检使用',
     retention: 'project', mime: 'text/html', ...writeProjectFileBytes(f.dir, projectId, 'html', bytes) });
   const other = ledger.createProject({ name: '另一个项目' }, USER);
   ledger.createProjectFile({ projectId: other, kind: 'upload', origin: 'owner', name: 'private.txt',
@@ -86,6 +86,21 @@ test('catalogue GET preserves all three sources, reports local presence and neve
     const filtered = await (await app.get(url + '?kind=' + kind)).json() as typeof page;
     assert.deepEqual(filtered.items.map(i => i.name), [expected]);
   }
+  const search = await (await app.get(url + '?q=MISSing&limit=1')).json() as { items: {name: string}[]; total: number; next_cursor: string };
+  assert.equal(search.total, 2);
+  assert.equal(search.items.length, 1);
+  assert.ok(search.next_cursor);
+  const second = await (await app.get(url + '?q=MISSing&limit=1&cursor=' + search.next_cursor)).json() as typeof search;
+  assert.deepEqual([...search.items, ...second.items].map(file => file.name).sort(), ['missing.md', 'missing.txt']);
+  assert.equal((await app.get(url + '?q=other&cursor=' + search.next_cursor)).status, 400);
+  const persistent = await (await app.get(url + '?q=missing&category=all')).json() as { total: number; counts: Record<string, number>; items: { name: string }[] };
+  assert.equal(persistent.total, 1);
+  assert.deepEqual(persistent.items.map(i => i.name), ['missing.txt']);
+  assert.equal(persistent.counts.ephemeral, 1);
+  const summary = await (await app.get(url + '?q=' + encodeURIComponent('当班巡检'))).json() as typeof search;
+  assert.equal(summary.total, 1);
+  assert.equal(summary.items[0]!.name, html.name);
+
   assert.deepEqual(f.dump(), before);
   assert.equal(contacts, 0);
   assert.equal(await (await app.get(local.raw_url)).text(), bytes.toString());

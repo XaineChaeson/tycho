@@ -241,6 +241,11 @@ function LegacyV1PrefixRedirect() {
   return <Navigate replace to={`/dispatch${location.search}`} />;
 }
 
+function AgentChatRedirect() {
+  const { id = '' } = useParams();
+  return <PreserveSearchRedirect to={`/agents/${encodeURIComponent(id)}/chat`} />;
+}
+
 export default function V1Routes() {
   const client = useQueryClient();
   const live = useLive();
@@ -276,13 +281,13 @@ export default function V1Routes() {
 
         {/* Canonical v1.0 Personal Agent workspace routes */}
         <Route path="agents/:id" element={<V1AgentWorkspace />}>
-          <Route index element={<PreserveSearchRedirect to="chat" />} />
+          <Route index element={<AgentChatRedirect />} />
           <Route path="chat" element={<LazySlot><V1ChatPage /></LazySlot>} />
           <Route path="work" element={<LazySlot><V1WorkPage /></LazySlot>} />
           <Route path="files" element={<V1ProjectFilesPage />} />
           <Route path="wiki" element={<LazySlot><V1ProjectWikiRoomPage /></LazySlot>} />
           <Route path="settings" element={<LazySlot><V1ProjectSettingsPage /></LazySlot>} />
-          <Route path="*" element={<PreserveSearchRedirect to="chat" />} />
+          <Route path="*" element={<AgentChatRedirect />} />
         </Route>
 
         {/* Preview `#/v1` and `#/v1/*` compatibility aliases */}

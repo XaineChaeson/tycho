@@ -30,13 +30,14 @@ function CloseButton() {
 
 // Never wider than the screen less its margins, never taller than most of it: what does
 // not fit scrolls inside, under a head that stays.
-function DialogContent({ title, description, footer, className, children, ...props }: Omit<React.ComponentProps<typeof DialogPrimitive.Content>, 'title'> & {
+function DialogContent({ title, description, footer, className, children, container, ...props }: Omit<React.ComponentProps<typeof DialogPrimitive.Content>, 'title'> & {
   title: React.ReactNode;
   description?: React.ReactNode;
   footer?: React.ReactNode;
+  container?: HTMLElement | null;
 }) {
   return (
-    <DialogPrimitive.Portal>
+    <DialogPrimitive.Portal container={container}>
       <DialogPrimitive.Overlay className={OVERLAY} />
       <DialogPrimitive.Content data-slot="dialog" className={cn(WINDOW, 'max-w-[480px]', className)} {...(description ? {} : { 'aria-describedby': undefined })} {...props}>
         <header className="flex flex-none items-start justify-between gap-4 px-5 pt-4 pb-1">

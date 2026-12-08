@@ -498,3 +498,17 @@ test('opening a dated bookmark in an already-mounted dispatch page reveals the s
   await act(async () => { window.location.hash = '#/dispatch?from=2020-05-01&to=2020-05-12'; });
   expect(await screen.findByDisplayValue('2020-05-01')).toBeVisible();
 });
+
+test('dispatch keyword follows editable bookmarks and can be cleared', async () => {
+  const {user} = open('#/dispatch?q=初稿');
+  const search = await screen.findByDisplayValue('初稿');
+  await user.clear(search);
+  await user.type(search,'all');
+  expect(new URLSearchParams(window.location.hash.split('?')[1]).get('q')).toBe('all');
+  await act(async () => { window.history.back(); });
+  expect(await screen.findByDisplayValue('初稿')).toBeVisible();
+  await act(async () => { window.location.hash='#/dispatch?q=核查'; });
+  expect(await screen.findByDisplayValue('核查')).toBeVisible();
+  await user.clear(search);
+  expect(new URLSearchParams(window.location.hash.split('?')[1]).has('q')).toBe(false);
+});

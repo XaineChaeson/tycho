@@ -29,7 +29,7 @@ import { NewProjectDialog } from '@/components/new-project';
 import { AccountQuotaPopover } from '@/components/account-quota-popover';
 import { ConsoleVersionNotice } from '@/components/console-version-notice';
 import type { DirectoryView } from '@shared/project-directory.ts';
-import { Palette } from '@/components/palette';
+import { Palette, type PaletteTarget } from '@/components/palette';
 import { api, messageOf, post, put } from '@/lib/api';
 import { syncDirectoryLocalePacks, useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
@@ -218,6 +218,12 @@ export function V1Shell() {
   const [dormantOpenByAgent, setDormantOpenByAgent] = useState<Record<string, boolean>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [recentTargets, setRecentTargets] = useState<PaletteTarget[]>([]);
+  const dialogInvoker = useRef<HTMLElement | null>(null);
+  function openShellDialog(setOpen: (open: boolean) => void, trigger: Element | null) {
+    dialogInvoker.current = trigger instanceof HTMLElement ? trigger : null;
+    setOpen(true);
+  }
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const drawerRef = useRef<HTMLDialogElement | null>(null);
@@ -252,11 +258,13 @@ export function V1Shell() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       event.preventDefault();
-      setPaletteOpen((open) => !open);
+      if (creatingAgent) return;
+      if (paletteOpen) setPaletteOpen(false);
+      else openShellDialog(setPaletteOpen, document.activeElement);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [paletteOpen, creatingAgent]);
 
   useEffect(() => {
     void syncDirectoryLocalePacks();
@@ -266,7 +274,7 @@ export function V1Shell() {
   useEffect(() => {
     setDrawerOpen(false);
     live.showError(null);
-  }, [live, location.pathname]);
+  }, [live, location.pathname, location.search]);
 
   // Sync native `<dialog>` for mobile navigation drawer.
   useEffect(() => {
@@ -496,7 +504,7 @@ export function V1Shell() {
         <div className="flex flex-none items-center gap-1">
           <button
             type="button"
-            onClick={() => { setDrawerOpen(false); setPaletteOpen(true); }}
+            onClick={event => openShellDialog(setPaletteOpen, event.currentTarget)}
             aria-label={t('v1.shell.commandTrigger')}
             title={t('v1.shell.commandTrigger')}
             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--fg-tertiary)] transition-[background-color,border-color,color] duration-[75ms] hover:border-[var(--border-input)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
@@ -560,7 +568,7 @@ export function V1Shell() {
             <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
             <button
               type="button"
-              onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
+              onClick={event => openShellDialog(setCreatingAgent, event.currentTarget)}
               aria-label={t('v1.shell.newAgent')}
               title={t('v1.shell.newAgent')}
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
@@ -838,7 +846,7 @@ export function V1Shell() {
           {projects && projects.length === 0 ? (
             <button
               type="button"
-              onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
+              onClick={event => openShellDialog(setCreatingAgent, event.currentTarget)}
               className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2.5 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
             >
               <Plus className="size-3.5" aria-hidden="true" />
@@ -931,7 +939,7 @@ export function V1Shell() {
           onClick={(event) => {
             if (event.target === event.currentTarget) setDrawerOpen(false);
           }}
-          onCancel={() => setDrawerOpen(false)}
+          onCancel={event => { if (paletteOpen || creatingAgent) event.preventDefault(); else setDrawerOpen(false); }}
           onClose={() => setDrawerOpen(false)}
         >
           <div className="h-full w-[min(264px,82vw)] border-r border-[var(--border-strong)] shadow-[var(--shadow-popover)]">
@@ -963,8 +971,18 @@ export function V1Shell() {
           ) : null}
         </main>
 
-        {paletteOpen && <Palette open={paletteOpen} onOpenChange={setPaletteOpen} onNewProject={() => setCreatingAgent(true)} />}
+        {paletteOpen && <Palette open={paletteOpen} onOpenChange={setPaletteOpen}
+          recent={recentTargets}
+          onVisit={target => {
+            setDrawerOpen(false);
+            setRecentTargets(items => [target, ...items.filter(item => item.path !== target.path)].slice(0, 6));
+          }}
+          container={drawerOpen ? drawerRef.current : undefined}
+          onDismiss={() => dialogInvoker.current?.focus()}
+          onNewProject={() => setCreatingAgent(true)} />}
         {creatingAgent && <NewProjectDialog
+          container={drawerOpen ? drawerRef.current : undefined}
+          onCloseAutoFocus={event => { event.preventDefault(); dialogInvoker.current?.focus(); }}
           open={creatingAgent}
           onOpenChange={setCreatingAgent}
           title={t('v1.shell.newAgent')}

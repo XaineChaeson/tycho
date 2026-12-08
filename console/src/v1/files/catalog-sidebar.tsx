@@ -90,6 +90,8 @@ export function FilesCatalogSidebar({
   items,
   allLoadedItems,
   ephemeralCount,
+  searchTotal,
+  searchCounts,
   category,
   groupMode,
   search,
@@ -110,6 +112,8 @@ export function FilesCatalogSidebar({
   items: readonly ProjectFileCatalogItem[];
   allLoadedItems: readonly ProjectFileCatalogItem[];
   ephemeralCount: number;
+  searchTotal?: number;
+  searchCounts?: Record<FilesCategoryTab, number>;
   category: FilesCategoryTab;
   groupMode: CatalogGroupMode;
   search: string;
@@ -133,6 +137,7 @@ export function FilesCatalogSidebar({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const counts = useMemo(() => {
+    if (searchCounts) return searchCounts;
     const persistent = allLoadedItems.filter((item) => !item.is_ephemeral);
     return {
       all: persistent.length,
@@ -143,7 +148,7 @@ export function FilesCatalogSidebar({
       upload: persistent.filter((i) => matchesCatalogCategory(i, 'upload')).length,
       ephemeral: ephemeralCount,
     };
-  }, [allLoadedItems, ephemeralCount]);
+  }, [allLoadedItems, ephemeralCount, searchCounts]);
 
   const categories: readonly { id: FilesCategoryTab; label: string; count: number }[] = [
     { id: 'all', label: t('v1.files.catAll'), count: counts.all },
@@ -400,6 +405,7 @@ export function FilesCatalogSidebar({
 
       {/* Scrollable catalog items */}
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2">
+        {search.trim() && searchTotal !== undefined && <p role="status" className="px-2 pb-1 text-xs text-[var(--fg-secondary)]">{t('w3a.files.matches', { n: searchTotal })}</p>}
         {error && <p role="alert" className="p-2 text-xs text-[var(--state-failed)]">{items.length ? t('v1.w2.stale', { reason: error }) : error}</p>}
         {isPending ? (
           <div className="flex flex-col gap-1.5 p-2 text-xs text-[var(--fg-tertiary)]">

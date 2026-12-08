@@ -314,6 +314,7 @@ export interface Task extends TaskSourceView {
   state: string;
   reason?: string | null;
   goal?: string;
+  scope?: string | null;
   acceptance?: string | null;
   revision?: number;
   // The login the Task is pinned to; null lets the service pick one of its project's.
@@ -594,6 +595,8 @@ export interface RunEvents {
 }
 
 export interface RunSnapshot {
+  inputs?: unknown[];
+  history?: unknown[];
   brief?: string;
   tier?: string;
   // The tier whose content this round ran on, when it is not the Task's own: an operate

@@ -27,7 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { canContinueTaskState } from '@shared/task-semantics.ts';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -231,30 +231,34 @@ export function V1DiffPanel({
   });
 
   const scopeKey = annotationScopeKey(taskId, selectedRunId, taskRevision);
-  const panel = useRef<HTMLDivElement>(null);
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number | null>(null);
-  useEffect(() => {
-    const element = panel.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
+  useLayoutEffect(() => {
+    if (!panel || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
-    observer.observe(element);
+    observer.observe(panel);
     return () => observer.disconnect();
-  }, []);
+  }, [panel]);
+  const narrow = width !== null && width < 800;
   const [treeOverride, setTreeOpen] = useState<boolean | null>(null);
-  const treeOpen = treeOverride ?? (width === null ? defaultTreeOpen : width >= 800);
+  const treeOpen = !narrow && (treeOverride ?? defaultTreeOpen);
+  const treeDialog = useRef<HTMLDialogElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [modeOverride, setMode] = useState<'unified' | 'split' | null>(null);
-  const mode = modeOverride ?? (width === null ? defaultMode : width - (treeOpen ? 256 : 0) >= 660 ? 'split' : 'unified');
+  const canSplit = width === null || width - (treeOpen ? 256 : 0) >= 660;
+  const mode = canSplit ? modeOverride ?? (width === null ? defaultMode : 'split') : 'unified';
   const [search, setSearch] = useState('');
   const [activePath, setActivePath] = useState<string | null>(null);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(() => new Set());
   const [viewedByScope, setViewedByScope] = useState<Record<string, string[]>>({});
   const [annotationsByScope, setAnnotationsByScope] = useState<Record<string, V1LineAnnotation[]>>({});
-  const [editing, setEditing] = useState<{ scopeKey: string; path: string; line: number; code: string } | null>(null);
+  const [editing, setEditing] = useState<{ scopeKey: string; path: string; line: number; code: string; storageKey: string } | null>(null);
   const [draftComment, setDraftComment] = useState('');
   const [staleConfirmed, setStaleConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   // Checkpoint rollback state (routed via native `<dialog>` `V1ConfirmDialog`).
@@ -379,6 +383,7 @@ export function V1DiffPanel({
   }
 
   function jumpToFile(path: string): void {
+    treeDialog.current?.close();
     setActivePath(path);
     setCollapsedFiles((prev) => {
       if (!prev.has(path)) return prev;
@@ -392,15 +397,32 @@ export function V1DiffPanel({
     }
   }
 
-  function copyPath(path: string): void {
-    void navigator.clipboard?.writeText(path).catch(() => undefined);
-    setCopiedPath(path);
-    window.setTimeout(() => setCopiedPath((cur) => (cur === path ? null : cur)), 1500);
+  async function copyPath(path: string): Promise<void> {
+    setCopiedPath(null);
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopiedPath(path);
+      window.setTimeout(() => setCopiedPath(cur => cur === path ? null : cur), 1500);
+    } catch {
+      setCopyError(path);
+    }
   }
 
   function openEditor(path: string, line: number, code: string): void {
-    setEditing({ scopeKey, path, line, code });
-    setDraftComment('');
+    const storageKey = JSON.stringify(['tycho.diff.note', scopeKey, path, line]);
+    setEditing({ scopeKey, path, line, code, storageKey });
+    try { setDraftComment(sessionStorage.getItem(storageKey) ?? ''); }
+    catch { setDraftComment(''); }
+  }
+
+  function changeDraft(text: string): void {
+    if (!editing) return;
+    setDraftComment(text);
+    try {
+      if (text) sessionStorage.setItem(editing.storageKey, text);
+      else sessionStorage.removeItem(editing.storageKey);
+    } catch { /* Continue editing when storage is unavailable. */ }
   }
 
   function saveAnnotation(): void {
@@ -422,8 +444,8 @@ export function V1DiffPanel({
       ...prev,
       [scopeKey]: [...(prev[scopeKey] ?? []), nextNote],
     }));
+    changeDraft('');
     setEditing(null);
-    setDraftComment('');
   }
 
   function removeAnnotation(id: string): void {
@@ -453,7 +475,6 @@ export function V1DiffPanel({
     if (event.key === 'Escape') {
       event.preventDefault();
       setEditing(null);
-      setDraftComment('');
       return;
     }
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -573,7 +594,7 @@ export function V1DiffPanel({
               ref={editorRef}
               rows={2}
               value={draftComment}
-              onChange={(event) => setDraftComment(event.target.value)}
+              onChange={(event) => changeDraft(event.target.value)}
               onKeyDown={onEditorKeyDown}
               placeholder={t('v1.diff.notePlaceholder')}
               aria-label={t('v1.diff.annotatingLine', { path: filePath, line: lineNumber })}
@@ -584,8 +605,8 @@ export function V1DiffPanel({
                 size="xs"
                 variant="ghost"
                 onClick={() => {
+                  changeDraft('');
                   setEditing(null);
-                  setDraftComment('');
                 }}
               >
                 {t('common.cancel')}
@@ -600,9 +621,63 @@ export function V1DiffPanel({
     );
   };
 
+  const fileTree = (
+    <aside
+      data-slot="v1-diff-tree"
+      aria-label={t('v1.diff.searchAria')}
+      className="flex h-full w-full min-h-0 flex-1 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+    >
+      {/* Tree Filter + Viewed Counter */}
+      <div className="flex flex-none flex-col gap-1.5 border-b border-[var(--border-subtle)] p-2">
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t('v1.diff.searchPlaceholder')}
+            aria-label={t('v1.diff.searchAria')}
+            autoComplete="off"
+            className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+          />
+        </div>
+        <div className="flex items-center justify-between px-1 text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+          <span>{t('v1.diff.viewedProgress', { viewed: viewedCount, total: rawFiles.length })}</span>
+          <span className="font-mono">
+            {filteredFiles.length}/{rawFiles.length}
+          </span>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] py-1">
+        {filteredFiles.length === 0 ? (
+          <p className="px-3 py-6 text-center text-xs text-[var(--fg-tertiary)]">
+            {t('v1.diff.noMatchFilter')}
+          </p>
+        ) : (
+          <DiffTreeNodes
+            nodes={treeNodes}
+            depth={0}
+            activePath={effectiveActivePath}
+            viewedPaths={viewedPaths}
+            annotationCountByPath={annotationCountByPath}
+            collapsedDirs={collapsedDirs}
+            onToggleDir={toggleDir}
+            onSelectFile={jumpToFile}
+            onToggleViewed={toggleViewed}
+          />
+        )}
+      </div>
+    </aside>
+  );
+
   return (
     <div
-      ref={panel}
+      ref={setPanel}
       data-slot="v1-diff-panel"
       data-scope={scopeKey}
       className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]', className)}
@@ -614,10 +689,15 @@ export function V1DiffPanel({
             size="icon"
             variant={treeOpen ? 'secondary' : 'ghost'}
             className="size-6"
-            aria-expanded={treeOpen}
+            aria-expanded={narrow ? pickerOpen : treeOpen}
             aria-label={t('v1.diff.toggleTree')}
             title={t('v1.diff.toggleTree')}
-            onClick={() => setTreeOpen(!treeOpen)}
+            onClick={() => {
+              if (narrow) {
+                treeDialog.current?.showModal();
+                setPickerOpen(true);
+              } else setTreeOpen(!treeOpen);
+            }}
           >
             <PanelLeft className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
           </V1Button>
@@ -674,6 +754,7 @@ export function V1DiffPanel({
             <button
               type="button"
               aria-pressed={mode === 'split'}
+              disabled={!canSplit}
               onClick={() => setMode('split')}
               className={cn(
                 'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] font-medium transition-colors duration-[75ms]',
@@ -722,59 +803,18 @@ export function V1DiffPanel({
       {/* Main Orca Side-by-Side Split: Collapsible 256px File Tree + Continuous Patch Body */}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-clip">
         {treeOpen ? (
-          <aside
-            data-slot="v1-diff-tree"
-            aria-label={t('v1.diff.searchAria')}
-            className="flex w-[256px] min-h-0 flex-none flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
-          >
-            {/* Tree Filter + Viewed Counter */}
-            <div className="flex flex-none flex-col gap-1.5 border-b border-[var(--border-subtle)] p-2">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
-                  strokeWidth={1.65}
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder={t('v1.diff.searchPlaceholder')}
-                  aria-label={t('v1.diff.searchAria')}
-                  autoComplete="off"
-                  className="h-7 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
-                />
-              </div>
-              <div className="flex items-center justify-between px-1 text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                <span>{t('v1.diff.viewedProgress', { viewed: viewedCount, total: rawFiles.length })}</span>
-                <span className="font-mono">
-                  {filteredFiles.length}/{rawFiles.length}
-                </span>
-              </div>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] py-1">
-              {filteredFiles.length === 0 ? (
-                <p className="px-3 py-6 text-center text-xs text-[var(--fg-tertiary)]">
-                  {t('v1.diff.noMatchFilter')}
-                </p>
-              ) : (
-                <DiffTreeNodes
-                  nodes={treeNodes}
-                  depth={0}
-                  activePath={effectiveActivePath}
-                  viewedPaths={viewedPaths}
-                  annotationCountByPath={annotationCountByPath}
-                  collapsedDirs={collapsedDirs}
-                  onToggleDir={toggleDir}
-                  onSelectFile={jumpToFile}
-                  onToggleViewed={toggleViewed}
-                />
-              )}
-            </div>
-          </aside>
+          <div className="w-[256px] flex-none">{fileTree}</div>
         ) : null}
 
+        {narrow && <dialog ref={treeDialog} aria-label={t('v1.diff.searchAria')}
+          className="v1-dialog m-auto h-[min(75dvh,36rem)] w-[min(24rem,95vw)] overflow-hidden p-0 open:flex open:flex-col"
+          onClose={() => setPickerOpen(false)}>
+          <div className="flex items-center justify-between px-3 py-2">
+            <h3 className="text-sm font-medium">{t('v1.diff.searchAria')}</h3>
+            <form method="dialog"><V1Button type="submit" size="icon" aria-label={t('common.close')}><X className="size-4" /></V1Button></form>
+          </div>
+          {fileTree}
+        </dialog>}
         {/* Right Continuous Scrollable Patch Stream */}
         <div
           data-slot="v1-diff-stream"
@@ -809,6 +849,7 @@ export function V1DiffPanel({
                           <button
                             type="button"
                             aria-expanded={!collapsed}
+                            aria-label={file.path}
                             onClick={() => toggleFileCollapse(file.path)}
                             className="inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
                           >
@@ -864,6 +905,7 @@ export function V1DiffPanel({
                         </div>
                       </header>
 
+                      {copyError === file.path && <p role="alert" className="px-3 py-1 text-xs">{t('tsk.diag.copyFailed')} · <code className="select-all wrap-anywhere">{file.path}</code></p>}
                       {/* File Patch Body */}
                       {collapsed ? null : parsed.length === 0 ? (
                         <p className="px-4 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1.diff.noPatchText')}</p>

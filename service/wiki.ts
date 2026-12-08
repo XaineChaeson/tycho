@@ -19,7 +19,7 @@ import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { runGitProcess } from './git-process.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
-import { InputError } from './errors.ts';
+import { InputError, WikiPageMissingError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { t, getActiveLocale } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
@@ -2265,7 +2265,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         : await pagesAtCommit(vault.id, vault.repo_path, commit);
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
-      if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
+      if (!meta) throw new WikiPageMissingError('Wiki 固定提交中不存在该页面');
       if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { readScope })) {
         if (ref == null) throw new InputError(`项目 ${projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${meta.path}`);
         throw denied();

@@ -1,3 +1,4 @@
+import type { FilesCategoryTab } from '@shared/file-catalog.ts';
 // Query definitions exclusive to Console v1 surfaces.
 import type { QuotaPage } from '@shared/usage.ts';
 import { api } from '@/lib/api';
@@ -32,9 +33,11 @@ export const quotaQuery = {
 
 export function fileCatalogUrl(
   projectId: string,
-  options: { kind?: FileCatalogApiKind; cursor?: string | null; limit?: number } = {},
+  options: { kind?: FileCatalogApiKind; q?: string; category?: FilesCategoryTab; cursor?: string | null; limit?: number } = {},
 ): string {
   const params = new URLSearchParams();
+  if (options.q) params.set('q', options.q);
+  if (options.category) params.set('category', options.category);
   if (options.kind) params.set('kind', options.kind);
   if (options.cursor) params.set('cursor', options.cursor);
   if (options.limit) params.set('limit', String(options.limit));
@@ -44,9 +47,9 @@ export function fileCatalogUrl(
 
 export const projectFileCatalogQuery = (
   projectId: string,
-  options: { kind?: FileCatalogApiKind; cursor?: string | null; limit?: number } = {},
+  options: { kind?: FileCatalogApiKind; q?: string; category?: FilesCategoryTab; cursor?: string | null; limit?: number } = {},
 ) => ({
-  queryKey: [PAGE, 'v1-file-catalog', projectId, options.kind ?? 'all', options.cursor ?? '', options.limit ?? 50] as const,
+  queryKey: [PAGE, 'v1-file-catalog', projectId, options.kind ?? 'all', options.cursor ?? '', options.limit ?? 50, options.q ?? '', options.category ?? ''] as const,
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     api<ProjectFileCatalogResponse>(fileCatalogUrl(projectId, options), { signal }),
 });

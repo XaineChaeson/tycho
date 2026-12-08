@@ -20,6 +20,7 @@ import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
 import { DispatchForm, QueuedInputCard } from './task-inputs';
 import { taskControls } from './task-presentation';
+import { TaskBrief } from './task-brief';
 import { RunDelivery } from './run-delivery';
 import { TaskFeedbackPanel } from '@/components/task-feedback';
 import { RunDiagnosticsButton } from '@/components/run-diagnostics';
@@ -715,6 +716,7 @@ function Detail({
                 </div>
               ) : null}
 
+              {task && <TaskBrief task={task} run={activeRun} round={activeRun ? runs.indexOf(activeRun) + 1 : 0} />}
               {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) &&
                 <details className="text-xs">
                   <summary className="cursor-pointer">{t('tsk.dispatch.title')}</summary>
@@ -771,7 +773,7 @@ function Detail({
                 </button>
 
                 {stepsOpen && streamProblem && <p role="alert" className="text-xs">{streamProblem}</p>}
-                {!stepsOpen || (streamProblem && !events.length) ? null : !streams.snapshot(activeRun.id) && events.length === 0 ? (
+                {!stepsOpen || (streamProblem && !events.length) ? null : !streams.loaded(activeRun.id) && events.length === 0 ? (
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
                 ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
                   <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
@@ -808,7 +810,7 @@ function Detail({
                   />
                   <V1Button size="xs" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
                     <Send className="size-3" aria-hidden="true" />
-                    <span>{t('v1.work.inspectorFollowUpSend')}</span>
+                    <span>{canContinueTaskState(task.state) ? t('tsk.brief.continue') : t('v1.work.inspectorFollowUpSend')}</span>
                   </V1Button>
                 </div>
               </form>

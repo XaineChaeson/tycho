@@ -5,11 +5,12 @@ import type { ContextEffectiveMode } from '@shared/collaboration.ts';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Gauge, Lock } from 'lucide-react';
 import { useState } from 'react';
+import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { useI18n } from '@/lib/i18n';
 import { projectCollaborationQuery, projectContextPreviewQuery } from '@/lib/queries';
 import type { ProjectLeadBrief } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { humanizeDisplayPath, V1Badge } from '../primitives.tsx';
+import { humanizeDisplayPath, V1Badge, V1Button } from '../primitives.tsx';
 import { formatBytesCompact } from './wiki-helpers.ts';
 
 const MODE_LABELS: Record<ContextEffectiveMode, string> = {
@@ -60,11 +61,8 @@ export function WikiContextBudgetBar({
       : primaryVault.effective_path_prefixes.filter((p) => !p.startsWith(`projects/${agentId}`)).map(humanizeDisplayPath).join(', ') || t('v1b3.wiki.budgetNoShared'))
     : null;
 
-  return (
-    <div
-      data-slot="v1-wiki-context-budget"
-      className="flex flex-none flex-col border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
-    >
+  const controls = (
+    <>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg-primary)]">
@@ -193,6 +191,21 @@ export function WikiContextBudgetBar({
           ) : null}
         </div>
       ) : null}
+    </>
+  );
+  return (
+    <div data-slot="v1-wiki-context-budget" className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+      <div className="hidden shell:block">{controls}</div>
+      <div className="flex h-9 items-center gap-2 px-3 text-xs shell:hidden">
+        <Sheet>
+          <SheetTrigger asChild>
+            <V1Button size="xs"><Gauge className="size-3.5" />{t('know.memory.budget')}<ChevronRight className="size-3" /></V1Button>
+          </SheetTrigger>
+          <SheetContent title={t('know.memory.budget')} bodyClassName="p-0">{controls}</SheetContent>
+        </Sheet>
+        {preview && <span className="font-mono tabular-nums">{formatBytesCompact(usedBytes)} · {pct}%</span>}
+        {previewQuery.error && <span>{t('w2.loadError')}</span>}
+      </div>
     </div>
   );
 }

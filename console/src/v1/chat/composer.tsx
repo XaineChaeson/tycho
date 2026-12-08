@@ -403,6 +403,7 @@ export function V1ChatComposer({
             <V1Button
               size="xs"
               variant="secondary"
+              className="ml-auto"
               onClick={() => {
                 post('/api/interrupt', { project_id: agentId, lead_id: leadId })
                   .catch((err: unknown) => live.showError(messageOf(err)));

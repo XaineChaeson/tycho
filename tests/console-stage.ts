@@ -6,8 +6,9 @@
 // it listens and a login link, and runs until its stdin closes.
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { writeProjectFileBytes } from '../service/project-files.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeProviderRegistry } from '../service/compute-providers.ts';
@@ -157,20 +158,28 @@ try {
     const machine = service.machines.get(MACHINE.id)!;
     const settle = (id: string, revision: number, report: string, session: string) => {
       const run = ledger.createRun(id, { login: ownLogin, machine, expectedRevision: revision,
-        snapshot: { executor: 'claude', tier: 'standard', machine_uid: machine.uid, timeout_ms: 60_000 } }, USER);
+        snapshot: { brief: '交付复核修订 ' + revision, history: [{ summary: '交接前的记录 ' + revision }],
+          executor: 'claude', tier: 'standard', machine_uid: machine.uid, timeout_ms: 60_000 } }, USER);
       ledger.markRunRunning(run.id);
       ledger.settleRun(run.id, 0, { status: 'done', summary: report, artifacts: [{ kind: 'report', ref: '最后一条消息' }] },
         { sessionRef: session, finalReply: `# 核验记录\n\n${report}\n\n- 对照当班清单逐项复核。\n- 接班人可以按本轮记录复查。` });
       ledger.acceptTask(id, '已核对记录', USER);
     };
+    ledger.setProjectSources(historyId, [{ kind: 'repo', url: 'https://example.test/release.git' }], USER);
+    const instructions = Buffer.from('交接窗口内逐项核验');
+    const reference = ledger.createProjectFile({ projectId: historyId, name: '交接核验说明.md', mime: 'text/markdown',
+      size: instructions.length, sha256: createHash('sha256').update(instructions).digest('hex'), kind: 'doc', origin: 'owner' });
+    writeProjectFileBytes(dataDir, historyId, reference.id, instructions);
     let reportId = '';
     for (let i = 1; i <= 53; i++) {
       const title = i === 53 ? '核对周末上线清单' : `发布窗口复盘 · 第 ${i} 期`;
-      const item = ledger.createTask({ projectId: historyId, title, goal: '保存本次上线的核验结果', loginId: ownLogin.id }, USER);
+      const item = ledger.createTask({ projectId: historyId, title, goal: '保留首轮核验记录', scope: i === 53 ? formatTaskProjectFilesScope('核对交接窗口', [reference]) : undefined,
+        acceptance: '值班同事能查到记录', loginId: ownLogin.id }, USER);
       ledger.queueTask(item.id, USER);
       settle(item.id, item.revision, '部署记录、回退版本与交接时间已核对。', `stage-thread-${i}`);
       if (i === 53) {
         ledger.continueTask(item.id, '补核交接时段的探针', undefined, USER);
+        ledger.updateTask(item.id, { goal: '保存本次上线的核验结果' }, USER);
         settle(item.id, ledger.getTask(item.id).revision, '交接窗口内 12 项探针全部通过，回退包与当前版本已配对。', `stage-thread-${i}`);
         reportId = item.id;
       }
@@ -235,6 +244,13 @@ try {
     exit: 0, pid_alive: false, marked: false, launcher_alive: false,
   });
   await until(() => ledger.getTask(reported.id).state === 'ready', '第一个子任务汇报');
+  const reportRunDir = join(dataDir, 'tasks', reported.id, 'runs', first.id);
+  mkdirSync(reportRunDir, { recursive: true });
+  writeFileSync(join(reportRunDir, 'diff.json'), JSON.stringify({
+    source: 'git',
+    files: [{ path: 'src/layout.ts', status: 'modified', patch: '@@ -1 +1,2 @@\n const grid = 48;\n+export const columns = 2;' }],
+    truncated: false,
+  }));
   const asking = task('写冒烟测试', work.id);
   // Queued and asked in one step: the dispatcher never sees it waiting for a machine.
   ledger.queueTask(asking.id, USER);

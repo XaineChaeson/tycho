@@ -15,12 +15,13 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   stripDuplicateLeadingH1,
   wikiCitation,
   wikiPathRoom,
 } from '@shared/wiki.ts';
+import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { Markdown, type WikiLinkResolver } from '@/components/markdown';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -82,7 +83,15 @@ export function WikiDocsPane({
   const { t } = useI18n();
   const [treeWidth, setTreeWidth] = useState<number>(readTreeWidth);
   const [searchInput, setSearchInput] = useState('');
-  const [copiedCite, setCopiedCite] = useState(false);
+  const [copyResult, setCopyResult] = useState<{ citation: string; copied: boolean } | null>(null);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const scrollPosition = useRef(0);
+  const directoryScroll = useRef<HTMLDivElement>(null);
+
+  function changeDirectory(open: boolean): void {
+    if (!open && directoryScroll.current) scrollPosition.current = directoryScroll.current.scrollTop;
+    setDirectoryOpen(open);
+  }
 
   const trimmedQuery = searchInput.trim();
   const searchQuery = useQuery({
@@ -190,15 +199,20 @@ export function WikiDocsPane({
     };
   }, [pageById, pages, agentId, vault.id, t, commit]);
 
+  const copiedCite = Boolean(copyResult?.copied && copyResult.citation === citation);
   async function handleCopyCite(): Promise<void> {
     if (!citation) return;
     try {
-      await navigator.clipboard?.writeText(citation);
+      await navigator.clipboard.writeText(citation);
+      setCopyResult({ citation, copied: true });
     } catch {
-      // Ignore clipboard refusal.
+      setCopyResult({ citation, copied: false });
     }
-    setCopiedCite(true);
-    window.setTimeout(() => setCopiedCite(false), 1600);
+  }
+
+  function selectFromDirectory(pageId: string): void {
+    onSelectPage(pageId);
+    changeDirectory(false);
   }
 
   function ownerDisplayLabel(rawOwner: string): string {
@@ -214,14 +228,8 @@ export function WikiDocsPane({
     return named ?? humanizeDisplayPath(rawScope);
   }
 
-  return (
-    <div data-slot="v1-wiki-docs" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip shell:flex-row">
-      {/* Left 256px Directory Tree */}
-      <aside
-        data-slot="v1-wiki-tree"
-        style={{ '--wiki-tree-width': `${treeWidth}px` } as React.CSSProperties}
-        className="flex max-h-48 min-h-0 w-full flex-none flex-col overflow-clip bg-[var(--surface-subtle)] shell:max-h-none shell:w-[var(--wiki-tree-width)]"
-      >
+  const directory = (inSheet: boolean) => (
+    <>
         <div className="flex h-10 flex-none items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5">
           <div className="relative min-w-0 flex-1">
             <Search
@@ -251,7 +259,10 @@ export function WikiDocsPane({
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-2.5">
+        <div
+          data-slot="wiki-directory-scroll"
+          ref={inSheet ? directoryScroll : undefined}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-2 py-2.5">
           {trimmedQuery ? (
             <div className="flex flex-col gap-1">
               <div className="px-2 pb-1">
@@ -273,7 +284,7 @@ export function WikiDocsPane({
                   <button
                     key={hit.page_id}
                     type="button"
-                    onClick={() => onSelectPage(hit.page_id)}
+                    onClick={() => selectFromDirectory(hit.page_id)}
                     className={cn(
                       'flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-v1-sm)] px-2 py-1.5 text-left transition-[background-color] duration-[75ms]',
                       active ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]' : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
@@ -305,7 +316,7 @@ export function WikiDocsPane({
                       <button
                         key={page.page_id}
                         type="button"
-                        onClick={() => onSelectPage(page.page_id)}
+                        onClick={() => selectFromDirectory(page.page_id)}
                         title={page.title}
                         className={cn(
                           'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-[12.5px] transition-[background-color,color] duration-[75ms]',
@@ -356,7 +367,7 @@ export function WikiDocsPane({
                         <button
                           key={page.page_id}
                           type="button"
-                          onClick={() => onSelectPage(page.page_id)}
+                          onClick={() => selectFromDirectory(page.page_id)}
                           className={cn(
                             'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-xs transition-[background-color,color] duration-[75ms]',
                             active
@@ -374,6 +385,23 @@ export function WikiDocsPane({
             </div>
           )}
         </div>
+    </>
+  );
+
+  return (
+    <div data-slot="v1-wiki-docs" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip shell:flex-row">
+      <div className="flex h-9 shrink-0 items-center border-b border-[var(--border-subtle)] px-3 shell:hidden">
+        <Sheet open={directoryOpen} onOpenChange={changeDirectory}>
+          <SheetTrigger asChild><V1Button size="xs"><BookOpen className="size-3" />{t('know.memory.directory')}</V1Button></SheetTrigger>
+          <SheetContent side="left" title={t('know.memory.directory')} bodyClassName="flex flex-col overflow-hidden p-0"
+            onOpenAutoFocus={() => { if (directoryScroll.current) directoryScroll.current.scrollTop = scrollPosition.current; }}>
+            {directory(true)}
+          </SheetContent>
+        </Sheet>
+      </div>
+      <aside data-slot="v1-wiki-tree" style={{ width: treeWidth }}
+        className="hidden min-h-0 flex-none flex-col overflow-clip bg-[var(--surface-subtle)] shell:flex">
+        {directory(false)}
       </aside>
 
       <div className="hidden shell:flex"><V1ResizeHandle
@@ -470,6 +498,11 @@ export function WikiDocsPane({
                   <span>{copiedCite ? t('v1b3.wiki.copiedCite') : t('v1b3.wiki.copyCite')}</span>
                 </V1Button>
               </div>
+
+              {copyResult && !copyResult.copied && copyResult.citation === citation && <label className="grid gap-1 text-xs" role="status">
+                {t('know.memory.copyFallback')}
+                <input readOnly value={citation} onFocus={event => event.target.select()} className="w-full rounded border p-1 font-mono" />
+              </label>}
 
               <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
                 {detail.loading === 'resident' && detail.status === 'active' ? (

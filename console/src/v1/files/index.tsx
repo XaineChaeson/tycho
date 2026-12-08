@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Sheet, SheetContent } from '@/components/ui/dialog';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { useV1Agent } from '../agent-workspace.tsx';
@@ -57,7 +58,17 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
   const [catalogWidth, setCatalogWidth] = useState<number>(readCatalogWidth);
   const [category, setCategory] = useState<FilesCategoryTab>('all');
   const [groupMode, setGroupMode] = useState<CatalogGroupMode>('category');
-  const [search, setSearch] = useState('');
+  const search = params.get('q') ?? '';
+  const container = useRef<HTMLDivElement>(null);
+  const propertiesTrigger = useRef<HTMLButtonElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const node = container.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => { if (entry) setNarrow(entry.contentRect.width < 620); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(isUltrawideViewport);
   const [outline, setOutline] = useState<OutlineHeading[]>([]);
 
@@ -71,18 +82,8 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
     return () => media.removeEventListener('change', onChange);
   }, []);
 
-  const catalog = useProjectFileCatalog(agentId, category);
-
-  const visibleItems = useMemo(() => {
-    const kw = search.trim().toLowerCase();
-    return catalog.rawItems.filter((item) => {
-      if (groupMode === 'category' && !matchesCatalogCategory(item, category)) return false;
-      if (groupMode === 'workline' && item.is_ephemeral) return false;
-      if (!kw) return true;
-      const hay = `${item.name} ${item.summary ?? ''} ${item.task_title ?? ''}`.toLowerCase();
-      return hay.includes(kw);
-    });
-  }, [catalog.rawItems, groupMode, category, search]);
+  const catalog = useProjectFileCatalog(agentId, category, search.trim());
+  const visibleItems = useMemo(() => catalog.rawItems.filter(item => matchesCatalogCategory(item, category)), [catalog.rawItems, category]);
 
   const selectedFileParam = params.get('file');
   const selectedItem = useMemo<ProjectFileCatalogItem | null>(() => {
@@ -126,6 +127,7 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
 
   return (
     <div
+      ref={container}
       data-slot="v1-files-workbench"
       className="@container/files relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
@@ -137,6 +139,8 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
             items={visibleItems}
             allLoadedItems={catalog.rawItems}
             ephemeralCount={catalog.ephemeralCount}
+            searchTotal={catalog.total}
+            searchCounts={catalog.counts}
             category={category}
             groupMode={groupMode}
             search={search}
@@ -147,7 +151,12 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
             loadingMore={catalog.loadingMore}
             onSelectCategory={value => { setCategory(value); clearSelection(); }}
             onSelectGroupMode={value => { setGroupMode(value); setCategory('all'); clearSelection(); }}
-            onSearchChange={value => { setSearch(value); clearSelection(); }}
+            onSearchChange={value => {
+              const next = new URLSearchParams(params);
+              if (value) next.set('q', value); else next.delete('q');
+              next.delete('file');
+              setParams(next, { replace: true });
+            }}
             onSelectFile={handleSelectFile}
             onLoadMore={() => void catalog.loadMore()}
             onUploaded={catalog.invalidate}
@@ -179,13 +188,22 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
           item={selectedItem}
           allImages={allImages}
           propertiesOpen={propertiesOpen}
-          onToggleProperties={() => setPropertiesOpen((prev) => !prev)}
+          onToggleProperties={trigger => { propertiesTrigger.current = trigger; setPropertiesOpen(prev => !prev); }}
           onOutlineChange={setOutline}
           onDeleted={handleDeleted}
           onMutated={catalog.invalidate}
         />}
 
-        {propertiesOpen && selectedItem ? (
+        {narrow && selectedItem ? (
+          <Sheet open={propertiesOpen} onOpenChange={setPropertiesOpen}>
+            <SheetContent title={t('v1.files.propsTitle')} className="w-[min(340px,100%)]" bodyClassName="p-0" onCloseAutoFocus={event => {
+              event.preventDefault();
+              propertiesTrigger.current?.focus({ preventScroll: true });
+            }}>
+              <FilesPropertiesPane item={selectedItem} outline={outline} hasCodeSources={hasCodeSources} inSheet onClose={() => setPropertiesOpen(false)} />
+            </SheetContent>
+          </Sheet>
+        ) : propertiesOpen && selectedItem ? (
           <div className="absolute inset-y-0 right-0 z-20 flex max-w-full border-l border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-[var(--shadow-popover)] @min-[1060px]/files:static @min-[1060px]/files:shadow-none">
             <FilesPropertiesPane item={selectedItem} outline={outline} hasCodeSources={hasCodeSources} onClose={() => setPropertiesOpen(false)} />
           </div>

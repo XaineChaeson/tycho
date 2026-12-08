@@ -410,3 +410,56 @@ test('infrastructure triage displays and decides only the selected join or propo
   expect(queue.getByRole('button',{name:/甲号测试机/})).toBeVisible();
   expect(calls.filter(c => c.method === 'POST')).toHaveLength(2);
 });
+
+test('agent and keyword filters clear hidden decisions before another object can be acted on', async () => {
+  const { user } = open('#/inbox?item=decision:a', call => {
+    if (call.path === '/api/projects') return {projects:[makeAgent('a','甲组'),makeAgent('b','乙组')]};
+    if (call.path === '/api/approvals') return {approvals:['a','b'].map(id => ({
+      id, project_id:id, state:'open', mode:'blocking', task_title:'问题 '+id,
+      questions:[{question:'问题 '+id,options:['好']}], created_at:'2026-01-01',
+    }))};
+  });
+  const detail = () => document.querySelector('[data-slot="v1-inbox-decision-detail"]');
+  await waitFor(() => expect(detail()).not.toBeNull());
+  await user.selectOptions(screen.getByLabelText('按智能体筛选收件箱'),'b');
+  expect(detail()).toBeNull();
+  await user.click(screen.getByRole('button',{name:/问题 b/}));
+  expect(detail()).not.toBeNull();
+  await user.type(screen.getByRole('searchbox'),'不匹配');
+  expect(detail()).toBeNull();
+});
+
+test('unassigned recipients require an explicit choice and bulk assignment uses the matching list', async () => {
+  const {user,calls} = open('#/inbox?filter=unassigned', call => {
+    if (call.path === '/api/projects') return {projects:[makeAgent('a','甲组'),makeAgent('b','乙组')]};
+    if (call.path === '/api/messages/unassigned') return {messages:['周报甲','周报乙','月报丙'].map((text,i)=>({
+      id:'msg-'+i,channel:'console',external_id:'sender',text,created_at:'2026-01-01',
+    }))};
+    if (call.path === '/api/messages/assign') return {};
+  });
+  const single = await screen.findByRole('combobox',{name:'指派给智能体'});
+  expect(single).toHaveValue('');
+  expect(screen.getByRole('combobox',{name:'批量指派目标'})).toHaveValue('');
+  await user.type(screen.getByRole('searchbox'),'周报');
+  await user.click(screen.getByRole('button',{name:/周报甲/}));
+  await user.selectOptions(screen.getByRole('combobox',{name:'批量指派目标'}),'b');
+  expect(screen.getByText('2 待办')).toBeVisible();
+  await user.click(screen.getByRole('button',{name:/2.*乙组/}));
+  const confirmation = within(screen.getByRole('dialog'));
+  expect(confirmation.getByText('周报甲')).toBeVisible();
+  expect(confirmation.getByText('周报乙')).toBeVisible();
+  expect(confirmation.queryByText('月报丙')).toBeNull();
+  await user.click(confirmation.getByRole('button',{name:/2.*乙组/}));
+  expect(calls).toContainEqual({path:'/api/messages/assign',method:'POST',body:{ids:['msg-0','msg-1'],project_id:'b'}});
+});
+
+test('a bookmarked resolved card opens in the history queue that contains it', async () => {
+  open('#/inbox?item=decision:done', call => {
+    if (call.path === '/api/approvals') return { approvals:[{
+      id:'done', task_title:'昨日拍板', state:'answered', mode:'blocking',
+      questions:[{question:'发布？',options:['是']}], answers:['是'], answered_via:'owner', created_at:'2026-01-01',
+    }] };
+  });
+  expect(await screen.findByRole('heading',{name:'昨日拍板'})).toBeVisible();
+  expect(screen.getByRole('tab',{name:/近期决策/})).toHaveAttribute('aria-selected','true');
+});

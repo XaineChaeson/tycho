@@ -20,10 +20,12 @@ export function FilesPropertiesPane({
   outline,
   onClose,
   hasCodeSources = false,
+  inSheet = false,
 }: {
   item: ProjectFileCatalogItem | null;
   outline: readonly OutlineHeading[];
   hasCodeSources?: boolean;
+  inSheet?: boolean;
   onClose: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -60,30 +62,25 @@ export function FilesPropertiesPane({
     setActiveHeadingId(heading.id);
     const stage = document.querySelector('[data-slot="v1-files-preview"]');
     if (!stage) return;
-    const nodes = stage.querySelectorAll('h1, h2, h3, h4');
-    for (const node of nodes) {
-      if (node.textContent?.trim() === heading.text) {
-        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        break;
-      }
-    }
+    if (inSheet) onClose();
+    stage.querySelector('[data-source-line="' + heading.line + '"]')?.scrollIntoView({ block: 'start' });
   }
 
   return (
     <aside
       data-slot="v1-files-properties"
       aria-label={t('v1.files.propsTitle')}
-      className="flex h-full w-[280px] min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+      className="flex h-full w-full max-w-[340px] min-[620px]:w-[280px] min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
     >
       {/* Fixed 40px (`h-10`) header aligned pixel-for-pixel with left search header & center toolbar */}
-      <div
+      {!inSheet && <div
         data-slot="v1-properties-toolbar"
         className="flex h-10 flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-5"
       >
         <ListTree className="size-3.5 text-[var(--fg-tertiary)]" strokeWidth={1.65} aria-hidden="true" />
         <h2 className="text-xs font-medium text-[var(--fg-primary)]">{t('v1.files.propsTitle')}</h2>
         <button type="button" aria-label={t('common.close')} onClick={onClose} className="ml-auto inline-flex size-7 items-center justify-center"><X className="size-4" /></button>
-      </div>
+      </div>}
 
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto [scrollbar-gutter:stable] p-5 text-xs">
         {/* Document Outline with subtle vertical left indicator line */}

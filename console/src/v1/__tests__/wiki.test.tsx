@@ -6,7 +6,7 @@
 // - Agent Wiki mode reads `/api/projects/:id/context-preview` byte budget and prioritizes its private room.
 // - Patrol & Remote tab surfaces two-step recovery guidance on fork/sync errors.
 import { screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { open, refusal } from '@/test/harness';
 
 const VAULT_ID = '01M99VAULT1111111111111111';
@@ -350,9 +350,12 @@ test('a pinned citation reads the requested revision even when the current index
 });
 
 test('switching the recipient of a grant reloads its saved prefixes and drops unsaved edits', async () => {
-  const agents = [{ id: AGENT_ID, name: '研发助手' }, { id: 'second', name: '审阅助手' }];
+  const roomId = '01M8X2HPR83N9RZW8BZAJ74EZ6';
+  const agents = [{ id: AGENT_ID, name: '研发助手' }, { id: 'second', name: '审阅助手' }, { id: roomId, name: '值班智能体' }];
+  const template = baseVault();
+  const roomGrant = { ...template.grants[0]!, project_id: roomId, path_prefixes: ['projects/' + roomId + '/'], write_path_prefixes: ['projects/' + roomId + '/'] };
   const { user } = open('#/wiki?tab=access', call => {
-    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: agents };
+    if (call.path === '/api/wiki') return { vaults: [baseVault({ grants: [...template.grants, roomGrant] })], projects: agents };
     if (call.path === '/api/projects') return { projects: agents.map(agent => ({ ...agent, leads: [] })) };
     if (call.path.endsWith('/pages')) return { pages: pagesFixture };
     return undefined;
@@ -360,10 +363,75 @@ test('switching the recipient of a grant reloads its saved prefixes and drops un
   const select = await screen.findByRole('combobox', { name: '智能体' });
   const prefixes = () => screen.getByLabelText('可读共享前缀');
   expect(prefixes()).toHaveValue('env/');
+  expect(document.querySelector('[data-slot="v1-wiki-access"]')).not.toHaveTextContent(roomId);
   await user.clear(prefixes());
   await user.type(prefixes(), 'unsubmitted/');
+  await user.click(screen.getByRole('radio',{name:'全部智能体默认只读共享区'}));
+  const policy = screen.getByLabelText('默认共享可读前缀');
+  await user.type(policy, 'draft/');
   await user.selectOptions(select, 'second');
+  expect(screen.getByLabelText('默认共享可读前缀')).toHaveValue('draft/');
   expect(prefixes()).toHaveValue('');
   await user.selectOptions(screen.getByRole('combobox', { name: '智能体' }), AGENT_ID);
   expect(prefixes()).toHaveValue('env/');
+});
+
+test('audit read failures stay unknown until retry establishes the historical page contents', async () => {
+  let listed = false;
+  let parentAvailable = false;
+  const { user } = open('#/wiki?tab=audit', call => {
+    if (call.path === '/api/wiki') return {vaults:[baseVault()],projects:[]};
+    if (call.path.endsWith('/pages')) return {pages:[]};
+    if (call.path.includes('/commits')) {
+      if (!listed) throw refusal('提交列表不可读',503);
+      return {commits:[{vault_id:VAULT_ID,commit_sha:'bbbbbbb',parent_sha:'aaaaaaa',at:'2026-01-01',actor_ref:'owner',summary:'修改资料',paths:['env/cluster.md']}],next_cursor:null};
+    }
+    if (call.path.includes('/page?')) {
+      if (call.path.endsWith('aaaaaaa') && !parentAvailable) throw refusal('父版本不可读',503);
+      return {...pagesFixture[0],body:'相同的正文'};
+    }
+  });
+  const listError = await screen.findByRole('alert');
+  expect(listError).toHaveTextContent('提交列表不可读');
+  expect(screen.queryByText('当前记忆库还没有提交记录。')).toBeNull();
+  listed = true;
+  await user.click(within(listError).getByRole('button',{name:'重试'}));
+  await user.click(await screen.findByText('修改资料'));
+  const diffError = await screen.findByRole('alert');
+  expect(diffError).toHaveTextContent('父版本不可读');
+  expect(screen.queryByText('新增页面')).toBeNull();
+  parentAvailable = true;
+  await user.click(within(diffError).getByRole('button',{name:'重试'}));
+  expect(await screen.findByText(/正文内容相同/)).toBeVisible();
+});
+
+test('clipboard denial offers the exact citation for manual copying', async () => {
+  const { user } = open('#/wiki', call => {
+    if (call.path === '/api/wiki') return {vaults:[baseVault()],projects:[]};
+    if (call.path.endsWith('/pages')) return {pages:pagesFixture};
+    if (call.path.includes('/page?')) return {...pagesFixture[0],backlinks:[]};
+  });
+  const copy = await screen.findByRole('button',{name:'复制引用'});
+  vi.spyOn(navigator.clipboard,'writeText').mockRejectedValueOnce(new Error('denied'));
+  await user.click(copy);
+  expect((await screen.findByRole('textbox',{name:/手动复制/}) as HTMLInputElement).value).toContain('/env/cluster@bbbbbbb');
+  expect(screen.queryByText('已复制引用')).toBeNull();
+});
+
+test('vault removal clears its URL and sync reports the number of changed pages', async () => {
+  const other = baseVault({id:'other', name:'另一个记忆库', is_default:false});
+  let removed = false;
+  const { user } = open('#/wiki?vault='+VAULT_ID+'&tab=patrol', call => {
+    if (call.path === '/api/wiki') return {vaults:removed ? [other] : [baseVault(),other],projects:[]};
+    if (call.path.endsWith('/pages')) return {pages:[]};
+    if (call.path.endsWith('/lint')) return {checked_pages:0,issues:[]};
+    if (call.path.endsWith('/sync')) return {commit:'bbbbbbb',indexed:12,added:['new.md'],updated:['edit.md'],removed:[]};
+    if (call.method === 'DELETE') { removed = true; return {}; }
+  });
+  await user.click(await screen.findByRole('button',{name:'拉取并同步索引'}));
+  expect(await screen.findByText('已更新 2 页')).toBeVisible();
+  await user.click(screen.getByRole('button',{name:'移除登记'}));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button',{name:'确认移除'}));
+  expect(await screen.findByText('另一个记忆库')).toBeVisible();
+  expect(window.location.hash).not.toContain(VAULT_ID);
 });

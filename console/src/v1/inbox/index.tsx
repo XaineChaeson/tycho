@@ -101,6 +101,7 @@ export default function V1InboxPage() {
 
   const [queueWidth, setQueueWidth] = useState<number>(readQueueWidth);
   const [search, setSearch] = useState('');
+  const [filtersEdited, setFiltersEdited] = useState(false);
   const [chosenByMsg, setChosenByMsg] = useState<Record<string, string>>({});
   const [bulkAgentId, setBulkAgentId] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -114,7 +115,7 @@ export default function V1InboxPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const filterKind = (params.get('filter') as InboxFilterKind | null) ?? 'all';
+  const requestedFilter = params.get('filter') as InboxFilterKind | null;
   const agentFilter = params.get('agent') ?? '';
   const leadFilter = params.get('lead') ?? '';
   const selectedParam = parseSelectionParam(params.get('item'));
@@ -224,6 +225,9 @@ export default function V1InboxPage() {
     ...(proposals.data?.proposals ?? []).filter(p => p.status === 'pending' && (!agentFilter || p.project_id === agentFilter))
       .map(proposal => ({ kind: 'proposal' as const, id: proposal.id, proposal })),
   ].filter(item => !kw || (operationTitle(item) + t(item.kind === 'join' ? 'w3.join' : 'w3.proposal')).toLowerCase().includes(kw));
+  // A saved decision link can outlive the active queue. Open its actual queue on entry.
+  const linkedHistory = !filtersEdited && selectedParam?.kind === 'decision' && historyDecisions.some(card => card.id === selectedParam.id);
+  const filterKind = requestedFilter ?? (linkedHistory ? 'history' : 'all');
   const visibleOps = filterKind === 'all' ? operations : [];
   const visibleDecisions = filterKind === 'ai_unreviewed' ? activeDecisions.filter(isUnreviewedAiDecision) : filterKind === 'all' || filterKind === 'decisions' ? activeDecisions : [];
   const visibleDeliveries = filterKind === 'all' || filterKind === 'delivery' ? deliveries : [];
@@ -243,24 +247,28 @@ export default function V1InboxPage() {
     return list;
   }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleOps, visibleHistory]);
 
-  const selectedItem = useMemo<InboxSelection | null>(() => {
-    if (selectedParam) {
-      const exact = orderedItems.find((item) => item.kind === selectedParam.kind && item.id === selectedParam.id);
-      if (exact) return exact;
-      // Fallback search across all records in case filter changed after selecting.
-      if (selectedParam.kind === 'decision' && !kw && filterKind === 'all') {
-        const card = allApprovals.find(c => c.id === selectedParam.id);
-        if (card) return { kind: 'decision', id: card.id, card };
-      }
-      return null;
-    }
-    return orderedItems[0] ?? null;
-  }, [selectedParam, orderedItems, allApprovals, kw, filterKind]);
+  const selectedItem = selectedParam
+    ? orderedItems.find(item => item.kind === selectedParam.kind && item.id === selectedParam.id) ?? null
+    : filtersEdited ? null : orderedItems[0] ?? null;
+  const modalItem = compact && !!selectedParam && (!!selectedItem || !filtersEdited);
 
-  const modalItem = compact && !!selectedParam;
+  function keepSelection(next: URLSearchParams): void {
+    setFiltersEdited(true);
+    if (selectedItem) next.set('item', selectionParamKey(selectedItem.kind, selectedItem.id));
+    else next.delete('item');
+  }
+
+  useEffect(() => {
+    if (filtersEdited && selectedParam && !selectedItem && !pending && !problem) {
+      const next = new URLSearchParams(params);
+      next.delete('item');
+      setParams(next, { replace: true });
+    }
+  }, [filtersEdited, selectedParam, selectedItem, pending, problem, params, setParams]);
+
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
-    if (key === 'filter' || key === 'agent') next.delete('item');
+    if (key === 'filter' || key === 'agent') keepSelection(next);
     if (!value || value === 'all') next.delete(key);
     else next.set(key, value);
     setParams(next, { replace: true });
@@ -279,7 +287,7 @@ export default function V1InboxPage() {
     { id: 'decisions', label: t('v1b3.inbox.filterDecisions'), count: activeDecisions.length || undefined },
     { id: 'delivery', label: t('v1b3.inbox.filterDelivery'), count: deliveries.length || undefined },
     ...(outboxFailures.length > 0 ? [{ id: 'outbox' as const, label: t('v1b3.inbox.filterOutbox'), count: outboxFailures.length }] : []),
-    ...(unassigned.length > 0 ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: unassigned.length }] : []),
+    ...(filteredUnassigned.length > 0 || filterKind === 'unassigned' ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: filteredUnassigned.length }] : []),
     { id: 'ai_unreviewed', label: t('w3.unreviewed') },
     { id: 'overridden', label: t('v1b3.inbox.attrOverridden') },
     { id: 'history', label: t('v1b3.inbox.filterHistory'), count: historyDecisions.length || undefined },
@@ -307,7 +315,7 @@ export default function V1InboxPage() {
     ) : (
       <V1Empty
         icon={<Inbox className="size-7" strokeWidth={1.4} />}
-        title={t(!selectedParam ? 'v1b3.inbox.selectPrompt' : pending ? 'common.loading' : problem ? 'w2.loadError' : 'w2.missing')}
+        title={t(!selectedParam || filtersEdited ? 'v1b3.inbox.selectPrompt' : pending ? 'common.loading' : problem ? 'w2.loadError' : 'w2.missing')}
         className="my-auto"
       />
     );
@@ -333,9 +341,9 @@ export default function V1InboxPage() {
             {t('v1b3.inbox.title')}
           </h1>
 
-          {totalPending > 0 ? (
+          {orderedItems.length > 0 && !['history', 'overridden'].includes(filterKind) ? (
             <V1Badge tone="waiting" className="font-mono tabular-nums">
-              {t('v1b3.inbox.countPending', { count: totalPending })}
+              {t('v1b3.inbox.countPending', { count: orderedItems.length })}
             </V1Badge>
           ) : null}
 
@@ -374,12 +382,12 @@ export default function V1InboxPage() {
           </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex shrink-0 items-center">
           <select
             aria-label={t('v1b3.inbox.agentFilterAria')}
             value={agentFilter}
             onChange={(event) => updateParam('agent', event.target.value || null)}
-            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+            className="h-7 max-w-28 truncate rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
           >
             <option value="">{t('v1b3.inbox.allAgents')}</option>
             {shownAgents.map((agent) => (
@@ -419,7 +427,12 @@ export default function V1InboxPage() {
               <input
                 type="search"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  const next = new URLSearchParams(params);
+                  keepSelection(next);
+                  setParams(next, { replace: true });
+                  setSearch(event.target.value);
+                }}
                 placeholder={t('v1b3.inbox.searchPlaceholder')}
                 aria-label={t('v1b3.inbox.searchAria')}
                 autoComplete="off"
@@ -433,7 +446,7 @@ export default function V1InboxPage() {
               <V1Empty
                 icon={<Inbox className="size-6" strokeWidth={1.4} />}
                 title={t(kw || agentFilter || filterKind !== 'all' ? 'w2.noMatch' : 'v1b3.inbox.emptyTitle')}
-                action={kw || agentFilter || filterKind !== 'all' ? <V1Button onClick={() => { setSearch(''); setParams({}, {replace:true}); }}>{t('w2.clear')}</V1Button> : undefined}
+                action={kw || agentFilter || filterKind !== 'all' ? <V1Button onClick={() => { setFiltersEdited(true); setSearch(''); setParams({}, {replace:true}); }}>{t('w2.clear')}</V1Button> : undefined}
                 className="my-auto"
               />
             ) : (

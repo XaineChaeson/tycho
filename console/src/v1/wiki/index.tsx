@@ -380,6 +380,11 @@ export default function V1WikiPage() {
         />
       ) : (
         <WikiPatrolPane
+          key={selectedVault.id}
+          onRemoved={async () => {
+            updateParams({ vault: null, page: null, commit: null, tab: null });
+            await invalidateWiki();
+          }}
           vault={selectedVault}
           onJumpToPage={(pageId) => updateParams({ tab: null, page: pageId })}
           onMutated={invalidateWiki}

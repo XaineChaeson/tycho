@@ -42,6 +42,7 @@ import { catalogPreviewKind, inferMimeFromName, isCatalogImage } from './use-fil
 
 export interface OutlineHeading {
   id: string;
+  line: number;
   level: number;
   text: string;
 }
@@ -66,6 +67,7 @@ export function extractMarkdownOutline(markdown: string): OutlineHeading[] {
     if (!match) continue;
     headings.push({
       id: `heading-${i}`,
+      line: i + 1,
       level: match[1]!.length,
       text: match[2]!.trim(),
     });
@@ -212,7 +214,7 @@ export function FilesPreviewStage({
   item: ProjectFileCatalogItem | null;
   allImages: readonly ProjectFileCatalogItem[];
   propertiesOpen: boolean;
-  onToggleProperties: () => void;
+  onToggleProperties: (trigger: HTMLButtonElement) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
   onDeleted: () => Promise<void>;
   onMutated: () => Promise<void>;
@@ -226,6 +228,9 @@ export function FilesPreviewStage({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [quotedToast, setQuotedToast] = useState(false);
+  const [manualCitation, setManualCitation] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const [reportDownload, setReportDownload] = useState<string | null>(null);
   const [expandLargeJson, setExpandLargeJson] = useState(false);
 
   // Content loading state for text/markdown/csv/json/pdf/run_report items.
@@ -275,6 +280,8 @@ export function FilesPreviewStage({
     setLoading(false);
     setLoadError(null);
     setTextBody(null);
+    setTruncated(false);
+    setReportDownload(null);
     setReportSource(null);
     setPdfUrl(null);
     onOutlineChange([]);
@@ -295,16 +302,22 @@ export function FilesPreviewStage({
           if (!res.ok) throw new Error(`${res.status}`);
           const payload = (await res.json()) as ReportContent;
           if (controller.signal.aborted) return;
-          setTextBody(payload.text);
+          const preview = payload.text.slice(0, MAX_TEXT_CHARS);
+          setTruncated(preview.length < payload.text.length);
+          if (preview.length < payload.text.length) {
+            blobUrl = URL.createObjectURL(new Blob([payload.text], { type: 'text/markdown;charset=utf-8' }));
+            setReportDownload(blobUrl);
+          }
+          setTextBody(preview);
           setReportSource(payload.source);
-          onOutlineChange(extractMarkdownOutline(payload.text));
+          onOutlineChange(extractMarkdownOutline(preview));
         } catch (err) {
           if (!controller.signal.aborted) setLoadError(messageOf(err));
         } finally {
           if (!controller.signal.aborted) setLoading(false);
         }
       })();
-      return () => controller.abort();
+      return () => { controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
     }
 
     // Local raw file fetch for markdown / csv / json / text / pdf.
@@ -331,6 +344,7 @@ export function FilesPreviewStage({
           if (controller.signal.aborted) return;
           const sliced = full.length > MAX_TEXT_CHARS ? full.slice(0, MAX_TEXT_CHARS) : full;
           setTextBody(sliced);
+          setTruncated(sliced.length < full.length);
           if (previewKind === 'markdown') {
             onOutlineChange(extractMarkdownOutline(sliced));
           }
@@ -393,14 +407,18 @@ export function FilesPreviewStage({
 
   async function handleQuoteToChat(): Promise<void> {
     if (!item) return;
-    const token = item.file_id ? `@file ${displayName}` : displayName;
+    const title = displayName.replace(/([\\[\]])/g, '\\$1');
+    const target = item.file_id ? 'tycho-file://' + item.file_id : '#/agents/' + encodeURIComponent(projectId) + '/files?file=' + encodeURIComponent(item.id);
+    const token = '[' + title + '](' + target + ')';
+    setQuotedToast(false);
     try {
-      await navigator.clipboard?.writeText(token);
+      await navigator.clipboard.writeText(token);
+      setManualCitation('');
+      setQuotedToast(true);
+      window.setTimeout(() => setQuotedToast(false), 1600);
     } catch {
-      // Clipboard may be unavailable in restricted contexts; still give visual feedback.
+      setManualCitation(token);
     }
-    setQuotedToast(true);
-    window.setTimeout(() => setQuotedToast(false), 1600);
   }
 
   if (!item) {
@@ -425,7 +443,7 @@ export function FilesPreviewStage({
   const canCompare = isImage && item.availability === 'local' && allImages.length >= 2;
   const downloadUrl = item.raw_url
     ? (item.raw_url.includes('?') ? `${item.raw_url}&download=1` : `${item.raw_url}?download=1`)
-    : null;
+    : reportDownload;
 
   return (
     <>
@@ -512,7 +530,7 @@ export function FilesPreviewStage({
               </V1Button>
             ) : null}
 
-            {textBody !== null ? <CopyButton value={textBody} label={t('common.copy')} /> : null}
+            {textBody !== null && !truncated ? <CopyButton value={textBody} valueName={displayName} label={t('common.copy')} /> : null}
 
             <V1Button size="xs" variant="ghost" onClick={() => void handleQuoteToChat()}>
               {quotedToast ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
@@ -541,7 +559,7 @@ export function FilesPreviewStage({
               </Link>
             ) : null}
 
-            {downloadUrl ? (
+            {downloadUrl && !truncated ? (
               <a
                 href={downloadUrl}
                 download={displayName}
@@ -574,12 +592,22 @@ export function FilesPreviewStage({
               aria-pressed={propertiesOpen}
               aria-label={t('v1.files.actionProperties')}
               title={t('v1.files.actionProperties')}
-              onClick={onToggleProperties}
+              onClick={event => onToggleProperties(event.currentTarget)}
             >
               <PanelRight className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
             </V1Button>
           </div>
         </div>
+
+        {manualCitation && <label className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+          {t('w3a.files.manualCopy')}
+          <input aria-label={t('w3a.files.manualCopy')} className="min-w-0 flex-1 border px-2 py-1" readOnly value={manualCitation} onFocus={event => event.target.select()} />
+        </label>}
+        {truncated && textBody !== null && downloadUrl && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-xs">
+          <p role="status">{t('w3a.files.truncated')}</p>
+          <CopyButton value={textBody} valueName={displayName} label={t('w3a.files.copyPreview')} showLabel />
+          <a className="underline" href={downloadUrl} download={displayName}>{t('proj.preview.downloadFull')}</a>
+        </div>}
 
         {/* Main preview body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">

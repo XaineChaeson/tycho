@@ -30,6 +30,8 @@ test('the palette offers the host skills directory and opens one on the skills p
   await screen.findByRole('heading', { level: 1, name: '派发态势' });
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const palette = await screen.findByRole('dialog', { name: '搜索或跳转' });
+  expect(within(palette).queryByText('技能')).toBeNull();
+  await user.type(within(palette).getByRole('combobox'), '技能');
   expect(await within(palette).findByText('技能')).toBeInTheDocument();
 
   const option = await within(palette).findByRole('option', { name: /部署到机器/ });
@@ -37,6 +39,10 @@ test('the palette offers the host skills directory and opens one on the skills p
   expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
   await user.click(option);
   await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+  const reopened = await screen.findByRole('dialog', { name: '搜索或跳转' });
+  const recent = await within(reopened).findByRole('group', { name: '最近打开' });
+  expect(within(recent).getByRole('option', { name: '部署到机器' })).toBeVisible();
 });
 
 test('Ctrl+K palette indexes child sub-tasks and review tasks and navigates to /task/:id', async () => {
@@ -143,4 +149,24 @@ test('global setting search opens the exact setting without subscribing while cl
   await user.type(within(dialog).getByRole('combobox'), '网关');
   await user.click(await within(dialog).findByRole('option', { name: /网关端口/ }));
   await waitFor(() => expect(window.location.hash).toBe('#/system/settings?setting=gateway.localPort'));
+});
+
+test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {
+  const { user } = open('#/dispatch', call => call.path === '/api/tasks?top=1'
+    ? { tasks: Array.from({ length: 55 }, (_, i) => ({ id: 'old-' + i, title: '归档记录 ' + i, state: 'done', summary: leaf('done') })), children: [] }
+    : undefined);
+  const button = await screen.findByRole('button', { name: '命令面板' });
+  await user.click(button);
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getAllByRole('option')[0]).toHaveTextContent('查看账号与额度');
+  expect(within(dialog).queryByRole('option', { name: /归档记录 54/ })).toBeNull();
+  await user.type(within(dialog).getByRole('combobox'), '归档记录 54');
+  expect(await within(dialog).findByRole('option', { name: /归档记录 54/ })).toBeVisible();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(button).toHaveFocus());
+  const create = screen.getByRole('button', { name: '新建智能体' });
+  await user.click(create);
+  await screen.findByRole('dialog', { name: '新建智能体' });
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(create).toHaveFocus());
 });

@@ -420,6 +420,7 @@
   "core.palette.empty": "没有匹配的页面、项目、工作或知识。",
   "core.palette.quickJumpHint": "Alt+{index} 快速跳转",
   "core.palette.subtasksGroup": "子任务与审阅",
+  "core.palette.recentTargets": "最近打开",
   "core.palette.pagesGroup": "页面",
   "core.palette.leadsGroup": "分管负责人",
   "core.palette.kwLead": "分管 负责人 频道 lead",

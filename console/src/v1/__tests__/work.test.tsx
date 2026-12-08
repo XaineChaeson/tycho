@@ -368,3 +368,68 @@ test('a refused run history never becomes the no-events state', async () => {
   expect(await screen.findByText(/执行日志读取失败/)).toBeVisible();
   expect(screen.queryByText('暂无流式工具调用记录。')).toBeNull();
 });
+
+test('current brief and explicitly opened frozen input stay separate across revisions', async () => {
+  const file = '01M98V18XR91F17M8NTRYQVMK0';
+  const task = makeWorkTask('brief', '窗口核查', 'running', { goal:'**本次目标**\n\n附带 tycho-file://' + file, revision:3,
+    scope:'只查前端\n\n[项目参考文件]\n- 说明.md (tycho-file://' + file + ')', acceptance:'- 对照验收', source_label:'工程仓库' });
+  const { user, reads } = open('#/agents/p1/work?task=brief', ({path}) => {
+    if (path === '/api/projects') return { projects: [{ id:'p1',name:'值班',sources:[] }] };
+    if (path === '/api/tasks?top=1') return { tasks:[task],children:[] };
+    if (path === '/api/tasks/brief') return { task, runs: ['old','current'].map((id,i) => ({
+      id,state:i ? 'running':'ended', task_revision:i+1,receipt:null,
+    })) };
+    if (path.endsWith('/events')) return { events:[] };
+    if (path.endsWith('/snapshot')) return { snapshot:{brief:path.includes('/old/') ? '之前的目标' : '本轮实际目标',history:[{summary:'当时的交接'}]} };
+  });
+  const toggle = await screen.findByRole('button', {name:'派发 Brief 与本轮输入'});
+  await waitFor(() => expect(reads).toContain('/api/runs/current/events'));
+  expect(toggle).toHaveAttribute('aria-expanded','false');
+  expect(screen.queryByText('本次目标')).toBeNull();
+  expect(reads.filter(path => path.endsWith('/snapshot'))).toEqual([]);
+  await user.click(toggle);
+  expect(screen.getByText('本次目标').tagName).toBe('STRONG');
+  expect(screen.getByText('只查前端')).toBeVisible();
+  expect(screen.getByText('对照验收')).toBeVisible();
+  expect(screen.getByText('工程仓库')).toBeVisible();
+  expect(screen.getByRole('link',{name:'说明.md'})).toHaveAttribute('href',expect.stringContaining(file));
+  expect(document.body.textContent).not.toContain(file);
+  expect(reads.filter(path => path.endsWith('/snapshot'))).toEqual([]);
+  await user.click(screen.getByRole('button',{name:/发给执行器的本轮冻结输入/}));
+  expect(await screen.findByText('本轮实际目标')).toBeVisible();
+  expect(screen.getByText(/当时的交接/)).toBeVisible();
+  await user.selectOptions(screen.getByRole('combobox',{name:'切换执行轮次'}),'old');
+  expect(await screen.findByText('之前的目标')).toBeVisible();
+  expect(screen.queryByText('本轮实际目标')).toBeNull();
+  expect(screen.getByText('本次目标')).toBeVisible();
+});
+
+test('workline search stays editable in every view and clears on switching agent', async () => {
+  const { user } = open('#/agents/p1/work', ({path}) => {
+    if(path === '/api/projects') return {projects:['p1','p2'].map(id => ({id,name:id,sources:[]}))};
+    if(path === '/api/tasks?top=1') return {tasks:[makeWorkTask('w1','探针','running')],children:[]};
+  });
+  const search = () => screen.getByRole('searchbox',{name:'搜索智能体工作线'});
+  await screen.findByText('探针');
+  await user.type(search(),'探针');
+  for (const view of ['委派树','时间轴']) {
+    await user.click(screen.getByRole('tab',{name:view}));
+    expect(search()).toHaveValue('探针');
+  }
+  await user.clear(search());
+  await user.type(search(),'新的搜索');
+  await act(async () => { window.location.hash='#/agents/p2/work'; });
+  await waitFor(() => expect(search()).toHaveValue(''));
+});
+
+test('held work explains that sending a note resumes it', async () => {
+  const task=makeWorkTask('held','等待后续说明','held');
+  const {user,calls}=open('#/agents/p1/work?task=held',({path})=>{
+    if(path === '/api/projects') return {projects:[{id:'p1',name:'研究',sources:[]}]};
+    if(path === '/api/tasks?top=1') return {tasks:[task],children:[]};
+    if(path === '/api/tasks/held') return {task,runs:[]};
+  });
+  await user.type(await screen.findByRole('textbox',{name:/补充指令/}),'先查部署记录');
+  await user.click(screen.getByRole('button',{name:'附说明并续跑'}));
+  await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/tasks/held/continue',body:{note:'先查部署记录'}}));
+});

@@ -160,7 +160,9 @@ export function Mono({ className, children, ...props }: ComponentProps<'code'>) 
 // for a moment and then goes back to what it does — and it says "copied" only when the
 // clipboard took the value: a browser that refuses the write (or has no clipboard at all) is
 // told apart, and the value is still there to select by hand.
-export function CopyButton({ value, label, className }: { value: string; label?: string; className?: string }) {
+export function CopyButton({ value, label, valueName = value, showLabel = false, className }: {
+  value: string; label?: string; valueName?: string; showLabel?: boolean; className?: string;
+}) {
   const { t } = useI18n();
   const [said, setSaid] = useState<'copied' | 'refused' | null>(null);
   const back = useRef<number | undefined>(undefined);
@@ -200,17 +202,18 @@ export function CopyButton({ value, label, className }: { value: string; label?:
       type="button"
       data-said={said ?? undefined}
       aria-label={said === 'refused'
-        ? t('core.copy.ariaRefused', { label: resolvedLabel, value, detail: refusedDetail })
-        : t('core.copy.ariaLabel', { label: resolvedLabel, value })}
+        ? t('core.copy.ariaRefused', { label: resolvedLabel, value: valueName, detail: refusedDetail })
+        : t('core.copy.ariaLabel', { label: resolvedLabel, value: valueName })}
       title={said === 'refused' ? refusedDetail : words}
       className={cn(
         'inline-flex size-6 flex-none items-center justify-center rounded-sm text-faint transition-colors duration-100 hover:bg-hover hover:text-foreground',
+        showLabel && 'w-auto gap-1 px-1.5',
         said === 'copied' && 'text-success-foreground', said === 'refused' && 'text-destructive', className,
       )}
       onClick={() => void copy()}
     >
       <Icon className="size-3.5" aria-hidden="true" />
-      <span aria-live="polite" className="sr-only">{words}</span>
+      <span aria-live="polite" className={showLabel ? undefined : "sr-only"}>{words}</span>
     </button>
   );
 }

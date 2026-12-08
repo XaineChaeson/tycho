@@ -35,7 +35,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
+import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess, skillNativeSync } from './project-knowledge.ts';
@@ -145,7 +145,7 @@ import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
-import { eligibleMachines, isExternalSnapshot, runOnMachine } from '../runner/snapshot.ts';
+import { eligibleMachines, isExternalSnapshot, roundPrompt, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
@@ -6255,6 +6255,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           run_id: run.id,
           snapshot,
+          ...(typeof snapshot?.brief === 'string' ? { prompt_preview: roundPrompt(snapshot) } : {}),
           executor: executorOf(snapshot) ?? null,
         });
         break;
@@ -7342,7 +7343,12 @@ export function createHttp(options: HttpOptions) {
         const pageId = url.searchParams.get('page_id') ?? '';
         const commit = url.searchParams.get('commit') ?? undefined;
         const projectId = url.searchParams.get('project_id') ?? undefined;
-        sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit, projectId }));
+        try {
+          sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit, projectId }));
+        } catch (error) {
+          if (!(error instanceof WikiPageMissingError)) throw error;
+          sendJson(response, 404, { error: error.message, code: 'wiki_page_missing' });
+        }
       },
     },
     {
@@ -7579,6 +7585,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/file-catalog', outside: true, skipSessionWrite: true, handle: ({ response, params: [id], url }) => {
       sendJson(response, 200, ledger.listProjectFileCatalog(id!, requireDataDir(), options.releases.dataDir, {
         kind: url.searchParams.get('kind'),
+        q: url.searchParams.get('q') ?? undefined,
+        category: url.searchParams.get('category'),
         cursor: url.searchParams.get('cursor'),
         limit: pageSize(url.searchParams.get('limit')),
       }));

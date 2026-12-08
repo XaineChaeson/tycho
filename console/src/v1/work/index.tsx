@@ -120,7 +120,7 @@ function WorkInlineStream({ task }: { task: Task }) {
         {error ? messageOf(error) : streams.status || (latestRun && streams.history(latestRun.id))}
       </p>}
       {(error || streams.status || (latestRun && streams.history(latestRun.id))) && !events.length ? null :
-        (isPending || (latestRun && !streams.snapshot(latestRun.id))) && events.length === 0 ? (
+        (isPending || (latestRun && !streams.loaded(latestRun.id))) && events.length === 0 ? (
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
       ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
         <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
@@ -143,7 +143,7 @@ export default function V1AgentWorkPage() {
   const [inspectorWidth, setInspectorWidth] = useState<number>(readWidth);
   const [maximized, setMaximized] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [search, setSearch] = useState('');
+  const search = params.get('q') ?? '';
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
@@ -259,7 +259,7 @@ export default function V1AgentWorkPage() {
     return result;
   }, [visibleTasks, isSnoozed]);
 
-  function updateParam(key: string, value: string | null): void {
+  function updateParam(key: string, value: string | null, clearSearch = false): void {
     const next = new URLSearchParams(params);
     if (key === 'lead') {
       next.delete('task');
@@ -267,6 +267,7 @@ export default function V1AgentWorkPage() {
       next.delete('thread');
       next.delete('tab');
     }
+    if (clearSearch) next.delete('q');
     if (!value || (key === 'view' && value === 'list') || (key === 'lead' && value === 'all')) {
       next.delete(key);
     } else {
@@ -597,24 +598,22 @@ export default function V1AgentWorkPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {viewMode === 'list' ? (
-              <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
-                  strokeWidth={1.65}
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder={t('v1.work.searchPlaceholder')}
-                  aria-label={t('v1.work.searchAria')}
-                  autoComplete="off"
-                  className="h-6 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
-                />
-              </div>
-            ) : null}
+            <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+                strokeWidth={1.65}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={event => updateParam('q', event.target.value)}
+                placeholder={t('v1.work.searchPlaceholder')}
+                aria-label={t('v1.work.searchAria')}
+                autoComplete="off"
+                className="h-6 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+              />
+            </div>
 
             {groups.snoozedList.length > 0 ? (
               <button
@@ -669,7 +668,7 @@ export default function V1AgentWorkPage() {
         {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
-              <V1Button size="xs" onClick={() => { setSearch(''); updateParam('lead', 'all'); }}>{t('v1.dispatch.filterClear')}</V1Button>
+              <V1Button size="xs" onClick={() => updateParam('lead', 'all', true)}>{t('v1.dispatch.filterClear')}</V1Button>
             </div>
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel

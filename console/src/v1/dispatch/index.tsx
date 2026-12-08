@@ -85,6 +85,7 @@ export default function V1DispatchPage() {
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const editingKeyword = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
   const [inspectorWidth, setInspectorWidth] = useState<number>(readInspectorWidth);
@@ -99,7 +100,7 @@ export default function V1DispatchPage() {
   const agentFilter = params.get('agent') ?? params.get('project') ?? '';
   const executorFilter = params.get('executor') ?? '';
   const machineFilter = params.get('machine') ?? '';
-  const [searchText, setSearchText] = useState(() => params.get('q') ?? '');
+  const searchText = params.get('q') ?? '';
 
   const from = params.get('from') ?? '';
   const to = params.get('to') ?? '';
@@ -113,8 +114,8 @@ export default function V1DispatchPage() {
   const historyOpen = params.get('history') === '1';
   const [filterBarOpen, setFilterBarOpen] = useState<boolean>(() => hasFilterQuery);
   useEffect(() => {
-    if (from || to) setFilterBarOpen(true);
-  }, [from, to]);
+    if (hasFilterQuery) setFilterBarOpen(true);
+  }, [hasFilterQuery]);
 
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
   useEffect(() => {
@@ -300,13 +301,13 @@ export default function V1DispatchPage() {
   const filterKey = `${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, true);
 
-  function updateParam(key: string, value: string | null): void {
+  function updateParam(key: string, value: string | null, replace = true): void {
     const next = new URLSearchParams(params);
     if (key === 'task') next.delete('run');
     if (key === 'agent') next.delete('project');
-    if (!value || value === 'all') next.delete(key);
+    if (!value || (key === 'status' && value === 'all')) next.delete(key);
     else next.set(key, value);
-    setParams(next, { replace: true });
+    setParams(next, { replace });
   }
 
   const activeFilterCount =
@@ -332,7 +333,6 @@ export default function V1DispatchPage() {
     next.delete('executor');
     next.delete('machine');
     next.delete('q');
-    setSearchText('');
     setParams(next, { replace: true });
   }
 
@@ -541,7 +541,11 @@ export default function V1DispatchPage() {
                 ref={searchInputRef}
                 type="search"
                 value={searchText}
-                onChange={(event) => setSearchText(event.target.value)}
+                onFocus={() => { editingKeyword.current = false; }}
+                onChange={event => {
+                  updateParam('q', event.target.value, editingKeyword.current);
+                  editingKeyword.current = true;
+                }}
                 placeholder={t('v1.dispatch.filterSearchPlaceholder')}
                 aria-label={t('v1.dispatch.filterSearchAria')}
                 autoComplete="off"
