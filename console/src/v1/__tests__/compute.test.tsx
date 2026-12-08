@@ -279,7 +279,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
   expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '机器与算力池', '历史用量与性能']);
   await user.click(screen.getByRole('button', { name: '调整顺序' }));
-  expect(await screen.findByText('派发预设（dispatch.presets）与 prefer_executor')).toBeInTheDocument();
+  expect(await screen.findByText('派发预设')).toBeInTheDocument();
 
   await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
   await user.selectOptions(screen.getByLabelText('算力档位'), 'light');
@@ -742,7 +742,7 @@ test.each([
   await waitFor(() => expect(document.activeElement).toHaveAttribute(attribute, value));
 });
 
-test('group concurrency targets selected physical members and retains priority in the same pending draft', async () => {
+test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j with priority in the same pending draft', async (...indices: number[]) => {
   const machines = Array.from({ length: 7 }, (_, i) => ({
     id: 'h' + i, uid: 'uid' + i, host: 'h' + i, node: { connected: i > 0 },
     logins: [{ id: 'login' + i, name: 'h' + i + '/codex', configured: true, signed_in: true,
@@ -765,13 +765,59 @@ test('group concurrency targets selected physical members and retains priority i
   await user.click(await screen.findByRole('button', { name: '调整顺序' }));
   await user.click(await screen.findByRole('radio', { name: /首选/ }));
   await user.click(screen.getByText(/混合值.*7/));
-  await user.click(screen.getByRole('checkbox', { name: 'h0' }));
-  await user.click(screen.getByRole('checkbox', { name: 'h3' }));
+  for (const i of indices) await user.click(screen.getByRole('checkbox', { name: 'h' + i }));
   await user.selectOptions(screen.getByLabelText('选中成员的并发上限'), '6');
   expect(calls.some(c => c.method === 'PUT')).toBe(false);
-  await user.click(screen.getByRole('button', { name: '应用 3 项更改' }));
-  await waitFor(() => expect(calls.filter(c => c.path.endsWith('/max-runs')).map(c => c.path)).toEqual([
-    '/api/logins/login0/max-runs', '/api/logins/login3/max-runs',
-  ]));
+  await user.click(screen.getByRole('button', { name: `应用 ${indices.length + 1} 项更改` }));
+  await waitFor(() => expect(calls.filter(c => c.path.endsWith('/max-runs')).map(c => c.path)).toEqual(indices.map(i => `/api/logins/login${i}/max-runs`)));
   expect(calls.some(c => c.path === '/api/dispatch/slots' && c.method === 'PUT')).toBe(true);
+});
+
+test('a failed preset write retains the editable draft until a retry succeeds', async () => {
+  let reject = true;
+  const { user, calls } = open('#/compute?tab=slots', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === '/api/settings?include_internal=1') return { settings: [] };
+    if (call.path === '/api/settings/dispatch.presets' && call.method === 'PUT') {
+      if (reject) throw refusal('保存时断网', 503);
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const key = await screen.findByLabelText('预设标识');
+  await user.type(key, 'research');
+  await user.click(screen.getByRole('button', { name: '保存预设' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('保存时断网');
+  expect(key).toHaveValue('research');
+  reject = false;
+  await user.click(screen.getByRole('button', { name: '保存预设' }));
+  await waitFor(() => expect(key).toHaveValue(''));
+  expect(calls.filter(c => c.method === 'PUT' && c.path.endsWith('dispatch.presets'))).toHaveLength(2);
+});
+
+test('pool edit preserves the actual allowed agents and addresses only that pool when rotating a token', async () => {
+  const pool = { ...machinesFixture().pools[0]!, project_ids: ['agent-blue'], max_nodes: 7 };
+  const { user, calls } = open('#/compute?pool=pool-gpu', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { ...machinesFixture(), pools: [pool] };
+    if (call.path === '/api/projects') return { projects: [{ id: 'agent-blue', name: '蓝组' }, { id: 'agent-gray', name: '灰组' }] };
+    if (call.path === '/api/pools/pool-gpu' && call.method === 'PUT') return { pool };
+    if (call.path === '/api/pools/pool-gpu/token/rotate') return { token: 'example-new-token' };
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: '管理算力池' }));
+  const dialog = screen.getByRole('dialog', { name: '管理算力池' });
+  expect(await within(dialog).findByRole('checkbox', { name: '蓝组' })).toBeChecked();
+  expect(within(dialog).getByRole('checkbox', { name: '灰组' })).not.toBeChecked();
+  await user.click(within(dialog).getByRole('checkbox', { name: '灰组' }));
+  await user.click(within(dialog).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(calls).toContainEqual({ method: 'PUT', path: '/api/pools/pool-gpu', body: {
+    name: pool.name, description: pool.description, max_nodes: 7, project_ids: ['agent-blue', 'agent-gray'],
+  } }));
+  await user.click(await screen.findByRole('button', { name: '管理算力池' }));
+  await user.click(screen.getByRole('button', { name: '轮换加入令牌' }));
+  const confirmation = await screen.findByRole('dialog', { name: '轮换加入令牌' });
+  await user.click(within(confirmation).getByRole('button', { name: '轮换加入令牌' }));
+  expect(await screen.findByText('example-new-token')).toBeInTheDocument();
 });

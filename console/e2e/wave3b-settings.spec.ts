@@ -20,7 +20,7 @@ test('a second browser requests admission again after rejection and receives its
     if (output) await page.screenshot({path:join(output,file), animations:'disabled'});
   }
   try {
-    let stage: {url:string;login:string} | undefined;
+    let stage: {url:string;login:string;waterfallProject:string} | undefined;
     for await (const line of createInterface({input:service.stdout})) {
       if (line.startsWith('{')) { stage = JSON.parse(line); break; }
     }
@@ -64,8 +64,10 @@ test('a second browser requests admission again after rejection and receives its
     await expect(owner.getByRole('dialog')).toBeVisible();
     await shot(owner,'w3b-compute-usage-and-pools-1440.png');
     await owner.keyboard.press('Escape');
-    await owner.goto(stage.url+'/#/dispatch?view=timeline');
+    await owner.goto(stage.url+'/#/dispatch?view=timeline&agent='+stage.waterfallProject);
     await expect(owner.getByRole('button',{name:/实际运行 ·/}).first()).toBeVisible();
+    await expect(owner.getByRole('button',{name:/复核 · 独立复核/})).toBeVisible();
+    await expect(owner.getByRole('button',{name:/重试 · 检查桌面安装/})).toBeVisible();
     await shot(owner,'w3b-dual-view-timeline-1440.png');
   } finally {
     await owner.close(); await guest.close();

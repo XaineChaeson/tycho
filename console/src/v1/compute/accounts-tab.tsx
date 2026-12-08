@@ -78,7 +78,7 @@ function QuotaCell({
 }) {
   if (unlimited) {
     return (
-      <V1Badge tone="success">
+      <V1Badge tone="neutral">
         <InfinityIcon className="size-3" aria-hidden="true" />
         <span>
           {unlimited.spent
@@ -92,16 +92,11 @@ function QuotaCell({
     return <span className="text-xs text-[var(--fg-tertiary)]">{t(knownAbsent ? 'w3b.compute.missing' : 'v1b3.compute.quotaUnread')}</span>;
   }
   const rem = remainingPercent(figure.used);
-  const barTone = rem <= 10
-    ? 'bg-[var(--state-failed)]'
-    : rem <= 20
-      ? 'bg-[var(--state-waiting)]'
-      : 'bg-[var(--state-success)]';
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
         <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-muted)]" aria-hidden="true">
-          <div className={cn('h-full rounded-full', barTone)} style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
+          <div className="h-full rounded-full bg-[var(--fg-primary)]" style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
         </div>
         <span className="font-mono text-xs font-medium text-[var(--fg-primary)] tabular-nums">
           {rem}%
@@ -270,7 +265,7 @@ export function ComputeAccountsTab({
     try {
       await put(
         `/api/accounts/${encodeURIComponent(account.id)}`,
-        accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft),
+        { ...accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft), config_version: account.config_version },
       );
       setEditingAccount(null);
       await refreshCaches();
@@ -450,7 +445,7 @@ export function ComputeAccountsTab({
                   const win5h = findWindow(acc.usage, '5h');
                   const win7d = findWindow(acc.usage, '7d');
                   const isMissingCred = acc.centralAccount?.credential === 'missing';
-                  const is401 = acc.needsRelogin || acc.centralAccount?.credential === 'rejected';
+                  const is401 = (!isMissingCred && acc.needsRelogin) || acc.centralAccount?.credential === 'rejected';
                   const has429Window = Boolean(
                     acc.resting && acc.restUntil
                     || (readInfo?.limited && readInfo.retry_at),
@@ -532,7 +527,7 @@ export function ComputeAccountsTab({
                               {t('v1b3.compute.status429NoWindow')}
                             </V1Badge>
                           ) : (
-                            <V1Badge tone="success">{t('v1b3.compute.statusReady')}</V1Badge>
+                            <V1Badge tone="neutral">{t('v1b3.compute.statusReady')}</V1Badge>
                           )}
                           {readInfo?.failure ? (
                             <span className="max-w-[220px] text-[11px] text-[var(--state-failed)] wrap-anywhere">
@@ -561,7 +556,7 @@ export function ComputeAccountsTab({
           <Sheet open={Boolean(detail)} onOpenChange={open => { if (!open) setDetailKey(null); }}>
             {detail && <SheetContent title={detail.name} className="sm:max-w-[38rem]">
               <div className="grid min-w-0 gap-4 text-sm">
-                <p>{detail.providerLabel} · {scopeText(detail)} · {detail.planLabel}</p>
+                <p>{[detail.providerLabel, scopeText(detail), detail.planLabel].filter(Boolean).join(' · ')}</p>
                 <div className="flex flex-wrap gap-5">
                   {(['5h', '7d'] as const).map(w => <div key={w}><span>{w}</span><QuotaCell figure={findWindow(detail.usage, w)} unlimited={null} t={t} /></div>)}
                   {detail.usage.map(w => { const label = formatSpecialQuotaWindow(w.window, w.used); return label ? <span key={w.window}>{label}</span> : null; })}

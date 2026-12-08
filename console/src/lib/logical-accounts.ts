@@ -101,10 +101,13 @@ export interface ResolvedLogicalAccount {
 
 // The same concrete registrations back both the global concurrency editor and agent allowances.
 export function accountMembers(account: ResolvedLogicalAccount) {
+  const central = account.centralAccount;
   return [
-    ...(account.centralAccount ? [{id:account.centralAccount.id, name:account.centralAccount.name, cap:account.centralAccount.max_runs ?? null}] : []),
-    ...account.machines.flatMap(({login,machine}) => login.id ? [{id:login.id, name:machine.note || machine.host || machine.id, cap:login.max_runs ?? null}] : []),
-    ...account.pools.map(pool=>({id:pool.id, name:pool.pool_name, cap:pool.max_runs ?? null})),
+    ...(central ? [{ kind: 'central' as const, id: central.id, name: central.name, cap: central.max_runs ?? null, login: central }] : []),
+    ...account.machines.flatMap(({ login, machine }) => login.id ? [{
+      kind: 'machine' as const, id: login.id, name: machine.note || machine.host || machine.id, cap: login.max_runs ?? null, login,
+    }] : []),
+    ...account.pools.map(login => ({ kind: 'pool' as const, id: login.id, name: login.pool_name, cap: login.max_runs ?? null, login })),
   ];
 }
 

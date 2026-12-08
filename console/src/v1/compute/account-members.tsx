@@ -59,13 +59,13 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
       <LoginTierRows login={central} editor={tierEditor} busy={busy}
         onReset={tier => void write(async () => { await put('/api/accounts/' + encodeURIComponent(central.id), loginTierReset(central, tier)); })} />
     </details>}
-    {account.machines.filter(m => [m.machine.host, m.machine.note].join(' ').toLowerCase().includes(search.toLowerCase())).map(({ machine, login }) => {
+    {account.machines.filter(m => [m.machine.host, m.machine.note, m.machine.id, m.login.name].join(' ').toLowerCase().includes(search.toLowerCase())).map(({ machine, login }) => {
       const id = login.id!;
       const online = Boolean(machine.node?.connected);
       const canLogin = page.account_logins?.[account.executor]?.some(offer => offer.way === 'machine') &&
         signInMachines(page, account.executor).some(m => m.uid === machine.uid);
       return <details key={id} className="border-b border-[var(--border-subtle)] pb-2">
-        <summary className="cursor-pointer">{machine.note || machine.host} · {t(online ? 'w3b.compute.online' : 'w3b.compute.offline')}</summary>
+        <summary className="cursor-pointer">{machine.note || machine.host || machine.id} · {t(online ? 'w3b.compute.online' : 'w3b.compute.offline')}</summary>
         <div className="grid gap-2 py-2">
           <Link className="underline" to={'/compute?machine=' + encodeURIComponent(machine.id)}>{t('w3b.compute.viewMachine', { name: machine.host })}</Link>
           <LoginTierRows login={login} editor={tierEditor} busy={busy}

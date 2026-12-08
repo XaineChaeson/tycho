@@ -397,8 +397,7 @@ function estimateWindowResetHours(windowName: string, resetsIso: string | null |
   return 24;
 }
 
-// Burn-rate aware scarcity scoring shared by both the live dispatcher (`service/pick.ts`) and the
-// Console Dispatch Simulator (`console/src/components/dispatch-slots-panel.tsx`):
+// Burn-rate aware scarcity scoring for the live dispatcher:
 //   - Subscription windows weigh both current utilization (`used`) and remaining horizon until reset:
 //     a window resetting soon (e.g. 5h window in 2h) has LOWER pressure than a long-horizon window
 //     at the same utilization (e.g. 7d window resetting in 4 days), so expiring quota is used first

@@ -6,37 +6,25 @@ import { tierEditorOf } from '@/lib/accounts';
 import { messageOf, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
-import type { ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { accountMembers, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import type { Account, AccountsAndMachines, MachineLogin } from '@/lib/types';
 import { V1Button } from '../primitives';
 
 type Action = 'model' | 'effort' | 'reset' | 'permission' | 'timeout';
 type Login = Account | MachineLogin;
-interface Member {
-  id: string;
-  name: string;
-  login: Login;
-  endpoint: string;
-}
 const fieldStyle = 'rounded border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 py-1.5';
 
 export function MemberOverrides({ account, page }: { account: ResolvedLogicalAccount; page: AccountsAndMachines }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [selected, setSelected] = useState<string[]>([]);
-  const [action, setAction] = useState<Action>('model');
+  const editor = tierEditorOf(page.tier_forms ?? {}, account.executor);
+  const [action, setAction] = useState<Action>(editor?.fields.includes('model') ? 'model' : 'reset');
   const [tier, setTier] = useState<TierId>('standard');
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string[]>([]);
-  const editor = tierEditorOf(page.tier_forms ?? {}, account.executor);
-  const central = account.centralAccount;
-  const members: Member[] = [
-    ...(central ? [{ id: central.id, name: central.name, login: central, endpoint: '/api/accounts/' }] : []),
-    ...account.machines.flatMap(({ machine, login }) => login.id ? [{
-      id: login.id, name: machine.note || machine.host || machine.id, login, endpoint: '/api/logins/',
-    }] : []),
-  ];
+  const members = accountMembers(account).filter(member => member.kind !== 'pool');
   const targets = members.filter(m => selected.includes(m.id));
   const editsTier = action === 'model' || action === 'effort' || action === 'reset';
   const input = value.trim();
@@ -53,7 +41,7 @@ export function MemberOverrides({ account, page }: { account: ResolvedLogicalAcc
     const checks = new Map<string, (login: Login) => boolean>();
     const failures = new Map<string, string>();
     try {
-      for (const { id, login, endpoint } of targets) {
+      for (const { id, login, kind } of targets) {
         try {
           const body: Record<string, unknown> = {
             config_version: login.config_version,
@@ -68,7 +56,7 @@ export function MemberOverrides({ account, page }: { account: ResolvedLogicalAcc
             matches = after => after.timeout_ms === milliseconds;
           } else if (action === 'reset') {
             body.reset_tiers = [tier];
-            matches = after => after.tier_sources?.[tier] !== 'override';
+            matches = after => after.tier_sources !== undefined && after.tier_sources[tier] !== 'override';
           } else {
             const current = login.tiers?.[login.tier_origins?.[tier] ?? tier]?.text ?? '';
             const parsed = editor?.parse(current);
@@ -77,13 +65,16 @@ export function MemberOverrides({ account, page }: { account: ResolvedLogicalAcc
             body.tiers = { [tier]: { kind: 'content', text } };
             matches = after => after.tier_sources?.[tier] === 'override' && after.tiers[tier]?.text === text;
           }
+          const endpoint = kind === 'central' ? '/api/accounts/' : '/api/logins/';
           await put(endpoint + encodeURIComponent(id), body);
           checks.set(id, matches);
         } catch (err) { failures.set(id, messageOf(err)); }
       }
       if (checks.size) {
         try {
-          const read = await client.fetchQuery({ ...accountsQuery, staleTime: 0 });
+          // Read after the last commit; an already in-flight polling query may predate it.
+          const read = await accountsQuery.queryFn({ client });
+          client.setQueryData(accountsQuery.queryKey, read);
           const logins = [...read.accounts, ...read.machines.flatMap(m => m.logins ?? [])];
           for (const [id, matches] of checks) {
             const received = logins.find(l => l.id === id);

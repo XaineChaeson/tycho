@@ -113,7 +113,7 @@ export function createReportReader() {
     },
 
     readUsage(path: string, query: UsageQuery, signal?: AbortSignal): Promise<UsageReport> {
-      const key = JSON.stringify(['usage', path, query.from, query.to, query.tzOffsetMinutes]);
+      const key = JSON.stringify(['usage', path, query.from, query.to, query.tzOffsetMinutes, query.projectId ?? null, query.loginIds ?? []]);
       return read(path, key, { kind: 'usage', query }, signal);
     },
 

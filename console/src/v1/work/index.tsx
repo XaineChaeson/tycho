@@ -1,6 +1,6 @@
 // Agent Worklines (`#/v1/agents/:id/work`) — Batch 2 complete rewrite.
 // Replaces the classic WorkRow / ProjectDispatchGraph bridge with Console v1 twenty × orca craft:
-// - Compact single-row secondary toolbar (h-10): Live List / Delegation Tree / Timeline switch,
+// - Compact single-row secondary toolbar (h-10): List / Timeline switch,
 //   optional agent member filter (`全部 / 主智能体 / 分管`, shown only when `hasSubLeads`),
 //   search filter, Snooze toggle, and Global Dispatch shortcut.
 // - Live List adopts Trigger.dev non-jumping live refresh (`useStableTasks`), Pinned Threads group,
@@ -519,7 +519,7 @@ export default function V1AgentWorkPage() {
           className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5"
         >
           <div className="flex flex-wrap items-center gap-2">
-            {/* Three-View Switch: List / Tree / Timeline */}
+            {/* Execution views */}
             <div
               role="tablist" onKeyDown={moveTabFocus}
               aria-label={t('v1.work.viewSwitchAria')}

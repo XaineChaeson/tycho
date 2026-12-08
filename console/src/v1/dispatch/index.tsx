@@ -3,7 +3,7 @@
 // - Horizontal split `[Center Column | On-Demand Right Inspector]` so left sidebar, center
 //   header, and inspector header share the EXACT single 48px (`h-12`) horizontal baseline.
 // - Top chrome strictly <= 80px in default view:
-//   Layer 1 (48px): Title + inline status metrics + <= 1 anomaly pill | List/Tree switch + Filter trigger + Quota trigger.
+//   Layer 1 (48px): Title + inline status metrics + <= 1 anomaly pill | List/Timeline switch + Filter trigger + Quota trigger.
 //   Layer 2 (32px): Single-row collapsed quota summary ribbon (expands to borderless slot matrix on demand).
 // - Right Inspector slides in ONLY when a task is selected (`?task=`), leaving 1440px full-width
 //   and airy by default (`440px` default, `340–580px` draggable, `840px` maximize, center >= `420px`).
@@ -266,7 +266,7 @@ export default function V1DispatchPage() {
     return [...set].sort();
   }, [accountsPage?.machines, allTasks]);
 
-  // Apply shared filters across both List and Tree views.
+  // Apply shared filters across both list and timeline views.
   const filteredTasks = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     return allTasks.filter((task) => {
@@ -402,7 +402,7 @@ export default function V1DispatchPage() {
             />
           </div>
 
-          {/* Right cluster: List/Tree segmented toggle + compact Filter trigger + Quota matrix trigger */}
+          {/* Right cluster: List/Timeline segmented toggle + compact Filter trigger + Quota matrix trigger */}
           <div className="flex flex-none items-center gap-1.5">
             <div
               role="tablist" onKeyDown={moveTabFocus}

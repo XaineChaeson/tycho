@@ -112,7 +112,7 @@ import type {
   PoolWakeItem,
 } from './compute-pool.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
-import { parsePoolLoginId, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
+import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, isUnreviewedAiDecision, taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
@@ -7014,9 +7014,17 @@ export function createHttp(options: HttpOptions) {
     },
     {
       method: 'DELETE', path: '/api/pools/:id', outside: true,
-      handle: ({ response, params }) => {
+      handle: ({ response, params, url }) => {
         requireSteady('删除算力池');
-        ledger.nodePools.deletePool(accountId(params[0]!), { actor: CONSOLE_ACTOR });
+        const id = accountId(params[0]!);
+        ledger.transaction(() => {
+          if (url.searchParams.get('empty') === '1') {
+            const pool = ledger.nodePools.getPool(id);
+            if (!pool) throw new NotFoundError(`算力池不存在：${id}`);
+            if (!poolIsEmpty(buildPoolView(pool))) throw new HttpError(409, '池里仍有节点、受管实例、待核实操作或排队任务');
+          }
+          ledger.nodePools.deletePool(id, { actor: CONSOLE_ACTOR });
+        });
         stream.publish('changed', {});
         sendJson(response, 200, { ok: true });
       },

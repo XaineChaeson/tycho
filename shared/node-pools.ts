@@ -165,3 +165,14 @@ export function pendingUnfinishedTasks<T extends { state: string }>(tasks: reado
   if (!tasks || tasks.length === 0) return [];
   return tasks.filter((task) => task.state !== 'running');
 }
+
+export function poolIsEmpty(pool: {
+  total_nodes: number;
+  queued_tasks: number;
+  compute?: { instances: number; destroyed: number; needs_verification: number; open_operations: number };
+}): boolean {
+  return pool.total_nodes === 0 && pool.queued_tasks === 0 && (!pool.compute || (
+    pool.compute.instances === pool.compute.destroyed &&
+    pool.compute.needs_verification === 0 && pool.compute.open_operations === 0
+  ));
+}

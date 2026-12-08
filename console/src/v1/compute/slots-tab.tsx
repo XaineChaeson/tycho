@@ -422,7 +422,7 @@ export function ComputeSlotsTab({
                     </V1Badge>
                     {cfg.prefer_executor ? (
                       <V1Badge tone="neutral" className="font-mono">
-                        prefer_executor: {cfg.prefer_executor}
+                        {t('v1b3.compute.presetsPreferLabel')} · {cfg.prefer_executor}
                       </V1Badge>
                     ) : null}
                   </div>
@@ -498,7 +498,7 @@ export function ComputeSlotsTab({
                 onChange={(event) => setPresetPrefer(event.target.value)}
                 className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
               >
-                <option value="">{t('v1b3.compute.simNoPrefer')}</option>
+                <option value="">{t('w3b.compute.noPreference')}</option>
                 {availableExecutors.map((ex) => (
                   <option key={ex} value={ex}>{ex}</option>
                 ))}

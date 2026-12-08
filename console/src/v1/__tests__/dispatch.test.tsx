@@ -308,7 +308,7 @@ test('selecting a task opens on-demand inspector with dispatch-diagnostics, hide
   await waitFor(() => expect(screen.queryByRole('complementary', { name: '派发诊断' })).toBeNull());
 });
 
-test('switching to delegation tree groups agent hierarchy with Agent terminology', async () => {
+test('the list expands a parent in place to reveal its children', async () => {
   const { user } = open('#/v1/dispatch', (call) => {
     if (call.path === '/api/projects') return { projects: [agent('p1', '控制台升级')] };
     if (call.path === '/api/tasks?top=1') {
@@ -470,7 +470,7 @@ test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pool
   expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=machines');
 });
 
-test('past date window is shared by list, tree and timeline and global pause keeps running work', async () => {
+test('past date window is shared by list and timeline and global pause keeps running work', async () => {
   let paused = false;
   const { user, calls } = open('#/dispatch?from=2020-05-01&to=2020-05-12', call => {
     if (call.path === '/api/state') return { ...IDLE_STATE, dispatch: {...IDLE_STATE.dispatch, paused} };

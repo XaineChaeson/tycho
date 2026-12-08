@@ -54,11 +54,11 @@ export default function V1ComputePage() {
           <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
         </button>
 
-        <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+        <h1 className="sr-only sm:not-sr-only sm:flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
           {t('v1.shell.navCompute')}
         </h1>
 
-        <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-section)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px sm:block bg-[var(--border-section)]" />
 
         <div
           role="tablist"

@@ -1,5 +1,5 @@
 // Guards Agent Worklines (`#/v1/agents/:id/work`) Batch 2 contracts:
-// - Compact single-row toolbar: Live List / Delegation Tree / Timeline three-view switch,
+// - Compact single-row toolbar: List / Timeline two-view switch,
 //   member filter (`全部 / 主智能体 / 分管`) shown only when `hasSubLeads`, Pinned Threads group,
 //   Snooze mute, and Trigger.dev non-jumping live refresh.
 // - On-demand right `V1WorkInspector` supporting Live Stream / Dispatch Diagnostics / Orca Diff
@@ -38,7 +38,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test('Agent Worklines switches across Live List / Delegation Tree / Timeline, groups pinned threads, and opens 3-tab inspector with Orca Diff', async () => {
+test('Agent Worklines switches across List / Timeline, groups pinned threads, and opens 3-tab inspector with Orca Diff', async () => {
   const pinnedTask = makeWorkTask('w-pinned', '长期性能守护线程', 'done', { thread_pinned: true, lead_id: null });
   const runningTask = makeWorkTask('w-run', '重构前端工作线页面', 'running', { lead_id: 'lead-fe', lead_name: '前端分管' });
   let tasks = [pinnedTask, runningTask];
