@@ -285,6 +285,34 @@ export function RuleForm({projectId, id, initial, data, busy, error, onSave, onC
     {draft.source === 'event' && <details><summary className="text-xs">{t('w2.schedule.advanced')}</summary>
         {expiresField}
     </details>}
+    <fieldset disabled={busy} className="min-w-0 border-t border-[var(--border-subtle)] text-xs">
+      <legend className="pr-2 font-medium">{t('schedule.taskRequirements')}</legend>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+        {([
+          ['independent_review', 'v1.dispatch.reviewBadge'],
+          ['owner_accept_required', 'tsk.reviewPolicy.owner'],
+        ] as const).map(([key, label]) => (
+          <label key={key} className="flex min-w-0 flex-col gap-1">
+            <span className="font-medium text-[var(--fg-secondary)]">{t(label)}</span>
+            <select name={key} value={draft.taskIntent[key]?.toString() ?? ''}
+              onChange={event => updateDraft({taskIntent:{...draft.taskIntent,
+                [key]:event.target.value === '' ? undefined : event.target.value === 'true'}})}
+              className="min-h-10 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-[var(--fg-primary)]">
+              {/* An omitted field on PUT retains its saved value. */}
+              {(!id || initial.taskIntent[key] === undefined) && <option value="">{t('schedule.taskDefault')}</option>}
+              <option value="true">{t('schedule.required')}</option>
+              <option value="false">{t('schedule.notRequired')}</option>
+            </select>
+          </label>
+        ))}
+        <label className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+          <span className="font-medium text-[var(--fg-secondary)]">{t('v1.chat.composerReviewFocus')}</span>
+          <textarea name="review_focus" rows={2} value={draft.taskIntent.review_focus ?? ''}
+            onChange={event => updateDraft({taskIntent:{...draft.taskIntent, review_focus:event.target.value || null}})}
+            className="rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] p-2 text-[var(--fg-primary)]"/>
+        </label>
+      </div>
+    </fieldset>
     <div className="flex flex-col gap-2 text-xs">
       <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
         <input

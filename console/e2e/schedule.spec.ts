@@ -5,27 +5,43 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
+import type { Trigger, TriggersPage } from '../src/lib/types.ts';
 
-test('schedule overview opens the right rule and the chosen agent owns new rules', async ({playwright}) => {
-  const browser = await playwright.chromium.launch(process.platform==='win32' && !process.env.CI ? {channel:'msedge'} : {});
-  const child = spawn(process.execPath,['tests/console-stage.ts'],{
-    cwd:fileURLToPath(new URL('../..',import.meta.url)), stdio:['pipe','pipe','inherit'],
-    env:{...process.env,TYCHO_WAVE3B_STAGE:'1',TYCHO_SCHEDULE_STAGE:'1'},
-  });
-  try {
-    let stage: {url:string;login:string;waterfallProject:string} | undefined;
-    for await (const line of createInterface({input:child.stdout})) {
-      if (line.startsWith('{')) { stage=JSON.parse(line); break; }
+const test = base.extend<{ scheduleStage: { page: Page; project: string; url: string } }>({
+  scheduleStage: async ({ browser }, use) => {
+    const child = spawn(process.execPath,['tests/console-stage.ts'],{
+      cwd:fileURLToPath(new URL('../..',import.meta.url)), stdio:['pipe','pipe','inherit'],
+      env:{...process.env,TYCHO_WAVE3B_STAGE:'1',TYCHO_SCHEDULE_STAGE:'1'},
+    });
+    try {
+      let stage: {url:string;login:string;waterfallProject:string} | undefined;
+      for await (const line of createInterface({input:child.stdout})) {
+        if (line.startsWith('{')) { stage=JSON.parse(line); break; }
+      }
+      if (!stage?.waterfallProject) throw Error('Schedule stage did not initialize');
+      const page = await browser.newPage({baseURL:stage.url, viewport:{width:1440,height:900}, reducedMotion:'reduce'});
+      const errors:string[]=[];
+      page.on('pageerror',error=>errors.push(error.message));
+      page.on('console',entry=>{if(entry.type()==='error') errors.push(entry.text());});
+      await page.goto(stage.login);
+      await page.locator('#enter button').click();
+      await expect(page).toHaveURL(/#\/dispatch$/);
+      await use({page, project:stage.waterfallProject, url:stage.url});
+      expect(errors).toEqual([]);
+      await page.close();
+    } finally {
+      const stopped=child.exitCode===null ? once(child,'exit') : undefined;
+      child.stdin.end();
+      await stopped;
     }
-    if (!stage?.waterfallProject) throw Error('Schedule stage did not initialize');
-    const page = await browser.newPage({baseURL:stage.url, viewport:{width:1440,height:900}, reducedMotion:'reduce'});
-    const errors:string[]=[];
-    page.on('pageerror',error=>errors.push(error.message));
-    page.on('console',entry=>{if(entry.type()==='error') errors.push(entry.text());});
-    await page.goto(stage.login);
-    await page.locator('#enter button').click();
-    await expect(page).toHaveURL(/#\/dispatch$/);
+  },
+});
+test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+
+test('schedule overview opens the right rule and the chosen agent owns new rules',
+  async ({scheduleStage}) => {
+    const {page,project}=scheduleStage;
     const result=await page.evaluate(async id=>{
       const names=['交接前核对值班清单','轮值检查构建结果','复查已登记的交付','归档发布窗口记录'];
       const status:number[]=[];
@@ -37,7 +53,7 @@ test('schedule overview opens the right rule and the chosen agent owns new rules
         status.push(response.status);
       }
       return status;
-    },stage.waterfallProject);
+    },project);
     expect(result).toEqual([201,201,201,201]);
     await page.goto('/#/schedule');
     const global=page.getByRole('region',{name:'全局定时'});
@@ -68,7 +84,7 @@ test('schedule overview opens the right rule and the chosen agent owns new rules
     await agent.getByRole('link',{name:'返回全局定时'}).click();
     await expect(global.getByLabel('类型')).toHaveValue('schedule');
     await global.getByRole('button',{name:'新建定时'}).click();
-    await global.getByLabel('选择智能体').selectOption(stage.waterfallProject);
+    await global.getByLabel('选择智能体').selectOption(project);
     await global.getByRole('link',{name:'新建定时'}).click();
     const form=agent.getByRole('form',{name:'新建定时'});
     await form.getByRole('textbox',{name:'规则名称'}).fill('验收后记录结果');
@@ -77,8 +93,7 @@ test('schedule overview opens the right rule and the chosen agent owns new rules
     await form.getByRole('button',{name:'保存规则'}).click();
     await expect(agent.getByRole('heading',{name:'验收后记录结果'})).toBeVisible();
     await agent.getByRole('button',{name:'停用',exact:true}).click();
-    await expect(agent.getByRole('heading',{name:'验收后记录结果'})).toHaveCount(0);
-    await agent.getByLabel('状态').selectOption('disabled');
+    await expect(agent.getByLabel('状态')).toHaveValue('disabled');
     await expect(agent.getByRole('heading',{name:'验收后记录结果'})).toBeVisible();
     await agent.getByRole('button',{name:'复制为草稿'}).click();
     await form.getByRole('textbox',{name:'规则名称'}).fill('交接前记录复核');
@@ -95,13 +110,74 @@ test('schedule overview opens the right rule and the chosen agent owns new rules
       await agent.getByRole('button',{name:action,exact:true}).click();
       await expect(row).toHaveCount(0);
     }
-    expect(errors).toEqual([]);
-  } finally {
-    await browser.close();
-    if(child.exitCode===null) {
-      const stopped=once(child,'exit');
-      child.stdin.end();
-      await stopped;
-    }
+  });
+
+// Same-name copies must retain their identity and keep their review and acceptance requirements.
+test('saved copies keep their own detail, enabled state and review settings', async ({scheduleStage}) => {
+  const {page,project,url}=scheduleStage;
+  const path = '/api/projects/' + project + '/triggers';
+  const intent = { independent_review: true, review_focus: '核对发版记录和构建摘要', owner_accept_required: false };
+  const name = '发布前巡检';
+  const seeded = await page.request.post(path, {
+    headers: { Origin: url },
+    data: { name, instruction: '核对生产环境的发布记录。', source: 'schedule',
+      schedule: { kind: 'cron', expr: '0 8 * * *', zone: 'Asia/Shanghai' }, ...intent },
+  });
+  expect(seeded.status()).toBe(201);
+  const original: Trigger = (await seeded.json()).trigger;
+  const route = '/#/agents/' + project + '/schedule?rule=';
+  await page.goto(route + original.id);
+  const detail = page.getByRole('article', {name:'规则详情'});
+  const form = page.getByRole('form', {name:'新建定时'});
+  const readRules = async (): Promise<Trigger[]> => {
+    const response = await page.request.get(path);
+    expect(response.ok()).toBe(true);
+    return ((await response.json()) as TriggersPage).triggers;
+  };
+  async function saveCopy() {
+    const created = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === path);
+    await form.getByRole('button', {name:'保存规则'}).click();
+    const response = await created;
+    expect(response.status()).toBe(201);
+    return (await response.json()).trigger as Trigger;
   }
+  await detail.getByRole('button', {name:'复制为草稿'}).click();
+  const instruction = '先核对预发布环境，再汇报差异。';
+  await form.getByLabel('触发指令').fill(instruction);
+  const copy = await saveCopy();
+  expect(copy.id).not.toBe(original.id);
+  await expect(detail.getByText(instruction)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('rule=' + copy.id));
+  if (process.env.TYCHO_WAVE5_SHOTS) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({path:join(process.env.TYCHO_WAVE5_SHOTS, 'rule-copy.png')});
+  }
+  await detail.getByRole('button', {name:'停用', exact:true}).click();
+  await expect(detail.getByRole('button', {name:'启用', exact:true})).toBeVisible();
+  const rules = await readRules();
+  expect(rules.find(rule => rule.id === original.id)).toMatchObject({name, enabled:true});
+  expect(rules.find(rule => rule.id === copy.id)).toMatchObject({name, enabled:false, instruction});
+
+  await page.goto(route + original.id);
+  await detail.getByRole('button', {name:'复制为草稿'}).click();
+  await expect(form.getByRole('combobox', {name:'独立复核',exact:true})).toHaveValue('true');
+  await expect(form.getByRole('combobox', {name:'由主人验收',exact:true})).toHaveValue('false');
+  await expect(form.getByLabel('复核关注点', {exact:false})).toHaveValue(intent.review_focus);
+  await form.getByLabel('规则名称').fill('发布后巡检');
+  const renamed = await saveCopy();
+  await expect(detail.getByRole('heading', {name:'发布后巡检'})).toBeVisible();
+  expect((await readRules()).find(rule => rule.id === renamed.id)).toMatchObject(intent);
+
+  await page.goto(route + copy.id);
+  await detail.getByRole('button', {name:'修改'}).click();
+  const edit = page.getByRole('form');
+  await edit.getByRole('combobox', {name:'独立复核'}).selectOption('false');
+  await edit.getByRole('combobox', {name:'由主人验收'}).selectOption('true');
+  await edit.getByRole('textbox', {name:/复核关注点/}).fill('');
+  await edit.getByRole('button', {name:'保存规则'}).click();
+  await expect(detail.getByRole('button', {name:'启用', exact:true})).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('rule=' + copy.id));
+  expect((await readRules()).find(rule => rule.id === copy.id)).toMatchObject({
+    enabled:false, independent_review:false, review_focus:null, owner_accept_required:true,
+  });
 });

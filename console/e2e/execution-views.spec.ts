@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import './mobile-dispatch-cases';
+import './execution-model-cases';
 
 test.use({channel:process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined});
 async function checkBounds(page: Page) {

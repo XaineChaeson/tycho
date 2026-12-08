@@ -25,6 +25,13 @@
 // backfill (service/db.ts) hands the text it read back. There is deliberately no second
 // implementation to drift: the upgrade and the write path cannot disagree.
 
+// The caller supplies the frozen tier, either from an existing detail read or its narrow projection.
+export function configuredRunModel(tier: unknown, explicit: unknown, parseTier?: (text: string) => { model: string } | undefined): string | null {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  if (!isRecord(tier) || tier.kind !== 'content' || typeof tier.text !== 'string') return null;
+  return parseTier?.(tier.text)?.model.trim() || null;
+}
+
 export interface RunMeta {
   role_id: string | number | null;
   role_name: string | number | null;

@@ -4,6 +4,7 @@
 import { t } from '@shared/i18n.ts';
 import { FIRE_MESSAGE_LABELS, OUTCOME_LABELS, SCHEDULE_LABELS, type MissedPolicy, type ScheduleKind, type TriggerSource } from '@shared/triggers.ts';
 import { INTERNAL_EVENT_LABELS, type InternalEventKind } from '@shared/internal-events.ts';
+import type { TaskCreationIntent } from '@shared/review.ts';
 import type { ScheduledTaskWake, Trigger, TriggerFire } from './types.ts';
 
 const MINUTE_MS = 60_000;
@@ -11,6 +12,7 @@ const MINUTE_MS = 60_000;
 export type { TriggerSource };
 
 export interface TriggerDraft {
+  taskIntent: TaskCreationIntent;
   name: string;
   instruction: string;
   // Fixed once the trigger is made.
@@ -48,6 +50,7 @@ export function inputTime(iso: string): string {
 const instant = (local: string): string => new Date(local).toISOString();
 
 export const emptyDraft = (zone: string): TriggerDraft => ({
+  taskIntent: {},
   name: '',
   instruction: '',
   source: 'schedule',
@@ -72,30 +75,32 @@ export const emptyDraft = (zone: string): TriggerDraft => ({
 const timeOf = (local: string, held: string | undefined): string => (held !== undefined && local === inputTime(held) ? held : instant(local));
 
 export function draftOf(trigger: Trigger): TriggerDraft {
-  const { schedule, event } = trigger;
-  if (schedule === null) {
-    return {
-      ...emptyDraft(trigger.zone),
-      name: trigger.name,
-      instruction: trigger.instruction,
-      source: 'event',
-      eventKind: event?.kind ?? 'work_ready',
-      eventTask: event?.task_id ?? '',
-      expires: trigger.expires_at === null ? '' : inputTime(trigger.expires_at),
-      pushFinal: trigger.push_final,
-      broadcastGroups: trigger.broadcast_groups ?? false,
-      broadcastGroupIds: [...(trigger.broadcast_group_ids ?? [])],
-      leadId: trigger.lead_id ?? '',
-      held: {
-        ...(trigger.expires_at === null ? {} : { expires: trigger.expires_at }),
-        ...(trigger.lead_id ? { leadId: trigger.lead_id } : {}),
-      },
-    };
-  }
-  return {
+  const { schedule, event, independent_review, review_focus, owner_accept_required } = trigger;
+  const common = {
     ...emptyDraft(trigger.zone),
     name: trigger.name,
     instruction: trigger.instruction,
+    taskIntent: { independent_review, review_focus, owner_accept_required },
+    expires: trigger.expires_at === null ? '' : inputTime(trigger.expires_at),
+    pushFinal: trigger.push_final,
+    broadcastGroups: trigger.broadcast_groups ?? false,
+    broadcastGroupIds: [...(trigger.broadcast_group_ids ?? [])],
+    leadId: trigger.lead_id ?? '',
+    held: {
+      ...(trigger.expires_at === null ? {} : { expires: trigger.expires_at }),
+      ...(trigger.lead_id ? { leadId: trigger.lead_id } : {}),
+    },
+  };
+  if (schedule === null) {
+    return {
+      ...common,
+      source: 'event',
+      eventKind: event?.kind ?? 'work_ready',
+      eventTask: event?.task_id ?? '',
+    };
+  }
+  return {
+    ...common,
     kind: schedule.kind,
     at: schedule.kind === 'once' ? inputTime(schedule.at) : '',
     everyMinutes: schedule.kind === 'every' ? String(schedule.every_ms / MINUTE_MS) : '60',
@@ -103,16 +108,10 @@ export function draftOf(trigger: Trigger): TriggerDraft {
     cron: schedule.kind === 'cron' ? schedule.expr : '0 8 * * *',
     zone: schedule.kind === 'cron' ? schedule.zone : trigger.zone,
     missed: trigger.missed,
-    expires: trigger.expires_at === null ? '' : inputTime(trigger.expires_at),
-    pushFinal: trigger.push_final,
-    broadcastGroups: trigger.broadcast_groups ?? false,
-    broadcastGroupIds: [...(trigger.broadcast_group_ids ?? [])],
-    leadId: trigger.lead_id ?? '',
     held: {
+      ...common.held,
       ...(schedule.kind === 'once' ? { at: schedule.at } : {}),
       ...(schedule.kind === 'every' ? { anchor: schedule.anchor, everyMs: schedule.every_ms } : {}),
-      ...(trigger.expires_at === null ? {} : { expires: trigger.expires_at }),
-      ...(trigger.lead_id ? { leadId: trigger.lead_id } : {}),
     },
   };
 }
@@ -136,7 +135,7 @@ function scheduleOf(draft: TriggerDraft): Record<string, unknown> {
 
 // What a save sends: the whole definition; the service judges whether the rule changed. A time
 // rule or a subscription, by source.
-interface TriggerBody {
+interface TriggerBody extends TaskCreationIntent {
   name: string;
   instruction: string;
   source: TriggerSource;
@@ -151,6 +150,7 @@ interface TriggerBody {
 }
 
 export const triggerBody = (draft: TriggerDraft): TriggerBody => ({
+  ...draft.taskIntent,
   name: draft.name.trim(),
   instruction: draft.instruction.trim(),
   source: draft.source,

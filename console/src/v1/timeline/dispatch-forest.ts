@@ -1,7 +1,7 @@
 import type { Task } from '@/lib/types';
 
 type Edge = { from: string; to: string; review: boolean };
-type Node = { id: string; task?: Task; project?: string | null; lead?: string | null; depth: number; row: number };
+type Node = { id: string; task?: Task; reviewedId?: string; project?: string | null; lead?: string | null; depth: number; row: number };
 
 function reviewedTask(task: Task): string | undefined {
   if (!task.review_of_json) return;
@@ -17,9 +17,9 @@ export function dispatchForest(tasks: readonly Task[]) {
   const roots: Node[] = [];
 
   for (const task of tasks) {
-    const node = { id:task.id, task, depth:0, row:0 };
-    byId.set(task.id,node);
     const review = reviewedTask(task);
+    const node = { id:task.id, task, reviewedId:review, depth:0, row:0 };
+    byId.set(task.id,node);
     const source = review && ids.has(review) && review !== task.id ? review : undefined;
     const parent = task.parent_id && ids.has(task.parent_id) && task.parent_id !== task.id ? task.parent_id : undefined;
     if (!source && !parent && (task.parent_id || task.review_of_json || !task.project_id)) {

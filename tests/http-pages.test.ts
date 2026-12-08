@@ -666,6 +666,7 @@ test('tasks and message changes include rich assignment projection across all ta
   assert.equal(capsuleTask.source_json, undefined);
   assert.equal(typeof capsuleTask.resumable, 'boolean');
   assert.deepEqual(capsuleTask.assignment, {
+    model: null,
     tier: 'standard',
     login_id: acct.id,
     login_name: 'Claude-主力',
@@ -690,6 +691,7 @@ test('tasks and message changes include rich assignment projection across all ta
   f.ledger.markRunRunning(run.id);
 
   const expectedLiveAssignment = {
+    model: null,
     tier: 'standard',
     login_id: acct.id,
     login_name: 'Claude-主力',

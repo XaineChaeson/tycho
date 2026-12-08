@@ -1,4 +1,5 @@
-import { manualResumeCommand } from '../adapters/all.ts';
+import { ADAPTERS, manualResumeCommand } from '../adapters/all.ts';
+import { configuredRunModel } from './run-meta.ts';
 import { RECENT_ENDED } from '../shared/labels.ts';
 import type { ServerResponse } from 'node:http';
 import type { Logins } from './logins.ts';
@@ -19,12 +20,14 @@ import { workSummaries, type WorkSummary } from './work-summary.ts';
 import { runErrorView } from './run-view.ts';
 import { reportFilesOf } from './reports.ts';
 import { sendJson } from './http-response.ts';
+import type { ExecutionModel } from './ledger-run-queries.ts';
 
 export interface TaskAssignment {
   login_id: string | null;
   tier: string | null;
   login_name: string | null;
   executor: string | null;
+  model: ExecutionModel | null;
   machine_name: string | null;
   placed_by: string | null;
   is_live: boolean;
@@ -50,7 +53,7 @@ interface TaskViewOptions {
     'listTaskSummaries' | 'listTasks' | 'loginState' | 'lostLimitReached' | 'placementOf' | 'placementsOf' |
     'projectStopped' | 'readyAcceptanceHandoffs' | 'readyOwnerRequestedIds' | 'readySinceByTaskId' |
     'reportsOfRuns' | 'resumableTaskIds' | 'reviewGate' | 'reviewGateInfo' | 'reviewsOf' | 'runExecutorOf' |
-    'runExecutorsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
+    'runExecutorsOf' | 'runModelsOf' | 'runReport' | 'taskSourceView' | 'taskSourceViews'
   > & Parameters<typeof landableOf>[0];
   session: { status(): unknown };
   settings: Pick<Settings, 'get'>;
@@ -236,6 +239,7 @@ export function createTaskViews(options: TaskViewOptions) {
     sourceViews?: ReadonlyMap<string, TaskSourceView>;
     activeRuns?: ReadonlyMap<string, RunMetaRow>;
     runExecutors?: ReadonlyMap<string, string | null>;
+    models?: ReadonlyMap<string, ExecutionModel>;
     loginsById?: ReadonlyMap<string, Login | undefined>;
     machinesById?: ReadonlyMap<string, MachineRecord | undefined>;
   }
@@ -272,7 +276,7 @@ export function createTaskViews(options: TaskViewOptions) {
     return ledger.runExecutorsOf(orphaned);
   }
 
-  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>): PresentBatch {
+  function batchPresentContext(tasks: readonly { id: string; project_id?: string | null; source_json?: string | null }[], latest?: ReadonlyMap<string, RunAssignmentRow>, otherRounds: readonly string[] = []): PresentBatch {
     if (tasks.length === 0) {
       return { latestAssignments: new Map(), placements: new Map(), resumableIds: new Set(), sourceViews: new Map(), activeRuns: new Map(), runExecutors: new Map(), loginsById: new Map(), machinesById: new Map() };
     }
@@ -287,7 +291,8 @@ export function createTaskViews(options: TaskViewOptions) {
     const loginsById = loginsOf([...latestAssignments.values()]);
     const machinesById = machinesOf([...latestAssignments.values()]);
     const runExecutors = runExecutorsFor([...latestAssignments.values()], loginsById);
-    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById };
+    const models = ledger.runModelsOf([...runIds, ...otherRounds]);
+    return { latestAssignments, placements, resumableIds, sourceViews, activeRuns, runExecutors, loginsById, machinesById, models };
   }
 
   function assignmentOf(
@@ -347,6 +352,7 @@ export function createTaskViews(options: TaskViewOptions) {
       login_id: latestRun?.login_id ?? pinnedLoginId,
       login_name: loginName,
       executor,
+      model: latestRun ? (batch?.models ?? ledger.runModelsOf([latestRun.id])).get(latestRun.id) ?? null : null,
       machine_name: machineName,
       placed_by: placedBy,
       is_live: task.state === 'running' || task.state === 'queued',
@@ -489,11 +495,14 @@ export function createTaskViews(options: TaskViewOptions) {
   // The four narrow columns are the storage behind the usage report and a task card's executor,
   // not a second report of the round: they are left out of this answer so that the ledger learning
   // to file a run without reading its snapshot (schema v65) changes no response body.
-  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>) {
-    const executorId = executorOf(snapshot_json) ?? null;
+  function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>, model: ExecutionModel | null) {
+    const snapshot = JSON.parse(snapshot_json);
+    const executorId = executorOf(snapshot) ?? null;
+    const configured = !model && configuredRunModel(snapshot?.tier_value, snapshot?.tier_model, ADAPTERS[executorId ?? '']?.tierForm?.parse);
     return {
       ...run,
       executor: executorId,
+      model: model ?? (configured ? { name: configured, source: 'configured' } : null),
       resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
       placed_by: ledger.placementOf(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
@@ -507,6 +516,7 @@ export function createTaskViews(options: TaskViewOptions) {
     return {
       ...run,
       executor: runLogin?.executor ?? batch.runExecutors?.get(run.id) ?? null,
+      model: batch.models?.get(run.id) ?? null,
       placed_by: batch.placements?.get(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
       report_files: reportFilesOf(run, reports.get(run.id)),
@@ -627,7 +637,7 @@ export function createTaskViews(options: TaskViewOptions) {
     const childrenRows = all.filter(({ parent_id }) => parent_id === taskId);
     const family = [task, work, ...childrenRows];
     const childLatestMeta = ledger.latestRunsMeta(family.map(row => row.id));
-    const childBatch = batchPresentContext(family, childLatestMeta);
+    const childBatch = batchPresentContext(family, childLatestMeta, runs.map(run => run.id));
     const reports = ledger.reportsOfRuns(childrenRows.flatMap(child => childLatestMeta.get(child.id) ?? []));
     return {
       task: { ...present({ ...task, summary: taskSum }, { leadNames, handoffs, attentionCtx, batch: childBatch }), summary: taskSum },
@@ -651,7 +661,7 @@ export function createTaskViews(options: TaskViewOptions) {
           latest_run: latestMeta ? runMetaView(latestMeta, childBatch, reports) : null,
         };
       }),
-      runs: runs.map(runView),
+      runs: runs.map(run => runView(run, childBatch.models?.get(run.id) ?? null)),
       inputs: ledger.listInputs(taskId),
       releases: releaseView(task, runs),
       deliverables: taskDeliverables(task, runs),

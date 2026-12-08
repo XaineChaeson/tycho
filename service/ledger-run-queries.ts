@@ -7,6 +7,11 @@ import type { RunAssignmentRow, RunMetaRow, RunResumeFields } from './ledger.ts'
 export const RUN_META_COLUMNS = `id, created_at, task_id, task_revision, login_id, login_name, host, session_ref, state, marker, exit_code, exit_kind, receipt_json, error_json, started_at, ended_at, last_progress_at, machine_id, node_id, artifacts_json, releases_dropped_at, code_dropped_at, settlement_digest, capture_result_json`;
 export const sqlMarks = (items: readonly unknown[]): string => items.map(() => '?').join(', ');
 
+export interface ExecutionModel {
+  name: string;
+  source: 'reported' | 'configured';
+}
+
 export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number, executorIndex: string) {
   function latestRunMeta(taskId: string): RunMetaRow | undefined {
     return db.get<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`, taskId);
@@ -229,6 +234,24 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
         node_id: row.node_id,
         source: typeof row.source === 'string' ? row.source : null,
       };
+    },
+
+    runModelsOf(runIds: readonly string[]): Map<string, ExecutionModel> {
+      const result = new Map<string, ExecutionModel>();
+      const ids = [...new Set(runIds)];
+      for (let i = 0; i < ids.length; i += chunkSize) {
+        const chunk = ids.slice(i, i + chunkSize);
+        const rows = db.all<{ run_id: string; model: string; model_basis: 'reported' | 'tier' }>(
+          `SELECT run_id, model, model_basis FROM usage WHERE run_id IN (${sqlMarks(chunk)})
+           AND model_basis IN ('reported', 'tier') AND trim(model) <> ''
+           ORDER BY (model_basis = 'reported') DESC, at DESC, id DESC`, ...chunk);
+        for (const row of rows) {
+          if (!result.has(row.run_id)) result.set(row.run_id, {
+            name: row.model.trim(), source: row.model_basis === 'reported' ? 'reported' : 'configured',
+          });
+        }
+      }
+      return result;
     },
 
     runExecutorOf: (runId: string) => cardExecutors([runId]).get(runId) ?? null,
