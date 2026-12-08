@@ -1,3 +1,9 @@
+export { type NodeIdentity, existingIdentity, identityOf, readToken, writeToken, clearToken, readPendingJoin, writePendingJoin, clearPendingJoin, leaveRequested, requestLeave, clearLeave, requestClientStop, clientStopRequestedFor, clearClientStop, factsOf } from './client-identity.ts';
+import { NodeHttpError, joinHost, DEFAULT_REQUEST_MS, createClientTransport } from './client-transport.ts';
+export { NodeHttpError, joinHost } from './client-transport.ts';
+import { surveyLocalRuns, surveyRuns as readRunSurvey } from './run-survey.ts';
+export { busyRuns } from './run-survey.ts';
+
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
 import { managedWorktreesBases, WORKDIR_ROOT_ENV } from './source.ts';
@@ -10,22 +16,19 @@ import { inspectWorkspace, pruneStaleLeases, safeWorkspaceKey } from './thread-w
 // that process writes (node/watch.ts). A client that dies mid-round therefore loses
 // nothing — the gate was taken once, and the next client reads the evidence.
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
 import { renameWithRetry } from '../shared/fs-retry.ts';
-import { hostname } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { prepareOwnerOnlyDirectory, writeOwnerOnly } from '../service/secrets.ts';
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeIsolationCapabilitiesReport, NodeJoinAnswer, NodeJoinRequest,
-  NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodePoolJoin, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
 } from '../shared/node-protocol.ts';
-import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_HOLD_HEADER, NODE_POLL_MARGIN_MS, NODE_PROTOCOL, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
+import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
 import {
   createNodeIsolationProbe,
@@ -49,14 +52,10 @@ import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, dropRun, dropTaskCode, gateTaken, UNOWNED_RUN, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
+import { aliveOf, boxOf, dropRun, dropTaskCode, gateTaken, UNOWNED_RUN, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
 import { machineScope, runOutputPath } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
-// How long a request may take to be answered. Not a setting: the client runs on another
-// machine and has no configuration of its own, and these are the client's own patience,
-// not behaviour the owner tunes. How long a poll is held is the host's (NODE_HOLD_HEADER).
-const DEFAULT_REQUEST_MS = 60_000;
 // The same holds for the rest: how long a start, a stop and a reconnect wait, and how long
 // a join that was not let in is kept, are this client's own patience.
 const START_WAIT_MS = 20_000;
@@ -64,163 +63,13 @@ const STOP_GRACE_MS = 10_000;
 const STOP_KILL_MS = 2_000;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 
-const TOKEN_FILE = 'token';
-const JOIN_FILE = 'join.json';
-const ID_FILE = 'id';
-const PENDING_JOIN_TTL_MS = 24 * 60 * 60 * 1000;
-
-export class NodeHttpError extends Error {
-  override name = 'NodeHttpError';
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-// What this machine's client keeps under its data directory. The identity is made once and
-// kept: it is not the hostname and not the operating system's machine id, which cloned
-// images share (nodes.md §7). It lives under the directory this machine is known by, so that
-// two machines sharing one data directory never read each other's identity or evidence.
-export interface NodeIdentity {
-  id: string;
-  dir: string;
-  dataDir: string;
-}
-
-// The identity this machine already keeps under a data directory, read and not made: for
-// whoever asks about the client (an upgrade, an uninstall) without being one.
-export function existingIdentity(dataDir: string): NodeIdentity | undefined {
-  const nodes = machineScope(dataDir);
-  let names: string[];
-  try {
-    names = readdirSync(nodes);
-  } catch {
-    return undefined;
-  }
-  // The identity is the directory: one directory per machine identity, and a name in it.
-  const id = names.find((name) => /^[0-9a-f]{32}$/.test(name) && existsSync(join(nodes, name, ID_FILE)));
-  return id === undefined ? undefined : { id, dir: join(nodes, id), dataDir };
-}
-
-export function identityOf(dataDir: string): NodeIdentity {
-  const held = existingIdentity(dataDir);
-  if (held !== undefined) return held;
-  const nodes = machineScope(dataDir);
-  const id = randomBytes(16).toString('hex');
-  const dir = join(nodes, id);
-  prepareOwnerOnlyDirectory(dir);
-  writeOwnerOnly(join(dir, ID_FILE), `${id}\n`);
-  return { id, dir, dataDir };
-}
-
-export const readToken = (identity: NodeIdentity): string | undefined => {
-  try {
-    const token = readFileSync(join(identity.dir, TOKEN_FILE), 'utf8').trim();
-    return /^[0-9a-f]{64}$/.test(token) ? token : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-export function writeToken(identity: NodeIdentity, token: string): void {
-  writeOwnerOnly(join(identity.dir, TOKEN_FILE), `${token}\n`);
-}
-
-export const clearToken = (identity: NodeIdentity): void => rmSync(join(identity.dir, TOKEN_FILE), { force: true });
-
-// A join the owner has not answered yet, with the secret only this machine holds. Kept so
-// that a client restarted while waiting claims the same registration instead of asking for
-// a second one (nodes.md §9, "兑换要能重试认领"). The address is part of it: a secret the
-// host of one address gave out means nothing at another.
-export function readPendingJoin(identity: NodeIdentity): { secret: string; code: string; origin: string } | undefined {
-  try {
-    const held = JSON.parse(readFileSync(join(identity.dir, JOIN_FILE), 'utf8')) as { secret?: unknown; code?: unknown; origin?: unknown; at?: unknown };
-    if (typeof held.secret !== 'string' || typeof held.at !== 'number') return undefined;
-    if (Date.now() - held.at > PENDING_JOIN_TTL_MS) return undefined;
-    return {
-      secret: held.secret,
-      code: typeof held.code === 'string' ? held.code : '',
-      origin: typeof held.origin === 'string' ? held.origin : '',
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-export function writePendingJoin(identity: NodeIdentity, pending: { secret: string; code: string; origin: string }): void {
-  writeOwnerOnly(join(identity.dir, JOIN_FILE), `${JSON.stringify({ ...pending, at: Date.now() })}\n`);
-}
-
-export const clearPendingJoin = (identity: NodeIdentity): void => rmSync(join(identity.dir, JOIN_FILE), { force: true });
-
-// `tycho node leave`: this machine stops taking work. The mark is local because the running
-// client is another process in another terminal — the host cannot reach it — and because
-// leaving is this machine's own act: the machine on the host stays until the owner deletes it
-// (nodes.md §9). A later join clears it.
-const LEFT_FILE = 'left';
-export const leaveRequested = (identity: NodeIdentity): boolean => existsSync(join(identity.dir, LEFT_FILE));
-export const requestLeave = (identity: NodeIdentity): void => writeFileSync(join(identity.dir, LEFT_FILE), `${new Date().toISOString()}\n`);
-export const clearLeave = (identity: NodeIdentity): void => rmSync(join(identity.dir, LEFT_FILE), { force: true });
-
-// `tycho node service stop`: the client running under this identity is asked to leave its
-// loop, by the pid it holds the lock with. Asked of the client itself and never of its
-// service manager, because a manager's stop ends everything the client started — systemd's
-// cgroup, a scheduled task's job — and the rounds running under their own watch processes
-// are exactly what must go on (nodes.md §4.2). The mark names the pid so that one left
-// behind by a client that died before reading it is not an order for the next client.
-// Unlike a leave, the machine stays joined: the next start takes work again.
-const STOP_FILE = 'stop';
-export const requestClientStop = (identity: NodeIdentity, pid: number): void => writeFileSync(join(identity.dir, STOP_FILE), `${pid}\n`);
-export function clientStopRequestedFor(identity: NodeIdentity, pid: number): boolean {
-  try {
-    return Number(readFileSync(join(identity.dir, STOP_FILE), 'utf8').trim()) === pid;
-  } catch {
-    return false;
-  }
-}
-export const clearClientStop = (identity: NodeIdentity): void => rmSync(join(identity.dir, STOP_FILE), { force: true });
 // How often a running client looks for a stop or a leave asked of it from another process.
 const STOP_CHECK_MS = 1000;
 
-export function factsOf(identity: NodeIdentity, name?: string): NodeFacts {
-  const release = `${process.platform} ${process.version}`;
-  return {
-    node_id: identity.id,
-    name: name ?? hostname() ?? 'machine',
-    platform: release,
-    hostname: hostname() ?? '',
-  };
-}
 
 // Where the watch entry is, as this program spells it.
 const watchEntry = (): string => join(import.meta.dirname, 'watch.ts');
 
-// A request ends by itself after `ms`, or after the limit it is given again, and a stop
-// ends it at once. The timer does not keep this process alive: a client that has been told
-// to stop has to be able to leave.
-function within(ms: number, signal?: AbortSignal): { signal: AbortSignal; done(): void; again(ms: number): void } {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const arm = (limit: number): void => {
-    clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new Error(`请求超过 ${limit} 毫秒没有回答`)), limit);
-    timer.unref?.();
-  };
-  arm(ms);
-  return {
-    signal: signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]),
-    done: () => clearTimeout(timer),
-    again: arm,
-  };
-}
-
-// The hold a poll's answer says the host is keeping it for, when it says one.
-function holdOf(response: Response): number | undefined {
-  const said = response.headers.get(NODE_HOLD_HEADER);
-  const hold = said === null ? Number.NaN : Number(said);
-  return Number.isSafeInteger(hold) && hold >= 0 ? hold : undefined;
-}
 
 export interface NodeBridgeStartContext {
   box: RunBox;
@@ -313,41 +162,6 @@ interface ClientOptions {
   };
 }
 
-// The join itself, which needs no token: the six digits point at the request, and the
-// secret the machine kept is what exchanges for one (docs/design/nodes.md §9). It is one
-// function so that `tycho node join` and a test reach the host the same way.
-export async function joinHost(options: {
-  origin: string;
-  facts: NodeFacts;
-  claim?: { secret: string };
-  // The other way in (nodes.md §1.3): a one-time material and the secret this machine made
-  // for it, in place of the six digits.
-  invite?: { material: string; secret: string };
-  // Pool enrollment (docs/design/node-pools.md): pool-scoped token + idempotent claim secret.
-  pool_join?: NodePoolJoin;
-  // Optional v7 execution isolation self-report and startup probe proof.
-  isolation?: NodeIsolationCapabilitiesReport;
-  fetch?: typeof globalThis.fetch;
-}): Promise<NodeJoinAnswer> {
-  const doFetch = options.fetch ?? globalThis.fetch;
-
-  const response = await doFetch(`${options.origin.replace(/\/+$/, '')}/api/node/join`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      protocol: NODE_PROTOCOL, facts: options.facts,
-      ...(options.claim === undefined ? {} : { claim: options.claim }),
-      ...(options.invite === undefined ? {} : { invite: options.invite }),
-      ...(options.pool_join === undefined ? {} : { pool_join: options.pool_join }),
-      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
-    } satisfies NodeJoinRequest),
-    signal: within(DEFAULT_REQUEST_MS).signal,
-  });
-  const text = await response.text();
-  const answer = (text ? JSON.parse(text) : {}) as NodeJoinAnswer & { error?: string };
-  if (!response.ok) throw new NodeHttpError(response.status, answer.error ?? `加入失败：主机回答 ${response.status}`);
-  return answer;
-}
 
 export interface WorkspaceRecoverySummary {
   reposScanned: number;
@@ -505,45 +319,9 @@ export async function recoverManagedWorkspaces(options: {
   return summary;
 }
 
-// How many rounds this machine still has something to answer for: alive, or not readable at
-// all. A round whose ending is recorded is over, and does not keep a version swap waiting.
-// Rounds of another machine identity sharing the data directory have no evidence here and are
-// not this machine's to wait for (nodes.md §1.4, §7).
-type RunSummary = NodePollRequest['runs'][number];
-
-async function surveyLocalRuns(dataDir: string, procs: HostProcesses) {
-  const runs: RunSummary[] = [];
-  let workers = 0;
-  let unknown = 0;
-  let unowned = 0;
-  const machine = machineScope(dataDir);
-  for await (const held of scanRuns(dataDir)) {
-    const box = boxOf(dataDir, held.relative, machine);
-    try { await lstat(join(box.runDir, 'started')); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    const state = await runState(box, procs);
-    if (state.unknown === UNOWNED_RUN) {
-      unowned++;
-      continue;
-    }
-    const { alive } = aliveOf(state);
-    if (state.launcher_alive || alive === null) unknown++;
-    else if (alive) workers++;
-    runs.push({ task_id: held.task_id, run_id: held.run_id, alive });
-  }
-  return { runs, workers, unknown, unowned };
-}
-
-export async function busyRuns(dataDir: string, procs: HostProcesses): Promise<number> {
-  const survey = await surveyLocalRuns(dataDir, procs);
-  return survey.workers + survey.unknown;
-}
 
 export function createClient(options: ClientOptions) {
-  const { dataDir, origin } = options;
+  const { dataDir } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const procs = options.procs ?? selectProcesses();
   const output = captureController(dataDir, options.facts.node_id, procs, log);
@@ -558,55 +336,7 @@ export function createClient(options: ClientOptions) {
       releasing.set(key, job);
     }
   }
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const base = origin.replace(/\/+$/, '');
-
-  async function call<T>(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal, held = false): Promise<T> {
-    const clock = within(timeoutMs, signal);
-    try {
-      const response = await doFetch(`${base}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.token}` },
-        body: JSON.stringify({ protocol: NODE_PROTOCOL, ...(body as object) }),
-        // A stop ends the request it is waiting on: a poll held open would otherwise keep
-        // this process alive until the hold runs out.
-        signal: clock.signal,
-      });
-      // A held poll waits as long as the host said it holds it, and the way between them.
-      const hold = held ? holdOf(response) : undefined;
-      if (hold !== undefined) clock.again(hold + NODE_POLL_MARGIN_MS);
-      const text = await response.text();
-      if (!response.ok) {
-        let message = text;
-        try {
-          message = (JSON.parse(text) as { error?: string }).error ?? text;
-        } catch {
-          // Not JSON: the text is what there is.
-        }
-        throw new NodeHttpError(response.status, message || `主机回答 ${response.status}`);
-      }
-      return (text ? JSON.parse(text) : {}) as T;
-    } finally {
-      clock.done();
-    }
-  }
-
-  const post = <T>(path: string, body: unknown, timeoutMs = DEFAULT_REQUEST_MS, signal?: AbortSignal, held = false): Promise<T> => call<T>(path, body, timeoutMs, signal, held);
-
-  async function get<T>(path: string, timeoutMs = DEFAULT_REQUEST_MS): Promise<T> {
-    const clock = within(timeoutMs);
-    try {
-      const response = await doFetch(`${base}${path}`, {
-        headers: { Authorization: `Bearer ${options.token}` },
-        signal: clock.signal,
-      });
-      const text = await response.text();
-      if (!response.ok) throw new NodeHttpError(response.status, text);
-      return (text ? JSON.parse(text) : {}) as T;
-    } finally {
-      clock.done();
-    }
-  }
+  const { base, post, get, getBinary } = createClientTransport(options);
 
   // What this machine last read from its own executors (nodes.md §1.2). Asked when the
   // client starts, again on a clock, and at once when the host asks for it. One look at a
@@ -860,22 +590,6 @@ export function createClient(options: ClientOptions) {
       skillsReport = { ...skillsReport, local_skills: scanned };
     } catch {
       // Never fail a poll because a local skill directory could not be scanned.
-    }
-  }
-  async function getBinary(path: string, timeoutMs = DEFAULT_REQUEST_MS): Promise<Buffer> {
-    const clock = within(timeoutMs);
-    try {
-      const response = await doFetch(`${base}${path}`, {
-        headers: { Authorization: `Bearer ${options.token}` },
-        signal: clock.signal,
-      });
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new NodeHttpError(response.status, text || `HTTP ${response.status}`);
-      }
-      return Buffer.from(await response.arrayBuffer());
-    } finally {
-      clock.done();
     }
   }
   function takeSkills(value: unknown): void {
@@ -1555,15 +1269,7 @@ export function createClient(options: ClientOptions) {
     return found;
   }
 
-  // What this machine has running, said to the host with every poll. A round whose processes
-  // cannot be read is said as unknown: how many rounds this machine holds is its history, not
-  // its load (nodes.md §4.3).
-  async function surveyRuns() {
-    if (!options.backend) return surveyLocalRuns(dataDir, procs);
-    const runs = await options.backend.aliveRuns();
-    return { runs, workers: runs.filter(run => run.alive === true).length,
-      unknown: runs.filter(run => run.alive === null).length, unowned: 0 };
-  }
+  const surveyRuns = () => readRunSurvey(dataDir, procs, options.backend);
 
   async function aliveRuns() { return (await surveyRuns()).runs; }
 
