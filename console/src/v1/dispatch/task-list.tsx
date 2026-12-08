@@ -9,8 +9,10 @@ import {
   ChevronDown,
   ChevronRight,
   GitPullRequest,
+  Pause,
   Pin,
   Play,
+  ShieldAlert,
   ShieldCheck,
   Square,
   Zap,
@@ -151,7 +153,10 @@ export function DispatchTaskList({
     setActionError(null);
     try {
       await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
-      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'allPage'], { taskId: confirmAction.task.id });
+      await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
+        taskId: confirmAction.task.id,
+        ...(confirmAction.task.project_id ? { projectId: confirmAction.task.project_id } : {}),
+      });
       setConfirmAction(null);
     } catch (err) {
       setActionError(messageOf(err));
@@ -287,6 +292,21 @@ export function DispatchTaskList({
               <V1Badge tone="waiting" title={t('v1.dispatch.failoverTitle')}>
                 <Zap className="size-3" strokeWidth={1.65} aria-hidden="true" />
                 <span>{t('v1.dispatch.failoverBadge')}</span>
+              </V1Badge>
+            ) : null}
+
+            {task.state === 'queued' && agent?.paused_at != null ? (
+              <V1Badge tone="waiting">
+                <Pause className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.dispatch.scopePausedBadge')}</span>
+              </V1Badge>
+            ) : null}
+
+            {/* i18n-ignore */}
+            {task.state === 'held' && task.reason && /breaker_open|BREAKER_OPEN|熔断/i.test(task.reason) ? (
+              <V1Badge tone="failed" title={task.reason}>
+                <ShieldAlert className="size-3" strokeWidth={1.65} aria-hidden="true" />
+                <span>{t('v1.dispatch.breakerBadge')}</span>
               </V1Badge>
             ) : null}
 

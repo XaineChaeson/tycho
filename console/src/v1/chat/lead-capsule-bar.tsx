@@ -4,7 +4,7 @@
 //   strip flush beneath the 48px agent header: `[主智能体] [分管 A ●] [分管 B] [+ 添加分管]`,
 //   syncing `?lead=` and exposing running / unread / offline / error status at a glance.
 import { useQueryClient } from '@tanstack/react-query';
-import { Clock, Plus, ServerOff, X } from 'lucide-react';
+import { Clock, Pause, Plus, ServerOff, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -12,12 +12,14 @@ import { invalidateDomains } from '@/lib/query-bus';
 import type { ProjectLead, ProjectRootRuntime } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
+import type { ProjectLeadRuntime } from '../types.ts';
 
-type CapsulePresence = 'error' | 'offline' | 'thinking' | 'running' | 'attention' | 'idle';
+type CapsulePresence = 'error' | 'offline' | 'paused' | 'thinking' | 'running' | 'attention' | 'idle';
 
-function classifyLead(lead: ProjectLead): CapsulePresence {
+function classifyLead(lead: ProjectLeadRuntime): CapsulePresence {
   if (lead.error) return 'error';
   if (lead.offline_reason) return 'offline';
+  if (lead.paused_at != null) return 'paused';
   if (lead.busy || lead.pending_messages > 0) return 'thinking';
   if ((lead.running_tasks ?? 0) > 0 || (lead.queued_tasks ?? 0) > 0) return 'running';
   if (lead.open_decisions > 0 || (lead.waiting_tasks ?? 0) > 0 || (lead.ready_tasks ?? 0) > 0 || (lead.held_tasks ?? 0) > 0) {
@@ -39,6 +41,9 @@ function classifyRoot(root: ProjectRootRuntime | null | undefined, rootBusy: boo
 function PresenceDot({ kind }: { kind: CapsulePresence }) {
   if (kind === 'offline') {
     return <ServerOff className="size-3 flex-none text-[var(--state-waiting)]" strokeWidth={1.75} aria-hidden="true" />;
+  }
+  if (kind === 'paused') {
+    return <Pause className="size-3 flex-none text-[var(--state-waiting)]" strokeWidth={1.75} aria-hidden="true" />;
   }
   if (kind === 'error') {
     return <span className="size-2 flex-none rounded-full bg-[var(--state-failed)]" aria-hidden="true" />;
@@ -291,6 +296,8 @@ export function V1LeadCapsuleBar({
               <span className="min-w-0 truncate">{lead.name}</span>
               {kind === 'offline' ? (
                 <span className="text-[10px] text-[var(--state-waiting)]">{t('v1.chat.leadStatusOffline')}</span>
+              ) : kind === 'paused' ? (
+                <span className="text-[10px] text-[var(--state-waiting)]">{t('v1.chat.leadStatusPaused')}</span>
               ) : running > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums opacity-85">{running}</span>
               ) : null}

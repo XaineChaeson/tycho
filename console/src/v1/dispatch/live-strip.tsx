@@ -18,8 +18,11 @@ export interface LiveStripMetrics {
   activeRuns: number;
   reloginAccounts: number;
   paused: boolean;
+  pausedAgents: number;
   degraded: boolean;
   needsVerification: number;
+  outboxUnknown: number;
+  outboxGivenUp: number;
   offlineMachines: number;
   launchingRuns: number;
 }
@@ -78,6 +81,28 @@ export function DispatchInlineMetrics({
       label: t('v1.dispatch.anomalyPaused'),
       tone: 'waiting',
       to: '/v1/system',
+    });
+  }
+  if (metrics.outboxUnknown > 0) {
+    anomalies.push({
+      key: 'outbox_unknown',
+      label: t('v1.dispatch.anomalyOutboxUnknown', { count: metrics.outboxUnknown }),
+      tone: 'waiting',
+      to: '/v1/inbox?filter=outbox',
+    });
+  } else if (metrics.outboxGivenUp > 0) {
+    anomalies.push({
+      key: 'outbox_failed',
+      label: t('v1.dispatch.anomalyOutboxFailed', { count: metrics.outboxGivenUp }),
+      tone: 'failed',
+      to: '/v1/inbox?filter=outbox',
+    });
+  }
+  if (metrics.pausedAgents > 0) {
+    anomalies.push({
+      key: 'paused_agents',
+      label: t('v1.dispatch.anomalyPausedAgents', { count: metrics.pausedAgents }),
+      tone: 'waiting',
     });
   }
   if (metrics.needsVerification > 0) {
@@ -207,8 +232,10 @@ export function DispatchInlineMetrics({
             >
               {primaryAnomaly.key === 'relogin' ? (
                 <ShieldAlert className="size-3" strokeWidth={1.75} aria-hidden="true" />
-              ) : primaryAnomaly.key === 'paused' ? (
+              ) : primaryAnomaly.key === 'paused' || primaryAnomaly.key === 'paused_agents' ? (
                 <PauseCircle className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              ) : primaryAnomaly.key === 'outbox_unknown' || primaryAnomaly.key === 'outbox_failed' ? (
+                <AlertTriangle className="size-3" strokeWidth={1.75} aria-hidden="true" />
               ) : null}
               <span>{primaryAnomaly.label}</span>
             </Link>

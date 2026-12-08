@@ -5,11 +5,13 @@ import type { TaskCreationIntent } from '@shared/review.ts';
 // screen is read again, the rest is marked stale). The stream is best effort: after a
 // break the page reads the snapshot again and says when it last heard anything; it keeps
 // no cursor.
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, post, postMessage } from './api.ts';
 import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
+import { PAGE } from './queries.ts';
+import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
@@ -26,6 +28,57 @@ const MAX_KEPT_CONVERSATIONS = 16;
 const MAX_BACKLOG_EVENTS = 250;
 const MAX_LIVE_MESSAGES = 200;
 const TASK_DRAFTS_STORAGE_KEY = 'tycho.taskDrafts';
+
+const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
+  tasks: ['tasks'],
+  overview: ['overview'],
+  projects: ['projects'],
+  agents: ['projects'],
+  approvals: ['approvals'],
+  accounts: ['accounts'],
+  machines: ['machines'],
+  nodes: ['machines'],
+  quota: ['quota'],
+  leads: ['leads'],
+  triggers: ['triggers'],
+  knowledge: ['knowledge'],
+  wiki: ['knowledge'],
+  skills: ['knowledge'],
+  settings: ['settings'],
+  state: ['state'],
+  usage: ['usage'],
+  outbox: ['overview', 'state'],
+  files: ['projects'],
+  dispatch: ['tasks', 'overview', 'quota', 'state'],
+  breakers: ['tasks', 'overview', 'state'],
+};
+
+// Maps an optional SSE `changed.domain` tag (single or comma-separated) into canonical
+// QueryDomains. Returns null for absent, empty, `all`/`allPage`, or unknown values so callers
+// fail safe into full non-lasting invalidation without ever missing a refresh.
+function resolveChangedDomains(rawDomain: string | undefined): QueryDomain[] | null {
+  if (!rawDomain) return null;
+  const tokens = rawDomain.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const resolved: QueryDomain[] = [];
+  for (const token of tokens) {
+    if (token === 'all' || token === 'allpage') return null;
+    const mapped = SSE_DOMAIN_MAP[token];
+    if (!mapped) return null;
+    for (const domain of mapped) {
+      if (!resolved.includes(domain)) resolved.push(domain);
+    }
+  }
+  return resolved.length > 0 ? resolved : null;
+}
+
+function v1DomainExtraKeys(domains: readonly QueryDomain[]): QueryKey[] {
+  const extra: QueryKey[] = [];
+  if (domains.includes('tasks')) extra.push([PAGE, 'v1-dispatch-diagnostics']);
+  if (domains.includes('quota') || domains.includes('accounts')) extra.push([PAGE, 'v1-quota']);
+  if (domains.includes('projects')) extra.push([PAGE, 'v1-file-catalog']);
+  return extra;
+}
 
 function loadTaskDrafts(): Map<string, string> {
   const map = new Map<string, string>();
@@ -181,6 +234,8 @@ export function createLive({
   // What was last shown of each conversation read since the console opened (bounded LRU).
   const kept = new Map<string, Pick<LiveState, 'messages' | 'changes'>>();
   let gathering = false;
+  let pendingAll = false;
+  const pendingDomains = new Set<QueryDomain>();
 
   const rememberConversation = (key: string, entry: Pick<LiveState, 'messages' | 'changes'>): void => {
     kept.delete(key);
@@ -234,15 +289,33 @@ export function createLive({
   const showError = (text: string | null): void => { if (text !== state.error) set({ error: text }); };
   const refresh = (...keys: string[]): void => { for (const key of keys) void client.invalidateQueries({ queryKey: [key] }); };
   // The one way anything the console has read is read again after a change: what is on
-  // screen now, the rest when it is next shown. A read under way is begun again, so the
-  // answer is never older than the change.
-  function invalidate(): void {
+  // screen now, the rest when it is next shown. When `changed.domain` names known domain(s),
+  // only the matching queries are invalidated; empty or unknown signals fall back to full
+  // non-lasting invalidation so nothing ever stays stale.
+  function invalidate(rawDomain?: string): void {
+    const resolved = resolveChangedDomains(rawDomain);
+    if (resolved === null) {
+      pendingAll = true;
+    } else {
+      for (const domain of resolved) pendingDomains.add(domain);
+    }
     if (gathering) return;
     gathering = true;
     gather(() => {
       gathering = false;
+      const full = pendingAll;
+      const domains = [...pendingDomains];
+      pendingAll = false;
+      pendingDomains.clear();
       // What never changes once read (a Run that is over, read whole) is not read again.
-      void client.invalidateQueries({ predicate: (query) => query.meta?.lasting !== true });
+      if (full || domains.length === 0) {
+        void client.invalidateQueries({ predicate: (query) => query.meta?.lasting !== true });
+        return;
+      }
+      const keys = [...collectDomainQueryKeys(domains), ...v1DomainExtraKeys(domains)];
+      for (const queryKey of keys) {
+        void client.invalidateQueries({ queryKey, predicate: (query) => query.meta?.lasting !== true });
+      }
     });
   }
 
@@ -475,7 +548,7 @@ export function createLive({
     );
     on('message', (data) => onMessage(data as Message));
     on('task', onTask);
-    on('changed', () => invalidate(), () => 'changed');
+    on('changed', (data) => invalidate(data?.domain), (data) => (data?.domain ? `changed:${data.domain}` : 'changed'));
     mine.source.onopen = () => {
       if (!heard()) return;
       snapshot(mine, true).then(

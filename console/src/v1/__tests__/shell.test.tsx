@@ -8,9 +8,10 @@
 // - Direct personal agents (`leads=[]`, `sources=[]`) vs orchestrated multi-lead agents adapt their
 //   workspace context cleanly without leaking engineering/delegation chrome onto direct agents.
 // - Three-state theme toggle updates `data-theme`, `<meta name="color-scheme">`, and localStorage.
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open, type Handler } from '@/test/harness';
+import { open, shellStream, type Handler } from '@/test/harness';
+import { smartLeadHref } from '../shell.tsx';
 
 const agent = (id: string, name: string, more: object = {}) => ({
   id,
@@ -232,4 +233,167 @@ test('three-state theme switch updates data-theme, color-scheme meta, and localS
   await user.click(within(group).getByRole('radio', { name: '跟随系统' }));
   expect(document.documentElement).not.toHaveAttribute('data-theme');
   expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('light dark');
+});
+
+test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and multi-lead teams collapsible with 1-click lead navigation, exact highlight, dormant disclosure, persistence, and zero N+1 requests', async () => {
+  const { user, reads } = open('#/v1/dispatch', baseHandler((call) => {
+    if (call.path === '/api/projects') {
+      return {
+        projects: [
+          agent('direct-1', '养生小天才', { leads: [], active_leads: 0, moving: 0, waiting: 0 }),
+          agent('team-ty', 'ty', {
+            moving: 2,
+            waiting: 1,
+            active_leads: 2,
+            leads: [
+              { id: 'l-fe', name: '前端架构', state: 'active', placement_mode: 'host', active_tasks: 2 },
+              { id: 'l-core', name: '引擎核心', state: 'active', placement_mode: 'host', active_tasks: 1 },
+              { id: 'l-rel', name: '发布归档', state: 'dormant', placement_mode: 'host', active_tasks: 0 },
+            ],
+          }),
+          agent('team-idle', '空闲团队', {
+            moving: 0,
+            waiting: 0,
+            active_leads: 1,
+            leads: [
+              { id: 'l-idle', name: '备份值守', state: 'active', placement_mode: 'host', active_tasks: 0 },
+            ],
+          }),
+        ],
+      };
+    }
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [
+          {
+            id: 't-fe-run',
+            project_id: 'team-ty',
+            lead_id: 'l-fe',
+            title: '侧栏树实现',
+            state: 'running',
+            summary: { dot: 'running', text: '', counts: {}, leaf: true },
+          },
+          {
+            id: 't-fe-ready',
+            project_id: 'team-ty',
+            lead_id: 'l-fe',
+            title: '暗浅对比度验收',
+            state: 'ready',
+            attention_owner: 'owner',
+            summary: { dot: 'ready', text: '', counts: {}, leaf: true },
+          },
+          {
+            id: 't-core-run',
+            project_id: 'team-ty',
+            lead_id: 'l-core',
+            title: '执行隔离探针',
+            state: 'running',
+            summary: { dot: 'running', text: '', counts: {}, leaf: true },
+          },
+        ],
+        children: [],
+      };
+    }
+    if (call.path === '/api/projects/team-ty/leads') {
+      return { leads: [], root: null };
+    }
+    if (call.path.startsWith('/api/projects/team-ty/conversation')) {
+      return { project: { id: 'team-ty', name: 'ty', archived_at: null }, segment: 'seg-1', writable: true, segments: [], legacy: 0 };
+    }
+    if (call.path.startsWith('/api/messages?')) return { messages: [], changes: {} };
+    if (call.path === '/api/projects/team-ty/files') return { files: [] };
+    return undefined;
+  }));
+
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
+
+  const agentNav = screen.getByRole('navigation', { name: '智能体' });
+
+  // Zero N+1: sidebar must NEVER call `/api/projects/:id/leads` for listed agents while on Dispatch.
+  expect(reads.filter((r) => r.includes('/leads'))).toEqual([]);
+
+  // 1. Direct agent (`养生小天才`) is flat: zero chevron toggle, zero indent.
+  const directLink = within(agentNav).getByRole('link', { name: /养生小天才/ });
+  expect(directLink).toHaveAttribute('data-agent-tree', 'flat');
+  expect(agentNav.querySelector('[data-v1-tree-toggle="direct-1"]')).toBeNull();
+
+  // 2. Active multi-lead team (`ty`) auto-expands, shows active leads with running/waiting counts,
+  //    and folds dormant leads behind `已休眠 1`; idle multi-lead team starts collapsed.
+  const tyGroup = agentNav.querySelector('[data-v1-agent-group="team-ty"]') as HTMLElement;
+  expect(tyGroup).toHaveAttribute('data-expanded', 'true');
+  const feLeadLink = within(tyGroup).getByRole('link', { name: /前端架构/ });
+  expect(feLeadLink).toHaveAttribute('href', '#/v1/agents/team-ty/chat?lead=l-fe');
+  expect(within(feLeadLink).getByTitle('1 项运行中')).toHaveTextContent('1');
+  expect(within(feLeadLink).getByTitle('1 项待拍板')).toHaveTextContent('1');
+  expect(within(tyGroup).queryByRole('link', { name: /发布归档/ })).toBeNull();
+
+  // Dormant leads reveal cleanly when clicking the tail counter.
+  const dormantToggle = within(tyGroup).getByRole('button', { name: '展开或收起已休眠分管' });
+  expect(dormantToggle).toHaveTextContent('已休眠 1');
+  await user.click(dormantToggle);
+  expect(within(tyGroup).getByRole('link', { name: /发布归档/ })).toHaveAttribute('href', '#/v1/agents/team-ty/chat?lead=l-rel');
+
+  // Idle team starts collapsed and persists expand toggle to localStorage.
+  const idleGroup = agentNav.querySelector('[data-v1-agent-group="team-idle"]') as HTMLElement;
+  expect(idleGroup).toHaveAttribute('data-expanded', 'false');
+  await user.click(within(idleGroup).getByRole('button', { name: '展开「空闲团队」的分管' }));
+  expect(idleGroup).toHaveAttribute('data-expanded', 'true');
+  expect(JSON.parse(localStorage.getItem('tycho.v1.expandedAgents') ?? '{}')).toMatchObject({ 'team-idle': true });
+
+  // 3. 1-click sub-lead navigation from Dispatch lands in `chat?lead=l-fe` and highlights ONLY the sub-lead row.
+  await user.click(feLeadLink);
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/chat?lead=l-fe'));
+  expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page');
+  expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).not.toHaveAttribute('aria-current', 'page');
+
+  // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
+  //    and clicking parent `ty` preserves `work` tab while clearing `?lead=`.
+  await user.click(screen.getByRole('link', { name: /工作线/ }));
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work'));
+  const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
+  expect(coreLeadLink).toHaveAttribute('href', '#/v1/agents/team-ty/work?lead=l-core');
+  await user.click(coreLeadLink);
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work?lead=l-core'));
+  expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page');
+
+  await user.click(within(tyGroup).getByRole('link', { name: /^ty$/ }));
+  await waitFor(() => expect(window.location.hash).toBe('#/v1/agents/team-ty/work'));
+  expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page');
+  expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).not.toHaveAttribute('aria-current', 'page');
+
+  // Verify smartLeadHref directly across tabs.
+  expect(smartLeadHref('/v1/dispatch', 'ty', 'l1')).toBe('/v1/agents/ty/chat?lead=l1');
+  expect(smartLeadHref('/v1/agents/ty/files', 'ty', 'l1')).toBe('/v1/agents/ty/chat?lead=l1');
+  expect(smartLeadHref('/v1/agents/ty/work', 'ty', 'l1')).toBe('/v1/agents/ty/work?lead=l1');
+});
+
+test('SSE changed.domain invalidates only matching domain queries without unnecessary full refetch', async () => {
+  const { reads } = open('#/v1/dispatch', baseHandler((call) => {
+    if (call.path === '/api/projects') return { projects: [agent('a1', '养生小天才')] };
+    if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    return undefined;
+  }));
+
+  await screen.findByRole('heading', { level: 1, name: '派发态势' });
+  await waitFor(() => expect(reads).toContain('/api/machines'));
+  // Wait for the initial SSE connect's 250ms `snapshot(mine, true)` full-invalidation burst to settle.
+  await new Promise((resolve) => setTimeout(resolve, 350));
+
+  const before = reads.length;
+  await act(async () => {
+    shellStream().emit('changed', { domain: 'machines' });
+  });
+  await waitFor(() => expect(reads.slice(before)).toContain('/api/machines'));
+  const machineBurst = reads.slice(before);
+  expect(machineBurst).not.toContain('/api/tasks?top=1');
+  expect(machineBurst).not.toContain('/api/projects');
+
+  const beforeTasks = reads.length;
+  await act(async () => {
+    shellStream().emit('changed', { domain: 'tasks' });
+  });
+  await waitFor(() => expect(reads.slice(beforeTasks)).toContain('/api/tasks?top=1'));
+  const tasksBurst = reads.slice(beforeTasks);
+  expect(tasksBurst).not.toContain('/api/machines');
+  expect(tasksBurst).not.toContain('/api/projects');
 });

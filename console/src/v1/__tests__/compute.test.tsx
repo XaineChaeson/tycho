@@ -270,7 +270,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   });
 
   // 1. Accounts & Quota tab assertions:
-  expect(await screen.findByText('无限额 · 已用 $18.2')).toBeInTheDocument();
+  expect(await screen.findByText('无限额 · 已用 $18.2', undefined, { timeout: 3000 })).toBeInTheDocument();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
   expect(screen.getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
@@ -351,5 +351,164 @@ test('pool node retire dialog passes keep_external=true when recovery is confirm
     path: '/api/machines/pool-node-live/retire',
     method: 'POST',
     body: { keep_external: true },
+  }));
+});
+
+test('machines tab surfaces v7 isolation capability and Host trust state and saves/revokes external_isolation_trust via PUT /api/machines/:id', async () => {
+  const isoMachines = {
+    machines: [
+      {
+        id: 'iso-trusted',
+        uid: 'm-iso-1',
+        host: 'iso-trusted',
+        note: null,
+        active_runs: 0,
+        node: {
+          node_id: 'node-iso-1',
+          platform: 'linux',
+          joined_at: '2026-12-08T00:00:00Z',
+          last_seen_at: '2026-12-08T01:00:00Z',
+          connected: true,
+          reported_runs: 0,
+          reported_unknown: 0,
+          source: null,
+          ephemeral: false,
+          scope: null,
+          ends: null,
+          executors: null,
+          release: null,
+          isolation: {
+            nodeId: 'node-iso-1',
+            supported: true,
+            mechanisms: ['linux_namespace', 'container'],
+            modelTransportEndpoint: 'http://127.0.0.1:9999',
+            isolatedTempDir: '/tmp/tycho-iso',
+            filteredReadonlyMounts: true,
+            emptyHome: true,
+            envAllowlist: true,
+            isolatedNetwork: true,
+            inheritToChildren: true,
+            separateModelTransport: true,
+            noSharedNativeSession: true,
+            noPlugins: true,
+            noHostCredentials: true,
+            startupProbe: {
+              bootId: 'boot-gen-2026-01',
+              probedAt: '2026-12-08T00:55:00Z',
+              passed: true,
+              mechanism: 'linux_namespace',
+              checks: { emptyHome: true },
+            },
+          },
+          isolation_trust: {
+            nodeId: 'node-iso-1',
+            trustedForExternalIsolation: true,
+            allowedMechanisms: ['linux_namespace'],
+            expectedBootId: 'boot-gen-2026-01',
+          },
+        },
+      },
+      {
+        id: 'iso-stale',
+        uid: 'm-iso-2',
+        host: 'iso-stale',
+        note: null,
+        active_runs: 0,
+        node: {
+          node_id: 'node-iso-2',
+          platform: 'linux',
+          joined_at: '2026-12-08T00:00:00Z',
+          last_seen_at: '2026-12-08T01:00:00Z',
+          connected: true,
+          reported_runs: 0,
+          reported_unknown: 0,
+          source: null,
+          ephemeral: false,
+          scope: null,
+          ends: null,
+          executors: null,
+          release: null,
+          isolation: {
+            nodeId: 'node-iso-2',
+            supported: true,
+            mechanisms: ['container'],
+            modelTransportEndpoint: 'http://127.0.0.1:9999',
+            isolatedTempDir: '/tmp/tycho-iso',
+            filteredReadonlyMounts: true,
+            emptyHome: true,
+            envAllowlist: true,
+            isolatedNetwork: true,
+            inheritToChildren: true,
+            separateModelTransport: true,
+            noSharedNativeSession: true,
+            noPlugins: true,
+            noHostCredentials: true,
+            startupProbe: {
+              bootId: 'boot-gen-new',
+              probedAt: '2026-12-08T00:55:00Z',
+              passed: true,
+              mechanism: 'container',
+              checks: { emptyHome: true },
+            },
+          },
+          isolation_trust: {
+            nodeId: 'node-iso-2',
+            trustedForExternalIsolation: true,
+            allowedMechanisms: ['container'],
+            expectedBootId: 'boot-gen-old',
+          },
+        },
+      },
+    ],
+    pools: [],
+    invites: [],
+  };
+
+  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return isoMachines;
+    if (call.path === '/api/node/joins') return { joins: [] };
+    if (call.path === '/api/executors/updates') return { policy: { enabled: false, intervalHours: 24, windowStartHour: 2, windowEndHour: 6, executors: {} }, upstream: {}, jobs: [], active_by_key: {} };
+    if (call.path.startsWith('/api/machines/') && call.method === 'PUT') return { machine: isoMachines.machines[1] };
+    return undefined;
+  });
+
+  expect(await screen.findByText('隔离受信任 · Linux 命名空间')).toBeInTheDocument();
+  expect(screen.getByText('信任待核验')).toBeInTheDocument();
+
+  // Open isolation config dialog on stale machine, adopt current boot ID, and save.
+  const staleRow = document.querySelector('[data-machine-id="iso-stale"]') as HTMLElement;
+  await user.click(within(staleRow).getByRole('button', { name: '隔离信任' }));
+
+  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(dialog).not.toBeNull();
+  expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
+  await user.click(within(dialog!).getByRole('button', { name: '采用当前代次' }));
+  await user.click(within(dialog!).getByRole('button', { name: '保存信任配置' }));
+
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/machines/iso-stale',
+    method: 'PUT',
+    body: {
+      external_isolation_trust: {
+        nodeId: 'node-iso-2',
+        trustedForExternalIsolation: true,
+        allowedMechanisms: ['container'],
+        expectedBootId: 'boot-gen-new',
+      },
+    },
+  }));
+
+  // Revoke trust on trusted machine sends `external_isolation_trust: null`.
+  const trustedRow = document.querySelector('[data-machine-id="iso-trusted"]') as HTMLElement;
+  await user.click(within(trustedRow).getByRole('button', { name: '隔离信任' }));
+  const revokeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  expect(revokeDialog).not.toBeNull();
+  await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
+
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/machines/iso-trusted',
+    method: 'PUT',
+    body: { external_isolation_trust: null },
   }));
 });

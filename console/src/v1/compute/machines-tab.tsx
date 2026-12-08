@@ -15,7 +15,9 @@ import {
   PowerOff,
   RefreshCw,
   Server,
+  Shield,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -36,7 +38,368 @@ import {
   V1Button,
   V1ConfirmDialog,
   V1SectionLabel,
+  type V1Tone,
 } from '../primitives.tsx';
+import type {
+  MachineNodeWithIsolation,
+  NodeIsolationTrustRecord,
+  RealIsolationMechanism,
+} from '../types.ts';
+
+const REAL_ISOLATION_MECHANISMS: readonly RealIsolationMechanism[] = [
+  'linux_namespace',
+  'macos_sandbox',
+  'container',
+];
+
+function mechanismLabel(
+  mechanism: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (
+    mechanism === 'linux_namespace'
+    || mechanism === 'macos_sandbox'
+    || mechanism === 'container'
+    || mechanism === 'none'
+  ) {
+    return t(`v1.compute.isolationMech.${mechanism}`);
+  }
+  return mechanism;
+}
+
+function isolationSummaryOf(
+  machine: Machine,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): { label: string; tone: V1Tone | 'neutral'; detail: string } | null {
+  const node = machine.node as MachineNodeWithIsolation;
+  const report = node.isolation ?? null;
+  const trust = node.isolation_trust ?? null;
+  if (!report && !trust) return null;
+
+  const probe = report?.startupProbe ?? null;
+  const probeMechanism = probe?.mechanism ?? 'none';
+  const probeOk = Boolean(report?.supported && probe?.passed && probeMechanism !== 'none');
+
+  if (trust?.trustedForExternalIsolation) {
+    const bootMatches = Boolean(probe && probe.bootId === trust.expectedBootId);
+    const mechAllowed = probeMechanism !== 'none' && trust.allowedMechanisms.includes(probeMechanism as RealIsolationMechanism);
+    if (probeOk && bootMatches && mechAllowed) {
+      return {
+        label: `${t('v1.compute.isolationTrusted')} · ${mechanismLabel(probeMechanism, t)}`,
+        tone: 'success',
+        detail: `${t('v1.compute.isolationBootId')}: ${truncateExternalId(probe!.bootId)}`,
+      };
+    }
+    return {
+      label: t('v1.compute.isolationStale'),
+      tone: 'waiting',
+      detail: !report
+        ? t('v1.compute.isolationReportNone')
+        : !bootMatches
+          ? t('v1.compute.isolationBootMismatch')
+          : t('v1.compute.isolationProbeFailed'),
+    };
+  }
+
+  if (probeOk) {
+    return {
+      label: `${t('v1.compute.isolationCapable')} · ${mechanismLabel(probeMechanism, t)}`,
+      tone: 'neutral',
+      detail: `${t('v1.compute.isolationBootId')}: ${truncateExternalId(probe!.bootId)}`,
+    };
+  }
+
+  return {
+    label: t('v1.compute.isolationUnsupported'),
+    tone: report?.defects?.length ? 'waiting' : 'neutral',
+    detail: report?.defects?.length
+      ? t('v1.compute.isolationDefects', { defects: report.defects.join(', ') })
+      : t('v1.compute.isolationProbeFailed'),
+  };
+}
+
+function IsolationTrustDialog({
+  machine,
+  busy,
+  readOnly,
+  error,
+  onSave,
+  onClose,
+}: {
+  machine: Machine | null;
+  busy: boolean;
+  readOnly: boolean;
+  error: string | null;
+  onSave: (trust: NodeIsolationTrustRecord | null) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const titleId = useId();
+  const bootInputId = useId();
+  const ageInputId = useId();
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+
+  const node = machine?.node as MachineNodeWithIsolation | undefined;
+  const report = node?.isolation ?? null;
+  const existingTrust = node?.isolation_trust ?? null;
+
+  const [trusted, setTrusted] = useState(false);
+  const [mechanisms, setMechanisms] = useState<RealIsolationMechanism[]>([]);
+  const [expectedBootId, setExpectedBootId] = useState('');
+  const [maxAgeMin, setMaxAgeMin] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!machine) return;
+    const currentNode = machine.node as MachineNodeWithIsolation;
+    const curReport = currentNode.isolation ?? null;
+    const curTrust = currentNode.isolation_trust ?? null;
+    const reportedReal = (curReport?.mechanisms ?? []).filter(
+      (m): m is RealIsolationMechanism => m !== 'none',
+    );
+    setTrusted(curTrust ? curTrust.trustedForExternalIsolation : Boolean(curReport?.supported && curReport.startupProbe.passed));
+    setMechanisms(
+      curTrust?.allowedMechanisms.length
+        ? [...curTrust.allowedMechanisms]
+        : reportedReal.length > 0
+          ? reportedReal
+          : ['linux_namespace'],
+    );
+    setExpectedBootId(curTrust?.expectedBootId ?? curReport?.startupProbe.bootId ?? '');
+    setMaxAgeMin(
+      typeof curTrust?.maxProbeAgeMs === 'number' && curTrust.maxProbeAgeMs > 0
+        ? String(Math.round(curTrust.maxProbeAgeMs / 60_000))
+        : '',
+    );
+    setValidationError(null);
+  }, [machine]);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (machine) {
+      if (!el.open) {
+        if (typeof el.showModal === 'function') el.showModal();
+        else el.setAttribute('open', '');
+      }
+      cancelRef.current?.focus();
+    } else if (el.open || el.hasAttribute('open')) {
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
+    }
+  }, [machine]);
+
+  function toggleMechanism(mech: RealIsolationMechanism): void {
+    setMechanisms((prev) => (prev.includes(mech) ? prev.filter((item) => item !== mech) : [...prev, mech]));
+    setValidationError(null);
+  }
+
+  function handleSubmit(): void {
+    if (!machine || busy || readOnly) return;
+    if (mechanisms.length === 0) {
+      setValidationError(t('v1.compute.isolationNeedMechanism'));
+      return;
+    }
+    const cleanBoot = expectedBootId.trim();
+    if (!cleanBoot) {
+      setValidationError(t('v1.compute.isolationNeedBootId'));
+      return;
+    }
+    const parsedMin = maxAgeMin.trim() === '' ? undefined : Number(maxAgeMin.trim());
+    const maxProbeAgeMs = parsedMin !== undefined && Number.isFinite(parsedMin) && parsedMin >= 0
+      ? Math.round(parsedMin * 60_000)
+      : undefined;
+    setValidationError(null);
+    void onSave({
+      nodeId: machine.node.node_id,
+      trustedForExternalIsolation: trusted,
+      allowedMechanisms: mechanisms,
+      expectedBootId: cleanBoot,
+      ...(maxProbeAgeMs !== undefined ? { maxProbeAgeMs } : {}),
+    });
+  }
+
+  const bootMismatch = Boolean(
+    report?.startupProbe.bootId
+    && expectedBootId.trim()
+    && report.startupProbe.bootId !== expectedBootId.trim(),
+  );
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="v1-dialog"
+      onCancel={(event) => { if (busy) event.preventDefault(); else onClose(); }}
+      onClose={(event) => {
+        event.currentTarget.returnValue = '';
+        if (machine) onClose();
+      }}
+    >
+      <div className="flex flex-col gap-4 p-5 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <h2 id={titleId} className="text-sm font-semibold text-[var(--fg-primary)]">
+            {t('v1.compute.isolationDialogTitle', { name: machine?.id ?? '' })}
+          </h2>
+          <V1Button size="icon" variant="ghost" className="size-6" aria-label={t('common.close')} disabled={busy} onClick={onClose}>
+            <X className="size-3.5" aria-hidden="true" />
+          </V1Button>
+        </div>
+
+        {/* Read-only Node v7 Isolation Self-Report */}
+        <section className="flex flex-col gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+          <V1SectionLabel>{t('v1.compute.isolationReportHeading')}</V1SectionLabel>
+          {!report ? (
+            <p className="text-[var(--fg-tertiary)]">{t('v1.compute.isolationReportNone')}</p>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <V1Badge tone={report.supported && report.startupProbe.passed ? 'success' : 'waiting'}>
+                  {report.startupProbe.passed ? t('v1.compute.isolationProbePassed') : t('v1.compute.isolationProbeFailed')}
+                </V1Badge>
+                <span className="font-mono text-[11px] text-[var(--fg-secondary)]">
+                  {mechanismLabel(report.startupProbe.mechanism, t)}
+                </span>
+                <span className="ml-auto font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                  {t('v1.compute.isolationProbedAt')}: {formatTime(report.startupProbe.probedAt)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--fg-secondary)]">
+                <span>
+                  {t('v1.compute.isolationBootId')}:{' '}
+                  <code className="font-mono text-[var(--fg-primary)]">{truncateExternalId(report.startupProbe.bootId)}</code>
+                </span>
+                <span>
+                  {t('v1.compute.isolationMechanisms')}:{' '}
+                  {report.mechanisms.map((m) => mechanismLabel(m, t)).join(', ')}
+                </span>
+              </div>
+              {report.defects && report.defects.length > 0 ? (
+                <p className="text-[11px] text-[var(--state-waiting)] wrap-anywhere">
+                  {t('v1.compute.isolationDefects', { defects: report.defects.join(', ') })}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </section>
+
+        {/* Host-Owned Trust Configuration (`PUT /api/machines/:id`) */}
+        <section className="flex flex-col gap-3">
+          <V1SectionLabel>{t('v1.compute.isolationTrustHeading')}</V1SectionLabel>
+
+          <label className="flex cursor-pointer items-start gap-2 text-[var(--fg-primary)]">
+            <input
+              type="checkbox"
+              checked={trusted}
+              disabled={busy || readOnly}
+              onChange={(event) => setTrusted(event.target.checked)}
+              className="mt-0.5 accent-[var(--cta-bg)]"
+            />
+            <span>{t('v1.compute.isolationTrustToggle')}</span>
+          </label>
+
+          <fieldset className="flex flex-col gap-1.5 border-0 p-0">
+            <legend className="mb-1 text-[11px] font-medium text-[var(--fg-secondary)]">
+              {t('v1.compute.isolationAllowedMechanisms')}
+            </legend>
+            <div className="flex flex-wrap items-center gap-3">
+              {REAL_ISOLATION_MECHANISMS.map((mech) => (
+                <label key={mech} className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--fg-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={mechanisms.includes(mech)}
+                    disabled={busy || readOnly}
+                    onChange={() => toggleMechanism(mech)}
+                    className="accent-[var(--cta-bg)]"
+                  />
+                  <span>{mechanismLabel(mech, t)}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor={bootInputId} className="text-[11px] font-medium text-[var(--fg-secondary)]">
+                {t('v1.compute.isolationExpectedBootId')}
+              </label>
+              {report?.startupProbe.bootId && bootMismatch ? (
+                <button
+                  type="button"
+                  disabled={busy || readOnly}
+                  onClick={() => setExpectedBootId(report.startupProbe.bootId)}
+                  className="cursor-pointer text-[11px] font-medium text-[var(--fg-primary)] underline hover:opacity-80"
+                >
+                  {t('v1.compute.isolationAdoptBootId')}
+                </button>
+              ) : null}
+            </div>
+            <input
+              id={bootInputId}
+              type="text"
+              value={expectedBootId}
+              disabled={busy || readOnly}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => {
+                setExpectedBootId(event.target.value);
+                setValidationError(null);
+              }}
+              className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--fg-primary)]"
+            />
+            {bootMismatch ? (
+              <p className="text-[11px] text-[var(--state-waiting)]">{t('v1.compute.isolationBootMismatch')}</p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor={ageInputId} className="text-[11px] font-medium text-[var(--fg-secondary)]">
+              {t('v1.compute.isolationMaxProbeAge')}
+            </label>
+            <input
+              id={ageInputId}
+              type="number"
+              min={0}
+              step={1}
+              value={maxAgeMin}
+              disabled={busy || readOnly}
+              onChange={(event) => setMaxAgeMin(event.target.value)}
+              className="h-7 w-40 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--fg-primary)] tabular-nums"
+            />
+          </div>
+        </section>
+
+        {(validationError || error) ? (
+          <p role="alert" className="rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2.5 py-1.5 text-xs text-[var(--state-failed)] wrap-anywhere">
+            {validationError ?? error}
+          </p>
+        ) : null}
+
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+          {existingTrust ? (
+            <V1Button
+              size="sm"
+              variant="danger"
+              disabled={busy || readOnly}
+              onClick={() => void onSave(null)}
+            >
+              {t('v1.compute.isolationRevoke')}
+            </V1Button>
+          ) : <span />}
+          <div className="flex items-center gap-2">
+            <V1Button ref={cancelRef} size="sm" variant="secondary" autoFocus disabled={busy} onClick={onClose}>
+              {t('common.cancel')}
+            </V1Button>
+            <V1Button size="sm" variant="primary" disabled={busy || readOnly} onClick={handleSubmit}>
+              {busy ? t('common.saving') : t('v1.compute.isolationSave')}
+            </V1Button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+  );
+}
 
 function truncateExternalId(raw: string): string {
   const clean = raw.trim();
@@ -162,6 +525,7 @@ export function ComputeMachinesTab({
   const [removeMachine, setRemoveMachine] = useState<Machine | null>(null);
   const [retireNode, setRetireNode] = useState<Machine | null>(null);
   const [destroyNode, setDestroyNode] = useState<Machine | null>(null);
+  const [isolationMachine, setIsolationMachine] = useState<Machine | null>(null);
   const [upgradeExecutor, setUpgradeExecutor] = useState<string | null>(null);
 
   const machines = accountsPage?.machines ?? [];
@@ -226,6 +590,23 @@ export function ComputeMachinesTab({
     setError(null);
     try {
       await post(`/api/machines/${encodeURIComponent(id)}/check`, {});
+      await refreshAll();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSaveIsolationTrust(trust: NodeIsolationTrustRecord | null): Promise<void> {
+    if (!isolationMachine || busyKey) return;
+    setBusyKey(`isolation:${isolationMachine.id}`);
+    setError(null);
+    try {
+      await put(`/api/machines/${encodeURIComponent(isolationMachine.id)}`, {
+        external_isolation_trust: trust,
+      });
+      setIsolationMachine(null);
       await refreshAll();
     } catch (err) {
       setError(messageOf(err));
@@ -478,6 +859,7 @@ export function ComputeMachinesTab({
                 const destructiveDisabled = recoveryState.unverified || boundedBlocked || unverifiedRuns > 0 || unfinishedTasks.length > 0;
                 const reportedExecutors = machine.node.executors?.executors ?? [];
                 const cap = machine.node.output?.capacity;
+                const isolation = isolationSummaryOf(machine, t);
 
                 return (
                   <div key={machine.uid} data-machine-id={machine.id} className="flex flex-col gap-2 py-3 text-xs">
@@ -502,9 +884,28 @@ export function ComputeMachinesTab({
                         ) : (
                           <V1Badge tone="neutral">{t('v1b3.compute.machineBoundedLegacy')}</V1Badge>
                         )}
+                        {isolation ? (
+                          <V1Badge tone={isolation.tone} title={isolation.detail}>
+                            {isolation.tone === 'success' ? (
+                              <ShieldCheck className="size-3" aria-hidden="true" />
+                            ) : (
+                              <Shield className="size-3" aria-hidden="true" />
+                            )}
+                            <span>{isolation.label}</span>
+                          </V1Badge>
+                        ) : null}
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        <V1Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => { setError(null); setIsolationMachine(machine); }}
+                        >
+                          <Shield className="size-3" aria-hidden="true" />
+                          <span>{t('v1.compute.isolationBtn')}</span>
+                        </V1Button>
                         <V1Button
                           size="xs"
                           variant="ghost"
@@ -615,6 +1016,7 @@ export function ComputeMachinesTab({
                         const isRetired = member.lifecycle === 'retired' || member.lifecycle === 'draining' || Boolean(ends?.left_at) || Boolean(ends?.drain_at);
                         const { boundedBlocked, unknownSources, unverifiedRuns, unfinishedTasks } = blockingReasonsForMachine(member);
                         const destructiveDisabled = recoveryState.unverified || boundedBlocked || unverifiedRuns > 0 || unfinishedTasks.length > 0;
+                        const memberIsolation = isolationSummaryOf(member, t);
 
                         return (
                           <div key={member.uid} data-pool-node={member.id} className="flex flex-col gap-2 py-2.5 text-xs">
@@ -634,6 +1036,17 @@ export function ComputeMachinesTab({
                                   </V1Badge>
                                 )}
 
+                                {memberIsolation ? (
+                                  <V1Badge tone={memberIsolation.tone} title={memberIsolation.detail}>
+                                    {memberIsolation.tone === 'success' ? (
+                                      <ShieldCheck className="size-3" aria-hidden="true" />
+                                    ) : (
+                                      <Shield className="size-3" aria-hidden="true" />
+                                    )}
+                                    <span>{memberIsolation.label}</span>
+                                  </V1Badge>
+                                ) : null}
+
                                 {member.external_id ? (
                                   <span
                                     title={member.external_id}
@@ -646,15 +1059,26 @@ export function ComputeMachinesTab({
 
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {!isRetired && !isRetained && !isDestroyed ? (
-                                  <V1Button
-                                    size="xs"
-                                    variant="danger"
-                                    disabled={Boolean(busyKey) || destructiveDisabled}
-                                    onClick={() => { setError(null); setRetireNode(member); }}
-                                  >
-                                    <PowerOff className="size-3" aria-hidden="true" />
-                                    <span>{t('v1b3.compute.poolRetireBtn')}</span>
-                                  </V1Button>
+                                  <>
+                                    <V1Button
+                                      size="xs"
+                                      variant="ghost"
+                                      disabled={Boolean(busyKey)}
+                                      onClick={() => { setError(null); setIsolationMachine(member); }}
+                                    >
+                                      <Shield className="size-3" aria-hidden="true" />
+                                      <span>{t('v1.compute.isolationBtn')}</span>
+                                    </V1Button>
+                                    <V1Button
+                                      size="xs"
+                                      variant="danger"
+                                      disabled={Boolean(busyKey) || destructiveDisabled}
+                                      onClick={() => { setError(null); setRetireNode(member); }}
+                                    >
+                                      <PowerOff className="size-3" aria-hidden="true" />
+                                      <span>{t('v1b3.compute.poolRetireBtn')}</span>
+                                    </V1Button>
+                                  </>
                                 ) : null}
 
                                 {isRetired && !isRetained && !isDestroyed ? (
@@ -803,6 +1227,15 @@ export function ComputeMachinesTab({
         busy={busyKey?.startsWith('destroyed:') ?? false}
         onConfirm={handleConfirmDestroyed}
         onClose={() => setDestroyNode(null)}
+      />
+
+      <IsolationTrustDialog
+        machine={isolationMachine}
+        busy={busyKey?.startsWith('isolation:') ?? false}
+        readOnly={recoveryState.unverified}
+        error={error}
+        onSave={handleSaveIsolationTrust}
+        onClose={() => setIsolationMachine(null)}
       />
 
       <V1ConfirmDialog

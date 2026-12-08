@@ -510,6 +510,16 @@ export default function V1InboxPage() {
                             <p className="truncate text-[11px] text-[var(--fg-secondary)]">
                               {humanizeDisplayPath(failure.error ?? '')}
                             </p>
+                            {(uncertain || parsed.isBreakerAlert) ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {uncertain ? (
+                                  <V1Badge tone="waiting">{t('v1.inbox.outboxUnknownGuardBadge')}</V1Badge>
+                                ) : null}
+                                {parsed.isBreakerAlert ? (
+                                  <V1Badge tone="failed">{t('v1.inbox.outboxBreakerKind')}</V1Badge>
+                                ) : null}
+                              </div>
+                            ) : null}
                           </div>
                         </button>
                       );

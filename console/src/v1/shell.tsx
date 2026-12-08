@@ -7,6 +7,8 @@ import {
   Activity,
   ArrowLeft,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Inbox,
   Monitor,
@@ -36,13 +38,39 @@ import type { Project, ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
 import { quotaQuery } from './queries.ts';
+import type { ProjectLeadBriefWithSignals } from './types.ts';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 const SIDEBAR_WIDTH_KEY = 'tycho.v1.sidebarWidth';
+const EXPANDED_AGENTS_KEY = 'tycho.v1.expandedAgents';
 const DEFAULT_SIDEBAR_WIDTH = 224;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 320;
 const AGENT_TABS = new Set(['chat', 'work', 'files', 'wiki', 'settings']);
+
+function readExpandedAgents(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_AGENTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'boolean') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeExpandedAgents(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(EXPANDED_AGENTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage refusal.
+  }
+}
 
 function readSidebarWidth(): number {
   try {
@@ -107,6 +135,14 @@ export function smartAgentHref(pathname: string, targetAgentId: string): string 
   const match = /^\/v1\/(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
   const currentTab = match?.[1] && AGENT_TABS.has(match[1]) ? match[1] : 'chat';
   return `/v1/agents/${encodeURIComponent(targetAgentId)}/${currentTab}`;
+}
+
+// Compute 1-click target URL for a level-2 sub-lead row in the left sidebar:
+// preserves `work` when already viewing Worklines, otherwise lands directly on the sub-lead's Chat.
+export function smartLeadHref(pathname: string, targetAgentId: string, leadId: string): string {
+  const match = /^\/v1\/(?:agents|projects)\/[^/]+\/([^/]+)/.exec(pathname);
+  const targetTab = match?.[1] === 'work' ? 'work' : 'chat';
+  return `/v1/agents/${encodeURIComponent(targetAgentId)}/${targetTab}?lead=${encodeURIComponent(leadId)}`;
 }
 
 export const smartProjectHref = smartAgentHref;
@@ -187,6 +223,8 @@ export function V1Shell() {
   const client = useQueryClient();
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>(readExpandedAgents);
+  const [dormantOpenByAgent, setDormantOpenByAgent] = useState<Record<string, boolean>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
@@ -348,6 +386,52 @@ export function V1Shell() {
     const match = /^\/v1\/(?:agents|projects)\/([^/]+)/.exec(location.pathname);
     return match?.[1] ? decodeURIComponent(match[1]) : null;
   }, [location.pathname]);
+
+  const activeLeadId = useMemo(() => {
+    if (!activeAgentId) return null;
+    const raw = new URLSearchParams(location.search).get('lead');
+    return raw && raw !== 'root' && raw !== 'all' ? raw : null;
+  }, [activeAgentId, location.search]);
+
+  // Aggregate per-sub-lead live counts from existing `tasksQuery` and `overviewQuery` snapshots (zero N+1 calls).
+  const leadActivity = useMemo(() => {
+    const running = new Map<string, number>();
+    const waiting = new Map<string, number>();
+    const heldReviewIds = new Set(
+      allTasks
+        .map((task) => (task.review_gate?.kind === 'review_held' ? task.review_gate.review_task_id : null))
+        .filter((id): id is string => Boolean(id)),
+    );
+    for (const task of allTasks) {
+      if (!task.project_id || !task.lead_id || archivedIds.has(task.project_id)) continue;
+      const key = `${task.project_id}::${task.lead_id}`;
+      if (task.state === 'running') {
+        running.set(key, (running.get(key) ?? 0) + 1);
+      }
+      if (task.summary?.leaf !== false && !heldReviewIds.has(task.id) && taskNeedsOwnerAttention(task)) {
+        waiting.set(key, (waiting.get(key) ?? 0) + 1);
+      }
+    }
+    for (const card of overview?.approvals ?? []) {
+      if (card.state !== 'open' || card.task_id != null || !card.project_id || !card.lead_id) continue;
+      if (archivedIds.has(card.project_id)) continue;
+      const key = `${card.project_id}::${card.lead_id}`;
+      waiting.set(key, (waiting.get(key) ?? 0) + 1);
+    }
+    return { running, waiting };
+  }, [allTasks, archivedIds, overview?.approvals]);
+
+  function toggleAgentExpanded(agentId: string, currentlyExpanded: boolean): void {
+    setExpandedOverrides((prev) => {
+      const next = { ...prev, [agentId]: !currentlyExpanded };
+      writeExpandedAgents(next);
+      return next;
+    });
+  }
+
+  function toggleDormantLeads(agentId: string, currentlyOpen: boolean): void {
+    setDormantOpenByAgent((prev) => ({ ...prev, [agentId]: !currentlyOpen }));
+  }
 
   function handleThemeChange(next: ThemeChoice): void {
     saveTheme(next);
@@ -511,7 +595,7 @@ export function V1Shell() {
         {/* Physical 14% translucent divider between Global Command and Agents */}
         <div role="separator" className="my-3.5 mx-1 border-t border-[var(--border-section)]" />
 
-        {/* Lower zone: All active Personal Agents (zero truncation, zero nested task rows) */}
+        {/* Lower zone: Adaptive 1–2 level Personal Agents tree (strictly capped at Agent -> Sub-lead; zero tasks) */}
         <nav aria-label={t('v1.shell.sectionProjects')} className="group/agentsec flex flex-col gap-0.5">
           <div className="flex h-6 items-center justify-between px-2.5 pb-0.5">
             <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
@@ -520,7 +604,7 @@ export function V1Shell() {
               onClick={() => { setDrawerOpen(false); setCreatingAgent(true); }}
               aria-label={t('v1.shell.newAgent')}
               title={t('v1.shell.newAgent')}
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
             >
               <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -528,37 +612,247 @@ export function V1Shell() {
           {shownAgents.length > 0 ? (
             shownAgents.map((agent: Project) => {
               const target = smartAgentHref(location.pathname, agent.id);
-              const isCurrent = activeAgentId === agent.id;
+              const nonRetiredLeads = ((agent.leads ?? []) as readonly ProjectLeadBriefWithSignals[]).filter(
+                (lead) => lead.state !== 'retired',
+              );
+              const activeLeads = nonRetiredLeads.filter((lead) => lead.state === 'active');
+              const dormantLeads = nonRetiredLeads.filter((lead) => lead.state === 'dormant');
+              const hasSubLeads = nonRetiredLeads.length > 0;
+              const isWithinAgent = activeAgentId === agent.id;
+              const matchedLeadId = isWithinAgent && activeLeadId && nonRetiredLeads.some((l) => l.id === activeLeadId)
+                ? activeLeadId
+                : null;
+              const isParentExactCurrent = isWithinAgent && matchedLeadId === null;
               const paused = agent.paused_at != null;
-              return (
-                <Link
-                  key={agent.id}
-                  to={target}
-                  data-v1-nav-row="agent"
-                  aria-current={isCurrent ? 'page' : undefined}
-                  onClick={() => setDrawerOpen(false)}
-                  title={agent.name}
-                  className={NAV_ROW}
-                >
-                  <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
-                  <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
-                    {agent.name}
-                  </span>
-                  {paused ? (
-                    <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
-                  ) : null}
-                  {agent.moving > 0 ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
-                    />
-                  ) : null}
-                  {agent.waiting > 0 ? (
-                    <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
-                      {agent.waiting}
+
+              if (!hasSubLeads) {
+                // Direct personal agent (0 sub-leads): crisp single row, zero chevron, zero indentation.
+                return (
+                  <Link
+                    key={agent.id}
+                    to={target}
+                    data-v1-nav-row="agent"
+                    data-agent-tree="flat"
+                    aria-current={isParentExactCurrent ? 'page' : undefined}
+                    onClick={() => setDrawerOpen(false)}
+                    title={agent.name}
+                    className={NAV_ROW}
+                  >
+                    <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
+                    <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
+                      {agent.name}
                     </span>
+                    {paused ? (
+                      <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
+                    ) : null}
+                    {agent.moving > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
+                      />
+                    ) : null}
+                    {agent.waiting > 0 ? (
+                      <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+                        {agent.waiting}
+                      </span>
+                    ) : null}
+                  </Link>
+                );
+              }
+
+              const leadStats = (lead: ProjectLeadBriefWithSignals) => {
+                const key = `${agent.id}::${lead.id}`;
+                const runningTasks = leadActivity.running.get(key) ?? 0;
+                const waitingCount = Math.max(leadActivity.waiting.get(key) ?? 0, lead.open_decisions ?? 0);
+                const runningDisplay = runningTasks > 0
+                  ? runningTasks
+                  : (waitingCount === 0 && (lead.active_tasks ?? 0) > 0 ? lead.active_tasks : 0);
+                const leadPaused = lead.paused_at != null;
+                return { runningDisplay, waitingCount, leadPaused };
+              };
+
+              const hasActiveOrWaitingLead = activeLeads.some((lead) => {
+                const stats = leadStats(lead);
+                return stats.runningDisplay > 0 || stats.waitingCount > 0;
+              });
+              const expanded = Object.hasOwn(expandedOverrides, agent.id)
+                ? Boolean(expandedOverrides[agent.id])
+                : (isWithinAgent || hasActiveOrWaitingLead);
+              const activeIsDormant = matchedLeadId !== null && dormantLeads.some((l) => l.id === matchedLeadId);
+              const showDormant = activeIsDormant || Boolean(dormantOpenByAgent[agent.id]);
+              const sublistId = `v1-agent-leads-${inDrawer ? 'drawer' : 'rail'}-${agent.id}`;
+
+              const renderLeadRow = (lead: ProjectLeadBriefWithSignals, dormant: boolean) => {
+                const { runningDisplay, waitingCount, leadPaused } = leadStats(lead);
+                const isLeadActive = isWithinAgent && matchedLeadId === lead.id;
+                return (
+                  <li key={lead.id}>
+                    <Link
+                      to={smartLeadHref(location.pathname, agent.id, lead.id)}
+                      data-v1-nav-row="lead"
+                      data-lead-id={lead.id}
+                      data-lead-state={lead.state}
+                      aria-current={isLeadActive ? 'page' : undefined}
+                      onClick={() => setDrawerOpen(false)}
+                      title={lead.name}
+                      className={cn(
+                        'flex h-[26px] min-w-0 items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-[12.5px] leading-5 no-underline transition-[background-color,color] duration-[75ms]',
+                        dormant ? 'text-[var(--fg-tertiary)]' : 'text-[var(--fg-secondary)]',
+                        'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+                        'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1.5 flex-none rounded-full',
+                          leadPaused
+                            ? 'bg-[var(--state-waiting)]'
+                            : runningDisplay > 0
+                              ? 'bg-[var(--state-running)]'
+                              : waitingCount > 0
+                                ? 'bg-[var(--state-waiting)]'
+                                : dormant
+                                  ? 'bg-[var(--fg-faint)] opacity-55'
+                                  : 'bg-[var(--fg-faint)]',
+                        )}
+                      />
+                      <span className={cn('min-w-0 flex-1 truncate', leadPaused && 'text-[var(--fg-tertiary)]')}>
+                        {lead.name}
+                      </span>
+                      {leadPaused ? (
+                        <Pause
+                          className="size-2.5 flex-none text-[var(--state-waiting)]"
+                          strokeWidth={1.75}
+                          aria-label={t('v1.shell.leadPausedTitle')}
+                        />
+                      ) : null}
+                      {runningDisplay > 0 ? (
+                        <span
+                          title={t('v1.shell.leadRunningTitle', { count: runningDisplay })}
+                          className="flex-none font-mono text-[10.5px] leading-none font-medium text-[var(--state-running)] tabular-nums"
+                        >
+                          {runningDisplay}
+                        </span>
+                      ) : null}
+                      {waitingCount > 0 ? (
+                        <span
+                          title={t('v1.shell.leadWaitingTitle', { count: waitingCount })}
+                          className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums"
+                        >
+                          {waitingCount}
+                        </span>
+                      ) : null}
+                    </Link>
+                  </li>
+                );
+              };
+
+              return (
+                <div
+                  key={agent.id}
+                  data-v1-agent-group={agent.id}
+                  data-agent-tree="nested"
+                  data-expanded={expanded ? 'true' : 'false'}
+                  className="flex flex-col"
+                >
+                  <div
+                    className={cn(
+                      'flex h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
+                      isParentExactCurrent
+                        ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+                        : isWithinAgent
+                          ? 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
+                          : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      data-v1-tree-toggle={agent.id}
+                      aria-expanded={expanded}
+                      aria-controls={sublistId}
+                      aria-label={
+                        expanded
+                          ? t('v1.shell.collapseAgentLeads', { name: agent.name })
+                          : t('v1.shell.expandAgentLeads', { name: agent.name })
+                      }
+                      onClick={() => toggleAgentExpanded(agent.id, expanded)}
+                      className="ml-0.5 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                    >
+                      {expanded ? (
+                        <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                    </button>
+                    <Link
+                      to={target}
+                      data-v1-nav-row="agent"
+                      data-agent-tree="nested"
+                      aria-current={isParentExactCurrent ? 'page' : undefined}
+                      onClick={() => setDrawerOpen(false)}
+                      title={agent.name}
+                      className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2.5 pl-0.5 text-[13px] leading-5 text-inherit no-underline"
+                    >
+                      <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
+                      <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
+                        {agent.name}
+                      </span>
+                      {paused ? (
+                        <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
+                      ) : null}
+                      {!expanded && agent.moving > 0 ? (
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
+                        />
+                      ) : null}
+                      {!expanded && agent.waiting > 0 ? (
+                        <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
+                          {agent.waiting}
+                        </span>
+                      ) : null}
+                    </Link>
+                  </div>
+
+                  {expanded ? (
+                    <ul
+                      id={sublistId}
+                      role="list"
+                      data-slot="v1-agent-subleads"
+                      aria-label={t('v1.shell.subLeadsAria', { name: agent.name })}
+                      className="mt-0.5 mb-1 ml-[12px] flex flex-col gap-0.5 border-l border-[var(--border-subtle)] pl-2.5"
+                    >
+                      {activeLeads.map((lead) => renderLeadRow(lead, false))}
+                      {dormantLeads.length > 0 ? (
+                        <li className="flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            data-v1-dormant-toggle={agent.id}
+                            aria-expanded={showDormant}
+                            aria-label={t('v1.shell.dormantLeadsToggleAria')}
+                            onClick={() => toggleDormantLeads(agent.id, showDormant)}
+                            className="flex h-[24px] w-full cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-left text-[11px] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]"
+                          >
+                            {showDormant ? (
+                              <ChevronDown className="size-2.5 flex-none" strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="size-2.5 flex-none" strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                            <span className="tabular-nums">
+                              {t('v1.shell.dormantLeadsCount', { count: dormantLeads.length })}
+                            </span>
+                          </button>
+                          {showDormant ? (
+                            <ul role="list" className="flex flex-col gap-0.5">
+                              {dormantLeads.map((lead) => renderLeadRow(lead, true))}
+                            </ul>
+                          ) : null}
+                        </li>
+                      ) : null}
+                    </ul>
                   ) : null}
-                </Link>
+                </div>
               );
             })
           ) : projects ? (

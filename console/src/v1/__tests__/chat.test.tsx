@@ -289,3 +289,66 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
   await waitFor(() => expect(window.location.hash).toContain('lead=lead-infra'));
   expect(leadTab).toHaveAttribute('aria-selected', 'true');
 });
+
+test('Agent Chat renders Wave 2E sub-lead paused badge/banner and circuit breaker notice', async () => {
+  const pausedLead = {
+    id: 'lead-paused',
+    project_id: 'p-ty',
+    name: '告警值守',
+    charter: '值守监控',
+    state: 'active',
+    paused_at: '2026-12-08T09:00:00Z',
+    pause_epoch: 2,
+    pinned: true,
+    dormant_after_days: null,
+    effective_dormant_days: 7,
+    placement_mode: 'host',
+    placement_machines: [],
+    offline_policy: 'queue',
+    local_access: 'readonly',
+    default_source_id: null,
+    default_machine_id: null,
+    router_account: null,
+    router_tier: null,
+    grants_override: null,
+    wiki_prefixes: [],
+    sort_order: 0,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    last_active_at: NOW_ISO,
+    dormant_at: null,
+    retired_at: null,
+    retire_reason: null,
+    active_tasks: 0,
+    running_tasks: 0,
+    open_decisions: 0,
+    pending_messages: 0,
+    host_machine_uid: null,
+    error: 'BREAKER_OPEN: consecutive failures',
+  };
+
+  open(
+    '#/v1/agents/p-ty/chat?lead=lead-paused',
+    baseMocks(
+      {
+        id: 'p-ty',
+        name: 'ty',
+        sources: [],
+        logins: [],
+        login_mode: 'all',
+        machines: [],
+        spawn_machines: false,
+        moving: 0,
+        waiting: 0,
+        active_leads: 1,
+        leads: [{ id: 'lead-paused', name: '告警值守', state: 'active', placement_mode: 'host', active_tasks: 0 }],
+      },
+      [pausedLead],
+      [],
+    ),
+  );
+
+  const pausedBanner = await screen.findByText(/分管「告警值守」当前已暂停/);
+  expect(pausedBanner).toBeInTheDocument();
+  expect(await screen.findByText('熔断保护')).toBeInTheDocument();
+});

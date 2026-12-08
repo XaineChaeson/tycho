@@ -293,3 +293,44 @@ test('delivery detail exposes artifact preview link and supports rework with opt
     body: { note: '补充第 3 节图表来源', revision: 3 },
   }));
 });
+
+test('outbox unknown indeterminate state displays anti-duplicate-send guard, breaker_open tag, and channel/tier metadata', async () => {
+  open('#/v1/inbox?filter=outbox', (call) => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a-1', '集群团队')] };
+    if (call.path === '/api/approvals') return { approvals: [] };
+    if (call.path === '/api/tasks?top=1') return { tasks: [], children: [] };
+    if (call.path === '/api/messages/unassigned') return { messages: [] };
+    if (call.path === '/api/overview') {
+      return {
+        counts: { waiting: 0, moving: 0, ready: 0 },
+        approvals: [],
+        moving: [],
+        recent: [],
+        outbox: {
+          pending: 0,
+          given_up: 1,
+          failures: [{
+            id: 'ob-breaker-unknown',
+            channel: 'wecom',
+            kind: 'breaker_open',
+            tries: 2,
+            payload_json: JSON.stringify({ title: '集群告警熔断触发', delivery_tier: 'interrupt' }),
+            error: 'transport indeterminate timeout',
+            created_at: '2026-12-08T01:10:00Z',
+          }],
+        },
+        state: { dispatch: {}, router: { state: 'idle' } },
+      };
+    }
+    return undefined;
+  });
+
+  expect(await screen.findAllByText('未确认 · 防重发')).toHaveLength(2);
+  expect(screen.getAllByText('熔断告警').length).toBeGreaterThanOrEqual(2);
+  expect(document.querySelector('[data-slot="v1-outbox-unknown-guard"]')).not.toBeNull();
+  expect(screen.getByText('wecom')).toBeInTheDocument();
+  expect(screen.getByText('即时中断')).toBeInTheDocument();
+  expect(screen.getByText('2')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '重新发送' })).toBeNull();
+  expect(screen.getByRole('button', { name: '二次强制补发' })).toBeInTheDocument();
+});

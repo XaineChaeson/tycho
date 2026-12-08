@@ -18,6 +18,7 @@ import { activeProjects, archivedProjectIds } from '@/lib/projects';
 import { accountsQuery, overviewQuery, projectsQuery, settingsQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { isUncertainDelivery } from '../inbox/inbox-model.ts';
 import { V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
 import { useV1MobileNav } from '../shell.tsx';
@@ -197,6 +198,13 @@ export default function V1DispatchPage() {
       (a) => a.credential === 'missing' || a.credential === 'rejected' || a.status?.rejected === true,
     ).length;
     const reloginQuota = (quotaPage?.logins ?? []).filter((l) => l.status?.rejected === true).length;
+    const pausedAgents = shownAgents.filter((a) => a.paused_at != null).length;
+    const outboxFailures = overview?.outbox?.failures ?? overview?.state?.outbox?.failures ?? [];
+    const outboxUnknown = outboxFailures.filter((item) => isUncertainDelivery(item.error)).length;
+    const outboxGivenUp = Math.max(
+      outboxFailures.length,
+      overview?.outbox?.given_up ?? service?.outbox?.given_up ?? 0,
+    );
 
     return {
       running,
@@ -208,12 +216,15 @@ export default function V1DispatchPage() {
       activeRuns: running,
       reloginAccounts: Math.max(reloginAcc, reloginQuota),
       paused: Boolean(service?.dispatch?.paused),
+      pausedAgents,
       degraded: Boolean(service?.dispatch?.degraded),
       needsVerification,
+      outboxUnknown,
+      outboxGivenUp,
       offlineMachines,
       launchingRuns: service?.launching_runs?.length ?? 0,
     };
-  }, [accountsPage, allTasks, quotaPage?.logins, service]);
+  }, [accountsPage, allTasks, overview?.outbox, overview?.state?.outbox, quotaPage?.logins, service, shownAgents]);
 
   const executorOptions = useMemo(() => {
     const set = new Set<string>();
