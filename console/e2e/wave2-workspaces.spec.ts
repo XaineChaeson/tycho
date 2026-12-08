@@ -104,7 +104,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
       await page.keyboard.press('Escape');
       await expect(sheet).toHaveCount(0);
       await expect(receipt).toBeFocused();
-      for (const label of ['线程', '文件与产物', '记忆', '设置', '对话']) {
+      for (const label of ['线程', '定时', '文件', '记忆', '设置', '对话']) {
         const tab = page.locator('[data-v1-agent-tab]').getByText(label, { exact: true });
         await tab.scrollIntoViewIfNeeded();
         await insideViewport(tab);

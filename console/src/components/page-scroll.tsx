@@ -156,6 +156,7 @@ function watchScroll(box: HTMLElement, content: HTMLElement, opensAtEnd: boolean
   const changes = new MutationObserver(() => { towardEnd = null; });
   changes.observe(content, { childList: true, characterData: true, attributes: true, subtree: true });
   if (opensAtEnd) writeEnd(generation);
+  else if (box.scrollTop !== 0) box.scrollTop = 0;
   prompt(null);
   return {
     jump,

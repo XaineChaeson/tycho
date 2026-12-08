@@ -696,7 +696,7 @@ function Detail({
         ) : (
           /* Live Stream Tab */
           <div className="flex min-h-0 flex-1 flex-col overflow-clip">
-            <PageScroll key={activeRun?.id ?? taskId} follow={!!activeRun} opens={activeRun?.state === 'ended' ? 'head' : 'latest'}
+            <PageScroll resetKey={activeRun?.id ?? taskId} follow={!!activeRun} opens={activeRun?.state === 'ended' ? 'head' : 'latest'}
               output={events.length} className="[scrollbar-gutter:stable]" contentClassName="flex flex-col gap-5 p-5">
               {task ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">

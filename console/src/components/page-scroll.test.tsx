@@ -77,7 +77,7 @@ test('a scroll event alone cannot unlock, and a segment change invalidates callb
 
 test('a live run ending preserves its own reading lock, while an already finished run opens at its head', () => {
   const panel = (id: string, ended: boolean, count: number) => (
-    <PageScroll key={id} follow resetKey={id} opens={ended ? 'head' : 'latest'} output={count}>{count}</PageScroll>
+    <PageScroll follow resetKey={id} opens={ended ? 'head' : 'latest'} output={count}>{count}</PageScroll>
   );
   const { container, rerender } = render(panel('active', false, 1));
   fireEvent.keyDown(container.querySelector('[data-scroll]')!, { key: 'Home' });
