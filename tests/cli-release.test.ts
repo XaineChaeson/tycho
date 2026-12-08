@@ -21,6 +21,7 @@
 // cannot be read while the service runs. It signs in exactly as the real service does, so
 // the check walks the same path (B1). Everything that can be produced with the real
 // service is in cli-release-live.test.ts.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -253,59 +254,61 @@ test('控制台资源取自页面上指向本站的地址，别的都跳过', ()
 const PEEK = { known: true, version: 7, routers: [] } as const;
 const LEDGER = { before: PEEK, now: PEEK };
 
-test('回退判定：候选服务停了、没有负责人驱动者残留、账本版本没变，才可以回退', () => {
+test('回退判定：候选服务停了、没有负责人驱动者残留、账本版本没变，才可以回退', (t) => {
+  const dataDir = tempDir(t);
+  openLedger(join(dataDir, 'ledger.db')).close();
   assert.deepEqual(
-    rollbackDecision({ previous: '1.0.0', candidate: { running: false, pid: 42 }, driver: null, ledger: LEDGER }),
+    rollbackDecision({ previous: '1.0.0', candidate: { running: false, pid: 42 }, driver: null, ledger: LEDGER }, dataDir),
     { go: true },
   );
 });
 
-test('回退判定：候选服务还在跑，就不回退', () => {
-  const decision = rollbackDecision({ previous: '1.0.0', candidate: { running: true, pid: 42 }, driver: null, ledger: LEDGER });
+test('回退判定：候选服务还在跑，就不回退', (t) => {
+  const decision = rollbackDecision({ previous: '1.0.0', candidate: { running: true, pid: 42 }, driver: null, ledger: LEDGER }, tempDir(t));
   assert.equal(decision.go, false);
   assert.match((decision as { why: string }).why, /候选服务（进程 42）没有停下来/);
 });
 
-test('回退判定：按标记找到的负责人进程还在跑，就不回退——账本里的 pid 为 null 不算停', () => {
+test('回退判定：按标记找到的负责人进程还在跑，就不回退——账本里的 pid 为 null 不算停', (t) => {
   const decision = rollbackDecision({
     previous: '1.0.0',
     candidate: { running: false, pid: null },
     driver: { marker: 'aaaa-bbbb', pids: [77, 78] },
     ledger: LEDGER,
-  });
+  }, tempDir(t));
   assert.equal(decision.go, false);
   assert.match((decision as { why: string }).why, /负责人驱动者还有进程在跑（标记 aaaa-bbbb，pid 77、78）/);
 });
 
-test('回退判定：账本版本变了，就不回退——旧版程序可能打不开它', () => {
+test('回退判定：账本版本变了，就不回退——旧版程序可能打不开它', (t) => {
   const decision = rollbackDecision({
     previous: '1.0.0',
     candidate: { running: false, pid: null },
     driver: null,
     ledger: { before: PEEK, now: { known: true, version: 8, routers: [] } },
-  });
+  }, tempDir(t));
   assert.equal(decision.go, false);
   assert.match((decision as { why: string }).why, /账本已经从版本 7 变成 8/);
 });
 
-test('回退判定：账本读不出来时按未知处理，不回退', () => {
+test('回退判定：账本读不出来时按未知处理，不回退', (t) => {
   const decision = rollbackDecision({
     previous: '1.0.0',
     candidate: { running: false, pid: null },
     driver: null,
     ledger: { before: PEEK, now: { known: false, error: 'database is locked' } },
-  });
+  }, tempDir(t));
   assert.equal(decision.go, false);
   assert.match((decision as { why: string }).why, /读不出账本现在的样子（database is locked）/);
 });
 
-test('回退判定：第一次安装没有上一版可退', () => {
+test('回退判定：第一次安装没有上一版可退', (t) => {
   const decision = rollbackDecision({
     previous: null,
     candidate: { running: false, pid: null },
     driver: null,
     ledger: { before: { known: true, version: null, routers: [] }, now: { known: true, version: null, routers: [] } },
-  });
+  }, tempDir(t));
   assert.equal(decision.go, false);
   assert.match((decision as { why: string }).why, /第一次安装/);
 });

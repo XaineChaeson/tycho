@@ -10,14 +10,16 @@
 // Every service here is this repository's own, from a real release unpacked into the prefix.
 //
 // The service manager is the one thing stood in for (see cli-release-live-fixture.ts).
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
+import { exited } from './cli-helpers.ts';
 import { consoleSession } from '../cli/service-client.ts';
 import { openLedger } from '../service/ledger.ts';
 import { hostProcesses } from '../service/processes.ts';
@@ -94,6 +96,60 @@ test('候选期间写进账本的消息，回退后还在；决定和 Run 也一
   assert.equal(readReleaseResult(s.dataDir)!.rolled_back, true);
   await m.stopAll();
 });
+
+for (const previous of ['1.1.0', '1.2.0']) {
+  test(`候选核对失败后保留新写的冻结附件，并按上一版 ${previous} 的能力决定回退`, async (t) => {
+    const live = liveStage(t);
+    const { s, prefix } = live;
+    const version = '1.2.1';
+    assert.equal(await installVersion(live, previous, { automatic: false }), 0, s.text());
+    ownUnit(s, prefix);
+    const path = join(s.dataDir, 'ledger.db');
+    const ledger = openLedger(path);
+    const projectId = seedProject(ledger, '附件回退');
+    ledger.close();
+    await oldUp(t, prefix, s.dataDir);
+    const m = manager(t, live);
+    // Have the candidate commit through its own ledger, then fail the first health check.
+    const file = { name: 'evidence.txt', encoding: 'utf8', text: '本轮新写入的证据' };
+    const upgrading = installVersion(live, version, { mutate(root) {
+      const entry = join(root, 'service', 'main.ts');
+      const before = readFileSync(entry, 'utf8');
+      const after = before.replace('ledger.listActiveRuns();', `
+        const task = ledger.createTask({ projectId: ${JSON.stringify(projectId)}, title: '附件', goal: '保留' }, { actor: 'console' });
+        ledger.queueTask(task.id, { actor: 'console' });
+        ledger.createRun(task.id, { machine: ledger.getMachine('h1'), login: ledger.getMachineLogin('h1', 'claude'),
+          expectedRevision: 1, snapshot: ${JSON.stringify({ ...LOGIN.snapshot, project_files: [file] })} }, { actor: 'console' });
+        throw new Error('fixture health failure');`);
+      assert.notEqual(after, before);
+      writeFileSync(entry, after);
+    } });
+    assert.ok(await m.serve(), m.said());
+    const compatible = previous === '1.2.0';
+    const restored = compatible ? await m.serve() : null;
+    if (compatible) assert.ok(restored, m.said());
+    assert.equal(await upgrading, 1, s.text());
+    assert.match(s.text(), /fixture health failure/);
+    assert.equal(m.starts(), compatible ? 2 : 1);
+    assert.equal(currentOf(prefix), compatible ? previous : version);
+    assert.equal(readReleaseResult(s.dataDir)!.rolled_back, compatible);
+    if (!compatible) assert.match(s.text(), /snapshot-objects.*升级前.*备份/);
+
+    if (restored) {
+      const gone = exited(restored);
+      restored.kill();
+      await gone;
+    }
+    const after = openLedger(path, { readOnly: true });
+    try {
+      const [task] = after.listTasks({ projectId });
+      const [run] = after.listRuns(task!.id);
+      const [ref] = JSON.parse(run!.snapshot_json).project_files;
+      assert.deepEqual(readFileSync(join(s.dataDir, 'snapshot-objects', ref.object_sha256), 'utf8'), file.text);
+      assert.deepEqual(after.readRunSnapshot(run!).project_files, [file]);
+    } finally { after.close(); }
+  });
+}
 
 // Every Router context the ledger says may still run is cleared by the service at its stop and
 // its start (docs/design/project-sessions.md §3), a closed one included: what is left of a driver

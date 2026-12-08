@@ -4,7 +4,11 @@
 // serves, and a window in which the same process has to go on answering. The gateway,
 // the machines and a channel nobody configured are not asked about: a release that
 // need not fail because they are unavailable; unfinished recovery is still unverified.
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { openStoppedLedger } from '../service/db.ts';
+import { compareVersions, versionOf } from '../shared/version.ts';
 import { incompleteReleaseLine } from '../shared/labels.ts';
 import type { LedgerPeek } from '../service/ledger-peek.ts';
 import type { ReleaseFacts, Running, StartFailure } from './service-client.ts';
@@ -178,7 +182,7 @@ type Rollback = { go: true } | { go: false; why: string };
 // Only for a release the program itself can take back. The ledger is the reason for
 // every condition: the old program may not be able to open what the new one wrote, and
 // two writers on one ledger is the thing the whole design keeps out.
-export function rollbackDecision({ previous, candidate, driver, ledger }: RollbackFacts): Rollback {
+export function rollbackDecision({ previous, candidate, driver, ledger }: RollbackFacts, dataDir: string): Rollback {
   if (previous === null) return { go: false, why: '这是第一次安装，没有上一版可退' };
   if (candidate.running) {
     return { go: false, why: `候选服务${candidate.pid === null ? '' : `（进程 ${candidate.pid}）`}没有停下来：它可能还在写账本，不能换成旧版程序` };
@@ -195,6 +199,23 @@ export function rollbackDecision({ previous, candidate, driver, ledger }: Rollba
   }
   if (driver !== null) {
     return { go: false, why: `负责人驱动者还有进程在跑（标记 ${driver.marker}，pid ${driver.pids.join('、')}）：它可能还在写账本，停掉它之后再上线` };
+  }
+  // Schema 68 spans both inline-only Hosts and Hosts that can read and back up object references.
+  if (versionOf(previous) !== previous || compareVersions(previous, '1.2.0') < 0) {
+    try {
+      const path = join(dataDir, 'ledger.db');
+      if (ledger.now.version === null && !statSync(path, { throwIfNoEntry: false })) return { go: true };
+      const db = openStoppedLedger(path);
+      try {
+        const ref = db.prepare(`SELECT 1 FROM run, json_each(snapshot_json, '$.project_files') AS file
+          WHERE json_type(snapshot_json, '$.project_files') = 'array'
+          AND CASE WHEN file.type = 'object' THEN json_type(file.value, '$.object_sha256') IS NOT NULL END
+          LIMIT 1`).get();
+        if (ref) return { go: false, why: `账本引用了 snapshot-objects/ 中的冻结附件，${previous} 无法读取或备份。请保留当前版本，或停服并恢复与旧版配套的升级前完整备份` };
+      } finally { db.close(); }
+    } catch (err) {
+      return { go: false, why: `无法核实账本中的冻结附件引用（${(err as Error).message}），请保留当前版本或恢复升级前完整备份` };
+    }
   }
   return { go: true };
 }

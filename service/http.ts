@@ -4989,11 +4989,11 @@ export function createHttp(options: HttpOptions) {
       if (error instanceof HttpError && error.status === 400) throw error;
       throw new HttpError(400, '无法读取中断请求正文');
     });
-    const projectId = typeof body.project_id === 'string' && body.project_id !== '' ? body.project_id : undefined;
-    const hasLeadParam = Object.hasOwn(body, 'lead_id');
-    const leadId = hasLeadParam
-      ? (typeof body.lead_id === 'string' && body.lead_id !== '' ? body.lead_id : null)
-      : undefined;
+    const { project_id: projectId, lead_id: leadId } = body;
+    const validId = (id: unknown): id is string => typeof id === 'string' && id.trim() !== '';
+    if (Object.keys(body).some(key => key !== 'project_id' && key !== 'lead_id')) throw new HttpError(400, '中断请求含有未知字段');
+    if (projectId !== undefined && !validId(projectId)) throw new HttpError(400, 'project_id 须为非空字符串');
+    if (leadId !== undefined && (projectId === undefined || (leadId !== null && !validId(leadId)))) throw new HttpError(400, '指定分管须提供项目，lead_id 须为非空字符串或 null');
     const { projects } = session.status();
     const turns = projects.filter((each) =>
       each.turn !== null

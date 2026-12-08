@@ -13,6 +13,8 @@ on:
       - 'AGENTS.md'
       - 'docs/**'
       - 'console/src/**'
+      - 'console/index.html'
+      - 'console/public/**'
       - 'console/vite.config.ts'
       - 'service/settings.ts'
       - 'cli/main.ts'
