@@ -258,19 +258,6 @@ export function extractProjectFileIds(text: string | null | undefined): string[]
   return ids;
 }
 
-export function formatTaskProjectFilesScope(
-  scope: string | undefined,
-  files: readonly { id: string; name: string }[],
-): string | undefined {
-  if (files.length === 0) return scope;
-  const block = [
-    '[项目参考文件]',
-    ...files.map((file) => `- ${file.name} (tycho-file://${file.id})`),
-  ].join('\n');
-  const base = scope?.trim();
-  return base ? `${base}\n\n${block}` : block;
-}
-
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 function safeSnapshotFileName(rawName: string, fallbackId: string): string {
@@ -945,7 +932,7 @@ function renderFollowup(snapshot: Snapshot, pending: readonly string[]): string 
   return `${parts.join('\n')}\n`;
 }
 
-function roundPrompt(snapshot: Snapshot): string {
+export function roundPrompt(snapshot: Snapshot): string {
   if (!snapshot.session_ref) {
     return `请先读 ${MATERIALS_PLACEHOLDER}/brief.md，按其中要求完成任务，并在最后一条消息末尾写回执（如需回传文件放 ${ARTIFACTS_PLACEHOLDER}/）。`;
   }

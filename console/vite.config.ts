@@ -2,9 +2,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { defineConfig } from 'vitest/config';
 import { bakedVersion } from './src/build-version.ts';
 
+const pdfjsVersion = (JSON.parse(readFileSync(new URL('./node_modules/pdfjs-dist/package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const pdfjsAssets = 'assets/pdfjs-' + pdfjsVersion;
 const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
 
 // The version the side column shows, baked in and fetched from nowhere.
@@ -16,8 +19,12 @@ const service = process.env.TYCHO_URL ?? 'http://127.0.0.1:8787';
 
 export default defineConfig({
   base: process.env.TYCHO_CONSOLE_BASE ?? '/',
-  plugins: [react(), tailwindcss()],
-  define: { __TYCHO_VERSION__: JSON.stringify(version) },
+  plugins: [react(), tailwindcss(), viteStaticCopy({
+    targets: ['cmaps', 'standard_fonts', 'iccs', 'wasm', 'LICENSE'].map(name => ({
+      src: 'node_modules/pdfjs-dist/' + name, dest: pdfjsAssets, rename: { stripBase: 2 },
+    })),
+  })],
+  define: { __TYCHO_VERSION__: JSON.stringify(version), __PDFJS_ASSETS__: JSON.stringify(pdfjsAssets + '/') },
   resolve: {
     alias: { '@shared': at('../shared'), '@': at('./src') },
   },

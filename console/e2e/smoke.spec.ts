@@ -78,7 +78,7 @@ test.beforeAll(async ({ playwright }) => {
     if (message.type() === 'error') {
       const text = message.text();
       if (expectingParkConflict && /status of 409 \(Conflict\)/.test(text)) return;
-      problems.push(text);
+      problems.push(`${message.location().url} ${text}`);
     }
   });
   page.on('pageerror', (error) => problems.push(String(error)));
@@ -135,6 +135,7 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
   const redirects: readonly [string, RegExp][] = [
     ['/v1', /#\/dispatch$/],
     ['/v1/compute?tab=machines', /#\/compute\?tab=machines$/],
+    [`/#/agents/${stage.demo.tyAgentId}/unlisted/nested?lead=${stage.demo.tyFrontendLeadId}`, new RegExp(`#/agents/${stage.demo.tyAgentId}/chat\\?lead=${stage.demo.tyFrontendLeadId}$`)],
     ['/#/v1/inbox', /#\/inbox$/],
     [`/#/v1/projects/${stage.demo.tyAgentId}/work?lead=${stage.demo.tyFrontendLeadId}`, new RegExp(`#/agents/${stage.demo.tyAgentId}/work\\?lead=${stage.demo.tyFrontendLeadId}$`)],
     [`/#/projects/${stage.project}`, new RegExp(`#/agents/${stage.project}/chat$`)],
@@ -145,13 +146,13 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     ['/#/decisions', /#\/inbox$/],
     ['/#/machines', /#\/compute\?tab=machines$/],
     ['/#/accounts', /#\/compute$/],
-    ['/#/usage', /#\/compute$/],
+    ['/#/usage', /#\/compute\?tab=usage$/],
     ['/#/inbound', /#\/system\/channels$/],
-    ['/#/skills', /#\/wiki$/],
+    ['/#/skills', /#\/skills$/],
     ['/#/roles', /#\/compute\?tab=slots$/],
     ['/#/settings/dispatch', /#\/compute\?tab=slots$/],
     ['/#/settings/quota.warnPercent', /#\/system\/settings\?setting=quota\.warnPercent$/],
-    ['/#/legacy', /#\/inbox$/],
+    ['/#/legacy', /#\/legacy$/],
   ];
 
   for (const [from, expected] of redirects) {
@@ -285,9 +286,43 @@ test('mobile viewport (375x700) fits every canonical Console v1.0.0 page with ze
   await menuBtn.click();
   const navDialog = page.locator('dialog[open]');
   await expect(navDialog).toBeVisible();
+  for (const [trigger, title] of [['命令面板', '搜索或跳转'], ['新建智能体', '新建智能体']] as const) {
+    const opener = navDialog.getByRole('button', { name: trigger, exact: true });
+    await opener.click();
+    const overlay = page.getByRole('dialog', { name: title, exact: true });
+    await expect(overlay).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  }
   await page.keyboard.press('Escape');
   await expect(navDialog).toHaveCount(0);
 
+  await page.setViewportSize(DESK);
+});
+
+test('390px Diff keeps the patch readable while picking a file and editing two lines', async () => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/#/agents/${stage.project}/work?task=${stage.reported}&tab=diff`);
+  const diff = page.locator('[data-slot="v1-diff-panel"]');
+  const picker = diff.getByRole('button', { name: '展开或折叠文件树' });
+  const stream = diff.locator('[data-slot="v1-diff-stream"]');
+  await expect(diff.getByRole('button', { name: '并排' })).toBeDisabled();
+  expect((await stream.boundingBox())!.width).toBeGreaterThan(350);
+  await picker.click();
+  const sheet = diff.getByRole('dialog', { name: '过滤变更文件' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: /layout.ts/ }).click();
+  await expect(sheet).toBeHidden();
+  await expect(picker).toBeFocused();
+  const firstLine = stream.getByRole('button', { name: '为第 1 行添加批注' });
+  await firstLine.click();
+  await stream.getByRole('textbox').fill('保留网格基线');
+  await stream.getByRole('button', { name: '为第 2 行添加批注' }).click();
+  await expect(stream.getByRole('textbox')).toHaveValue('');
+  await firstLine.click();
+  await expect(stream.getByRole('textbox')).toHaveValue('保留网格基线');
+  await expect(stream.getByRole('button', { name: 'src/layout.ts' })).toHaveAttribute('aria-expanded', 'true');
   await page.setViewportSize(DESK);
 });
 

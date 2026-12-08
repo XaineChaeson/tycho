@@ -142,6 +142,8 @@ export interface ProjectFileCatalogItem {
 }
 
 export interface ProjectFileCatalogResponse {
+  total?: number;
+  counts?: Record<import('@shared/file-catalog.ts').FilesCategoryTab, number>;
   items: ProjectFileCatalogItem[];
   next_cursor: string | null;
 }

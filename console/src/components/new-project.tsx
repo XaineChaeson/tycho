@@ -105,11 +105,15 @@ export function NewProjectDialog({
   title,
   description,
   onCreated,
+  container,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title?: string;
   description?: string;
+  container?: HTMLElement | null;
+  onCloseAutoFocus?: (event: Event) => void;
   onCreated?: (project: Project) => void;
 }) {
   const { t } = useI18n();
@@ -118,7 +122,7 @@ export function NewProjectDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open ? (
-        <DialogContent title={title ?? t('nav.newProject')} description={description ?? t('proj.new.description')}>
+        <DialogContent container={container} onCloseAutoFocus={onCloseAutoFocus} title={title ?? t('nav.newProject')} description={description ?? t('proj.new.description')}>
           <NewProjectForm
             onMade={(project) => {
               void client.invalidateQueries({ queryKey: projectsQuery.queryKey });

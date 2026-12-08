@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { FolderPlus, Gauge, GitBranch, Settings, Sparkles } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
@@ -70,15 +70,27 @@ function altDigitIndex(event: KeyboardEvent): number | null {
   return null;
 }
 
-export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; onOpenChange: (open: boolean) => void; onNewProject: () => void }) {
+export interface PaletteTarget { path: string; label: string }
+
+export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onDismiss, container }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onNewProject: () => void;
+  recent: readonly PaletteTarget[];
+  onVisit: (target: PaletteTarget) => void;
+  onDismiss: () => void;
+  container?: HTMLElement | null;
+}) {
+  const picked = useRef(false);
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { data: projects } = useQuery({ ...projectsQuery, enabled: open });
+  const [search, setSearch] = useState('');
+  const searching = search.trim() !== '';
+  const { data: projects } = useQuery({ ...projectsQuery, enabled: open && searching });
   const shown = activeProjects(projects ?? []);
   const { data: listing } = useQuery({ ...tasksQuery, enabled: open });
-  const { data: skills } = useQuery({ ...skillsQuery, enabled: open, retry: false });
-  const { data: configuration } = useQuery({ ...settingsQuery, enabled: open, refetchInterval: false });
-  const [search, setSearch] = useState('');
+  const { data: skills } = useQuery({ ...skillsQuery, enabled: open && searching, retry: false });
+  const { data: configuration } = useQuery({ ...settingsQuery, enabled: open && searching, refetchInterval: false });
   const [frozenTaskIds, setFrozenTaskIds] = useState<string[] | null>(null);
   const [frozenChildIds, setFrozenChildIds] = useState<string[] | null>(null);
 
@@ -148,12 +160,14 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
       const target = quickJumpTasks[digit - 1];
       if (!target) return;
       event.preventDefault();
+      picked.current = true;
+      onVisit({ path: `/dispatch?task=${encodeURIComponent(target.id)}`, label: target.title });
       onOpenChange(false);
       void navigate(`/dispatch?task=${encodeURIComponent(target.id)}`);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, search, quickJumpTasks, onOpenChange, navigate]);
+  }, [open, search, quickJumpTasks, onOpenChange, onVisit, navigate]);
 
   const skillItems = useMemo(() => {
     if (!skills) return [];
@@ -183,13 +197,24 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
     })));
   }, [shown, t]);
 
-  const go = (to: string) => () => { onOpenChange(false); void navigate(to); };
+  const visibleTasks = searching ? orderedTasks : quickJumpTasks.filter(task =>
+    !recent.some(item => item.path === `/dispatch?task=${encodeURIComponent(task.id)}`));
+  const go = (to: string, label: string) => () => {
+    picked.current = true;
+    onVisit({ path: to, label });
+    onOpenChange(false);
+    void navigate(to);
+  };
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Portal>
+      <DialogPrimitive.Portal container={container}>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-fade-in" />
         <DialogPrimitive.Content
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            if (!picked.current) onDismiss();
+          }}
           aria-describedby={undefined}
           className="fixed top-[14vh] left-1/2 z-50 w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-xl bg-raised shadow-dialog data-[state=open]:animate-fade-in"
         >
@@ -204,12 +229,27 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
             />
             <CommandList className="p-1">
               <CommandEmpty>{t('core.palette.empty')}</CommandEmpty>
-              {orderedTasks.length ? (
+              <CommandGroup heading={t('core.palette.actionsGroup')}>
+                <CommandItem value={t('core.palette.kwActionAccounts')} onSelect={go('/compute', t('core.palette.viewAccountsQuota'))}>
+                  <Gauge aria-hidden="true" />
+                  {t('core.palette.viewAccountsQuota')}
+                </CommandItem>
+                <CommandItem value={t('core.palette.kwActionNewProject')} onSelect={() => { picked.current = true; onOpenChange(false); onNewProject(); }}>
+                  <FolderPlus aria-hidden="true" />
+                  {t('v1.shell.newAgent')}
+                </CommandItem>
+              </CommandGroup>
+              {!searching && recent.length > 0 && <CommandGroup heading={t('core.palette.recentTargets')}>
+                {recent.map(item => <CommandItem key={item.path} value={item.path} onSelect={go(item.path, item.label)}>
+                  {item.label}
+                </CommandItem>)}
+              </CommandGroup>}
+              {visibleTasks.length ? (
                 <CommandGroup heading={t('nav.work')}>
-                  {orderedTasks.map((task) => {
+                  {visibleTasks.map((task) => {
                     const quickIndex = quickIndexById.get(task.id);
                     return (
-                      <CommandItem key={task.id} value={`${t('core.palette.kwWork')} ${task.title} ${task.id}`} onSelect={go(`/dispatch?task=${encodeURIComponent(task.id)}`)}>
+                      <CommandItem key={task.id} value={`${t('core.palette.kwWork')} ${task.title} ${task.id}`} onSelect={go(`/dispatch?task=${encodeURIComponent(task.id)}`, task.title)}>
                         <StatusDot state={task.summary?.dot ?? task.state} />
                         <span className="min-w-0 flex-1 truncate">{task.title}</span>
                         <span className="max-w-[38%] flex-none truncate text-xs text-faint">{taskLine(task)}</span>
@@ -227,10 +267,10 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   })}
                 </CommandGroup>
               ) : null}
-              {orderedChildren.length ? (
+              {searching && orderedChildren.length ? (
                 <CommandGroup heading={t('core.palette.subtasksGroup')}>
                   {orderedChildren.map(({ task, parentTitle }) => (
-                    <CommandItem key={task.id} value={`${t('core.palette.kwSubtask')} ${task.title} ${parentTitle} ${task.id}`} onSelect={go(`/dispatch?task=${encodeURIComponent(task.id)}`)}>
+                    <CommandItem key={task.id} value={`${t('core.palette.kwSubtask')} ${task.title} ${parentTitle} ${task.id}`} onSelect={go(`/dispatch?task=${encodeURIComponent(task.id)}`, task.title)}>
                       <StatusDot state={task.summary?.dot ?? task.state} />
                       <span className="min-w-0 flex-1 truncate">{task.title}</span>
                       <span className="max-w-[40%] flex-none truncate text-xs text-faint">
@@ -240,10 +280,10 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   ))}
                 </CommandGroup>
               ) : null}
-              {shown.length ? (
+              {searching && shown.length ? (
                 <CommandGroup heading={t('v1.shell.sectionProjects')}>
                   {shown.map((project) => (
-                    <CommandItem key={project.id} value={`${t('core.palette.kwProject')} ${project.name} ${project.category ?? ''} ${project.id}`} onSelect={go(`/agents/${encodeURIComponent(project.id)}/chat`)}>
+                    <CommandItem key={project.id} value={`${t('core.palette.kwProject')} ${project.name} ${project.category ?? ''} ${project.id}`} onSelect={go(`/agents/${encodeURIComponent(project.id)}/chat`, project.name)}>
                       <span className="min-w-0 flex-1 truncate">{project.name}</span>
                       {project.category ? (
                         <span className="max-w-[28%] flex-none truncate rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">{project.category}</span>
@@ -253,13 +293,13 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   ))}
                 </CommandGroup>
               ) : null}
-              {leadItems.length ? (
+              {searching && leadItems.length ? (
                 <CommandGroup heading={t('core.palette.leadsGroup')}>
                   {leadItems.map((lead) => (
                     <CommandItem
                       key={lead.id}
                       value={lead.search}
-                      onSelect={go(`/agents/${encodeURIComponent(lead.projectId)}/chat?lead=${encodeURIComponent(lead.id)}`)}
+                      onSelect={go(`/agents/${encodeURIComponent(lead.projectId)}/chat?lead=${encodeURIComponent(lead.id)}`, lead.name)}
                     >
                       <GitBranch aria-hidden="true" className="text-primary" />
                       <span className="min-w-0 flex-1 truncate">{lead.name}</span>
@@ -276,26 +316,26 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   const label = t(titleKey);
                   const extra = to.startsWith('/work') ? ` ${t('core.palette.kwEndedWork')}` : '';
                   return (
-                    <CommandItem key={to} value={`${t('core.palette.kwPage')} ${label}${extra}`} onSelect={go(to)}><Icon aria-hidden="true" />{label}</CommandItem>
+                    <CommandItem key={to} value={`${t('core.palette.kwPage')} ${label}${extra}`} onSelect={go(to, label)}><Icon aria-hidden="true" />{label}</CommandItem>
                   );
                 })}
               </CommandGroup>
               {search.trim() && configuration?.settings?.length ? (
                 <CommandGroup heading={t('v1b3.system.tabSettings')}>
                   {configuration.settings.filter((setting) => setting.visibility !== 'internal').map((setting) => (
-                    <CommandItem key={setting.key} value={`${setting.key} ${setting.title} ${setting.help}`} onSelect={go(`/system/settings?setting=${encodeURIComponent(setting.key)}`)}>
+                    <CommandItem key={setting.key} value={`${setting.key} ${setting.title} ${setting.help}`} onSelect={go(`/system/settings?setting=${encodeURIComponent(setting.key)}`, setting.title)}>
                       <Settings aria-hidden="true" />{setting.title}
                     </CommandItem>
                   ))}
                 </CommandGroup>
               ) : null}
-              {skillItems.length ? (
+              {searching && skillItems.length ? (
                 <CommandGroup heading={t('core.palette.skillsGroup')}>
                   {skillItems.map((item) => (
                     <CommandItem
                       key={item.id}
                       value={item.search}
-                      onSelect={go(`/wiki?skill=${encodeURIComponent(item.slug)}`)}
+                      onSelect={go(`/skills?skill=${encodeURIComponent(item.slug)}`, item.title)}
                     >
                       <Sparkles aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{item.title}</span>
@@ -304,16 +344,7 @@ export function Palette({ open, onOpenChange, onNewProject }: { open: boolean; o
                   ))}
                 </CommandGroup>
               ) : null}
-              <CommandGroup heading={t('core.palette.actionsGroup')}>
-                <CommandItem value={t('core.palette.kwActionAccounts')} onSelect={go('/compute')}>
-                  <Gauge aria-hidden="true" />
-                  {t('core.palette.viewAccountsQuota')}
-                </CommandItem>
-                <CommandItem value={t('core.palette.kwActionNewProject')} onSelect={() => { onOpenChange(false); onNewProject(); }}>
-                  <FolderPlus aria-hidden="true" />
-                  {t('nav.newProject')}
-                </CommandItem>
-              </CommandGroup>
+
             </CommandList>
           </Command>
         </DialogPrimitive.Content>

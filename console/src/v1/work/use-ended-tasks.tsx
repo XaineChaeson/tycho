@@ -8,10 +8,10 @@ import { V1Button } from '../primitives';
 
 type EndedPage = { works: Task[]; children: Task[]; next: string | null; total: number };
 
-export function useEndedTasks(project: string, lead: string, search: string, enabled: boolean) {
+export function useEndedTasks(project: string, lead: string, search: string, enabled: boolean, from?: number, to?: number) {
   const words = search.trim();
   const query = useInfiniteQuery({
-    queryKey: [PAGE, 'ended-tasks', project, lead, words],
+    queryKey: [PAGE, 'ended-tasks', project, lead, words, from, to],
     enabled,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
@@ -19,6 +19,8 @@ export function useEndedTasks(project: string, lead: string, search: string, ena
       if (project) params.set('project', project);
       if (lead) params.set('lead', lead);
       if (words) params.set('q', words);
+      if (Number.isFinite(from)) params.set('from', new Date(from!).toISOString());
+      if (Number.isFinite(to)) params.set('to', new Date(to!).toISOString());
       if (pageParam) params.set('after', pageParam);
       return api<EndedPage>(`/api/tasks/ended?${params}`, { signal });
     },
@@ -35,5 +37,5 @@ export function EndedPageStatus({ history }: { history: ReturnType<typeof useEnd
   if (query.error) return <p role="alert" className="p-2 text-xs">{messageOf(query.error)}</p>;
   if (query.isPending) return <p role="status" className="p-2 text-xs">{t('common.loading')}</p>;
   if (!query.hasNextPage) return null;
-  return <V1Button size="xs" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t('tsk.workList.loadMore')}</V1Button>;
+  return <V1Button className="self-start" size="xs" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t('tsk.workList.loadMore')}</V1Button>;
 }

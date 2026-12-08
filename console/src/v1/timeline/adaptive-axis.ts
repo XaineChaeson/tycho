@@ -357,13 +357,16 @@ export function buildAdaptiveAxis(input: {
   scale: TimelineScaleMode;
   pastSpans: readonly PastSpanInput[];
   futurePoints: readonly FuturePointInput[];
+  windowStartMs?: number;
+  windowEndMs?: number;
   maxBreaksPerSide?: number;
 }): AdaptiveAxisResult {
-  const { nowMs, range, scale } = input;
+  const { range, scale } = input;
   const maxBreaksPerSide = Math.min(MAX_BREAKS_PER_SIDE, Math.max(0, input.maxBreaksPerSide ?? MAX_BREAKS_PER_SIDE));
   const halfSpanMs = halfSpanForRange(range);
-  const windowStartMs = nowMs - halfSpanMs;
-  const windowEndMs = nowMs + halfSpanMs;
+  const windowStartMs = input.windowStartMs ?? input.nowMs - halfSpanMs;
+  const windowEndMs = input.windowEndMs ?? input.nowMs + halfSpanMs;
+  const nowMs = Math.max(windowStartMs, Math.min(input.nowMs, windowEndMs));
   const fullSpanMs = windowEndMs - windowStartMs;
 
   // Strictly clamp past spans to `[windowStartMs, nowMs]` so actual runs never cross NOW.
@@ -391,7 +394,7 @@ export function buildAdaptiveAxis(input: {
   const hasFuture = futureIntervals.length > 0;
 
   if (scale === 'linear') {
-    const nowX = 0.5;
+    const nowX = (nowMs - windowStartMs) / fullSpanMs;
     const segments: AxisSegment[] = [
       { side: 'past', kind: hasPast ? 'active' : 'idle', startMs: windowStartMs, endMs: nowMs, xStart: 0, xEnd: nowX },
       { side: 'future', kind: hasFuture ? 'active' : 'idle', startMs: nowMs, endMs: windowEndMs, xStart: nowX, xEnd: 1 },
@@ -441,7 +444,7 @@ export function buildAdaptiveAxis(input: {
 
   // Adaptive scale: dynamically split width around NOW so an empty half never inflates MGR > 60%
   // and active bands reliably occupy >= 35% of the axis.
-  const nowX = hasPast && hasFuture
+  const nowX = nowMs === windowStartMs ? 0 : nowMs === windowEndMs ? 1 : hasPast && hasFuture
     ? 0.56
     : hasPast && !hasFuture
       ? 0.76

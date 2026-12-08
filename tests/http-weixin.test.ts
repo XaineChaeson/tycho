@@ -107,3 +107,24 @@ test('POST /api/outbox/:id/force-resend delivers after an uncertain Weixin send 
   assert.equal(f.ledger.outbox.listGivenUp().length, 0);
   assert.equal(f.peek(`SELECT 1 FROM change WHERE action = 'outbox.force_resend'`).length, 1);
 });
+
+test('filtered confirmation changes only the named deliveries and rejects an absent or malformed scope', async t => {
+  const { f, send, get } = await consoleApp(t);
+  const otherProject = f.ledger.createProject({ name: '乙组' }, { actor: 'console' });
+  const rows = [f.projectId, f.projectId, otherProject].map(project_id => {
+    const row = f.ledger.outbox.enqueue('console', 'markdown', { project_id });
+    f.ledger.outbox.markUncertain(row.id, 'unknown');
+    return row;
+  });
+  const failures = ((await (await get('/api/overview')).json()) as { outbox: { failures: { id: string; project_id: string }[] } }).outbox.failures;
+  assert.equal(failures.find(r => r.id === rows[2]!.id)?.project_id, otherProject);
+  const path = '/api/outbox/confirm-all';
+  for (const body of [{}, { ids: null }, { ids: [rows[0]!.id, 4] }]) {
+    assert.equal((await send('POST', path, body)).status, 400);
+  }
+  assert.equal(f.ledger.outbox.listGivenUp().length, 3);
+  const ids = rows.slice(0, 2).map(row => row.id);
+  assert.deepEqual(await (await send('POST', path, { ids })).json(), { confirmed: 2 });
+  assert.deepEqual(await (await send('POST', path, { ids })).json(), { confirmed: 0 });
+  assert.deepEqual(f.ledger.outbox.listGivenUp().map(row => row.id), [rows[2]!.id]);
+});

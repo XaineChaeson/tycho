@@ -60,6 +60,7 @@ export interface ProjectKnowledgeAccess {
     page_count: number | null;
     resident: ContextWikiPage[];
     on_demand_pages: ContextWikiPage[];
+    deprecated_pages: ContextWikiPage[];
     on_demand: number | null;
     sync_error: boolean;
     push_error: boolean;

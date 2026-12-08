@@ -17,10 +17,18 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
-import { canContinueTaskState, isTaskInReview } from '@shared/task-semantics.ts';
+import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
+import { DispatchForm, QueuedInputCard } from './task-inputs';
+import { taskControls } from './task-presentation';
+import { TaskBrief } from './task-brief';
+import { RunDelivery } from './run-delivery';
+import { TaskFeedbackPanel } from '@/components/task-feedback';
+import { RunDiagnosticsButton } from '@/components/run-diagnostics';
+import { RunFactsCard } from '@/components/run-facts-card';
 import { Markdown } from '@/components/markdown';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
+import { DraftTextarea } from '@/components/draft-textarea';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -43,7 +51,7 @@ import { dispatchDiagnosticsQuery } from './queries.ts';
 import type { DispatchDiagnosticCandidate } from './types.ts';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
-type InspectorAction = 'interrupt' | 'resume' | 'accept' | 'hold';
+type InspectorAction = 'interrupt' | 'resume' | 'accept' | 'hold' | 'abandon';
 
 const BLOCKED_REASON_KEYS: Record<string, string> = {
   pinned_elsewhere: 'v1.dispatch.blocked.pinned_elsewhere',
@@ -203,7 +211,7 @@ function Detail({
 }: DetailProps) {
   const { locale, t } = useI18n();
   const client = useQueryClient();
-  const [localTab, setLocalTab] = useState<WorkInspectorTab | null>(null);
+
   const [params, setParams] = useSearchParams();
   const selectedRunId = params.get('run');
   function setSelectedRunId(runId: string | null) {
@@ -215,7 +223,18 @@ function Detail({
   const [pendingAction, setPendingAction] = useState<InspectorAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [followUp, setFollowUp] = useState('');
+  const draftKey = `tycho.task.draft.${taskId}`;
+  const [followUp, setFollowUp] = useState(() => {
+    try { return localStorage.getItem(draftKey) ?? ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    try {
+      if (followUp) localStorage.setItem(draftKey, followUp);
+      else localStorage.removeItem(draftKey);
+    } catch { /* Storage can be unavailable in private browsing. */ }
+  }, [draftKey, followUp]);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
 
@@ -228,8 +247,13 @@ function Detail({
   const outsideScope = candidate && ((projectId !== undefined && candidate.project_id !== projectId)
     || (leadId !== undefined && (candidate.lead_id ?? null) !== leadId));
   const task = outsideScope ? undefined : candidate;
-  const activeTab = tab ?? localTab ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
-  const selectTab = onTabChange ?? setLocalTab;
+  const urlTab = params.get('tab');
+  const activeTab = tab ?? (urlTab === 'diff' || urlTab === 'live' || urlTab === 'diag' ? urlTab : null) ?? (dispatch && task?.state === 'queued' ? 'diag' : 'live');
+  const selectTab = onTabChange ?? ((value: WorkInspectorTab) => {
+    const next = new URLSearchParams(params);
+    next.set('tab', value);
+    setParams(next, { replace: true });
+  });
 
   const diagQuery = useQuery({
     ...dispatchDiagnosticsQuery(taskId),
@@ -249,6 +273,7 @@ function Detail({
   const readSteps = !!activeRun && (activeTab === 'diff' || (activeTab === 'live' && stepsOpen));
   const streams = useRunStreams(readSteps ? runs : undefined, readSteps ? activeRun.id : null);
   const events = readSteps ? streams.events(activeRun.id) : [];
+  const streamProblem = readSteps ? streams.history(activeRun.id) || streams.status : null;
   const site = useMemo(() => projectSite(events, activeRun?.state === 'ended'), [events, activeRun?.state]);
   const [quote, setQuote] = useState('');
   const streamBox = useRef<HTMLDivElement>(null);
@@ -325,6 +350,10 @@ function Detail({
 
   const dialogSpec = (() => {
     if (!task || !pendingAction) return null;
+    if (pendingAction === 'abandon') return {
+      title: t('tsk.actions.abandonTask'), description: t('tsk.actions.abandonConfirm'),
+      confirmLabel: t('tsk.actions.abandonBtn'), destructive: true,
+    };
     if (pendingAction === 'interrupt') {
       return {
         title: t('v1.dispatch.confirmInterruptTitle'),
@@ -357,10 +386,7 @@ function Detail({
     };
   })();
 
-  const isRunning = task?.state === 'running';
-  const canResume = task?.state === 'held' || task?.state === 'waiting_person';
-  const canHold = task?.state === 'queued' || task?.state === 'waiting_timer';
-  const canAccept = task?.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+  const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(task);
   const diag = diagQuery.data;
 
   if (outsideScope || (taskDetail.error && !task)) return (
@@ -464,6 +490,7 @@ function Detail({
               </select>
             ) : null}
 
+            {canAbandon && <V1Button size="xs" variant="ghost" onClick={() => { setActionError(null); setPendingAction('abandon'); }}>{t('tsk.actions.abandonTask')}</V1Button>}
             {canAccept ? (
               <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
                 <Check className="size-3" aria-hidden="true" />
@@ -690,6 +717,22 @@ function Detail({
                 </div>
               ) : null}
 
+              {task && <TaskBrief task={task} run={activeRun} round={activeRun ? runs.indexOf(activeRun) + 1 : 0} />}
+              {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) &&
+                <details className="text-xs">
+                  <summary className="cursor-pointer">{t('tsk.dispatch.title')}</summary>
+                  <DispatchForm key={taskDetail.data.task.revision} task={taskDetail.data.task}
+                    systemTask={Boolean(task?.review_of_json || task?.landing_json || taskDetail.data.review?.of)} />
+                </details>}
+              {taskDetail.data?.inputs?.map(input => input.state === 'queued'
+                ? <QueuedInputCard key={input.id} input={input} taskId={taskId} />
+                : <div key={input.id} className="text-xs">
+                  <p className="whitespace-pre-wrap">{input.text}</p>
+                  <span>{input.state === 'void' ? t('tsk.input.void') : input.run_id && runs.some(run => run.id === input.run_id && run.state !== 'unknown' && run.exit_kind !== 'lost' && run.exit_kind !== 'quota')
+                    ? t('tsk.input.boundToRound', { round: runs.findIndex(run => run.id === input.run_id) + 1 })
+                    : t('tsk.input.unconfirmed')}</span>
+                </div>)}
+
               {activeRun?.receipt?.summary ? (
                 <section className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-4">
                   <V1SectionLabel>{t('v1.work.inspectorReceiptTitle')}</V1SectionLabel>
@@ -699,7 +742,22 @@ function Detail({
                 </section>
               ) : null}
 
-              {activeRun && <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />}
+              {activeRun?.state === 'ended' && taskDetail.data && <RunDelivery key={activeRun.id} data={taskDetail.data} run={activeRun} />}
+              {activeRun && <div onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
+                <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />
+              </div>}
+              {activeRun && <div className="flex flex-wrap items-center gap-2">
+                <RunDiagnosticsButton key={activeRun.id} runId={activeRun.id} round={runs.indexOf(activeRun) + 1} />
+                <V1Button size="xs" aria-expanded={showFacts} onClick={() => setShowFacts(!showFacts)}>{t('tsk.facts.title')}</V1Button>
+                <V1Button size="xs" aria-expanded={showFeedback} onClick={() => setShowFeedback(!showFeedback)}>{t('tsk.feedback.sectionLabel')}</V1Button>
+              </div>}
+              {activeRun?.resume_command && task?.resumable && !isRunning && task.state !== 'stopping' && runs.at(-1)?.id === activeRun.id &&
+                accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected) &&
+                <details className="text-xs"><summary>{t('tsk.details.roundSession', { round: runs.indexOf(activeRun) + 1 })}</summary>
+                  <p className="break-all">{t('tsk.details.resumeCmdHint', { cmd: activeRun.resume_command })}</p>
+                </details>}
+              {showFacts && <RunFactsCard taskId={taskId} runs={runs} />}
+              {showFeedback && activeRun && <TaskFeedbackPanel key={activeRun.id} taskId={taskId} runs={runs} selectedRun={activeRun.id} />}
               {activeRun && <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
                 <button type="button" aria-expanded={stepsOpen} onClick={() => setStepDisclosure({ run: activeRun.id, open: !stepsOpen })} className="inline-flex cursor-pointer items-center justify-between gap-2 text-left">
                   <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
@@ -715,7 +773,8 @@ function Detail({
                   <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
                 </button>
 
-                {!stepsOpen ? null : taskDetail.isPending && events.length === 0 ? (
+                {stepsOpen && streamProblem && <p role="alert" className="text-xs">{streamProblem}</p>}
+                {!stepsOpen || (streamProblem && !events.length) ? null : !streams.loaded(activeRun.id) && events.length === 0 ? (
                   <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
                 ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
                   <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
@@ -741,18 +800,17 @@ function Detail({
                   <p role="alert" className="text-[11px] text-[var(--state-failed)]">{followUpError}</p>
                 ) : null}
                 <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
+                  <DraftTextarea
                     value={followUp}
                     disabled={sendingFollowUp}
                     onChange={(event) => setFollowUp(event.target.value)}
                     placeholder={t('v1.work.inspectorFollowUpPlaceholder')}
                     aria-label={t('v1.work.inspectorFollowUpPlaceholder')}
-                    className="h-7 min-w-0 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+                    className="min-h-8 flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
                   />
                   <V1Button size="xs" variant="primary" type="submit" disabled={!followUp.trim() || sendingFollowUp}>
                     <Send className="size-3" aria-hidden="true" />
-                    <span>{t('v1.work.inspectorFollowUpSend')}</span>
+                    <span>{canContinueTaskState(task.state) ? t('tsk.brief.continue') : t('v1.work.inspectorFollowUpSend')}</span>
                   </V1Button>
                 </div>
               </form>

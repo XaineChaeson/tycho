@@ -95,6 +95,8 @@ const IDLE: Record<string, () => unknown> = {
   // One project, p1, whose conversation is its first segment, s1: where the conversation tests talk.
   'GET /api/projects/p1/conversation?meta_only=1': () => P1_CONVERSATION,
   'GET /api/messages?segment=s1&limit=50': () => ({ messages: [] }),
+  'GET /api/node/joins': () => ({ joins: [] }),
+  'GET /api/config-proposals': () => ({ proposals: [], agent_auto_apply: false }),
   'GET /api/messages/unassigned': () => ({ messages: [] }),
   'GET /api/state': () => IDLE_STATE,
   // The overview is the page the console opens on: with nothing in the service it says so.
@@ -116,7 +118,7 @@ export function serve(handler: Handler = () => undefined) {
   // Addresses asked and not answered yet.
   const waiting: string[] = [];
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-    const call: Call = { path, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    const call: Call = { path, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body ?? undefined };
     if (call.method === 'GET') reads.push(path); else calls.push(call);
     waiting.push(path);
     try {

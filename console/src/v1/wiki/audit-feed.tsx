@@ -1,12 +1,12 @@
 // Audit Feed tab for Console v1 Wiki:
 // Each `wiki_commit` starts collapsed (`<details>`), lazily computes real LCS line-level diff via
 // `console/src/lib/line-diff.ts` on expand, and supports native `<dialog>` one-click `revert` + one-time `Undo`.
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, GitCommitHorizontal, RotateCcw, Undo2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { formatTime, fullTime } from '@shared/time.ts';
 import type { WikiCommit } from '@shared/wiki.ts';
-import { api, messageOf, post } from '@/lib/api';
+import { api, ApiError, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, WIKI } from '@/lib/queries';
 import type { WikiCommitsPage, WikiPageDetail, WikiVaultSummary } from '@/lib/types';
@@ -26,7 +26,7 @@ import {
 
 interface PathDiffEntry {
   path: string;
-  status: 'modified' | 'added' | 'removed' | 'unchanged';
+  status: 'modified' | 'added' | 'removed' | 'unchanged' | 'missing';
   diff: ComputedPageDiff;
 }
 
@@ -36,9 +36,10 @@ async function fetchPageBodyAtCommit(vaultId: string, pagePath: string, commitSh
     const detail = await api<WikiPageDetail>(
       `/api/wiki/vaults/${encodeURIComponent(vaultId)}/page?${qs.toString()}`,
     );
-    return detail.body ?? '';
-  } catch {
-    return null;
+    return detail.body;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.body.code === 'wiki_page_missing') return null;
+    throw error;
   }
 }
 
@@ -56,48 +57,34 @@ function CommitLineDiffPanel({
   open: boolean;
 }) {
   const { t } = useI18n();
-  const [loading, setLoading] = useState(false);
-  const [entries, setEntries] = useState<PathDiffEntry[] | null>(null);
-
-  useEffect(() => {
-    if (!open || entries !== null) return undefined;
-    let cancelled = false;
-    setLoading(true);
-    void (async () => {
-      const targetPaths = commit.paths.slice(0, 6);
-      const computed: PathDiffEntry[] = [];
-      for (const path of targetPaths) {
+  const diffQuery = useQuery({
+    queryKey: [PAGE, 'wiki-commit-diff', vaultId, commit.commit_sha],
+    enabled: open,
+    retry: false,
+    queryFn: async () => {
+      const entries: PathDiffEntry[] = [];
+      for (const path of commit.paths) {
         const [before, after] = await Promise.all([
-          commit.parent_sha ? fetchPageBodyAtCommit(vaultId, path, commit.parent_sha) : Promise.resolve(null),
+          commit.parent_sha ? fetchPageBodyAtCommit(vaultId, path, commit.parent_sha) : null,
           fetchPageBodyAtCommit(vaultId, path, commit.commit_sha),
         ]);
-        if (cancelled) return;
-        if (before === null && after === null) {
-          computed.push({ path, status: 'unchanged', diff: { rows: [], added: 0, removed: 0 } });
-        } else if (before === null && after !== null) {
-          computed.push({ path, status: 'added', diff: computeLineDiffHunks('', after) });
-        } else if (before !== null && after === null) {
-          computed.push({ path, status: 'removed', diff: computeLineDiffHunks(before, '') });
-        } else {
-          const diff = computeLineDiffHunks(before ?? '', after ?? '');
-          computed.push({
-            path,
-            status: diff.added === 0 && diff.removed === 0 ? 'unchanged' : 'modified',
-            diff,
-          });
-        }
+        const diff = computeLineDiffHunks(before ?? '', after ?? '');
+        const status = before === null ? (after === null ? 'missing' : 'added')
+          : after === null ? 'removed' : before === after ? 'unchanged' : 'modified';
+        entries.push({ path, status, diff });
       }
-      if (!cancelled) {
-        setEntries(computed);
-        setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [open, entries, vaultId, commit.commit_sha, commit.parent_sha, commit.paths]);
+      return entries;
+    },
+  });
 
   if (!open) return null;
-
-  if (loading || entries === null) {
+  if (diffQuery.error) return (
+    <p role="alert" className="px-4 py-3 text-xs">
+      {t('know.memory.diffUnknown')} · {messageOf(diffQuery.error)}{' '}
+      <V1Button size="xs" onClick={() => void diffQuery.refetch()}>{t('common.retry')}</V1Button>
+    </p>
+  );
+  if (diffQuery.isPending) {
     return (
       <div role="status" className="px-4 py-3 text-xs text-[var(--fg-tertiary)]">
         {t('v1b3.wiki.auditLoadingDiff')}
@@ -105,18 +92,9 @@ function CommitLineDiffPanel({
     );
   }
 
-  const visible = entries.filter((e) => e.diff.rows.length > 0);
-  if (visible.length === 0) {
-    return (
-      <p className="px-4 py-3 text-xs text-[var(--fg-tertiary)]">
-        {t('v1b3.wiki.auditNoTextDiff')}
-      </p>
-    );
-  }
-
   return (
     <div data-slot="v1-wiki-commit-diff" className="flex flex-col gap-3 px-4 py-3">
-      {visible.map((entry) => (
+      {diffQuery.data.map((entry) => (
         <div
           key={entry.path}
           className="overflow-hidden rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)]"
@@ -128,11 +106,13 @@ function CommitLineDiffPanel({
             <div className="flex flex-none items-center gap-2">
               {entry.status === 'added' ? <V1Badge tone="success">{t('v1b3.wiki.auditNewPage')}</V1Badge> : null}
               {entry.status === 'removed' ? <V1Badge tone="failed">{t('v1b3.wiki.auditRemovedPage')}</V1Badge> : null}
-              <span className="font-mono text-[11px] tabular-nums">
+              {entry.status === 'unchanged' || entry.status === 'missing' ? (
+                <span>{t(entry.status === 'unchanged' ? 'know.memory.sameBody' : 'know.memory.noPagesAtRevision')}</span>
+              ) : <span className="font-mono text-[11px] tabular-nums">
                 <span className="text-[var(--state-success)]">+{entry.diff.added}</span>
                 {' / '}
                 <span className="text-[var(--state-failed)]">-{entry.diff.removed}</span>
-              </span>
+              </span>}
             </div>
           </div>
 
@@ -339,9 +319,13 @@ export function WikiAuditFeedPane({
           </p>
         ) : null}
 
+         {commitsQuery.error && <p role="alert" className="py-3 text-xs">
+          {t(commits.length ? 'w2.stale' : 'w2.loadError')} · {messageOf(commitsQuery.error)}{' '}
+          <V1Button size="xs" onClick={() => void commitsQuery.refetch()}>{t('common.retry')}</V1Button>
+        </p>}
         {commitsQuery.isPending ? (
           <div role="status" className="py-8 text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</div>
-        ) : commits.length === 0 ? (
+        ) : commitsQuery.error && !commits.length ? null : commits.length === 0 ? (
           <V1Empty
             icon={<GitCommitHorizontal className="size-6" strokeWidth={1.4} />}
             title={t('v1b3.wiki.auditEmpty')}

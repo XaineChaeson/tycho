@@ -285,7 +285,8 @@ function CompanionFiles({ agentId, onAttachFile }: { agentId: string; onAttachFi
   const { t } = useI18n();
   const client = useQueryClient();
   const [fileError, setFileError] = useState('');
-  const catalogRes = useQuery({ ...projectFileCatalogQuery(agentId, { limit: 50 }), retry: false });
+  const [search, setSearch] = useState('');
+  const catalogRes = useQuery({ ...projectFileCatalogQuery(agentId, { q: search.trim(), limit: 50 }), retry: false });
   const outputFiles = catalogRes.data?.items ?? [];
   async function attach(fileId: string) {
     setFileError('');
@@ -300,11 +301,18 @@ function CompanionFiles({ agentId, onAttachFile }: { agentId: string; onAttachFi
   return (
     <>
       <p className="mb-2 px-2 text-xs text-[var(--fg-secondary)]">{t('v1.chat.filesScope')}</p>
+      <input type="search" aria-label={t('v1.files.searchAria')} placeholder={t('v1.files.searchAria')} value={search} onChange={event => setSearch(event.target.value)}
+        className="mb-2 w-full rounded border border-[var(--border-input)] px-2 py-1 text-xs" />
+      {search.trim() && catalogRes.data?.total !== undefined && <p role="status" className="mb-2 px-2 text-xs">
+        <Link className="underline" to={'/agents/' + encodeURIComponent(agentId) + '/files?q=' + encodeURIComponent(search.trim())}>
+          {t('w3a.files.matches', { n: catalogRes.data.total })} · {t('v1.chat.artifactOpenFiles')}
+        </Link>
+      </p>}
       {fileError && <p role="alert" className="p-2 text-xs">{fileError}</p>}
       {catalogRes.error && <p role="alert" className="p-2 text-xs">{catalogRes.data ? t('v1.w2.stale', {reason: catalogRes.error.message}) : catalogRes.error.message}</p>}
       {catalogRes.isPending ? <p role="status">{t('v1.shell.loadingView')}</p> : catalogRes.isError && !catalogRes.data ? null : outputFiles.length === 0 ? (
           <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">
-            {t('v1.chat.companionFilesEmpty')}
+            {search.trim() ? t('proj.files.noMatchTitle') : t('v1.chat.companionFilesEmpty')}
           </p>
         ) : (
           <ul className="flex flex-col gap-1">

@@ -734,3 +734,18 @@ test('Wave 3B compute-pool panel renders redacted provider, dual-gate park block
     body: { operation_id: ULID_OP },
   }));
 });
+
+test.each([
+  [`tab=accounts&account=${LOGIN_2}`, 'data-account-key', LOGIN_2],
+  ['tab=machines&machine=gpu-blocked', 'data-machine-id', 'gpu-blocked'],
+  ['tab=machines&machine=pool-node-live', 'data-pool-node', 'pool-node-live'],
+  ['tab=machines&pool=pool-gpu', 'data-pool-id', 'pool-gpu'],
+])('object deep link %s focuses the corresponding row', async (query, attribute, value) => {
+  open('#/compute?' + query, call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return machinesFixture();
+    if (call.path === '/api/quota') return { logins: [] };
+    return undefined;
+  });
+  await waitFor(() => expect(document.activeElement).toHaveAttribute(attribute, value));
+});

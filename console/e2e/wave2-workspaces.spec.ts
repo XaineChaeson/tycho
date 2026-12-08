@@ -87,7 +87,11 @@ test('real workspaces keep every task, file, conversation and action reachable a
       await insideViewport(receipt);
       await insideViewport(receipt.locator('span'));
       await insideViewport(page.locator('[data-slot="v1-chat-composer"] button:visible, [data-slot="v1-chat-composer"] textarea'));
-      if (width === 390) await capture(page, 'w2-mobile-390-chat.png');
+      if (width === 390) {
+        await activity.first().scrollIntoViewIfNeeded();
+        await expect(page.locator('[data-slot="v1-chat-composer"] [data-slot="router-activity"]')).toBeHidden();
+        await capture(page, 'w2-mobile-390-chat.png');
+      }
       await receipt.click();
       const sheet = page.locator('dialog[open][data-slot="task-detail-sheet"]');
       await expect(sheet.getByRole('heading', { name: '复查发布窗口内的请求延迟' })).toBeVisible();

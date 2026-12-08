@@ -1,4 +1,5 @@
 import {outputReport,releasesFor,policyOf} from './node-output.ts';
+import { manualResumeCommand } from '../adapters/all.ts';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import type { SseChangedPayload, SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { Tier } from '../shared/adapter-types.ts';
@@ -34,7 +35,7 @@ import type { DoctorCheck } from './doctor.ts';
 import { toJsonSchemaToolsList } from './tool-schema.ts';
 import { WIKI_MCP, wikiMcpInstructions } from '../shared/wiki.ts';
 import { assertSteady } from './degraded.ts';
-import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict } from './errors.ts';
+import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
 import { nativeSkillCounts, projectKnowledgeAccess, skillNativeSync } from './project-knowledge.ts';
@@ -86,6 +87,7 @@ import {
   readProjectFileBytes,
   removeProjectFileBytes,
   stageRemoveProjectFileBytes,
+  isEphemeralProjectFile,
   toProjectFileSummary,
   workerDeliverableMatcher,
   writeProjectFileBytes,
@@ -143,7 +145,7 @@ import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
-import { eligibleMachines, isExternalSnapshot, runOnMachine } from '../runner/snapshot.ts';
+import { eligibleMachines, isExternalSnapshot, roundPrompt, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
@@ -1900,12 +1902,13 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { file: fileSummaryWithAvailability(file, requireDataDir()) });
   }
 
-  function deleteProjectFile(response: ServerResponse, projectId: string, fileId: string): void {
+  function deleteProjectFile(response: ServerResponse, projectId: string, fileId: string, onlyEphemeral: boolean): void {
     requireSteady('删除项目文件');
     ledger.getProject(projectId);
     const dataDir = requireDataDir();
     const existing = ledger.getProjectFile(projectId, fileId);
     if (!existing) throw new HttpError(404, '项目文件不存在');
+    if (onlyEphemeral && !isEphemeralProjectFile(existing)) throw new HttpError(409, '文件已固定，已保留');
     const staged = stageRemoveProjectFileBytes(dataDir, projectId, existing.id);
     let removed: ReturnType<typeof ledger.deleteProjectFile>;
     try {
@@ -2245,9 +2248,11 @@ export function createHttp(options: HttpOptions) {
   // not a second report of the round: they are left out of this answer so that the ledger learning
   // to file a run without reading its snapshot (schema v65) changes no response body.
   function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>) {
+    const executorId = executorOf(snapshot_json) ?? null;
     return {
       ...run,
-      executor: executorOf(snapshot_json) ?? null,
+      executor: executorId,
+      resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
       placed_by: options.ledger.placementOf(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),
       report_files: reportFilesOf(run, ledger.runReport(run.id)),
@@ -2426,7 +2431,7 @@ export function createHttp(options: HttpOptions) {
     const visible = (projectId: string | null | undefined): boolean => projectId == null || !archived.has(projectId);
     const { all, works: listed, attentionCtx } = listWorks();
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
-    const tasks = new Map(all.filter(({ parent_id }) => parent_id === null).map((task) => [task.id, task]));
+    const tasks = new Map(all.map((task) => [task.id, task]));
     const poolVersions = poolVersionCounts(options.machines.list().filter(m => m.poolId !== undefined).map(memberVersion));
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const today = new Date();
@@ -2485,13 +2490,13 @@ export function createHttp(options: HttpOptions) {
     }).length;
     const aiUnreviewed = answeredVisible.filter(isUnreviewedAiDecision).length;
     const pendingJoins = options.nodes.pendingJoins().length;
-    const taskTitleById = new Map(all.map((task) => [task.id, task.title]));
     const outboxFailures = ledger.outbox.listGivenUp().map((row) => {
       try {
-        const payload = JSON.parse(row.payload_json) as { task_id?: unknown };
+        const payload = JSON.parse(row.payload_json) as { task_id?: unknown; project_id?: unknown };
         const taskId = typeof payload?.task_id === 'string' ? payload.task_id : null;
-        const task_title = taskId ? (taskTitleById.get(taskId) ?? null) : null;
-        return task_title ? { ...row, task_title } : row;
+        const task = taskId ? tasks.get(taskId) : undefined;
+        return { ...row, task_title: task?.title ?? null,
+          project_id: task?.project_id ?? (typeof payload.project_id === 'string' ? payload.project_id : null) };
       } catch {
         return row;
       }
@@ -2587,7 +2592,13 @@ export function createHttp(options: HttpOptions) {
       return;
     }
     if (action === 'integrate') {
-      const result = createLandingTask(ledger, taskId, ctx);
+      const { expected } = await readJsonOrNone(request);
+      if (expected !== undefined && (expected === null || typeof expected !== 'object' || !('pr' in expected) || typeof expected.pr !== 'string' || !('commit' in expected) || typeof expected.commit !== 'string')) {
+        throw new InputError('请确认要合入的 PR 与提交');
+      }
+      const result = createLandingTask(ledger, taskId, ctx, expected === undefined ? undefined : {
+        expected: { pr: expected.pr as string, commit: expected.commit as string },
+      });
       sendJson(response, result.made ? 201 : 200, {
         made: result.made,
         task_id: result.child.id,
@@ -2682,7 +2693,18 @@ export function createHttp(options: HttpOptions) {
       && last.task_release.run_id === requested.run_id;
     const intent = requested && ownsRun(requested.run_id) && !answered ? requested : null;
     const packages = task.project_id === null ? [] : mine.flatMap((release) =>
-      release.packages.map((each) => ({ run_id: release.run_id, at: release.at, ...each })));
+      release.packages.map(each => {
+        const blocked = ledger.releaseGate(release.run_id, { name: each.file, sha256: each.sha256, bytes: each.bytes });
+        return { run_id: release.run_id, at: release.at, ...each, ...(blocked ? { blocked_reason: blocked } : {}) };
+      }));
+    const fetches = held.filter(run => run.releases_dropped_at === null && (run.registration || run.problem)).map(run => ({
+      run_id: run.run_id,
+      registered: run.registration === null ? null : {
+        at: run.registration.at,
+        files: run.registration.files.filter(file => artifactNameIsUsable(file.name)).map(file => file.name),
+      },
+      failed: run.problem,
+    }));
     const upgrading = options.releases.attempting();
     return {
       version: options.releases.version,
@@ -2696,14 +2718,8 @@ export function createHttp(options: HttpOptions) {
       // taking since it that failed. A failed re-taking keeps the earlier product in use,
       // and is said all the same, with the way to ask again. A round the retention rule
       // cleared has no registration on disk to describe.
-      fetch: newest === undefined || newest.releases_dropped_at !== null || (newest.registration === null && newest.problem === null) ? null : {
-        run_id: newest.run_id,
-        registered: newest.registration === null ? null : {
-          at: newest.registration.at,
-          files: newest.registration.files.filter((file) => artifactNameIsUsable(file.name)).map((file) => file.name),
-        },
-        failed: newest.problem,
-      },
+      fetch: fetches.find(item => item.run_id === newest?.run_id) ?? null,
+      ...(fetches.some(item => item.run_id !== newest?.run_id) ? { earlier_fetches: fetches.filter(item => item.run_id !== newest?.run_id) } : {}),
       // The rounds whose registered copies the retention rule cleared: the page says so, and
       // offers nothing of them (docs/design/phase1-design.md "已结束的工作").
       dropped: mine.flatMap((release) => release.dropped_at === null ? [] : [{ run_id: release.run_id, at: release.dropped_at }]),
@@ -2729,8 +2745,10 @@ export function createHttp(options: HttpOptions) {
 
   // Fetching again for a Task that was accepted while its machine was out of reach: the
   // problem is kept in the release record, and this is the way out of it.
-  async function refetchArtifacts({ response, params }: Asked): Promise<void> {
-    sendJson(response, 200, await options.accept.refetch(params[0]!));
+  async function refetchArtifacts({ request, response, params }: Asked): Promise<void> {
+    const { run_id } = await readJsonOrNone(request);
+    if (run_id !== undefined && (typeof run_id !== 'string' || !run_id)) throw new InputError('轮次编号无效');
+    sendJson(response, 200, await options.accept.refetch(params[0]!, run_id));
   }
 
   function downloadRunArtifact({ response, params: [runId], url }: Asked): void {
@@ -6146,12 +6164,24 @@ export function createHttp(options: HttpOptions) {
     const cut = after === null ? null : /^([^|]*)\|([^|]+)$/.exec(after);
     if (after !== null && !cut) throw new InputError('after 要用上一页回答里的 next');
     const mark = cut ? { id: cut[2]!, summary: { ended_at: cut[1] || null } as WorkSummary } : null;
+    const bound = (key: string) => {
+      const raw = url.searchParams.get(key);
+      if (raw === null) return undefined;
+      const ms = Date.parse(raw);
+      if (!Number.isFinite(ms)) throw new InputError('日期范围无效');
+      return ms;
+    };
+    const from = bound('from'), to = bound('to');
     const project = url.searchParams.get('project');
     const rawLead = url.searchParams.get('lead');
     const words = (url.searchParams.get('q') ?? '').trim().toLowerCase();
     const { all, works, projectOf, attentionCtx } = listWorks();
     const leadNames = ledger.leadNamesById();
     const matched = works
+      .filter(work => {
+        const ms = Date.parse(work.summary.ended_at ?? work.updated_at);
+        return (from === undefined || ms >= from) && (to === undefined || ms < to);
+      })
       .filter((work) => ended(work)
         && (project === null || projectOf.get(work.id) === project)
         && (rawLead === null || (rawLead === 'root' || rawLead === '' ? (work.lead_id ?? null) === null : work.lead_id === rawLead))
@@ -6160,12 +6190,18 @@ export function createHttp(options: HttpOptions) {
     const rest = mark ? matched.filter((work) => byEnding(mark, work) < 0) : matched;
     const page = rest.slice(0, limit);
     const kids = descendants(all, page);
-    const batch = batchPresentContext([...page, ...kids]);
+    const rows = [...page, ...kids];
+    const batch = batchPresentContext(rows);
+    const spans = ledger.listRunSpans(rows.map(task => task.id));
+    const describe = (task: typeof rows[number]) => ({
+      ...present(task, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch }),
+      run_spans: spans.get(task.id) ?? [],
+    });
     const last = page.at(-1);
     sendJson(response, 200, {
       total: matched.length,
-      works: page.map((work) => present(work, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch })),
-      children: kids.map((child) => present(child, { prefer: false, leadNames, handoffs: attentionCtx.handoffs, attentionCtx, batch })),
+      works: page.map(describe),
+      children: kids.map(describe),
       next: last && rest.length > limit ? `${last.summary.ended_at ?? ''}|${last.id}` : null,
     });
   }
@@ -6219,6 +6255,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, {
           run_id: run.id,
           snapshot,
+          ...(typeof snapshot?.brief === 'string' ? { prompt_preview: roundPrompt(snapshot) } : {}),
           executor: executorOf(snapshot) ?? null,
         });
         break;
@@ -7305,7 +7342,13 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ url, response, params: [id] }) => {
         const pageId = url.searchParams.get('page_id') ?? '';
         const commit = url.searchParams.get('commit') ?? undefined;
-        sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit }));
+        const projectId = url.searchParams.get('project_id') ?? undefined;
+        try {
+          sendJson(response, 200, await ledger.wiki.readPageForSession(id!, pageId, { commit, projectId }));
+        } catch (error) {
+          if (!(error instanceof WikiPageMissingError)) throw error;
+          sendJson(response, 404, { error: error.message, code: 'wiki_page_missing' });
+        }
       },
     },
     {
@@ -7542,6 +7585,8 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/file-catalog', outside: true, skipSessionWrite: true, handle: ({ response, params: [id], url }) => {
       sendJson(response, 200, ledger.listProjectFileCatalog(id!, requireDataDir(), options.releases.dataDir, {
         kind: url.searchParams.get('kind'),
+        q: url.searchParams.get('q') ?? undefined,
+        category: url.searchParams.get('category'),
         cursor: url.searchParams.get('cursor'),
         limit: pageSize(url.searchParams.get('limit')),
       }));
@@ -7551,7 +7596,7 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/projects/:id/files/:fileId/raw', outside: true, handle: ({ request, response, params, url }) => getProjectFileRaw(request, response, params[0]!, params[1]!, url) },
     { method: 'GET', path: '/api/projects/:id/files/:fileId/preview', outside: true, handle: ({ response, params, url }) => getProjectFilePreview(response, params[0]!, params[1]!, url) },
     { method: 'POST', path: '/api/projects/:id/files/:fileId/pin', outside: true, handle: ({ response, params }) => pinProjectFile(response, params[0]!, params[1]!) },
-    { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params }) => deleteProjectFile(response, params[0]!, params[1]!) },
+    { method: 'DELETE', path: '/api/projects/:id/files/:fileId', outside: true, handle: ({ response, params, url }) => deleteProjectFile(response, params[0]!, params[1]!, url.searchParams.get('only') === 'ephemeral') },
     { method: 'POST', path: '/api/projects/:id/new-topic', outside: true, handle: ({ request, response, params }) => newTopic(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/side-ask', outside: true, handle: ({ request, response, params }) => sideAskProject(request, response, params[0]!) },
     { method: 'POST', path: '/api/projects/:id/pause', outside: true, handle: ({ request, response, params }) => pauseProject(request, response, params[0]!) },
@@ -7874,9 +7919,11 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await readRunReport({ run, ref: url.searchParams.get('ref'), dataDir: options.releases.dataDir,
         held: ledger.artifactsOfRun(run.id), readNode: options.runner?.readReportFile, finalMessage: ledger.runReport(run.id), recoverFinal: options.runner?.recoverRunReport }));
     } },
-    { method: 'POST', path: '/api/outbox/confirm-all', outside: true, handle: ({ response }) => {
+    { method: 'POST', path: '/api/outbox/confirm-all', outside: true, handle: async ({ request, response }) => {
       requireSteady('全部确认通知已收到');
-      const count = ledger.outbox.confirmAllReceived({ actor: CONSOLE_ACTOR });
+      const { ids } = await readJson(request);
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id)) throw new InputError('请选择要确认的通知');
+      const count = ledger.outbox.confirmReceivedBatch(ids, { actor: CONSOLE_ACTOR });
       sendJson(response, 200, { confirmed: count });
     } },
     { method: 'POST', path: '/api/outbox/:id/confirm', outside: true, handle: ({ response, params }) => {

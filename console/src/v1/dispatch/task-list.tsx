@@ -20,7 +20,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
-import { isTaskInReview } from '@shared/task-semantics.ts';
 import { ProjectMark } from '@/components/bits';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
@@ -30,7 +29,7 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
-import { taskElapsed } from '../task-presentation';
+import { taskControls, taskElapsed } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import {
   isBareUlid,
@@ -216,9 +215,7 @@ export function DispatchTaskList({
     const failover = isFailoverPlaced(task);
     const pr = pullRequestReading(task.latest_run?.receipt);
     const elapsed = taskElapsed(task, nowMs);
-    const isRunning = task.state === 'running';
-    const canResume = task.state === 'held' || task.state === 'waiting_person';
-    const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+    const { isRunning, canResume, canAccept } = taskControls(task);
 
     return (
       <>

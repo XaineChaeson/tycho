@@ -84,6 +84,7 @@ test('project collaboration counts authorized pages at the grant commit and list
     loading: 'resident', status: 'active', review_after: null, bytes: 9, machines: null }]);
   // Every on-demand page the project may read is listed, with where it sits and which machines its
   // frontmatter names; none of it is another project's room.
+  assert.deepEqual(view.deprecated_pages.map(page => page.path), ['global/retired.md']);
   assert.equal(view.on_demand_pages.length, view.on_demand);
   assert.deepEqual(view.on_demand_pages.map(page => page.path).sort(), ['SCHEMA.md', 'index.md']);
   for (const page of view.on_demand_pages) {

@@ -11,6 +11,7 @@ import type { Message, Project } from '@/lib/types';
 import {
   humanizeDisplayPath,
   V1Badge,
+  V1ConfirmDialog,
   V1Button,
   V1SectionLabel,
 } from '../primitives.tsx';
@@ -37,8 +38,13 @@ export function InboxUnassignedDetail({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedAgentId = chosenByMsg[message.id] ?? agents[0]?.id ?? '';
-  const effectiveBulkId = bulkAgentId || agents[0]?.id || '';
+  const [review, setReview] = useState<{ messages: readonly Message[]; target: Project } | null>(null);
+  const selectedAgentId = agents.find(agent => agent.id === chosenByMsg[message.id])?.id ?? '';
+  const bulkTarget = agents.find(agent => agent.id === bulkAgentId);
+
+  const visibleIds = new Set(allUnassigned.map(item => item.id));
+  const reviewIsCurrent = review && bulkTarget?.id === review.target.id && review.messages.every(item => visibleIds.has(item.id));
+  const bulkLabel = t('know.inbox.assignVisible', { count: allUnassigned.length, name: bulkTarget?.name ?? t('v1b3.inbox.unassignedSelectPlaceholder') });
 
   async function assignIds(ids: string[], agentId: string): Promise<void> {
     if (!agentId || ids.length === 0 || busy) return;
@@ -46,6 +52,7 @@ export function InboxUnassignedDetail({
     setError(null);
     try {
       await post('/api/messages/assign', { ids, project_id: agentId });
+      setReview(null);
       await invalidateDomains(client, ['overview', 'projects', 'tasks'], { projectId: agentId });
     } catch (err) {
       // Intentionally preserve `chosenByMsg` and `bulkAgentId` on error so selection is never lost.
@@ -121,9 +128,7 @@ export function InboxUnassignedDetail({
             onChange={(event) => onChooseForMsg(message.id, event.target.value)}
             className="h-8 min-w-[200px] flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
           >
-            {agents.length === 0 ? (
-              <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
-            ) : null}
+            <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
             {agents.map((agent) => (
               <option key={agent.id} value={agent.id}>{agent.name}</option>
             ))}
@@ -146,12 +151,13 @@ export function InboxUnassignedDetail({
           <V1SectionLabel>{t('v1b3.inbox.unassignedBulkLabel', { count: allUnassigned.length })}</V1SectionLabel>
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label={t('v1b3.inbox.unassignedBulkBtn')}
-              value={effectiveBulkId}
+              aria-label={t('know.inbox.bulkTarget')}
+              value={bulkTarget?.id ?? ''}
               disabled={busy}
               onChange={(event) => onChooseBulk(event.target.value)}
               className="h-8 min-w-[200px] flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
             >
+              <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
               {agents.map((agent) => (
                 <option key={agent.id} value={agent.id}>{agent.name}</option>
               ))}
@@ -159,14 +165,23 @@ export function InboxUnassignedDetail({
             <V1Button
               variant="secondary"
               size="sm"
-              disabled={busy || !effectiveBulkId}
-              onClick={() => void assignIds(allUnassigned.map((m) => m.id), effectiveBulkId)}
+              disabled={busy || !bulkTarget}
+              onClick={() => { if (bulkTarget) setReview({ messages: allUnassigned, target: bulkTarget }); }}
             >
-              {t('v1b3.inbox.unassignedBulkBtn')}
+              {bulkLabel}
             </V1Button>
           </div>
         </section>
       ) : null}
+      <V1ConfirmDialog open={Boolean(review && reviewIsCurrent)} title={t('v1b3.inbox.unassignedBulkBtn')}
+        description={t('know.inbox.reviewVisible')} busy={busy} error={error}
+        confirmLabel={t('know.inbox.assignVisible', { count: review?.messages.length ?? 0, name: review?.target.name ?? '' })}
+        onClose={() => setReview(null)}
+        onConfirm={() => { if (review && reviewIsCurrent) return assignIds(review.messages.map(item => item.id), review.target.id); }}>
+        <ul className="max-h-52 overflow-auto text-xs">
+          {review?.messages.map(item => <li className="py-1 wrap-anywhere" key={item.id}>{humanizeDisplayPath(item.text)}</li>)}
+        </ul>
+      </V1ConfirmDialog>
     </div>
   );
 }

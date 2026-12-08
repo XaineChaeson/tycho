@@ -23,6 +23,7 @@ import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE, tasksQuery, triggersQuery } from '@/lib/queries';
 import {
+  cloneDraftOf,
   draftOf,
   emptyDraft,
   fireLine,
@@ -108,6 +109,8 @@ export function V1TriggerDrawer({
   const scheduledTasks = data?.scheduled_tasks ?? [];
   const recent = data?.recent ?? [];
   const leads = data?.leads ?? [];
+  const taskList = useQuery({ ...tasksQuery, enabled: editing?.draft.source === 'event' });
+  const projectTasks = [...(taskList.data?.tasks ?? []), ...(taskList.data?.children ?? [])].filter(task => task.project_id === activeAgentId);
   const zone = data?.zone ?? 'UTC';
   const nowMs = Date.now();
 
@@ -178,6 +181,17 @@ export function V1TriggerDrawer({
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
   };
 
+  const agentSelect = !scopedAgentId && (
+    <select aria-label={t('v1.timeline.drawerAgentSelect')} value={activeAgentId}
+      disabled={busy || Boolean(editing?.id)}
+      onChange={event => {
+        setSelectedAgentId(event.target.value);
+        if (editing) updateDraft({ leadId: '', eventTask: '', broadcastGroups: false, broadcastGroupIds: [], held: {} });
+      }}
+      className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]">
+      {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+    </select>
+  );
   const rule = editing?.draft;
   const expiresField = rule && (
     <label className="flex flex-col gap-1 text-xs">
@@ -298,24 +312,7 @@ export function V1TriggerDrawer({
 
           {/* Agent scope selector (global Dispatch mode) + filter tabs */}
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-2">
-            {!scopedAgentId ? (
-              <select
-                aria-label={t('v1.timeline.drawerAgentSelect')}
-                value={activeAgentId}
-                disabled={busy}
-                onChange={(event) => {
-                  setSelectedAgentId(event.target.value);
-                  setEditing(null);
-                }}
-                className="h-7 max-w-[200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
-              >
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>{agent.name}</option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.timeline.drawerSubtitle')}</span>
-            )}
+            {!editing && (agentSelect || <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.timeline.drawerSubtitle')}</span>)}
 
             {!editing ? (
               <div role="group" className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5 text-xs">
@@ -374,6 +371,9 @@ export function V1TriggerDrawer({
                   </V1Button>
                 </div>
 
+                {agentSelect && <label className="flex flex-col gap-1 text-xs">
+                  <span>{t('v1.timeline.drawerAgentSelect')}</span>{agentSelect}
+                </label>}
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldName')}</span>
                   <input
@@ -434,7 +434,7 @@ export function V1TriggerDrawer({
                 </div>
 
                 {editing.draft.source === 'event' ? (
-                  <label className="flex flex-col gap-1 text-xs">
+                  <div className="grid gap-2"><label className="flex flex-col gap-1 text-xs">
                     <span className="font-medium text-[var(--fg-secondary)]">{t('v1.timeline.drawerFieldEventKind')}</span>
                     <select
                       value={editing.draft.eventKind}
@@ -447,6 +447,14 @@ export function V1TriggerDrawer({
                       ))}
                     </select>
                   </label>
+                  <label className="grid gap-1 text-xs">{t('proj.trig.selectTaskAria')}
+                    <select value={editing.draft.eventTask} onChange={event => updateDraft({ eventTask: event.target.value })}>
+                      <option value="">{t('proj.trig.allProjectTasks')}</option>
+                      {editing.draft.eventTask && !projectTasks.some(task => task.id === editing.draft.eventTask) &&
+                        <option value={editing.draft.eventTask}>{t('proj.trig.manualTaskAria')}</option>}
+                      {projectTasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
+                    </select>
+                  </label></div>
                 ) : (
                   <div className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
                     <div className="flex flex-wrap gap-3 text-xs">
@@ -576,6 +584,15 @@ export function V1TriggerDrawer({
                     />
                     <span>{t('v1.timeline.drawerBroadcastGroups')}</span>
                   </label>
+                  {editing.draft.broadcastGroups && Boolean(data?.groups?.length) && <fieldset>
+                    <legend>{t('proj.trig.limitGroupsHint')}</legend>
+                    {data?.groups?.map(group => <label key={group.id} className="flex items-center gap-2 py-1">
+                      <input type="checkbox" checked={editing.draft.broadcastGroupIds.includes(group.id)}
+                        onChange={e => updateDraft({ broadcastGroupIds: e.target.checked ? [...editing.draft.broadcastGroupIds, group.id]
+                          : editing.draft.broadcastGroupIds.filter(id => id !== group.id) })} />
+                      {group.chat_name || group.chat_id}
+                    </label>)}
+                  </fieldset>}
                 </div>
 
                 {error ? (
@@ -703,6 +720,10 @@ export function V1TriggerDrawer({
                                 <Pencil className="size-3" aria-hidden="true" />
                                 <span>{t('common.edit')}</span>
                               </V1Button>
+                              <V1Button size="xs" variant="ghost" disabled={busy} onClick={() => {
+                                setError(null);
+                                setEditing({ id: null, draft: cloneDraftOf(trig, zone) });
+                              }}>{t('proj.trig.cloneBtn')}</V1Button>
                               {!ended ? (
                                 <V1Button
                                   size="xs"

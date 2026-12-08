@@ -26,7 +26,7 @@ import { formatTime } from '@shared/time.ts';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { activeProjects, archivedProjectIds } from '@/lib/projects';
-import { approvalsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
+import { approvalsQuery, configProposalsQuery, nodeJoinsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
 import type { Approval, Message, OutboxFailure, Project, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
@@ -53,6 +53,7 @@ import {
   type InboxFilterKind,
   type InboxSelection,
 } from './inbox-model.ts';
+import { InboxOperationDetail, operationTitle } from './operation-detail.tsx';
 import { InboxOutboxDetail } from './outbox-detail.tsx';
 import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 
@@ -100,6 +101,7 @@ export default function V1InboxPage() {
 
   const [queueWidth, setQueueWidth] = useState<number>(readQueueWidth);
   const [search, setSearch] = useState('');
+  const [filtersEdited, setFiltersEdited] = useState(false);
   const [chosenByMsg, setChosenByMsg] = useState<Record<string, string>>({});
   const [bulkAgentId, setBulkAgentId] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -113,8 +115,9 @@ export default function V1InboxPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const filterKind = (params.get('filter') as InboxFilterKind | null) ?? 'all';
+  const requestedFilter = params.get('filter') as InboxFilterKind | null;
   const agentFilter = params.get('agent') ?? '';
+  const leadFilter = params.get('lead') ?? '';
   const selectedParam = parseSelectionParam(params.get('item'));
 
   useEffect(() => {
@@ -133,7 +136,9 @@ export default function V1InboxPage() {
   const unassignedResult = useQuery({ ...unassignedQuery, retry: false });
   const { data: unassigned = [] } = unassignedResult;
 
-  const sources = [approvalsResult, overviewResult, tasksPageResult, projectsResult, unassignedResult];
+  const joins = useQuery(nodeJoinsQuery);
+  const proposals = useQuery(configProposalsQuery);
+  const sources = [joins, proposals, approvalsResult, overviewResult, tasksPageResult, projectsResult, unassignedResult];
   const pending = sources.some(q => q.isPending);
   const problem = sources.find(q => q.error);
 
@@ -153,6 +158,7 @@ export default function V1InboxPage() {
       .filter((card) => {
         if (!agentFilter && card.project_id && archivedIds.has(card.project_id)) return false;
         if (agentFilter && card.project_id !== agentFilter) return false;
+        if (leadFilter && (card.lead_id ?? 'root') !== leadFilter) return false;
         if (kw) {
           const hay = `${card.task_title} ${card.project_name ?? ''} ${card.questions.map((q) => q.question).join(' ')}`.toLowerCase();
           if (!hay.includes(kw)) return false;
@@ -164,7 +170,7 @@ export default function V1InboxPage() {
         if (rank !== 0) return rank;
         return (b.decided_at ?? b.created_at ?? b.id).localeCompare(a.decided_at ?? a.created_at ?? a.id);
       });
-  }, [approvals, overview?.approvals, overview?.recent_decisions, agentFilter, archivedIds, kw]);
+  }, [approvals, overview?.approvals, overview?.recent_decisions, agentFilter, leadFilter, archivedIds, kw]);
 
   const activeDecisions = useMemo(
     () => allApprovals.filter((card) => card.state === 'open' || isUnreviewedAiDecision(card)),
@@ -204,9 +210,9 @@ export default function V1InboxPage() {
 
   const outboxFailures = useMemo<OutboxFailure[]>(() => {
     const raw = overview?.outbox?.failures ?? overview?.state?.outbox?.failures ?? [];
-    if (!kw) return raw;
-    return raw.filter((item) => `${item.task_title ?? ''} ${item.error ?? ''}`.toLowerCase().includes(kw));
-  }, [overview?.outbox?.failures, overview?.state?.outbox?.failures, kw]);
+    return raw.filter(item => (!agentFilter || item.project_id === agentFilter)
+      && (!kw || `${parseOutboxPayload(item, '').label} ${item.error ?? ''}`.toLowerCase().includes(kw)));
+  }, [overview?.outbox?.failures, overview?.state?.outbox?.failures, kw, agentFilter]);
 
   const filteredUnassigned = useMemo(() => {
     if (agentFilter) return [];
@@ -214,11 +220,20 @@ export default function V1InboxPage() {
     return unassigned.filter((msg) => `${msg.text} ${msg.channel ?? ''} ${msg.external_id}`.toLowerCase().includes(kw));
   }, [unassigned, agentFilter, kw]);
 
-  const visibleDecisions = filterKind === 'all' || filterKind === 'decisions' ? activeDecisions : [];
+  const operations = [
+    ...(!agentFilter ? (joins.data ?? []).map(join => ({ kind: 'join' as const, id: join.code, join })) : []),
+    ...(proposals.data?.proposals ?? []).filter(p => p.status === 'pending' && (!agentFilter || p.project_id === agentFilter))
+      .map(proposal => ({ kind: 'proposal' as const, id: proposal.id, proposal })),
+  ].filter(item => !kw || (operationTitle(item) + t(item.kind === 'join' ? 'w3.join' : 'w3.proposal')).toLowerCase().includes(kw));
+  // A saved decision link can outlive the active queue. Open its actual queue on entry.
+  const linkedHistory = !filtersEdited && selectedParam?.kind === 'decision' && historyDecisions.some(card => card.id === selectedParam.id);
+  const filterKind = requestedFilter ?? (linkedHistory ? 'history' : 'all');
+  const visibleOps = filterKind === 'all' ? operations : [];
+  const visibleDecisions = filterKind === 'ai_unreviewed' ? activeDecisions.filter(isUnreviewedAiDecision) : filterKind === 'all' || filterKind === 'decisions' ? activeDecisions : [];
   const visibleDeliveries = filterKind === 'all' || filterKind === 'delivery' ? deliveries : [];
   const visibleOutbox = filterKind === 'all' || filterKind === 'outbox' ? outboxFailures : [];
   const visibleUnassigned = filterKind === 'all' || filterKind === 'unassigned' ? filteredUnassigned : [];
-  const visibleHistory = filterKind === 'history' ? historyDecisions : [];
+  const visibleHistory = filterKind === 'overridden' ? historyDecisions.filter(card => decisionAttribution(card) === 'overridden') : filterKind === 'history' ? historyDecisions : [];
 
   // Build flat ordered list for default selection.
   const orderedItems = useMemo<InboxSelection[]>(() => {
@@ -227,27 +242,33 @@ export default function V1InboxPage() {
     for (const task of visibleDeliveries) list.push({ kind: 'delivery', id: task.id, task });
     for (const failure of visibleOutbox) list.push({ kind: 'outbox', id: failure.id, failure });
     for (const message of visibleUnassigned) list.push({ kind: 'unassigned', id: message.id, message });
+    list.push(...visibleOps);
     for (const card of visibleHistory) list.push({ kind: 'decision', id: card.id, card });
     return list;
-  }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleHistory]);
+  }, [visibleDecisions, visibleDeliveries, visibleOutbox, visibleUnassigned, visibleOps, visibleHistory]);
 
-  const selectedItem = useMemo<InboxSelection | null>(() => {
-    if (selectedParam) {
-      const exact = orderedItems.find((item) => item.kind === selectedParam.kind && item.id === selectedParam.id);
-      if (exact) return exact;
-      // Fallback search across all records in case filter changed after selecting.
-      if (selectedParam.kind === 'decision') {
-        const card = [...approvals, ...(overview?.recent_decisions ?? []), ...allApprovals].find((c) => c.id === selectedParam.id);
-        if (card) return { kind: 'decision', id: card.id, card };
-      }
-      return null;
+  const selectedItem = selectedParam
+    ? orderedItems.find(item => item.kind === selectedParam.kind && item.id === selectedParam.id) ?? null
+    : filtersEdited ? null : orderedItems[0] ?? null;
+  const modalItem = compact && !!selectedParam && (!!selectedItem || !filtersEdited);
+
+  function keepSelection(next: URLSearchParams): void {
+    setFiltersEdited(true);
+    if (selectedItem) next.set('item', selectionParamKey(selectedItem.kind, selectedItem.id));
+    else next.delete('item');
+  }
+
+  useEffect(() => {
+    if (filtersEdited && selectedParam && !selectedItem && !pending && !problem) {
+      const next = new URLSearchParams(params);
+      next.delete('item');
+      setParams(next, { replace: true });
     }
-    return orderedItems[0] ?? null;
-  }, [selectedParam, orderedItems, allApprovals, approvals, overview?.recent_decisions]);
+  }, [filtersEdited, selectedParam, selectedItem, pending, problem, params, setParams]);
 
-  const modalItem = compact && !!selectedParam;
   function updateParam(key: string, value: string | null): void {
     const next = new URLSearchParams(params);
+    if (key === 'filter' || key === 'agent') keepSelection(next);
     if (!value || value === 'all') next.delete(key);
     else next.set(key, value);
     setParams(next, { replace: true });
@@ -259,14 +280,16 @@ export default function V1InboxPage() {
     setParams(next, { replace: true });
   }
 
-  const totalPending = activeDecisions.length + deliveries.length + outboxFailures.length + unassigned.length;
+  const totalPending = activeDecisions.length + deliveries.length + outboxFailures.length + filteredUnassigned.length + operations.length;
 
   const filterChips: readonly { id: InboxFilterKind; label: string; count?: number }[] = [
     { id: 'all', label: t('v1b3.inbox.filterAll'), count: totalPending || undefined },
     { id: 'decisions', label: t('v1b3.inbox.filterDecisions'), count: activeDecisions.length || undefined },
     { id: 'delivery', label: t('v1b3.inbox.filterDelivery'), count: deliveries.length || undefined },
     ...(outboxFailures.length > 0 ? [{ id: 'outbox' as const, label: t('v1b3.inbox.filterOutbox'), count: outboxFailures.length }] : []),
-    ...(unassigned.length > 0 ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: unassigned.length }] : []),
+    ...(filteredUnassigned.length > 0 || filterKind === 'unassigned' ? [{ id: 'unassigned' as const, label: t('v1b3.inbox.filterUnassigned'), count: filteredUnassigned.length }] : []),
+    { id: 'ai_unreviewed', label: t('w3.unreviewed') },
+    { id: 'overridden', label: t('v1b3.inbox.attrOverridden') },
     { id: 'history', label: t('v1b3.inbox.filterHistory'), count: historyDecisions.length || undefined },
   ];
 
@@ -275,11 +298,14 @@ export default function V1InboxPage() {
     ) : selectedItem?.kind === 'delivery' ? (
       <InboxDeliveryDetail key={selectedItem.id} task={selectedItem.task} agentById={agentById} />
     ) : selectedItem?.kind === 'outbox' ? (
-      <InboxOutboxDetail failure={selectedItem.failure} totalFailures={outboxFailures.length} />
+      <InboxOutboxDetail failure={selectedItem.failure} failures={visibleOutbox} />
+    ) : selectedItem?.kind === 'join' || selectedItem?.kind === 'proposal' ? (
+      <InboxOperationDetail key={selectionParamKey(selectedItem.kind, selectedItem.id)} item={selectedItem}
+        onDecided={() => updateParam('item', null)} />
     ) : selectedItem?.kind === 'unassigned' ? (
       <InboxUnassignedDetail
         message={selectedItem.message}
-        allUnassigned={unassigned}
+        allUnassigned={visibleUnassigned}
         agents={shownAgents}
         chosenByMsg={chosenByMsg}
         onChooseForMsg={(msgId, agentId) => setChosenByMsg((prev) => ({ ...prev, [msgId]: agentId }))}
@@ -289,7 +315,7 @@ export default function V1InboxPage() {
     ) : (
       <V1Empty
         icon={<Inbox className="size-7" strokeWidth={1.4} />}
-        title={t(!selectedParam ? 'v1b3.inbox.selectPrompt' : pending ? 'common.loading' : problem ? 'w2.loadError' : 'w2.missing')}
+        title={t(!selectedParam || filtersEdited ? 'v1b3.inbox.selectPrompt' : pending ? 'common.loading' : problem ? 'w2.loadError' : 'w2.missing')}
         className="my-auto"
       />
     );
@@ -315,9 +341,9 @@ export default function V1InboxPage() {
             {t('v1b3.inbox.title')}
           </h1>
 
-          {totalPending > 0 ? (
+          {orderedItems.length > 0 && !['history', 'overridden'].includes(filterKind) ? (
             <V1Badge tone="waiting" className="font-mono tabular-nums">
-              {t('v1b3.inbox.countPending', { count: totalPending })}
+              {t('v1b3.inbox.countPending', { count: orderedItems.length })}
             </V1Badge>
           ) : null}
 
@@ -356,12 +382,12 @@ export default function V1InboxPage() {
           </div>
         </div>
 
-        <div className="hidden flex-none items-center gap-2 wide:flex">
+        <div className="flex shrink-0 items-center">
           <select
             aria-label={t('v1b3.inbox.agentFilterAria')}
             value={agentFilter}
             onChange={(event) => updateParam('agent', event.target.value || null)}
-            className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
+            className="h-7 max-w-28 truncate rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
           >
             <option value="">{t('v1b3.inbox.allAgents')}</option>
             {shownAgents.map((agent) => (
@@ -375,6 +401,16 @@ export default function V1InboxPage() {
       {/* Master-Detail Split: Left Queue (340-400px) + Right Editorial Detail (`max-w-[74ch]`) */}
       <div ref={workspace} className="flex min-h-0 min-w-0 flex-1 overflow-clip">
         <aside
+          onKeyDown={event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-inbox-group] button, [data-inbox-group] a'));
+            const index = rows.indexOf(event.target as HTMLElement);
+            if (index < 0) return;
+            event.preventDefault();
+            const row = rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+            row?.focus();
+            if (row?.tagName === 'BUTTON') row.click();
+          }}
           data-slot="v1-inbox-queue"
           aria-label={t('v1b3.inbox.queueAria')}
           style={{ width: compact ? '100%' : `${queueWidth}px` }}
@@ -391,7 +427,12 @@ export default function V1InboxPage() {
               <input
                 type="search"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  const next = new URLSearchParams(params);
+                  keepSelection(next);
+                  setParams(next, { replace: true });
+                  setSearch(event.target.value);
+                }}
                 placeholder={t('v1b3.inbox.searchPlaceholder')}
                 aria-label={t('v1b3.inbox.searchAria')}
                 autoComplete="off"
@@ -405,7 +446,7 @@ export default function V1InboxPage() {
               <V1Empty
                 icon={<Inbox className="size-6" strokeWidth={1.4} />}
                 title={t(kw || agentFilter || filterKind !== 'all' ? 'w2.noMatch' : 'v1b3.inbox.emptyTitle')}
-                action={kw || agentFilter || filterKind !== 'all' ? <V1Button onClick={() => { setSearch(''); setParams({}, {replace:true}); }}>{t('w2.clear')}</V1Button> : undefined}
+                action={kw || agentFilter || filterKind !== 'all' ? <V1Button onClick={() => { setFiltersEdited(true); setSearch(''); setParams({}, {replace:true}); }}>{t('w2.clear')}</V1Button> : undefined}
                 className="my-auto"
               />
             ) : (
@@ -619,6 +660,14 @@ export default function V1InboxPage() {
                   </section>
                 ) : null}
 
+                {visibleOps.length > 0 && <section data-inbox-group="operations">
+                  {visibleOps.map(item => <button key={selectionParamKey(item.kind, item.id)} type="button" onClick={() => selectItem(item)}
+                    aria-pressed={selectedItem?.kind === item.kind && selectedItem.id === item.id}
+                    className="flex w-full items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-3 text-left text-sm hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)]">
+                    <span className="truncate">{operationTitle(item)}</span>
+                    <span className="shrink-0 text-xs">{t(item.kind === 'join' ? 'w3.join' : 'w3.proposal')}</span>
+                  </button>)}
+                </section>}
                 {/* Group 5: Recent Decision History */}
                 {visibleHistory.length > 0 ? (
                   <section data-inbox-group="history" className="flex flex-col">

@@ -368,6 +368,8 @@ export interface Adapter {
   localIdentity?: (env: NodeJS.ProcessEnv) => ExecutorIdentity | undefined;
   // Whether a later Run of the same Task, on the same account and machine, may adopt the
   // session this one leaves. Absent means it may not: the next round starts a new session.
+  // The original machine's interactive session entry, followed by one native identifier.
+  manualResumePrefix: string | null;
   resumable?: boolean;
   /** The native CLI reapplies changed model and effort when opening an existing session. */
   resumeWithTierChange?: boolean;

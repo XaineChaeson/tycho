@@ -77,7 +77,7 @@ function FileThumbnail({
 }: {
   projectId: string;
   file: ProjectFileSummary;
-  onPreview: (file: ProjectFileSummary) => void;
+  onPreview: (file: ProjectFileSummary, trigger: HTMLButtonElement) => void;
   compact?: boolean;
 }) {
   const { t } = useI18n();
@@ -89,7 +89,7 @@ function FileThumbnail({
       <button
         type="button"
         aria-label={t('proj.files.previewImageAria', { name: file.name })}
-        onClick={() => onPreview(file)}
+        onClick={event => onPreview(file, event.currentTarget)}
         className={cn(
           sizeClass,
           'flex-none cursor-zoom-in overflow-hidden border border-border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
@@ -117,7 +117,7 @@ function FileThumbnail({
       <button
         type="button"
         aria-label={isArtifact ? t('proj.files.previewArtifactAria', { name: file.name }) : t('proj.files.previewNamed', { name: file.name })}
-        onClick={() => onPreview(file)}
+        onClick={event => onPreview(file, event.currentTarget)}
         className={cn(
           sizeClass,
           'flex flex-none cursor-pointer items-center justify-center border border-border bg-muted transition-colors hover:bg-brand-soft/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
@@ -185,6 +185,9 @@ export function ProjectFilesPanel({
       return file.name.toLowerCase().includes(keyword) || (file.summary ?? '').toLowerCase().includes(keyword);
     });
   }, [files, filter, search]);
+
+  const previewableFiles = visibleFiles.filter(file => !file.unavailable && canInlinePreview(file));
+  const previewIndex = previewableFiles.findIndex(file => file.id === previewFile?.id);
 
   const filterCounts = useMemo(
     () => ({
@@ -269,8 +272,9 @@ export function ProjectFilesPanel({
     void handleFilesUpload(dropped);
   }
 
-  function openPreview(file: ProjectFileSummary): void {
+  function openPreview(file: ProjectFileSummary, trigger: HTMLButtonElement): void {
     if (canInlinePreview(file)) {
+      trigger.focus({ preventScroll: true });
       setPreviewFile(file);
     }
   }
@@ -453,7 +457,7 @@ export function ProjectFilesPanel({
                         {canPreview ? (
                           <button
                             type="button"
-                            onClick={() => openPreview(file)}
+                            onClick={event => openPreview(file, event.currentTarget)}
                             title={file.name}
                             className="min-w-0 truncate text-left text-xs font-medium text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                           >
@@ -485,7 +489,7 @@ export function ProjectFilesPanel({
                             aria-label={t('proj.files.previewNamed', { name: file.name })}
                             title={t('proj.files.preview')}
                             className="size-6"
-                            onClick={() => openPreview(file)}
+                            onClick={event => openPreview(file, event.currentTarget)}
                           >
                             <Eye className="size-3.5" aria-hidden="true" />
                           </Button>
@@ -545,7 +549,7 @@ export function ProjectFilesPanel({
                         {canPreview ? (
                           <button
                             type="button"
-                            onClick={() => openPreview(file)}
+                            onClick={event => openPreview(file, event.currentTarget)}
                             title={file.name}
                             className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-sm font-medium text-foreground hover:text-link focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                           >
@@ -571,7 +575,7 @@ export function ProjectFilesPanel({
                   <div className="flex flex-none flex-wrap items-center gap-1 sm:justify-end">
                     {pinButton}
                     {canPreview ? (
-                      <Button variant="ghost" size="sm" onClick={() => openPreview(file)}>
+                      <Button variant="ghost" size="sm" onClick={event => openPreview(file, event.currentTarget)}>
                         <Eye className="size-3.5" aria-hidden="true" />
                         {t('proj.files.preview')}
                       </Button>
@@ -626,6 +630,10 @@ export function ProjectFilesPanel({
       <ProjectFilePreview
         projectId={projectId}
         file={previewFile}
+        navigation={previewIndex < 0 ? undefined : {
+          index: previewIndex, count: previewableFiles.length,
+          onSelect: index => setPreviewFile(previewableFiles[index]!),
+        }}
         onOpenChange={(next) => { if (!next) setPreviewFile(null); }}
         onAttachToComposer={onAttachToComposer}
       />

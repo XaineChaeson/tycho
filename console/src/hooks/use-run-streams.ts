@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '@shared/i18n.ts';
 import { api } from '@/lib/api';
 import { createRunEvents, createTimelineReader } from '@/lib/timeline';
-import type { NormalizedEvent, Run, RunEvents, RunSnapshot } from '@/lib/types';
+import type { NormalizedEvent, Run, RunEvents } from '@/lib/types';
 
 interface Pushed {
   run_id: string;
@@ -19,26 +19,13 @@ interface Pushed {
 
 interface Site {
   logs: Map<string, ReturnType<typeof createRunEvents<NormalizedEvent>>>;
-  snapshots: Map<string, RunSnapshot>;
   history: Map<string, string | null>;
 }
 
-const emptySite = (): Site => ({ logs: new Map(), snapshots: new Map(), history: new Map() });
-
-interface RunRecord {
-  events: RunEvents;
-  snapshot: RunSnapshot;
-}
+const emptySite = (): Site => ({ logs: new Map(), history: new Map() });
 
 const recordKey = (id: string) => ['run-record', id];
-
-const readRecord = async (id: string): Promise<RunRecord> => {
-  const [events, snapshot] = await Promise.all([
-    api<RunEvents>(`/api/runs/${encodeURIComponent(id)}/events`),
-    api<{ snapshot: RunSnapshot }>(`/api/runs/${encodeURIComponent(id)}/snapshot`),
-  ]);
-  return { events, snapshot: snapshot.snapshot };
-};
+const readRecord = (id: string) => api<RunEvents>(`/api/runs/${encodeURIComponent(id)}/events`);
 
 // Over, and its output read to the end: nothing will be added to its record. A round judged
 // gone (lost, or a stop settled after its machine was presumed or removed) may have more.
@@ -47,17 +34,17 @@ const lasting = (run: Run | undefined): boolean => run?.state === 'ended' && run
 const KEEP_MS = 30 * 60_000;
 
 // A lasting Run's record is read once; one whose history could not be loaded is not kept.
-async function recordOf(client: QueryClient, run: Run | undefined, id: string): Promise<RunRecord> {
+async function recordOf(client: QueryClient, run: Run | undefined, id: string): Promise<RunEvents> {
   if (!lasting(run)) return readRecord(id);
   const record = await client.fetchQuery({ queryKey: recordKey(id), queryFn: () => readRecord(id), staleTime: Infinity, gcTime: KEEP_MS, meta: { lasting: true } });
-  if (record.events.loaded === false || record.events.reason) client.removeQueries({ queryKey: recordKey(id), exact: true });
+  if (record.loaded === false || record.reason) client.removeQueries({ queryKey: recordKey(id), exact: true });
   return record;
 }
 const NO_EVENTS: NormalizedEvent[] = [];
 
 export interface RunStreams {
   events(runId: string): NormalizedEvent[];
-  snapshot(runId: string | undefined): RunSnapshot | undefined;
+  loaded(runId: string): boolean;
   // Why a finished Run's record could not be loaded, when it could not.
   history(runId: string): string | null;
   // What is wrong with reading the site right now, if anything.
@@ -115,9 +102,8 @@ export function useRunStreams(runs: readonly Run[] | undefined, selected: string
       return log;
     }
 
-    function take({ id, events, snapshot }: RunRecord & { id: string }): void {
+    function take(id: string, events: RunEvents): void {
       logOf(id).reset(events);
-      current.snapshots.set(id, snapshot);
       current.history.set(
         id,
         events.loaded === false
@@ -126,19 +112,19 @@ export function useRunStreams(runs: readonly Run[] | undefined, selected: string
       );
     }
     for (const id of ids) {
-      const kept = client.getQueryData<RunRecord>(recordKey(id));
-      if (kept && lasting(all.find((run) => run.id === id))) take({ id, ...kept });
+      const kept = client.getQueryData<RunEvents>(recordKey(id));
+      if (kept && lasting(all.find((run) => run.id === id))) take(id, kept);
     }
 
     // Isolate hydration per run so one failing old round never blocks or discards events
     // for a healthy live round.
-    const readers = new Map<string, ReturnType<typeof createTimelineReader<RunRecord & { id: string }, Pushed>>>();
+    const readers = new Map<string, ReturnType<typeof createTimelineReader<RunEvents, Pushed>>>();
     for (const id of ids) {
-      const reader = createTimelineReader<RunRecord & { id: string }, Pushed>({
-        load: async () => ({ id, ...(await recordOf(client, (latest.current ?? all).find((run) => run.id === id), id)) }),
+      const reader = createTimelineReader<RunEvents, Pushed>({
+        load: () => recordOf(client, (latest.current ?? all).find((run) => run.id === id), id),
         onLoad(result) {
           if (!open) return;
-          take(result);
+          take(id, result);
           draw();
         },
         onEvent(payload) {
@@ -221,7 +207,7 @@ export function useRunStreams(runs: readonly Run[] | undefined, selected: string
 
   return {
     events: (runId) => site.current.logs.get(runId)?.events() ?? NO_EVENTS,
-    snapshot: (runId) => (runId === undefined ? undefined : site.current.snapshots.get(runId)),
+    loaded: (runId) => site.current.history.has(runId),
     history: (runId) => site.current.history.get(runId) ?? null,
     status,
   };

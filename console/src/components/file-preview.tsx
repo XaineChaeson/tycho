@@ -3,13 +3,14 @@
 // Markdown (rendered GFM/KaTeX/Mermaid + source toggle), CSV/TSV (table + raw toggle),
 // JSON (pretty-printed + raw toggle), plain text / code, and PDF (blob iframe viewer).
 import { Code2, Download, ExternalLink, Eye, FileText, Paperclip, Table2, WrapText } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { ArtifactFrame, FilePlaceholder, ImageLightbox } from '@/components/artifact-preview';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { PdfPreview } from '@/components/pdf-preview';
+import { ArtifactFrame, FilePlaceholder, ImagePreviewBody } from '@/components/artifact-preview';
 import { CopyButton, Note, Problem, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent } from '@/components/ui/dialog';
+import { PreviewWindow, PreviewHeader, stepPreview, type PreviewNavigation } from './preview-navigation';
 import { Skeleton } from '@/components/ui/skeleton';
 import { messageOf, projectFileRawUrl } from '@/lib/api';
 import { filePreviewKind, isTsvFile, parseDelimitedRows, type FilePreviewKind } from '@/lib/file-preview';
@@ -56,7 +57,7 @@ function DocumentPreviewBody({
   const [error, setError] = useState<string | { expired: true } | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [truncatedChars, setTruncatedChars] = useState(false);
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<{ blob: Blob; url: string } | null>(null);
   const [viewMode, setViewMode] = useState<'rich' | 'raw'>('rich');
   const [wrapLines, setWrapLines] = useState(kind === 'markdown' || kind === 'text');
 
@@ -75,7 +76,7 @@ function DocumentPreviewBody({
     setError(null);
     setText(null);
     setTruncatedChars(false);
-    setPdfUrl(null);
+    setPdf(null);
 
     if (kind !== 'pdf' && file.size > MAX_TEXT_PREVIEW_BYTES) {
       setLoading(false);
@@ -107,7 +108,7 @@ function DocumentPreviewBody({
           if (controller.signal.aborted) return;
           const blob = new Blob([buf], { type: 'application/pdf' });
           createdBlobUrl = URL.createObjectURL(blob);
-          setPdfUrl(createdBlobUrl);
+          setPdf({ blob, url: createdBlobUrl });
         } else {
           const full = await res.text();
           if (controller.signal.aborted) return;
@@ -222,9 +223,9 @@ function DocumentPreviewBody({
 
           {text !== null ? <CopyButton value={copyValue} label={t('proj.preview.copySource')} /> : null}
 
-          {kind === 'pdf' && pdfUrl ? (
+          {kind === 'pdf' && pdf ? (
             <Button variant="ghost" size="sm" className="h-7 min-h-0 px-2 text-xs" asChild>
-              <a href={pdfUrl} target="_blank" rel="noopener noreferrer">
+              <a href={pdf.url} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="size-3.5" aria-hidden="true" />
                 {t('proj.preview.openNewTab')}
               </a>
@@ -287,12 +288,8 @@ function DocumentPreviewBody({
               </Button>
             </div>
           </div>
-        ) : kind === 'pdf' && pdfUrl ? (
-          <iframe
-            src={pdfUrl}
-            title={file.name}
-            className="min-h-[75vh] w-full flex-1 border-0 bg-muted/30"
-          />
+        ) : kind === 'pdf' && pdf ? (
+          <PdfPreview blob={pdf.blob} name={file.name} />
         ) : kind === 'markdown' && viewMode === 'rich' && text !== null ? (
           <div className="mx-auto max-w-[780px]">
             {truncatedChars ? (
@@ -367,9 +364,12 @@ function DocumentPreviewBody({
 }
 
 export interface ProjectFilePreviewProps {
+  navigation?: PreviewNavigation;
   projectId: string;
   file: ProjectFileSummary | null;
   onOpenChange: (open: boolean) => void;
+  footer?: ReactNode;
+  onCloseAutoFocus?: (event: Event) => void;
   onAttachToComposer?: (file: ProjectFileSummary) => void;
 }
 
@@ -377,56 +377,25 @@ export function ProjectFilePreview({
   projectId,
   file,
   onOpenChange,
+  footer,
+  navigation,
+  onCloseAutoFocus,
   onAttachToComposer,
 }: ProjectFilePreviewProps) {
+  const { t } = useI18n();
   const kind = file ? filePreviewKind(file) : null;
   if (!file || !kind) return null;
 
-  if (kind === 'image') {
-    return (
-      <ImageLightbox
-        src={projectFileRawUrl(projectId, file.id)}
-        alt={file.name}
-        open={true}
-        onOpenChange={onOpenChange}
-      />
-    );
-  }
-
-  if (kind === 'artifact') {
-    return (
-      <Sheet open={true} onOpenChange={onOpenChange}>
-        <SheetContent
-          title={file.name}
-          className="w-[min(960px,95vw)] max-w-none"
-          bodyClassName="flex flex-col p-0"
-        >
-          <ArtifactFrame
-            projectId={projectId}
-            fileId={file.id}
-            title={file.name}
-            mime={file.mime}
-            mode="sheet"
-          />
-        </SheetContent>
-      </Sheet>
-    );
-  }
-
-  return (
-    <Sheet open={true} onOpenChange={onOpenChange}>
-      <SheetContent
-        title={file.name}
-        className="w-[min(920px,95vw)] max-w-none"
-        bodyClassName="flex min-h-0 flex-col p-0"
-      >
-        <DocumentPreviewBody
-          projectId={projectId}
-          file={file}
-          kind={kind}
-          onAttachToComposer={onAttachToComposer}
-        />
-      </SheetContent>
-    </Sheet>
-  );
+  return <PreviewWindow open onOpenChange={onOpenChange} onCloseAutoFocus={onCloseAutoFocus}
+    navigation={navigation} slot={kind === 'image' ? 'image-lightbox' : 'sheet'}>
+    <PreviewHeader title={file.name} navigation={navigation} closeLabel={kind === 'image' ? undefined : t('common.close')}/>
+    {kind === 'image' ? <ImagePreviewBody key={file.id} src={projectFileRawUrl(projectId, file.id)} alt={file.name}/>
+      : kind === 'artifact' ? <ArtifactFrame key={file.id} projectId={projectId} fileId={file.id} title={file.name}
+          mime={file.mime} mode="sheet" keyboard={navigation && navigation.count > 1 ? 'gallery' : 'dismiss'} onFrameNavigation={key => {
+            if (key === 'Escape') onOpenChange(false);
+            else stepPreview(navigation, key === 'ArrowLeft' ? -1 : 1);
+          }}/>
+      : <DocumentPreviewBody key={file.id} projectId={projectId} file={file} kind={kind} onAttachToComposer={onAttachToComposer}/>}
+    {footer && <footer className="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2">{footer}</footer>}
+  </PreviewWindow>;
 }

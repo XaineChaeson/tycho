@@ -19,7 +19,7 @@ import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { runGitProcess } from './git-process.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
-import { InputError } from './errors.ts';
+import { InputError, WikiPageMissingError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { t, getActiveLocale } from '../shared/i18n.ts';
 import { FtsIndex, defaultMinCoverage, rrfFuse, tokenizeQueryTerms } from './search-index.ts';
@@ -29,7 +29,6 @@ import {
   isGitHubHttpsUrl,
   wikiProjectMatches,
   wikiPageReadableByProject,
-  wikiPageVisibleToProject,
   wikiCitation,
   WIKI_BOUNDARY_FIELDS,
   WIKI_FORK_CONFLICT_MARK,
@@ -2108,7 +2107,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       return projectVaultGrants(projectId).map(vault => {
         const { id, name, is_default, grant, effective_commit, effective_path_prefixes } = vault;
         const refs = trees.get(id + ':' + effective_commit);
-        const pages = refs?.filter(page => wikiPageVisibleToProject(page, projectId, effective_path_prefixes));
+        const readable = refs?.filter(page => wikiPageReadableByProject(page, projectId, effective_path_prefixes));
+        const pages = readable?.filter(page => page.status !== 'deprecated');
         // One page shape for both lists: resident and on-demand differ in how they reach a round,
         // not in what the owner can read about them. `machines` is the page's own frontmatter, null
         // when it names none (the same fact the brief's machine note carries).
@@ -2125,6 +2125,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           own_room_writable: vault.own_room_writable,
           write_path_prefixes: vault.write_path_prefixes,
           page_count: pages?.length ?? null, resident, on_demand_pages: onDemandPages,
+          deprecated_pages: (readable ?? []).filter(page => page.status === 'deprecated').map(contextPage),
           on_demand: pages ? onDemandPages.length : null,
           sync_error: vault.sync_error !== null, push_error: vault.push_error !== null,
         };
@@ -2264,7 +2265,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         : await pagesAtCommit(vault.id, vault.repo_path, commit);
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
-      if (!meta) throw new InputError('Wiki 固定提交中不存在该页面');
+      if (!meta) throw new WikiPageMissingError('Wiki 固定提交中不存在该页面');
       if (current && !wikiProjectReachesPath(meta.path, projectId!, current.path_prefixes, { readScope })) {
         if (ref == null) throw new InputError(`项目 ${projectId} 在 Wiki 知识库 ${vault.name} 中的目录授权未覆盖路径：${meta.path}`);
         throw denied();

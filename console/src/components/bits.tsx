@@ -2,7 +2,7 @@
 // gray text, a value that can be copied, a section that folds, a list of rows, a pair of
 // label and value, and what a place says when it holds nothing.
 import { Check, ChevronRight, Copy, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { taskDotClasses, taskStateLabel } from '@shared/labels.ts';
 import { isTaskState } from '@shared/task-semantics.ts';
@@ -98,13 +98,9 @@ export function StatusDot({ state, className }: { state: string; className?: str
   );
 }
 
-// A project's own mark: the first character of its name on a tile whose hue is worked out
-// from the name, so a project is the same colour wherever it shows.
 export function ProjectMark({ name, className }: { name: string; className?: string }) {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360;
   return (
-    <span aria-hidden="true" style={{ '--hue': hash } as CSSProperties} className={cn('project-mark inline-flex size-5 flex-none items-center justify-center rounded-sm text-2xs leading-none font-semibold', className)}>
+    <span aria-hidden="true" className={cn('project-mark inline-flex size-5 flex-none items-center justify-center rounded-sm text-2xs leading-none font-semibold', className)}>
       {[...name.trim()][0]?.toUpperCase() ?? '·'}
     </span>
   );
@@ -164,7 +160,9 @@ export function Mono({ className, children, ...props }: ComponentProps<'code'>) 
 // for a moment and then goes back to what it does — and it says "copied" only when the
 // clipboard took the value: a browser that refuses the write (or has no clipboard at all) is
 // told apart, and the value is still there to select by hand.
-export function CopyButton({ value, label, className }: { value: string; label?: string; className?: string }) {
+export function CopyButton({ value, label, valueName = value, showLabel = false, className }: {
+  value: string; label?: string; valueName?: string; showLabel?: boolean; className?: string;
+}) {
   const { t } = useI18n();
   const [said, setSaid] = useState<'copied' | 'refused' | null>(null);
   const back = useRef<number | undefined>(undefined);
@@ -204,17 +202,18 @@ export function CopyButton({ value, label, className }: { value: string; label?:
       type="button"
       data-said={said ?? undefined}
       aria-label={said === 'refused'
-        ? t('core.copy.ariaRefused', { label: resolvedLabel, value, detail: refusedDetail })
-        : t('core.copy.ariaLabel', { label: resolvedLabel, value })}
+        ? t('core.copy.ariaRefused', { label: resolvedLabel, value: valueName, detail: refusedDetail })
+        : t('core.copy.ariaLabel', { label: resolvedLabel, value: valueName })}
       title={said === 'refused' ? refusedDetail : words}
       className={cn(
         'inline-flex size-6 flex-none items-center justify-center rounded-sm text-faint transition-colors duration-100 hover:bg-hover hover:text-foreground',
+        showLabel && 'w-auto gap-1 px-1.5',
         said === 'copied' && 'text-success-foreground', said === 'refused' && 'text-destructive', className,
       )}
       onClick={() => void copy()}
     >
       <Icon className="size-3.5" aria-hidden="true" />
-      <span aria-live="polite" className="sr-only">{words}</span>
+      <span aria-live="polite" className={showLabel ? undefined : "sr-only"}>{words}</span>
     </button>
   );
 }

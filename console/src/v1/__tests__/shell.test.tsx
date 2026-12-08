@@ -181,14 +181,21 @@ test.each([
   ['#/work/t-2', '#/dispatch?task=t-2'],
   ['#/machines', '#/compute?tab=machines'],
   ['#/accounts', '#/compute'],
+  ['#/accounts?login=pool%3Aoffice%3Acodex', '#/compute?tab=accounts&account=pool%3Aoffice%3Acodex'],
+  ['#/machines?machine=M1', '#/compute?machine=M1&tab=machines'],
+  ['#/machines?pool=P2', '#/compute?pool=P2&tab=machines'],
+  ['#/work?show=ended&project=A', '#/dispatch?agent=A&history=1'],
+  ['#/wiki?skill=deploy', '#/skills?skill=deploy'],
   ['#/decisions', '#/inbox'],
-  ['#/usage', '#/compute'],
+  ['#/usage', '#/compute?tab=usage'],
   ['#/inbound', '#/system/channels'],
-  ['#/skills', '#/wiki'],
+  ['#/skills?skill=review', '#/skills?skill=review'],
+  ['#/decisions?id=d1&project=a1', '#/inbox?item=decision%3Ad1&agent=a1'],
+  ['#/task/t1?run=r2&tab=diff', '#/dispatch?run=r2&tab=diff&task=t1'],
   ['#/roles', '#/compute?tab=slots'],
   ['#/settings/dispatch', '#/compute?tab=slots'],
   ['#/settings/quota.warnPercent', '#/system/settings?setting=quota.warnPercent'],
-  ['#/legacy', '#/inbox'],
+  ['#/legacy', '#/legacy'],
 ] as const)('compatibility redirect %s -> %s', async (fromHash, expectedHash) => {
   open(fromHash, baseHandler((call) => {
     if (call.path.startsWith('/api/projects?view=sidebar') || call.path === '/api/projects') return { projects: [agent('a1', '试跑甲')] };
@@ -363,7 +370,7 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   // 3. 1-click sub-lead navigation from Dispatch lands in `chat?lead=l-fe` and highlights ONLY the sub-lead row.
   await user.click(feLeadLink);
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/chat?lead=l-fe'));
-  expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /前端架构/ })).toHaveAttribute('aria-current', 'page'));
   expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).not.toHaveAttribute('aria-current', 'page');
 
   // 4. Switch to `work` tab; clicking sibling lead keeps `work` tab (`?lead=l-core`),
@@ -373,14 +380,15 @@ test('adaptive 1-2 level sidebar tree renders 0-lead direct agents flat and mult
   );
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-fe'));
   const coreLeadLink = within(tyGroup).getByRole('link', { name: /引擎核心/ });
-  expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core');
+  // The URL changes before React commits the sidebar links for the new workspace.
+  await waitFor(() => expect(coreLeadLink).toHaveAttribute('href', '#/agents/team-ty/work?lead=l-core'));
   await user.click(coreLeadLink);
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work?lead=l-core'));
-  expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).toHaveAttribute('aria-current', 'page'));
 
   await user.click(within(tyGroup).getByRole('link', { name: /^ty$/ }));
   await waitFor(() => expect(window.location.hash).toBe('#/agents/team-ty/work'));
-  expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page');
+  await waitFor(() => expect(within(tyGroup).getByRole('link', { name: /^ty$/ })).toHaveAttribute('aria-current', 'page'));
   expect(within(tyGroup).getByRole('link', { name: /引擎核心/ })).not.toHaveAttribute('aria-current', 'page');
 
   // Verify smartLeadHref directly across tabs.
@@ -418,4 +426,18 @@ test('SSE changed.domain invalidates only matching domain queries without unnece
   const tasksBurst = reads.slice(beforeTasks);
   expect(tasksBurst).not.toContain('/api/machines');
   expect(tasksBurst).not.toContain('/api/projects');
+});
+
+test('quota opens in place, restores focus, and links to a specific account while the title tracks navigation', async () => {
+  const { user } = open('#/dispatch', baseHandler());
+  const quota = await screen.findByRole('button', { name: /账号额度/ });
+  await user.click(quota);
+  expect(await screen.findByRole('link', { name: 'Primary Claude' })).toHaveAttribute('href', '#/compute?tab=accounts&account=acc-1');
+  expect(screen.getByRole('button', { name: '刷新全部额度' })).toBeEnabled();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(quota).toHaveFocus());
+  expect(window.location.hash).toBe('#/dispatch');
+  expect(document.title).toContain('派发态势');
+  await user.click(screen.getByRole('link', { name: /收件箱/ }));
+  await waitFor(() => expect(document.title).toContain('收件箱'));
 });

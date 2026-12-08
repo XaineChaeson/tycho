@@ -217,11 +217,14 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
       });
     },
 
-    confirmAllReceived(ctx: Ctx): number {
+    confirmReceivedBatch(ids: string[], ctx: Ctx): number {
       return degraded.write(() => {
-        const rows = db.all<{ id: string; kind: string }>(`SELECT id, kind FROM outbox WHERE state = 'given_up' ORDER BY rowid`);
+        const scope = JSON.stringify(ids);
+        const rows = db.all<{ id: string }>(
+          `UPDATE outbox SET state = 'sent', error = '主人已确认收到'
+           WHERE state = 'given_up' AND id IN (SELECT value FROM json_each(?)) RETURNING id`, scope,
+        );
         if (rows.length === 0) return 0;
-        db.run(`UPDATE outbox SET state = 'sent', error = '主人已确认收到' WHERE state = 'given_up'`);
         writeChange(db, 'outbox.confirm_all_received', ctx, {}, { count: rows.length });
         for (const row of rows) hooks.onSettled?.(load(row.id), 'sent');
         return rows.length;

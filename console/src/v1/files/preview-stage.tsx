@@ -1,7 +1,7 @@
 // Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
 // Top 40px (`h-10`) toolbar aligns flush with the left catalog search bar and right properties
 // header. Markdown/report prose renders in an editorial `max-w-[74ch] mx-auto px-10 py-8` stage.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Check,
   CloudDownload,
@@ -38,10 +38,11 @@ import {
   V1Empty,
 } from '../primitives.tsx';
 import type { ProjectFileCatalogItem } from '../types.ts';
-import { catalogPreviewKind, inferMimeFromName, isCatalogImage } from './use-file-catalog.ts';
+import { catalogPreviewKind, catalogWorklines, galleryImagesQuery, inferMimeFromName, isCatalogImage, type FilesCategoryTab } from './use-file-catalog.ts';
 
 export interface OutlineHeading {
   id: string;
+  line: number;
   level: number;
   text: string;
 }
@@ -66,6 +67,7 @@ export function extractMarkdownOutline(markdown: string): OutlineHeading[] {
     if (!match) continue;
     headings.push({
       id: `heading-${i}`,
+      line: i + 1,
       level: match[1]!.length,
       text: match[2]!.trim(),
     });
@@ -198,10 +200,47 @@ function DualImageCompare({
   );
 }
 
+function CatalogImageLightbox({ projectId, category, search, hasMore, images, worklineOrder, opened, opener, onClose }: {
+  projectId: string;
+  category: FilesCategoryTab;
+  search: string;
+  hasMore: boolean;
+  worklineOrder?: readonly (string | null)[];
+  images: readonly ProjectFileCatalogItem[];
+  opened: ProjectFileCatalogItem;
+  opener: HTMLButtonElement;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const [selectedId, setSelectedId] = useState(opened.id);
+  const full = useQuery({ ...galleryImagesQuery(projectId, category, search), enabled: hasMore });
+  const available = hasMore ? full.data : images;
+  const sequence = useMemo(() => {
+    if (!available) return [];
+    return worklineOrder ? [...catalogWorklines(available, worklineOrder).values()].flat() : available;
+  }, [available, worklineOrder]);
+  const index = sequence.findIndex(image => image.id === selectedId);
+  const current = sequence[index] ?? opened;
+  return <ImageLightbox src={current.raw_url!} alt={humanizeDisplayPath(current.name)} open
+    onOpenChange={open => { if (!open) onClose(); }}
+    onCloseAutoFocus={event => { event.preventDefault(); opener.focus({ preventScroll: true }); }}
+    status={hasMore && full.isError ? <span role="alert">
+      {messageOf(full.error)} <V1Button size="xs" onClick={() => void full.refetch()}>{t('common.retry')}</V1Button>
+    </span> : hasMore && full.isPending ? <span role="status">{t('common.loading')}</span> : undefined}
+    navigation={index < 0 ? undefined : {
+      index, count: sequence.length, onSelect: next => { if (sequence[next]) setSelectedId(sequence[next].id); },
+    }}
+  />;
+}
+
 export function FilesPreviewStage({
   projectId,
   item,
   allImages,
+  worklineOrder,
+  category,
+  search,
+  hasMore,
   propertiesOpen,
   onToggleProperties,
   onOutlineChange,
@@ -211,8 +250,12 @@ export function FilesPreviewStage({
   projectId: string;
   item: ProjectFileCatalogItem | null;
   allImages: readonly ProjectFileCatalogItem[];
+  category: FilesCategoryTab;
+  search: string;
+  hasMore: boolean;
+  worklineOrder?: readonly (string | null)[];
   propertiesOpen: boolean;
-  onToggleProperties: () => void;
+  onToggleProperties: (trigger: HTMLButtonElement) => void;
   onOutlineChange: (headings: OutlineHeading[]) => void;
   onDeleted: () => Promise<void>;
   onMutated: () => Promise<void>;
@@ -220,12 +263,15 @@ export function FilesPreviewStage({
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'rich' | 'raw'>('rich');
   const [wrapLines, setWrapLines] = useState(true);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxOpener, setLightboxOpener] = useState<HTMLButtonElement | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [quotedToast, setQuotedToast] = useState(false);
+  const [manualCitation, setManualCitation] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const [reportDownload, setReportDownload] = useState<string | null>(null);
   const [expandLargeJson, setExpandLargeJson] = useState(false);
 
   // Content loading state for text/markdown/csv/json/pdf/run_report items.
@@ -250,7 +296,10 @@ export function FilesPreviewStage({
   });
 
   const fetchArtifactMutation = useMutation({
-    mutationFn: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/releases/fetch`, {}),
+    mutationFn: async ({ taskId, runId }: { taskId: string; runId: string }) => {
+      const result = await post<{ problem?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/artifacts`, { run_id: runId });
+      if (result?.problem) throw new Error(result.problem);
+    },
     onSuccess: async () => {
       await onMutated();
     },
@@ -260,7 +309,6 @@ export function FilesPreviewStage({
   useEffect(() => {
     setViewMode('rich');
     setCompareOpen(false);
-    setLightboxOpen(false);
     setExpandLargeJson(false);
     setDeleteError(null);
   }, [item?.id]);
@@ -272,6 +320,8 @@ export function FilesPreviewStage({
     setLoading(false);
     setLoadError(null);
     setTextBody(null);
+    setTruncated(false);
+    setReportDownload(null);
     setReportSource(null);
     setPdfUrl(null);
     onOutlineChange([]);
@@ -292,16 +342,22 @@ export function FilesPreviewStage({
           if (!res.ok) throw new Error(`${res.status}`);
           const payload = (await res.json()) as ReportContent;
           if (controller.signal.aborted) return;
-          setTextBody(payload.text);
+          const preview = payload.text.slice(0, MAX_TEXT_CHARS);
+          setTruncated(preview.length < payload.text.length);
+          if (preview.length < payload.text.length) {
+            blobUrl = URL.createObjectURL(new Blob([payload.text], { type: 'text/markdown;charset=utf-8' }));
+            setReportDownload(blobUrl);
+          }
+          setTextBody(preview);
           setReportSource(payload.source);
-          onOutlineChange(extractMarkdownOutline(payload.text));
+          onOutlineChange(extractMarkdownOutline(preview));
         } catch (err) {
           if (!controller.signal.aborted) setLoadError(messageOf(err));
         } finally {
           if (!controller.signal.aborted) setLoading(false);
         }
       })();
-      return () => controller.abort();
+      return () => { controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
     }
 
     // Local raw file fetch for markdown / csv / json / text / pdf.
@@ -328,6 +384,7 @@ export function FilesPreviewStage({
           if (controller.signal.aborted) return;
           const sliced = full.length > MAX_TEXT_CHARS ? full.slice(0, MAX_TEXT_CHARS) : full;
           setTextBody(sliced);
+          setTruncated(sliced.length < full.length);
           if (previewKind === 'markdown') {
             onOutlineChange(extractMarkdownOutline(sliced));
           }
@@ -390,14 +447,18 @@ export function FilesPreviewStage({
 
   async function handleQuoteToChat(): Promise<void> {
     if (!item) return;
-    const token = item.file_id ? `@file ${displayName}` : displayName;
+    const title = displayName.replace(/([\\[\]])/g, '\\$1');
+    const target = item.file_id ? 'tycho-file://' + item.file_id : '#/agents/' + encodeURIComponent(projectId) + '/files?file=' + encodeURIComponent(item.id);
+    const token = '[' + title + '](' + target + ')';
+    setQuotedToast(false);
     try {
-      await navigator.clipboard?.writeText(token);
+      await navigator.clipboard.writeText(token);
+      setManualCitation('');
+      setQuotedToast(true);
+      window.setTimeout(() => setQuotedToast(false), 1600);
     } catch {
-      // Clipboard may be unavailable in restricted contexts; still give visual feedback.
+      setManualCitation(token);
     }
-    setQuotedToast(true);
-    window.setTimeout(() => setQuotedToast(false), 1600);
   }
 
   if (!item) {
@@ -422,7 +483,7 @@ export function FilesPreviewStage({
   const canCompare = isImage && item.availability === 'local' && allImages.length >= 2;
   const downloadUrl = item.raw_url
     ? (item.raw_url.includes('?') ? `${item.raw_url}&download=1` : `${item.raw_url}?download=1`)
-    : null;
+    : reportDownload;
 
   return (
     <>
@@ -496,7 +557,7 @@ export function FilesPreviewStage({
             ) : null}
 
             {isImage && item.availability === 'local' && item.raw_url && !compareOpen ? (
-              <V1Button size="xs" variant="ghost" onClick={() => setLightboxOpen(true)}>
+              <V1Button size="xs" variant="ghost" onClick={event => setLightboxOpener(event.currentTarget)}>
                 <Maximize2 className="size-3" aria-hidden="true" />
                 <span className="sr-only @min-[680px]/preview:not-sr-only">{t('v1.files.actionLightbox')}</span>
               </V1Button>
@@ -509,7 +570,7 @@ export function FilesPreviewStage({
               </V1Button>
             ) : null}
 
-            {textBody !== null ? <CopyButton value={textBody} label={t('common.copy')} /> : null}
+            {textBody !== null && !truncated ? <CopyButton value={textBody} valueName={displayName} label={t('common.copy')} /> : null}
 
             <V1Button size="xs" variant="ghost" onClick={() => void handleQuoteToChat()}>
               {quotedToast ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
@@ -538,7 +599,7 @@ export function FilesPreviewStage({
               </Link>
             ) : null}
 
-            {downloadUrl ? (
+            {downloadUrl && !truncated ? (
               <a
                 href={downloadUrl}
                 download={displayName}
@@ -571,12 +632,22 @@ export function FilesPreviewStage({
               aria-pressed={propertiesOpen}
               aria-label={t('v1.files.actionProperties')}
               title={t('v1.files.actionProperties')}
-              onClick={onToggleProperties}
+              onClick={event => onToggleProperties(event.currentTarget)}
             >
               <PanelRight className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
             </V1Button>
           </div>
         </div>
+
+        {manualCitation && <label className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+          {t('w3a.files.manualCopy')}
+          <input aria-label={t('w3a.files.manualCopy')} className="min-w-0 flex-1 border px-2 py-1" readOnly value={manualCitation} onFocus={event => event.target.select()} />
+        </label>}
+        {truncated && textBody !== null && downloadUrl && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-xs">
+          <p role="status">{t('w3a.files.truncated')}</p>
+          <CopyButton value={textBody} valueName={displayName} label={t('w3a.files.copyPreview')} showLabel />
+          <a className="underline" href={downloadUrl} download={displayName}>{t('proj.preview.downloadFull')}</a>
+        </div>}
 
         {/* Main preview body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
@@ -586,16 +657,16 @@ export function FilesPreviewStage({
               icon={<CloudDownload className="size-7" strokeWidth={1.4} />}
               title={t('v1.files.notRetrievedTitle')}
               description={t('v1.files.notRetrievedDesc')}
-              action={item.task_id ? (
-                <V1Button
+              action={item.task_id && item.run_id ? (
+                <div><V1Button
                   variant="primary"
                   size="sm"
                   disabled={fetchArtifactMutation.isPending}
-                  onClick={() => fetchArtifactMutation.mutate(item.task_id!)}
+                  onClick={() => fetchArtifactMutation.mutate({taskId:item.task_id!, runId:item.run_id!})}
                 >
                   <CloudDownload className="size-3.5" aria-hidden="true" />
                   <span>{fetchArtifactMutation.isPending ? t('v1.files.fetchingArtifact') : t('v1.files.fetchArtifactBtn')}</span>
-                </V1Button>
+                </V1Button>{fetchArtifactMutation.error && <p role="alert">{messageOf(fetchArtifactMutation.error)}</p>}</div>
               ) : undefined}
               className="my-auto"
             />
@@ -629,7 +700,7 @@ export function FilesPreviewStage({
               <div className="flex min-h-0 flex-1 items-center justify-center p-8">
                 <button
                   type="button"
-                  onClick={() => setLightboxOpen(true)}
+                  onClick={event => setLightboxOpener(event.currentTarget)}
                   aria-label={t('v1.files.actionLightbox')}
                   className="cursor-zoom-in rounded-[var(--radius-v1-md)] bg-[var(--surface-subtle)] p-3"
                 >
@@ -749,14 +820,10 @@ export function FilesPreviewStage({
         </div>
       </section>
 
-      {isImage && item.raw_url ? (
-        <ImageLightbox
-          src={item.raw_url}
-          alt={displayName}
-          open={lightboxOpen}
-          onOpenChange={setLightboxOpen}
-        />
-      ) : null}
+      {lightboxOpener && item.raw_url && <CatalogImageLightbox
+        projectId={projectId} category={category} search={search} hasMore={hasMore} images={allImages} worklineOrder={worklineOrder}
+        opened={item} opener={lightboxOpener} onClose={() => setLightboxOpener(null)}
+      />}
 
       <V1ConfirmDialog
         open={confirmDeleteOpen}

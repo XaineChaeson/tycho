@@ -513,6 +513,7 @@ export const codexAdapter: Adapter = {
   signIn: { argv: ['codex', 'login', '--device-auth'], read: readDeviceAuth },
   // Native Codex session resume via `codex exec ... resume --all <sessionRef> <prompt>`.
   resumable: true,
+  manualResumePrefix: 'codex resume --all',
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
   nativeSkills: { path: ['skills'], managed: true },

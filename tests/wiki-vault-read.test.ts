@@ -380,6 +380,16 @@ test('the console serves pinned backlinks and uses the index for the owner\u2019
   // The console is the owner and reads no project's grant: every real backlink is the answer.
   assert.deepEqual(page.backlinks.sort(), [`projects/${mine}/ours`, `projects/${other}/secret`]);
 
+  const absent = await app.get(`/api/wiki/vaults/${vaultId}/page?page_id=absent-page&commit=${published}`);
+  assert.equal(absent.status, 404);
+  assert.equal((await absent.json() as {code:string}).code, 'wiki_page_missing');
+  const scoped = await app.get(`/api/wiki/vaults/${vaultId}/page?page_id=global%2Ffacts&project_id=${mine}&commit=${published}`);
+  assert.equal(scoped.status, 200);
+  const scopedPage = await scoped.json() as { backlinks: string[] };
+  assert.deepEqual(scopedPage.backlinks, [`projects/${mine}/ours`]);
+  const foreign = await app.get(`/api/wiki/vaults/${vaultId}/page?page_id=projects/${other}/secret&project_id=${mine}`);
+  assert.equal(foreign.status, 400);
+
   const repo = join(app.f.dir, 'rooms-wiki');
   renameSync(repo, repo + '-offline');
   const indexed = await app.get(`/api/wiki/vaults/${vaultId}/page?page_id=global%2Ffacts`);

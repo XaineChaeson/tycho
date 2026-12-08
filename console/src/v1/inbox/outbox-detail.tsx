@@ -20,17 +20,17 @@ import { isUncertainDelivery, parseOutboxPayload } from './inbox-model.ts';
 
 export function InboxOutboxDetail({
   failure,
-  totalFailures,
+  failures,
 }: {
   failure: OutboxFailure;
-  totalFailures: number;
+  failures: readonly OutboxFailure[];
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmResendOpen, setConfirmResendOpen] = useState(false);
-  const [confirmAllOpen, setConfirmAllOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<readonly OutboxFailure[] | null>(null);
 
   const uncertain = isUncertainDelivery(failure.error);
   const parsed = parseOutboxPayload(failure, t('v1b3.inbox.outboxFailedBadge'));
@@ -39,14 +39,14 @@ export function InboxOutboxDetail({
     await invalidateDomains(client, ['overview', 'state']);
   }
 
-  async function runAction(url: string): Promise<void> {
+  async function runAction(url: string, body: object = {}): Promise<void> {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await post(url, {});
+      await post(url, body);
       setConfirmResendOpen(false);
-      setConfirmAllOpen(false);
+      setConfirmation(null);
       await refresh();
     } catch (err) {
       setError(messageOf(err));
@@ -183,14 +183,14 @@ export function InboxOutboxDetail({
           </V1Button>
         )}
 
-        {totalFailures > 1 ? (
+        {failures.length > 1 ? (
           <V1Button
             variant="ghost"
             size="sm"
             disabled={busy}
-            onClick={() => setConfirmAllOpen(true)}
+            onClick={() => setConfirmation(failures)}
           >
-            {t('v1b3.inbox.outboxConfirmAllBtn', { count: totalFailures })}
+            {t('v1b3.inbox.outboxConfirmAllBtn', { count: (confirmation ?? failures).length })}
           </V1Button>
         ) : null}
       </footer>
@@ -207,14 +207,21 @@ export function InboxOutboxDetail({
       />
 
       <V1ConfirmDialog
-        open={confirmAllOpen}
-        title={t('v1b3.inbox.outboxConfirmAllTitle', { count: totalFailures })}
+        open={confirmation !== null}
+        title={t('v1b3.inbox.outboxConfirmAllTitle', { count: confirmation?.length ?? 0 })}
         description={t('v1b3.inbox.outboxConfirmAllDesc')}
         confirmLabel={t('v1b3.inbox.outboxConfirmAllConfirm')}
         busy={busy}
-        onConfirm={() => runAction('/api/outbox/confirm-all')}
-        onClose={() => setConfirmAllOpen(false)}
-      />
+        error={error}
+        onConfirm={() => {
+          if (confirmation) return runAction('/api/outbox/confirm-all', { ids: confirmation.map(item => item.id) });
+        }}
+        onClose={() => setConfirmation(null)}
+      >
+        <ul className="max-h-52 overflow-auto text-sm">
+          {confirmation?.map(item => <li key={item.id}>{parseOutboxPayload(item, t('v1b3.inbox.outboxFailedBadge')).label}</li>)}
+        </ul>
+      </V1ConfirmDialog>
     </div>
   );
 }

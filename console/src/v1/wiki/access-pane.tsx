@@ -1,7 +1,7 @@
 // Access & Grants tab for Console v1 Wiki:
 // Manages vault default shared visibility (`granted_only` vs `all_projects`) and per-Agent read/write prefixes.
 import { Shield, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { wikiPageReadableByProject, type WikiPage, type WikiDefaultAccess, type WikiGrant } from '@shared/wiki.ts';
 import { del, messageOf, patch, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -13,7 +13,7 @@ import {
   V1ConfirmDialog,
   V1SectionLabel,
 } from '../primitives.tsx';
-import { parsePrefixInput } from './wiki-helpers.ts';
+import { formatWikiPathForUi, parsePrefixInput } from './wiki-helpers.ts';
 
 interface AccessProps {
   vault: WikiVaultSummary;
@@ -26,39 +26,24 @@ interface AccessProps {
 
 export function WikiAccessPane(props: AccessProps) {
   const [selected, setSelected] = useState(props.defaultAgentId ?? props.agents[0]?.id ?? '');
-  return <VaultAccessEditor key={JSON.stringify([props.vault.id, selected])} {...props}
-    targetAgentId={selected} setTargetAgentId={setSelected} />;
+  return (
+    <div data-slot="v1-wiki-access" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
+      <div className="mx-auto flex w-full max-w-[760px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
+        <DefaultAccessPolicy vault={props.vault} onMutated={props.onMutated} />
+        <VaultAccessEditor key={selected} {...props} targetAgentId={selected} setTargetAgentId={setSelected} />
+      </div>
+    </div>
+  );
 }
 
-function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetAgentId, setTargetAgentId}:
-  AccessProps & { targetAgentId: string; setTargetAgentId: (id: string) => void }) {
+function DefaultAccessPolicy({vault, onMutated}: Pick<AccessProps, 'vault' | 'onMutated'>) {
   const { t } = useI18n();
-
-  // Vault default visibility draft
   const [defaultAccess, setDefaultAccess] = useState<WikiDefaultAccess>(vault.default_access);
   const [defaultPrefixesText, setDefaultPrefixesText] = useState(vault.default_path_prefixes.join(', '));
   const [policyBusy, setPolicyBusy] = useState(false);
 
-  // Per-agent grant upsert draft
-  const existing = vault.grants.find(grant => grant.project_id === targetAgentId);
-  const [readMode, setReadMode] = useState<'dir' | 'all'>(existing?.path_prefixes.length === 0 ? 'all' : 'dir');
-  const [readPrefixesText, setReadPrefixesText] = useState(existing?.path_prefixes.join(', ') ?? '');
-  const [writePrefixesText, setWritePrefixesText] = useState(existing?.write_path_prefixes.join(', ') ?? '');
-  const [pinnedCommit, setPinnedCommit] = useState(existing?.pinned_commit ?? '');
-  const [grantBusy, setGrantBusy] = useState(false);
-
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<WikiGrant | null>(null);
-
-  useEffect(() => {
-    setDefaultAccess(vault.default_access);
-    setDefaultPrefixesText(vault.default_path_prefixes.join(', '));
-  }, [vault.id, vault.default_access, vault.default_path_prefixes]);
-
-  const prefixes = parsePrefixInput(readPrefixesText);
-  const matching = pages?.filter(page => (readMode === 'all' || prefixes.length > 0)
-    && wikiPageReadableByProject(page, targetAgentId, readMode === 'all' ? [] : prefixes));
   async function handleSavePolicy(): Promise<void> {
     if (policyBusy) return;
     setPolicyBusy(true);
@@ -78,51 +63,8 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
     }
   }
 
-  async function handleSaveGrant(): Promise<void> {
-    if (!targetAgentId || grantBusy) return;
-    const parsedRead = readMode === 'all' ? [] : parsePrefixInput(readPrefixesText);
-    if (readMode === 'dir' && parsedRead.length === 0) {
-      setError(t('v1b3.wiki.accessDirRequired'));
-      return;
-    }
-    setGrantBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await post(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants`, {
-        project_id: targetAgentId,
-        pinned_commit: pinnedCommit.trim() || null,
-        path_prefixes: parsedRead,
-        write_path_prefixes: parsePrefixInput(writePrefixesText),
-      });
-      setNotice(t('v1b3.wiki.accessSaved'));
-      await onMutated();
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setGrantBusy(false);
-    }
-  }
-
-  async function handleConfirmRevoke(): Promise<void> {
-    if (!revokeTarget || grantBusy) return;
-    setGrantBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await del(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants/${encodeURIComponent(revokeTarget.project_id)}`);
-      setRevokeTarget(null);
-      await onMutated();
-    } catch (err) {
-      setError(messageOf(err));
-    } finally {
-      setGrantBusy(false);
-    }
-  }
-
   return (
-    <div data-slot="v1-wiki-access" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
+    <>
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
             {error}
@@ -134,7 +76,6 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
           </p>
         ) : null}
 
-        {/* Section 1: Vault Default Shared Visibility */}
         <section className="flex flex-col gap-4 pb-6">
           <div className="flex flex-col gap-1">
             <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.accessPolicyTitle')}</h2>
@@ -187,6 +128,84 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
           </div>
         </section>
 
+    </>
+  );
+}
+
+function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetAgentId, setTargetAgentId}:
+  AccessProps & { targetAgentId: string; setTargetAgentId: (id: string) => void }) {
+  const { t } = useI18n();
+
+  // Per-agent grant upsert draft
+  const existing = vault.grants.find(grant => grant.project_id === targetAgentId);
+  const [readMode, setReadMode] = useState<'dir' | 'all'>(existing?.path_prefixes.length === 0 ? 'all' : 'dir');
+  const [readPrefixesText, setReadPrefixesText] = useState(existing?.path_prefixes.join(', ') ?? '');
+  const [writePrefixesText, setWritePrefixesText] = useState(existing?.write_path_prefixes.join(', ') ?? '');
+  const [pinnedCommit, setPinnedCommit] = useState(existing?.pinned_commit ?? '');
+  const [grantBusy, setGrantBusy] = useState(false);
+
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<WikiGrant | null>(null);
+
+  const prefixes = parsePrefixInput(readPrefixesText);
+  const matching = pages?.filter(page => (readMode === 'all' || prefixes.length > 0)
+    && wikiPageReadableByProject(page, targetAgentId, readMode === 'all' ? [] : prefixes));
+  async function handleSaveGrant(): Promise<void> {
+    if (!targetAgentId || grantBusy) return;
+    const parsedRead = readMode === 'all' ? [] : parsePrefixInput(readPrefixesText);
+    if (readMode === 'dir' && parsedRead.length === 0) {
+      setError(t('v1b3.wiki.accessDirRequired'));
+      return;
+    }
+    setGrantBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await post(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants`, {
+        project_id: targetAgentId,
+        pinned_commit: pinnedCommit.trim() || null,
+        path_prefixes: parsedRead,
+        write_path_prefixes: parsePrefixInput(writePrefixesText),
+      });
+      setNotice(t('v1b3.wiki.accessSaved'));
+      await onMutated();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setGrantBusy(false);
+    }
+  }
+
+  async function handleConfirmRevoke(): Promise<void> {
+    if (!revokeTarget || grantBusy) return;
+    setGrantBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await del(`/api/wiki/vaults/${encodeURIComponent(vault.id)}/grants/${encodeURIComponent(revokeTarget.project_id)}`);
+      setRevokeTarget(null);
+      await onMutated();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setGrantBusy(false);
+    }
+  }
+
+  return (
+    <>
+        {error ? (
+          <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
+            {error}
+          </p>
+        ) : null}
+        {notice ? (
+          <p role="status" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 text-xs text-[var(--state-success)]">
+            {notice}
+          </p>
+        ) : null}
+
         {/* Section 2: Agent Read & Write Grants */}
         <section className="flex flex-col gap-5 pt-6">
           <div className="flex flex-col gap-1">
@@ -209,12 +228,12 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
                           <V1Badge tone="neutral">{t('v1b3.wiki.accessReadAllShared')}</V1Badge>
                         ) : (
                           <span className="font-mono text-[11px] text-[var(--fg-secondary)]">
-                            {grant.path_prefixes.join(', ')}
+                            {grant.path_prefixes.map(path => formatWikiPathForUi(path, agentNames)).join(', ')}
                           </span>
                         )}
                         {grant.write_path_prefixes.length > 0 ? (
                           <V1Badge tone="success">
-                            W: {grant.write_path_prefixes.join(', ')}
+                            W: {grant.write_path_prefixes.map(path => formatWikiPathForUi(path, agentNames)).join(', ')}
                           </V1Badge>
                         ) : null}
                         {grant.pinned_commit ? (
@@ -355,7 +374,6 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
             </div>
           </div>
         </section>
-      </div>
 
       <V1ConfirmDialog
         open={Boolean(revokeTarget)}
@@ -369,6 +387,6 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
         onConfirm={handleConfirmRevoke}
         onClose={() => setRevokeTarget(null)}
       />
-    </div>
+    </>
   );
 }

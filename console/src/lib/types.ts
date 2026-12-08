@@ -232,6 +232,7 @@ export interface Run {
   machine_id?: string | null;
   host: string;
   session_ref: string | null;
+  resume_command?: string | null;
   state: string;
   exit_kind: string | null;
   executor: string | null;
@@ -313,6 +314,7 @@ export interface Task extends TaskSourceView {
   state: string;
   reason?: string | null;
   goal?: string;
+  scope?: string | null;
   acceptance?: string | null;
   revision?: number;
   // The login the Task is pinned to; null lets the service pick one of its project's.
@@ -372,6 +374,7 @@ export interface TaskInput {
 
 // A release package a Run brought back, and how the last time one was put in place ended.
 export interface ReleasePackage {
+  blocked_reason?: string;
   run_id: string;
   at: string;
   // The package's name on the host, not its path: what a launch names.
@@ -501,6 +504,7 @@ export interface TaskReleases {
   attempting: boolean;
   host_busy?: boolean;
   fetch: ReleaseFetch | null;
+  earlier_fetches?: ReleaseFetch[];
   packages: ReleasePackage[];
   // Rounds the retention rule cleared. Absent from an older service.
   dropped?: DroppedRelease[];
@@ -591,6 +595,8 @@ export interface RunEvents {
 }
 
 export interface RunSnapshot {
+  inputs?: unknown[];
+  history?: unknown[];
   brief?: string;
   tier?: string;
   // The tier whose content this round ran on, when it is not the Task's own: an operate
@@ -703,6 +709,7 @@ export interface ServiceState {
 }
 
 export interface OutboxFailure {
+  project_id?: string | null;
   id: string;
   payload_json: string;
   error?: string | null;

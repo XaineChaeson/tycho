@@ -298,7 +298,7 @@ test('a project conversation offers its skills with `/` and its context with `@`
   // with the skill named, a Task to its page, a machine to that machine, and a Wiki page to its
   // own vault and page.
   await expect(badges.getByRole('link', { name: new RegExp(COMPOSER_FIXTURE.projectSkill) }))
-    .toHaveAttribute('href', /#\/wiki\?skill=console-visual-regression/);
+    .toHaveAttribute('href', /#\/skills\?skill=console-visual-regression$/);
   await expect(badges.getByRole('link', { name: /整理设计变量/ })).toHaveAttribute('href', new RegExp(`#/agents/${stage.project}/work\\?task=.+`));
   await expect(badges.getByRole('link', { name: /h1/ })).toHaveAttribute('href', /#\/compute\?tab=machines&machine=h1/);
   if (hasWiki) {

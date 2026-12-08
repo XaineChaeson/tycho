@@ -3,11 +3,13 @@ import { wikiPathRoom, type WikiPage } from '@shared/wiki.ts';
 import { diffLines, type DiffLine } from '@/lib/line-diff';
 import { humanizeDisplayPath } from '../primitives.tsx';
 
+export type WikiTreePage = Pick<WikiPage, 'page_id' | 'path' | 'status' | 'loading' | 'review_after' | 'title' | 'summary'>
+  & Partial<Pick<WikiPage, 'superseded_by'>>;
 export interface WikiTreeGroup {
   key: string;
   label: string;
   isCurrentRoom: boolean;
-  pages: WikiPage[];
+  pages: WikiTreePage[];
 }
 
 export function formatWikiPathForUi(
@@ -18,7 +20,7 @@ export function formatWikiPathForUi(
 ): string {
   const room = wikiPathRoom(rawPath);
   if (room) {
-    const rest = rawPath.slice(`projects/${room}/`.length);
+    const rest = humanizeDisplayPath(rawPath.slice(`projects/${room}/`.length));
     if (currentAgentId && room === currentAgentId && currentRoomLabel) {
       return rest ? `${currentRoomLabel} / ${rest}` : currentRoomLabel;
     }
@@ -29,7 +31,7 @@ export function formatWikiPathForUi(
 }
 
 export function groupWikiPages(
-  pages: readonly WikiPage[],
+  pages: readonly WikiTreePage[],
   agentNames: ReadonlyMap<string, string>,
   t: (key: string, params?: Record<string, string | number>) => string,
   currentAgentId?: string | null,

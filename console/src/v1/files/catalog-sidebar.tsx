@@ -1,3 +1,4 @@
+import { TemporaryCleanup } from './temporary-cleanup';
 // Left Catalog Pane (`256px`, draggable `220–360px`, `--surface-subtle`).
 // Top 40px (`h-10`) search & grouping header aligns pixel-for-pixel with the center preview
 // toolbar and right properties header. Uses featherweight borderless filter tabs, muted icons,
@@ -89,8 +90,11 @@ export function FilesCatalogSidebar({
   items,
   allLoadedItems,
   ephemeralCount,
+  searchTotal,
+  searchCounts,
   category,
   groupMode,
+  worklines,
   search,
   selectedId,
   isPending,
@@ -109,8 +113,11 @@ export function FilesCatalogSidebar({
   items: readonly ProjectFileCatalogItem[];
   allLoadedItems: readonly ProjectFileCatalogItem[];
   ephemeralCount: number;
+  searchTotal?: number;
+  searchCounts?: Record<FilesCategoryTab, number>;
   category: FilesCategoryTab;
   groupMode: CatalogGroupMode;
+  worklines?: ReadonlyMap<string | null, readonly ProjectFileCatalogItem[]>;
   search: string;
   selectedId: string | null;
   isPending: boolean;
@@ -132,6 +139,7 @@ export function FilesCatalogSidebar({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const counts = useMemo(() => {
+    if (searchCounts) return searchCounts;
     const persistent = allLoadedItems.filter((item) => !item.is_ephemeral);
     return {
       all: persistent.length,
@@ -142,7 +150,7 @@ export function FilesCatalogSidebar({
       upload: persistent.filter((i) => matchesCatalogCategory(i, 'upload')).length,
       ephemeral: ephemeralCount,
     };
-  }, [allLoadedItems, ephemeralCount]);
+  }, [allLoadedItems, ephemeralCount, searchCounts]);
 
   const categories: readonly { id: FilesCategoryTab; label: string; count: number }[] = [
     { id: 'all', label: t('v1.files.catAll'), count: counts.all },
@@ -153,20 +161,6 @@ export function FilesCatalogSidebar({
     { id: 'upload', label: t('v1.files.catUpload'), count: counts.upload },
     { id: 'ephemeral', label: t('v1.files.catEphemeral'), count: counts.ephemeral },
   ];
-
-  // Workline grouping when `groupMode === 'workline'`.
-  const worklineGroups = useMemo(() => {
-    if (groupMode !== 'workline') return [];
-    const groups = new Map<string, { label: string; items: ProjectFileCatalogItem[] }>();
-    for (const item of items) {
-      const key = item.task_id ?? '__standalone__';
-      const label = item.task_title || t('v1.files.worklineStandalone');
-      const existing = groups.get(key);
-      if (existing) existing.items.push(item);
-      else groups.set(key, { label, items: [item] });
-    }
-    return [...groups.entries()].map(([key, value]) => ({ key, ...value }));
-  }, [groupMode, items, t]);
 
   async function doUpload(list: File[]): Promise<void> {
     if (list.length === 0 || uploading) return;
@@ -399,6 +393,7 @@ export function FilesCatalogSidebar({
 
       {/* Scrollable catalog items */}
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2">
+        {search.trim() && searchTotal !== undefined && <p role="status" className="px-2 pb-1 text-xs text-[var(--fg-secondary)]">{t('w3a.files.matches', { n: searchTotal })}</p>}
         {error && <p role="alert" className="p-2 text-xs text-[var(--state-failed)]">{items.length ? t('v1.w2.stale', { reason: error }) : error}</p>}
         {isPending ? (
           <div className="flex flex-col gap-1.5 p-2 text-xs text-[var(--fg-tertiary)]">
@@ -418,15 +413,15 @@ export function FilesCatalogSidebar({
           />
         ) : groupMode === 'workline' ? (
           <div className="flex flex-col gap-3">
-            {worklineGroups.map((group) => (
-              <div key={group.key} className="flex flex-col gap-0.5">
+            {Array.from(worklines ?? [], ([key, items]) => (
+              <div key={key ?? '__standalone__'} className="flex flex-col gap-0.5">
                 <div className="flex items-center justify-between px-2.5 py-1">
-                  <V1SectionLabel className="truncate">{group.label}</V1SectionLabel>
+                  <V1SectionLabel className="truncate">{items[0]?.task_title || t('v1.files.worklineStandalone')}</V1SectionLabel>
                   <span className="font-mono text-[10px] text-[var(--fg-faint)] tabular-nums">
-                    {group.items.length}
+                    {items.length}
                   </span>
                 </div>
-                {group.items.map(renderFileRow)}
+                {items.map(renderFileRow)}
               </div>
             ))}
           </div>
@@ -454,6 +449,7 @@ export function FilesCatalogSidebar({
 
       {/* Sleek flush bottom upload bar (replaces bulky dashed box) */}
       <div className="flex flex-none flex-col gap-1 border-t border-[var(--border-subtle)] px-2.5 py-2">
+        {category === 'ephemeral' && <TemporaryCleanup projectId={projectId} count={ephemeralCount} onMutated={async () => { await onUploaded(); }} />}
         {uploadError ? (
           <p role="alert" className="text-[11px] text-[var(--state-failed)] wrap-anywhere">{uploadError}</p>
         ) : null}

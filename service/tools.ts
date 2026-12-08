@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Login, LoginStore } from '../runner/snapshot.ts';
-import { formatTaskProjectFilesScope, inRange } from '../runner/snapshot.ts';
+import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
+import { inRange } from '../runner/snapshot.ts';
 import { ulid } from './ids.ts';
 import {
   isPreviewableArtifactMime,

@@ -1135,7 +1135,9 @@ export function ComposerReferenceTray({
             className="inline-flex max-w-[240px] items-center gap-1 rounded-lg border border-border bg-muted/60 py-0.5 pr-1 pl-2 text-xs"
           >
             <Icon className="size-3.5 flex-none text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 truncate font-medium text-foreground" title={name}>{name}</span>
+            {reference.kind === 'skill' && reference.origin === 'directory' && reference.slug
+                ? <a className="min-w-0 truncate font-medium text-foreground hover:underline" href={`#/skills?skill=${encodeURIComponent(reference.slug)}`} title={name}>{name}</a>
+                : <span className="min-w-0 truncate font-medium text-foreground" title={name}>{name}</span>}
             <Button
               type="button"
               variant="ghost"

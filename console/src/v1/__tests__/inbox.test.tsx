@@ -354,3 +354,112 @@ test('an unreadable decision inbox preserves the deep link without declaring the
   await screen.findByText(/收件箱暂时不可用/);
   expect(screen.queryByText('找不到链接指定的条目')).toBeNull();
 });
+
+test('filtered notification confirmation lists and submits the same two deliveries', async () => {
+  const failures = ['每日甲', '每日乙', '月度丙', '每日丁'].map((title, i) => ({
+    id: 'msg-' + i, project_id: i === 3 ? 'b' : 'a', task_title: title,
+    payload_json: '{}', created_at: '2026-01-01', error: 'unknown',
+  }));
+  const { user, calls } = open('#/inbox?filter=outbox&agent=a', call => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a','甲组'), makeAgent('b','乙组')] };
+    if (call.path === '/api/overview') return { counts: {}, outbox: { failures } };
+  });
+  await user.type(await screen.findByRole('searchbox'), '每日');
+  const queue = within(document.querySelector('[data-slot="v1-inbox-queue"]') as HTMLElement);
+  expect(queue.queryByText('每日丁')).toBeNull();
+  const first = queue.getByRole('button', {name:/每日甲/});
+  await user.click(queue.getByRole('button', {name:/每日乙/}));
+  await user.keyboard('{ArrowUp}');
+  expect(first).toHaveFocus();
+  await user.keyboard('{ArrowDown}');
+  expect(window.location.hash).toContain('msg-1');
+  await user.click(screen.getByRole('button', { name: /确认.*2/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText('每日甲')).toBeVisible();
+  expect(dialog.getByText('每日乙')).toBeVisible();
+  await user.click(dialog.getByRole('button', { name: /确认/ }));
+  expect(calls).toContainEqual({ path: '/api/outbox/confirm-all', method: 'POST', body: { ids: ['msg-0','msg-1'] } });
+});
+
+test('infrastructure triage displays and decides only the selected join or proposal', async () => {
+  const joins = ['甲','乙'].map((name,i) => ({code: String(153442+i), name: name+'号测试机', hostname: 'host-'+i, platform:'linux'}));
+  const proposals = ['甲','乙'].map((name,i) => ({id:'prop-'+i,status:'pending',summary:name+'组并发调整',reason:'等待时间增加',before_text:'1',after_text:'2',scope:'global'}));
+  const { user, calls } = open('#/inbox?item=proposal%3Aprop-1', call => {
+    if (call.path === '/api/config-proposals') return {proposals};
+    if (call.path === '/api/node/joins') return {joins};
+    if (call.path === '/api/accounts') return {logical_accounts:[],logins:[]};
+    if (call.path === '/api/machines') return {machines:[]};
+    if (call.path === '/api/admissions/approve') { joins.splice(1, 1); return {}; }
+    if (call.path === '/api/config-proposals/prop-1/reject') { proposals.pop(); return {}; }
+  });
+  await screen.findByText('甲号测试机', {exact:true});
+  const detail = within(document.querySelector('[data-slot="v1-inbox-detail"]')! as HTMLElement);
+  expect(await detail.findByRole('heading', {name:'乙组并发调整'})).toBeVisible();
+  expect(detail.getByText('等待时间增加')).toBeVisible();
+  await user.click(detail.getByRole('button', {name:'拒绝'}));
+  await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/config-proposals/prop-1/reject',body:{}}));
+  const queue = within(document.querySelector('[data-slot="v1-inbox-queue"]')! as HTMLElement);
+  await waitFor(() => expect(queue.queryByRole('button',{name:/乙组并发调整/})).toBeNull());
+  expect(queue.getByRole('button',{name:/甲组并发调整/})).toBeVisible();
+  await user.click(queue.getByRole('button',{name:/乙号测试机/}));
+  expect(await detail.findByRole('heading',{name:'乙号测试机'})).toBeVisible();
+  expect(detail.getByText(/host-1/)).toBeVisible();
+  await user.click(detail.getByRole('button',{name:'放行接入'}));
+  await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/admissions/approve',body:{kind:'machine',code:'153443'}}));
+  await waitFor(() => expect(queue.queryByRole('button',{name:/乙号测试机/})).toBeNull());
+  expect(queue.getByRole('button',{name:/甲号测试机/})).toBeVisible();
+  expect(calls.filter(c => c.method === 'POST')).toHaveLength(2);
+});
+
+test('agent and keyword filters clear hidden decisions before another object can be acted on', async () => {
+  const { user } = open('#/inbox?item=decision:a', call => {
+    if (call.path === '/api/projects') return {projects:[makeAgent('a','甲组'),makeAgent('b','乙组')]};
+    if (call.path === '/api/approvals') return {approvals:['a','b'].map(id => ({
+      id, project_id:id, state:'open', mode:'blocking', task_title:'问题 '+id,
+      questions:[{question:'问题 '+id,options:['好']}], created_at:'2026-01-01',
+    }))};
+  });
+  const detail = () => document.querySelector('[data-slot="v1-inbox-decision-detail"]');
+  await waitFor(() => expect(detail()).not.toBeNull());
+  await user.selectOptions(screen.getByLabelText('按智能体筛选收件箱'),'b');
+  expect(detail()).toBeNull();
+  await user.click(screen.getByRole('button',{name:/问题 b/}));
+  expect(detail()).not.toBeNull();
+  await user.type(screen.getByRole('searchbox'),'不匹配');
+  expect(detail()).toBeNull();
+});
+
+test('unassigned recipients require an explicit choice and bulk assignment uses the matching list', async () => {
+  const {user,calls} = open('#/inbox?filter=unassigned', call => {
+    if (call.path === '/api/projects') return {projects:[makeAgent('a','甲组'),makeAgent('b','乙组')]};
+    if (call.path === '/api/messages/unassigned') return {messages:['周报甲','周报乙','月报丙'].map((text,i)=>({
+      id:'msg-'+i,channel:'console',external_id:'sender',text,created_at:'2026-01-01',
+    }))};
+    if (call.path === '/api/messages/assign') return {};
+  });
+  const single = await screen.findByRole('combobox',{name:'指派给智能体'});
+  expect(single).toHaveValue('');
+  expect(screen.getByRole('combobox',{name:'批量指派目标'})).toHaveValue('');
+  await user.type(screen.getByRole('searchbox'),'周报');
+  await user.click(screen.getByRole('button',{name:/周报甲/}));
+  await user.selectOptions(screen.getByRole('combobox',{name:'批量指派目标'}),'b');
+  expect(screen.getByText('2 待办')).toBeVisible();
+  await user.click(screen.getByRole('button',{name:/2.*乙组/}));
+  const confirmation = within(screen.getByRole('dialog'));
+  expect(confirmation.getByText('周报甲')).toBeVisible();
+  expect(confirmation.getByText('周报乙')).toBeVisible();
+  expect(confirmation.queryByText('月报丙')).toBeNull();
+  await user.click(confirmation.getByRole('button',{name:/2.*乙组/}));
+  expect(calls).toContainEqual({path:'/api/messages/assign',method:'POST',body:{ids:['msg-0','msg-1'],project_id:'b'}});
+});
+
+test('a bookmarked resolved card opens in the history queue that contains it', async () => {
+  open('#/inbox?item=decision:done', call => {
+    if (call.path === '/api/approvals') return { approvals:[{
+      id:'done', task_title:'昨日拍板', state:'answered', mode:'blocking',
+      questions:[{question:'发布？',options:['是']}], answers:['是'], answered_via:'owner', created_at:'2026-01-01',
+    }] };
+  });
+  expect(await screen.findByRole('heading',{name:'昨日拍板'})).toBeVisible();
+  expect(screen.getByRole('tab',{name:/近期决策/})).toHaveAttribute('aria-selected','true');
+});

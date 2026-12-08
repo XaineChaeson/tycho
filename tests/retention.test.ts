@@ -721,3 +721,16 @@ test('受管 worktree 的保留期清理：活跃租约占用或工作区身份�
   // Calling dropTaskCode again is idempotent.
   await dropTaskCode(dataDir, `tasks/${task.id}`, selectProcesses());
 });
+
+test('显式重取只读所选任务已经结束的轮次，不回落到最后一轮', async t => {
+  const f = fixture(t);
+  const work = endedWork(f, ago(0));
+  const other = endedWork(f, ago(0));
+  const seen: string[] = [];
+  const accept = createAcceptor({ ledger: f.ledger, dataDir: f.dir, runner: {
+    async fetchArtifacts(run) { seen.push(run.id); return { files: [], problem: null }; },
+  } });
+  await assert.rejects(() => accept.refetch(work.task.id, other.run.id), /轮次/);
+  await accept.refetch(work.task.id, work.run.id);
+  assert.deepEqual(seen, [work.run.id]);
+});

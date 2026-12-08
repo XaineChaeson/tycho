@@ -42,9 +42,9 @@ function MenuSeparator({ className, ...props }: React.ComponentProps<typeof Menu
 const Popover = PopoverPrimitive.Root;
 const PopoverTrigger = PopoverPrimitive.Trigger;
 
-function PopoverContent({ className, align = 'start', sideOffset = 6, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+function PopoverContent({ className, align = 'start', sideOffset = 6, container, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content> & Pick<React.ComponentProps<typeof PopoverPrimitive.Portal>, 'container'>) {
   return (
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal container={container}>
       <PopoverPrimitive.Content data-slot="popover" align={align} sideOffset={sideOffset} className={cn(FLOAT, 'w-72 p-3 wrap-anywhere', className)} {...props} />
     </PopoverPrimitive.Portal>
   );

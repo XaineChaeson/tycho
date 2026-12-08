@@ -262,6 +262,8 @@
   "proj.preview.resetZoomAria": "Reset zoom",
   "proj.preview.resetZoomTitle": "Reset zoom and position",
   "proj.preview.reset": "Reset",
+  "proj.preview.previous": "Previous",
+  "proj.preview.next": "Next",
   "proj.preview.close": "Close preview",
   "proj.preview.panZoomHint": "Scroll to zoom · Drag to pan · Double-click to zoom/reset",
   "proj.preview.imageFallbackTitle": "Image preview",

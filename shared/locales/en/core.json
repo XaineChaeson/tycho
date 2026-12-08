@@ -420,6 +420,7 @@
   "core.palette.empty": "No matching pages, projects, work, or knowledge.",
   "core.palette.quickJumpHint": "Alt+{index} quick jump",
   "core.palette.subtasksGroup": "Subtasks & Reviews",
+  "core.palette.recentTargets": "Recently opened",
   "core.palette.pagesGroup": "Pages",
   "core.palette.leadsGroup": "Domain Leads",
   "core.palette.kwLead": "lead domain channel",

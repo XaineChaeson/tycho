@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { manualResumeCommand } from '../adapters/all.ts';
 import { codexAdapter } from '../adapters/codex.ts';
 import type { Turn } from '../adapters/types.ts';
 import { roundTurn } from '../runner/snapshot.ts';
@@ -343,4 +344,11 @@ for (const name of ['wrong-key', 'wrong-key-beside-chatgpt-login']) test(`an acc
   assert.equal(reading.finished, false);
   assert.equal(reading.error!.kind, 'auth');
   assert.match(reading.error!.message, /Incorrect API key provided/);
+});
+
+test('manual resume is owned by the executor and prints only safe native session identifiers', () => {
+  assert.equal(manualResumeCommand('codex', 'thread-125'), 'codex resume --all thread-125');
+  assert.equal(manualResumeCommand('codex', '-h'), null);
+  assert.equal(manualResumeCommand('codex', 'a;b'), null);
+  assert.equal(manualResumeCommand('missing', 'id'), null);
 });

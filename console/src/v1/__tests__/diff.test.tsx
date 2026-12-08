@@ -123,10 +123,22 @@ test('V1DiffPanel renders 256px file tree + continuous patches, isolates annotat
 
   // Add a line annotation on console/src/v1/chat/index.tsx in Run 1 (rev 1).
   const chatSection = document.querySelector('[data-file-path="console/src/v1/chat/index.tsx"]') as HTMLElement;
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('clipboard denied'));
+  const copy = within(chatSection).getByRole('button', { name: '复制路径' });
+  await user.click(copy);
+  expect(await within(chatSection).findByRole('alert')).toHaveTextContent('console/src/v1/chat/index.tsx');
+  expect(copy).toHaveAttribute('title', '复制路径');
   // Un-collapse if needed by clicking its file entry in tree.
   await user.click(within(tree).getByRole('button', { name: /index\.tsx.*\+2/ }));
   const addNoteBtn = within(chatSection).getByRole('button', { name: '为第 11 行添加批注' });
   await user.click(addNoteBtn);
+  const noteDraft = screen.getByRole('textbox');
+  await user.type(noteDraft, '保留第一行草稿');
+  await user.click(within(chatSection).getByRole('button', { name: '为第 12 行添加批注' }));
+  expect(screen.getByRole('textbox')).toHaveValue('');
+  await user.click(addNoteBtn);
+  expect(screen.getByRole('textbox')).toHaveValue('保留第一行草稿');
+  await user.clear(screen.getByRole('textbox'));
   const textarea = screen.getByPlaceholderText('写下具体修改意见，稍后一并打回返工…');
   await user.type(textarea, 'Run 1 专属批注：请保留主智能体空白');
   await user.click(screen.getByRole('button', { name: '暂存批注' }));

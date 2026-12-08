@@ -60,10 +60,14 @@ test('the ended list filters by project and by words in the title, and refuses a
 
   assert.deepEqual(ids((await json(await get('/api/tasks/ended?q=deploy'))).works), [deploy]);
   assert.deepEqual(ids((await json(await get(`/api/tasks/ended?q=${encodeURIComponent(deploy!)}`))).works), [deploy], '编号也能搜到');
+  f.force('UPDATE task SET closed_at = ? WHERE id = ?', '2020-05-03T18:00:00Z', deploy!);
+  const historical = await json(await get('/api/tasks/ended?from=2020-05-03T00:00:00Z&to=2020-05-04T00:00:00Z&limit=1'));
+  assert.deepEqual([ids(historical.works), historical.total, historical.next], [[deploy], 1, null]);
+  assert.deepEqual(historical.works[0].run_spans, []);
   const theirs = await json(await get(`/api/tasks/ended?project=${other}`));
   assert.deepEqual([ids(theirs.works), theirs.total], [[elsewhere.id], 1]);
   assert.equal((await json(await get(`/api/tasks/ended?project=${f.projectId}`))).total, 2);
-  for (const bad of ['limit=0', 'limit=abc', 'limit=1000', 'after=nonsense']) assert.equal((await get(`/api/tasks/ended?${bad}`)).status, 400, bad);
+  for (const bad of ['limit=0', 'limit=abc', 'limit=1000', 'after=nonsense', 'from=nonsense', 'to=nonsense']) assert.equal((await get(`/api/tasks/ended?${bad}`)).status, 400, bad);
 });
 
 test('a work is ended only when everything under it has ended, at the time its last part did', async (t) => {

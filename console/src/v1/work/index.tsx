@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Ellipsis,
   ExternalLink,
   GitFork,
   List,
@@ -28,7 +29,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
-import { isTaskInReview, taskRecencyMs } from '@shared/task-semantics.ts';
+import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
@@ -37,7 +38,7 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { Project, Task } from '@/lib/types';
-import { taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
+import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { DelegationTree } from '../dispatch/delegation-tree.tsx';
@@ -54,12 +55,14 @@ import {
   moveTabFocus,
 } from '../primitives.tsx';
 import { V1TimelinePanel } from '../timeline/index.tsx';
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
+import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
 type WorkViewMode = 'list' | 'tree' | 'timeline';
-type QuickActionKind = 'interrupt' | 'resume' | 'accept';
+type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
 const DEFAULT_INSPECTOR_WIDTH = 480;
@@ -91,7 +94,7 @@ function writeWidth(w: number): void {
 
 function WorkInlineStream({ task }: { task: Task }) {
   const { t } = useI18n();
-  const { data: detail, isPending } = useQuery(taskQuery(task.id));
+  const { data: detail, isPending, error } = useQuery(taskQuery(task.id));
   const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
   const runsForStream = useMemo(
     () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
@@ -113,7 +116,11 @@ function WorkInlineStream({ task }: { task: Task }) {
         ) : null}
         {diagText ? <span>· {diagText}</span> : null}
       </div>
-      {isPending && events.length === 0 ? (
+      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && <p role="alert">
+        {error ? messageOf(error) : streams.status || (latestRun && streams.history(latestRun.id))}
+      </p>}
+      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && !events.length ? null :
+        (isPending || (latestRun && !streams.loaded(latestRun.id))) && events.length === 0 ? (
         <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
       ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
         <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
@@ -136,7 +143,7 @@ export default function V1AgentWorkPage() {
   const [inspectorWidth, setInspectorWidth] = useState<number>(readWidth);
   const [maximized, setMaximized] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [search, setSearch] = useState('');
+  const search = params.get('q') ?? '';
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ task: Task; action: QuickActionKind } | null>(null);
@@ -252,7 +259,7 @@ export default function V1AgentWorkPage() {
     return result;
   }, [visibleTasks, isSnoozed]);
 
-  function updateParam(key: string, value: string | null): void {
+  function updateParam(key: string, value: string | null, clearSearch = false): void {
     const next = new URLSearchParams(params);
     if (key === 'lead') {
       next.delete('task');
@@ -260,6 +267,7 @@ export default function V1AgentWorkPage() {
       next.delete('thread');
       next.delete('tab');
     }
+    if (clearSearch) next.delete('q');
     if (!value || (key === 'view' && value === 'list') || (key === 'lead' && value === 'all')) {
       next.delete(key);
     } else {
@@ -307,7 +315,8 @@ export default function V1AgentWorkPage() {
     setActionBusy(true);
     setActionError(null);
     try {
-      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${confirmAction.action}`, {});
+      const archive = confirmAction.action === 'archive';
+      await post(`/api/tasks/${encodeURIComponent(confirmAction.task.id)}/${archive ? 'thread' : confirmAction.action}`, archive ? { archived: true } : {});
       await invalidateDomains(client, ['tasks', 'overview', 'approvals', 'projects'], {
         taskId: confirmAction.task.id,
         projectId: agentId,
@@ -323,6 +332,9 @@ export default function V1AgentWorkPage() {
   const confirmCopy = (() => {
     if (!confirmAction) return null;
     const title = confirmAction.task.title;
+    if (confirmAction.action === 'archive') return {
+      title: t('v1.work.archiveThread'), description: title, confirmLabel: t('v1.work.archiveThread'), destructive: false,
+    };
     if (confirmAction.action === 'interrupt') {
       return {
         title: t('v1.dispatch.confirmInterruptTitle'),
@@ -373,9 +385,7 @@ export default function V1AgentWorkPage() {
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
     const elapsed = taskElapsed(task, nowMs);
-    const isRunning = task.state === 'running';
-    const canResume = task.state === 'held' || task.state === 'waiting_person';
-    const canAccept = task.state === 'ready' && !isTaskInReview(task) && !task.accept_blocked;
+    const { isRunning, canResume, canAccept } = taskControls(task);
 
     return (
       <div key={task.id}>
@@ -442,29 +452,29 @@ export default function V1AgentWorkPage() {
             </span>
           </div>
 
-          {/* Hover/focus row controls: Pin, Snooze, Quick action (hidden when center is compact; inspector carries actions) */}
+          <Menu>
+            <MenuTrigger asChild>
+              <V1Button size="icon" variant="ghost" aria-label={t('common.more')} title={task.title}>
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </V1Button>
+            </MenuTrigger>
+            <MenuContent>
+              <MenuItem onSelect={() => void togglePin(task)}>
+                {task.thread_pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+                {t(task.thread_pinned ? 'v1.work.unpinThread' : 'v1.work.pinThread')}
+              </MenuItem>
+              <MenuItem onSelect={() => toggleSnooze(task)}>
+                {snoozed ? <BellRing aria-hidden="true" /> : <BellOff aria-hidden="true" />}
+                {t(snoozed ? 'v1.work.unsnooze' : 'v1.work.snooze')}
+              </MenuItem>
+              {task.state === 'done' && !task.thread_archived_at && <MenuItem onSelect={() => {
+                setActionError(null);
+                setConfirmAction({ task, action: 'archive' });
+              }}>{t('v1.work.archiveThread')}</MenuItem>}
+            </MenuContent>
+          </Menu>
           {showRowHoverActions ? (
-            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
-              <V1Button
-                size="icon"
-                variant="ghost"
-                className="size-6"
-                aria-label={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
-                title={task.thread_pinned ? t('v1.work.unpinThread') : t('v1.work.pinThread')}
-                onClick={() => void togglePin(task)}
-              >
-                {task.thread_pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
-              </V1Button>
-              <V1Button
-                size="icon"
-                variant="ghost"
-                className="size-6"
-                aria-label={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-                title={snoozed ? t('v1.work.unsnooze') : t('v1.work.snooze')}
-                onClick={() => toggleSnooze(task)}
-              >
-                {snoozed ? <BellRing className="size-3" aria-hidden="true" /> : <BellOff className="size-3" aria-hidden="true" />}
-              </V1Button>
+            <div className="flex flex-none items-center gap-1 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100">
               {isRunning ? (
                 <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
                   <Square className="size-2.5" aria-hidden="true" />
@@ -588,24 +598,22 @@ export default function V1AgentWorkPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {viewMode === 'list' ? (
-              <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
-                  strokeWidth={1.65}
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder={t('v1.work.searchPlaceholder')}
-                  aria-label={t('v1.work.searchAria')}
-                  autoComplete="off"
-                  className="h-6 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
-                />
-              </div>
-            ) : null}
+            <div className={cn('relative', showRowHoverActions ? 'w-44 sm:w-52' : 'w-32')}>
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-[var(--fg-tertiary)]"
+                strokeWidth={1.65}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={event => updateParam('q', event.target.value)}
+                placeholder={t('v1.work.searchPlaceholder')}
+                aria-label={t('v1.work.searchAria')}
+                autoComplete="off"
+                className="h-6 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] pr-2 pl-7 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+              />
+            </div>
 
             {groups.snoozedList.length > 0 ? (
               <button
@@ -652,11 +660,15 @@ export default function V1AgentWorkPage() {
 
         {/* Active View Body */}
         {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
+        <details className="max-h-[45%] overflow-auto border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
+          <summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary>
+          <HistoryEvidence key={agentId} projectId={agentId} />
+        </details>
         <EndedPageStatus history={history} />
         {listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && !history.query.isFetching && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
-              <V1Button size="xs" onClick={() => { setSearch(''); updateParam('lead', 'all'); }}>{t('v1.dispatch.filterClear')}</V1Button>
+              <V1Button size="xs" onClick={() => updateParam('lead', 'all', true)}>{t('v1.dispatch.filterClear')}</V1Button>
             </div>
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel

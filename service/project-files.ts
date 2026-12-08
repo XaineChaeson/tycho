@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { PREVIEW_EDITABLE_SELECTOR } from '../shared/preview-keys.ts';
 import type { Db } from './db.ts';
 import { InputError } from './errors.ts';
 
@@ -430,11 +431,25 @@ const TYCHO_PREVIEW_BRIDGE_SCRIPT = `<script id="tycho-artifact-bridge">
   if (root.dataset.theme === 'light' || root.dataset.theme === 'dark') {
     root.style.colorScheme = root.dataset.theme;
   }
+  let keyboard = 'inline';
   window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
     const data = event.data;
     if (data && typeof data === 'object' && data.type === 'tycho:artifact:theme') {
       applyTheme(data.theme);
+      keyboard = data.keyboard;
     }
+  });
+  window.addEventListener('keydown', (event) => {
+    if (keyboard !== 'dismiss' && keyboard !== 'gallery') return;
+    if (event.key !== 'Escape') {
+      if (keyboard !== 'gallery' || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.target.closest?.(${JSON.stringify(PREVIEW_EDITABLE_SELECTOR)})) return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    window.parent.postMessage({ type: 'tycho:artifact:key', key: event.key }, '*');
   });
   let lastHeight = 0;
   let timer = 0;

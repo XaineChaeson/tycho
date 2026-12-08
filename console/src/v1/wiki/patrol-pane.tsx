@@ -30,10 +30,12 @@ export function WikiPatrolPane({
   vault,
   onJumpToPage,
   onMutated,
+  onRemoved,
 }: {
   vault: WikiVaultSummary;
   onJumpToPage: (pageId: string) => void;
   onMutated: () => Promise<void>;
+  onRemoved: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const [remoteDraft, setRemoteDraft] = useState(vault.remote_url ?? '');
@@ -66,11 +68,11 @@ export function WikiPatrolPane({
     setError(null);
     setNotice(null);
     try {
-      const res = await post<{ commit: string; indexed: number }>(
+      const res = await post<{ added: string[]; updated: string[]; removed: string[] }>(
         `/api/wiki/vaults/${encodeURIComponent(vault.id)}/sync`,
         {},
       );
-      setNotice(`${res.commit.slice(0, 7)} (${res.indexed})`);
+      setNotice(t('know.memory.pagesSynced', { count: res.added.length + res.updated.length + res.removed.length }));
       await Promise.all([onMutated(), lintQuery.refetch()]);
     } catch (err) {
       setError(messageOf(err));
@@ -137,7 +139,7 @@ export function WikiPatrolPane({
     try {
       await del(`/api/wiki/vaults/${encodeURIComponent(vault.id)}`);
       setConfirmDeleteOpen(false);
-      await onMutated();
+      await onRemoved();
     } catch (err) {
       setError(messageOf(err));
     } finally {

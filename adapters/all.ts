@@ -14,6 +14,12 @@ export type ExecutorId = keyof typeof BUILTIN_ADAPTERS;
 export const EXECUTOR_IDS = Object.keys(BUILTIN_ADAPTERS) as ExecutorId[];
 export const ADAPTERS: Record<string, Adapter> = BUILTIN_ADAPTERS;
 
+export function manualResumeCommand(executor: string | null | undefined, session: string | null): string | null {
+  if (!executor || !session || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(session)) return null;
+  const prefix = ADAPTERS[executor]?.manualResumePrefix;
+  return prefix ? `${prefix} ${session}` : null;
+}
+
 export function routerSteerForAdapter(
   adapter: Pick<Adapter, 'routerSteer'> | undefined,
   version?: string | null,
