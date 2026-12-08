@@ -3,7 +3,7 @@ mod updater;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::image::Image;
@@ -97,7 +97,9 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
       const text = document.createElement('span');
       text.style.cssText = 'flex:1;min-width:0;';
       if (state.status === 'installing') {
-        text.textContent = `正在下载并校验桌面外壳 v${state.version}，完成后自动重启…`;
+        text.textContent = `正在下载并校验桌面外壳 v${state.version}…`;
+      } else if (state.status === 'opened') {
+        text.textContent = '安装包已打开，请拖入应用完成安装';
       } else if (state.status === 'error') {
         text.textContent = `桌面外壳更新失败：${state.message || '请稍后重试'}`;
       } else {
@@ -105,7 +107,7 @@ const DESKTOP_EXTERNAL_LINK_SCRIPT_TEMPLATE: &str = r#"(() => {
       }
       bar.appendChild(text);
 
-      if (state.status !== 'installing') {
+      if (state.status === 'available' || state.status === 'error') {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.textContent = state.status === 'error' ? '重试更新' : '一键更新';
@@ -174,26 +176,57 @@ impl DesktopConfig {
     }
 }
 
+#[derive(Default)]
+struct UpdateSession {
+    host: Option<String>,
+    generation: u64,
+    candidate: Option<DesktopUpdateInfo>,
+    installing: bool,
+    opened: bool,
+}
+
+impl UpdateSession {
+    fn change_host(&mut self, host: Option<String>) {
+        self.generation += 1;
+        self.host = host;
+        self.candidate = None;
+        self.opened = false;
+    }
+
+    fn begin_check(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    fn accepts(&self, generation: u64) -> bool {
+        self.generation == generation && !self.installing
+    }
+}
+
 pub struct AppState {
     config: Mutex<DesktopConfig>,
     config_path: PathBuf,
     last_title: Mutex<String>,
     launcher_base_url: Mutex<String>,
-    available_update: Mutex<Option<DesktopUpdateInfo>>,
-    updating: AtomicBool,
+    updates: Mutex<UpdateSession>,
+    config_error: Option<String>,
     update_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 impl AppState {
     fn new(config_path: PathBuf) -> Self {
-        let config = load_config_from(&config_path);
+        let (config, config_error) = match load_config_from(&config_path) {
+            Ok(config) => (config, None),
+            Err(err) => (DesktopConfig::default(), Some(err)),
+        };
+        let updates = UpdateSession { host: config.server_url.clone(), ..Default::default() };
         Self {
             config: Mutex::new(config),
             config_path,
             last_title: Mutex::new(String::new()),
             launcher_base_url: Mutex::new(default_launcher_base_url().to_string()),
-            available_update: Mutex::new(None),
-            updating: AtomicBool::new(false),
+            updates: Mutex::new(updates),
+            config_error,
             update_menu_item: Mutex::new(None),
         }
     }
@@ -206,8 +239,13 @@ impl AppState {
     }
 
     fn save_current_config(&self) -> Result<(), String> {
-        let snapshot = self.current_config();
-        save_config_to(&self.config_path, &snapshot)
+        self.check_config()?;
+        let config = self.config.lock().map_err(|_| "配置暂不可读")?;
+        save_config_to(&self.config_path, &config)
+    }
+
+    fn check_config(&self) -> Result<(), String> {
+        self.config_error.as_ref().map_or(Ok(()), |err| Err(err.clone()))
     }
 
     fn update_window_dimensions(&self, width: u32, height: u32) {
@@ -229,11 +267,13 @@ pub fn default_config_path() -> PathBuf {
     home.join(".tycho").join("desktop.json")
 }
 
-pub fn load_config_from(path: &Path) -> DesktopConfig {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return DesktopConfig::default();
-    };
-    serde_json::from_str::<DesktopConfig>(&contents).unwrap_or_default()
+pub fn load_config_from(path: &Path) -> Result<DesktopConfig, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("配置文件 {} 损坏，修复后请重新打开桌面端：{e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DesktopConfig::default()),
+        Err(e) => Err(format!("读取配置文件 {} 失败：{e}", path.display())),
+    }
 }
 
 pub fn save_config_to(path: &Path, config: &DesktopConfig) -> Result<(), String> {
@@ -243,7 +283,11 @@ pub fn save_config_to(path: &Path, config: &DesktopConfig) -> Result<(), String>
     }
     let json = serde_json::to_string_pretty(config)
         .map_err(|err| format!("序列化配置失败: {err}"))?;
-    fs::write(path, json).map_err(|err| format!("写入配置文件失败: {err}"))
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| format!("创建临时配置文件失败：{e}"))?;
+    tmp.write_all(json.as_bytes()).and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| format!("写入临时配置文件失败：{e}"))?;
+    tmp.persist(path).map(|_| ()).map_err(|e| format!("保存配置文件失败：{e}"))
 }
 
 pub fn server_origin_url(url: &Url) -> String {
@@ -461,8 +505,9 @@ fn open_external_url(app: &AppHandle, url: &Url) {
 }
 
 #[tauri::command]
-fn get_config(state: State<'_, AppState>) -> DesktopConfig {
-    state.current_config()
+fn get_config(state: State<'_, AppState>) -> Result<DesktopConfig, String> {
+    state.check_config()?;
+    Ok(state.current_config())
 }
 
 #[tauri::command]
@@ -474,36 +519,38 @@ fn connect_server(
 ) -> Result<DesktopConfig, String> {
     let (parsed, origin) = resolve_server_target(&url)?;
 
+    state.check_config()?;
     let updated = {
-        let mut guard = state
-            .config
-            .lock()
-            .map_err(|_| "内部配置状态锁定失败".to_string())?;
-        guard.record_connection(&origin);
-        guard.clone()
+        let mut session = state.updates.lock().map_err(|_| "更新状态暂不可读")?;
+        if session.installing { return Err("正在安装桌面更新，完成后可切换服务器".into()); }
+        let mut config = state.config.lock().map_err(|_| "配置暂不可读")?;
+        let mut updated = config.clone();
+        updated.record_connection(&origin);
+        save_config_to(&state.config_path, &updated)?;
+        *config = updated.clone();
+        session.change_host(Some(origin));
+        updated
     };
-
-    save_config_to(&state.config_path, &updated)?;
+    set_update_menu_label(&app, "检查桌面端更新");
+    push_update_ui(&app, serde_json::Value::Null);
     refresh_tray_tooltip(&app);
 
     window
         .navigate(parsed)
         .map_err(|err| format!("页面跳转失败: {err}"))?;
 
+    trigger_check_update(&app, false);
     Ok(updated)
 }
 
 #[tauri::command]
 fn remove_recent_url(url: String, state: State<'_, AppState>) -> Result<DesktopConfig, String> {
-    let updated = {
-        let mut guard = state
-            .config
-            .lock()
-            .map_err(|_| "内部配置状态锁定失败".to_string())?;
-        guard.remove_recent(&url);
-        guard.clone()
-    };
+    state.check_config()?;
+    let mut guard = state.config.lock().map_err(|_| "配置暂不可读")?;
+    let mut updated = guard.clone();
+    updated.remove_recent(&url);
     save_config_to(&state.config_path, &updated)?;
+    *guard = updated.clone();
     Ok(updated)
 }
 
@@ -537,59 +584,77 @@ fn notify_user(app: &AppHandle, body: &str) {
 
 fn trigger_check_update(app: &AppHandle, manual: bool) {
     let handle = app.clone();
-    let server_url = app.state::<AppState>().current_config().server_url;
-    std::thread::spawn(move || match check_for_update(server_url.as_deref()) {
-        Ok(Some(info)) => {
-            if let Ok(mut guard) = handle.state::<AppState>().available_update.lock() {
-                *guard = Some(info.clone());
+    let (host, generation) = {
+        let state = app.state::<AppState>();
+        let Ok(mut session) = state.updates.lock() else { return; };
+        if session.installing { return; }
+        (session.host.clone(), session.begin_check())
+    };
+    std::thread::spawn(move || {
+        let found = check_for_update(host.as_deref());
+        let ui = handle.clone();
+        let _ = ui.run_on_main_thread(move || {
+            let state = handle.state::<AppState>();
+            let Ok(mut session) = state.updates.lock() else { return; };
+            if !session.accepts(generation) { return; }
+            match found {
+                Ok(Some(info)) => {
+                    session.candidate = Some(info.clone());
+                    session.opened = false;
+                    drop(session);
+                    set_update_menu_label(&handle, &format!("立即更新桌面端到 v{}", info.version));
+                    push_update_ui(
+                        &handle,
+                        serde_json::json!({
+                            "status": "available",
+                            "version": info.version,
+                            "source": info.source,
+                        }),
+                    );
+                    notify_user(
+                        &handle,
+                        &format!(
+                            "发现 Tycho 桌面端新版本 v{}，可在托盘菜单或右上角提示栏一键更新",
+                            info.version
+                        ),
+                    );
+                }
+                Ok(None) => {
+                    session.candidate = None;
+                    drop(session);
+                    set_update_menu_label(&handle, "检查桌面端更新");
+                    push_update_ui(&handle, serde_json::Value::Null);
+                    if manual {
+                        notify_user(
+                            &handle,
+                            &format!("Tycho 桌面端 v{CURRENT_VERSION} 已是最新版本"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    if manual {
+                        notify_user(&handle, &format!("检查桌面端更新失败：{err}"));
+                    }
+                }
             }
-            set_update_menu_label(&handle, &format!("立即更新桌面端到 v{}", info.version));
-            push_update_ui(
-                &handle,
-                serde_json::json!({
-                    "status": "available",
-                    "version": info.version,
-                    "source": info.source,
-                }),
-            );
-            notify_user(
-                &handle,
-                &format!(
-                    "发现 Tycho 桌面端新版本 v{}，可在托盘菜单或右上角提示栏一键更新",
-                    info.version
-                ),
-            );
-        }
-        Ok(None) => {
-            if manual {
-                notify_user(
-                    &handle,
-                    &format!("Tycho 桌面端 v{CURRENT_VERSION} 已是最新版本"),
-                );
-            }
-        }
-        Err(err) => {
-            if manual {
-                notify_user(&handle, &format!("检查桌面端更新失败：{err}"));
-            }
-        }
+        });
     });
 }
 
 fn trigger_install_update(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.updating.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let maybe_info = state
-        .available_update
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
-    let Some(info) = maybe_info else {
-        state.updating.store(false, Ordering::SeqCst);
-        trigger_check_update(app, true);
-        return;
+    let info = {
+        let Ok(mut session) = state.updates.lock() else { return; };
+        if session.installing { return; }
+        let Some(info) = session.candidate.clone() else {
+            drop(session);
+            trigger_check_update(app, true);
+            return;
+        };
+        session.generation += 1;
+        session.installing = true;
+        session.opened = false;
+        info
     };
 
     set_update_menu_label(app, &format!("正在更新到 v{}…", info.version));
@@ -615,13 +680,16 @@ fn trigger_install_update(app: &AppHandle) {
                 std::thread::sleep(Duration::from_secs(2));
                 std::process::exit(0);
             } else {
-                handle.state::<AppState>().updating.store(false, Ordering::SeqCst);
                 set_update_menu_label(&handle, &format!("立即更新桌面端到 v{}", info.version));
-                notify_user(&handle, &format!("已下载桌面端 v{}，请完成安装", info.version));
+                push_update_ui(&handle, serde_json::json!({"status":"opened","version":info.version}));
+                notify_user(&handle, "安装包已打开，请拖入应用完成安装");
+                if let Ok(mut session) = handle.state::<AppState>().updates.lock() {
+                    session.opened = true;
+                    session.installing = false;
+                }
             }
         }
         Err(err) => {
-            handle.state::<AppState>().updating.store(false, Ordering::SeqCst);
             set_update_menu_label(&handle, &format!("立即更新桌面端到 v{}", info.version));
             push_update_ui(
                 &handle,
@@ -632,6 +700,9 @@ fn trigger_install_update(app: &AppHandle) {
                 }),
             );
             notify_user(&handle, &format!("桌面端更新失败：{err}"));
+            if let Ok(mut session) = handle.state::<AppState>().updates.lock() {
+                session.installing = false;
+            }
         }
     });
 }
@@ -708,10 +779,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "check_update" => {
                 let has_update = app
                     .state::<AppState>()
-                    .available_update
+                    .updates
                     .lock()
                     .ok()
-                    .and_then(|g| g.clone())
+                    .and_then(|g| g.candidate.clone())
                     .is_some();
                 if has_update {
                     trigger_install_update(app);
@@ -796,18 +867,11 @@ fn setup_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_page_load(move |_window, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
-                let maybe_info = load_app
-                    .state::<AppState>()
-                    .available_update
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone());
-                if let Some(info) = maybe_info {
-                    let status = if load_app.state::<AppState>().updating.load(Ordering::SeqCst) {
-                        "installing"
-                    } else {
-                        "available"
-                    };
+                let current = load_app.state::<AppState>().updates.lock().ok().and_then(|s| {
+                    let status = if s.installing { "installing" } else if s.opened { "opened" } else { "available" };
+                    s.candidate.clone().map(|info| (info, status))
+                });
+                if let Some((info, status)) = current {
                     push_update_ui(
                         &load_app,
                         serde_json::json!({
@@ -925,6 +989,8 @@ pub fn run() {
             setup_tray(handle)?;
             setup_main_window(handle)?;
             setup_global_shortcut(handle);
+            #[cfg(target_os = "linux")]
+            updater::acknowledge_appimage_start()?;
             if let Some(prev_version) = updated_from.clone() {
                 notify_user(
                     handle,
@@ -1090,6 +1156,30 @@ mod tests {
     }
 
     #[test]
+    fn missing_and_corrupt_config_have_distinct_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.json");
+        assert_eq!(load_config_from(&path).unwrap(), DesktopConfig::default());
+        fs::write(&path, b"{").unwrap();
+        let state = AppState::new(path.clone());
+        assert!(state.save_current_config().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn checks_from_a_previous_connection_or_an_older_request_expire() {
+        let mut session = UpdateSession::default();
+        let first = session.begin_check();
+        session.change_host(Some("https://b.example".into()));
+        session.change_host(None);
+        assert!(!session.accepts(first));
+        let next = session.begin_check();
+        let latest = session.begin_check();
+        assert!(!session.accepts(next));
+        assert!(session.accepts(latest));
+    }
+
+    #[test]
     fn config_round_trip_persistence() {
         let temp_dir = std::env::temp_dir().join(format!(
             "tycho-desktop-test-{}",
@@ -1103,7 +1193,7 @@ mod tests {
             height: Some(900),
         };
         save_config_to(&path, &cfg).unwrap();
-        let loaded = load_config_from(&path);
+        let loaded = load_config_from(&path).unwrap();
         assert_eq!(loaded, cfg);
 
         cfg.width = Some(200);

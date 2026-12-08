@@ -1,6 +1,7 @@
 // Only the GitHub transport. Installation, compatibility and recovery remain in install.ts.
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, statSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { isVersion } from './paths.ts';
 import type { System } from './system.ts';
 
@@ -101,37 +102,20 @@ async function verifyDownloadedFile(destination: string, release: Release): Prom
   }
 }
 
-async function writeResponseBounded(response: Response, destination: string, expectedBytes: number): Promise<void> {
-  if (!response.body) {
-    const buffer = Buffer.from(await response.arrayBuffer());
-    writeFileSync(destination, buffer);
-    return;
+async function* boundedChunks(response: Response, limit: number, reason: string) {
+  if (!response.body) throw new Error(`GitHub 回包为空。${OFFLINE}`);
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > limit) throw new Error(reason);
+    yield chunk;
   }
-  const stream = createWriteStream(destination);
-  let total = 0;
-  try {
-    for await (const chunk of response.body) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > expectedBytes) {
-        stream.destroy();
-        throw new Error(`GitHub 发布包大小校验失败，未解包或换版；资产可能已被替换，请重新选择版本。${OFFLINE}`);
-      }
-      if (!stream.write(buf)) {
-        await new Promise<void>((resolve, reject) => {
-          stream.once('drain', resolve);
-          stream.once('error', reject);
-        });
-      }
-    }
-    await new Promise<void>((resolve, reject) => {
-      stream.end(() => resolve());
-      stream.once('error', reject);
-    });
-  } catch (err) {
-    stream.destroy();
-    throw err;
-  }
+}
+
+async function boundedText(response: Response, limit: number): Promise<string> {
+  const chunks = [];
+  for await (const chunk of boundedChunks(response, limit, 'GitHub 发行信息超过字节上限')) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function resolvePublicFetch(
@@ -169,13 +153,14 @@ async function fetchPublicRelease(
     throw new Error(`无法访问公开 GitHub 发行接口，请检查网络或代理后重试。${OFFLINE}`);
   }
   if (metaRes.status === 404 || metaRes.status === 401 || metaRes.status === 403) {
+    await metaRes.body?.cancel();
     return null;
   }
   if (!metaRes.ok) {
     throw new Error(`公开 GitHub 发行接口返回 HTTP ${metaRes.status}。${OFFLINE}`);
   }
 
-  const { version, bytes, asset, allAssets } = parseReleaseBase(await metaRes.text(), requested);
+  const { version, bytes, asset, allAssets } = parseReleaseBase(await boundedText(metaRes, 2 * 1024 * 1024), requested);
   if (!isTrustedGitHubUrl(asset.browser_download_url)) {
     throw new Error(`GitHub 发行资产下载地址无效或不受信任。${OFFLINE}`);
   }
@@ -203,10 +188,7 @@ async function fetchPublicRelease(
         throw new Error(`无法下载 GitHub 发行校验文件 ${SUMS_ASSET}。${OFFLINE}`);
       }
       if (sumsRes.ok) {
-        const sumsText = await sumsRes.text();
-        if (Buffer.byteLength(sumsText, 'utf8') <= MAX_SUMS_BYTES) {
-          sha256 = parseSha256Sums(sumsText, ASSET);
-        }
+        sha256 = parseSha256Sums(await boundedText(sumsRes, MAX_SUMS_BYTES), ASSET);
       }
     }
   }
@@ -232,7 +214,7 @@ async function fetchPublicRelease(
   }
 
   const release: Release = { version, sha256, bytes };
-  await writeResponseBounded(downloadRes, destination, bytes);
+  await pipeline(boundedChunks(downloadRes, bytes, `GitHub 发布包大小校验失败。${OFFLINE}`), createWriteStream(destination));
   await verifyDownloadedFile(destination, release);
   return release;
 }

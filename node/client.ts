@@ -49,7 +49,7 @@ import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, dropRun, dropTaskCode, listRuns, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
+import { aliveOf, boxOf, dropRun, dropTaskCode, UNOWNED_RUN, scanRuns, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
 import { machineScope, runOutputPath } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
@@ -509,14 +509,37 @@ export async function recoverManagedWorkspaces(options: {
 // all. A round whose ending is recorded is over, and does not keep a version swap waiting.
 // Rounds of another machine identity sharing the data directory have no evidence here and are
 // not this machine's to wait for (nodes.md §1.4, §7).
-export async function busyRuns(dataDir: string, procs: HostProcesses): Promise<number> {
-  let runs = 0;
-  for (const held of listRuns(dataDir)) {
-    const box = boxOf(dataDir, held.relative);
-    if (!existsSync(join(box.runDir, 'started')) || !existsSync(box.procDir)) continue;
-    if (aliveOf(await runState(box, procs)).alive !== false) runs += 1;
+type RunSummary = NodePollRequest['runs'][number];
+
+async function surveyLocalRuns(dataDir: string, procs: HostProcesses) {
+  const runs: RunSummary[] = [];
+  let workers = 0;
+  let unknown = 0;
+  let unowned = 0;
+  const machine = machineScope(dataDir);
+  for await (const held of scanRuns(dataDir)) {
+    const box = boxOf(dataDir, held.relative, machine);
+    try { await lstat(join(box.runDir, 'started')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    const state = await runState(box, procs);
+    if (state.unknown === UNOWNED_RUN) {
+      unowned++;
+      continue;
+    }
+    const { alive } = aliveOf(state);
+    if (state.launcher_alive || alive === null) unknown++;
+    else if (alive) workers++;
+    runs.push({ task_id: held.task_id, run_id: held.run_id, alive });
   }
-  return runs;
+  return { runs, workers, unknown, unowned };
+}
+
+export async function busyRuns(dataDir: string, procs: HostProcesses): Promise<number> {
+  const survey = await surveyLocalRuns(dataDir, procs);
+  return survey.workers + survey.unknown;
 }
 
 export function createClient(options: ClientOptions) {
@@ -657,15 +680,19 @@ export function createClient(options: ClientOptions) {
   const homeProjection = options.homeProjection ?? (options.backend !== undefined ? 'none' : 'manage');
   const skillsEnabled = options.skills?.enabled !== false && homeProjection !== 'none' && options.backend === undefined;
 
-  async function releaseBusy(): Promise<ReleaseBusy> {
-    const activeRuns = options.backend
-      ? (await options.backend.aliveRuns()).filter((run) => run.alive !== false).length
-      : await busyRuns(dataDir, procs);
+  function drainCounts(survey: Awaited<ReturnType<typeof surveyLocalRuns>>, rescan: number): ReleaseBusy {
+    const leads = leadTurns.activeCount();
+    const commands = inFlight.size;
+    const activeSignIns = signIns.report().filter(each => !signInEnded(each.state)).length;
     return {
-      runs: activeRuns + leadTurns.activeCount(),
-      commands: inFlight.size,
-      signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
+      runs: survey.workers + survey.unknown + leads + rescan, commands, signIns: activeSignIns,
+      counts: { workers: survey.workers, unknown: survey.unknown, unowned: survey.unowned,
+        leads, rescan, commands, sign_ins: activeSignIns },
     };
+  }
+
+  async function releaseBusy(): Promise<ReleaseBusy> {
+    return drainCounts(await surveyRuns(), 0);
   }
 
   const releaseRoot = options.release?.appRoot ?? join(import.meta.dirname, '..');
@@ -1527,21 +1554,14 @@ export function createClient(options: ClientOptions) {
   // What this machine has running, said to the host with every poll. A round whose processes
   // cannot be read is said as unknown: how many rounds this machine holds is its history, not
   // its load (nodes.md §4.3).
-  async function aliveRuns(): Promise<{ task_id: string; run_id: string; alive: boolean | null }[]> {
-    if (options.backend) return options.backend.aliveRuns();
-    const runs = [];
-    const machine = machineScope(dataDir);
-    for await (const held of scanRuns(dataDir)) {
-      const box = boxOf(dataDir, held.relative, machine);
-      try { await lstat(join(box.runDir, 'started')); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-      runs.push({ task_id: held.task_id, run_id: held.run_id, alive: aliveOf(await runState(box, procs)).alive });
-    }
-    return runs;
+  async function surveyRuns() {
+    if (!options.backend) return surveyLocalRuns(dataDir, procs);
+    const runs = await options.backend.aliveRuns();
+    return { runs, workers: runs.filter(run => run.alive === true).length,
+      unknown: runs.filter(run => run.alive === null).length, unowned: 0 };
   }
+
+  async function aliveRuns() { return (await surveyRuns()).runs; }
 
   // §8.1: one long poll, then do what came back. The result of each command goes out on
   // its own request as soon as it is known, so a slow stop holds nothing else up.
@@ -1596,7 +1616,7 @@ export function createClient(options: ClientOptions) {
     // So the look is taken between polls without holding the next one up, and a poll says
     // what the last look found. Two polls are the exception and look first: the first one,
     // and the first after an outage — those are the polls the host reclaims by (nodes.md §4.4).
-    let runs: Awaited<ReturnType<typeof aliveRuns>> | undefined;
+    let survey: Awaited<ReturnType<typeof surveyRuns>> | undefined;
     let looking: Promise<void> | undefined;
     // A start command's round exists only after the command has run: a look taken with the poll
     // answer that carried it began before the round's gate was written and does not have it. Once
@@ -1608,8 +1628,8 @@ export function createClient(options: ClientOptions) {
     const refresh = (): Promise<void> => {
       if (looking) return looking;
       const generation = startedGeneration;
-      looking = aliveRuns().then((found) => {
-        runs = found;
+      looking = surveyRuns().then((found) => {
+        survey = found;
         surveyedGeneration = generation;
       }).catch((error: unknown) => log(`清点这台机器上的轮次没做成：${(error as Error).message}`))
         .finally(() => { looking = undefined; });
@@ -1618,12 +1638,7 @@ export function createClient(options: ClientOptions) {
     // "Is this machine idle", from what the poll loop itself already holds: the rounds it
     // last surveyed (the same list it reports to the host), the commands still being carried
     // out, and the sign-ins still running. No second look at the process table.
-    const busyNow = (): ReleaseBusy => ({
-      runs: (runs ?? []).filter((run) => run.alive !== false).length + leadTurns.activeCount()
-        + (surveyedGeneration === startedGeneration ? 0 : 1),
-      commands: inFlight.size,
-      signIns: signIns.report().filter((each) => !signInEnded(each.state)).length,
-    });
+    const busyNow = (): ReleaseBusy => drainCounts(survey!, Number(surveyedGeneration !== startedGeneration));
     while (!signal.aborted && !options.stopped?.()) {
       if (handoverPending !== null) {
         await handoverPending;
@@ -1633,8 +1648,8 @@ export function createClient(options: ClientOptions) {
       try {
         void output.refresh();
         leadTurns.maintain();
-        if (runs === undefined) {
-          runs = await aliveRuns();
+        if (survey === undefined) {
+          survey = await surveyRuns();
           surveyedGeneration = startedGeneration;
         }
         // The one moment a version swap is decided: the previous poll is over and the next is
@@ -1642,7 +1657,7 @@ export function createClient(options: ClientOptions) {
         // unclear, no command is in flight and no sign-in is under way — only then does the
         // client leave and the supervisor start the version `current` names (§1.4).
         if (polledOnce && follower !== null && follower.swapTarget() !== null && releaseIdle(busyNow())) {
-          follower.swapNow();
+          follower.swapNow(busyNow());
           return;
         }
         refreshLocalSkills();
@@ -1651,7 +1666,7 @@ export function createClient(options: ClientOptions) {
           '/api/node/poll',
           {
             cursor,
-            runs,
+            runs: survey.runs,
             facts: pollFacts,
             ...(options.serviceManager === undefined ? {} : { service_manager: options.serviceManager() }),
             // What this machine read from its own executors travels with the poll, like what
@@ -1718,7 +1733,7 @@ export function createClient(options: ClientOptions) {
           return;
         }
         // The first poll after an outage looks first (see above).
-        runs = undefined;
+        survey = undefined;
         continue;
       }
       void refresh();

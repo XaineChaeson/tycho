@@ -36,7 +36,7 @@ export const layoutOf = (prefix: string): Layout => ({
 });
 
 // A version becomes a directory name and is read back by two shell launchers.
-const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
+export const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
 export const isVersion = (value: unknown): value is string => typeof value === 'string' && VERSION.test(value);
 
 const NAME = 'tycho';

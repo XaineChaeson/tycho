@@ -58,8 +58,8 @@ function call(
   port: number,
   path: string,
   token: string,
-  options: { timeoutMs?: number; cookie?: string; headers?: Record<string, string>; json?: unknown; form?: Record<string, string> } = {},
-): Promise<{ status: number; body: string; setCookie: string | null }> {
+  options: { maxBytes?: number; countOnly?: boolean; timeoutMs?: number; cookie?: string; headers?: Record<string, string>; json?: unknown; form?: Record<string, string> } = {},
+): Promise<{ status: number; bytes: number; body: string; setCookie: string | null }> {
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const body = options.form === undefined
     ? (options.json === undefined ? undefined : Buffer.from(JSON.stringify(options.json)))
@@ -81,12 +81,18 @@ function call(
       },
       (response) => {
         const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let bytes = 0;
+        response.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (options.maxBytes !== undefined && bytes > options.maxBytes) {
+            response.destroy(new Error('健康检查回包超过字节上限'));
+          } else if (!options.countOnly) chunks.push(chunk);
+        });
         response.on('end', () => {
           const sent = response.headers['set-cookie'];
           resolve({
             status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
+            bytes, body: options.countOnly ? '' : Buffer.concat(chunks).toString('utf8'),
             setCookie: Array.isArray(sent) ? (sent[0] ?? null) : (sent ?? null),
           });
         });
@@ -107,7 +113,7 @@ const cookieOf = (setCookie: string | null): string | undefined => setCookie?.sp
 // What answers on this port, when it is a service that knows this token.
 async function identify(port: number, token: string): Promise<Omit<Running, 'state' | 'token'> | null> {
   try {
-    const response = await call('GET', port, '/api/instance', token, { timeoutMs: IDENTITY_TIMEOUT_MS });
+    const response = await call('GET', port, '/api/instance', token, { timeoutMs: IDENTITY_TIMEOUT_MS, maxBytes: 16 * 1024 });
     if (response.status !== 200) return null;
     const { pid, version, program_dir: programDir, data_dir: dataDir, started_at: startedAt } = JSON.parse(response.body) as Record<string, unknown>;
     if (!Number.isInteger(pid) || typeof version !== 'string' || typeof programDir !== 'string' || typeof dataDir !== 'string' || typeof startedAt !== 'string') return null;
@@ -435,7 +441,7 @@ export interface ReleaseFacts {
 }
 
 export async function releaseFacts(running: Running): Promise<ReleaseFacts> {
-  const response = await call('GET', running.port, '/api/release-check', running.token);
+  const response = await call('GET', running.port, '/api/release-check', running.token, { maxBytes: 16 * 1024 });
   if (response.status !== 200) throw new Error(`服务没有回答它自己的状态（${response.status}）：${response.body}`);
   const { ledger, degraded, recovering, health_window_ms: window, recovery_wait_ms: recoveryWait } = JSON.parse(response.body) as Record<string, unknown>;
   if (typeof ledger !== 'string' || typeof degraded !== 'boolean' || typeof recovering !== 'boolean' || !Number.isInteger(window)) {
@@ -481,14 +487,14 @@ export async function consoleSession(dataDir: string, running: Running): Promise
 
 // The console page as a browser gets it, with the session it holds.
 export async function consolePage(port: number, cookie: string): Promise<{ status: number; body: string }> {
-  return call('GET', port, '/', '', { cookie });
+  return call('GET', port, '/', '', { cookie, maxBytes: 1024 * 1024 });
 }
 
 // Whether a local file the page names is really served. The bytes are thrown away: what
 // is asked is whether they are there.
 export async function consoleAsset(port: number, path: string, cookie: string): Promise<{ status: number; bytes: number }> {
-  const response = await call('GET', port, path, '', { cookie });
-  return { status: response.status, bytes: Buffer.byteLength(response.body) };
+  const response = await call('GET', port, path, '', { cookie, countOnly: true, maxBytes: 64 * 1024 * 1024 });
+  return { status: response.status, bytes: response.bytes };
 }
 
 // The interfaces a working console reads on every page: the messages, the tasks and the
@@ -499,12 +505,15 @@ export async function coreReads(port: number, cookie: string): Promise<string[]>
   const failed: string[] = [];
   for (const path of CORE_READS) {
     try {
-      const response = await call('GET', port, path, '', { cookie });
+      const response = await call('GET', port, path, '', { cookie, maxBytes: 16 * 1024 * 1024 });
       if (response.status !== 200) {
         failed.push(`${path} 答 ${response.status}`);
         continue;
       }
-      JSON.parse(response.body);
+      const data = JSON.parse(response.body);
+      const valid = path === '/api/overview' ? data?.counts && typeof data.counts === 'object' && !Array.isArray(data.counts)
+        : Array.isArray(path === '/api/tasks' ? data?.tasks : data?.messages);
+      if (!valid) failed.push(`${path} 回包格式不对`);
     } catch (err) {
       failed.push(`${path} ${(err as Error).message}`);
     }

@@ -19,7 +19,7 @@ import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { UPGRADE_TASK, upgradeArgs, upgradeRunning, upgradeStarter, upgradeTaskXml } from '../cli/upgrade.ts';
+import { upgradeArgs, upgradeRunning, upgradeStarter, upgradeTaskXml } from '../cli/upgrade.ts';
 import { processStart } from '../service/lock.ts';
 import { TASK_RELEASE_ENV } from '../service/releases.ts';
 import type { Stage } from './cli-helpers.ts';
@@ -53,15 +53,19 @@ test('Linux：升级命令进自己的临时单元，脱离服务的 cgroup', as
   const start = upgradeStarter(s.cli.system, (line) => s.out.push(line));
   assert.equal(start(PLAN), null);
   const ran = s.calls.find(({ file }) => file === 'systemd-run')!;
+  const unit = ran.args[2]!;
+  assert.match(unit, /^--unit=tycho-upgrade-[a-f0-9]{16}$/);
+  start({ ...PLAN, launcher: '/other/bin/tycho' });
+  assert.notEqual(s.calls.at(-1)!.args[2], unit);
   assert.deepEqual(ran.args, [
-    '--user', '--collect', `--unit=${UPGRADE_TASK}`, '--description=tycho: 上线新版本',
+    '--user', '--collect', unit, '--description=tycho: 上线新版本',
     '--setenv=TYCHO_DATA', `--setenv=${TASK_RELEASE_ENV}`,
     PLAN.launcher, ...upgradeArgs(PLAN),
   ]);
   assert.equal(ran.env.TYCHO_DATA, PLAN.dataDir);
   assert.equal(ran.env[TASK_RELEASE_ENV], JSON.stringify(PLAN.taskRelease));
   assert.deepEqual(s.launched, [], 'systemd 起得来就不用自己 spawn');
-  assert.match(said(s), /已用 systemd 的临时单元 tycho-upgrade 启动升级命令，它不在服务的 cgroup 里/);
+  assert.match(said(s), /已用 systemd 的临时单元 tycho-upgrade-[a-f0-9-]+ 启动升级命令，它不在服务的 cgroup 里/);
 });
 
 test('Linux：systemd-run 用不了就退回独立会话，并说清这个服务由 systemd 管着时可能被一起停掉', async (t) => {
@@ -86,11 +90,13 @@ test('Windows：升级命令用一个没有触发器的计划任务，建好就�
   const start = upgradeStarter(s.cli.system, (line) => s.out.push(line));
   assert.equal(start(PLAN), null);
   const created = s.calls.find(({ args }) => args.includes('/Create'))!;
-  assert.deepEqual(created.args.slice(0, 5), ['/Create', '/TN', UPGRADE_TASK, '/XML', created.args[4]!]);
-  assert.equal(created.args.at(-1), '/F');
+  const task = created.args[2]!;
+  assert.match(task, /^tycho-upgrade-[a-f0-9]{16}-[a-f0-9]+$/);
+  assert.deepEqual(created.args.slice(0, 5), ['/Create', '/TN', task, '/XML', created.args[4]!]);
+  assert.ok(!created.args.includes('/F'));
   assert.equal(existsSync(created.args[4]!), false, '临时文件用完就收走');
-  assert.deepEqual(s.calls.find(({ args }) => args.includes('/Run'))!.args, ['/Run', '/TN', UPGRADE_TASK]);
-  assert.match(said(s), /已用独立的计划任务 tycho-upgrade 启动升级命令，它不在服务那个任务实例里/);
+  assert.deepEqual(s.calls.find(({ args }) => args.includes('/Run'))!.args, ['/Run', '/TN', task]);
+  assert.match(said(s), /已用独立的计划任务 tycho-upgrade-[a-f0-9-]+ 启动升级命令，它不在服务那个任务实例里/);
 
   const refused = stage(t, { platform: 'win32', respond: (call) => (call.args.includes('/Create') ? { code: 1, stderr: '拒绝访问' } : undefined) });
   assert.match(upgradeStarter(refused.cli.system, () => {})!(PLAN)!, /建升级用的计划任务没成功/);

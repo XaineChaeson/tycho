@@ -3,7 +3,7 @@
 // service definition that names the launcher stays good across versions.
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
-import { layoutOf } from './paths.ts';
+import { layoutOf, VERSION } from './paths.ts';
 
 interface LauncherInput {
   prefix: string;
@@ -27,6 +27,20 @@ const meta = (node: string): string =>
 
 const shQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
+// Read and validate the complete pointer inside Node so neither shell interprets file content.
+const launchCurrent = [
+  "const fs=require('node:fs'),path=require('node:path');",
+  "const prefix=process.argv[1];",
+  "let entry;",
+  "try { const v=fs.readFileSync(path.join(prefix,'current'),'utf8').trim();",
+  `if (!${VERSION}.test(v)) throw Error();`,
+  "entry=path.join(prefix,'versions',v,'cli','main.ts');",
+  "if (!fs.statSync(entry).isFile()) throw Error(); }",
+  "catch { console.error('Invalid current version. Run the installer again.'); process.exit(1); }",
+  "process.argv[1]=entry; process.execArgv.length=0;",
+  "import(require('node:url').pathToFileURL(entry).href);",
+].join(' ');
+
 function shLauncher({ prefix, node, platform }: LauncherInput): string {
   // On Windows this one is for Git Bash, which takes the same paths with forward slashes.
   const [root, program] = [prefix, node].map((path) => (platform === 'win32' ? path.replaceAll('\\', '/') : path));
@@ -35,13 +49,7 @@ function shLauncher({ prefix, node, platform }: LauncherInput): string {
     `# ${MARK} ${meta(node)}`,
     `# ${NOTE}`,
     `prefix=${shQuote(root!)}`,
-    'version=$(cat "$prefix/current" 2>/dev/null)',
-    'entry="$prefix/versions/$version/cli/main.ts"',
-    'if [ -z "$version" ] || [ ! -f "$entry" ]; then',
-    '  echo "tycho：$prefix/current 指的版本不在了，请重新运行安装脚本。" >&2',
-    '  exit 1',
-    'fi',
-    `exec ${shQuote(program!)} "$entry" "$@"`,
+    `exec ${shQuote(program!)} -e ${shQuote(launchCurrent)} -- "$prefix" "$@"`,
     '',
   ].join('\n');
 }
@@ -61,23 +69,12 @@ function cmdNode(prefix: string, node: string): string {
 }
 
 function cmdLauncher({ prefix, node }: LauncherInput): string {
-  const entry = '"%~dp0..\\versions\\%TYCHO_VERSION%\\cli\\main.ts"';
   return [
     '@echo off',
     `rem ${MARK} ${meta(node)}`,
     `rem ${NOTE}`,
-    'setlocal',
-    'set "TYCHO_VERSION="',
-    '(set /p TYCHO_VERSION=<"%~dp0..\\current") 2>nul',
-    `if not exist ${entry} goto missing`,
-    // The jump to a label that does not exist ends the batch file, and what follows "||"
-    // on the line already read still runs. Node's exit code is then the command's own,
-    // and cmd never comes back to this file — which an uninstall deletes while it runs.
-    `endlocal & goto #_undefined_# 2>nul || "${cmdNode(prefix, node)}" ${entry} %*`,
-    ':missing',
-    // English: this text would be read in the console's code page too.
-    '>&2 echo tycho: the version named in "%~dp0..\\current" is missing. Run the installer again.',
-    'exit /b 1',
+    'setlocal DisableDelayedExpansion',
+    `endlocal & goto #_undefined_# 2>nul || "${cmdNode(prefix, node)}" -e "${launchCurrent}" -- "%~dp0.." %*`,
     '',
   ].join('\r\n');
 }
