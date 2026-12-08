@@ -48,9 +48,8 @@ jobs:
             current_tree=$(git rev-parse --verify HEAD:desktop)
             previous_version=$(jq -er '.shell_version | strings | select(length > 0)' <<<"$manifest")
             current_version=$(jq -er '.version' desktop/src-tauri/tauri.conf.json)
-            if [[ "$current_tree" != "$previous_tree" && "$current_version" == "$previous_version" ]]; then
-              echo "::error::desktop/ changed since $published. Bump the published shell version $previous_version before releasing."
-              exit 1
+            if [[ "$current_tree" != "$previous_tree" ]]; then
+              node scripts/check-desktop-version.ts "$current_version" "$previous_version"
             fi
           fi
 
