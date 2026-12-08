@@ -27,6 +27,8 @@ import { claudeAdapter } from '../adapters/claude.ts';
 import type { Account } from '../runner/snapshot.ts';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { createDispatcher } from '../service/dispatcher.ts';
+import { hostOperationTimer } from '../service/host-timing.ts';
+import { createStreamState } from '../service/stream-state.ts';
 import { createStream } from '../service/http.ts';
 import { ulid } from '../service/ids.ts';
 import { createMessages } from '../service/messages.ts';
@@ -239,6 +241,115 @@ function captureSql<T>(db: Db, run: () => T): { statements: { sql: string; param
     db.get = original.get;
   }
 }
+
+test('slow operation diagnostics contain only category and elapsed time and can be disabled', () => {
+  let clock = 100;
+  let enabled = true;
+  const logs: string[] = [];
+  const measure = hostOperationTimer(() => enabled, line => logs.push(line), () => clock);
+  measure('overview', () => { clock += 5; });
+  assert.throws(() => measure('node_poll', () => { clock += 900; throw Error('sensitive payload'); }));
+  enabled = false;
+  measure('sse', () => { clock += 1500; });
+  assert.deepEqual(logs, ['host_slow_operation=node_poll duration_ms=900']);
+});
+
+test('idle stream ticks read zero SQL at fixed subscriptions as history grows and forget deleted tasks', (t) => {
+  const f = fixture(t);
+  const { task, run } = f.runningRun();
+  const subs = new Map([[run.id, { stop() {}, count: 1 }]]);
+  const events: string[] = [];
+  const state = createStreamState(f.ledger, subs, row => events.push(row.id));
+  const off = f.ledger.onChange(news => state.changed(news));
+  t.after(off);
+  state.tick(0);
+  for (const count of [1, 64]) {
+    const project = f.ledger.createProject({ name: 'history' + count }, USER);
+    for (let i = 0; i < count; i++) f.ledger.createTask({ projectId: project, title: 'work', goal: 'g' }, USER);
+    state.tick(1);
+    assert.equal(state.size, count + 1);
+    const sql: string[] = [];
+    const real = DatabaseSync.prototype.prepare;
+    const spy = t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, query: string) {
+      sql.push(query);
+      return real.call(this, query);
+    });
+    state.tick(1000);
+    assert.deepEqual(sql, []);
+    if (count === 64) f.ledger.settleRun(run.id, 0, { status: 'done', summary: 'finished' });
+    sql.length = 0;
+    state.tick(1001);
+    assert.ok(sql.every(q => !/snapshot_json|SELECT \* FROM run/i.test(q)));
+    spy.mock.restore();
+    f.ledger.setProjectArchived(project, true, USER);
+    f.ledger.deleteProject(project, 'history' + count, USER);
+    state.tick(1002);
+    assert.equal(state.size, 1);
+  }
+  assert.ok(events.includes(task.id));
+  assert.equal(subs.size, 0);
+});
+
+test('a force stop retires a subscribed run on the next tick even if project deletion does not follow', (t) => {
+  const f = fixture(t);
+  const { run, task } = f.runningRun();
+  const queued = f.queuedTask();
+  const subs = new Map([[run.id, { stop() {} }]]);
+  const events: { id: string; state: string }[] = [];
+  const state = createStreamState(f.ledger, subs, row => events.push(row));
+  t.after(f.ledger.onChange(news => state.changed(news)));
+  state.tick(0);
+  f.ledger.forceEndProjectRuns(f.projectId, 'stop', USER);
+  state.tick(1000);
+  assert.deepEqual(events.map(row => row.id).sort(), [task.id, queued.id].sort());
+  assert.ok(events.every(row => row.state === 'abandoned'));
+  assert.equal(subs.size, 0);
+});
+
+test('the orphan card and review preserve their different historical executor values', (t) => {
+  const f = fixture(t);
+  const binding = JSON.stringify({ task_id: 'product', run_id: 'product-round' });
+  const cases = [
+    { snapshot: { login: { executor: 'nested' } }, card: null, review: 'nested' },
+    { snapshot: { executor: '', login: { executor: 'nested' } }, card: null, review: '' },
+    { snapshot: { executor: 17, login: { executor: 'fallback' } }, card: null, review: 'fallback' },
+    { snapshot: { executor: { old: 1 } }, card: '{"old":1}', review: undefined },
+    { snapshot: { executor: 'top', login: { executor: 'nested' } }, card: 'top', review: 'top' },
+  ];
+  const ids: string[] = [];
+  for (const row of cases) {
+    const { task, run } = f.runningRun();
+    f.force('UPDATE task SET review_of_json = ? WHERE id = ?', binding, task.id);
+    f.force('UPDATE run SET login_id = NULL, snapshot_json = ? WHERE id = ?', JSON.stringify(row.snapshot), run.id);
+    ids.push(run.id);
+  }
+  const cards = f.ledger.runExecutorsOf(ids);
+  assert.deepEqual(ids.map(id => cards.get(id)), cases.map(row => row.card));
+  assert.deepEqual(f.ledger.spreadExecutorsOf({ id: 'new-review', review_of_json: binding }),
+    cases.flatMap(row => row.review === undefined ? [] : [row.review]));
+});
+
+test('review dispatch looks up bound runs by task and never reads their snapshots', (t) => {
+  const f = fixture(t);
+  const binding = JSON.stringify({ task_id: 'product', run_id: 'product-round' });
+  const unrelated = f.newTask();
+  f.force('UPDATE task SET review_of_json = ? WHERE id = ?', '{broken', unrelated.id);
+  const sql: string[] = [];
+  const orig = Db.prototype.all;
+  t.mock.method(Db.prototype, 'all', function (this: Db, query: string, ...params: string[]) {
+    sql.push(query);
+    return orig.call(this, query, ...params);
+  });
+  f.ledger.spreadExecutorsOf({ id: 'review', review_of_json: binding });
+  assert.ok(sql.length);
+  for (const query of sql) {
+    // The projection is satisfied from the materialized index expression.
+    assert.ok(query.includes('run_by_task_executor_views'));
+    const plan = explainDetails(f.peek, query, ...Array<string>(query.split('?').length - 1).fill('x'));
+    assert.match(plan.join(' '), /SEARCH review USING INDEX task_review_binding/);
+    assert.match(plan.join(' '), /SEARCH run USING COVERING INDEX run_by_task_executor_views/);
+  }
+});
 
 test('conversation and Router-call reads use their incremental indexes and never full-scan', (t) => {
   const f = fixture(t);

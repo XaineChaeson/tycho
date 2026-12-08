@@ -712,10 +712,12 @@ test('a blocked project does not deny another project the same account on an all
   assert.deepEqual(w.wait(blocked)?.no_machine,[T1]);
 });
 
-test('refuseLogin on OAuth lease sets rest_seq to change watermark instead of NULL + 1', (t) => {
+test('refuseLogin on OAuth lease sets rest_seq to change watermark instead of NULL + 1', async (t) => {
+  const diagnostics: string[] = [];
   const leaseFailures: { loginId: string; ref: string }[] = [];
   const f = fixture(t, {
-    onOAuthLeaseAuthFailure: (loginId, ref) => { leaseFailures.push({ loginId, ref }); },
+    log: (line) => diagnostics.push(line),
+    onOAuthLeaseAuthFailure: async (loginId, ref) => { leaseFailures.push({ loginId, ref }); throw Error('verification unavailable'); },
   });
   const account: Login = {
     id: 'oauth-codex-1',
@@ -740,6 +742,9 @@ test('refuseLogin on OAuth lease sets rest_seq to change watermark instead of NU
     'SELECT rest_seq, rest_until, rest_reason FROM login_state WHERE id = ?',
     account.id,
   )[0];
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(leaseFailures.length, 1);
+  assert.ok(diagnostics.some(line => line.includes('verification unavailable')));
   assert.ok(stateRow, 'login_state row exists');
   assert.equal(typeof stateRow.rest_seq, 'number', 'rest_seq must be a numeric change watermark, never NULL');
   assert.ok(stateRow.rest_seq! > 0, 'rest_seq must reflect actual change.seq watermark');

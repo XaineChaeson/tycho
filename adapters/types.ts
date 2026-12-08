@@ -211,7 +211,11 @@ export interface Reading {
   // The whole round's use, one entry per model: the sum of what its lines added. Absent when
   // the executor reported none.
   usage?: Usage[];
-  error?: ReadingError;
+  error?: ReadingError & {
+    code?: 'upstream_history_incompatible';
+    // A complete native transcript rejected the first model request before it produced work.
+    beforeWork?: true;
+  };
   finished: boolean;
 }
 

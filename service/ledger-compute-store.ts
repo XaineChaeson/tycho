@@ -240,7 +240,7 @@ export function createLedgerComputePoolStore(
         const current = readInstance(saved.resourceUid);
         if (!current) throw new ComputePoolError('RESOURCE_NOT_FOUND', 'compute instance is missing', { resourceUid: saved.resourceUid });
         if (current.poolId !== saved.poolId) throw invalidComputeInput('compute instance belongs to another pool');
-        if (terminal.state === 'confirmed' && current.revision !== saved.expectedRevision) {
+        if ((terminal.state === 'confirmed' || instance.state !== current.state) && current.revision !== saved.expectedRevision) {
           throw new ComputePoolError('REVISION_CONFLICT', 'compute instance revision changed', {
             resourceUid: current.resourceUid, expectedRevision: saved.expectedRevision, actualRevision: current.revision,
           });

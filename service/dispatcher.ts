@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createDispatchLoop } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
@@ -507,7 +508,7 @@ export function createDispatcher(options: DispatcherOptions) {
           }
           totalBytes += bytes.length;
           projectFiles.push(
-            isTextFileMime(file.mime)
+            isTextFileMime(file.mime) && isUtf8(bytes)
               ? { id: file.id, name: file.name, mime: file.mime, text: bytes.toString('utf8'), bytes: bytes.length }
               : { id: file.id, name: file.name, mime: file.mime, data: bytes, bytes: bytes.length },
           );
@@ -644,7 +645,7 @@ export function createDispatcher(options: DispatcherOptions) {
     return scoped
       .filter(machine => task.review_of_json === null || (options.supportsIndependentReview?.(machine.id) ?? true))
       .filter(machine=>!requireOutput||options.outputReady?.(machine.id)===true)
-      .filter((machine) => machine.drainAt === undefined && (!machine.ephemeral || (options.capable?.(machine.id, login.executor) ?? true)));
+      .filter((machine) => machine.drainAt === undefined && ledger.computeAcceptsDispatch(machine) && (!machine.ephemeral || (options.capable?.(machine.id, login.executor) ?? true)));
   }
 
   // What a machine said of an executor, or null when it has said nothing yet.
@@ -1516,6 +1517,14 @@ export function createDispatcher(options: DispatcherOptions) {
     },
     tick: loop.tick,
     sourceFailoverAvailable,
+    healthyHistoryFallback(task: TaskRow, endingRunId: string, placement?: { loginIds: readonly string[]; poolId: string | null }): boolean {
+      const candidates = candidatesOf(task).filter(login => !placement || placement.loginIds.includes(login.id));
+      const at = now();
+      return standing(task, candidates, new Set(), endingRunId, at).some(row => usable(row, at)
+        && !nearQuotaLimit(row, options.usageWarnAt())
+        && fittingMachines(row.login, task).some(machine => (!placement || (machine.poolId ?? null) === placement.poolId)
+          && options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)));
+    },
     wake: loop.wake,
     watchActive,
 

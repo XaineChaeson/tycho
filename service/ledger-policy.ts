@@ -249,6 +249,9 @@ export function classifyRunEnd(input: RunEndClassificationInput): RunEnd {
     return { kind: 'technical_failure', reason: technicalReason };
   }
   const reasonText = (opts.reason ?? opts.workerNotStarted ?? '').trim();
+  if (opts.failureCode === 'upstream_history_incompatible' && exitKind === 'failed' && !stopIntent) {
+    return { kind: 'technical_failure', reason: 'protocol_error' };
+  }
   // Timeout enforced by Runner's clock stops the run with stopIntent + reason === '超时'.
   if (reasonText === '超时' || /\btimeout\b|timed out|执行超时/i.test(reasonText)) {
     return { kind: 'technical_failure', reason: 'executor_timeout' };

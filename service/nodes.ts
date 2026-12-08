@@ -1,3 +1,4 @@
+import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
 import type {NodeOutputReport} from '../shared/node-protocol.ts';
@@ -643,7 +644,6 @@ export function createNodes(options: NodeOptions) {
   // Extend `gapSlackMs` smoothly by the measured stall (capped at 60s, decaying over 30s) so
   // healthy nodes are never mass-disconnected by Host-side pressure.
   const LAG_SAMPLE_MS = 1_000;
-  const LAG_THRESHOLD_MS = 500;
   const LAG_DECAY_WINDOW_MS = 30_000;
   const LAG_MAX_BONUS_MS = 60_000;
   let peakLagMs = 0;

@@ -2,11 +2,12 @@
 // after it was taken, so it goes into place stopped. The sealed copy replaces the ledger
 // in one rename, and from then on any start finds a paused ledger with nothing pending.
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { dataDirFromEnv, lockFile } from './config.ts';
 import { isEntry } from './entry.ts';
+import { copySnapshotObjects } from './snapshot-object-backup.ts';
 import { verifySnapshot } from './db.ts';
 import type { RestoreCounts } from './ledger.ts';
 import { openLedger } from './ledger.ts';
@@ -111,6 +112,7 @@ export function restoreBackup(dataDir: string, from: string, hooks: RestoreHooks
     const current = join(dataDir, 'ledger.db');
     const prepared = join(dataDir, 'ledger.restoring.db');
     prepare(source, prepared);
+    copySnapshotObjects({ ledgerFile: prepared, from: dirname(source), to: dataDir });
     const counts = seal(prepared, from);
     hooks.beforeReplace?.();
     const kept = withRestoredWikis(dataDir, source, prepared, () => replace(current, prepared));

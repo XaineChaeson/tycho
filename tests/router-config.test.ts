@@ -422,7 +422,7 @@ test('重启负责人 waits for the turn under way, takes no message meanwhile, 
   assert.equal((await c.restart()).status, 202, '再点一次是同一次重启');
 
   // The owner's own interrupt is what hastens it, by the existing rule.
-  assert.equal((await c.post('/api/interrupt')).status, 200);
+  assert.equal((await c.post('/api/interrupt', {})).status, 200);
   await until(() => service.ledger.getMessage(queued).state === 'processed', '重启后处理排队的消息');
   assert.equal(service.ledger.getMessage(long).state, 'unverified', '被打断的回合按现有规则待核实');
   const after = await c.router();
