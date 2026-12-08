@@ -112,25 +112,6 @@ function groupBindingDraftOf(binding: ImGroupBinding): GroupBindingDraft {
   };
 }
 
-function bindingToPayload(binding: ImGroupBinding, patch: Partial<GroupBindingPayload> = {}): GroupBindingPayload {
-  return {
-    channel: binding.channel,
-    chat_id: binding.chat_id,
-    chat_name: binding.chat_name,
-    project_id: binding.project_id,
-    enabled: binding.enabled,
-    trigger_mode: binding.trigger_mode,
-    allow_all_senders: binding.allow_all_senders,
-    allowed_senders: [...binding.allowed_senders],
-    rule_keywords: [...binding.rule_keywords],
-    cooldown_seconds: binding.cooldown_seconds,
-    inline_context_count: binding.inline_context_count,
-    accept_media: binding.accept_media,
-    notify_events: binding.notify_events,
-    ...patch,
-  };
-}
-
 function parseGroupBindingPayload(draft: GroupBindingDraft):
   | { ok: true; body: GroupBindingPayload }
   | { ok: false; error: string } {
@@ -301,7 +282,7 @@ function DiscoveredGroupsSection({
                 <Badge tone="plain">{channelLabel(group.channel)}</Badge>
                 <Mono className="font-medium text-foreground">{group.chat_id}</Mono>
               </div>
-              <Button size="sm" variant="secondary" disabled={busy} onClick={() => onQuickBind(group)}>
+              <Button size="sm" variant="secondary" disabled={busy || !isGroupCapableChannel(group.channel)} onClick={() => onQuickBind(group)}>
                 {resolvedActionLabel}
               </Button>
             </div>
@@ -665,7 +646,7 @@ export function GroupBindings({projectId, projectName}: {projectId?: string; pro
                       showProject={!projectId}
                       busy={busy}
                       onPatch={(patch) => void act(
-                        () => put(`/api/im/groups/${encodeURIComponent(binding.id)}`, bindingToPayload(binding, patch)),
+                        () => put(`/api/im/groups/${encodeURIComponent(binding.id)}`, patch),
                         t('set.im.updatedNotice'),
                       )}
                       onEdit={() => {

@@ -3,8 +3,8 @@ import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 // from Compute Surfaces (centralized credentials, permanent machines, and NodePools).
 //
 // Consumed uniformly by:
-//   - AccountsPage (`console/src/pages/accounts.tsx`)
-//   - DispatchSlotsPanel (`console/src/components/dispatch-slots-panel.tsx`)
+//   - Account list and scheduling policy
+//   - Dispatch heatmap and agent settings
 //   - AccountQuotaPopover (`console/src/components/account-quota-popover.tsx`)
 //
 // Hard invariants enforced here:
@@ -64,7 +64,7 @@ export interface ResolvedLogicalAccount {
   providerLabel: string;
   /** Display title for Accounts rail / detail / Quota popover. */
   name: string;
-  /** Compact title for DispatchSlotsPanel (prefers concise provider/route when unnamed). */
+  /** Compact title for dispatch priority (prefers concise provider/route when unnamed). */
   slotTitle: string;
   /** Alias target key for `PUT /api/logins/alias`. */
   aliasTarget: string;
@@ -93,7 +93,7 @@ export interface ResolvedLogicalAccount {
   onlineMachines: string[];
   /** Short coverage badge for Accounts rail / Quota popover (e.g. "全机 + 2 池", "5 机 + 2 池"). */
   coverageBadge: string;
-  /** Short coverage label for DispatchSlotsPanel (e.g. "4/5 台 + 2 池"). */
+  /** Short coverage label for dispatch priority (e.g. "4/5 台 + 2 池"). */
   slotScopeShort: string;
   /** Union of supported tiers across covered logins (all true when none declared). */
   supportedTiers: Record<TierId, boolean>;

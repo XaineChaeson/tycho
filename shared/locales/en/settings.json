@@ -1326,5 +1326,7 @@
   "w3b.compute.p2": "Backup",
   "w3b.system.noDesktop": "No desktop download is available.",
   "w3b.system.desktopLookup": "Check available downloads",
-  "w3b.system.backupFailed": "Backup failed"
+  "w3b.system.backupFailed": "Backup failed",
+  "w3b.compute.agent": "Agent",
+  "w3b.compute.allAccounts": "All accounts"
 }

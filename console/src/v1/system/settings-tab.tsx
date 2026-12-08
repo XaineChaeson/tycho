@@ -33,7 +33,13 @@ export function SystemSettingsTab({section}: {section:'settings'|'security'}) {
     !securityKeys.includes(s.key) && !channelSetting(s.key) && s.key !== 'dispatch.presets' && s.key !== 'dispatch.slots' && s.visibility !== 'internal'
     && [s.key, s.title, s.help].some(v => v?.toLocaleLowerCase().includes(kw)));
   const logins = loginChoices(accounts);
-  const controls = settings.map(s => <SettingEditor key={s.key} setting={s} showKey={showKey} logins={logins} tierForms={accounts?.tier_forms}/>);
+  const routeLogins = new Set([
+    ...(accounts?.accounts ?? []).filter(account => account.can_route).map(account => account.id),
+    ...(accounts?.machines ?? []).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
+  ]);
+  const controls = settings.map(s => <SettingEditor key={s.key} setting={s} showKey={showKey}
+    logins={s.key === 'router.account' ? logins.filter(login => routeLogins.has(login.id)) : logins} tierForms={accounts?.tier_forms}/>);
+
   return <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 wide:px-8" data-slot="v1-system-settings">
     {error && <p role="alert">{messageOf(error)}</p>}
     {section === 'security' ? <div className="grid items-start gap-x-10 gap-y-8 wide:grid-cols-2">

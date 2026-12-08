@@ -80,7 +80,9 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
       : setting.choices ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}>
         {setting.choices.map(choice => <option key={choice}>{choice}</option>)}
       </select> : setting.key === 'router.account' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)}>
-        <option value="">{t('w3b.system.inherit')}</option>{logins.map(login => <option key={login.id} value={login.id}>{loginName(login)}</option>)}
+        <option value="">{t('w3b.system.inherit')}</option>
+        {field && !logins.some(l => l.id === field) && <option disabled value={String(field)}>{t('set.value.deletedLogin')}</option>}
+        {logins.map(login => <option key={login.id} value={login.id}>{loginName(login)}</option>)}
       </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} type={isNumber(setting) ? 'number' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
         value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
       {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}

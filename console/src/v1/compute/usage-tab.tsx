@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { UsageReport, TaskUsage } from '@shared/usage.ts';
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountsQuery, PAGE } from '@/lib/queries';
+import { accountsQuery, projectsQuery, PAGE } from '@/lib/queries';
 import { resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { CompetencePanel } from './competence-panel';
 import { PerformancePanel } from './performance-panel';
@@ -17,13 +17,16 @@ import {
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 
-const usageQuery = (days: Range) => ({
-  queryKey: [PAGE, 'usage', days],
+const usageQuery = (days: Range, project: string, logins: readonly string[]) => ({
+  queryKey: [PAGE, 'usage', days, project, logins],
   queryFn: async () => {
     const range = rangeOf(days);
-    return { range, report: await api<UsageReport>(usagePath(range)) };
+    const scope = new URLSearchParams();
+    if (project) scope.set('project', project);
+    for (const id of logins) scope.append('login', id);
+    return { range, report: await api<UsageReport>(usagePath(range) + (scope.size ? '&' + scope : '')) };
   },
-  placeholderData: keepPreviousData,
+
 });
 
 const SERIES = ['bg-[var(--fg-primary)]', 'bg-[var(--fg-secondary)]', 'bg-[var(--fg-tertiary)]', 'bg-[var(--border-section)]', 'bg-[var(--border-subtle)]'] as const;
@@ -37,15 +40,19 @@ export default function UsageTab() {
   const [days, setDays] = useState<Range>(7);
   const [dimension, setDimension] = useState<Dimension>('project');
   const [metric, setMetric] = useState<Metric>('tokens');
-  const usage = useQuery({ ...usageQuery(days), enabled: view === 'spend' });
   const accounts = useQuery(accountsQuery);
+  const [project, setProject] = useState('');
+  const [selectedLogins, setSelectedLogins] = useState<string[]>([]);
+  const projects = useQuery({ ...projectsQuery, enabled: view === 'spend' });
+  const logical = useMemo(() => resolveLogicalAccounts(accounts.data), [accounts.data]);
+  const usage = useQuery({ ...usageQuery(days, project, selectedLogins), enabled: view === 'spend' });
   const aliases = useMemo(() => {
     const map = new Map<string, string>();
-    for (const account of resolveLogicalAccounts(accounts.data)) {
+    for (const account of logical) {
       for (const id of account.memberLoginIds) map.set(id, account.memberLoginIds[0]!);
     }
     return map;
-  }, [accounts.data]);
+  }, [logical]);
   const period = <Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)}
     options={RANGES.map(n => ({ value: String(n), label: t('acct.usage.daysOption', { days: n }) }))}
     onChange={v => setDays(Number(v) as Range)} />;
@@ -56,6 +63,12 @@ export default function UsageTab() {
     {view === 'performance' ? <PerformancePanel days={days} onDays={setDays} />
       : view === 'competence' ? <CompetencePanel days={days} action={period} /> : <>
       <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <label>{t('w3b.compute.agent')} <select value={project} onChange={e => setProject(e.target.value)}>
+          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label>{t('acct.usage.dim.account')} <select value={JSON.stringify(selectedLogins)} onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}>
+          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{a.name}</option>)}</select></label>
+      </div>
       {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
         <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
           aliasToPrimary={aliases} onDimension={setDimension} onMetric={setMetric} /> : <p role="status">{t('acct.usage.loadingSpend')}</p>}

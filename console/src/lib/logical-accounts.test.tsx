@@ -1,7 +1,7 @@
 // Cross-surface anti-regression invariants proving Account logic (billing identity, quota,
 // dispatch slots) is strictly decoupled from Machine / NodePool compute surfaces across:
 //   - resolveLogicalAccounts (`console/src/lib/logical-accounts.ts`)
-//   - DispatchSlotsPanel (`console/src/components/dispatch-slots-panel.tsx`)
+//   - Scheduling policy
 //   - AccountQuotaPopover (`console/src/components/account-quota-popover.tsx`)
 //   - AccountsPage (`console/src/pages/accounts.tsx`)
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -389,7 +389,7 @@ test('Fail-closed separation: distinct pool subscription, mixed-identity pool, a
   expect(new Set(geminiAccounts.map((a) => a.slotKey)).size).toBe(2);
 });
 
-test('DispatchSlotsPanel scrubs legacy absorbed pool:* keys when saving canonical account priority', async () => {
+test('Saving scheduling policy scrubs legacy absorbed pool:* keys when saving canonical account priority', async () => {
   const page = buildRealisticMultiPoolFixture(0);
   const saved: { tier: string; p1: string[]; p2: string[]; off: string[] }[] = [];
   const { user } = renderWithQuery(<ComputeSlotsTab accountsPage={page} onBack={() => undefined} />, call => {

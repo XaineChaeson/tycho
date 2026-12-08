@@ -97,7 +97,7 @@
   --v1-scrollbar-track: transparent;
 
   /* Semantic forwarding aliases so shared components (Markdown, Palette, NewProjectDialog,
-     DispatchSlotsPanel, SideAskDrawer) automatically resolve to the pure achromatic v1 palette. */
+     SideAskDrawer) automatically resolve to the pure achromatic v1 palette. */
   --canvas: var(--surface-chrome);
   --background: var(--surface-primary);
   --raised: var(--surface-elevated);

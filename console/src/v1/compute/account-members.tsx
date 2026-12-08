@@ -10,6 +10,7 @@ import { useI18n } from '@/lib/i18n';
 import type { ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { tasksQuery } from '@/lib/queries';
 import type { AccountsAndMachines, MachineLogin } from '@/lib/types';
+import { MemberOverrides } from './member-overrides';
 import { V1Button, V1ConfirmDialog } from '../primitives';
 
 export function AccountMembers({ account, page, refresh, onPolicy }: {
@@ -51,6 +52,7 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
         await put('/api/logins/alias', { target: account.aliasTarget, name: alias.trim() || null });
       })}>{t('common.save')}</V1Button>
     </label>
+    <MemberOverrides account={account} page={page}/>
     <h3 className="font-semibold">{t('w3b.compute.members')} · {account.memberLoginIds.length}</h3>
     {account.memberLoginIds.length > 5 && <input type="search" className="rounded border px-2 py-1" aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} value={search} onChange={e => setSearch(e.target.value)} />}
     {central && <details><summary>{t('w3b.compute.host')} · {central.name}</summary>

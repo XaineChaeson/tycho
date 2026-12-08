@@ -827,7 +827,10 @@ function usageQuery(url: URL): UsageQuery {
   if (!Number.isInteger(tz) || Math.abs(tz) > 14 * 60) throw new InputError('tz 应为与 UTC 相差的分钟数');
   // The page asks for 90 days at most; a year bounds what one read of the ledger sums.
   if (Date.parse(to) - Date.parse(from) > USAGE_RANGE_MAX_MS || Date.parse(to) < Date.parse(from)) throw new InputError('时间范围应在一年以内，且开始早于结束');
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz };
+  const projectId = url.searchParams.get('project');
+  const loginIds = [...new Set(url.searchParams.getAll('login').filter(Boolean))].sort();
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), tzOffsetMinutes: tz,
+    ...(projectId ? { projectId } : {}), ...(loginIds.length ? { loginIds } : {}) };
 }
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {

@@ -1326,5 +1326,7 @@
   "w3b.compute.p2": "后备",
   "w3b.system.noDesktop": "当前没有可下载的桌面发行包。",
   "w3b.system.desktopLookup": "查看可下载的发行包",
-  "w3b.system.backupFailed": "备份失败"
+  "w3b.system.backupFailed": "备份失败",
+  "w3b.compute.agent": "智能体",
+  "w3b.compute.allAccounts": "全部账号"
 }
