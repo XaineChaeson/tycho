@@ -84,7 +84,7 @@ test.beforeAll(async ({ playwright }) => {
   page.on('pageerror', (error) => problems.push(String(error)));
   await page.goto(stage.login);
   await page.getByRole('button', { name: '进入' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: '总览' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: '派发态势' })).toBeVisible();
 });
 
 test.afterAll(async () => {
@@ -99,7 +99,7 @@ test('the wiki workspace is pictured wide', async () => {
   test.skip(SHOTS === null, '没有要截图（TYCHO_WIKI_SHOTS 没有设置）');
 
   await page.goto('/#/wiki');
-  await expect(page.getByRole('navigation', { name: '知识库工作区视图' }).getByRole('button', { name: '变更记录' })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: '记忆库工作区标签' }).getByRole('tab', { name: '变更审计' })).toBeVisible();
   await page.emulateMedia({ reducedMotion: 'reduce' });
 
   // What the service says the vault and its projects are: the feed's rows are named with the same
@@ -107,6 +107,7 @@ test('the wiki workspace is pictured wide', async () => {
   const real = await page.request.get('/api/wiki');
   const wiki = (await real.json()) as WikiAnswer;
   const vault = wiki.vaults[0]!;
+  if (wiki.vaults.length > 1) await page.getByRole('combobox', { name: '切换记忆库' }).selectOption(vault.id);
   const project = wiki.projects.find((entry) => entry.id === stage.project) ?? wiki.projects[0];
   const room = project ? `projects/${project.id}` : 'projects';
 
@@ -137,23 +138,22 @@ test('the wiki workspace is pictured wide', async () => {
   // The change log is the surface this pass exists for: it must show real rows and a revert each.
   // Both required pictures are taken here, at the desk's width and at the wide one: this is the
   // cleaned workspace's own new surface, and it is the one that has to earn the 1920 window.
-  await page.getByRole('button', { name: '变更记录' }).click();
-  const feed = page.getByRole('region', { name: '变更记录（直写审计）' });
-  await expect(feed.getByText('wiki(write): 试跑的接口约定与新发布窗口')).toBeVisible();
-  await expect(feed.getByRole('button', { name: '回退' })).toHaveCount(3);
+  await page.getByRole('tab', { name: '变更审计' }).click();
+  await expect(page.getByText('wiki(write): 试跑的接口约定与新发布窗口')).toBeVisible();
+  await expect(page.getByRole('button', { name: '回滚此提交' })).toHaveCount(3);
   await shoot('wiki-workspace', DESKTOP);
   await shoot('wiki-workspace', WIDE);
 
   // The reader, where the tree, the article and the in-page outline share the width.
-  await page.getByRole('button', { name: '文档阅读' }).click();
-  await expect(page.getByRole('heading', { level: 3 })).toBeVisible();
+  await page.getByRole('tab', { name: '文档阅读' }).click();
+  await expect(page.getByLabel('检索记忆库页面')).toBeVisible();
   await shoot('wiki-docs', DESKTOP);
   await shoot('wiki-docs', WIDE);
 
   // The grants, where the write prefixes are shown and edited, and the vault's default visibility
   // waits folded away.
-  await page.getByRole('button', { name: /访问与授权/ }).click();
-  await expect(page.getByRole('heading', { name: '项目读取与写入授权' })).toBeVisible();
+  await page.getByRole('tab', { name: '访问与授权' }).click();
+  await expect(page.getByRole('heading', { name: '智能体读写授权' })).toBeVisible();
   await shoot('wiki-access', DESKTOP);
 
   expect(problems, `控制台报错：${problems.join('\n')}`).toEqual([]);
