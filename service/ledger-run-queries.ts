@@ -1,4 +1,5 @@
-import { CARD_EXECUTOR_SQL } from './run-meta.ts';
+import { ADAPTERS } from '../adapters/all.ts';
+import { CARD_EXECUTOR_SQL, MODEL_INPUT_INDEX, REVIEW_EXECUTOR_SQL, TIER_MODEL_SQL, TIER_TEXT_SQL } from './run-meta.ts';
 import type { Db } from './db.ts';
 import type { SnapshotSource } from '../shared/sources.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
@@ -13,6 +14,9 @@ export interface ExecutionModel {
 }
 
 export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number, executorIndex: string) {
+  // A stopped ledger may be opened read-only before a writer has installed the index.
+  const hasModelIndex = Boolean(db.get("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?", MODEL_INPUT_INDEX));
+
   function latestRunMeta(taskId: string): RunMetaRow | undefined {
     return db.get<RunMetaRow>(`SELECT ${RUN_META_COLUMNS} FROM run WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`, taskId);
   }
@@ -249,6 +253,15 @@ export function createRunQueries(db: Pick<Db, 'get' | 'all'>, chunkSize: number,
           if (!result.has(row.run_id)) result.set(row.run_id, {
             name: row.model.trim(), source: row.model_basis === 'reported' ? 'reported' : 'configured',
           });
+        }
+        const missing = chunk.filter(id => !result.has(id));
+        if (!missing.length || !hasModelIndex) continue;
+        const inputs = db.all<{ id: string; executor: string | null; model: string | null; tier_text: string | null }>(
+          `SELECT id, ${REVIEW_EXECUTOR_SQL} AS executor, ${TIER_MODEL_SQL} AS model, ${TIER_TEXT_SQL} AS tier_text
+           FROM run INDEXED BY ${MODEL_INPUT_INDEX} WHERE id IN (${sqlMarks(missing)})`, ...missing);
+        for (const row of inputs) {
+          const name = row.model?.trim() || (row.tier_text && ADAPTERS[row.executor ?? '']?.tierForm?.parse(row.tier_text)?.model.trim());
+          if (name) result.set(row.id, { name, source: 'configured' });
         }
       }
       return result;

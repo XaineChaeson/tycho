@@ -1,5 +1,4 @@
-import { ADAPTERS, manualResumeCommand } from '../adapters/all.ts';
-import { configuredRunModel } from './run-meta.ts';
+import { manualResumeCommand } from '../adapters/all.ts';
 import { RECENT_ENDED } from '../shared/labels.ts';
 import type { ServerResponse } from 'node:http';
 import type { Logins } from './logins.ts';
@@ -496,13 +495,11 @@ export function createTaskViews(options: TaskViewOptions) {
   // not a second report of the round: they are left out of this answer so that the ledger learning
   // to file a run without reading its snapshot (schema v65) changes no response body.
   function runView({ snapshot_json, role_id, role_name, tier, executor, ...run }: ReturnType<Ledger['getRun']>, model: ExecutionModel | null) {
-    const snapshot = JSON.parse(snapshot_json);
-    const executorId = executorOf(snapshot) ?? null;
-    const configured = !model && configuredRunModel(snapshot?.tier_value, snapshot?.tier_model, ADAPTERS[executorId ?? '']?.tierForm?.parse);
+    const executorId = executorOf(snapshot_json) ?? null;
     return {
       ...run,
       executor: executorId,
-      model: model ?? (configured ? { name: configured, source: 'configured' } : null),
+      model,
       resume_command: run.state === 'ended' ? manualResumeCommand(executorId, run.session_ref) : null,
       placed_by: ledger.placementOf(run.id) ?? null,
       receipt: run.receipt_json === null ? null : JSON.parse(run.receipt_json),

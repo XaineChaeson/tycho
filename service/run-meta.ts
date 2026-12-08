@@ -25,12 +25,6 @@
 // backfill (service/db.ts) hands the text it read back. There is deliberately no second
 // implementation to drift: the upgrade and the write path cannot disagree.
 
-// The caller supplies the frozen tier, either from an existing detail read or its narrow projection.
-export function configuredRunModel(tier: unknown, explicit: unknown, parseTier?: (text: string) => { model: string } | undefined): string | null {
-  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
-  if (!isRecord(tier) || tier.kind !== 'content' || typeof tier.text !== 'string') return null;
-  return parseTier?.(tier.text)?.model.trim() || null;
-}
 
 export interface RunMeta {
   role_id: string | number | null;
@@ -95,3 +89,14 @@ export const REVIEW_EXECUTOR_SQL = `CASE WHEN json_valid(snapshot_json) THEN CAS
   WHEN json_type(snapshot_json, '$.executor') = 'text' THEN json_extract(snapshot_json, '$.executor')
   WHEN json_type(snapshot_json, '$.login.executor') = 'text' THEN json_extract(snapshot_json, '$.login.executor')
   END END`;
+
+// Materialize only the frozen fields the adapter needs, including on ledgers predating the index.
+export const TIER_MODEL_SQL = `CASE WHEN json_valid(snapshot_json) AND json_type(snapshot_json, '$.tier_model') = 'text'
+  THEN json_extract(snapshot_json, '$.tier_model') END`;
+export const TIER_TEXT_SQL = `CASE WHEN json_valid(snapshot_json) AND json_extract(snapshot_json, '$.tier_value.kind') = 'content'
+  AND json_type(snapshot_json, '$.tier_value.text') = 'text' THEN json_extract(snapshot_json, '$.tier_value.text') END`;
+export const MODEL_INPUT_INDEX = 'run_model_inputs';
+export const RUN_VIEW_INDEXES = {
+  run_by_task_executor_views: `task_id, id, ${CARD_EXECUTOR_SQL}, ${REVIEW_EXECUTOR_SQL}`,
+  [MODEL_INPUT_INDEX]: `id, ${REVIEW_EXECUTOR_SQL}, ${TIER_MODEL_SQL}, ${TIER_TEXT_SQL}`,
+};

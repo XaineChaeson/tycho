@@ -29,7 +29,7 @@ import {
   V68_TABLES_AND_INDEXES_DDL,
   applyV68Migration,
 } from './migrate-compute-pool.ts';
-import { CARD_EXECUTOR_SQL, REVIEW_EXECUTOR_SQL, runMetaOfSnapshotJson } from './run-meta.ts';
+import { RUN_VIEW_INDEXES, runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
@@ -140,7 +140,7 @@ const HOT_PATH_INDEX_NAMES = [
   'run_by_task_machine',
   'run_by_task_resumable',
   'run_by_task_summary',
-  'run_by_task_executor_views',
+  ...Object.keys(RUN_VIEW_INDEXES),
   'task_review_binding',
   'run_active_by_login',
   'change_by_task_seq',
@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS run_by_task_machine ON run(task_id, machine_id) WHERE
 CREATE INDEX IF NOT EXISTS run_by_task_resumable ON run(task_id, state, session_ref, exit_kind);
 CREATE INDEX IF NOT EXISTS task_review_binding ON task(json_extract(review_of_json, '$.task_id'), json_extract(review_of_json, '$.run_id'))
   WHERE json_valid(review_of_json);
-CREATE INDEX IF NOT EXISTS run_by_task_executor_views ON run(task_id, id, ${CARD_EXECUTOR_SQL}, ${REVIEW_EXECUTOR_SQL});
+${Object.entries(RUN_VIEW_INDEXES).map(([name, columns]) => `CREATE INDEX IF NOT EXISTS ${name} ON run(${columns});`).join('\n')}
 CREATE INDEX IF NOT EXISTS run_by_task_summary ON run(task_id, id, created_at, started_at, ended_at, state, exit_kind, login_id, login_name, machine_id, host);
 CREATE INDEX IF NOT EXISTS run_active_by_login ON run(login_id, state) WHERE state != 'ended';
 CREATE INDEX IF NOT EXISTS change_by_task_seq ON change(task_id, seq, at) WHERE task_id IS NOT NULL;
