@@ -21,8 +21,8 @@ import { busyRuns, createClient, NodeHttpError, writeToken } from '../node/clien
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { createReleaseFollow } from '../node/follow.ts';
 import type { ReleaseBusy } from '../node/follow.ts';
-import type { NodeFacts } from '../shared/node-protocol.ts';
-import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH } from '../shared/node-protocol.ts';
+import type { NodeFacts, NodePollRequest } from '../shared/node-protocol.ts';
+import { NODE_PROTOCOL, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH } from '../shared/node-protocol.ts';
 import { REPO, tempDir } from './cli-helpers.ts';
 
 const FACTS: NodeFacts = { node_id: 'a1b2c3d4e5f60718', name: 'mac-mini-01', platform: 'test', hostname: 'mac-mini-01.local' };
@@ -367,4 +367,69 @@ test('426 但版本一样：不是版本问题，照原来的报错', async (t) 
   const { client } = clientBench(t, host);
   await assert.rejects(() => client.run(), (error: unknown) => error instanceof NodeHttpError && error.status === 426);
   assert.equal(client.swapRequested(), false);
+});
+
+test('v7 节点跟版升级：poll 携带可选 isolation 声明，且有活跃 Worker 时不中断并等待空闲后再退 75', async (t) => {
+  const dataDir = tempDir(t, 'tycho-v7-follow-');
+  const identityDir = join(dataDir, 'identity');
+  mkdirSync(identityDir, { recursive: true });
+  writeToken({ id: FACTS.node_id, dir: identityDir, dataDir }, 'f'.repeat(64));
+
+  const seenPolls: NodePollRequest[] = [];
+  const box = boxOf(dataDir, 'tasks/t-live/runs/r-live');
+  mkdirSync(join(box.runDir, 'started'), { recursive: true });
+  mkdirSync(box.procDir, { recursive: true });
+
+  const layout = installed(t, '0.1.100');
+  writeFileSync(join(layout.prefix, 'current'), '0.1.200');
+  const host = fakeHost({ version: '0.1.200', package: null, why: '已就绪' });
+
+  // Active Worker present (busyRuns === 1) -> follow must wait without interrupting!
+  assert.equal(await busyRuns(dataDir, processes(false)), 1);
+  const { follow } = followOf(layout, host, { runs: 1, commands: 0, signIns: 0 });
+  t.after(() => follow.stop());
+  await follow.start();
+  await follow.afterPoll({ runs: 1, commands: 0, signIns: 0 });
+  assert.equal(follow.swapped(), false, '活跃 Worker 运行期间绝不提前切换');
+
+  // Once the live Worker finishes and exits cleanly, follow transitions cleanly to swap.
+  writeExit(box, 0);
+  writeLeft(box, 'none');
+  assert.equal(await busyRuns(dataDir, processes(false)), 0);
+  await follow.afterPoll(IDLE);
+  follow.swapNow();
+  assert.equal(follow.swapped(), true, '活跃 Worker 结束后空闲切换退出 75');
+
+  // Verify v7 client sends `protocol: 7` and honest `isolation` self-report (`supported: false`) on poll.
+  const abort = new AbortController();
+  const pollFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/api/node/poll')) {
+      seenPolls.push(JSON.parse(String(init?.body ?? '{}')) as NodePollRequest);
+      abort.abort();
+      return Response.json({ command: null });
+    }
+    if (url.endsWith(NODE_RELEASE_PATH)) {
+      return Response.json({ version: appVersion(REPO), package: null, why: null, check_every_ms: 3_600_000 });
+    }
+    return Response.json({});
+  }) as unknown as typeof globalThis.fetch;
+
+  const client = createClient({
+    dataDir,
+    origin: 'http://host.invalid',
+    token: 'f'.repeat(64),
+    facts: FACTS,
+    procs: processes(false),
+    log: () => {},
+    fetch: pollFetch,
+    lookupEnv: async () => ({ env: {} }),
+    executors: { questions: [] },
+  });
+  await client.run(abort.signal);
+  assert.ok(seenPolls.length >= 1, 'v7 client must send at least one poll');
+  assert.equal(seenPolls[0]!.protocol, NODE_PROTOCOL);
+  assert.equal(seenPolls[0]!.isolation?.nodeId, FACTS.node_id);
+  assert.equal(seenPolls[0]!.isolation?.supported, false);
+  assert.equal(seenPolls[0]!.isolation?.startupProbe.passed, false);
 });

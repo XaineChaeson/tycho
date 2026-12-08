@@ -315,6 +315,19 @@ const RULES: readonly RuleSpec[] = [
     },
   },
   {
+    id: 'require-adapter-isolation-capability',
+    description: 'Every exported `Adapter` in `adapters/*.ts` must explicitly declare `isolation` (honest `supported: false` with `reason` and `requirements` unless backed by a measured OS sandbox backend).',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!rel.startsWith('adapters/') || isTestFile(rel)) return [];
+      const declLine = lines.findIndex((line) => /^\s*export\s+const\s+\w+Adapter\s*:\s*Adapter\s*=/.test(line));
+      if (declLine === -1) return [];
+      const hasIsolation = lines.slice(declLine).some((line) => /^\s*isolation\s*:/.test(line));
+      if (hasIsolation) return [];
+      return [{ rule: this.id, file: rel, line: declLine + 1, snippet: lines[declLine]!.trim().slice(0, 120) }];
+    },
+  },
+  {
     id: 'no-retired-wiki-vocabulary',
     description: 'The Wiki propose/approval flow and per-vault write policy were retired in schema v66. Live DDL, service, CLI, MCP schema and console code may not name wiki_proposal, can_propose, read_all_rooms, default_write_policy, write_rules_json, auto_push or the retired TypeScript surface again; the ledger version history before v66 (service/migrate-*.ts and the migration table in service/db.ts) is the only place they may still appear.',
     maxAllowed: 0,

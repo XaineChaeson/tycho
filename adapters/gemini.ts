@@ -677,6 +677,23 @@ export const geminiAdapter: Adapter = {
     minVersion: '1.5.0',
   },
   ambient: GEMINI_AMBIENT,
+  // Honest declaration: agy (`--gemini-dir` alone) does not enforce OS readonly mounts, network
+  // isolation, or separate credential-free model transport; no measured OS sandbox backend exists yet.
+  isolation: {
+    supported: false,
+    reason: 'gemini (agy) 尚未在实测 OS 沙箱后端上完成空 HOME、只读过滤挂载、白名单环境、独立模型传输与零宿主凭据及子进程隔离继承验收',
+    requirements: [
+      'filteredReadonlyMounts',
+      'emptyHome',
+      'envAllowlist',
+      'isolatedNetwork',
+      'inheritToChildren',
+      'separateModelTransport',
+      'noSharedNativeSession',
+      'noPlugins',
+      'noHostCredentials',
+    ],
+  },
   permissionModes: PERMISSION_MODES,
   home: EXECUTOR_HOME,
   nativeSkills: { path: ['config', 'skills'], managed: false },

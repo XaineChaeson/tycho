@@ -127,7 +127,7 @@ import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
 import type { ExecutorUpdates } from './executor-updates.ts';
-import { eligibleMachines, runOnMachine } from '../runner/snapshot.ts';
+import { eligibleMachines, isExternalSnapshot, runOnMachine } from '../runner/snapshot.ts';
 import type { Tools } from './tools.ts';
 import type { RunKnowledgeAuth, RunKnowledgeSession } from './run-knowledge-auth.ts';
 import { callLibrary, createLibrary, type Caller } from './library.ts';
@@ -575,10 +575,10 @@ export interface HttpOptions {
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
   // the figures are only those the rounds report, and the page says nothing can be asked.
   quota?: Pick<QuotaReads, 'refusal' | 'read' | 'readStale' | 'state'>;
-  machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'>;
+  machines: Pick<Machines, 'list' | 'get' | 'setNote' | 'remove'> & Partial<Pick<Machines, 'getIsolationTrust' | 'setIsolationTrust'>>;
   // The machines that came back by themselves: who is asking to be let in, who is
   // connected right now, and the one command each of them carries (nodes.md §5.3).
-  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
+  nodes: Pick<Nodes, 'register' | 'claim' | 'pendingJoins' | 'decide' | 'admitLocal' | 'authenticate' | 'poll' | 'report' | 'leave' | 'connected' | 'lastSeen' | 'reportedRuns' | 'reportedExecutors' | 'askExecutors' | 'noteProtocol' | 'clearProtocol' | 'redeem' | 'noteRelease' | 'reportedRelease' | 'reportedOutput' | 'reportedServiceManager' | 'boundedOutput'> & Partial<Pick<Nodes, 'reportedSkills' | 'reportedIsolation' | 'send' | 'supportsLeadTurns' | 'supportsIndependentReview' | 'reportedCapabilities' | 'reportedAutoUpdate' | 'supportsGitHubHttpsFetch' | 'redeemPool' | 'refusesProtocol'>>;
   // The host's own release, as a machine's client fetches it (docs/design/nodes.md §1.4).
   // Absent in a service that has none to hand out: the routes answer with why.
   nodeRelease?: Pick<NodeReleases, 'answer' | 'package'>;
@@ -4826,6 +4826,8 @@ export function createHttp(options: HttpOptions) {
         // Null: a client too old to report it.
         release: options.nodes.reportedRelease(machine.id),
         capabilities: options.nodes.reportedCapabilities?.(machine.id) ?? null,
+        isolation: options.nodes.reportedIsolation?.(machine.id) ?? null,
+        isolation_trust: machine.externalIsolationTrust ?? null,
         auto_update: options.nodes.reportedAutoUpdate?.(machine.id) ?? null,
         service_manager: options.nodes.reportedServiceManager(machine.id),
         bounded_output:options.nodes.boundedOutput(machine.id)?1:null,
@@ -4883,13 +4885,13 @@ export function createHttp(options: HttpOptions) {
       // approve is made; the ledger's answer is the whole of it.
       if (body.invite !== undefined) {
         requireNodeSteady();
-        sendJson(response, 200, options.nodes.redeem(body.facts, body.invite, { actor: 'service' }));
+        sendJson(response, 200, options.nodes.redeem(body.facts, body.invite, { actor: 'service' }, body.isolation));
         return;
       }
       if (body.pool_join !== undefined) {
         requireNodeSteady();
         if (!options.nodes.redeemPool) throw new InputError('当前主机未启用算力池接入');
-        sendJson(response, 200, options.nodes.redeemPool(body.facts, body.pool_join, { actor: 'service' }));
+        sendJson(response, 200, options.nodes.redeemPool(body.facts, body.pool_join, { actor: 'service' }, body.isolation));
         return;
       }
       // This host's own user, joining from this machine (§1.1 step 2). Only on the inside
@@ -4897,11 +4899,11 @@ export function createHttp(options: HttpOptions) {
       // address it shows. A token that does not match goes the ordinary way, unremarked.
       if (claim === undefined && !outside && LOOPBACK.has(request.socket.remoteAddress ?? '') && sameSecret(body.local_token, shutdownToken)) {
         requireNodeSteady();
-        sendJson(response, 200, options.nodes.admitLocal(body.facts, { actor: 'service' }));
+        sendJson(response, 200, options.nodes.admitLocal(body.facts, { actor: 'service' }, body.isolation));
         return;
       }
       if (claim === undefined) {
-        const created = options.nodes.register(body.facts);
+        const created = options.nodes.register(body.facts, body.isolation);
         sendJson(response, 201, { protocol: NODE_PROTOCOL, state: 'pending', ...created });
         return;
       }
@@ -4941,6 +4943,8 @@ export function createHttp(options: HttpOptions) {
       ...(body.drops_task_code === undefined ? {} : { drops_task_code: body.drops_task_code }),
       // Additive Phase 2 capabilities (e.g. node-hosted Domain Lead turns).
       ...(body.capabilities === undefined ? {} : { capabilities: body.capabilities }),
+      // Optional v7 execution isolation self-report and startup probe proof (absent on older v7 nodes).
+      ...(body.isolation === undefined ? {} : { isolation: body.isolation }),
     }, abort.signal, (holdMs) => {
       // The machine learns the hold from the poll itself, before it waits it out.
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', [NODE_HOLD_HEADER]: String(holdMs) });
@@ -5040,6 +5044,7 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return false;
     }
+    if (isExternalSnapshot(snapshot)) return false;
     if (task.review_of_json !== null) {
       return stripsAfterFetch && snapshot.source?.kind === 'repo' && strictGitHubRepo(snapshot.source.url) !== null;
     }
@@ -5081,6 +5086,7 @@ export function createHttp(options: HttpOptions) {
     } catch {
       return null;
     }
+    if (isExternalSnapshot(snapshot)) return null;
     const readOnly = task.review_of_json !== null;
     return {
       projectId: task.project_id,
@@ -5101,6 +5107,14 @@ export function createHttp(options: HttpOptions) {
     if (!isThisMachine(run, node)) throw new HttpError(403, '这一轮不在这台机器上');
     const issue = nodeFetchIssue(run, node.id);
     if (issue) throw new HttpError(409, issue);
+    try {
+      const parsedSnap = JSON.parse(run.snapshot_json) as Snapshot;
+      if (isExternalSnapshot(parsedSnap)) {
+        throw new HttpError(409, '外部隔离轮次不允许领取宿主凭据');
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+    }
     const held = await options.roundCredential(runId);
     // If this round explicitly pinned an account credential_ref, fail closed before minting any
     // auxiliary tokens (GitHub / ephemeral Knowledge MCP / join materials) when the credential
@@ -5345,17 +5359,28 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { protocol: NODE_PROTOCOL, joins: options.nodes.pendingJoins() });
   }
 
-  // A machine's name, hostname and identity are its client's (nodes.md §5.4): the note is all
-  // the owner changes here. A machine is added by joining, never here.
+  // A machine's name, hostname and identity are its client's (nodes.md §5.4): only its owner note
+  // and Host-owned external execution isolation trust configuration are editable here.
   async function putMachine(request: IncomingMessage, response: ServerResponse, id: string): Promise<void> {
     const body = await readJson(request);
     for (const key of Object.keys(body)) {
-      if (key !== 'note') throw new InputError(key === 'id' || key === 'host' ? '机器名和主机名由机器上的客户端报上来，改不了：要换名字就在那台机器上用 --name 重新加入' : '机器没有 ' + key + ' 这一项');
+      if (key !== 'note' && key !== 'external_isolation_trust') {
+        throw new InputError(key === 'id' || key === 'host' ? '机器名和主机名由机器上的客户端报上来，改不了：要换名字就在那台机器上用 --name 重新加入' : '机器没有 ' + key + ' 这一项');
+      }
     }
-    if (!Object.hasOwn(body, 'note')) throw new InputError('没有要改的');
+    const hasNote = Object.hasOwn(body, 'note');
+    const hasTrust = Object.hasOwn(body, 'external_isolation_trust');
+    if (!hasNote && !hasTrust) throw new InputError('没有要改的');
     requireSteady('改机器');
     if (!options.machines.get(id)) throw new InputError('机器不存在：' + id);
-    const machine = options.machines.setNote(id, body.note ?? null, { actor: CONSOLE_ACTOR });
+    let machine = options.machines.get(id)!;
+    if (hasNote) {
+      machine = options.machines.setNote(id, body.note ?? null, { actor: CONSOLE_ACTOR });
+    }
+    if (hasTrust) {
+      if (!options.machines.setIsolationTrust) throw new InputError('当前服务不支持配置外部隔离信任记录');
+      machine = options.machines.setIsolationTrust(id, body.external_isolation_trust ?? null, { actor: CONSOLE_ACTOR });
+    }
     sendJson(response, 200, { machine: machineView(machine) });
   }
   async function putTaskDispatch(request: IncomingMessage, response: ServerResponse, taskId: string): Promise<void> {

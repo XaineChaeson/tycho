@@ -33,7 +33,7 @@ import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
 import { executorCheckTimeoutMs } from '../node/executors.ts';
 import { createNodeChannel } from '../runner/node-channel.ts';
-import { snapshotFiles } from '../runner/snapshot.ts';
+import { isExternalSnapshot, snapshotFiles } from '../runner/snapshot.ts';
 import type { Machine, Snapshot } from '../runner/snapshot.ts';
 import type { RemoteHost } from '../runner/host.ts';
 import { runDirOf } from '../runner/host.ts';
@@ -669,6 +669,7 @@ export async function startService(options: ServiceOptions) {
         ...(account ? { account: true } : {}),
       }, adapters[executor]),
       reported,
+      reportedIsolation: nodes.reportedIsolation,
       credential: (id) => accounts.credentialOf(id),
       githubToken: () => github?.readToken() ?? null,
       knowledgeTokenOf: (runId) => runKnowledgeAuth.tokenOf(runId),
@@ -1461,6 +1462,7 @@ export async function startService(options: ServiceOptions) {
       resolveLaunch: remoteLeadLaunch,
       commandTimeoutMs: () => settings.get('node.commandTimeoutMs'),
       disconnectGraceMs: lostGraceMs,
+      ...clock,
       log,
     });
 
@@ -1469,6 +1471,8 @@ export async function startService(options: ServiceOptions) {
       dataDir,
       launchWith: routerLaunch,
       remoteLeadTurn: remoteLeadTurns.runner,
+      reportedIsolation: nodes.reportedIsolation,
+      ...clock,
       projectBinding: (id, leadId) => {
         const project = ledger.getProject(id);
         const lead = leadId ? ledger.findLead(leadId) : undefined;
@@ -1533,6 +1537,7 @@ export async function startService(options: ServiceOptions) {
       modelIdleTimeoutMs: () => settings.get('run.modelIdleTimeoutMs'),
       wikiLimits: () => wikiLimits(settings),
       reportedSkills: nodes.reportedSkills,
+      reportedIsolation: nodes.reportedIsolation,
       supportsIndependentReview: nodes.supportsIndependentReview,
       supportsGitHubHttpsFetch: nodes.supportsGitHubHttpsFetch,
       hasGitHubToken: () => github?.hasToken() ?? false,
@@ -1954,8 +1959,11 @@ export async function startService(options: ServiceOptions) {
         ...nodes,
         poll(machineId, ...args) {
           const before = outputReady(machineId);
+          const beforeIso = JSON.stringify(nodes.reportedIsolation(machineId));
           const command = nodes.poll(machineId, ...args);
-          if (before !== outputReady(machineId)) dispatcher.wake('node_output_admission');
+          if (before !== outputReady(machineId) || beforeIso !== JSON.stringify(nodes.reportedIsolation(machineId))) {
+            dispatcher.wake('node_output_admission');
+          }
           return command;
         },
       },
@@ -1973,6 +1981,8 @@ export async function startService(options: ServiceOptions) {
         const run = ledger.getRun(runId);
         if (!run || run.state === 'ended') return null;
         const snapshot = snapshotOf(run);
+        // `noHostCredentials`: external isolated runs never receive host credentials.
+        if (isExternalSnapshot(snapshot)) return null;
         const adapter = adapters[snapshot.executor ?? ''];
         if (!adapter?.credential || run.login_id === null) return null;
         const held = snapshot.executor === 'codex'
@@ -1989,6 +1999,7 @@ export async function startService(options: ServiceOptions) {
       roundInvite(runId) {
         const run = ledger.getRun(runId);
         if (!run || run.state !== 'launching') return null;
+        if (isExternalSnapshot(snapshotOf(run))) return null;
         return invite.hand(run.task_id, run.id) ?? null;
       },
       wecomSecret,

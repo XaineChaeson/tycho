@@ -462,6 +462,23 @@ export const dshAdapter: Adapter = {
     reason: 'dsh 尚未启用负责人模式（canRoute 未开启，--profile headless 为单次执行后退出）；实测 0.2.2-rc.5 的 --profile acp 亦无 steer 方法且显式拒绝并发 session/prompt（"a prompt is already in flight for this session"）',
   },
   ambient: DSH_AMBIENT,
+  // Honest declaration: dsh reads host ~/.dsh profiles/credentials and has no measured OS sandbox
+  // backend verified with empty HOME, filtered readonly mounts, and separate model transport.
+  isolation: {
+    supported: false,
+    reason: 'dsh 依赖宿主 ~/.dsh 配置与凭据，尚未在实测 OS 沙箱后端上完成空 HOME、只读过滤挂载、白名单环境、独立模型传输与零宿主凭据验收',
+    requirements: [
+      'filteredReadonlyMounts',
+      'emptyHome',
+      'envAllowlist',
+      'isolatedNetwork',
+      'inheritToChildren',
+      'separateModelTransport',
+      'noSharedNativeSession',
+      'noPlugins',
+      'noHostCredentials',
+    ],
+  },
   // An account of dsh is a line and its key, which the round reads from its environment.
   credential: dshCredential,
   provider: dshProvider,

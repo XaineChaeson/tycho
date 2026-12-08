@@ -150,6 +150,7 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
             ...(request.knowledgeMcp ? { knowledge_mcp: true } : {}),
             ...(request.timeoutMs === undefined ? {} : { timeout_ms: request.timeoutMs }),
             ...(request.modelIdleTimeoutMs === undefined ? {} : { model_idle_timeout_ms: request.modelIdleTimeoutMs }),
+            ...(request.isolatedLaunch === undefined ? {} : { isolated_launch: request.isolatedLaunch }),
           });
           return {
             code: result.code,

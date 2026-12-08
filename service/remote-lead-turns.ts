@@ -7,7 +7,13 @@
 import timers from 'node:timers/promises';
 import { ADAPTERS, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
-import type { Usage } from '../adapters/types.ts';
+import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
+import { authorizeNodeExecution } from '../runner/snapshot.ts';
+import {
+  parseExecutionRequestSnapshot,
+  type ExecutionRequestSnapshot,
+  type RequestOrigin,
+} from './execution-isolation.ts';
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
@@ -53,6 +59,8 @@ export interface CreateRemoteLeadTurnsOptions {
   pollIntervalMs?: number;
   commandTimeoutMs?: number | (() => number);
   disconnectGraceMs?: () => number;
+  now?: () => number;
+  adapterIsolationFor?: (executor: string) => ExecutorIsolationCapability | null | undefined;
   log?: (line: string) => void;
 }
 
@@ -357,6 +365,69 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       if (activeTurns.has(key)) {
         return { ok: false, replied: false, outcomeUnknown: true, error: '原分管回合仍在运行或核实中' };
       }
+      const executor: 'claude' | 'codex' | 'gemini' =
+        args.spec.executor === 'codex' || args.spec.executor === 'gemini' ? args.spec.executor : 'claude';
+      // Wave 2E-6: authorize execution isolation before issuing any turn token, credential, or node command.
+      const resolvedOrigin: RequestOrigin = ledger.policy.resolveMessagePolicy(args.message).origin;
+      const executionRequest: ExecutionRequestSnapshot = args.executionRequest !== undefined
+        ? parseExecutionRequestSnapshot(args.executionRequest)
+        : resolvedOrigin === 'external'
+          ? parseExecutionRequestSnapshot({
+              origin: 'external',
+              sessionOrigin: null,
+              requestedCapabilities: ['read_query'],
+              nativeReadonlyTools: false,
+              hasTypedQueryFallback: true,
+            })
+          : parseExecutionRequestSnapshot({
+              origin: resolvedOrigin,
+              sessionOrigin: null,
+              requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
+              nativeReadonlyTools: false,
+              hasTypedQueryFallback: false,
+            });
+      const targetMachine = ledger.getMachine(args.machineId);
+      const adapterIsolation = options.adapterIsolationFor
+        ? (options.adapterIsolationFor(executor) ?? null)
+        : (ADAPTERS[executor]?.isolation ?? null);
+      const executionAuth = authorizeNodeExecution({
+        request: executionRequest,
+        nodeId: targetMachine?.nodeId ?? args.machineUid,
+        capabilities: nodes.reportedIsolation?.(args.machineId) ?? null,
+        trust: targetMachine?.externalIsolationTrust ?? null,
+        adapterIsolation,
+        now: options.now,
+      });
+      if (executionAuth.decision === 'denied') {
+        return {
+          ok: false,
+          replied: false,
+          executionDenied: true,
+          error: `执行隔离拒绝：${executionAuth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED'}`,
+        };
+      }
+      if (executionAuth.decision === 'suspend_unisolated') {
+        return {
+          ok: false,
+          replied: false,
+          notDelivered: true,
+          executionSuspended: true,
+          error: `外部请求隔离未就绪，已挂起：${executionAuth.reasons.join(', ') || 'CAPABILITIES_UNSUPPORTED'}`,
+        };
+      }
+      const isolatedLaunch = executionAuth.decision === 'isolated_native_readonly' ? executionAuth.launchSpec : null;
+      if (executionAuth.decision === 'isolated_native_readonly' && isolatedLaunch === null) {
+        return {
+          ok: false,
+          replied: false,
+          notDelivered: true,
+          executionSuspended: true,
+          error: '外部请求缺少合法隔离启动规范，已挂起',
+        };
+      }
+      const isIsolated = executionAuth.decision === 'isolated_native_readonly';
+      const isTypedQueryOnly = executionAuth.decision === 'host_typed_query_only';
+
       const turnId = ulid();
       const deadline = performance.now() + args.turnTimeoutMs;
       const messageIds = [args.message.id, ...args.attached.map((m) => m.id)];
@@ -374,17 +445,16 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         ttlMs: args.turnTimeoutMs,
       });
 
-      const executor: 'claude' | 'codex' | 'gemini' =
-        args.spec.executor === 'codex' || args.spec.executor === 'gemini' ? args.spec.executor : 'claude';
       const credAnswer: NodeLeadTurnCredentialAnswer = {
         tools_token: toolsToken,
-        ...(args.spec.token
+        // `noHostCredentials`: never deliver host account credentials to an isolated external turn.
+        ...(!isIsolated && args.spec.token
           ? {
             credential_env: executor === 'claude' ? CLAUDE_CRED_ENV : undefined,
             credential_value: args.spec.token,
           }
           : {}),
-        ...(args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
+        ...(!isIsolated && args.spec.baseUrl ? { base_url: args.spec.baseUrl } : {}),
       };
       pendingCredentials.set(turnId, { machineId: args.machineId, machineUid: args.machineUid, answer: credAnswer });
 
@@ -421,7 +491,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       let lastInitSeen = false;
 
       try {
-        const cwd = resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
+        // External typed-query turns never expose local repository `cwd`; isolated turns carry
+        // their explicit readonly mounts inside `isolated_launch` and never resume native sessions.
+        const cwd = isTypedQueryOnly || isIsolated
+          ? undefined
+          : resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
         const startAskedAt = performance.now();
         let undelivered: string | undefined;
         const startResult = await nodes.send(
@@ -434,10 +508,12 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             executor,
             ...(active.executorVersion ? { executor_version: active.executorVersion } : {}),
             local_access: 'readonly',
+            ...(isTypedQueryOnly || isIsolated ? { execution_decision: executionAuth.decision } : {}),
+            ...(isolatedLaunch ? { isolated_launch: isolatedLaunch } : {}),
             system_prompt: args.prompt,
             input_text: args.inputText,
             ...(args.material?.text ? { material_text: args.material.text } : {}),
-            ...(args.context.session_ref ? { session_ref: args.context.session_ref } : {}),
+            ...(!isIsolated && args.context.session_ref ? { session_ref: args.context.session_ref } : {}),
             marker: args.context.marker,
             ...(cwd ? { cwd } : {}),
             ...(args.spec.tier?.text ? { tier_text: args.spec.tier.text } : {}),

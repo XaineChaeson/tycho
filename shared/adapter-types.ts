@@ -118,6 +118,27 @@ export type RouterSteerCapability =
   | { supported: true; protocol: string; minVersion?: string }
   | { supported: false; reason: string };
 
+// Real OS-level isolation backends that an executor adapter may declare verified support for.
+// Matches `service/execution-isolation.ts`'s non-`'none'` `ISOLATION_MECHANISMS`.
+export type IsolationBackendMechanism = 'linux_namespace' | 'macos_sandbox' | 'container';
+
+// Explicit declaration of whether this executor has a measured, verified OS-isolated readonly
+// execution contract (empty HOME, filtered readonly mounts, allowlisted env, separate model
+// transport without host credentials, no plugins, no shared native session).
+// Adapters without a verified OS sandbox backend must honestly declare `supported: false`.
+export type ExecutorIsolationCapability =
+  | {
+      readonly supported: true;
+      readonly mechanisms: readonly IsolationBackendMechanism[];
+      readonly requirements: readonly string[];
+      readonly notes: readonly string[];
+    }
+  | {
+      readonly supported: false;
+      readonly reason: string;
+      readonly requirements: readonly string[];
+    };
+
 // One model an executor reports for an account: `id` is what a tier names it by, `name`
 // what the executor shows it as. `efforts` are the strengths this model takes, in its own
 // order, and `defaultEffort` the one the executor uses when a tier names none. `hidden`

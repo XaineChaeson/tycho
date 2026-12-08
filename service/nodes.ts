@@ -33,6 +33,11 @@ import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
 import type { Barriers } from './degraded.ts';
 import { ownLoginHere } from './executor-status.ts';
+import {
+  IsolationError,
+  parseIsolationCapabilities,
+  type NodeIsolationCapabilities,
+} from './execution-isolation.ts';
 
 const MINUTE_MS = 60_000;
 // How often being heard from is written to the ledger. Every poll would be a write per
@@ -60,6 +65,7 @@ export interface PendingJoin {
   id: string;
   code: string;
   facts: JoinFacts;
+  isolation?: NodeIsolationCapabilities;
   created_at: number;
   expires_at: number;
   state: 'pending' | 'approved' | 'rejected';
@@ -184,6 +190,9 @@ interface Online {
   // starting the Worker (node/watch.ts). A client from before it never says so, and no
   // read-only round of that machine is handed one.
   independentReview: boolean;
+  // Optional v7 execution isolation self-report validated through `parseIsolationCapabilities`.
+  // Absent on older v7 nodes; cleared on disconnect/malformed input; never constitutes Host trust.
+  isolation?: NodeIsolationCapabilities;
   // The connection that said so, as above.
   poll: symbol;
 }
@@ -533,6 +542,32 @@ function asReleaseReport(value: unknown): NodeReleaseReport {
   return { version, upgrade: { state, target: line(target, '目标版本'), detail: line(detail, '换版说明') } };
 }
 
+// Parse an optional v7 node execution isolation declaration through the single authoritative
+// Wave 2A parser. Malformed declarations fail closed (dropped with a log line) rather than
+// rejecting the poll, and a nodeId mismatch closes `supported` while preserving the mismatch
+// for `authorizeExecution` (`UNTRUSTED_NODE`).
+function asIsolationCapabilities(
+  value: unknown,
+  expectedNodeId: string,
+  log: (line: string) => void,
+): NodeIsolationCapabilities | undefined {
+  let parsed: NodeIsolationCapabilities;
+  try {
+    parsed = parseIsolationCapabilities(value);
+  } catch (err) {
+    const detail = err instanceof IsolationError ? `${err.code}: ${err.message}` : String(err);
+    log(`上报的隔离能力格式无效，已作废（fail-closed）：${detail}`);
+    return undefined;
+  }
+  if (parsed.nodeId !== expectedNodeId) {
+    if (parsed.supported) {
+      log(`上报的隔离能力节点标识（${parsed.nodeId}）与注册身份（${expectedNodeId}）不一致，已拒绝启用`);
+    }
+    return parseIsolationCapabilities({ ...parsed, supported: false });
+  }
+  return parsed;
+}
+
 export function createNodes(options: NodeOptions) {
   const { ledger } = options;
   const now = options.now ?? Date.now;
@@ -541,6 +576,11 @@ export function createNodes(options: NodeOptions) {
   // (nodes.md §3, the third point of the conclusion).
   const joins = new Map<string, PendingJoin>();
   const online = new Map<string, Online>();
+  // Optional isolation self-report captured during v7 join before the first poll arrives.
+  // Keyed by machine `uid` so re-registered machines never inherit a previous registration's proof.
+  const joinIsolation = new Map<string, NodeIsolationCapabilities>();
+  // Last observed boot generation per machine `uid` to log boot transitions and invalidate old proofs.
+  const lastIsolationBoot = new Map<string, string>();
   // The name may be reused after Owner removal; diagnostics belong to the ledger registration.
   const serviceManagers = new Map<string, { uid: string; report: ServiceManagerReport }>();
   const queued = new Map<string, NodeCommand[]>();
@@ -1080,6 +1120,7 @@ export function createNodes(options: NodeOptions) {
       return { state: 'rejected', join: view(join) };
     }
     const { machine, token } = admit(join.facts, ctx, false);
+    if (join.isolation !== undefined) joinIsolation.set(machine.uid, join.isolation);
     join.state = 'approved';
     join.machine_id = machine.id;
     join.token = token;
@@ -1258,10 +1299,13 @@ export function createNodes(options: NodeOptions) {
     // A machine that has never been here asks to be let in. Nothing is written until the
     // owner approves: the request lives in memory, as the six digits are only there to
     // point at it.
-    register(rawFacts: unknown): { code: string; secret: string; expires_at: string } {
+    register(rawFacts: unknown, rawIsolation?: unknown): { code: string; secret: string; expires_at: string } {
       expireJoins();
       const facts = asFacts(rawFacts);
       refuseKnown(facts);
+      const isolation = rawIsolation === undefined
+        ? undefined
+        : asIsolationCapabilities(rawIsolation, facts.node_id, (line) => log(`加入请求 ${facts.name} ${line}`));
       if ([...joins.values()].filter((join) => join.state === 'pending').length >= MAX_PENDING_JOINS) {
         throw new InputError('现在等着放行的机器太多，过一会儿再试');
       }
@@ -1272,7 +1316,9 @@ export function createNodes(options: NodeOptions) {
       const at = now();
       const expires = at + options.joinTtlMs();
       const join: PendingJoin = {
-        id: randomBytes(12).toString('hex'), code: number.toString().padStart(6, '0'), facts, created_at: at, expires_at: expires, state: 'pending',
+        id: randomBytes(12).toString('hex'), code: number.toString().padStart(6, '0'), facts,
+        ...(isolation === undefined ? {} : { isolation }),
+        created_at: at, expires_at: expires, state: 'pending',
       };
       joins.set(hashOf(secret), join);
       // Telling the owner is a courtesy on top of the console's list: a card that does not
@@ -1289,10 +1335,14 @@ export function createNodes(options: NodeOptions) {
     // the token in service.json on the inside listener's loopback, which only the user
     // running the host can read. Let in on the spot, in one ledger write, with no request
     // left behind for anyone to answer.
-    admitLocal(rawFacts: unknown, ctx: Ctx): NodeJoinAnswer {
+    admitLocal(rawFacts: unknown, ctx: Ctx, rawIsolation?: unknown): NodeJoinAnswer {
       const facts = asFacts(rawFacts);
       refuseKnown(facts);
+      const isolation = rawIsolation === undefined
+        ? undefined
+        : asIsolationCapabilities(rawIsolation, facts.node_id, (line) => log(`本机接入 ${facts.name} ${line}`));
       const { machine, token } = admit(facts, ctx, true);
+      if (isolation !== undefined) joinIsolation.set(machine.uid, isolation);
       return { protocol: NODE_PROTOCOL, state: 'approved', token, machine_id: machine.id };
     },
 
@@ -1341,8 +1391,11 @@ export function createNodes(options: NodeOptions) {
     // the quota the Router asked for is the authorization. The material is checked by its
     // hash in the ledger, in the same transaction that writes the machine; the material
     // itself is in this process's memory for the length of this call and nowhere else.
-    redeem(rawFacts: unknown, invite: unknown, ctx: Ctx): NodeJoinAnswer {
+    redeem(rawFacts: unknown, invite: unknown, ctx: Ctx, rawIsolation?: unknown): NodeJoinAnswer {
       const facts = asFacts(rawFacts);
+      const isolation = rawIsolation === undefined
+        ? undefined
+        : asIsolationCapabilities(rawIsolation, facts.node_id, (line) => log(`邀请接入 ${facts.name} ${line}`));
       const held = invite as Partial<{ material: unknown; secret: unknown }> | undefined;
       if (typeof held?.material !== 'string' || !/^[0-9a-f]{64}$/.test(held.material)) throw new InputError('接入材料的形状不对：应该是 64 位十六进制');
       if (typeof held.secret !== 'string' || !/^[0-9a-f]{64}$/.test(held.secret)) throw new InputError('认领秘密的形状不对：应该是 64 位十六进制');
@@ -1351,14 +1404,18 @@ export function createNodes(options: NodeOptions) {
         materialHash: hashOf(held.material), claimHash: hashOf(held.secret), facts,
         machineId: freeMachineId(facts.name), tokenHash: hashOf(token),
       }, ctx);
+      if (isolation !== undefined) joinIsolation.set(machine.uid, isolation);
       return { protocol: NODE_PROTOCOL, state: 'approved', token, machine_id: machine.id };
     },
 
     // Pool enrollment (docs/design/node-pools.md): redeems a NodePool's rotatable token
     // directly with zero 6-digit approval storm, retryable via `secret`.
-    redeemPool(rawFacts: unknown, poolJoin: unknown, ctx: Ctx): NodeJoinAnswer {
+    redeemPool(rawFacts: unknown, poolJoin: unknown, ctx: Ctx, rawIsolation?: unknown): NodeJoinAnswer {
       if (!ledger.redeemPoolJoin) throw new InputError('当前主机未启用算力池接入');
       const facts = asFacts(rawFacts);
+      const isolation = rawIsolation === undefined
+        ? undefined
+        : asIsolationCapabilities(rawIsolation, facts.node_id, (line) => log(`算力池接入 ${facts.name} ${line}`));
       const held = poolJoin as Partial<{
         pool_id: unknown;
         token: unknown;
@@ -1398,6 +1455,7 @@ export function createNodes(options: NodeOptions) {
         transport,
         bridgeHost,
       }, ctx);
+      if (isolation !== undefined) joinIsolation.set(machine.uid, isolation);
       return { protocol: NODE_PROTOCOL, state: 'approved', token, machine_id: machine.id };
     },
 
@@ -1430,7 +1488,7 @@ export function createNodes(options: NodeOptions) {
     // begins, so the machine can be told how long to wait.
     poll(
       machineId: string,
-      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; output_survey_pending?: boolean; service_manager?:unknown },
+      asked: { runs: NodeRunSummary[]; facts: JoinFacts; cursor?: string | null; executors?: unknown; skills?: unknown; sign_ins?: unknown; drops_task_code?: unknown; capabilities?: unknown; bounded_output?:unknown; output?:unknown; output_ready?:boolean; output_survey_pending?: boolean; service_manager?:unknown; isolation?: unknown },
       signal?: AbortSignal,
       onHold?: (holdMs: number) => void,
     ): Promise<NodeCommand | null> {
@@ -1472,7 +1530,31 @@ export function createNodes(options: NodeOptions) {
         releases.delete(machineId);
       }
       const githubHttpsFetch = typeof capabilities.github_https_fetch === 'boolean' ? capabilities.github_https_fetch : undefined;
-      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }) });
+      const registration = ledger.getMachine(machineId);
+      const expectedNodeId = registration?.nodeId ?? asked.facts?.node_id ?? '';
+      let isolation: NodeIsolationCapabilities | undefined;
+      if (asked.isolation !== undefined) {
+        if (registration) joinIsolation.delete(registration.uid);
+        isolation = asIsolationCapabilities(asked.isolation, expectedNodeId, (line) => log(`机器 ${machineId} ${line}`));
+        if (registration) {
+          const prevBoot = lastIsolationBoot.get(registration.uid);
+          const nextBoot = isolation?.startupProbe.bootId ?? '';
+          if (prevBoot && prevBoot !== nextBoot) {
+            log(`机器 ${machineId} 启动代次变更（${prevBoot} -> ${nextBoot || 'none'}），旧启动探测证明已作废`);
+          }
+          if (nextBoot) lastIsolationBoot.set(registration.uid, nextBoot);
+          else lastIsolationBoot.delete(registration.uid);
+        }
+      } else if (!wasAway) {
+        // Same uninterrupted connection without a new isolation block: keep the validated report
+        // for this connection; any disconnect/reconnect clears it so legacy downgrades fail closed.
+        isolation = online.get(machineId)?.isolation;
+      } else if (registration) {
+        // Reconnected without reporting isolation (e.g. legacy v7 client): drop any stale proof.
+        joinIsolation.delete(registration.uid);
+        lastIsolationBoot.delete(registration.uid);
+      }
+      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and
@@ -1561,6 +1643,11 @@ export function createNodes(options: NodeOptions) {
     },
 
     leave(machineId: string): void {
+      const registration = ledger.getMachine(machineId);
+      if (registration) {
+        joinIsolation.delete(registration.uid);
+        lastIsolationBoot.delete(registration.uid);
+      }
       online.delete(machineId);
       releases.delete(machineId);
       serviceManagers.delete(machineId);
@@ -1628,6 +1715,17 @@ export function createNodes(options: NodeOptions) {
     boundedOutput: (machineId:string) => online.get(machineId)?.boundedOutput === true,
     outputReady: (machineId:string) => { const held=online.get(machineId);return held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
     reportedSkills: (machineId: string): NodeSkillsReport | null => online.get(machineId)?.skills ?? null,
+    // Validated v7 execution isolation self-report for this machine, or null if absent/offline.
+    // Never treated as Host trust; always paired with `machine.externalIsolationTrust` via `authorizeExecution`.
+    reportedIsolation(machineId: string): NodeIsolationCapabilities | null {
+      const held = online.get(machineId);
+      if (held?.isolation !== undefined) return held.isolation;
+      const registration = ledger.getMachine(machineId);
+      if (registration && connected(machineId)) {
+        return joinIsolation.get(registration.uid) ?? null;
+      }
+      return null;
+    },
 
     // What the machine last said about the version it runs (§1.4): kept in memory, per
     // machine, and read by the machines page and list_machines. Null: a client too old to

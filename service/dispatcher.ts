@@ -8,12 +8,21 @@ import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
 import type { CheckSite, Snapshot, SnapshotProjectFileInput, Login, LoginStore, Machine, MachineStore } from '../runner/snapshot.ts';
 import {
+  authorizeNodeExecution,
   prepareSnapshot,
   eligibleMachines,
   extractProjectFileIds,
   machineAllowed,
   runMachineUid,
 } from '../runner/snapshot.ts';
+import {
+  parseExecutionRequestSnapshot,
+  type ExecutionAuthorization,
+  type ExecutionRequestSnapshot,
+  type IsolatedLaunchProfile,
+  type NodeIsolationCapabilities,
+  type RequestOrigin,
+} from './execution-isolation.ts';
 import { isTextFileMime, readProjectFileBytes } from './project-files.ts';
 import { InputError } from './errors.ts';
 import { PolicyError, type PauseEpochToken } from './execution-policy.ts';
@@ -60,6 +69,7 @@ const DISPATCH_ACTIONS = new Set([
   'machine_login.create', 'machine_login.update', 'machine_login.delete', 'pool_login.update',
   'login.rest_end', 'login.signed_in_again', 'node_pool.create', 'node_pool.update', 'node_pool.delete',
   'machine.create', 'machine.update', 'machine.delete', 'machine.drain', 'machine.destroyed',
+  'machine.isolation_trust',
   'machine.join', 'machine.join_pool', 'machine.join_spawned', 'machine.join_reclaimed',
 ]);
 type DispatchStep = 'launched' | 'held' | 'blocked' | 'raced';
@@ -111,6 +121,20 @@ export interface DispatcherOptions {
   hasGitHubToken?: () => boolean;
   supportsGitHubHttpsFetch?: (machineId: string) => boolean;
   reportedSkills?: (machineId: string) => NodeSkillsReport | null;
+  // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
+  reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
+  // Optional override to construct the frozen ExecutionRequestSnapshot for a task (primarily
+  // for tests or callers explicitly requesting `nativeReadonlyTools: true` with filtered mounts).
+  executionRequestFor?: (
+    task: TaskRow,
+    ctx: {
+      origin: RequestOrigin;
+      sessionOrigin: RequestOrigin | null;
+      machine?: Machine;
+      login?: Login;
+      source?: SnapshotSource;
+    },
+  ) => ExecutionRequestSnapshot;
   // Whether a machine's own login of this executor is being made on it right now (service/
   // sign-ins.ts): that login takes no new work until the sign-in is over. Not a refusal of the
   // login and not a failure: the Task waits as for any machine. Absent: none ever is.
@@ -213,12 +237,17 @@ function resumableSession(
   allRuns: readonly RunRow[],
   credentialRef: string | null,
   _report: ReturnType<Reported>,
+  currentOrigin?: RequestOrigin,
 ): string | undefined {
   const last = rounds.at(-1);
   if (!last?.session_ref?.trim() || last.state !== 'ended' || !RESUMABLE_EXIT.includes(last.exit_kind ?? '')) return undefined;
   let previous: Snapshot;
   try { previous = JSON.parse(last.snapshot_json) as Snapshot; } catch { return undefined; }
   if (!previous) return undefined;
+  const previousOrigin = previous.execution_request?.origin ?? previous.policy?.origin;
+  if (currentOrigin === 'external' || (currentOrigin !== undefined && previousOrigin !== undefined && previousOrigin !== currentOrigin)) {
+    return undefined;
+  }
   const fields: RunResumeFields = {
     machine_uid: runMachineUid(last),
     executor: previous.executor,
@@ -279,7 +308,63 @@ export function createDispatcher(options: DispatcherOptions) {
   // Runs that came away from a judgment still unknown, with the turn it happened at:
   // they go behind the candidates that have not had theirs.
   const passed = new Map<string, number>();
+  // Deduplicate `task.execution_suspended` audit records while a task waits for isolation readiness.
+  const suspendedReasons = new Map<string, string>();
   let turns = 0;
+
+  function executionOriginForTask(task: TaskRow): RequestOrigin {
+    const resolved = ledger.policy.resolveTaskPolicy(task.id).origin;
+    return resolved === 'owner' || resolved === 'external' ? resolved : 'internal';
+  }
+
+  function defaultExecutionRequest(origin: RequestOrigin, sessionOrigin: RequestOrigin | null): ExecutionRequestSnapshot {
+    if (origin === 'external') {
+      return parseExecutionRequestSnapshot({
+        origin: 'external',
+        sessionOrigin,
+        requestedCapabilities: ['read_query'],
+        nativeReadonlyTools: false,
+        hasTypedQueryFallback: true,
+      });
+    }
+    return parseExecutionRequestSnapshot({
+      origin,
+      sessionOrigin,
+      requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'],
+      nativeReadonlyTools: false,
+      hasTypedQueryFallback: false,
+    });
+  }
+
+  function buildTaskExecutionRequest(
+    task: TaskRow,
+    ctx: { origin?: RequestOrigin; sessionOrigin?: RequestOrigin | null; machine?: Machine; login?: Login; source?: SnapshotSource } = {},
+  ): ExecutionRequestSnapshot {
+    const origin = ctx.origin ?? executionOriginForTask(task);
+    const sessionOrigin = ctx.sessionOrigin ?? null;
+    const raw = options.executionRequestFor
+      ? options.executionRequestFor(task, { origin, sessionOrigin, machine: ctx.machine, login: ctx.login, source: ctx.source })
+      : defaultExecutionRequest(origin, sessionOrigin);
+    return parseExecutionRequestSnapshot(raw);
+  }
+
+  function authorizeMachineForTask(
+    task: TaskRow,
+    machine: Machine,
+    login: Login,
+    source?: SnapshotSource,
+  ): { request: ExecutionRequestSnapshot; auth: ExecutionAuthorization } {
+    const request = buildTaskExecutionRequest(task, { machine, login, source });
+    const auth = authorizeNodeExecution({
+      request,
+      nodeId: machine.nodeId,
+      capabilities: options.reportedIsolation?.(machine.id) ?? null,
+      trust: machine.externalIsolationTrust ?? null,
+      adapterIsolation: executors[login.executor]?.isolation ?? null,
+      now,
+    });
+    return { request, auth };
+  }
   const lastProject = new Map<number, string | null>();
   let launchesSinceOldest = 0;
   let lastScanAt = now();
@@ -300,17 +385,25 @@ export function createDispatcher(options: DispatcherOptions) {
   // chooses the session and the snapshot's access here, and is never read again in between —
   // the role may change while a machine is being asked. createRun checks it still holds and
   // refuses the round otherwise; the Task stays queued and the next round places it afresh.
-  async function prepare(task: TaskRow, login: Login, machine: Machine, runs: RunRow[], source: SnapshotSource | undefined): Promise<Snapshot> {
+  async function prepare(
+    task: TaskRow,
+    login: Login,
+    machine: Machine,
+    runs: RunRow[],
+    source: SnapshotSource | undefined,
+    isolation?: { executionRequest: ExecutionRequestSnapshot; isolationProfile: IsolatedLaunchProfile | null },
+  ): Promise<Snapshot> {
     // What the previous round left is what the last round that ran left.
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
     const independent = task.review_of_json !== null;
+    const origin = isolation?.executionRequest.origin ?? executionOriginForTask(task);
     // The name a round's skill sections say the project by (§4.1). A Task of no project is given
     // only the global skills.
     const project = task.project_id === null ? null : ledger.getProject(task.project_id);
     const executorReport = reportOf(machine, login.executor);
-    const sessionRef = independent || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
+    const sessionRef = independent || origin === 'external' || ledger.earlyFailoverPlacement(task) !== undefined || slotOf(login, task) === 'off'
       ? undefined
-      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport);
+      : resumableSession(rounds, login, machine, executors, task, source, runs, ledger.accountCredentialRef(login.id), executorReport, origin);
     const last = rounds.at(-1);
     const resumedDefinitionChanged = sessionRef !== undefined && last !== undefined && last.task_revision !== task.revision;
     const left = last?.exit_kind;
@@ -407,9 +500,11 @@ export function createDispatcher(options: DispatcherOptions) {
       // on, and its own configuration there, which the snapshot records.
       executorReport,
       // The platform's way of spawning a machine, to a Task that has had a quota for one.
-      spawn: ledger.hadInvite(task.id),
+      // External isolated runs never receive host spawn/invite capabilities.
+      spawn: origin === 'external' ? false : ledger.hadInvite(task.id),
       ...(projectFiles.length > 0 ? { projectFiles } : {}),
       ...(wikiVaults.length > 0 ? { wikiVaults } : {}),
+      ...(isolation ? { executionRequest: isolation.executionRequest, isolationProfile: isolation.isolationProfile } : {}),
     });
   }
 
@@ -610,13 +705,17 @@ export function createDispatcher(options: DispatcherOptions) {
   function fittingMachines(login: Login, task: TaskRow, requireOutput = true, managedFetch = needsManagedFetch(task)): Machine[] {
     const declarations = executors[login.executor];
     const localLogin = login.machine !== undefined || login.poolId !== undefined;
+    const source = snapshotSourceFor(task, pinOf(task));
+    const preReq = buildTaskExecutionRequest(task, { login, source });
+    const needsIsolatedNode = preReq.origin === 'external' && preReq.nativeReadonlyTools === true;
     return offeredMachines(login, task, requireOutput)
       .filter((machine) => options.connected?.(machine.id) !== false)
       .filter(machine => !managedFetch || options.supportsGitHubHttpsFetch?.(machine.id))
       .filter((machine) => fitsHere(reportOf(machine, login.executor), {
         ...(!localLogin ? { account: true } : {}),
       }, declarations))
-      .filter((machine) => !localLogin || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)));
+      .filter((machine) => !localLogin || (ownLoginHere(reportOf(machine, login.executor)) && !options.signingIn?.(machine.id, login.executor)))
+      .filter((machine) => !needsIsolatedNode || authorizeMachineForTask(task, machine, login, source).auth.decision === 'isolated_native_readonly');
   }
 
   function needsManagedFetch(task: TaskRow): boolean {
@@ -780,7 +879,7 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   function resumableAffinity(task: TaskRow, candidates: readonly Login[]): { login: Login; machine: Machine } | undefined {
-    if (task.review_of_json !== null || ledger.earlyFailoverPlacement(task)) return undefined;
+    if (task.review_of_json !== null || ledger.earlyFailoverPlacement(task) || executionOriginForTask(task) === 'external') return undefined;
     const runs = ledger.listRunsMeta(task.id);
     if (runs.length === 0) return undefined;
     const rounds = runs.filter((run) => !neverStarted(run) && !workerNeverRan(run));
@@ -959,12 +1058,17 @@ export function createDispatcher(options: DispatcherOptions) {
   async function createAndLaunch(
     task: TaskRow, login: Login, machine: Machine, snapshot: Snapshot, sameExecutor: SameExecutor | undefined,
     placedBy: PlacedBy, dispatchVersion: string, loginVersion: string | undefined, failoverOf: string | undefined,
-    expectedPauseEpoch: PauseEpochToken,
+    expectedPauseEpoch: PauseEpochToken, executionAuth?: ExecutionAuthorization,
   ): Promise<DispatchStep> {
+    const executionDecision = executionAuth === undefined ? undefined : {
+      decision: executionAuth.decision,
+      ...(executionAuth.reasons.length > 0 ? { reasons: executionAuth.reasons } : {}),
+      ...(executionAuth.profile ? { mechanism: executionAuth.profile.mechanism, bootId: executionAuth.profile.bootId } : {}),
+    };
     let run: RunRow;
     try {
       run = ledger.createRun(task.id, { login, machine, snapshot, expectedRevision: task.revision, dispatchVersion, dispatchNow: now(), loginVersion,
-        failoverOf, placedBy, expectedPauseEpoch, ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
+        failoverOf, placedBy, expectedPauseEpoch, ...(executionDecision ? { executionDecision } : {}), ...(sameExecutor ? { sameExecutor } : {}) }, DISPATCHER);
     } catch (err) {
       // Pause, a new revision, a move out of queued, breaker open or a change to the login arrived
       // since the reads above: the Task stays queued and the next round picks again.
@@ -1004,6 +1108,39 @@ export function createDispatcher(options: DispatcherOptions) {
     // The source the Task is pinned to, as the project holds it now: a source taken out of
     // the list, or a machine that registration has left, stops the Task with the reason.
     const pin = pinOf(task);
+    const source = snapshotSourceFor(task, pin);
+    // Wave 2E-6: route before spawn. Evaluate execution isolation before picking any machine or
+    // creating any Run so denied external writes and host_typed_query_only requests never launch a Worker.
+    const preRequest = buildTaskExecutionRequest(task, { source });
+    if (preRequest.origin === 'external' || (preRequest.sessionOrigin !== null && preRequest.sessionOrigin !== preRequest.origin)) {
+      const preAuth = authorizeNodeExecution({
+        request: preRequest,
+        nodeId: 'host-preflight',
+        now,
+      });
+      if (preAuth.decision === 'denied') {
+        suspendedReasons.delete(task.id);
+        const reasonText = preAuth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED';
+        ledger.noteAction('task.execution_denied', DISPATCHER, { taskId: task.id }, {
+          project_id: task.project_id,
+          origin: preAuth.origin,
+          decision: preAuth.decision,
+          reasons: [...preAuth.reasons],
+        });
+        return hold(`执行隔离拒绝：${reasonText}`);
+      }
+      if (preAuth.decision === 'host_typed_query_only' && preRequest.nativeReadonlyTools !== true) {
+        suspendedReasons.delete(task.id);
+        ledger.noteAction('task.execution_routed', DISPATCHER, { taskId: task.id }, {
+          project_id: task.project_id,
+          origin: preAuth.origin,
+          decision: preAuth.decision,
+          reasons: [...preAuth.reasons],
+          fallback_reasons: [...preAuth.fallbackReasons],
+        });
+        return hold('外部只读请求由 Host 结构化只读查询（host_typed_query_only）承接，不启动普通原生 Worker');
+      }
+    }
     const stuck = ('conflict' in range ? range.conflict : undefined) ?? (unpinned === undefined ? undefined : `${unpinned}：改钉别的登录，或者取消钉住`) ?? sourceStop(task, pin, range);
     if (stuck !== undefined) return hold(stuck);
     const binding = parseReviewOf(task.review_of_json);
@@ -1022,6 +1159,46 @@ export function createDispatcher(options: DispatcherOptions) {
           : `没有可用的登录：项目允许的登录里没有带档位 ${task.tier ?? '（未选）'} 的`)
         : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`;
       return hold(`派发失败：${reason}`);
+    }
+    if (preRequest.origin === 'external' && preRequest.nativeReadonlyTools === true) {
+      const hasIsolatedMachine = readers.some((login) => fittingMachines(login, task).length > 0);
+      if (!hasIsolatedMachine) {
+        const allReasons = new Set<string>();
+        for (const login of readers) {
+          for (const machine of offeredMachines(login, task, false)) {
+            const { auth } = authorizeMachineForTask(task, machine, login, source);
+            for (const r of auth.reasons) allReasons.add(r);
+            for (const r of auth.fallbackReasons) allReasons.add(r);
+          }
+        }
+        if (allReasons.size === 0) {
+          const fallbackAuth = authorizeNodeExecution({ request: preRequest, nodeId: 'no-isolated-node', now });
+          for (const r of fallbackAuth.reasons) allReasons.add(r);
+          for (const r of fallbackAuth.fallbackReasons) allReasons.add(r);
+        }
+        const reasonList = [...allReasons];
+        if (preRequest.hasTypedQueryFallback === true) {
+          suspendedReasons.delete(task.id);
+          ledger.noteAction('task.execution_routed', DISPATCHER, { taskId: task.id }, {
+            project_id: task.project_id,
+            origin: preRequest.origin,
+            decision: 'host_typed_query_only',
+            fallback_reasons: reasonList,
+          });
+          return hold(`无合格隔离节点，外部只读请求降级走 Host 结构化只读查询（host_typed_query_only：${reasonList.join(', ')}）`);
+        }
+        const signature = reasonList.join(',');
+        if (suspendedReasons.get(task.id) !== signature) {
+          suspendedReasons.set(task.id, signature);
+          ledger.noteAction('task.execution_suspended', DISPATCHER, { taskId: task.id }, {
+            project_id: task.project_id,
+            origin: preRequest.origin,
+            decision: 'suspend_unisolated',
+            reasons: reasonList,
+          });
+        }
+        return 'blocked';
+      }
     }
     if (needsManagedFetch(task)) {
       const online = readers.flatMap(login => fittingMachines(login, task, false, false))
@@ -1046,17 +1223,57 @@ export function createDispatcher(options: DispatcherOptions) {
     const { login, machine, sameExecutor, placedBy } = place;
     if (options.connected?.(machine.id) === false) return 'blocked';
     if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
+    // Re-authorize right before freezing snapshot and creating the Run: trust, bootId or probe
+    // freshness may have changed while probing machines.
+    const { request: finalRequest, auth: finalAuth } = authorizeMachineForTask(task, machine, login, source);
+    if (finalAuth.decision === 'denied') {
+      suspendedReasons.delete(task.id);
+      ledger.noteAction('task.execution_denied', DISPATCHER, { taskId: task.id }, {
+        project_id: task.project_id,
+        origin: finalAuth.origin,
+        decision: finalAuth.decision,
+        reasons: [...finalAuth.reasons],
+      });
+      return hold(`执行隔离拒绝：${finalAuth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED'}`);
+    }
+    if (finalAuth.decision === 'host_typed_query_only') {
+      suspendedReasons.delete(task.id);
+      ledger.noteAction('task.execution_routed', DISPATCHER, { taskId: task.id }, {
+        project_id: task.project_id,
+        origin: finalAuth.origin,
+        decision: finalAuth.decision,
+        fallback_reasons: [...finalAuth.fallbackReasons],
+      });
+      return hold(`外部只读请求由 Host 结构化只读查询承接（host_typed_query_only${finalAuth.fallbackReasons.length > 0 ? `：${finalAuth.fallbackReasons.join(', ')}` : ''}）`);
+    }
+    if (finalAuth.decision === 'suspend_unisolated') {
+      const signature = finalAuth.reasons.join(',');
+      if (suspendedReasons.get(task.id) !== signature) {
+        suspendedReasons.set(task.id, signature);
+        ledger.noteAction('task.execution_suspended', DISPATCHER, { taskId: task.id }, {
+          project_id: task.project_id,
+          origin: finalAuth.origin,
+          decision: finalAuth.decision,
+          reasons: [...finalAuth.reasons],
+        });
+      }
+      return 'blocked';
+    }
+    suspendedReasons.delete(task.id);
     const runs = ledger.listRuns(task.id);
     // The snapshot is made before the Run exists: a source the round cannot be told about
     // — a value the executor would drop — is a Task held with the reason, never a Round
     // that starts without the code it was promised.
     let snapshot: Snapshot;
     try {
-      snapshot = await prepare(task, login, machine, runs, snapshotSourceFor(task, pin));
+      snapshot = await prepare(task, login, machine, runs, source, {
+        executionRequest: finalRequest,
+        isolationProfile: finalAuth.profile,
+      });
     } catch (err) {
       return hold(`派发失败：${(err as Error).message}`);
     }
-    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch);
+    return createAndLaunch(task, login, machine, snapshot, sameExecutor, placedBy, dispatchVersion, loginVersions.get(login.id), failover?.runId, pauseEpoch, finalAuth);
   }
 
   // Also repairs a watcher that died on a failed write. A Run whose login was removed

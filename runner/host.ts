@@ -7,7 +7,7 @@
 // protocol has always carried (".tycho/tasks/<task>/runs/<run>"); the client resolves it
 // under its own data directory (nodes.md §7). The Runner never learns where that is.
 import type {CaptureRange,ResultRange} from '../shared/node-output.ts';
-import type { NodeExecutorReport, NodeSourceHead, NotStartedPhase } from '../shared/node-protocol.ts';
+import type { NodeExecutorReport, NodeIsolatedLaunchSpec, NodeSourceHead, NotStartedPhase } from '../shared/node-protocol.ts';
 import type { CredentialWay } from '../adapters/types.ts';
 
 export class Unreachable extends Error {
@@ -74,6 +74,8 @@ export interface StartRequest {
   // machine has a process of its own can hand this over as a local backstop (nodes.md §4.2).
   timeoutMs?: number;
   modelIdleTimeoutMs?: number;
+  // Present ONLY when Host `authorizeExecution` granted `isolated_native_readonly`.
+  isolatedLaunch?: NodeIsolatedLaunchSpec;
 }
 
 export interface StartedRound {

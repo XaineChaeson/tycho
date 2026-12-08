@@ -254,6 +254,10 @@ export interface NodeStart {
   // State-aware watchdog: max silence while waiting on model/init with NO active tool or child subprocess.
   // Absent or <= 0 disables model-idle termination.
   model_idle_timeout_ms?: number;
+  // Optional v7 execution isolation directive: present ONLY when Host `authorizeExecution`
+  // granted `isolated_native_readonly` against a trusted node's fresh boot probe. Absent for
+  // ordinary owner/internal work and ignored/never sent to legacy v7 clients.
+  isolated_launch?: NodeIsolatedLaunchSpec;
 }
 
 export interface NodeCredentialWay {
@@ -516,6 +520,11 @@ export interface NodeLeadTurnStart {
   tier_text?: string;
   tools_names: string[];
   timeout_ms: number;
+  // Optional v7 Host-authorized execution decision for this turn. `host_typed_query_only` forces
+  // an empty working directory with no local code access; `isolated_native_readonly` requires
+  // `isolated_launch` and refuses to fall back to an unisolated native process.
+  execution_decision?: 'standard_trusted' | 'host_typed_query_only' | 'isolated_native_readonly';
+  isolated_launch?: NodeIsolatedLaunchSpec;
 }
 
 export interface NodeLeadTurnStop {
@@ -587,6 +596,65 @@ export interface NodeLeadTurnCredentialAnswer {
   credential_env?: string;
   credential_value?: string;
   base_url?: string;
+}
+
+// Optional v7 wire shapes for node execution isolation self-report and Host-authorized
+// isolated launch specs (Wave 2A / 2E-6). Field names mirror `service/execution-isolation.ts`
+// 1:1 so Host validates declarations directly through `parseIsolationCapabilities` without a
+// second parser. Omitted by older v7 nodes and safely ignored by older v7 Hosts.
+export type NodeIsolationMechanism = 'linux_namespace' | 'macos_sandbox' | 'container' | 'none';
+
+export interface NodeIsolationStartupProbe {
+  bootId: string;
+  probedAt: string;
+  passed: boolean;
+  mechanism: NodeIsolationMechanism;
+  checks: Record<string, boolean>;
+}
+
+export interface NodeIsolationCapabilitiesReport {
+  nodeId: string;
+  supported: boolean;
+  mechanisms: NodeIsolationMechanism[];
+  modelTransportEndpoint: string;
+  isolatedTempDir: string;
+  filteredReadonlyMounts: boolean;
+  emptyHome: boolean;
+  envAllowlist: boolean;
+  isolatedNetwork: boolean;
+  inheritToChildren: boolean;
+  separateModelTransport: boolean;
+  noSharedNativeSession: boolean;
+  noPlugins: boolean;
+  noHostCredentials: boolean;
+  startupProbe: NodeIsolationStartupProbe;
+  defects?: string[];
+}
+
+export interface NodeIsolatedLaunchMount {
+  readonly hostPath: string;
+  readonly sandboxPath: string;
+  readonly readonly: true;
+}
+
+export interface NodeIsolatedLaunchSpec {
+  readonly nodeId: string;
+  readonly mechanism: NodeIsolationMechanism;
+  readonly bootId: string;
+  readonly workdir: string;
+  readonly mounts: readonly NodeIsolatedLaunchMount[];
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly envDropped: readonly { readonly key: string; readonly reason: 'credential_like' | 'not_allowlisted' }[];
+  readonly emptyHome: true;
+  readonly home: string;
+  readonly tempDir: string;
+  readonly modelTransportEndpoint: string;
+  readonly egressPolicy: 'model_transport_only';
+  readonly inheritIsolationToChildren: true;
+  readonly pluginsDisabled: true;
+  readonly sharedSessionDisabled: true;
 }
 
 export interface NodeCapabilities {
@@ -932,6 +1000,9 @@ export interface NodeJoinRequest {
   // §1.1 step 2). The host takes it only on its inside listener from a loopback peer; a
   // token that does not match is not an error, the join goes the ordinary way.
   local_token?: string;
+  // Optional v7 node execution isolation self-report and startup probe proof. Never establishes
+  // Host trust by itself; omitted by older v7 nodes and ignored by older v7 Hosts.
+  isolation?: NodeIsolationCapabilitiesReport;
 }
 
 export type NodeJoinAnswer =
@@ -970,6 +1041,9 @@ export interface NodePollRequest {
   skills?: NodeSkillsReport;
   // Additive capability flags advertised by newer clients on protocol 7 for zero-downtime rollout.
   capabilities?: NodeCapabilities;
+  // Optional v7 node execution isolation capabilities and current-boot startup probe proof.
+  // Validated on Host via `parseIsolationCapabilities`; absent on older v7 nodes.
+  isolation?: NodeIsolationCapabilitiesReport;
 }
 
 // `look_every_ms`

@@ -15,7 +15,7 @@ import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/c
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { addUsage } from '../adapters/usage.ts';
-import type { Usage } from '../adapters/types.ts';
+import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { codexRouterEnv } from '../service/codex-router-safety.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hider } from '../runner/redact.ts';
@@ -30,6 +30,11 @@ import type {
 } from '../shared/node-protocol.ts';
 import { NODE_LEAD_TOOLS_PREFIX } from '../shared/node-protocol.ts';
 import { launchOf } from './launch.ts';
+import {
+  prepareIsolatedLaunch,
+  readNodeBootId,
+  type IsolatedSandboxBackend,
+} from './isolated-launch.ts';
 
 const TOOLS_PROXY_PATH = fileURLToPath(new URL('../service/tools-proxy.ts', import.meta.url));
 const CODEX_BRIDGE_PATH = fileURLToPath(new URL('../service/router-codex.ts', import.meta.url));
@@ -114,6 +119,7 @@ interface ManagedTurn {
   child?: ChildProcessWithoutNullStreams;
   timeout?: ReturnType<typeof setTimeout>;
   cleanupPaths: string[];
+  cleanupFns: (() => void)[];
   steerRecords: Map<string, NodeSteerRecord>;
   customSteer?: (text: string) => Promise<boolean> | boolean;
 }
@@ -164,6 +170,9 @@ export interface LeadTurnManagerOptions {
   log?: (line: string) => void;
   customRunner?: CustomLeadTurnRunner;
   steerTimeoutMs?: number;
+  isolationBootId?: () => string;
+  isolationBackends?: readonly IsolatedSandboxBackend[];
+  adapterIsolationFor?: (executor: string) => ExecutorIsolationCapability | undefined;
 }
 
 export function createLeadTurnManager(options: LeadTurnManagerOptions) {
@@ -246,6 +255,10 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       void rm(path, { force: true }).catch(() => {});
     }
     turn.cleanupPaths = [];
+    for (const fn of turn.cleanupFns) {
+      try { fn(); } catch { /* best-effort cleanup */ }
+    }
+    turn.cleanupFns = [];
   }
 
   function finishTurn(
@@ -308,9 +321,24 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       pid: null,
       abort,
       cleanupPaths: [],
+      cleanupFns: [],
       steerRecords: new Map(),
     };
     turns.set(command.turn_id, turn);
+
+    const requiresIsolation = command.execution_decision === 'isolated_native_readonly' || command.isolated_launch !== undefined;
+    if (requiresIsolation) {
+      if (!command.isolated_launch) {
+        const error = '外部隔离分管回合缺少 isolated_launch 启动规格，已拒绝启动普通进程';
+        finishTurn(turn, 'failed', { error });
+        return { started: false, turn_id: command.turn_id, pid: null, error };
+      }
+      if (secrets.credential_value !== undefined && secrets.credential_value !== '') {
+        const error = '外部隔离分管回合禁止携带宿主账号凭据，已拒绝启动';
+        finishTurn(turn, 'failed', { error });
+        return { started: false, turn_id: command.turn_id, pid: null, error };
+      }
+    }
 
     const timeoutMs = Math.max(10_000, Number.isFinite(command.timeout_ms) ? command.timeout_ms : 15 * 60_000);
     turn.timeout = setTimeout(() => {
@@ -324,7 +352,29 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     turn.timeout.unref?.();
 
     if (options.customRunner) {
-      void options.customRunner(command, secrets, abort.signal, {
+      let effectiveCwd = command.execution_decision === 'host_typed_query_only'
+        ? resolveCwd(undefined)
+        : command.cwd;
+      if (requiresIsolation && command.isolated_launch) {
+        try {
+          const prepared = prepareIsolatedLaunch(command.isolated_launch, {
+            currentBootId: options.isolationBootId?.() ?? readNodeBootId(),
+            adapterIsolation: options.adapterIsolationFor?.(command.executor) ?? ADAPTERS[command.executor]?.isolation,
+            ...(options.isolationBackends === undefined ? {} : { backends: options.isolationBackends }),
+          });
+          turn.cleanupFns.push(prepared.cleanup);
+          effectiveCwd = prepared.spawn.cwd;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          finishTurn(turn, 'failed', { error: message });
+          return { started: false, turn_id: command.turn_id, pid: null, error: message };
+        }
+      }
+      const effectiveCommand: NodeLeadTurnStart = {
+        ...command,
+        ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
+      };
+      void options.customRunner(effectiveCommand, secrets, abort.signal, {
         onDraft: (text) => { turn.draft = text; },
         onSessionRef: (ref) => { turn.sessionRef = ref; },
         onContextTokens: (tokens) => { turn.contextTokens = tokens; },
@@ -352,8 +402,28 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
 
     try {
       mkdirSync(turnsDir, { recursive: true });
-      const cwd = resolveCwd(command.cwd);
+      const cwd = command.execution_decision === 'host_typed_query_only'
+        ? resolveCwd(undefined)
+        : resolveCwd(command.cwd);
       const env = await options.lookupEnv();
+      let spawnCmd: string;
+      let spawnArgs: string[];
+      let spawnEnv: NodeJS.ProcessEnv;
+      let spawnCwd = cwd;
+
+      if (requiresIsolation && command.isolated_launch) {
+        // Strictly launch through the verified isolated launcher; never fall back to an ordinary process.
+        const prepared = prepareIsolatedLaunch(command.isolated_launch, {
+          currentBootId: options.isolationBootId?.() ?? readNodeBootId(),
+          adapterIsolation: options.adapterIsolationFor?.(command.executor) ?? ADAPTERS[command.executor]?.isolation,
+          ...(options.isolationBackends === undefined ? {} : { backends: options.isolationBackends }),
+        });
+        turn.cleanupFns.push(prepared.cleanup);
+        spawnCmd = prepared.spawn.command;
+        spawnArgs = [...prepared.spawn.args];
+        spawnEnv = { ...prepared.spawn.env };
+        spawnCwd = prepared.spawn.cwd;
+      } else {
       const mcpConfigPath = join(turnsDir, `mcp-${command.turn_id}.json`);
       const tierFilePath = join(turnsDir, `tier-${command.turn_id}.json`);
       // Key managed executor homes by durable context marker (NOT per-turn ID) so Codex/Gemini
@@ -377,9 +447,6 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       };
 
       const executor = command.executor === 'codex' || command.executor === 'gemini' ? command.executor : 'claude';
-      let spawnCmd: string;
-      let spawnArgs: string[];
-      let spawnEnv: NodeJS.ProcessEnv;
 
       if (executor === 'codex') {
         if (!existsSync(CODEX_BRIDGE_PATH)) throw new Error('节点缺少 Codex 负责人桥接脚本');
@@ -468,9 +535,10 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           spawnEnv[secrets.credential_env] = secrets.credential_value;
         }
       }
+      }
 
       const child = spawn(spawnCmd, spawnArgs, {
-        cwd,
+        cwd: spawnCwd,
         env: spawnEnv,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],

@@ -28,9 +28,10 @@ import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_FILE_ENV } from './client.ts';
 import { WIKI_MCP } from '../shared/wiki.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
-import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NotStartedPhase } from '../shared/node-protocol.ts';
+import { ARTIFACTS_PLACEHOLDER, ARTIFACTS_TOML_PLACEHOLDER, MATERIALS_PLACEHOLDER, tomlString, wayProblem, type NodeIsolatedLaunchSpec, type NotStartedPhase } from '../shared/node-protocol.ts';
 import { selectProcesses } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
+import { launchIsolatedProcess, readNodeBootId, type IsolatedSandboxBackend } from './isolated-launch.ts';
 import type { LeftBehind, RunBox } from './runbox.ts';
 import { launchOf, roundDirs } from './launch.ts';
 import type { Launch } from './launch.ts';
@@ -97,6 +98,11 @@ interface WatchOptions {
   modelIdleTimeoutMs?: number;
   // This machine's process table; a test gives one whose answers it decides.
   procs?: HostProcesses;
+  // Optional v7 Host-authorized isolated launch spec. When present, the watch MUST start the
+  // worker strictly through `launchIsolatedProcess` and NEVER fall back to an ordinary process.
+  isolatedLaunch?: NodeIsolatedLaunchSpec;
+  currentBootId?: string;
+  isolatedBackends?: readonly IsolatedSandboxBackend[];
 }
 
 interface WatchArgs {
@@ -393,7 +399,13 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   let githubEnv: ReturnType<typeof prepareGitHubEnv> | undefined;
   let knowledgeMcp: ReturnType<typeof prepareKnowledgeMcpInjection> | undefined;
   let preparedCredential: Record<string, string | undefined> | undefined;
+  let isolatedCleanup: (() => void) | undefined;
   try {
+  if (options.isolatedLaunch !== undefined) {
+    if (options.credential !== undefined || options.credentialVariable !== null || options.githubToken !== undefined || options.knowledgeToken !== undefined) {
+      return notStarted(box, note, 'launch', '外部隔离轮次禁止携带宿主凭据，已拒绝启动');
+    }
+  }
   let review: boolean;
   try {
     review = reviewRound(box);
@@ -509,24 +521,43 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   }
   const stdio: Parameters<typeof spawn>[2]['stdio'] = capture?['ignore','pipe','pipe']:['ignore',out!,err!];
   let child: ChildProcess;
-  try {
-    child = spawn(launch.command, launch.args, {
-      cwd: prepared.cwd,
-      env,
-      stdio,
-      windowsHide: true,
-      windowsVerbatimArguments: launch.verbatim,
-      // A group of the Worker's own, where the system has groups: ending this round then
-      // reaches everything it started, also after the watch process is gone (nodes.md §4.2,
-      // §4.4). On Windows the parent links plus `taskkill /T` are what there is instead. The
-      // watch process has no console (the client starts it detached), so the Worker gets one of
-      // its own, and a Ctrl+C sent there reaches neither (tests/console-ctrl-c.test.ts).
-      detached: workerOwnGroup(),
-    });
-  } catch (error) {
-    if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
-    await capture?.finish(null,'Worker未启动');
-    return notStarted(box, note, 'executor', (error as Error).message);
+  if (options.isolatedLaunch !== undefined) {
+    try {
+      const startedIsolated = launchIsolatedProcess(options.isolatedLaunch, {
+        ...(options.nodeId === undefined ? {} : { expectedNodeId: options.nodeId }),
+        currentBootId: options.currentBootId ?? readNodeBootId(),
+        ...(adapter === undefined ? {} : { adapterIsolation: adapter.isolation }),
+        ...(options.isolatedBackends === undefined ? {} : { backends: options.isolatedBackends }),
+        stdio,
+        detached: workerOwnGroup(),
+      });
+      child = startedIsolated.child;
+      isolatedCleanup = startedIsolated.cleanup;
+    } catch (error) {
+      if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
+      await capture?.finish(null,'隔离启动被拒绝');
+      return notStarted(box, note, 'launch', (error as Error).message);
+    }
+  } else {
+    try {
+      child = spawn(launch.command, launch.args, {
+        cwd: prepared.cwd,
+        env,
+        stdio,
+        windowsHide: true,
+        windowsVerbatimArguments: launch.verbatim,
+        // A group of the Worker's own, where the system has groups: ending this round then
+        // reaches everything it started, also after the watch process is gone (nodes.md §4.2,
+        // §4.4). On Windows the parent links plus `taskkill /T` are what there is instead. The
+        // watch process has no console (the client starts it detached), so the Worker gets one of
+        // its own, and a Ctrl+C sent there reaches neither (tests/console-ctrl-c.test.ts).
+        detached: workerOwnGroup(),
+      });
+    } catch (error) {
+      if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
+      await capture?.finish(null,'Worker未启动');
+      return notStarted(box, note, 'executor', (error as Error).message);
+    }
   }
   if(out!==undefined)closeSync(out);if(err!==undefined)closeSync(err);
   let ending: 'done' | 'stop' | 'superseded' | 'limit' | 'turn_hang' | 'idle' = 'done';
@@ -701,6 +732,7 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   note(`第 ${options.round} 轮结束：exit ${endingCode}，留下的进程：${left}`);
   return 0;
   } finally {
+    isolatedCleanup?.();
     if (preparedCredential?.CODEX_HOME) {
       removeCodexAuthFile(preparedCredential.CODEX_HOME);
     }
@@ -968,7 +1000,7 @@ if (startedAs(import.meta.filename)) {
     console.error(String(error));
     process.exit(2);
   }
-  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string> } = {};
+  let handover: { env?: Record<string, string>; credential?: string; githubToken?: string; knowledgeToken?: string; hostOrigin?: string; lookup?: Record<string, string>; isolatedLaunch?: NodeIsolatedLaunchSpec; currentBootId?: string } = {};
   let handoverIssue: string | undefined;
   const handoverPath = process.env[HANDOVER_FILE_ENV];
   delete process.env[HANDOVER_FILE_ENV];
@@ -998,6 +1030,8 @@ if (startedAs(import.meta.filename)) {
     ...(handover.knowledgeToken === undefined ? {} : { knowledgeToken: handover.knowledgeToken }),
     ...(handover.hostOrigin === undefined ? {} : { hostOrigin: handover.hostOrigin }),
     ...(handover.lookup === undefined ? {} : { lookupEnv: handover.lookup }),
+    ...(handover.isolatedLaunch === undefined ? {} : { isolatedLaunch: handover.isolatedLaunch }),
+    ...(handover.currentBootId === undefined ? {} : { currentBootId: handover.currentBootId }),
   }).then((code) => process.exit(code), (error: unknown) => {
     console.error(String(error));
     process.exit(2);

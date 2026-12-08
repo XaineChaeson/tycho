@@ -689,6 +689,24 @@ export const claudeAdapter: Adapter = {
     reason: 'claude -p --input-format stream-json 拒绝 control_request subtype "steer"（实测 2.1.332 返回 unsupported_request）；回合内写入 user 帧仅排入串行队列或触发 interrupt 抢占，缺少同步回合内合并确认契约',
   },
   ambient: CLAUDE_AMBIENT,
+  // Honest declaration: Claude Code has no measured OS-enforced sandbox backend verified end-to-end
+  // with empty HOME, filtered readonly mounts, allowlisted env, isolated network + separate model
+  // transport without host credentials, and child-process isolation inheritance.
+  isolation: {
+    supported: false,
+    reason: 'claude 尚未在实测 OS 沙箱后端上完成空 HOME、只读过滤挂载、白名单环境、独立模型传输与零宿主凭据及子进程隔离继承验收',
+    requirements: [
+      'filteredReadonlyMounts',
+      'emptyHome',
+      'envAllowlist',
+      'isolatedNetwork',
+      'inheritToChildren',
+      'separateModelTransport',
+      'noSharedNativeSession',
+      'noPlugins',
+      'noHostCredentials',
+    ],
+  },
   // From a recording of the CLI itself (tests/fixtures/login-status): `claude --version`
   // prints its version on stdout, and exits 0 when there is one.
   probe: { command: 'claude', version: ['--version'] },

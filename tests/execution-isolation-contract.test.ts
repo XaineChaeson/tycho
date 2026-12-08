@@ -11,6 +11,12 @@ import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { ADAPTERS } from '../adapters/all.ts';
+import {
+  authorizeNodeExecution,
+  unsupportedNodeCapabilities,
+  untrustedNodeRecord,
+} from '../runner/snapshot.ts';
 import {
   EXECUTION_CAPABILITIES,
   EXECUTION_DECISIONS,
@@ -808,4 +814,77 @@ test('the isolation module keeps the red lines the owner fixed', () => {
   }
   // Errors are the module's own codes, not a second policy vocabulary.
   assert.ok(!/PolicyError|invalidPolicyInput/.test(source), 'the module owns its error vocabulary');
+});
+
+// ---------------------------------------------------------------------------
+// 16. Host bridge (`authorizeNodeExecution`) intersects adapter capability & fail-closed defaults
+// ---------------------------------------------------------------------------
+
+test('authorizeNodeExecution closes isolated path when adapter declares unsupported and intersects allowed mechanisms when supported', () => {
+  const clock = virtualClock();
+  const req = parseExecutionRequestSnapshot(snapshot({ hasTypedQueryFallback: false }));
+  const caps = parseIsolationCapabilities(capabilities());
+  const nodeTrust = parseNodeTrustRecord(trust());
+
+  // Built-in adapters honestly declare supported: false -> closes even a passing node probe + Host trust.
+  for (const name of ['claude', 'codex', 'gemini', 'dsh'] as const) {
+    const decision = authorizeNodeExecution({
+      request: req,
+      nodeId: 'node-1',
+      capabilities: caps,
+      trust: nodeTrust,
+      adapterIsolation: ADAPTERS[name]!.isolation,
+      now: clock.now,
+    });
+    assert.equal(decision.decision, 'suspend_unisolated', `built-in adapter ${name} must suspend rather than fabricate isolation`);
+    assert.ok(decision.reasons.includes('CAPABILITIES_UNSUPPORTED'));
+  }
+
+  // Supported adapter with disjoint mechanism refuses with MECHANISM_NOT_ALLOWED.
+  const disjoint = authorizeNodeExecution({
+    request: req,
+    nodeId: 'node-1',
+    capabilities: caps,
+    trust: nodeTrust,
+    adapterIsolation: {
+      supported: true,
+      mechanisms: ['container'],
+      requirements: REQUIRED_ISOLATION_SWITCHES,
+      notes: ['test-only container fixture'],
+    },
+    now: clock.now,
+  });
+  assert.equal(disjoint.decision, 'suspend_unisolated');
+  assert.ok(disjoint.reasons.includes('MECHANISM_NOT_ALLOWED'));
+
+  // Supported adapter matching mechanism + Host trust + fresh probe grants isolated_native_readonly.
+  const matched = authorizeNodeExecution({
+    request: req,
+    nodeId: 'node-1',
+    capabilities: caps,
+    trust: nodeTrust,
+    adapterIsolation: {
+      supported: true,
+      mechanisms: ['linux_namespace'],
+      requirements: REQUIRED_ISOLATION_SWITCHES,
+      notes: ['test-only linux_namespace fixture'],
+    },
+    now: clock.now,
+  });
+  assert.equal(matched.decision, 'isolated_native_readonly');
+  assert.ok(matched.launchSpec !== null);
+
+  // Absent capabilities/trust default to fail-closed unsupported/untrusted records.
+  const legacy = authorizeNodeExecution({
+    request: req,
+    nodeId: 'legacy-node',
+    capabilities: null,
+    trust: null,
+    now: clock.now,
+  });
+  assert.equal(legacy.decision, 'suspend_unisolated');
+  assert.ok(legacy.reasons.includes('UNTRUSTED_NODE'));
+  assert.ok(legacy.reasons.includes('CAPABILITIES_UNSUPPORTED'));
+  assert.equal(unsupportedNodeCapabilities('legacy-node').supported, false);
+  assert.equal(untrustedNodeRecord('legacy-node').trustedForExternalIsolation, false);
 });

@@ -6,7 +6,7 @@ import { claudeAdapter } from './claude.ts';
 import { codexAdapter } from './codex.ts';
 import { dshAdapter } from './dsh.ts';
 import { geminiAdapter } from './gemini.ts';
-import type { Adapter, RouterSteerCapability } from './types.ts';
+import type { Adapter, ExecutorIsolationCapability, IsolationBackendMechanism, RouterSteerCapability } from './types.ts';
 import { compareVersions, versionOf } from './version.ts';
 
 const BUILTIN_ADAPTERS = { claude: claudeAdapter, codex: codexAdapter, dsh: dshAdapter, gemini: geminiAdapter };
@@ -51,4 +51,40 @@ export function supportsRouterSteer(
   version?: string | null,
 ): boolean {
   return routerSteerCapability(executor, version).supported;
+}
+
+export function isolationForAdapter(
+  adapter: Pick<Adapter, 'isolation'> | undefined,
+  label = 'executor',
+): ExecutorIsolationCapability {
+  if (!adapter) {
+    return {
+      supported: false,
+      reason: `未知执行器：${label}`,
+      requirements: [],
+    };
+  }
+  return adapter.isolation;
+}
+
+export function executorIsolationCapability(
+  executor: string | undefined,
+): ExecutorIsolationCapability {
+  if (!executor) {
+    return {
+      supported: false,
+      reason: '未指定执行器',
+      requirements: [],
+    };
+  }
+  return isolationForAdapter(ADAPTERS[executor], executor);
+}
+
+export function supportsExecutorIsolation(
+  executor: string | undefined,
+  mechanism?: IsolationBackendMechanism,
+): boolean {
+  const cap = executorIsolationCapability(executor);
+  if (!cap.supported) return false;
+  return mechanism === undefined ? cap.mechanisms.length > 0 : cap.mechanisms.includes(mechanism);
 }

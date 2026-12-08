@@ -15,13 +15,22 @@ import { ADAPTERS, routerSteerCapability, supportsRouterSteer } from '../adapter
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
 import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
-import type { Tier, Usage } from '../adapters/types.ts';
+import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import type { RouterMaterial } from './router-material.ts';
 import type { Ledger } from './ledger.ts';
 import type { ActionKind, PauseEpochToken } from './execution-policy.ts';
+import {
+  parseExecutionRequestSnapshot,
+  type ExecutionAuthorization,
+  type ExecutionDecision,
+  type ExecutionRequestSnapshot,
+  type IsolatedLaunchSpec,
+  type NodeIsolationCapabilities,
+  type RequestOrigin,
+} from './execution-isolation.ts';
 import type { BatchPolicy } from './ledger-policy.ts';
 import type { ContextRow, MessageRow } from './messages.ts';
 import type { Notify } from './notify.ts';
@@ -30,7 +39,7 @@ import { hostProcesses, MARKER_ENV, rootSpawnOptions } from './processes.ts';
 import type { Material } from './router-material.ts';
 import { renderComposerReferenceSection } from './composer-refs.ts';
 import { parseMessageReferences } from '../shared/composer-references.ts';
-import { instructionsOf } from '../runner/snapshot.ts';
+import { authorizeNodeExecution, instructionsOf } from '../runner/snapshot.ts';
 import type { MachineInputs } from '../shared/machine-inputs.ts';
 import { restingUntil, scopeKey } from './ledger.ts';
 import {
@@ -221,6 +230,9 @@ export interface RemoteLeadTurnRunner {
     inputText: string;
     spec: RouterLaunch;
     turnTimeoutMs: number;
+    executionRequest?: ExecutionRequestSnapshot;
+    executionDecision?: ExecutionDecision;
+    isolatedLaunch?: IsolatedLaunchSpec | null;
     onDraft: (text: string) => void;
     onStatusUnknown?: (unknown: boolean) => void;
     onSteerOutcomes?: (outcomes: readonly NodeLeadTurnSteerSettlement[]) => void;
@@ -244,6 +256,8 @@ export interface RemoteLeadTurnRunner {
     interrupted?: boolean;
     notDelivered?: boolean;
     outcomeUnknown?: boolean;
+    executionDenied?: boolean;
+    executionSuspended?: boolean;
   }>;
   stopTurn?(projectId: string, leadId: string): Promise<void>;
   steerTurn?(
@@ -282,6 +296,16 @@ export interface SessionHostOptions {
   material?: (projectId: string, leadId?: string | null) => Material;
   // Optional Phase 2 remote node runner for `placement_mode = 'machine'` domain leads.
   remoteLeadTurn?: RemoteLeadTurnRunner;
+  // Latest v7 node isolation capabilities reported by each machine (service/nodes.ts).
+  reportedIsolation?: (machineId: string) => NodeIsolationCapabilities | null;
+  // Optional adapter isolation override (primarily for tests verifying isolated native execution).
+  adapterIsolationFor?: (executor: string) => ExecutorIsolationCapability | null | undefined;
+  // Optional override to construct the frozen ExecutionRequestSnapshot for a queued message.
+  executionRequestFor?: (
+    message: MessageRow,
+    ctx: { origin: RequestOrigin; sessionOrigin: RequestOrigin | null; machineId?: string | null },
+  ) => ExecutionRequestSnapshot;
+  now?: () => number;
   // How long a process may sit without a message before it exits (§3). Read at each turn's end.
   idleMs?: () => number;
   // How large a context may grow before it is rebuilt from the ledger (§3); 0 never. Read before
@@ -391,6 +415,8 @@ interface Driver {
   // A code directory a process could not be started in although it looked usable: later starts
   // use the empty directory until the project names another one or the Router is restarted.
   unusableDir?: string;
+  // Deduplicate `execution.suspended` audit rows while an external request waits for isolation.
+  suspendedIsolationKey?: string;
 }
 
 interface LocalSteerResult {
@@ -861,7 +887,15 @@ export function createSessionHost(options: SessionHostOptions) {
   }
   // The CLI keeps a conversation under the directory it ran in. A context from before the Router
   // had one of its own holds neither, and is left to the CLI: a resume it refuses is put back.
-  const heldDir = (context: ContextRow): { cwd?: unknown; code_dir?: unknown; executor?: unknown; login_generation?: unknown; privilege_domain?: unknown } => {
+  const heldDir = (context: ContextRow): {
+    cwd?: unknown;
+    code_dir?: unknown;
+    executor?: unknown;
+    login_generation?: unknown;
+    privilege_domain?: unknown;
+    execution_decision?: unknown;
+    execution_origin?: unknown;
+  } => {
     try {
       const held: unknown = JSON.parse(context.launch_json ?? '{}');
       if (held !== null && typeof held === 'object' && !Array.isArray(held)) return held;
@@ -883,10 +917,133 @@ export function createSessionHost(options: SessionHostOptions) {
     return currentDomain !== nextDomain;
   };
   // Per message: the project's setting against the one the context was started under.
+  // An external `host_typed_query_only` context deliberately pins `code_dir: null` (`emptyDir`)
+  // and must not rebuild against the project's local code directory while serving external reads.
   const codeDirChanged = (context: ContextRow, projectId: string): boolean => {
     const held = heldDir(context);
+    if (held.execution_decision === 'host_typed_query_only') return false;
     return held.code_dir !== undefined && held.code_dir !== routerSourceDir(projectId);
   };
+
+  function sessionOriginOfContext(context: ContextRow | undefined, nextOrigin: RequestOrigin): RequestOrigin | null {
+    if (!context) return null;
+    const held = heldDir(context);
+    const prevDomain = typeof held.privilege_domain === 'string' && held.privilege_domain.length > 0
+      ? held.privilege_domain
+      : 'trusted';
+    const nextDomain = nextOrigin === 'external' ? 'external' : 'trusted';
+    if (prevDomain === nextDomain) return null;
+    if (prevDomain === 'external') return 'external';
+    return held.execution_origin === 'internal' ? 'internal' : 'owner';
+  }
+
+  function authorizeNextMessage(
+    d: Driver,
+    message: MessageRow,
+    target: { executor: string; machineId?: string | null; machineUid?: string | null; reusingContext?: ContextRow },
+  ): { request: ExecutionRequestSnapshot; auth: ExecutionAuthorization } {
+    const origin: RequestOrigin = ledger.policy.resolveMessagePolicy(message).origin;
+    const sessionOrigin = sessionOriginOfContext(target.reusingContext, origin);
+    const raw = options.executionRequestFor
+      ? options.executionRequestFor(message, { origin, sessionOrigin, machineId: target.machineId ?? null })
+      : origin === 'external'
+        ? {
+            origin: 'external' as const,
+            sessionOrigin,
+            requestedCapabilities: ['read_query'] as const,
+            nativeReadonlyTools: false,
+            hasTypedQueryFallback: true,
+          }
+        : {
+            origin,
+            sessionOrigin,
+            requestedCapabilities: ['read_query', 'filesystem_read', 'filesystem_write', 'subprocess_write'] as const,
+            nativeReadonlyTools: false,
+            hasTypedQueryFallback: false,
+          };
+    const request = parseExecutionRequestSnapshot(raw);
+    const resolvedMachineId = target.machineId ?? ledger.hostMachine() ?? null;
+    const machine = resolvedMachineId ? ledger.getMachine(resolvedMachineId) : undefined;
+    const nodeId = machine?.nodeId ?? target.machineUid ?? resolvedMachineId ?? 'host';
+    const adapterIso = options.adapterIsolationFor
+      ? (options.adapterIsolationFor(target.executor) ?? null)
+      : (ADAPTERS[target.executor]?.isolation ?? null);
+    const auth = authorizeNodeExecution({
+      request,
+      nodeId,
+      capabilities: resolvedMachineId ? (options.reportedIsolation?.(resolvedMachineId) ?? null) : null,
+      trust: machine?.externalIsolationTrust ?? null,
+      adapterIsolation: adapterIso,
+      now: options.now,
+    });
+    return { request, auth };
+  }
+
+  function settleDeniedMessage(d: Driver, auth: ExecutionAuthorization): void {
+    const segment = ledger.ensureSegment(d.projectId, d.leadId);
+    const taken = ledger.takeNextTurn(d.projectId, segment.id, d.leadId);
+    if (!taken) return;
+    d.suspendedIsolationKey = undefined;
+    const why = `执行隔离拒绝（${auth.reasons.join(', ') || 'EXTERNAL_ISOLATION_DENIED'}）`;
+    let askReply: MessageRow | null = null;
+    const outRow = ledger.transaction(() => {
+      ledger.noteAction('execution.denied', { actor: 'session_host', messageId: taken.message.id }, {}, {
+        project_id: d.projectId,
+        origin: auth.origin,
+        decision: auth.decision,
+        reasons: [...auth.reasons],
+      });
+      const written = ledger.writeOutbound({
+        channel: replyChannel(taken.message),
+        thread: taken.message.thread,
+        text: why,
+        final: true,
+        replyTo: taken.message.id,
+      });
+      ledger.finishMessage(taken.message.id, 'processed');
+      for (const each of taken.attached) ledger.finishMessage(each.id, 'processed');
+      if (taken.message.channel === PROJECT_MESSAGE_CHANNEL) {
+        askReply = ledger.settleProjectMessageReply(taken.message, {
+          status: 'processed',
+          replyText: why,
+          replyMessageId: written.id,
+        });
+      }
+      options.notify?.finalReply(taken.message, written, { turnMessageId: taken.message.id });
+      for (const each of taken.attached) options.notify?.finalReply(each, written, { supplementRun: false, turnMessageId: taken.message.id });
+      return written;
+    });
+    publish('message', outRow);
+    publish('message', ledger.getMessage(taken.message.id));
+    for (const each of taken.attached) publish('message', ledger.getMessage(each.id));
+    if (askReply) {
+      publish('message', askReply);
+      kick();
+    }
+    observe((observer) => observer.onTurnEnd(taken.message.id, 'processed', true));
+    for (const each of taken.attached) observe((observer) => observer.onTurnEnd(each.id, 'processed', false));
+    publish('changed', {});
+  }
+
+  function suspendUnisolatedScope(d: Driver, message: MessageRow, auth: ExecutionAuthorization): void {
+    const reasons = auth.reasons.length > 0 ? [...auth.reasons] : ['CAPABILITIES_UNSUPPORTED'];
+    const key = `${message.id}:${reasons.join(',')}`;
+    const notice = `外部请求隔离未就绪，已挂起未启动进程（${reasons.join(', ')}）`;
+    if (d.suspendedIsolationKey !== key) {
+      d.suspendedIsolationKey = key;
+      quietly('记录未隔离外部请求挂起', () => ledger.noteAction(
+        'execution.suspended',
+        { actor: 'session_host', messageId: message.id },
+        {},
+        { project_id: d.projectId, origin: auth.origin, decision: 'suspend_unisolated', reasons },
+      ));
+      log(`项目 ${d.projectId}${d.leadId ? `（分管 ${d.leadId}）` : ''} ${notice}`);
+    }
+    if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== notice) {
+      d.remoteNotice = { kind: 'offline', message: notice };
+      publish('changed', {});
+    }
+  }
   // At a start: the directory it would run in now against the one it ran in.
   const changedDir = (context: ContextRow, dir: string): boolean => {
     const held = heldDir(context).cwd;
@@ -1535,16 +1692,13 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     const knowledge = knowledgeOf(d.projectId, d.leadId);
     const resident = 'failed' in knowledge ? [] : knowledge.resident;
+    const executor = routerExecutorOf(spec.executor);
     if (context && (heldDir(context).executor ?? 'claude') !== (spec.executor ?? 'claude')) {
       closeContext(context, '换了执行器');
       context = undefined;
     }
     if (context && loginChanged(context, spec)) {
       closeContext(context, '换了登录');
-      context = undefined;
-    }
-    if (context && changedDir(ledger.getContext(context.id) ?? context, workDir.dir)) {
-      closeContext(context, WORKDIR_CHANGED);
       context = undefined;
     }
     if (context) {
@@ -1562,24 +1716,84 @@ export function createSessionHost(options: SessionHostOptions) {
       closeContext(context, '权限域切换，另建隔离上下文');
       context = undefined;
     }
+    // Wave 2E-6: authorize execution isolation before spawning any local Router/Lead process.
+    const nextMsg = ledger.peekNextMessage(d.projectId, d.leadId);
+    let executionDecision: ExecutionDecision = 'standard_trusted';
+    let executionOrigin: RequestOrigin = 'owner';
+    let fallbackReasons: readonly string[] = [];
+    let effectiveWorkDir = workDir;
+    if (nextMsg) {
+      const { request: execRequest, auth: execAuth } = authorizeNextMessage(d, nextMsg, {
+        executor,
+        reusingContext: context,
+      });
+      executionOrigin = execAuth.origin;
+      if (execAuth.decision === 'denied') {
+        settleDeniedMessage(d, execAuth);
+        return;
+      }
+      if (execAuth.decision === 'suspend_unisolated') {
+        suspendUnisolatedScope(d, nextMsg, execAuth);
+        return;
+      }
+      if (execAuth.decision === 'isolated_native_readonly') {
+        // Host local Router never spawns an ordinary unisolated process for `isolated_native_readonly`.
+        if (execRequest.hasTypedQueryFallback === true) {
+          executionDecision = 'host_typed_query_only';
+          fallbackReasons = ['CAPABILITIES_UNSUPPORTED'];
+          effectiveWorkDir = { dir: emptyDir, codeDir: null };
+        } else {
+          suspendUnisolatedScope(d, nextMsg, {
+            ...execAuth,
+            decision: 'suspend_unisolated',
+            reasons: ['CAPABILITIES_UNSUPPORTED'],
+            reason: 'CAPABILITIES_UNSUPPORTED',
+          });
+          return;
+        }
+      } else if (execAuth.decision === 'host_typed_query_only') {
+        executionDecision = 'host_typed_query_only';
+        fallbackReasons = execAuth.fallbackReasons;
+        // External typed-query turns never receive the project's local code directory.
+        effectiveWorkDir = { dir: emptyDir, codeDir: null };
+      } else {
+        executionDecision = 'standard_trusted';
+      }
+      d.suspendedIsolationKey = undefined;
+    }
+    if (context && changedDir(ledger.getContext(context.id) ?? context, effectiveWorkDir.dir)) {
+      closeContext(context, WORKDIR_CHANGED);
+      context = undefined;
+    }
     if (context) {
       d.sentCatalog = undefined;
-      await launch(d, context, true, spec, workDir.dir);
+      await launch(d, context, true, spec, effectiveWorkDir.dir);
       return;
     }
     d.materialDue = true;
     d.sentCatalog = undefined;
     const marker = randomUUID();
     const { credentialRef } = spec;
-    const executor = routerExecutorOf(spec.executor);
     const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
     const opened = ledger.openContext({
       projectId: d.projectId, segmentId: segment.id, marker, leadId: d.leadId,
       loginId: loginOf(spec), loginName: spec.accountName ?? (spec.account ? undefined : `${hostname()}/${executor}`), ...(credentialRef ? { credentialRef } : {}),
-      launch: { executor, claude: spec.claude, ...(spec.tier ? { tier: { kind: 'content' } } : {}), machine_inputs: routerInputs(spec.tier, executor), cwd: workDir.dir, code_dir: workDir.codeDir, login_generation: spec.loginGeneration, privilege_domain: privilegeDomain },
+      launch: {
+        executor,
+        claude: spec.claude,
+        ...(spec.tier ? { tier: { kind: 'content' } } : {}),
+        machine_inputs: routerInputs(spec.tier, executor),
+        cwd: effectiveWorkDir.dir,
+        code_dir: effectiveWorkDir.codeDir,
+        login_generation: spec.loginGeneration,
+        privilege_domain: privilegeDomain,
+        execution_decision: executionDecision,
+        execution_origin: executionOrigin,
+        ...(fallbackReasons.length > 0 ? { fallback_reasons: [...fallbackReasons] } : {}),
+      },
       knowledge: resident,
     });
-    await launch(d, opened, false, spec, workDir.dir);
+    await launch(d, opened, false, spec, effectiveWorkDir.dir);
   }
 
   // Polled: nothing announces that a barrier is over. A stop ends the wait.
@@ -2272,6 +2486,27 @@ export function createSessionHost(options: SessionHostOptions) {
               context = undefined;
             }
           }
+          const nextRemoteMsg = ledger.peekNextMessage(d.projectId, d.leadId);
+          if (!nextRemoteMsg) return;
+          const { request: remoteExecRequest, auth: remoteExecAuth } = authorizeNextMessage(d, nextRemoteMsg, {
+            executor,
+            machineId: placement.machineId,
+            machineUid: placement.machineUid,
+            reusingContext: context,
+          });
+          if (remoteExecAuth.decision === 'denied') {
+            settleDeniedMessage(d, remoteExecAuth);
+            continue;
+          }
+          if (remoteExecAuth.decision === 'suspend_unisolated') {
+            suspendUnisolatedScope(d, nextRemoteMsg, remoteExecAuth);
+            return;
+          }
+          d.suspendedIsolationKey = undefined;
+          if (remoteExecAuth.decision === 'isolated_native_readonly' && context) {
+            closeContext(context, '外部隔离回合禁止复用原生会话');
+            context = undefined;
+          }
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
@@ -2294,6 +2529,9 @@ export function createSessionHost(options: SessionHostOptions) {
                 local_access: placement.localAccess,
                 login_generation: spec.loginGeneration ?? null,
                 privilege_domain: privilegeDomain,
+                execution_decision: remoteExecAuth.decision,
+                execution_origin: remoteExecAuth.origin,
+                ...(remoteExecAuth.fallbackReasons.length > 0 ? { fallback_reasons: [...remoteExecAuth.fallbackReasons] } : {}),
               },
               knowledge: resident,
             });
@@ -2378,6 +2616,9 @@ export function createSessionHost(options: SessionHostOptions) {
               inputText,
               spec,
               turnTimeoutMs: options.turnTimeoutMs(),
+              executionRequest: remoteExecRequest,
+              executionDecision: remoteExecAuth.decision,
+              isolatedLaunch: remoteExecAuth.launchSpec,
               onStatusUnknown: (unknown) => {
                 remoteTurn.statusUnknown = unknown;
                 publish('changed', {});
@@ -2642,6 +2883,32 @@ export function createSessionHost(options: SessionHostOptions) {
       if (rest > Date.now()) {
         scheduleRestWake(d, rest);
         return;
+      }
+      // Wave 2E-6: guard an already-running local process before handing it the next message.
+      const nextLocalMsg = ledger.peekNextMessage(d.projectId, d.leadId);
+      if (nextLocalMsg) {
+        const { request: localReq, auth: localAuth } = authorizeNextMessage(d, nextLocalMsg, {
+          executor: routerExecutorOf(d.proc.launch.executor),
+          reusingContext: d.proc.context,
+        });
+        if (localAuth.decision === 'denied') {
+          settleDeniedMessage(d, localAuth);
+          continue;
+        }
+        if (localAuth.decision === 'suspend_unisolated'
+          || (localAuth.decision === 'isolated_native_readonly' && localReq.hasTypedQueryFallback !== true)) {
+          suspendUnisolatedScope(d, nextLocalMsg, localAuth);
+          return;
+        }
+        if ((localAuth.decision === 'host_typed_query_only' || localAuth.decision === 'isolated_native_readonly')
+          && heldDir(d.proc.context).cwd !== emptyDir) {
+          const live = d.proc;
+          d.acceptingTools = false;
+          closeContext(live.context, '外部只读请求切回空目录隔离上下文');
+          await reap(live);
+          continue;
+        }
+        d.suspendedIsolationKey = undefined;
       }
       // Only into the segment this process's context belongs to: a message that would go to
       // another one waits for the context to be settled at the top of the loop.
