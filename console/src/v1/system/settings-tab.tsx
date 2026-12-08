@@ -57,7 +57,7 @@ export function SystemSettingsTab({section}: {section:'settings'|'security'}) {
       <div className="flex flex-wrap items-center gap-3">
         <input aria-label={t('v1b3.system.paramsTitle')} type="search" className="h-9 min-w-0 rounded border px-3" value={query}
           placeholder={t('v1b3.system.paramsSearchPlaceholder')} onChange={e => setQuery(e.target.value)} />
-        <span role="status">{t('w3b.system.paramCount', {count: settings.length})}</span>
+        {data ? <span role="status">{t('w3b.system.paramCount', {count: settings.length})}</span> : !error && <span role="status">{t('common.loading')}</span>}
         {query && <V1Button size="xs" onClick={() => setQuery('')}>{t('w3b.system.clearSearch')}</V1Button>}
         <label className="flex items-center gap-2"><input type="checkbox" checked={showKey} onChange={e => setShowKey(e.target.checked)} />{t('w3b.system.showKeys')}</label>
       </div>

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { NavLink, useParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { SystemChannelsTab } from './channels-tab.tsx';
 import { SystemHealthTab } from './health-tab.tsx';
 import { SystemSettingsTab } from './settings-tab.tsx';

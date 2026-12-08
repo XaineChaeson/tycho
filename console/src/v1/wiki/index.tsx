@@ -10,7 +10,7 @@ import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';

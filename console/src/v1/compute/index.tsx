@@ -9,7 +9,7 @@ import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { moveTabFocus } from '../primitives';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';

@@ -21,7 +21,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
@@ -40,6 +40,7 @@ import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, 
 import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
 import type { ProjectLeadBrief, ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { V1MobileNavContext, type V1MobileNavState } from './mobile-nav.tsx';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
@@ -92,22 +93,6 @@ function writeSidebarWidth(width: number): void {
   } catch {
     // Ignore storage refusal.
   }
-}
-
-export interface V1MobileNavState {
-  open: boolean;
-  openDrawer: () => void;
-  closeDrawer: () => void;
-}
-
-const V1MobileNavContext = createContext<V1MobileNavState>({
-  open: false,
-  openDrawer: () => {},
-  closeDrawer: () => {},
-});
-
-export function useV1MobileNav(): V1MobileNavState {
-  return useContext(V1MobileNavContext);
 }
 
 // Crisp monochrome Tycho astrolabe mark for v1 chrome (zero gradient/neon).
@@ -993,8 +978,4 @@ export function V1Shell() {
       </div>
     </V1MobileNavContext>
   );
-}
-
-export function MobileQuotaButton() {
-  return <AccountQuotaPopover compact className="shell:hidden" />;
 }

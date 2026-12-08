@@ -1,3 +1,4 @@
+import type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 import type { LoginTelemetry } from '@shared/usage.ts';
 import type { ImChannel, ImGroupTriggerMode, ImGroupBindingView as ImGroupBinding, DiscoveredImGroup } from '@shared/im.ts';
 import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
@@ -112,7 +113,7 @@ export interface Question {
 export type DecisionMode = CanonicalDecisionMode;
 
 export type LeadState = CanonicalLeadState;
-export type LeadPlacementMode = 'host' | 'machine';
+export type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
 export type LeadLocalAccess = 'readonly' | 'controller';
 export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
@@ -298,8 +299,6 @@ export interface TaskAssignment {
 
 export type AcceptanceHandoff = 'router_processing' | 'router_queued' | 'owner';
 
-export type ProjectLeadBrief = Pick<ProjectLead, 'id' | 'name' | 'state' | 'placement_mode' | 'active_tasks' | 'paused_at'>
-  & Partial<Pick<ProjectLead, 'open_decisions'>>;
 
 export interface Task extends TaskSourceView {
   id: string;

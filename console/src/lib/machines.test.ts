@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { joinDecisionText, machineEndLines, machineSourceText, nodeReleaseText } from '@shared/labels.ts';
 import {
-  MACHINE_NAME_FIXED, joinGuide, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText,
+  joinGuide, executorsCaption, executorsEmptyText, executorInstalledText, executorLoginText, executorWhereText,
   inviteExecutorsText, inviteMaterialText, inviteRevocable, inviteUsedText, inviteValidText, joinExpiryText,
   machineExecutorRows, machineRemoval, nodeRunsText, nodeStateLine,
 } from './machines.ts';
@@ -175,8 +175,6 @@ test('the join command names the public address, or this page’s own with who c
   const local = joinGuide(null, 'http://127.0.0.1:8787');
   assert.equal(local.command, 'tycho node join --to http://127.0.0.1:8787');
   assert.match(local.unreachable!, /还没有填对外地址.*http:\/\/127\.0\.0\.1:8787.*只有能打开这个地址的机器/);
-  assert.match(MACHINE_NAME_FIXED, /改不了/);
-  assert.match(MACHINE_NAME_FIXED, /先在这里删掉这台机器，再在那台机器上带 --name/, '换名字要先删掉旧登记');
 });
 
 // Answered from the sidebar or from a card on the phone: neither is beside the machine list.

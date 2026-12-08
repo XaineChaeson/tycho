@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils';
 import { isUncertainDelivery } from '../inbox/inbox-model.ts';
 import { V1Button, V1ResizeHandle } from '../primitives.tsx';
 import { quotaQuery } from '../queries.ts';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { executionView, ViewSwitch } from '../timeline/view-switch';
 import { DispatchGraph } from '../timeline/dispatch-graph';
 import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';

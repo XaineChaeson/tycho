@@ -41,7 +41,7 @@ import {
   V1SectionLabel,
   V1StatusGlyph,
 } from '../primitives.tsx';
-import { MobileQuotaButton, useV1MobileNav } from '../shell.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { DetailSurface } from '../task-detail-pane.tsx';
 import { InboxDecisionDetail } from './decision-detail.tsx';
 import { InboxDeliveryDetail } from './delivery-detail.tsx';

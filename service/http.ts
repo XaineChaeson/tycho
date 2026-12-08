@@ -141,6 +141,7 @@ import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.t
 import { protocolMismatchText, NODE_HOLD_HEADER, NODE_LEAD_TOOLS_PREFIX, NODE_PROTOCOL, NODE_RELEASE_PATH, NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_SHA256_HEADER, NODE_RELEASE_VERSION_HEADER, NODE_SKILLS_PACKAGE_PREFIX } from '../shared/node-protocol.ts';
 import type { NodeCredentialAnswer, NodeExecutorStatus, NodeFacts, NodeHandoverServiceResult, NodePollAnswer, NodeReleaseAnswer, NodeStartResult, NodeRunSummary, NodeSkillsManifest } from '../shared/node-protocol.ts';
 import { isHandoverEligibleSystemdNodeService } from '../shared/service-manager.ts';
+import { projectLeadBrief } from '../shared/project-lead.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import type { RemoteLeadTurns } from './remote-lead-turns.ts';
 import type { Models } from './models.ts';
@@ -2594,15 +2595,7 @@ export function createHttp(options: HttpOptions) {
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
       active_leads: projectLeads.filter((l) => l.state === 'active').length,
-      leads: projectLeads.map((l) => ({
-        id: l.id,
-        name: l.name,
-        state: l.state,
-        placement_mode: l.placement_mode,
-        active_tasks: l.active_tasks,
-        paused_at: l.paused_at,
-        open_decisions: l.open_decisions,
-      })),
+      leads: projectLeads.map(projectLeadBrief),
       // Where its code comes from, in order, the first being the default; and the sources still
       // waiting for the owner to pick the machine the migration could not name.
       sources: sources.sources,
