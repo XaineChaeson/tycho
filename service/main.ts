@@ -25,7 +25,7 @@ import { createRemoteLeadTurns, pickRemoteFallbackExecutor, type RemoteFallbackC
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
-import { latestMoment } from './pushes.ts';
+import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText, quotaUsedUp } from '../shared/labels.ts';
 import { slotForLogin } from '../shared/dispatch-slots.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
@@ -401,7 +401,17 @@ export async function startService(options: ServiceOptions) {
         remindMs: settings.get('push.remindMs'),
         remindMax: settings.get('push.remindMax'),
         resultWindowMs: settings.get('push.resultWindowMs'),
+        digestWindowMs: settings.get('push.digestWindowMs'),
+        quietHours: settings.get('push.quietHoursEnabled')
+          ? {
+              startMinute: parseClockMinute(settings.get('push.quietHoursStart')),
+              endMinute: parseClockMinute(settings.get('push.quietHoursEnd')),
+            }
+          : null,
+        utcOffsetMinutes: settings.get('push.quietHoursUtcOffsetMinutes'),
+        allowUrgentBypass: settings.get('push.quietHoursAllowUrgentBypass'),
       }),
+      ...(options.now ? { clock: options.now } : {}),
       triggerPolicy: () => ({
         graceMs: settings.get('triggers.graceMs'),
         minIntervalMs: settings.get('triggers.minIntervalMs'),
@@ -2249,7 +2259,7 @@ export async function startService(options: ServiceOptions) {
       // Degraded: every write here would fail the same way until recovery.
       if (recovering || stopping() || ledger.dispatchConditions().degraded) return;
       try {
-        const now = new Date();
+        const now = new Date(options.now ? options.now() : Date.now());
         ledger.pushTick(now);
         // A login whose token is expected to run out enters the owner's reminder window once
         // per credential (docs/design/native-login.md §2): scanned by this same timer, and

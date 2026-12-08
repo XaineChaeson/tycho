@@ -292,3 +292,27 @@ test('the daily brief counts an actively-reviewing ready task as running rather 
   assert.match(brief, /【试跑】.*在跑 1/);
   assert.doesNotMatch(brief, /等你/);
 });
+
+test('windowed results commit a notification_batch, support supplementing pending results outbox rows, and settle on markSent', (t) => {
+  const { f, policy, rows, texts, later } = setup(t);
+  readyWork(f);
+  const heldA = readyWork(f);
+  const heldB = readyWork(f);
+  f.ledger.pushTick(later(policy.resultWindowMs + 1));
+
+  const batches = f.ledger.notifications.listBatches({ recipientKey: `owner:project:${f.projectId}` });
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]!.status, 'committed');
+  assert.equal(batches[0]!.itemIds.length, 2);
+
+  // Router sentence arriving while the multi-item `results` outbox row is still pending (tries = 0) updates that item.
+  f.ledger.supplementResult(`work-ready:${heldB.run.id}`, '第二项成果的补充说明');
+  assert.match(texts('results')[0]!, /第二项成果的补充说明/);
+
+  // Settling the physical outbox row settles both the notification_batch and member push rows.
+  const resultsRow = rows('results')[0]!;
+  f.ledger.outbox.markSent(resultsRow.id);
+  assert.equal(f.ledger.notifications.getBatch(batches[0]!.batchKey)?.status, 'delivered');
+  assert.equal(f.ledger.notifications.findByDedupeKey(`work-ready:${heldA.run.id}`)?.status, 'delivered');
+  assert.equal(f.ledger.notifications.findByDedupeKey(`work-ready:${heldB.run.id}`)?.status, 'delivered');
+});

@@ -29,17 +29,20 @@ export function createOutboxSender(options: OutboxSenderOptions) {
   let lastError: string | undefined;
 
   async function deliver(row: OutboxRow, send: (row: OutboxRow) => Promise<void | string>): Promise<void> {
-    let failure: string | undefined;
-    let uncertain = false;
+    // Explicit discriminated settlement so a non-Error or empty-message throw can never be
+    // mistaken for a successful delivery, and no SQLite lock is ever held across `await send(row)`.
+    let outcome: 'sent' | 'failed' | 'unknown' = 'sent';
+    let failure = '';
     let note: void | string = undefined;
     try {
       note = await send(row);
     } catch (err) {
-      failure = (err as Error).message;
-      uncertain = err instanceof DeliveryUncertainError;
+      outcome = err instanceof DeliveryUncertainError ? 'unknown' : 'failed';
+      const raw = err instanceof Error ? err.message : String(err);
+      failure = raw.trim() !== '' ? raw : (err instanceof Error ? err.name : '发送失败');
     }
-    if (failure === undefined) outbox.markSent(row.id, typeof note === 'string' ? note : undefined);
-    else if (uncertain) outbox.markUncertain(row.id, failure);
+    if (outcome === 'sent') outbox.markSent(row.id, typeof note === 'string' ? note : undefined);
+    else if (outcome === 'unknown') outbox.markUncertain(row.id, failure);
     else outbox.markFailed(row.id, failure, { giveUpAfterMs: options.giveUpAfterMs(), firstDelayMs: options.retryFirstMs(), maxDelayMs: options.retryMaxMs() });
   }
 

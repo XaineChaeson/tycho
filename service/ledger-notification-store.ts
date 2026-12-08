@@ -35,11 +35,25 @@ import {
   type OutboxStore,
 } from './notification-routing.ts';
 
+export interface LegacyPushColumns {
+  readonly level?: string;
+  readonly kind?: string;
+  readonly state?: 'open' | 'sent' | 'closed';
+  readonly lastAt?: string | null;
+}
+
 export interface LedgerNotificationStoreOptions {
   // Optional explicit resolver for `push.project_id` (nullable FK to `project(id)`). When omitted,
   // a non-empty `project_id` string inside the JSON payload is persisted only when that project row
   // exists in `project`; otherwise `NULL` is stored.
   readonly resolveProjectId?: (record: OutboxNotificationRecord) => string | null;
+  // Optional projection onto legacy `push` columns (`level`, `kind`, `state`, `last_at`) so
+  // production `service/pushes.ts` can preserve reminder/result-window compatibility on routed rows
+  // without altering the v67 routing columns or default standalone store behavior.
+  readonly resolveLegacyColumns?: (
+    record: OutboxNotificationRecord,
+    existing: { readonly level: string; readonly kind: string; readonly lastAt: string | null } | null,
+  ) => LegacyPushColumns | undefined;
 }
 
 export interface DigestBatchFilter {
@@ -531,11 +545,14 @@ export function createLedgerNotificationStore(
       try {
         runAtomic(() => {
           const existingById = db.prepare(
-            'SELECT id, route_status, first_notification_id FROM push WHERE id = ?',
+            'SELECT id, route_status, first_notification_id, level, kind, last_at FROM push WHERE id = ?',
           ).get(validated.id) as unknown as {
             readonly id: string;
             readonly route_status: string | null;
             readonly first_notification_id: string | null;
+            readonly level: string;
+            readonly kind: string;
+            readonly last_at: string | null;
           } | undefined;
           if (existingById !== undefined && existingById.route_status === null) {
             throw new NotificationError(
@@ -575,7 +592,18 @@ export function createLedgerNotificationStore(
           }
 
           const projectId = resolveProjectId(record);
-          const legacyState = legacyStateOf(validated.status);
+          const legacyCols = options.resolveLegacyColumns?.(
+            record,
+            existingById === undefined
+              ? null
+              : { level: existingById.level, kind: existingById.kind, lastAt: existingById.last_at },
+          );
+          const legacyLevel = legacyCols?.level ?? validated.tier;
+          const legacyKind = legacyCols?.kind ?? validated.eventType;
+          const legacyState = legacyCols?.state ?? legacyStateOf(validated.status);
+          const legacyLastAt = legacyCols?.lastAt !== undefined
+            ? legacyCols.lastAt
+            : (existingById?.last_at ?? null);
 
           if (existingById !== undefined) {
             db.prepare(
@@ -587,6 +615,7 @@ export function createLedgerNotificationStore(
                    project_id = ?,
                    payload_json = ?,
                    state = ?,
+                   last_at = ?,
                    recipient_key = ?,
                    event_type = ?,
                    event_key = ?,
@@ -601,11 +630,12 @@ export function createLedgerNotificationStore(
             ).run(
               validated.createdAtIso,
               validated.dedupeKey,
-              validated.tier,
-              validated.eventType,
+              legacyLevel,
+              legacyKind,
               projectId,
               validated.payload,
               legacyState,
+              legacyLastAt,
               validated.recipientKey,
               validated.eventType,
               validated.eventKey,
@@ -624,16 +654,17 @@ export function createLedgerNotificationStore(
                  id, created_at, key, level, kind, project_id, payload_json, state, reminded, last_at,
                  recipient_key, event_type, event_key, delivery_tier, route_status, payload_hash,
                  batch_key, breaker_scope, breaker_epoch, first_notification_id
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             ).run(
               validated.id,
               validated.createdAtIso,
               validated.dedupeKey,
-              validated.tier,
-              validated.eventType,
+              legacyLevel,
+              legacyKind,
               projectId,
               validated.payload,
               legacyState,
+              legacyLastAt,
               validated.recipientKey,
               validated.eventType,
               validated.eventKey,
