@@ -489,3 +489,51 @@ test('撤销之后：401 说清楚原因，本机令牌清掉', async (t) => {
 });
 
 export { processes as fakeProcesses, machine as evidenceMachine };
+
+for (const platform of ['win32', 'darwin', 'linux'] as const) {
+  test(platform + ' reboot excludes the recycled PID and its new children from swap and stop', async t => {
+    const { beforeCurrentBoot } = await import('../node/hostprocess.ts');
+    const { busyRuns } = await import('../node/run-survey.ts');
+    const { releaseIdle } = await import('../node/follow.ts');
+    const boot = new Date(2026, 9, 18, 12).getTime();
+    const epoch = (ms: number) => platform === 'win32' ? String((BigInt(ms) + 11644473600000n) * 10000n)
+      : platform === 'linux' ? (ms < boot ? 'ab' : 'cd').repeat(4) + '-1111-2222-3333-123456789abc:101'
+      : ms < boot ? 'Sun Oct 18 11:58:00 2026' : 'Sun Oct 18 12:02:00 2026';
+    const m = machine(t), box = m.box();
+    takeGate(box);
+    const procs = Object.assign(processes({alive: true, tree: [4242, 9999]}), {
+      beforeBoot: (at: string) => beforeCurrentBoot(platform, at, boot, 'cdcdcdcd-1111-2222-3333-123456789abc'),
+    });
+    const idle = async () => releaseIdle({runs: await busyRuns(m.dataDir, procs), commands: 0, signIns: 0});
+    for (const write of [writeWatchEvidence, writeWorkerEvidence]) write(box, 4242, epoch(boot - 120000));
+    assert.equal(await idle(), true);
+    const { client } = m.client(procs);
+    assert.deepEqual(await client.execute({id: 's', kind: 'stop', run_dir: RELATIVE}), {alive: false});
+    assert.deepEqual(procs.ended, []);
+    writeWorkerEvidence(box, 4242, epoch(boot + 120000));
+    assert.equal(await idle(), false);
+  });
+}
+
+test('only a Host-confirmed stopped, exited round with no local process evidence may finish cleanup', async t => {
+  const m = machine(t), box = m.box();
+  takeGate(box); requestStop(box); writeExit(box, 0);
+  mkdirSync(join(box.runDir, 'snapshot'));
+  const {client} = m.client(processes({tree: []}));
+  const drop = () => client.execute({kind: 'drop_run', id: 'drop', run_dir: RELATIVE});
+  await assert.rejects(drop);
+  const stop = {kind: 'stop', id: 'stop', run_dir: RELATIVE, ledger_ended: true} as const;
+  assert.deepEqual(await client.execute(stop), {alive: false});
+  await drop();
+  assert.equal(existsSync(join(box.runDir, 'snapshot')), false);
+});
+
+test('Windows boot-time margin is strict and opaque identity strings never bypass inspection', async () => {
+  const {beforeCurrentBoot} = await import('../node/hostprocess.ts');
+  const boot = Date.UTC(2026, 0, 1);
+  const filetime = (ms: number) => String((BigInt(ms) + 11644473600000n) * 10000n);
+  assert.equal(beforeCurrentBoot('win32', filetime(boot - 60001), boot), true);
+  assert.equal(beforeCurrentBoot('win32', filetime(boot - 60000), boot), false);
+  assert.equal(beforeCurrentBoot('win32', 'broken', boot), false);
+  assert.equal(beforeCurrentBoot('linux', ':123', boot), false);
+});

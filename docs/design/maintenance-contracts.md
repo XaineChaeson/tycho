@@ -60,7 +60,7 @@
 
 ## 派发与受理
 
-- **任务与派发**（[派发档位与跨模型独立复核](roles-and-tiers.md)）。按目标选机和选池。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。派发只认唯一的 `light`/`standard` `P1`/`P2`/停用矩阵：`prefer_executor` 与 `preset` 都只是这张矩阵里的软偏好——`prefer_executor` 仅在当前胜出的活跃槽位内先试匹配的候选登录，挑不出就静默退回常规挑选，绝不越级、绝不绕过停用与阈值；`preset` 按设置项 `dispatch.presets`（默认空、无内置预设）展开 tier 与偏好执行器，显式字段覆盖预设。任务档位存 `task.tier`，执行器软偏好存既有 `task.prefer`。控制台消息的预设在消息入账事务中展开。建普通任务按同项目、同分管的消息批次逐字段采用最后一次明确的选择，缺项沿用工具调用值，显式 `prefer_executor: null` 清空偏好。复核、合入各自选派发资源。登录候选、槽键和额度占用由 `service/pick.ts` 与账本提供，诊断与实际派发共用派发器的只读选择。项目 MCP 仅投影获准登录及对应的槽键，`active_runs` 沿用全局口径。
+- **任务与派发**（[派发档位与跨模型独立复核](roles-and-tiers.md)）。按目标选机和选池。常规修复由原 Worker 核实边界与接口。可逆决策自主推进，独立复核默认关闭，开启时按绑定产物排除作者执行器；项目 grants 和主人拍板决定验收与外部副作用。派发只认唯一的 `light`/`standard` `P1`/`P2`/停用矩阵：`prefer_executor` 与 `preset` 都只是这张矩阵里的软偏好——`prefer_executor` 在当前档位内依次从 P1、P2 匹配健康且低于额度阈值的登录，挑不出就退回常规顺序，始终排除停用项；`preset` 按设置项 `dispatch.presets`（默认空、无内置预设）展开 tier 与偏好执行器，显式字段覆盖预设。任务档位存 `task.tier`，执行器软偏好存既有 `task.prefer`。控制台消息的预设在消息入账事务中展开。建普通任务按同项目、同分管的消息批次逐字段采用最后一次明确的选择，缺项沿用工具调用值，显式 `prefer_executor: null` 清空偏好。复核、合入各自选派发资源。登录候选、槽键和额度占用由 `service/pick.ts` 与账本提供，诊断与实际派发共用派发器的只读选择。项目 MCP 仅展示获准登录及对应的启用槽键，完整回显账本的停用清单，`active_runs` 沿用全局口径。
 
 - **同一主机的项目用 `message_project` 直接互通**（[项目会话](project-sessions.md)）。Host 从账本入站批次盖章，优先级 `external > owner > internal`，传递时继承来源。外部来件在 MCP 层只放行只读查询与 `ask_user`。主人和内部触发的来件按收件项目授权处理。回合终态只经 `settleProjectMessageReply` 在原事务写回发起方。旧未决 `deliver_project_message` 确认卡由 `v66 → v67` 迁移在单事务内一次性关闭并记 `approval.close`（零外投），不再每次启动扫描；已答卡与历史记录仍供查阅。
 

@@ -70,6 +70,14 @@ export function generateReference(site, env) {
       '', en ? '| Tool | Scope | Action | Required arguments |' : '| 工具 | 作用域 | 操作类型 | 必填参数 |', '| --- | --- | --- | --- |',
       ...project.map(t => '| <span id="' + t.name + '"></span>`' + t.name + '` | `' + t.scope + '` | `' +
         t.actionKind + '` | ' + (t.required.map(key => '`' + key + '`').join(', ') || '—') + ' |'),
+      '', en ? '## Prefer an executor' : '## 优先使用指定执行器', '',
+      en ? 'Set `prefer_executor` on `create_task` or `update_task` to try healthy matching logins below the quota threshold in P1, then P2, within the selected tier. If neither slot has a match, normal P1 then P2 selection applies. Disabled entries stay excluded. When proposing changes to enabled slots, carry over the full `off` list from `get_dispatch_policy`.' :
+        '在 `create_task` 或 `update_task` 中填写 `prefer_executor`，依次从本档 P1、P2 寻找可用且低于额度阈值的匹配登录。两个槽都没有匹配时，按常规 P1、P2 顺序派发。停用项始终排除。提议调整启用顺序时，请保留 `get_dispatch_policy` 返回的完整 `off` 清单。',
+      '', en ? '## Change the machines a project can use' : '## 调整项目可以使用的机器', '',
+      en ? 'Call `propose_config_change` with `kind="project_machines"`, the name of a connected permanent machine in `machine_id`, `action="add"` or `action="remove"`, and a `reason`. This changes the current project’s list. Removing the last entry allows any eligible permanent machine.' :
+        '调用 `propose_config_change`，传入 `kind="project_machines"`、已连接的常驻机器名 `machine_id`、操作 `action="add"` 或 `action="remove"`，并用 `reason` 说明原因。提案调整当前项目的机器清单。移出最后一台会恢复为“不限常驻机器”。', '',
+      en ? 'Even with automatic tuning enabled, the owner must review the before and after lists on the proposal card and approve the change. Approval checks that the same machine registration is still online. The owner can revert the change while the project list and machine registration still match.' :
+        '即使开启自动调优，也要由主人在提案卡核对调整前后的范围，点击「批准生效」。批准时会再次核对原登记的机器是否在线。项目清单和机器登记仍匹配时，主人可以回滚。',
     ]);
     page('cli', en ? 'Host and node commands' : '主机与节点命令', [
       en ? 'Use the host commands to open the console or check service status. Use node commands on the machine that will run the work. The following blocks reproduce the native Chinese help output.' :
@@ -77,6 +85,10 @@ export function generateReference(site, env) {
       '<span id="step-env"></span>', '',
       en ? 'Exit codes: 0 completed, 1 runtime error, 2 invalid usage. TYCHO_DATA selects the data directory and TYCHO_PREFIX the program directory.' :
         '退出码 0 表示完成，1 表示运行出错，2 表示用法错误。TYCHO_DATA 指定数据目录，TYCHO_PREFIX 指定程序目录。',
+      '', en ? '## Read the Windows node log' : '## 读取 Windows 节点日志', '',
+      en ? 'The scheduled node task writes `node.log` in the data directory. New and rotated logs start with a UTF-8 byte order mark so Windows PowerShell 5.1 recognizes Chinese text. To read an existing UTF-8 log, run this command from the data directory.' :
+        'Windows 计划任务把节点日志写入数据目录的 `node.log`。新建和轮转后的日志带 UTF-8 编码标记，Windows PowerShell 5.1 可以识别中文。在数据目录运行以下命令也能按 UTF-8 读取已有日志。',
+      '', '```powershell', 'Get-Content -Encoding UTF8 .\\node.log', '```',
       ...helps.flatMap((help, i) => ['', '<span id="step-' + (i ? 'node' : 'host') + '"></span>', '', '## `tycho ' + (i ? 'node help' : 'help') + '`', '', '```text', help, '```']),
     ]);
   }

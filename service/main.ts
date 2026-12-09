@@ -854,9 +854,8 @@ export async function startService(options: ServiceOptions) {
     let kickRouterAfterProposal: (() => void) | undefined;
     let publishConfigChange: (() => void) | undefined;
     const configProposals = createConfigProposals({
-      ledger,
-      settings,
-      logins,
+      ledger, settings, logins,
+      connected: nodes.connected,
       onChanged: () => publishConfigChange?.(),
       onRouterChanged: () => kickRouterAfterProposal?.(),
     });

@@ -149,7 +149,7 @@ export interface RemoteHost {
   start(request: StartRequest): Promise<StartedRound>;
   // Revoke the start, take the gate, end the round's own processes. Throws Unreachable
   // when the machine cannot say that nothing is left, which proves nothing either way.
-  stop(runDir: string): Promise<void>;
+  stop(runDir: string, ledgerEnded?: true): Promise<void>;
   state(runDir: string): Promise<RemoteState>;
   list(options: { aliveOnly: boolean }): Promise<RunOnMachine[]>;
   readRange(path: string, offset: number, options?: { fileLimitBytes: number }): Promise<Range>;

@@ -135,7 +135,7 @@ test('机器自己的登录给的是它的读数、读到的时刻和上次没�
   failed.f.ledger.noteQuota(failed.claudeLogin, [WEEKLY], AT);
   const after = await failed.of('claude');
   assert.deepEqual(after.status.usage.map(({ window, used, at }) => [window, used, at]), [[WEEKLY.window, 0.78, AT]], '旧的数字留着');
-  assert.deepEqual(after.read, { available: true, reading: false, tried_at: LATER, failure: 'claude 的回答读不出来' });
+  assert.deepEqual(after.read, { available: true, reading: false, tried_at: LATER, failure: 'h1：claude 的回答读不出来' });
   // Nothing read yet: the login can be asked, and says there is no reading yet.
   const none = await page(t, { report: said() });
   assert.deepEqual((await none.of('claude')).read, { available: true, reading: false, tried_at: null, failure: null });

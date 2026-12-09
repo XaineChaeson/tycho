@@ -1,14 +1,4 @@
-// Guards against the soft executor preference (docs/design/roles-and-tiers.md) turning into a
-// pin: the slot that wins is still decided by the one `light`/`standard` P1/P2/off matrix and
-// its P1 -> P2 failover, and the preference only chooses inside that winning slot. A Task that
-// asks for an executor which is resting, at its ceiling, past the low-quota threshold, in a
-// stopped slot or without a machine must fall back to the rest of the slot in silence rather
-// than wait; a preference must never pull a P2 executor ahead of a healthy P1, must never beat a
-// `login_id` pin, and — since a round the pick would place elsewhere is not a session worth
-// keeping — it breaks a resumed session's affinity exactly when that pick would take the
-// preferred executor (and leaves the session alone when it would not); an unknown historical
-// `task.prefer` value must be ignored rather than refused. And against the Router's arguments
-// being a second storage: `create_task`/`update_task` take `prefer_executor` into `task.prefer`.
+// Guards cross-slot executor preferences, eligibility, hard pins, session affinity and MCP persistence.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -46,10 +36,12 @@ test('the executor a Task prefers wins inside the slot that already won, load or
   assert.equal(pick(linear, { preferExecutor: 'codex' }), 'b');
 });
 
-test('a preference below the winning slot never jumps ahead of it', () => {
-  const p1ThenP2 = [of('a', { executor: 'claude', usage: 0.2, slot: 1 }), of('b', { executor: 'codex', usage: 0.01, slot: 2 })];
-  assert.equal(pick(p1ThenP2, { preferExecutor: 'codex' }), 'a', 'P1 还有健康候选，P2 的偏好不越级');
-  // Only once P1 has nothing left does the preferred P2 login come up, ahead of its peers.
+test('healthy preferred logins are tried across enabled slots in P1 then P2 order', () => {
+  const slots = [of('text', { executor: 'dsh', slot: 1 }), of('image', { executor: 'gemini', slot: 2 })];
+  assert.equal(pick(slots), 'text');
+  assert.equal(pick(slots, { preferExecutor: 'gemini' }), 'image');
+  assert.equal(pick([...slots, of('first', { executor: 'gemini', slot: 1 })], { preferExecutor: 'gemini' }), 'first');
+  assert.equal(pick([slots[0]!, { ...slots[1]!, usage: 0.95 }], { preferExecutor: 'gemini' }), 'text');
   const p1Gone = [
     of('a', { executor: 'claude', maxRuns: 0, slot: 1 }),
     of('b', { executor: 'codex', usage: 0.01, slot: 2 }),
@@ -164,12 +156,12 @@ test('the preferred executor is picked inside the winning slot even with more Ru
   assert.equal(f.ledger.getTask(busy).state, 'running');
 });
 
-test('a preference that sits in P2 does not jump a healthy P1', async (t) => {
+test('a preference that sits in P2 wins over a healthy P1', async (t) => {
   const { f, dispatcher, slots, make } = setup(t);
   slots([A.id], [B.id]);
   const task = make({ executor: 'codex' });
   await dispatcher.tick();
-  assert.equal(f.ledger.listRuns(task)[0]!.login_id, A.id, 'P2 里的偏好不能越级抢 P1');
+  assert.equal(f.ledger.listRuns(task)[0]!.login_id, B.id, 'P2 有可用的偏好执行器');
 });
 
 // Each case is its own round: a resting, capped, stopped or machineless preferred login must
@@ -237,7 +229,7 @@ test('a preference nothing in the pool can honour keeps the resumed session', as
   assert.equal(first.login_id, A.id);
   f.ledger.markRunRunning(first.id);
   f.ledger.settleRun(first.id, 0, DONE, { sessionRef: 'claude-thread-9' });
-  // dsh (C) has an account but no slot: the regular pick would still take A, so the session stands.
+  slots([A.id, B.id], [], [C.id]);
   f.ledger.updateTask(resumed, { prefer: { executor: 'dsh' } }, USER);
   f.ledger.continueTask(resumed, '接着刚刚的改', undefined, USER);
   await dispatcher.tick();

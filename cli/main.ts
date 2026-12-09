@@ -1,7 +1,7 @@
 // The `tycho` command. Exit codes: 0 done, 2 the command line was wrong, 1 anything else.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, fstatSync, mkdirSync, openSync, realpathSync, renameSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dataDirOf, lockFile } from '../service/config.ts';
 import { InputError } from '../service/errors.ts';
@@ -31,8 +31,7 @@ import { HELP as CONFIG_HELP, configCommand } from './config.ts';
 import { wikiCommand, WIKI_HELP } from './wiki.ts';
 import { realSystem } from './system.ts';
 
-// One file is kept beside the live one.
-const LOG_ROTATE_BYTES = 10 * 1024 * 1024;
+import { logWriter } from './log-writer.ts';
 const MAX_PORT = 65_535;
 
 const HELP = `tycho：个人工作流编排服务
@@ -200,47 +199,6 @@ async function announce(cli: Cli, dataDir: string, running: Running, how: Announ
     cli.err(`没取到登录链接：${(err as Error).message}`);
     return false;
   }
-}
-
-// Written by this process, so the file can be turned over while the service runs. Nothing
-// here may take the service down: a log that cannot be written or rotated is output
-// lost, no more.
-function logWriter(file: string): { write(chunk: Buffer): void; close(): void } {
-  mkdirSync(dirname(file), { recursive: true });
-  let fd: number | undefined;
-  let size = 0;
-  const open = (): void => {
-    fd = openSync(file, 'a');
-    size = fstatSync(fd).size;
-  };
-  const close = (): void => {
-    if (fd !== undefined) closeSync(fd);
-    fd = undefined;
-  };
-  open();
-  return {
-    write(chunk) {
-      try {
-        if (fd === undefined) open();
-        if (size > LOG_ROTATE_BYTES) {
-          close();
-          try {
-            renameSync(file, `${file}.1`);
-          } catch {
-            // The same file goes on being written.
-          }
-          open();
-          // A rotation that failed is tried again a whole file later, not on every line.
-          if (size > LOG_ROTATE_BYTES) size = 0;
-        }
-        writeSync(fd!, chunk);
-        size += chunk.length;
-      } catch {
-        // See above.
-      }
-    },
-    close,
-  };
 }
 
 // Under the autostart on Windows nobody types into the console: a Ctrl+C or Ctrl+Break on it
@@ -718,7 +676,7 @@ async function node(cli: Cli, args: string[]): Promise<number> {
   // what the subcommand prints and what this command itself reports on the way out go
   // there: a client that never started is exactly what that file is read for.
   const { log, args: rest } = takeLog(args);
-  const logger = typeof log === 'string' ? logWriter(log) : null;
+  const logger = typeof log === 'string' ? logWriter(log, cli.system.platform === 'win32') : null;
   const out = cli.out;
   const err = cli.err;
   if (logger !== null) {

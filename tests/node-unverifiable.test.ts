@@ -19,7 +19,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createClient, identityOf, readToken, writeToken } from '../node/client.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
-import { boxOf, stopRequested } from '../node/runbox.ts';
+import { boxOf, stopRequested, takeGate, requestStop, writeExit } from '../node/runbox.ts';
 import { createNodeChannel } from '../runner/node-channel.ts';
 import type { NodeChannelOptions } from '../runner/node-channel.ts';
 import { createRunner } from '../runner/runner.ts';
@@ -84,7 +84,7 @@ function world(t: TestContext) {
     log: (line) => logged.push(line),
   });
   return {
-    f, runner, sent, logged,
+    f, runner, sent, logged, dataDir, client,
     advance(ms: number): void {
       clock += ms;
     },
@@ -136,4 +136,19 @@ test('重连清扫：账本里已结束、机器上说不清的轮次也会收�
   assert.ok(w.sent.includes('list'), '清扫先问了机器上的轮次');
   assert.equal(stopRequested(box), true, '清扫的停止送到了这一轮');
   assert.ok(w.logged.some((line) => line.includes(run.id)), `说不清的结果记了一笔：${w.logged.join(' | ')}`);
+});
+
+test('Host sweep confirms a stopped exit only after settlement on the matching machine registration', async t => {
+  const w = world(t);
+  const {run} = w.f.runningRun();
+  const box = boxOf(w.dataDir, `tasks/${run.task_id}/runs/${run.id}`);
+  takeGate(box); requestStop(box); writeExit(box,0);
+  const drop = () => w.client.execute({id:'drop',kind:'drop_run',run_dir:box.relative});
+  await w.runner.sweep();
+  await assert.rejects(drop);
+  w.f.ledger.settleRun(run.id, null, null, {kind:'lost'});
+  w.advance(120000);
+  w.runner.machineBack('h1');
+  await w.runner.sweep();
+  await drop();
 });

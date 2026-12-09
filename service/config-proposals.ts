@@ -50,7 +50,39 @@ export type ConfigProposalChange =
   | { kind: 'global_dispatch_slots'; tier: TierId; slots: TierDispatchSlots }
   | { kind: 'project_dispatch_slots'; project_id: string; tier: TierId; slots: TierDispatchSlots | null }
   | { kind: 'project_router'; project_id: string; account: string | null; tier: TierId | null }
+  | { kind: 'project_machines'; project_id: string; action: 'add' | 'remove'; machine_id: string; machine_uid?: string }
   | { kind: 'login_max_runs'; login_id: string; max_runs: number | null };
+
+export function proposalChangeFromArgs(args: Record<string, unknown>, projectId: string): ConfigProposalChange {
+  const kind = String(args.kind);
+  let change: ConfigProposalChange;
+  if (kind === 'global_setting') {
+    change = { kind: 'global_setting', key: String(args.key ?? '') as never, value: args.value as never };
+  } else if (kind === 'global_dispatch_slots') {
+    change = { kind: 'global_dispatch_slots', tier: String(args.tier ?? '') as never, slots: args.slots as never };
+  } else if (kind === 'project_dispatch_slots') {
+    change = { kind: 'project_dispatch_slots', project_id: projectId, tier: String(args.tier ?? '') as never, slots: (args.slots ?? null) as never };
+  } else if (kind === 'project_machines') {
+    if (args.action !== 'add' && args.action !== 'remove') throw new InputError('机器变更需要指定 add 或 remove');
+    change = { kind, project_id: projectId, machine_id: String(args.machine_id ?? ''), action: args.action };
+  } else if (kind === 'project_router') {
+    change = {
+      kind: 'project_router',
+      project_id: projectId,
+      account: args.account === undefined ? null : (args.account as string | null),
+      tier: args.tier === undefined ? null : (args.tier as never),
+    };
+  } else if (kind === 'login_max_runs') {
+    change = {
+      kind: 'login_max_runs',
+      login_id: String(args.login_id ?? ''),
+      max_runs: args.max_runs === undefined ? null : (args.max_runs as number | null),
+    };
+  } else {
+    throw new InputError(`不支持的配置变更类型：${kind}`);
+  }
+  return change;
+}
 
 export interface ConfigProposalRecord {
   id: string;
@@ -87,9 +119,11 @@ export interface ConfigProposalsOptions {
     | 'setLoginMaxRuns'
     | 'noteAction'
     | 'dispatchConfigVersion'
+    | 'transaction' | 'getMachine' | 'projectMachines' | 'setProjectMachines'
   >;
   settings: Pick<Settings, 'get' | 'set'>;
   logins: Pick<LoginStore, 'get' | 'list'>;
+  connected: (id: string) => boolean;
   onChanged?: () => void;
   onRouterChanged?: () => void;
   now?: () => number;
@@ -144,6 +178,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
   const nowIso = (): string => new Date(now()).toISOString();
 
   function versionOf(change: ConfigProposalChange): string | undefined {
+    if (change.kind === 'project_machines') return ledger.getProject(change.project_id).machines_json;
     if (change.kind === "global_dispatch_slots") return ledger.dispatchConfigVersion(null);
     if (change.kind === "project_dispatch_slots" || change.kind === "project_router") return ledger.dispatchConfigVersion(change.project_id);
     return undefined;
@@ -240,6 +275,28 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
           afterText: formatSlots(normalized),
         };
       }
+      case 'project_machines': {
+        if (callerProjectId !== null && callerProjectId !== raw.project_id) throw new InputError('不能跨项目调整机器');
+        if (raw.action !== 'add' && raw.action !== 'remove') throw new InputError('机器变更需要指定 add 或 remove');
+        const machine = ledger.getMachine(raw.machine_id);
+        if (!machine || !machine.nodeId || machine.leftAt || machine.ephemeral || machine.scope || machine.poolId) {
+          throw new InputError('请选择已登记的常驻机器');
+        }
+        if (raw.machine_uid !== undefined && machine.uid !== raw.machine_uid) throw new ConfigConflict();
+        if (!options.connected(machine.id)) throw new InputError('机器当前未连接');
+        const project = ledger.getProject(raw.project_id);
+        const before = JSON.parse(project.machines_json) as string[];
+        const adding = raw.action === 'add';
+        if (before.includes(machine.uid) === adding) throw new InputError(adding ? '机器已在项目清单中' : '机器不在项目清单中');
+        const { machines, gone } = ledger.projectMachines(project.id);
+        const names = machines.map(m => m.name);
+        const display = (list: string[]) => [...list, ...(gone ? [`已注销 ${gone} 台`] : [])].join('、') || '不限常驻机器';
+        return {
+          change: { ...raw, machine_uid: machine.uid }, scope: 'project', projectId: project.id, projectName: project.name,
+          before: { machines: before }, summary: `${adding ? '加入' : '移出'}项目「${project.name}」的机器「${machine.id}」`,
+          beforeText: display(names), afterText: display(adding ? [...names, machine.id] : names.filter(name => name !== machine.id)),
+        };
+      }
       case 'project_router': {
         const projectId = raw.project_id || callerProjectId;
         if (!projectId) throw new InputError('缺少目标项目编号 project_id');
@@ -306,6 +363,12 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         ledger.setProjectDispatchSlots(change.project_id, { [change.tier]: change.slots }, ctx);
         break;
       }
+      case 'project_machines': {
+        const current = JSON.parse(ledger.getProject(change.project_id).machines_json) as string[];
+        const uid = change.machine_uid!;
+        ledger.setProjectMachines(change.project_id, change.action === 'add' ? [...current, uid] : current.filter(id => id !== uid), ctx, true);
+        break;
+      }
       case 'project_router': {
         ledger.setProjectRouter(change.project_id, change.account, change.tier, ctx);
         options.onRouterChanged?.();
@@ -333,6 +396,11 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       case 'project_dispatch_slots': {
         const prevSlots = (before.slots as TierDispatchSlots | null) ?? null;
         ledger.setProjectDispatchSlots(record.change.project_id, { [record.change.tier]: prevSlots }, ctx);
+        break;
+      }
+      case 'project_machines': {
+        if (ledger.getMachine(record.change.machine_id)?.uid !== record.change.machine_uid) throw new ConfigConflict();
+        ledger.setProjectMachines(record.change.project_id, before.machines as string[], ctx, true);
         break;
       }
       case 'project_router': {
@@ -371,7 +439,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       const validated = normalizeAndValidateChange(input.change, input.projectId);
       const all = loadAll();
       const version = versionOf(validated.change);
-      const autoApply = settings.get('config.agentAutoApply') === true;
+      const autoApply = validated.change.kind !== 'project_machines' && settings.get('config.agentAutoApply') === true;
 
       if (!autoApply) {
         const sig = JSON.stringify(validated.change);
@@ -425,24 +493,31 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       if (index === -1) throw new InputError(`找不到这个配置提案：${id}`);
       const target = all[index]!;
       if (target.status !== 'pending') throw new InputError(`提案 ${id} 当前状态为 ${target.status}，无法重复批准`);
-      const fresh = normalizeAndValidateChange(target.change, null);
-      const version = versionOf(target.change);
-      if (version !== undefined && (target.config_version === undefined ? JSON.stringify(target.before) !== JSON.stringify(fresh.before) : target.config_version !== version)) {
-        throw new ConfigConflict();
-      }
-      applyChange(fresh.change, ctx);
-      const updated: ConfigProposalRecord = {
-        ...target,
-        before: fresh.before,
-        before_text: fresh.beforeText,
-        status: 'applied',
-        applied_version: versionOf(target.change),
-        decided_at: nowIso(),
-        decided_by: ctx.actor,
-        decision_note: note?.trim() || null,
+      const decide = () => {
+        const fresh = normalizeAndValidateChange(target.change, null);
+        const version = versionOf(target.change);
+        if (version !== undefined && (target.config_version === undefined ? JSON.stringify(target.before) !== JSON.stringify(fresh.before) : target.config_version !== version)) {
+          throw new ConfigConflict();
+        }
+        applyChange(fresh.change, ctx);
+        const updated: ConfigProposalRecord = {
+          ...target,
+          before: fresh.before,
+          before_text: fresh.beforeText,
+          status: 'applied',
+          applied_version: versionOf(target.change),
+          decided_at: nowIso(),
+          decided_by: ctx.actor,
+          decision_note: note?.trim() || null,
+        };
+        all[index] = updated;
+        saveAll(all);
+        if (target.change.kind === 'project_machines') {
+          ledger.noteAction('config.proposal.approve', ctx, {}, { project_id: target.project_id, config_proposal_id: id, change: target.change, status: updated.status });
+        }
+        return updated;
       };
-      all[index] = updated;
-      saveAll(all);
+      const updated = target.change.kind === 'project_machines' ? ledger.transaction(decide) : decide();
       options.onChanged?.();
       return updated;
     },
@@ -474,17 +549,24 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
       if (target.status !== 'applied' && target.status !== 'auto_applied') {
         throw new InputError(`提案 ${id} 当前状态为 ${target.status}，只有已生效的变更可以回滚`);
       }
-      if (target.applied_version !== undefined && target.applied_version !== versionOf(target.change)) throw new ConfigConflict();
-      revertChange(target, ctx);
-      const updated: ConfigProposalRecord = {
-        ...target,
-        status: 'reverted',
-        decided_at: nowIso(),
-        decided_by: ctx.actor,
-        decision_note: '主人已一键回滚',
+      const decide = () => {
+        if (target.applied_version !== undefined && target.applied_version !== versionOf(target.change)) throw new ConfigConflict();
+        revertChange(target, ctx);
+        const updated: ConfigProposalRecord = {
+          ...target,
+          status: 'reverted',
+          decided_at: nowIso(),
+          decided_by: ctx.actor,
+          decision_note: '主人已一键回滚',
+        };
+        all[index] = updated;
+        saveAll(all);
+        if (target.change.kind === 'project_machines') {
+          ledger.noteAction('config.proposal.revert', ctx, {}, { project_id: target.project_id, config_proposal_id: id, change: target.change, status: updated.status });
+        }
+        return updated;
       };
-      all[index] = updated;
-      saveAll(all);
+      const updated = target.change.kind === 'project_machines' ? ledger.transaction(decide) : decide();
       options.onChanged?.();
       return updated;
     },
