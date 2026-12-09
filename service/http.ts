@@ -370,9 +370,9 @@ export interface HttpOptions {
   tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;
   auth: Auth;
   session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken' | 'retryMessage'>> & {
-    status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
-      resting_until?: string | null;
-      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean })[];
+    status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'error_detail' | 'projects'> & {
+      resting_until?: string | null; error_detail?: string | null;
+      projects: (Omit<ReturnType<SessionHost['status']>['projects'][number], 'resting_until' | 'lead_id' | 'offline_reason' | 'turn_started_at' | 'remote_status_unknown' | 'error_detail'> & { resting_until?: string | null; lead_id?: string | null; offline_reason?: string | null; turn_started_at?: string | null; remote_status_unknown?: boolean; error_detail?: string | null })[];
     };
   };
   stream: Stream;

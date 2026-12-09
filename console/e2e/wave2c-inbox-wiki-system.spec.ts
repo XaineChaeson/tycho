@@ -169,6 +169,58 @@ for (const [width, height] of VIEWPORTS) {
         // Pending selection must NOT offer a disabled "标为已阅" button.
         await expect(toolbar.getByRole('button', { name: '标为已阅' })).toHaveCount(0);
 
+        // P0-2: Bulk action bar is a dedicated flex footer below `.triage-scroll` (zero occlusion at top/mid/bottom scroll).
+        const queueScroll = queue.locator('.triage-scroll');
+        const scrollBox = await measure(queueScroll);
+        const toolbarBoxAny = await measure(toolbar);
+        expect(toolbarBoxAny.y, 'P0-2 bulk toolbar sits strictly below queue scroll viewport').toBeGreaterThanOrEqual(scrollBox.y + scrollBox.height - 1);
+
+        const maxQueueScroll = await queueScroll.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+        const scrollStops = maxQueueScroll > 0 ? [0, Math.round(maxQueueScroll / 2), maxQueueScroll] : [0];
+        for (const targetTop of scrollStops) {
+          await queueScroll.evaluate((el, y) => { el.scrollTop = y; }, targetTop);
+          const hitCheck = await queueScroll.evaluate((scrollEl) => {
+            const sr = scrollEl.getBoundingClientRect();
+            const actionsEl = document.querySelector('.triage-actions');
+            const stickyTop = [...scrollEl.querySelectorAll<HTMLElement>('.triage-group')]
+              .map((g) => g.getBoundingClientRect())
+              .filter((r) => r.top <= sr.top + 2 && r.bottom > sr.top)
+              .reduce((max, r) => Math.max(max, r.bottom), sr.top);
+            const rows = [...scrollEl.querySelectorAll<HTMLElement>('.triage-row')];
+            const hits: string[] = [];
+            let checkedRows = 0;
+            for (const row of rows) {
+              const cb = row.querySelector<HTMLElement>('input[type="checkbox"]');
+              const openBtn = row.querySelector<HTMLElement>('.triage-open');
+              const titleEl = openBtn?.querySelector<HTMLElement>('span') ?? openBtn;
+              if (!cb || !titleEl) continue;
+              const cbR = cb.getBoundingClientRect();
+              const tR = titleEl.getBoundingClientRect();
+              const cbY = cbR.top + cbR.height / 2;
+              const tY = tR.top + tR.height / 2;
+              const cbVisible = cbY >= stickyTop + 4 && cbY <= sr.bottom - 4;
+              const tVisible = tY >= stickyTop + 4 && tY <= sr.bottom - 4;
+              if (!cbVisible || !tVisible) continue;
+              checkedRows += 1;
+              const cbHit = document.elementFromPoint(cbR.left + cbR.width / 2, cbY);
+              const tHit = document.elementFromPoint(tR.left + Math.min(tR.width / 2, 80), tY);
+              if (!cbHit || !row.contains(cbHit) || actionsEl?.contains(cbHit)) {
+                hits.push(`checkbox occluded by ${cbHit?.tagName}.${cbHit?.className}`);
+              }
+              if (!tHit || !row.contains(tHit) || actionsEl?.contains(tHit)) {
+                hits.push(`title occluded by ${tHit?.tagName}.${tHit?.className}`);
+              }
+            }
+            return { checkedRows, hits };
+          });
+          expect(hitCheck.checkedRows, `P0-2 verified >= 1 visible row at scrollTop=${targetTop}`).toBeGreaterThan(0);
+          expect(hitCheck.hits, `P0-2 zero bulk-bar occlusion at scrollTop=${targetTop}`).toEqual([]);
+          if (width === 1920 && colorScheme === 'light' && targetTop === scrollStops[Math.min(1, scrollStops.length - 1)]) {
+            await capture(page, '03-inbox-bulk-no-occlusion-after.png');
+          }
+        }
+        await queueScroll.evaluate((el) => { el.scrollTop = 0; });
+
         if (width >= 1024) {
           const queueBox = await measure(queue);
           const toolbarBox = await measure(toolbar);
@@ -252,11 +304,23 @@ for (const [width, height] of VIEWPORTS) {
         if (width === 2560 && colorScheme === 'light') await capture(page, '2560-wiki-access-matrix-after.png');
         await assertCleanSurface(page, width, 'wiki-access');
 
-        // ---- 3. Wiki Patrol (G23 true 2-column at 1920 & 2560) ----
+        // ---- 3. Wiki Patrol (G23 true 2-column at 1920 & 2560 + P2-5 localized lint badges) ----
         await page.goto('/#/wiki?tab=patrol');
         const patrol = page.locator('[data-slot="v1-wiki-patrol"]');
         await expect(patrol.getByRole('heading', { name: '远端同步与推送' })).toBeVisible();
         await expect(patrol.getByText('巡检报告')).toBeVisible();
+        // P2-5: known lint issue enum codes must render localized Chinese labels while keeping raw code in title/data-lint-code.
+        const deprecatedBadge = patrol.locator('[data-lint-code="deprecated_without_replacement"]').first();
+        const brokenBadge = patrol.locator('[data-lint-code="broken_link"]').first();
+        const staleBadge = patrol.locator('[data-lint-code="stale_page"]').first();
+        await expect(deprecatedBadge).toHaveText('废弃未替换');
+        await expect(deprecatedBadge).toHaveAttribute('title', 'deprecated_without_replacement');
+        await expect(brokenBadge).toHaveText('失效链接');
+        await expect(brokenBadge).toHaveAttribute('title', 'broken_link');
+        await expect(staleBadge).toHaveText('待复核');
+        await expect(staleBadge).toHaveAttribute('title', 'stale_page');
+        const patrolText = await patrol.innerText();
+        expect(patrolText, 'P2-5 patrol must not render raw English enum codes').not.toMatch(/\b(?:deprecated_without_replacement|broken_link|stale_page|missing_frontmatter|disputed_page|guardrail_reconcile)\b/);
         if (width >= 1440) {
           const sec1 = await measure(patrol.locator('section').nth(0));
           const sec2 = await measure(patrol.locator('section').nth(1));
@@ -264,6 +328,7 @@ for (const [width, height] of VIEWPORTS) {
           expect(Math.abs(sec1.y - sec2.y), 'G23 Patrol columns align horizontally').toBeLessThanOrEqual(24);
         }
         if (width === 1920 && colorScheme === 'light') await capture(page, '1920-wiki-patrol-2col-after.png');
+        if (width === 1920 && colorScheme === 'dark') await capture(page, '05-wiki-patrol-localized-dark-after.png');
         await assertCleanSurface(page, width, 'wiki-patrol');
 
         // ---- 4. Wiki Audit Feed (bounded max-block-size diff + sticky left-0 line numbers) ----

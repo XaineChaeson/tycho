@@ -53,7 +53,7 @@ export interface DoctorInput {
   // The three below come from a running service. `launched` is what the Router process
   // was started with: when it is there, `claude` is about that one, and otherwise about
   // what the next start would take.
-  router?: { alive: boolean; error: string | null; launched?: RouterLaunch | null };
+  router?: { alive: boolean; error: string | null; error_detail?: string | null; launched?: RouterLaunch | null };
   listening?: { host: string; port: number; reverseProxyPort?: number };
   machines?: MachineFact[];
   // Logins that unfinished executions name and the ledger never held.
@@ -210,7 +210,7 @@ function projectLoginChecks(projects: DoctorInput['projectsWithoutLogins']): Doc
 function routerCheck(router: DoctorInput['router']): DoctorCheck {
   const base = { id: 'router', title: '负责人进程' };
   if (!router) return { ...base, level: 'warn', text: '服务没有在运行，查不了', fix: null };
-  if (router.error) return { ...base, level: 'fail', text: `负责人已停摆：${router.error}`, fix: setting('router.cli', '去设置里重启负责人') };
+  if (router.error) return { ...base, level: 'fail', text: `负责人已停摆：${router.error}${router.error_detail ? `（诊断：${router.error_detail}）` : ''}`, fix: setting('router.cli', '去设置里重启负责人') };
   if (router.alive) return { ...base, level: 'ok', text: '在运行', fix: null };
   // Each project's Router starts with its project's message and exits when idle
   // (docs/design/project-sessions.md §3): none running is the ordinary state.

@@ -1,6 +1,6 @@
 // Unified Config Proposal Diff Card (Before -> After structured diff) shared by
 // Inbox (`InboxOperationDetail`) and Compute Dispatch Slots (`slots-tab.tsx`).
-import { ArrowRight, Check, Globe, RotateCcw, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowRight, Check, Clock, Globe, RotateCcw, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import type { ConfigProposalRecord } from '@/lib/types';
@@ -30,7 +30,10 @@ function statusToneOf(status: ConfigProposalRecord['status']): ActionPillTone {
   }
 }
 
-function statusIconOf(status: ConfigProposalRecord['status']) {
+function statusIconOf(status: ConfigProposalRecord['status'], isSystemExpired: boolean) {
+  if (isSystemExpired) {
+    return <Clock className="size-3 flex-none" aria-hidden="true" />;
+  }
   if (status === 'applied' || status === 'auto_applied') {
     return <Check className="size-3 flex-none" aria-hidden="true" />;
   }
@@ -122,20 +125,43 @@ export function ConfigProposalCard({
   const copy = useActionCardCopy();
 
   const isPending = !historical && proposal.status === 'pending';
+  const isSystemExpired = proposal.status === 'rejected' && proposal.decided_by === 'system';
   const canRevert = Boolean(onRevert) && (proposal.status === 'applied' || proposal.status === 'auto_applied');
   const title = humanizeProposalSummary(proposal.summary);
   const reason = humanizeDisplayPath(proposal.reason);
   const scopeName = proposal.scope === 'global'
     ? t('set.proposals.scopeGlobal')
     : humanizeDisplayPath(proposal.project_name || copy('wave2e.card.scopeAgentFallback'));
-  const scopeNote = proposal.scope === 'global'
-    ? copy('wave2e.card.scopeGlobalNote')
-    : copy('wave2e.card.scopeAgentNote', { name: scopeName });
+  const scopeNote = (() => {
+    const isGlobal = proposal.scope === 'global';
+    if (isPending) {
+      return isGlobal ? copy('wave2e.card.scopeGlobalNote') : copy('wave2e.card.scopeAgentNote', { name: scopeName });
+    }
+    if (canRevert) {
+      return isGlobal ? copy('wave2e.card.scopeGlobalAppliedRevertNote') : copy('wave2e.card.scopeAgentAppliedRevertNote', { name: scopeName });
+    }
+    if (proposal.status === 'applied' || proposal.status === 'auto_applied') {
+      return isGlobal ? copy('wave2e.card.scopeGlobalAppliedNote') : copy('wave2e.card.scopeAgentAppliedNote', { name: scopeName });
+    }
+    if (proposal.status === 'reverted') {
+      return isGlobal ? copy('wave2e.card.scopeGlobalRevertedNote') : copy('wave2e.card.scopeAgentRevertedNote', { name: scopeName });
+    }
+    if (isSystemExpired) {
+      return isGlobal ? copy('wave2e.card.scopeGlobalExpiredNote') : copy('wave2e.card.scopeAgentExpiredNote', { name: scopeName });
+    }
+    return isGlobal ? copy('wave2e.card.scopeGlobalRejectedNote') : copy('wave2e.card.scopeAgentRejectedNote', { name: scopeName });
+  })();
+  const effectiveDecisionNote = isSystemExpired
+    ? copy('wave2e.card.proposalExpiredNote')
+    : proposal.decision_note
+      ? humanizeDisplayPath(proposal.decision_note)
+      : null;
   const timestamp = proposal.decided_at ?? proposal.created_at;
   const rows = parseProposalDiff(proposal);
-  const statusLabel = t(STATUS_KEY[proposal.status]);
+  const statusLabel = isSystemExpired ? t('set.proposals.statusExpired') : t(STATUS_KEY[proposal.status]);
+  const effectiveState = isSystemExpired ? 'expired' : proposal.status;
   const statusPill = (
-    <ActionStatusPill tone={statusToneOf(proposal.status)} icon={statusIconOf(proposal.status)}>
+    <ActionStatusPill tone={statusToneOf(proposal.status)} icon={statusIconOf(proposal.status, isSystemExpired)}>
       {statusLabel}
     </ActionStatusPill>
   );
@@ -164,9 +190,9 @@ export function ConfigProposalCard({
         </p>
       ) : null}
       <ProposalDiffTable rows={rows} />
-      {proposal.decision_note ? (
+      {effectiveDecisionNote ? (
         <p className="text-xs text-[var(--fg-tertiary)]">
-          {humanizeDisplayPath(proposal.decision_note)}
+          {effectiveDecisionNote}
         </p>
       ) : null}
       <div className="flex items-start gap-1.5 text-xs text-[var(--fg-tertiary)]">
@@ -192,7 +218,7 @@ export function ConfigProposalCard({
       <SettledSummaryCard
         ariaLabel={title}
         dataSlot="config-proposal-card"
-        dataState={proposal.status}
+        dataState={effectiveState}
         statusPill={statusPill}
         title={title}
         meta={meta}
@@ -253,7 +279,7 @@ export function ConfigProposalCard({
       variant={variant}
       emphasis={isPending ? 'active' : 'settled'}
       dataSlot="config-proposal-card"
-      dataState={proposal.status}
+      dataState={effectiveState}
       ariaLabel={variant === 'card' ? title : undefined}
       statusPill={statusPill}
       title={variant === 'inspector'

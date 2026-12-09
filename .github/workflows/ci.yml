@@ -81,7 +81,7 @@ jobs:
 
       - name: Run Wave 2 dense-data UI geometry and regression E2E gates
         working-directory: console
-        run: npx playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave2f-thread-cockpit.spec.ts
+        run: npx playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave2f-thread-cockpit.spec.ts e2e/wave2g-lightbox-multiround-stream.spec.ts
 
   desktop-rust:
     name: Desktop Rust Tests

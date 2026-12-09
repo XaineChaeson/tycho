@@ -433,3 +433,44 @@ test('vault removal clears its URL and sync reports the number of changed pages'
   expect(await screen.findByText('另一个记忆库')).toBeVisible();
   expect(window.location.hash).not.toContain(VAULT_ID);
 });
+
+test('wiki patrol localizes lint issue enum codes to readable Chinese labels while keeping raw codes in title', async () => {
+  open('#/wiki?vault=' + VAULT_ID + '&tab=patrol', (call) => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [] };
+    if (call.path.endsWith('/pages')) return { pages: pagesFixture };
+    if (call.path.endsWith('/lint')) {
+      return {
+        vault_id: VAULT_ID,
+        commit_sha: 'bbbbbbb',
+        checked_pages: 6,
+        issues: [
+          { severity: 'warn', code: 'deprecated_without_replacement', page_id: 'env/old-guide', path: 'env/old-guide.md', message: '页面已废弃但未填写替代页。' },
+          { severity: 'error', code: 'broken_link', page_id: 'env/cluster', path: 'env/cluster.md', message: '存在失效引用 [[env/missing]]。' },
+          { severity: 'warn', code: 'stale_page', page_id: 'env/cluster', path: 'env/cluster.md', message: '已超过复核期限 2025-01-01。' },
+          { severity: 'warn', code: 'missing_frontmatter', page_id: 'env/cluster', path: 'env/cluster.md', message: '缺少 owner/scope 元数据。' },
+          { severity: 'warn', code: 'disputed_page', page_id: 'env/cluster', path: 'env/cluster.md', message: '页面处于争议状态。' },
+          { severity: 'error', code: 'guardrail_reconcile', page_id: 'env/cluster', path: 'env/cluster.md', message: '护栏核对异常。' },
+        ],
+      };
+    }
+  });
+
+  const patrol = await screen.findByText('废弃未替换');
+  expect(patrol).toBeVisible();
+  expect(patrol).toHaveAttribute('title', 'deprecated_without_replacement');
+  expect(patrol).toHaveAttribute('data-lint-code', 'deprecated_without_replacement');
+
+  const broken = screen.getByText('失效链接');
+  expect(broken).toHaveAttribute('title', 'broken_link');
+  expect(broken).toHaveAttribute('data-lint-code', 'broken_link');
+
+  const stale = screen.getByText('待复核');
+  expect(stale).toHaveAttribute('title', 'stale_page');
+  expect(screen.getByText('缺少元数据')).toHaveAttribute('title', 'missing_frontmatter');
+  expect(screen.getByText('存在争议')).toHaveAttribute('title', 'disputed_page');
+  expect(screen.getByText('护栏待核对')).toHaveAttribute('title', 'guardrail_reconcile');
+
+  expect(screen.queryByText('deprecated_without_replacement')).toBeNull();
+  expect(screen.queryByText('broken_link')).toBeNull();
+  expect(screen.queryByText('stale_page')).toBeNull();
+});

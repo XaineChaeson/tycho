@@ -136,24 +136,77 @@ describe('ConfigProposalCard', () => {
     expect(details).toHaveAttribute('open');
     const panel = within(details!);
     expect(panel.getByText('核对无误后放行')).toBeVisible();
+    expect(panel.getByText(/已生效，可随时一键回滚/)).toBeVisible();
+    expect(panel.queryByText(/批准后即时生效/)).toBeNull();
     await user.click(panel.getByRole('button', { name: '一键回滚' }));
     expect(onRevert).toHaveBeenCalledTimes(1);
   });
 
-  test('rejected proposal card stays strictly read-only even when expanded', async () => {
+  test('applied proposal card without revert capability omits misleading one-click revert copy', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ConfigProposalCard
+        proposal={makeProposal({
+          status: 'applied',
+          decided_at: '2026-12-09T09:15:00Z',
+          decided_by: 'owner',
+        })}
+      />,
+    );
+    const details = container.querySelector('details')!;
+    await user.click(container.querySelector('summary')!);
+    const panel = within(details);
+    expect(panel.getByText(/变更已生效/)).toBeVisible();
+    expect(panel.queryByText(/一键回滚/)).toBeNull();
+    expect(panel.queryByText(/批准后即时生效/)).toBeNull();
+  });
+
+  test('manually rejected proposal card shows 已拒绝 and never shows apply or revert copy', async () => {
     const user = userEvent.setup();
     const { container } = render(
       <ConfigProposalCard
         proposal={makeProposal({
           status: 'rejected',
+          decided_by: 'console',
           decided_at: '2026-12-09T09:15:00Z',
+          decision_note: '暂不调整并发上限',
         })}
       />,
     );
+    expect(screen.getByText('已拒绝')).toBeVisible();
+    expect(screen.queryByText('已失效')).toBeNull();
     const details = container.querySelector('details')!;
     expect(details).not.toHaveAttribute('open');
     await user.click(container.querySelector('summary')!);
-    expect(within(details).queryByRole('button')).toBeNull();
-    expect(within(details).queryByRole('textbox')).toBeNull();
+    const panel = within(details);
+    expect(panel.getByText('暂不调整并发上限')).toBeVisible();
+    expect(panel.queryByText(/即时生效/)).toBeNull();
+    expect(panel.queryByText(/一键回滚/)).toBeNull();
+    expect(panel.queryByRole('button')).toBeNull();
+    expect(panel.queryByRole('textbox')).toBeNull();
+  });
+
+  test('system auto-expired proposal card shows neutral 已失效 badge and expired copy without 已拒绝 or revert copy', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ConfigProposalCard
+        proposal={makeProposal({
+          status: 'rejected',
+          decided_by: 'system',
+          decided_at: '2026-12-09T09:20:00Z',
+          decision_note: '配置已有更新，本提案已过时自动关闭',
+        })}
+      />,
+    );
+    expect(screen.getByText('已失效')).toBeVisible();
+    expect(screen.queryByText('已拒绝')).toBeNull();
+    const details = container.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    await user.click(container.querySelector('summary')!);
+    const panel = within(details);
+    expect(panel.getByText('配置已变更，提案已失效')).toBeVisible();
+    expect(panel.queryByText(/即时生效/)).toBeNull();
+    expect(panel.queryByText(/一键回滚/)).toBeNull();
+    expect(panel.queryByRole('button')).toBeNull();
   });
 });

@@ -38,6 +38,8 @@ interface StageInfo {
   machineProposalId: string;
   scalarProposalId: string;
   appliedProposalId: string;
+  manualRejectedProposalId: string;
+  systemExpiredProposalId: string;
 }
 
 let host: ChildProcess;
@@ -226,18 +228,54 @@ test('1920px Light & Dark: Config Proposal structured Before -> After Diff cards
     await assertClean(page, 1920, 'inbox-proposal-diff-1920');
     await capture(page, '1920-proposal-card-diff-after.png');
 
-    // 3. Compute -> Dispatch Slots Config Proposal cards (pending + settled collapsed history).
+    // 3. Compute -> Dispatch Slots Config Proposal cards (3 pending + 3 settled: applied, manual rejected, system expired).
     await page.goto('/#/compute?tab=slots');
     const proposalsSection = page.locator('[data-slot="v1-compute-proposals"]');
     await expect(proposalsSection).toBeVisible();
     const proposalCards = proposalsSection.locator('[data-slot="config-proposal-card"]');
-    await expect(proposalCards).toHaveCount(4);
+    await expect(proposalCards).toHaveCount(6);
+
+    // P1-4: Verify applied, manually rejected, and system auto-expired terminal states distinctly.
+    const appliedCard = proposalsSection.locator('[data-slot="config-proposal-card"][data-state="applied"]');
+    const manualRejectedCard = proposalsSection.locator('[data-slot="config-proposal-card"][data-state="rejected"]');
+    const systemExpiredCard = proposalsSection.locator('[data-slot="config-proposal-card"][data-state="expired"]');
+    await expect(appliedCard).toHaveCount(1);
+    await expect(manualRejectedCard).toHaveCount(1);
+    await expect(systemExpiredCard).toHaveCount(1);
+
+    await expect(appliedCard).toContainText('已批准生效');
+    await expect(manualRejectedCard).toContainText('已拒绝');
+    await expect(manualRejectedCard).not.toContainText('已失效');
+    await expect(systemExpiredCard).toContainText('已失效');
+    await expect(systemExpiredCard).not.toContainText('已拒绝');
+
+    // Expand all three terminal cards and verify truthful terminal scope notes (zero misleading revert/apply copy on rejected/expired).
+    await appliedCard.locator('summary').click();
+    await expect(appliedCard).toContainText('已生效，可随时一键回滚');
+    await expect(appliedCard).not.toContainText('批准后即时生效');
+    await expect(appliedCard.getByRole('button', { name: '一键回滚' })).toBeVisible();
+
+    await manualRejectedCard.locator('summary').click();
+    await expect(manualRejectedCard).toContainText('当前发布窗口需保持提前预警，暂不调高阈值');
+    await expect(manualRejectedCard).not.toContainText('即时生效');
+    await expect(manualRejectedCard).not.toContainText('一键回滚');
+
+    await systemExpiredCard.locator('summary').click();
+    await expect(systemExpiredCard).toContainText('配置已变更，提案已失效');
+    await expect(systemExpiredCard).not.toContainText('即时生效');
+    await expect(systemExpiredCard).not.toContainText('一键回滚');
+
     await proposalCards.last().scrollIntoViewIfNeeded();
     await assertClean(page, 1920, 'compute-proposals-1920');
     await capture(page, '1920-compute-proposals-after.png');
 
-    // 4. Dark mode: verify both Chat approval cards AND Inbox proposal diff card in dark theme.
+    // 4. Dark mode: capture dark-mode side-by-side proof of applied vs manual rejected vs system expired proposal cards,
+    //    plus Inbox proposal diff & Chat approval card in dark theme.
     await page.emulateMedia({ colorScheme: 'dark' });
+    await appliedCard.scrollIntoViewIfNeeded();
+    await assertClean(page, 1920, 'dark-compute-proposals-1920');
+    await capture(page, '04-proposal-expired-vs-rejected-dark-after.png');
+
     await page.goto(`/#/inbox?item=proposal:${encodeURIComponent(stage.slotsProposalId)}`);
     await expect(page.locator('[data-slot="config-proposal-card"]')).toBeVisible();
     await assertClean(page, 1920, 'dark-inbox-proposal-1920');

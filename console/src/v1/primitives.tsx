@@ -156,12 +156,13 @@ export function V1Badge({
   className,
   children,
   title,
+  ...props
 }: {
   tone?: Tone | 'neutral';
   className?: string;
   children: ReactNode;
   title?: string;
-}) {
+} & Omit<ComponentProps<'span'>, 'children' | 'className' | 'title'>) {
   return (
     <span
       title={title}
@@ -172,6 +173,7 @@ export function V1Badge({
           : TONE_PILL[tone],
         className,
       )}
+      {...props}
     >
       {children}
     </span>

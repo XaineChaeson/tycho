@@ -976,6 +976,257 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
   }
 });
 
+async function measureHoverFocusContrast(
+  page: Page,
+  config: {
+    containerSelector: string;
+    mutedItemSelector: string;
+    textSelectors: string[];
+    graphicChecks: { selector: string; prop: 'color' | 'borderLeftColor' | 'borderTopColor'; bgTarget: 'self' | 'parent' }[];
+  },
+) {
+  return page.evaluate((cfg) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+
+    function samplePaintedBg(el: Element): [number, number, number] {
+      const chain: Element[] = [];
+      let cur: Element | null = el;
+      while (cur) {
+        chain.push(cur);
+        cur = cur.parentElement;
+      }
+      chain.reverse();
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.globalAlpha = 1;
+      const rootScheme = getComputedStyle(document.documentElement).colorScheme;
+      ctx.fillStyle = rootScheme.includes('dark') && !rootScheme.startsWith('light') ? '#0b0e14' : '#ffffff';
+      ctx.fillRect(0, 0, 1, 1);
+      for (const node of chain) {
+        const st = getComputedStyle(node);
+        const bg = st.backgroundColor;
+        const alpha = parseFloat(st.opacity);
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+          ctx.globalAlpha = Number.isFinite(alpha) ? alpha : 1;
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+      }
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0]!, d[1]!, d[2]!];
+    }
+
+    function effectiveOpacity(el: Element): number {
+      let op = 1;
+      let cur: Element | null = el;
+      while (cur) {
+        const val = parseFloat(getComputedStyle(cur).opacity);
+        if (Number.isFinite(val)) op *= val;
+        cur = cur.parentElement;
+      }
+      return op;
+    }
+
+    function compositeOver(bg: [number, number, number], fgCss: string, alpha: number): [number, number, number] {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = `rgb(${bg[0]}, ${bg[1]}, ${bg[2]})`;
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fgCss;
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0]!, d[1]!, d[2]!];
+    }
+
+    function luminance([r, g, b]: [number, number, number]): number {
+      const lin = [r, g, b].map((c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
+    }
+
+    function ratio(a: [number, number, number], b: [number, number, number]): number {
+      const la = luminance(a);
+      const lb = luminance(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    const root = document.querySelector(cfg.containerSelector);
+    if (!root) return { mutedCount: 0, minItemOpacity: 0, textViolations: ['missing container'], graphicViolations: [], minTextRatio: 0, minGraphicRatio: 0 };
+    const mutedItems = [...root.querySelectorAll<HTMLElement>(cfg.mutedItemSelector)];
+    let minItemOpacity = 1;
+    let minTextRatio = Infinity;
+    let minGraphicRatio = Infinity;
+    const textViolations: string[] = [];
+    const graphicViolations: string[] = [];
+
+    for (const item of mutedItems.slice(0, 12)) {
+      const op = effectiveOpacity(item);
+      if (op < minItemOpacity) minItemOpacity = op;
+      for (const sel of cfg.textSelectors) {
+        const targets = item.matches(sel) ? [item] : [...item.querySelectorAll<HTMLElement>(sel)];
+        for (const el of targets) {
+          if (!el.textContent?.trim() || el.getBoundingClientRect().width === 0) continue;
+          const bg = samplePaintedBg(el);
+          const fg = compositeOver(bg, getComputedStyle(el).color, effectiveOpacity(el));
+          const r = ratio(fg, bg);
+          if (r < minTextRatio) minTextRatio = r;
+          if (r < 4.5) {
+            textViolations.push(`${sel} ratio=${r.toFixed(2)} fg=rgb(${fg}) bg=rgb(${bg}) text="${el.textContent.trim().slice(0, 24)}"`);
+          }
+        }
+      }
+      for (const g of cfg.graphicChecks) {
+        const targets = item.matches(g.selector) ? [item] : [...item.querySelectorAll<HTMLElement>(g.selector)];
+        for (const el of targets) {
+          if (el.getBoundingClientRect().width === 0) continue;
+          const bg = samplePaintedBg(g.bgTarget === 'parent' && el.parentElement ? el.parentElement : el);
+          const cssVal = getComputedStyle(el)[g.prop];
+          if (!cssVal || cssVal === 'rgba(0, 0, 0, 0)' || cssVal === 'transparent') continue;
+          const fg = compositeOver(bg, cssVal, effectiveOpacity(el));
+          const r = ratio(fg, bg);
+          if (r < minGraphicRatio) minGraphicRatio = r;
+          if (r < 3.0) {
+            graphicViolations.push(`${g.selector}.${g.prop} ratio=${r.toFixed(2)} fg=rgb(${fg}) bg=rgb(${bg})`);
+          }
+        }
+      }
+    }
+
+    return {
+      mutedCount: mutedItems.length,
+      minItemOpacity,
+      minTextRatio: Number.isFinite(minTextRatio) ? Number(minTextRatio.toFixed(2)) : 0,
+      minGraphicRatio: Number.isFinite(minGraphicRatio) ? Number(minGraphicRatio.toFixed(2)) : 0,
+      textViolations,
+      graphicViolations,
+    };
+  }, config);
+}
+
+test('P0-1: 派发图与泳道图悬停及焦点追踪态下非关联文字 >= 4.5:1、关键图形 >= 3:1（浅/深色）', async ({ browser }) => {
+  for (const scheme of ['light', 'dark'] as const) {
+    const page = await browser.newPage({
+      storageState: signedIn,
+      viewport: { width: 1920, height: 1080 },
+      colorScheme: scheme,
+      reducedMotion: 'reduce',
+    });
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
+
+    try {
+      // 1. Dispatch Graph hover + focus contrast verification
+      await page.goto(`${stage.url}/#/dispatch?view=graph&window=48h`);
+      const graph = page.locator('[data-slot="dispatch-graph"]');
+      const focusNode = graph.locator(`[data-node-id="${stage.batchParentId}"]`);
+      await expect(focusNode).toBeVisible();
+
+      const graphContrastCfg = {
+        containerSelector: '[data-slot="dispatch-graph"]',
+        mutedItemSelector: ':is(.graph-node, .graph-owner)[data-muted]',
+        textSelectors: ['.graph-node-title', '.graph-node-status', '.graph-node-meta', '.graph-owner-title', '.graph-owner-head'],
+        graphicChecks: [
+          { selector: ':is(.graph-node, .graph-owner)[data-muted]', prop: 'borderLeftColor' as const, bgTarget: 'self' as const },
+          { selector: '.graph-node-status svg, .graph-owner-head svg', prop: 'color' as const, bgTarget: 'parent' as const },
+        ],
+      };
+
+      // Real pointer hover
+      await focusNode.scrollIntoViewIfNeeded();
+      await focusNode.hover();
+      await expect(graph.locator('[data-muted]').first()).toBeVisible();
+      const graphHover = await measureHoverFocusContrast(page, graphContrastCfg);
+      expect(graphHover.mutedCount, `${scheme} dispatch hover muted cards`).toBeGreaterThan(0);
+      expect(graphHover.minItemOpacity, `${scheme} dispatch hover never dims card opacity`).toBeGreaterThanOrEqual(0.99);
+      expect(graphHover.textViolations, `${scheme} dispatch hover text contrast >= 4.5:1`).toEqual([]);
+      expect(graphHover.graphicViolations, `${scheme} dispatch hover graphic contrast >= 3:1`).toEqual([]);
+      expect(graphHover.minTextRatio, `${scheme} dispatch hover min text ratio`).toBeGreaterThanOrEqual(4.5);
+      expect(graphHover.minGraphicRatio, `${scheme} dispatch hover min graphic ratio`).toBeGreaterThanOrEqual(3.0);
+
+      // Verify related edges are thicker than muted edges so lineage clearly stands out
+      const edgeWidths = await graph.evaluate((el) => {
+        const rel = el.querySelector<SVGPathElement>('path[data-related]');
+        const mut = el.querySelector<SVGPathElement>('path[data-muted]');
+        return {
+          related: rel ? parseFloat(getComputedStyle(rel).strokeWidth) : 0,
+          muted: mut ? parseFloat(getComputedStyle(mut).strokeWidth) : 0,
+        };
+      });
+      expect(edgeWidths.related, `${scheme} related edge bolder than muted`).toBeGreaterThan(edgeWidths.muted);
+
+      if (scheme === 'light') {
+        await captureShot(page, '01-dispatch-hover-readable-after.png');
+      } else {
+        await captureShot(page, '06-dispatch-hover-dark-after.png');
+      }
+
+      // Real keyboard focus
+      await page.mouse.move(0, 0);
+      await expect(graph.locator('.graph-node[data-muted]')).toHaveCount(0);
+      await focusNode.focus();
+      await expect(graph.locator('.graph-node[data-muted]').first()).toBeVisible();
+      const graphFocus = await measureHoverFocusContrast(page, graphContrastCfg);
+      expect(graphFocus.minItemOpacity, `${scheme} dispatch focus never dims card opacity`).toBeGreaterThanOrEqual(0.99);
+      expect(graphFocus.textViolations, `${scheme} dispatch focus text contrast >= 4.5:1`).toEqual([]);
+      expect(graphFocus.graphicViolations, `${scheme} dispatch focus graphic contrast >= 3:1`).toEqual([]);
+
+      // 2. Swimlanes hover + focus contrast verification
+      await page.getByRole('tab', { name: '泳道时间线' }).click();
+      const timeline = page.locator('[data-slot="v1-timeline-panel"]');
+      await expect(timeline).toBeVisible();
+      const childRow = timeline.locator('.execution-lane-row[data-depth="1"]').first();
+      await expect(childRow).toBeVisible();
+
+      const laneContrastCfg = {
+        containerSelector: '[data-slot="v1-timeline-panel"]',
+        mutedItemSelector: '.execution-lane-row[data-muted]',
+        textSelectors: ['.lane-title', '.lane-meta', '.lane-state-label', '.lane-duration', '.execution-span-label'],
+        graphicChecks: [
+          { selector: '.lane-glyph', prop: 'color' as const, bgTarget: 'parent' as const },
+          { selector: '.execution-span', prop: 'borderLeftColor' as const, bgTarget: 'parent' as const },
+          { selector: '.execution-span', prop: 'borderTopColor' as const, bgTarget: 'parent' as const },
+        ],
+      };
+
+      // Real pointer hover
+      await childRow.hover();
+      await expect(timeline.locator('.execution-lane-row[data-related]').first()).toBeVisible();
+      await expect(timeline.locator('.execution-lane-row[data-muted]').first()).toBeVisible();
+      const laneHover = await measureHoverFocusContrast(page, laneContrastCfg);
+      expect(laneHover.mutedCount, `${scheme} swimlanes hover muted rows`).toBeGreaterThan(0);
+      expect(laneHover.minItemOpacity, `${scheme} swimlanes hover never dims row opacity`).toBeGreaterThanOrEqual(0.99);
+      expect(laneHover.textViolations, `${scheme} swimlanes hover text contrast >= 4.5:1`).toEqual([]);
+      expect(laneHover.graphicViolations, `${scheme} swimlanes hover graphic contrast >= 3:1`).toEqual([]);
+      expect(laneHover.minTextRatio, `${scheme} swimlanes hover min text ratio`).toBeGreaterThanOrEqual(4.5);
+      expect(laneHover.minGraphicRatio, `${scheme} swimlanes hover min graphic ratio`).toBeGreaterThanOrEqual(3.0);
+
+      if (scheme === 'light') {
+        await captureShot(page, '02-swimlanes-hover-readable-after.png');
+      }
+
+      // Real keyboard focus
+      await page.mouse.move(0, 0);
+      await expect(timeline.locator('.execution-lane-row[data-muted]')).toHaveCount(0);
+      await childRow.locator('.lane-label').focus();
+      await expect(timeline.locator('.execution-lane-row[data-muted]').first()).toBeVisible();
+      const laneFocus = await measureHoverFocusContrast(page, laneContrastCfg);
+      expect(laneFocus.minItemOpacity, `${scheme} swimlanes focus never dims row opacity`).toBeGreaterThanOrEqual(0.99);
+      expect(laneFocus.textViolations, `${scheme} swimlanes focus text contrast >= 4.5:1`).toEqual([]);
+      expect(laneFocus.graphicViolations, `${scheme} swimlanes focus graphic contrast >= 3:1`).toEqual([]);
+
+      expect(errors, `${scheme} hover/focus contrast errors`).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test('G9: 2560×1440 minimumFontSize=20 极端大字号下派发图零溢出、零压叠、零穿卡', async () => {
   const edge = await chromium.launch({
     channel,

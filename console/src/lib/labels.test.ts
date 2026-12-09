@@ -123,6 +123,28 @@ test('a stopped Router is said in the banner with its reason and the way to wher
   assert.deepEqual(banner({}), [], '一切正常时横幅不出现');
 });
 
+test('a router tools mismatch never leaks raw JSON arrays in the global banner while keeping Settings link and diagnostic detail', () => {
+  const [emptyNote] = banner({
+    router: { ...running, alive: false, error: '负责人工具列表不符，已停止：[]' },
+  });
+  assert.ok(emptyNote, 'empty tool mismatch still shows a banner');
+  assert.match(emptyNote!.text, /执行器未提供所需工具/);
+  assert.doesNotMatch(emptyNote!.text, /\[\s*\]/);
+  assert.equal(emptyNote!.href, '#/settings/router.cli');
+  assert.equal(emptyNote!.label, '去设置');
+  assert.match(emptyNote!.detail ?? '', /\[\]/);
+
+  const [mismatchNote] = banner({
+    router: { ...running, alive: false, error: '负责人工具列表不符，已停止：["Bash","Read"]' },
+  });
+  assert.ok(mismatchNote, 'non-empty tool mismatch still shows a banner');
+  assert.match(mismatchNote!.text, /Bash/);
+  assert.doesNotMatch(mismatchNote!.text, /\["Bash"/);
+  assert.equal(mismatchNote!.href, '#/settings/router.cli');
+  assert.equal(mismatchNote!.label, '去设置');
+  assert.match(mismatchNote!.detail ?? '', /\["Bash","Read"\]/);
+});
+
 test('a restart is said in the banner, and one that waits for the turn under way says so', () => {
   assert.deepEqual(banner({ router: { ...running, restarting: true } }), [{ text: '负责人正在重启' }]);
   const [waiting] = banner({ router: { ...running, restarting: true, turn: 'm1' } });
