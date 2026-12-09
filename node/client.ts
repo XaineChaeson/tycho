@@ -52,7 +52,7 @@ import { selectProcesses, stopProbeTree } from './hostprocess.ts';
 import { createReleaseFollow, releaseIdle } from './follow.ts';
 import type { ReleaseBusy, ReleaseFollowOptions } from './follow.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, dropRun, dropTaskCode, gateTaken, UNOWNED_RUN, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
+import { aliveOf, boxOf, confirmStoppedExit, dropRun, dropTaskCode, gateTaken, UNOWNED_RUN, lookAtRound, readWatchEvidence, requestStop, runState, takeGate, Unreadable } from './runbox.ts';
 import { machineScope, runOutputPath } from './runbox.ts';
 import type { ProcessEvidence, RunBox } from './runbox.ts';
 
@@ -888,15 +888,14 @@ export function createClient(options: ClientOptions) {
   // Only "nothing of this round is there" is an answer; a machine that cannot tell says
   // so, and the caller keeps treating the round as possibly alive (nodes.md §4.3). A round
   // whose ending was recorded is answered from that record, without a scan.
-  async function stillThere(box: RunBox): Promise<NodeStopResult> {
-    return aliveOf(await runState(box, procs));
-  }
+  const stillThere = async (box: RunBox): Promise<NodeStopResult> => aliveOf(await runState(box, procs));
 
-  async function stop(command: { run_dir: string }): Promise<NodeStopResult> {
+  async function stop(command: { run_dir: string; ledger_ended?: true }): Promise<NodeStopResult> {
     const box = boxOf(dataDir, command.run_dir);
     if (gateTaken(box) && !existsSync(join(box.procDir, 'watch-pid'))) {
       const state = await runState(box, procs);
-      if (state.unknown === UNOWNED_RUN) return aliveOf(state);
+      if (state.unknown === UNOWNED_RUN) return command.ledger_ended === true && await confirmStoppedExit(box, procs)
+        ? { alive: false } : aliveOf(state);
     }
     // The revocation first, then the gate, then the processes: whatever a start on its way
     // does from here on, it sees the stop (nodes.md §4.1).
@@ -1448,6 +1447,7 @@ export function createClient(options: ClientOptions) {
       }
       void refresh();
       if (answer.skills !== undefined) takeSkills(answer.skills);
+      output.confirmClosed(answer.closed_legacy_runs ?? []);
       releaseOutputs(answer.output_releases ?? []);
       // Before the command it carries: a sign-in this answer starts is not in its list yet.
       if (Array.isArray(answer.sign_ins)) signIns.keep(answer.sign_ins.filter((id): id is string => typeof id === 'string'));

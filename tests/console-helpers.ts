@@ -66,6 +66,7 @@ export async function consoleApp(
     gateway?: HttpOptions['gateway'];
     // The machines that come back by themselves, and the snapshot a machine fetches and the
     // token one round may ask for. Absent means a hub that has seen no machine.
+    configProposals?: HttpOptions['configProposals'];
     nodes?: HttpOptions['nodes'];
     session?: Partial<HttpOptions['session']>;
     roundSnapshot?: HttpOptions['roundSnapshot'];
@@ -156,6 +157,7 @@ export async function consoleApp(
     runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
     logins,
     machines,
+    configProposals: options.configProposals,
     accept,
   });
   const emitRun = (id: string, event: NormalizedEvent) => {
@@ -213,6 +215,7 @@ export async function consoleApp(
     roundCredential: options.roundCredential ?? (() => null),
     roundInvite: () => null,
     ledger: f.ledger,
+    configProposals: options.configProposals,
     tools,
     accept,
     cleanupAfterProjectDelete: options.cleanupAfterProjectDelete ?? (() => accept.sweep()),

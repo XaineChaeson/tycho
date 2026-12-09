@@ -15,7 +15,7 @@
 // A pid and a moment mean nothing in another machine's process namespace (§7): they never
 // sit beside the round's shared material, and a machine never reads another's. The gate and
 // the round markers stay shared, which is what keeps them from being started twice.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { NodeState, NotStartedPhase } from '../shared/node-protocol.ts';
@@ -296,9 +296,10 @@ function safeReaddir(dir: string): string[] {
 //   foreign — another process holds the number now: neither it nor its children are ours;
 //   unsure  — a live process whose beginning cannot be read or was never recorded: nothing
 //             about it can be proved, so nothing of it is touched.
-type Holder = 'ours' | 'gone' | 'foreign' | 'unsure';
+type Holder = 'prior_boot' | 'ours' | 'gone' | 'foreign' | 'unsure';
 
 async function holderOf(procs: HostProcesses, pid: number, at: string | undefined): Promise<Holder> {
+  if (at && procs.beforeBoot?.(at)) return 'prior_boot';
   if (!procs.alive(pid)) return 'gone';
   if (at === undefined || at === '') return 'unsure';
   const began = await procs.startOf(pid);
@@ -348,6 +349,8 @@ export async function lookAtRound(box: RunBox, procs: HostProcesses): Promise<Ro
 
   // Both subtrees come from one look at the table where the machine can read it whole: one
   // look is the same answer as two, and on Windows each look is a whole enumeration.
+  const previousBoot = watchHolder === 'prior_boot' && (workerHolder === 'prior_boot' || !workerStarted(box));
+  if (previousBoot && blind === null) return { live: [], roots: [], marked: [], blind: null };
   const whole = procs.table === undefined ? undefined : await procs.table();
 
   // A pid that is ours, or one nobody holds any more, may speak for what is below it.
@@ -355,7 +358,7 @@ export async function lookAtRound(box: RunBox, procs: HostProcesses): Promise<Ro
   let readable = true;
   for (const [evidence, holder] of [[watch, watchHolder], [worker, workerHolder]] as const) {
     const pid = evidence.pid;
-    if (pid === undefined) continue;
+    if (pid === undefined || holder === 'prior_boot') continue;
     if (holder === 'foreign' || holder === 'unsure') {
       blind ??= holder === 'foreign' ? BLIND_PID(pid) : BLIND_START(pid);
       continue;
@@ -406,6 +409,23 @@ export async function runState(box: RunBox, procs: HostProcesses): Promise<NodeS
 
 export const UNOWNED_RUN = '共享启动记录缺少本机启动或进程证据，归属待核实';
 
+// Only the exact stop-only shape is a candidate. A partial launch, unreadable
+// record or additional local evidence must continue through ordinary reconciliation.
+export function stoppedExit(box: RunBox): boolean {
+  if (!gateTaken(box) || readExit(box) === null || !stopRequested(box)) return false;
+  if (!lstatSync(box.procDir).isDirectory()) return false;
+  const files = readdirSync(box.procDir, { withFileTypes: true });
+  return files.every(entry => entry.isFile() && (entry.name === 'stop' || entry.name === 'host-ended'));
+}
+
+export async function confirmStoppedExit(box: RunBox, procs: HostProcesses): Promise<boolean> {
+  if (!stoppedExit(box)) return false;
+  const marked = await procs.tagged(markerOf(box.runId));
+  if (marked?.length !== 0 || !stoppedExit(box)) return false;
+  writeAtomic(join(box.procDir, 'host-ended'), '1');
+  return true;
+}
+
 async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   const started = gateTaken(box);
   if (!started) return { started: false, launcher_alive: false, pid_alive: false, marked: false, exit: readExit(box), unknown: null };
@@ -441,6 +461,7 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   const first = ending();
   if (settled(first)) return over(first.exit!);
 
+  if (stop && first.exit !== null && existsSync(join(box.procDir, 'host-ended')) && stoppedExit(box)) return over(first.exit);
   const watch = readWatchEvidence(box);
   const watchHolder = watch.pid === undefined ? 'gone' : await holderOf(procs, watch.pid, watch.at);
   if (watchHolder === 'ours' || watchHolder === 'unsure') {

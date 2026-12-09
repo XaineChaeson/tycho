@@ -7,6 +7,8 @@
 //   - "Is anything of this round still running?" — the processes below the one recorded,
 //     and the processes carrying the round's marker. On Windows that means WMI, which can
 //     be refused; then the answer is "unknown", never "nothing is there".
+import { readFileSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -46,7 +48,24 @@ export function subtree(table: readonly ParentLinks[], root: number): number[] {
   return found;
 }
 
+// Match only identities written by service/lock.ts and the Windows process helper.
+export function beforeCurrentBoot(platform: NodeJS.Platform, at: string, bootMs: number, bootId?: string): boolean {
+  if (platform === 'linux') {
+    const uuid = /^([a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}):\d+$/i;
+    const recorded = uuid.exec(at)?.[1];
+    return !!recorded && !!bootId && uuid.test(bootId + ':0') && recorded.toLowerCase() !== bootId.toLowerCase();
+  }
+  let started: number;
+  if (platform === 'win32' && /^\d{17,18}$/.test(at)) {
+    started = Number(BigInt(at) / 10000n) - 11644473600000;
+  } else if (platform !== 'win32' && /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(at)) {
+    started = Date.parse(at);
+  } else return false;
+  return started > 0 && started < bootMs - 60000;
+}
+
 export interface HostProcesses {
+  beforeBoot?(at: string): boolean;
   alive(pid: number): boolean;
   // When the system says this process began, as text that only compares with itself. Asked
   // without holding the thread: on Windows it is a program run per pid, and the client's
@@ -229,5 +248,12 @@ function posixProcesses(platform: NodeJS.Platform): HostProcesses {
 }
 
 export function selectProcesses(platform: NodeJS.Platform = process.platform): HostProcesses {
-  return platform === 'win32' ? windowsProcesses() : posixProcesses(platform);
+  const processes = platform === 'win32' ? windowsProcesses() : posixProcesses(platform);
+  let bootId: string | undefined;
+  if (platform === 'linux') {
+    try { bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { /* Unknown boot. */ }
+  }
+  const seconds = uptime();
+  const bootMs = seconds > 0 ? Date.now() - seconds * 1000 : NaN;
+  return { ...processes, beforeBoot: at => beforeCurrentBoot(platform, at, bootMs, bootId) };
 }

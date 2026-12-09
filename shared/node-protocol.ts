@@ -48,7 +48,7 @@ import type { ExecutorIdentity } from './logins.ts';
 export const NODE_PROTOCOL = 7;
 import type {CaptureSpec,OutputPolicy,OutputCapacity,OutputReference} from './node-output.ts';
 export type OutputRelease={kind:'capture';source:string}|{kind:'legacy';run_dir:string};
-export interface NodeOutputReport {capacity:OutputCapacity;references:{items:OutputReference[];next?:string};legacy:{items:{run_dir:string}[]}}
+export interface NodeOutputReport {capacity:OutputCapacity;references:{items:OutputReference[];next?:string};legacy:{items:{run_dir:string;verify_closed?:true}[]}}
 export interface NodePrepareCapture {id:string;kind:'prepare_capture';run_dir:string;spec:CaptureSpec}
 export interface NodeReadCapture {id:string;kind:'read_capture';run_dir:string;source:string;stream:'stdout'|'stderr';offset:number;bytes:number}
 export interface NodeReadResult {id:string;kind:'read_result';run_dir:string;source:string;offset:number;bytes:number}
@@ -299,6 +299,7 @@ export function wayProblem(way: NodeCredentialWay | null): string | undefined {
 interface NodeStop {
   id: string;
   kind: 'stop';
+  ledger_ended?: true;
   run_dir: string;
 }
 
@@ -1086,6 +1087,8 @@ export interface NodePollRequest {
 export type NodePollAnswer = {
   output_policy?: OutputPolicy;
   output_releases?: OutputRelease[];
+  // An accounting fact for shared histories. Never authorizes a file operation.
+  closed_legacy_runs?: string[];
   // Desired skill bundles authorized for this machine; sent when the node's reported digest differs.
   skills?: NodeSkillsManifest;
   protocol: number;

@@ -7,7 +7,7 @@ export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
-import {outputReport,releasesFor,policyOf} from './node-output.ts';
+import {closedLegacyRuns,outputReport,releasesFor,policyOf} from './node-output.ts';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, WORK_GROUPS, workGroup } from '../shared/labels.ts';
@@ -4293,7 +4293,7 @@ export function createHttp(options: HttpOptions) {
       ? { ...command, github: true as const }
       : command ?? null;
     const answer: NodePollAnswer = {
-      ...(body.bounded_output===1?{output_policy:policyOf(name=>options.settings.get(name)),output_releases}:{}),
+      ...(body.bounded_output===1?{output_policy:policyOf(name=>options.settings.get(name)),output_releases,closed_legacy_runs:closedLegacyRuns(ledger,output)}:{}),
       protocol: NODE_PROTOCOL, command: outgoingCommand, look_every_ms: options.nodeLookEveryMs(),
       models_timeout_ms: options.nodeModelListTimeoutMs(),
       quota_timeout_ms: options.nodeQuotaReadTimeoutMs(),

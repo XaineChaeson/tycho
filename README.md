@@ -28,6 +28,7 @@ The host records incoming work, its instructions and results in SQLite. A projec
 
 | Decision | Where to look |
 | --- | --- |
+| Change a project’s machines | Ask the lead to add or remove a connected permanent machine. Review the before and after lists in the proposal card, then approve. Removing the last entry allows any eligible permanent machine. You can revert the change from the card. |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. |
 | Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |
 | Read a verified finding later | Inspect a recipient’s startup context in Memory, or follow its citation to a Git Wiki revision. |

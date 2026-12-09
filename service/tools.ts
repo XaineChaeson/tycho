@@ -71,7 +71,7 @@ import { described, json, object, problem, STRING, type Args, type Schema, type 
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
-import { AGENT_TUNABLE_SETTINGS, type ConfigProposalChange, type ConfigProposals } from './config-proposals.ts';
+import { AGENT_TUNABLE_SETTINGS, proposalChangeFromArgs, type ConfigProposals } from './config-proposals.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
 import { EXECUTOR_IDS } from '../adapters/all.ts';
@@ -1941,12 +1941,12 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'propose_config_change',
-      description: '提出一项项目级或全局级安全参数调优（如调整高额度切流阈值、单机或单账号最大并行会话数、P1/P2/停用派发槽位、或本项目负责人绑定）。默认生成待主人审批的变更提案卡；若主人已在设置页开启「允许 Tycho 自动应用安全调优」，则立即生效并记录可一键回滚的审计记录。禁止修改凭据、权限、端口或外部放行等安全红线项。',
+      description: '提出一项项目级或全局级安全参数调优（如调整高额度切流阈值、单机或单账号最大并行会话数、P1/P2/停用派发槽位、或本项目负责人绑定）。默认生成待主人审批的变更提案卡；若主人已在设置页开启「允许 Tycho 自动应用安全调优」，则立即生效并记录可一键回滚的审计记录。项目机器范围（project_machines）始终由主人批准。禁止修改凭据、端口或外部放行等安全红线项。',
       inputSchema: object({
         reason: described('调整原因（例如：Codex 7天额度仅剩 9% 且 3.7 天后才重置，建议先切流至 Gemini）'),
         kind: {
           type: 'string',
-          enum: ['global_setting', 'global_dispatch_slots', 'project_dispatch_slots', 'project_router', 'login_max_runs'],
+          enum: ['global_setting', 'global_dispatch_slots', 'project_dispatch_slots', 'project_router', 'project_machines', 'login_max_runs'],
           description: '配置变更类型',
         },
         key: described('kind=global_setting 时填写白名单内的设置键名，如 quota.warnPercent、dispatch.maxRunsPerMachine'),
@@ -1963,35 +1963,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           description: '槽位对象 { p1, p2, off }；project_dispatch_slots 填 null 表示恢复沿用全局',
         },
         account: { type: 'string', nullable: true, description: 'kind=project_router 时的目标负责人账号 ID，null 表示沿用全局' },
+        machine_id: described('kind=project_machines 时填写要加入或移出的在线常驻机器名'),
+        action: { type: 'string', enum: ['add', 'remove'], description: 'kind=project_machines 时指定加入或移出' },
         login_id: described('kind=login_max_runs 时的目标登录 ID（可从 get_dispatch_policy 获取）'),
         max_runs: { type: 'integer', nullable: true, description: 'kind=login_max_runs 时的最大并行会话数（1..64），null 表示不限' },
       }, ['reason', 'kind']),
       run(args: Args, ctx: Ctx, here: Scope) {
         if (!configProposals) throw new InputError('配置调优服务未启用');
-        const kind = String(args.kind);
-        let change: ConfigProposalChange;
-        if (kind === 'global_setting') {
-          change = { kind: 'global_setting', key: String(args.key ?? '') as never, value: args.value as never };
-        } else if (kind === 'global_dispatch_slots') {
-          change = { kind: 'global_dispatch_slots', tier: String(args.tier ?? '') as never, slots: args.slots as never };
-        } else if (kind === 'project_dispatch_slots') {
-          change = { kind: 'project_dispatch_slots', project_id: here.projectId, tier: String(args.tier ?? '') as never, slots: (args.slots ?? null) as never };
-        } else if (kind === 'project_router') {
-          change = {
-            kind: 'project_router',
-            project_id: here.projectId,
-            account: args.account === undefined ? null : (args.account as string | null),
-            tier: args.tier === undefined ? null : (args.tier as never),
-          };
-        } else if (kind === 'login_max_runs') {
-          change = {
-            kind: 'login_max_runs',
-            login_id: String(args.login_id ?? ''),
-            max_runs: args.max_runs === undefined ? null : (args.max_runs as number | null),
-          };
-        } else {
-          throw new InputError(`不支持的配置变更类型：${kind}`);
-        }
+        const change = proposalChangeFromArgs(args, here.projectId);
         const result = configProposals.propose({
           projectId: here.projectId,
           actor: ctx.actor || `router:${here.projectId}`,

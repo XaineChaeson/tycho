@@ -166,8 +166,8 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
           };
         },
 
-        async stop(runDir): Promise<void> {
-          const result = await ask<NodeStopResult>(machineId, { kind: 'stop', run_dir: place(runDir) });
+        async stop(runDir, ledgerEnded): Promise<void> {
+          const result = await ask<NodeStopResult>(machineId, { kind: 'stop', run_dir: place(runDir), ...(ledgerEnded && { ledger_ended: true }) });
           // Only "nothing is left" lets a caller read anything after this as gone; a
           // machine that could not finish the check proves nothing either way.
           if (result.alive === null) throw new Unverifiable(result.unknown ?? `机器 ${machineId} 说查不清这一轮还有没有进程`);

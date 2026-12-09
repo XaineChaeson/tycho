@@ -1,3 +1,4 @@
+// Guards legacy custody against accidental deletion and stale output against blocking the whole node.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
@@ -121,4 +122,43 @@ test('real792 independent file report releases raw without requiring final-messa
 });
 for(const [name,receipt] of [['null','null'],['array','[]'],['broken','{'],['status','{"status":"unknown"}']] as const)test('legacy completed retains invalid persisted receipt '+name,t=>{
  const h=history(t,'file-report');h.force('UPDATE run SET receipt_json=? WHERE id=?',receipt,h.run.id);assert.deepEqual(h.release(),[]);assert.equal(h.rows<any>('SELECT capture_result_json FROM run WHERE id=?',h.run.id)[0].capture_result_json,null);
+});
+
+test('two exited stop-only histories charge their bytes without blocking admission or authorizing cross-machine release', async t => {
+ const h = history(t, 'lost'), data = join(h.f.dir, 'node');
+ const boxes = [h.dir, 'tasks/shared/runs/other'].map(path => boxOf(data, path));
+ for (const box of boxes) {
+  takeGate(box); writeExit(box, 0); mkdirSync(box.procDir, {recursive: true}); writeFileSync(join(box.procDir, 'stop'), '');
+  for (const file of ['stdout.ndjson','stderr.log']) writeFileSync(join(box.runDir,file),'legacy');
+ }
+ const controller = captureController(data,h.run.node_id!,dead);
+ const capacity = async () => { await controller.refresh(true); return controller.report().capacity; };
+ const first = await capacity();
+ assert.equal(first.issue, undefined); assert.equal(first.external_bytes, 24); assert.ok(first.available_runs > 0);
+ const release = releasesFor(h.ledger,h.run.machine_id!,h.run.node_id!,controller.report());
+ assert.deepEqual(release,[{kind:'legacy',run_dir:h.dir}]);
+ await controller.release(release[0]!);
+ assert.equal((await capacity()).external_bytes,12);
+ rmSync(join(boxes[1]!.runDir,'exit'));
+ assert.equal((await capacity()).available_runs,0);
+ assert.equal(readFileSync(join(boxes[1]!.runDir,'stdout.ndjson'),'utf8'),'legacy');
+});
+
+test('a shared directory without local process records requires a Host closure fact for accounting only', async t => {
+ const h = history(t,'report'), data = join(h.f.dir,'shared'), box = boxOf(data,h.dir);
+ takeGate(box); writeExit(box,0); writeFileSync(join(box.runDir,'stderr.log'),'shared');
+ const controller = captureController(data,'other-node',dead);
+ await controller.refresh();
+ const report = controller.report();
+ assert.equal(report.capacity.available_runs,0);
+ const { closedLegacyRuns } = await import('../service/node-output.ts');
+ const closed = closedLegacyRuns(h.ledger, report);
+ assert.deepEqual(closed,[h.dir]);
+ assert.deepEqual(releasesFor(h.ledger,'another-machine','other-node',report),[]);
+ controller.confirmClosed(closed);
+ await controller.refresh(true);
+ assert.equal(controller.report().capacity.issue,undefined);
+ assert.equal(controller.report().capacity.external_bytes,6);
+ await assert.rejects(controller.release({kind:'legacy',run_dir:h.dir}));
+ assert.equal(readFileSync(join(box.runDir,'stderr.log'),'utf8'),'shared');
 });

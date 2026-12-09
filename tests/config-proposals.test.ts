@@ -1,3 +1,5 @@
+// Guards approval, atomic rollback, project isolation and machine registration identity.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,6 +47,7 @@ function setup(t: { after: (fn: () => void) => void }) {
     ledger,
     settings,
     logins: liveLogins,
+    connected: () => true,
     onChanged: () => { changedCount += 1; },
     onRouterChanged: () => { routerKicks += 1; },
   });
@@ -229,4 +232,64 @@ test('configProposals autopilot mode applies safe tuning immediately and support
   assert.equal(listRes.isError, undefined);
   const listed = JSON.parse(listRes.content[0]!.text) as { proposals: unknown[] };
   assert.ok(listed.proposals.length >= 3);
+});
+
+test('project machine changes require the signed-in owner and commit the binding with the decision', async t => {
+  const {consoleApp, TOOL_TOKEN} = await import('./console-helpers.ts');
+  const {fixture, USER} = await import('./helpers.ts');
+  let rejectAudit = false, online = true;
+  const f = fixture(t, {testHooks: {beforeCommit(actions) {
+    if (rejectAudit && actions.includes('config.proposal.approve')) throw new Error('decision write failed');
+  }}});
+  const machine = f.ledger.joinMachine({id:'worker-a',host:'worker-a',nodeId:'node-a',tokenHash:'hash',platform:'linux',source:null,ephemeral:false},USER);
+  const proposals = createConfigProposals({ledger:f.ledger, settings:createSettings({ledger:f.ledger}), logins:memoryLogins({}), connected:() => online});
+  const app = await consoleApp(t, {f, configProposals:proposals});
+  app.state.current = f.ledger.receiveMessage({channel:'console',externalId:'machines',actor:'console',projectId:f.projectId,text:'调整项目机器'}).id;
+  app.settings.set('config.agentAutoApply',true,USER);
+  const bearer = {Authorization:'Bearer '+TOOL_TOKEN};
+  const propose = async (action: string, machine_id = machine.id) => {
+    const response = await app.post('/tools/call', {name:'propose_config_change', arguments:{kind:'project_machines',action,machine_id,reason:'调整项目机器'}}, bearer);
+    return response.json() as Promise<{isError?:boolean;content:{text:string}[]}>;
+  };
+  const bindings = () => f.ledger.projectMachines(f.projectId).machines.map(m => m.name);
+  const before = bindings();
+  assert.equal((await propose('add','no-such-node')).isError,true);
+  const result = await propose('add');
+  assert.ok(!result.isError, result.content[0]!.text);
+  const card = JSON.parse(result.content[0]!.text);
+  assert.equal(card.status,'pending'); assert.deepEqual(bindings(),before);
+  const url = '/api/config-proposals/'+card.id;
+  assert.equal((await app.post(url+'/approve',{},bearer)).status,401);
+  online = false;
+  assert.equal((await app.post(url+'/approve',{})).status,400);
+  online = true; rejectAudit = true;
+  assert.throws(() => proposals.approve(card.id, USER), /decision write failed/);
+  assert.deepEqual(bindings(),before); assert.equal(proposals.list()[0]?.status,'pending');
+  rejectAudit = false;
+  assert.equal((await app.post(url+'/approve',{})).status,200);
+  assert.deepEqual(bindings(),[...before,machine.id]);
+  assert.equal((await app.post(url+'/revert',{})).status,200);
+  assert.deepEqual(bindings(),before);
+  assert.deepEqual(f.peek<{action:string}>("SELECT action FROM change WHERE action IN ('config.proposal.approve','config.proposal.revert') ORDER BY seq").map(row=>row.action),['config.proposal.approve','config.proposal.revert']);
+});
+
+test('removing the final machine discloses unrestricted dispatch, and a replacement cannot inherit approval', t => {
+  const s = setup(t), {ledger, projectA, proposals} = s;
+  const machine = ledger.getMachine('m1')!;
+  ledger.setProjectMachines(projectA, [machine.uid], {actor:'console'});
+  const change = {kind:'project_machines', project_id:projectA, action:'remove', machine_id:machine.id} as const;
+  const request = {projectId:projectA, actor:'router', reason:'移出机器', change};
+  assert.throws(() => proposals.propose({...request,projectId:s.projectB}),/跨项目/);
+  const card = proposals.propose(request).proposal;
+  assert.equal(card.after_text, '不限常驻机器');
+  proposals.approve(card.id, {actor:'console'});
+  assert.deepEqual(ledger.projectMachines(projectA).machines, []);
+  proposals.revert(card.id, {actor:'console'});
+  assert.deepEqual(ledger.projectMachines(projectA).machines.map(m => m.uid), [machine.uid]);
+  ledger.setProjectMachines(projectA, [], {actor:'console'});
+  const adding = proposals.propose({...request, change:{...change,action:'add'}}).proposal;
+  ledger.deleteMachine(machine.id,{actor:'console'});
+  ledger.joinMachine({id:machine.id,host:'new',nodeId:'new-node',tokenHash:'new-hash',platform:'linux',source:null,ephemeral:false},{actor:'console'});
+  assert.throws(() => proposals.approve(adding.id,{actor:'console'}));
+  assert.deepEqual(ledger.projectMachines(projectA).machines, []);
 });
