@@ -5,7 +5,7 @@ import type { NodeIsolationMechanism, ParsedNodeTrustRecord } from '@shared/node
 import { formatTime } from '@shared/time.ts';
 import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
-import { humanizeDisplayPath, V1Badge, V1Button, V1SectionLabel } from '../primitives';
+import { humanizeDisplayPath, V1Badge, V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
 import { machineLabel, truncateExternalId } from './machine-status';
 
 type RealIsolationMechanism = Exclude<NodeIsolationMechanism, 'none'>;
@@ -106,6 +106,7 @@ export function IsolationTrustDialog({
   const report = node?.isolation ?? null;
   const existingTrust = node?.isolation_trust ?? null;
 
+  const [revoking, setRevoking] = useState(false);
   const [trusted, setTrusted] = useState(false);
   const [mechanisms, setMechanisms] = useState<RealIsolationMechanism[]>([]);
   const expectedBootId = report?.startupProbe.bootId ?? '';
@@ -113,6 +114,7 @@ export function IsolationTrustDialog({
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
+    setRevoking(false);
     if (!machine) return;
     const currentNode = machine.node;
     const curReport = currentNode.isolation ?? null;
@@ -290,7 +292,7 @@ export function IsolationTrustDialog({
               size="sm"
               variant="danger"
               disabled={busy || readOnly}
-              onClick={() => void onSave(null)}
+              onClick={() => setRevoking(true)}
             >
               {t('v1.compute.isolationRevoke')}
             </V1Button>
@@ -305,6 +307,9 @@ export function IsolationTrustDialog({
           </div>
         </div>
       </div>
+        {revoking && <V1ConfirmDialog open title={t('v1.compute.isolationRevoke')} description={machineLabel(machine)}
+          confirmLabel={t('v1.compute.isolationRevoke')} destructive busy={busy} onClose={() => setRevoking(false)}
+          onConfirm={async () => { setRevoking(false); if (!readOnly) await onSave(null); }} />}
       </SheetContent>}
     </Sheet>
   );

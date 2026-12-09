@@ -375,6 +375,8 @@ export function ComputeAccountsTab({
 
   function closeDetail() {
     setDetailKey(null);
+    setTokenAccount(null);
+    setRemoveTarget(null);
     setEditingAccount(null);
     setReloginDeviceTarget(null);
     setReloginPageTarget(null);
@@ -770,15 +772,6 @@ export function ComputeAccountsTab({
               {confirmRelogin && <V1ConfirmDialog open title={t('acct.oauth.reloginTitle', { name: detail.name })}
                 description={t('acct.oauth.reloginDesc')} confirmLabel={t('acct.action.relogin')}
                 onClose={() => setConfirmRelogin(false)} onConfirm={() => { setConfirmRelogin(false); openRelogin(detail); }} />}
-              </div>
-          </Inspector>}
-          <AddAccountWindow
-            open={addOpen}
-            page={accountsPage}
-            busy={busyKey === 'create'}
-            onCreate={handleCreateAccount}
-            onClose={() => setAddOpen(false)}
-          />
           {tokenAccount && <V1ConfirmDialog open
             title={t('acct.dialog.replaceCredTitle', { name: tokenAccount.account.name, label: t('sh.labels.cred.typed.label') })}
             description={t('acct.dialog.replaceCredDesc')} confirmLabel={t('common.save')} busy={Boolean(busyKey)}
@@ -796,11 +789,7 @@ export function ComputeAccountsTab({
                   </Field>
                   {tokenAccount.error ? <Problem role="alert">{tokenAccount.error}</Problem> : null}
           </V1ConfirmDialog>}
-        </>
-      ) : null}
-
-      <V1ConfirmDialog
-        open={Boolean(removeTarget)}
+      {removeTarget && <V1ConfirmDialog open
         title={t('v1b3.compute.removeAccountTitle', { name: removeTarget?.name ?? '' })}
         description={
           removeTarget?.forceInfo
@@ -815,7 +804,21 @@ export function ComputeAccountsTab({
         busy={busyKey?.startsWith('remove:') ?? false}
         onConfirm={handleConfirmRemove}
         onClose={() => setRemoveTarget(null)}
-      />
+      />}
+              </div>
+          </Inspector>}
+          <AddAccountWindow
+            open={addOpen}
+            page={accountsPage}
+            busy={busyKey === 'create'}
+            onCreate={handleCreateAccount}
+            onClose={() => setAddOpen(false)}
+          />
+
+        </>
+      ) : null}
+
+
     </div>
   );
 }

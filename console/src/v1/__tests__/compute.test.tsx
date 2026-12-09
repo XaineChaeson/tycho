@@ -563,7 +563,9 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   const revokeDialog = screen.getByRole('dialog');
   expect(revokeDialog).not.toBeNull();
   expect(within(revokeDialog!).getByText('隔离受信任 · Linux 命名空间')).toBeVisible();
-  await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
+  await user.click(within(revokeDialog).getByRole('button', { name: '撤销信任' }));
+  const confirmRevoke = within(revokeDialog).getByRole('dialog', { name: '撤销信任' });
+  await user.click(within(confirmRevoke).getByRole('button', { name: '撤销信任' }));
 
   await waitFor(() => expect(calls).toContainEqual({
     path: '/api/machines/iso-trusted',
