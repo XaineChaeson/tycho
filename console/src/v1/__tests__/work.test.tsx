@@ -222,7 +222,7 @@ test('history stays collapsed until searched and reports stay bound to the selec
   expect(reads).not.toContain('/api/runs/new/events');
   await user.click(screen.getByRole('button', { name: '查看报告 report.md' }));
   expect(await screen.findByText('本轮报告')).toBeVisible();
-  await user.selectOptions(screen.getByRole('combobox', { name: '切换执行轮次' }), 'old');
+  await user.click(screen.getByRole('button', { name: /查看第 1 轮/ }));
   expect(await screen.findByText('结论 old')).toBeVisible();
   expect(screen.queryByText('本轮报告')).toBeNull();
   await user.click(screen.getByRole('button', { name: '查看报告 report.md' }));
@@ -320,7 +320,7 @@ test('historical deliveries download and retry by round, while PR and install co
   expect(screen.queryByRole('button',{name:'合入 PR'})).toBeNull();
   await user.click(screen.getByRole('button',{name:'重新取产物'}));
   await waitFor(()=>expect(calls).toContainEqual(expect.objectContaining({path:'/api/tasks/delivered/artifacts',body:{run_id:'old'}})));
-  await user.selectOptions(screen.getByRole('combobox'), 'new');
+  await user.click(screen.getByRole('button', { name: /查看第 2 轮/ }));
   await user.click(await screen.findByRole('button',{name:'合入 PR'}));
   let confirm = await screen.findByRole('dialog');
   expect(confirm).toHaveTextContent(pr);
@@ -403,7 +403,7 @@ test('current brief and explicitly opened frozen input stay separate across revi
   await user.click(screen.getByRole('button',{name:/发给执行器的本轮冻结输入/}));
   expect(await screen.findByText('本轮实际目标')).toBeVisible();
   expect(screen.getByText(/当时的交接/)).toBeVisible();
-  await user.selectOptions(screen.getByRole('combobox',{name:'切换执行轮次'}),'old');
+  await user.click(screen.getByRole('button', { name: /查看第 1 轮/ }));
   expect(await screen.findByText('之前的目标')).toBeVisible();
   expect(screen.queryByText('本轮实际目标')).toBeNull();
   expect(screen.getByText('本次目标')).toBeVisible();
@@ -456,4 +456,169 @@ test('a task that has ended labels a stale open decision as closed in its detail
   await user.click(await screen.findByText(/任务决策.*1/));
   expect(screen.getByRole('link', { name: '问题已关闭' })).toHaveAttribute('href', '#/inbox?item=decision:stale');
   expect(screen.getByText('需要改期吗？')).toBeVisible();
+});
+
+// Wave 2F: structured Q&A JSON inputs render as clean Markdown under Brief (never under Dispatch Settings),
+// while the dual-band Thread Cockpit exposes explicit lifecycle stages, anchored exception branches,
+// round rework loops, live pulse, and deliverable anchors without repeating status/executor.
+test('Wave 2F renders structured approval Q&A input under Brief, isolates Dispatch Settings, and shows explicit lifecycle cockpit', async () => {
+  const qaPayload = JSON.stringify([
+    {
+      question: '4B 是否按「两段切」立项（scan 自包含速推 AST + 回调平直迁 SourceExpr）？',
+      context: '战役 4B 的范围与顺序',
+      answer: '立项两段切（推荐） —— 基于 `dc0562c2` 一次性完成：\n\n1. **明确拍板全部 7 个阻塞边界**\n2. 全量回归通过后推送分支',
+    },
+  ]);
+  const task = makeWorkTask('w-wave2f', '战役 4A：拆 ql.scan 与 _plugin_ops 锁扣', 'running', {
+    thread_pinned: true,
+    independent_review: true,
+    assignment: {
+      tier: 'standard',
+      login_name: '研究集群算力池 (gemini)',
+      executor: 'gemini',
+      machine_name: 'srv47-210',
+      placed_by: 'order',
+      is_live: true,
+    },
+  });
+  const r1 = {
+    id: 'run-r1',
+    task_id: 'w-wave2f',
+    task_revision: 1,
+    login_id: 'l-1',
+    login_name: '研究集群算力池 (gemini)',
+    host: 'srv47-210',
+    session_ref: null,
+    state: 'ended',
+    exit_kind: 'completed',
+    executor: 'gemini',
+    receipt: { status: 'done', summary: '第一轮初稿' },
+    error: null,
+    created_at: NOW_ISO,
+    started_at: NOW_ISO,
+    ended_at: NOW_ISO,
+  };
+  const r2 = {
+    id: 'run-r2',
+    task_id: 'w-wave2f',
+    task_revision: 1,
+    login_id: 'l-1',
+    login_name: '研究集群算力池 (gemini)',
+    host: 'srv47-210',
+    session_ref: null,
+    state: 'running',
+    exit_kind: null,
+    executor: 'gemini',
+    receipt: null,
+    error: null,
+    created_at: NOW_ISO,
+    started_at: NOW_ISO,
+    ended_at: null,
+  };
+
+  open('#/agents/p1/work?task=w-wave2f', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: 'TY-cluster', sources: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [task], children: [] };
+    if (path === '/api/tasks/w-wave2f') {
+      return {
+        task: { ...task, goal: '拆除旧版 expr 依赖' },
+        work: task,
+        children: [],
+        runs: [r1, r2],
+        inputs: [{ id: 'in-qa', run_id: 'run-r2', text: qaPayload, state: 'consumed', created_at: NOW_ISO }],
+        approvals: [],
+        review: {
+          of: null,
+          verdict: null,
+          needs_review: true,
+          blocked: null,
+          escalations: [],
+          reviews: [{
+            id: 'rev-1',
+            title: '独立复核 R1',
+            state: 'done',
+            reason: null,
+            verdict: { result: 'reject', summary: '需补回归断言', run_id: 'run-r1', at: NOW_ISO, current: false },
+          }],
+        },
+        releases: { version: '1.3', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+      };
+    }
+    if (path === '/api/runs/run-r2/events') {
+      return {
+        events: [{ kind: 'tool.start', id: 'tc-1', category: 'run', name: 'bash', title: 'cargo test --workspace --locked' }],
+      };
+    }
+    if (path === '/api/runs/run-r1/events') return { events: [] };
+    return undefined;
+  });
+
+  const inspector = await screen.findByRole('complementary', { name: '任务检视页签' });
+  expect(await within(inspector).findByText('Worker 执行中')).toBeVisible();
+  const cockpit = inspector.querySelector('[data-slot="v1-thread-cockpit"]') as HTMLElement;
+  expect(cockpit).not.toBeNull();
+  // Explicit lifecycle stages include optional `独立复核` and omit unused `合入 / 上线`.
+  const track = cockpit.querySelector('[data-slot="v1-cockpit-track"]') as HTMLElement;
+  expect(track).toHaveTextContent('排队');
+  expect(track).toHaveTextContent('执行中');
+  expect(track).toHaveTextContent('独立复核');
+  expect(track).toHaveTextContent('待验收');
+  expect(track).toHaveTextContent('已完成');
+  expect(track).not.toHaveTextContent('合入 / 上线');
+
+  // Ball ownership, pinned micro-badge, live pulse, and multi-round rework loop (`R1 -> 复核 -> R2`).
+  expect(cockpit.querySelector('[data-slot="v1-cockpit-pinned"]')).toHaveTextContent('常驻');
+  expect(cockpit.querySelector('[data-slot="v1-run-identity"]')).toHaveTextContent('Worker 执行中');
+  expect(cockpit.querySelector('[data-slot="v1-run-identity"]')).toHaveTextContent('gemini');
+  expect(cockpit.querySelector('[data-slot="v1-run-identity"]')).toHaveTextContent('srv47-210');
+  expect(await within(cockpit).findByText('cargo test --workspace --locked')).toBeVisible();
+  const rounds = cockpit.querySelector('[data-slot="v1-cockpit-rounds"]') as HTMLElement;
+  expect(rounds).toHaveTextContent('R1');
+  expect(rounds).toHaveTextContent('复核');
+  expect(rounds).toHaveTextContent('R2');
+
+  // Structured Q&A input renders inside `task-brief` (NOT `task-dispatch-settings`) with zero raw JSON or literal `\n`.
+  const briefSection = inspector.querySelector('[data-slot="task-brief"]') as HTMLElement;
+  const dispatchSettings = inspector.querySelector('[data-slot="task-dispatch-settings"]') as HTMLElement;
+  expect(briefSection).toHaveTextContent('拍板答复');
+  expect(briefSection).toHaveTextContent('战役 4B 的范围与顺序');
+  expect(briefSection).toHaveTextContent('明确拍板全部 7 个阻塞边界');
+  expect(briefSection).toHaveTextContent('已绑定到第 2 轮');
+  expect(inspector.textContent).not.toContain('[{"question":');
+  expect(inspector.textContent).not.toContain('\\n');
+  expect(dispatchSettings.textContent).not.toContain('战役 4B 的范围与顺序');
+  expect(dispatchSettings.textContent).not.toContain('已绑定到第 2 轮');
+});
+
+test('Wave 2F anchors waiting_person exception branch beneath the blocked stage without overwriting the lifecycle rail', async () => {
+  const waitingTask = makeWorkTask('w-wait', '确认发布窗口变更', 'waiting_person');
+  open('#/agents/p1/work?task=w-wait', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '发布值班', sources: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [waitingTask], children: [] };
+    if (path === '/api/tasks/w-wait') {
+      return {
+        task: { ...waitingTask, goal: '等待主人拍板' },
+        work: waitingTask,
+        children: [],
+        runs: [{ id: 'r-wait', task_id: 'w-wait', task_revision: 1, state: 'ended', exit_kind: 'completed', executor: 'codex', host: 'srv-01', created_at: NOW_ISO, started_at: NOW_ISO, ended_at: NOW_ISO }],
+        inputs: [],
+        approvals: [{ id: 'dec-42', state: 'open', questions: [{ question: '是否在今晚窗口直接切流？' }] }],
+        releases: { version: '1.3', last: null, intent: null, attempting: false, fetch: null, packages: [] },
+      };
+    }
+    return undefined;
+  });
+
+  const inspector = await screen.findByRole('complementary', { name: '任务检视页签' });
+  expect(await within(inspector).findByRole('link', { name: '去拍板' })).toBeVisible();
+  const branch = inspector.querySelector('[data-slot="v1-cockpit-branch"]') as HTMLElement;
+  expect(branch).not.toBeNull();
+  expect(branch).toHaveAttribute('data-branch-kind', 'waiting_person');
+  expect(branch).toHaveAttribute('data-anchor-stage', 'running');
+  expect(branch).toHaveTextContent('等你拍板');
+  expect(branch).toHaveTextContent('是否在今晚窗口直接切流？');
+  expect(within(branch).getByRole('link', { name: '去拍板' })).toHaveAttribute('href', '#/inbox?item=decision:dec-42');
+  // Main lifecycle rail stays intact with blocked stage marked cleanly.
+  expect(inspector.querySelector('[data-stage="running"]')).toHaveAttribute('data-stage-status', 'blocked');
+  expect(inspector.querySelector('[data-stage="done"]')).toHaveAttribute('data-stage-status', 'upcoming');
 });

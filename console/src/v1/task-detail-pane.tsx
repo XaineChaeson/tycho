@@ -1,26 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Activity,
-  AlertTriangle,
-  Check,
-  FileDiff,
-  Gauge,
-  Maximize2,
-  Minimize2,
-  Pause,
-  Play,
-  Send,
-  ShieldAlert,
-  Square,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, ChevronRight, Send, ShieldAlert } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PageScroll } from '@/components/page-scroll';
-import { Link, useSearchParams } from 'react-router';
-import { runStateLabel, taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { useSearchParams } from 'react-router';
+import { taskStateLabel } from '@shared/labels.ts';
 import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantics.ts';
-import { DispatchForm, QueuedInputCard } from './task-inputs';
-import { taskControls, taskExecutionLabel } from './task-presentation';
+import { DispatchForm } from './task-inputs';
 import { TaskBrief } from './task-brief';
 import { TaskDecisions } from './task-decisions';
 import { RunDelivery } from './run-delivery';
@@ -37,12 +22,9 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
 import { diagnosticsSummary, projectSite } from '@/lib/timeline';
 import type { AccountsAndMachines, Project, ReportContent, Run, Task } from '@/lib/types';
-import { cn } from '@/lib/utils';
 import { V1DiffPanel, type V1CheckpointCommit } from './diff/index.tsx';
 import {
-  formatElapsedCompact,
   isBareUlid,
-  moveTabFocus,
   humanizeDisplayPath,
   V1Badge,
   V1Button,
@@ -52,9 +34,10 @@ import {
 } from './primitives.tsx';
 import { dispatchDiagnosticsQuery } from './queries.ts';
 import type { DispatchDiagnosticCandidate } from './types.ts';
+import { ThreadCockpit, type CockpitAction } from './work/thread-cockpit';
 
 export type WorkInspectorTab = 'live' | 'diag' | 'diff';
-type InspectorAction = 'interrupt' | 'resume' | 'accept' | 'hold' | 'abandon';
+type InspectorAction = CockpitAction;
 
 const BLOCKED_REASON_KEYS: Record<string, string> = {
   pinned_elsewhere: 'v1.dispatch.blocked.pinned_elsewhere',
@@ -240,6 +223,9 @@ function Detail({
   const [showFacts, setShowFacts] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const liveStreamRef = useRef<HTMLElement | null>(null);
+  const deliverablesRef = useRef<HTMLDivElement | null>(null);
 
   const taskDetail = useQuery({
     ...taskQuery(taskId),
@@ -271,6 +257,13 @@ function Detail({
     return runs.at(-1) ?? null;
   }, [runs, selectedRunId]);
 
+  const isRunning = task?.state === 'running' || activeRun?.state === 'running' || activeRun?.state === 'launching';
+  useEffect(() => {
+    if (!isRunning) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
+
   const [stepDisclosure, setStepDisclosure] = useState<{ run: string; open: boolean } | null>(null);
   const stepsOpen = !!activeRun && (stepDisclosure?.run === activeRun.id ? stepDisclosure.open : activeRun.state !== 'ended');
   const readSteps = !!activeRun && (activeTab === 'diff' || (activeTab === 'live' && stepsOpen));
@@ -281,6 +274,46 @@ function Detail({
   const [quote, setQuote] = useState('');
   const diagSummary = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
   const checkpointCommits = useMemo(() => extractCheckpointCommits(runs), [runs]);
+
+  // Track the freshest real-time activity timestamp from live SSE events, machine node polls,
+  // task ledger updates, and run start so the running pulse reports truthful heartbeat age.
+  const eventTrackRef = useRef<{ runId: string | null; count: number; seenAt: number | null }>({
+    runId: null,
+    count: 0,
+    seenAt: null,
+  });
+  const [liveEventAt, setLiveEventAt] = useState<number | null>(null);
+  useEffect(() => {
+    const runId = activeRun?.id ?? null;
+    if (eventTrackRef.current.runId !== runId) {
+      eventTrackRef.current = { runId, count: events.length, seenAt: null };
+      setLiveEventAt(null);
+      return;
+    }
+    if (events.length > eventTrackRef.current.count) {
+      const stamp = Date.now();
+      eventTrackRef.current = { runId, count: events.length, seenAt: stamp };
+      setLiveEventAt(stamp);
+    }
+  }, [activeRun?.id, events.length]);
+
+  const heartbeatMs = useMemo(() => {
+    if (!isRunning) return null;
+    const candidates: number[] = [];
+    if (liveEventAt !== null) candidates.push(liveEventAt);
+    const machineKey = activeRun?.machine_id ?? activeRun?.host ?? task?.assignment?.machine_name;
+    if (machineKey) {
+      const matched = accountsPage?.machines.find((m) => m.id === machineKey || m.host === machineKey);
+      const lastSeen = matched?.node.last_seen_at ? Date.parse(matched.node.last_seen_at) : Number.NaN;
+      if (Number.isFinite(lastSeen)) candidates.push(lastSeen);
+    }
+    const taskUpdated = task?.updated_at ? Date.parse(task.updated_at) : Number.NaN;
+    if (Number.isFinite(taskUpdated)) candidates.push(taskUpdated);
+    const runStart = activeRun?.started_at ? Date.parse(activeRun.started_at)
+      : activeRun?.created_at ? Date.parse(activeRun.created_at) : Number.NaN;
+    if (Number.isFinite(runStart)) candidates.push(runStart);
+    return candidates.length > 0 ? Math.max(...candidates) : null;
+  }, [isRunning, liveEventAt, activeRun?.machine_id, activeRun?.host, activeRun?.started_at, activeRun?.created_at, task?.assignment?.machine_name, task?.updated_at, accountsPage?.machines]);
 
   const loginNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -383,8 +416,18 @@ function Detail({
     };
   })();
 
-  const { isRunning, canHold, canResume, canAccept, canAbandon } = taskControls(task);
   const diag = diagQuery.data;
+  const showDispatchSettings = Boolean(
+    taskDetail.data && (!isTerminalTaskState(taskDetail.data.task.state) || activeRun),
+  );
+  const showResumeSession = Boolean(
+    activeRun?.resume_command
+      && task?.resumable
+      && !isRunning
+      && task.state !== 'stopping'
+      && runs.at(-1)?.id === activeRun.id
+      && accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected),
+  );
 
   if (outsideScope || (taskDetail.error && !task)) return (
     <aside aria-label={t('v1.work.inspectorTabsAria')} className="flex min-w-0 flex-col items-start gap-3 p-4">
@@ -396,133 +439,44 @@ function Detail({
   return (
     <>
       <aside
-        data-slot={dispatch ? "v1-dispatch-inspector" : "v1-work-inspector"}
+        data-slot={dispatch ? 'v1-dispatch-inspector' : 'v1-work-inspector'}
         aria-label={t(dispatch ? 'v1.dispatch.inspectorDiagSection' : 'v1.work.inspectorTabsAria')}
         style={{ width: sheet ? '100%' : `${width}px` }}
         className="v1-inspector-enter @container/inspector flex h-full min-h-0 min-w-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
       >
-        {/* Top 40px Inspector Header aligned with Work secondary bar */}
-        <header data-slot="v1-inspector-topbar" className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            {task ? <V1StatusGlyph state={task.summary?.dot ?? task.state} /> : null}
-            <h2 className="min-w-0 truncate text-xs font-semibold text-[var(--fg-primary)]" title={task?.title}>
-              {task?.title ?? t('common.loading')}
-            </h2>
-          </div>
-
-          <div className="flex flex-none items-center gap-0.5">
-            {agent && <Link to={`/agents/${encodeURIComponent(agent.id)}/chat`} className="max-w-24 truncate text-xs">{agent.name}</Link>}
-            {onToggleMaximize && !sheet && <V1Button
-              size="icon"
-              variant="ghost"
-              className="size-6"
-              aria-label={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
-              title={maximized ? t('v1.dispatch.inspectorRestore') : t('v1.dispatch.inspectorMaximize')}
-              onClick={onToggleMaximize}
-            >
-              {maximized ? (
-                <Minimize2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              ) : (
-                <Maximize2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              )}
-            </V1Button>}
-            <V1Button
-              size="icon"
-              variant="ghost"
-              className="size-6"
-              aria-label={t('v1.dispatch.inspectorClose')}
-              title={t('v1.dispatch.inspectorClose')}
-              onClick={onClose}
-            >
-              <X className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-            </V1Button>
-          </div>
-        </header>
-        {activeRun && task && (
-          <p data-slot="v1-run-identity" className="flex-none break-words border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs tabular-nums text-[var(--fg-secondary)]">
-            {[taskExecutionLabel(task, activeRun), activeRun.state === 'ended' && !activeRun.ended_at ? null :
-              formatElapsedCompact(activeRun.started_at ?? activeRun.created_at, activeRun.ended_at), runStateLabel(activeRun.state, locale)].filter(Boolean).join(' · ')}
-          </p>
-        )}
-
-        {/* Tabs + Run switcher + Write Actions */}
-        <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 py-1.5">
-          <div
-            role="tablist" onKeyDown={moveTabFocus}
-            aria-label={t('v1.work.inspectorTabsAria')}
-            className="inline-flex items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
-          >
-            {([
-              { id: 'live' as const, label: t('v1.work.inspectorTabLive'), icon: Activity },
-              { id: 'diag' as const, label: t('v1.work.inspectorTabDiag'), icon: Gauge },
-              { id: 'diff' as const, label: t('v1.work.inspectorTabDiff'), icon: FileDiff },
-            ]).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === id}
-                tabIndex={activeTab === id ? 0 : -1}
-                onClick={() => selectTab(id)}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-xs font-medium transition-[background-color,color] duration-[75ms]',
-                  activeTab === id
-                    ? 'bg-[var(--surface-primary)] text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                <Icon className="size-3" strokeWidth={1.65} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-            {runs.length > 1 ? (
-              <select
-                aria-label={t('v1.work.inspectorRunSelect')}
-                value={activeRun?.id ?? ''}
-                onChange={(event) => setSelectedRunId(event.target.value || null)}
-                className="h-6 min-w-0 max-w-full rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 font-mono text-[11px] text-[var(--fg-primary)]"
-              >
-                {runs.map((run, idx) => (
-                  <option key={run.id} value={run.id}>
-                    {t('v1.dispatch.roundBadge', { count: idx + 1 })} · {run.executor ?? 'run'}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-
-            {canAbandon && <V1Button size="xs" variant="ghost" onClick={() => { setActionError(null); setPendingAction('abandon'); }}>{t('tsk.actions.abandonTask')}</V1Button>}
-            {canAccept ? (
-              <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('accept'); }}>
-                <Check className="size-3" aria-hidden="true" />
-                <span>{t('v1.dispatch.actionAccept')}</span>
-              </V1Button>
-            ) : null}
-            {canResume ? (
-              <V1Button size="xs" variant="primary" onClick={() => { setActionError(null); setPendingAction('resume'); }}>
-                <Play className="size-3" aria-hidden="true" />
-                <span>{t('v1.dispatch.actionResume')}</span>
-              </V1Button>
-            ) : null}
-            {canHold ? (
-              <V1Button size="xs" variant="secondary" onClick={() => { setActionError(null); setPendingAction('hold'); }}>
-                <Pause className="size-3" aria-hidden="true" />
-                <span>{t('v1.dispatch.actionHold')}</span>
-              </V1Button>
-            ) : null}
-            {isRunning ? (
-              <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setPendingAction('interrupt'); }}>
-                <Square className="size-3" aria-hidden="true" />
-                <span>{t('v1.dispatch.actionInterrupt')}</span>
-              </V1Button>
-            ) : null}
-          </div>
-        </div>
+        <ThreadCockpit
+          task={task}
+          detail={taskDetail.data}
+          runs={runs}
+          activeRun={activeRun}
+          site={site}
+          heartbeatMs={heartbeatMs}
+          nowMs={nowMs}
+          agent={agent}
+          sheet={sheet}
+          maximized={maximized}
+          activeTab={activeTab}
+          onSelectTab={selectTab}
+          onSelectRun={(runId) => setSelectedRunId(runId || null)}
+          onAction={(action) => { setActionError(null); setPendingAction(action); }}
+          onToggleMaximize={onToggleMaximize}
+          onClose={onClose}
+          onJumpToLive={() => {
+            if (activeRun) setStepDisclosure({ run: activeRun.id, open: true });
+            requestAnimationFrame(() => {
+              liveStreamRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            });
+          }}
+          onJumpToDeliverables={() => {
+            requestAnimationFrame(() => {
+              deliverablesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            });
+          }}
+        />
 
         {taskDetail.error && <p role="alert" className="p-3 text-xs">{taskDetail.data ? t('v1.w2.stale', { reason: messageOf(taskDetail.error) }) : messageOf(taskDetail.error)}</p>}
         {selectedRunId && !activeRun && taskDetail.isSuccess && <p role="alert" className="p-3 text-xs">{t('v1.w2.missingRun')}</p>}
+
         {/* Tab Body */}
         {activeTab === 'diff' ? (
           <V1DiffPanel
@@ -698,45 +652,24 @@ function Detail({
           /* Live Stream Tab */
           <div className="flex min-h-0 flex-1 flex-col overflow-clip">
             <PageScroll resetKey={activeRun?.id ?? taskId} follow={!!activeRun} opens={activeRun?.state === 'ended' ? 'head' : 'latest'}
-              output={events.length} className="[scrollbar-gutter:stable]" contentClassName="flex flex-col gap-5 p-5">
+              output={events.length} className="[scrollbar-gutter:stable]" contentClassName="flex flex-col gap-4 p-4">
+              {/* 1. Brief & Round/Queued Inputs (all task inputs live here — never under Dispatch Settings) */}
               {task ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
-                  <V1Badge tone={task.state === 'running' ? 'running' : task.state === 'done' ? 'success' : task.state === 'held' || task.state === 'ready' || task.state === 'waiting_person' ? 'waiting' : 'neutral'}>
-                    {taskStateLabel(task.state, locale)}
-                  </V1Badge>
-                  {task.tier ? <span>· {tierDisplayLabel(task.tier)}</span> : null}
-                  {task.revision ? (
-                    <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
-                      rev {task.revision}
-                    </span>
-                  ) : null}
-                  {activeRun?.executor ? (
-                    <span className="font-mono text-[11px] text-[var(--fg-tertiary)]">
-                      · {activeRun.executor}
-                    </span>
-                  ) : null}
-                </div>
+                <TaskBrief
+                  task={task}
+                  run={activeRun}
+                  runs={runs}
+                  inputs={taskDetail.data?.inputs ?? []}
+                  round={activeRun ? runs.indexOf(activeRun) + 1 : 0}
+                />
               ) : null}
 
-              {task && <TaskBrief task={task} run={activeRun} round={activeRun ? runs.indexOf(activeRun) + 1 : 0} />}
-              {taskDetail.data && <TaskDecisions taskState={taskDetail.data.task.state} decisions={taskDetail.data.approvals} />}
-              {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) &&
-                <details className="text-xs">
-                  <summary className="cursor-pointer">{t('tsk.dispatch.title')}</summary>
-                  <DispatchForm key={taskDetail.data.task.revision} task={taskDetail.data.task}
-                    systemTask={Boolean(task?.review_of_json || task?.landing_json || taskDetail.data.review?.of)} />
-                </details>}
-              {taskDetail.data?.inputs?.map(input => input.state === 'queued'
-                ? <QueuedInputCard key={input.id} input={input} taskId={taskId} />
-                : <div key={input.id} className="text-xs">
-                  <p className="whitespace-pre-wrap">{input.text}</p>
-                  <span>{input.state === 'void' ? t('tsk.input.void') : input.run_id && runs.some(run => run.id === input.run_id && run.state !== 'unknown' && run.exit_kind !== 'lost' && run.exit_kind !== 'quota')
-                    ? t('tsk.input.boundToRound', { round: runs.findIndex(run => run.id === input.run_id) + 1 })
-                    : t('tsk.input.unconfirmed')}</span>
-                </div>)}
+              {/* 2. Task Decisions */}
+              {taskDetail.data ? <TaskDecisions taskState={taskDetail.data.task.state} decisions={taskDetail.data.approvals} /> : null}
 
+              {/* 3. Receipt Summary */}
               {activeRun?.receipt?.summary ? (
-                <section className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-4">
+                <section className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-3.5">
                   <V1SectionLabel>{t('v1.work.inspectorReceiptTitle')}</V1SectionLabel>
                   <div className="wide-reading min-w-0 text-xs leading-relaxed text-[var(--fg-primary)]">
                     <Markdown text={activeRun.receipt.summary} projectId={task?.project_id ?? undefined} />
@@ -744,48 +677,85 @@ function Detail({
                 </section>
               ) : null}
 
-              {activeRun?.state === 'ended' && taskDetail.data && <RunDelivery key={activeRun.id} data={taskDetail.data} run={activeRun} />}
-              {activeRun && <div onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
-                <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />
-              </div>}
-              {activeRun && <div className="flex flex-wrap items-center gap-2">
-                <RunDiagnosticsButton key={activeRun.id} runId={activeRun.id} round={runs.indexOf(activeRun) + 1} />
-                <V1Button size="xs" aria-expanded={showFacts} onClick={() => setShowFacts(!showFacts)}>{t('tsk.facts.title')}</V1Button>
-                <V1Button size="xs" aria-expanded={showFeedback} onClick={() => setShowFeedback(!showFeedback)}>{t('tsk.feedback.sectionLabel')}</V1Button>
-              </div>}
-              {activeRun?.resume_command && task?.resumable && !isRunning && task.state !== 'stopping' && runs.at(-1)?.id === activeRun.id &&
-                accountsPage?.machines.some(machine => (machine.id === activeRun.machine_id || machine.id === activeRun.host) && machine.node.connected) &&
-                <details className="text-xs"><summary>{t('tsk.details.roundSession', { round: runs.indexOf(activeRun) + 1 })}</summary>
-                  <p className="break-all">{t('tsk.details.resumeCmdHint', { cmd: activeRun.resume_command })}</p>
-                </details>}
-              {showFacts && <RunFactsCard taskId={taskId} runs={runs} />}
-              {showFeedback && activeRun && <TaskFeedbackPanel key={activeRun.id} taskId={taskId} runs={runs} selectedRun={activeRun.id} />}
-              {activeRun && <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-4">
-                <button type="button" aria-expanded={stepsOpen} onClick={() => setStepDisclosure({ run: activeRun.id, open: !stepsOpen })} className="inline-flex cursor-pointer items-center justify-between gap-2 text-left">
-                  <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
-                  {stepsOpen && <span className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
-                    <span>{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
-                    {site.failures > 0 ? (
-                      <span className="text-[var(--state-failed)]">
-                        · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
-                      </span>
-                    ) : null}
-                    {diagSummary ? <span>· {diagSummary}</span> : null}
-                  </span>}
-                  <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
-                </button>
-
-                {stepsOpen && streamProblem && <p role="alert" className="text-xs">{streamProblem}</p>}
-                {!stepsOpen || (streamProblem && !events.length) ? null : !streams.loaded(activeRun.id) && events.length === 0 ? (
-                  <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
-                ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
-                  <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
-                    <SiteRows site={site} id={`v1-work-insp:${taskId}:${activeRun?.id ?? 'none'}`} />
+              {/* 4. Deliverables & Reports Anchor Target */}
+              <div ref={deliverablesRef} id={`task-deliverables-${taskId}`} className="flex min-w-0 flex-col gap-2.5 empty:hidden">
+                {activeRun?.state === 'ended' && taskDetail.data ? <RunDelivery key={activeRun.id} data={taskDetail.data} run={activeRun} /> : null}
+                {activeRun && (activeRun.report_files?.length ?? 0) > 0 ? (
+                  <div onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
+                    <RunReports key={activeRun.id} run={activeRun} projectId={task?.project_id ?? undefined} />
                   </div>
-                ) : (
-                  <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
-                )}
-              </section>}
+                ) : null}
+              </div>
+
+              {/* 5. Dispatch Settings & Diagnostics (purely configuration + troubleshooting tools) */}
+              {showDispatchSettings ? (
+                <details
+                  data-slot="task-dispatch-settings"
+                  className="v1-disclosure border-t border-[var(--border-subtle)] pt-3 text-xs"
+                >
+                  <summary className="flex min-h-7 cursor-pointer items-center gap-1.5 font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]">
+                    <ChevronRight className="v1-disclosure-chevron size-3.5 flex-none" aria-hidden="true" />
+                    <span>{t('tsk.dispatch.title')}</span>
+                  </summary>
+                  <div className="mt-2 grid min-w-0 gap-3 border-s border-[var(--border-subtle)] ps-3">
+                    {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) ? (
+                      <DispatchForm
+                        key={taskDetail.data.task.revision}
+                        task={taskDetail.data.task}
+                        systemTask={Boolean(task?.review_of_json || task?.landing_json || taskDetail.data.review?.of)}
+                      />
+                    ) : null}
+                    {activeRun ? (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5">
+                        <RunDiagnosticsButton key={activeRun.id} runId={activeRun.id} round={runs.indexOf(activeRun) + 1} />
+                        <V1Button size="xs" aria-expanded={showFacts} onClick={() => setShowFacts(!showFacts)}>{t('tsk.facts.title')}</V1Button>
+                        <V1Button size="xs" aria-expanded={showFeedback} onClick={() => setShowFeedback(!showFeedback)}>{t('tsk.feedback.sectionLabel')}</V1Button>
+                      </div>
+                    ) : null}
+                    {showResumeSession && activeRun?.resume_command ? (
+                      <details className="v1-disclosure text-xs">
+                        <summary className="flex min-h-6 cursor-pointer items-center gap-1 text-[var(--fg-secondary)]">
+                          <ChevronRight className="v1-disclosure-chevron size-3 flex-none" aria-hidden="true" />
+                          <span>{t('tsk.details.roundSession', { round: runs.indexOf(activeRun) + 1 })}</span>
+                        </summary>
+                        <p className="mt-1 break-all font-mono text-[11px] text-[var(--fg-secondary)]">{t('tsk.details.resumeCmdHint', { cmd: activeRun.resume_command })}</p>
+                      </details>
+                    ) : null}
+                    {showFacts ? <RunFactsCard taskId={taskId} runs={runs} /> : null}
+                    {showFeedback && activeRun ? <TaskFeedbackPanel key={activeRun.id} taskId={taskId} runs={runs} selectedRun={activeRun.id} /> : null}
+                  </div>
+                </details>
+              ) : null}
+
+              {/* 6. Live Execution Stream */}
+              {activeRun ? (
+                <section ref={liveStreamRef} id={`task-live-stream-${taskId}`} className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-3.5">
+                  <button type="button" aria-expanded={stepsOpen} onClick={() => setStepDisclosure({ run: activeRun.id, open: !stepsOpen })} className="inline-flex cursor-pointer items-center justify-between gap-2 text-left">
+                    <V1SectionLabel>{t('v1.dispatch.inspectorLiveSection')}</V1SectionLabel>
+                    {stepsOpen && <span className="flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                      <span>{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
+                      {site.failures > 0 ? (
+                        <span className="text-[var(--state-failed)]">
+                          · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
+                        </span>
+                      ) : null}
+                      {diagSummary ? <span>· {diagSummary}</span> : null}
+                    </span>}
+                    <ChevronRight className={stepsOpen ? 'size-3.5 rotate-90 text-[var(--fg-tertiary)] transition-transform duration-150' : 'size-3.5 text-[var(--fg-tertiary)] transition-transform duration-150'} aria-hidden="true" />
+                  </button>
+
+                  {stepsOpen && streamProblem && <p role="alert" className="text-xs">{streamProblem}</p>}
+                  {!stepsOpen || (streamProblem && !events.length) ? null : !streams.loaded(activeRun.id) && events.length === 0 ? (
+                    <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
+                  ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
+                    <div className="min-w-0 text-xs" onPointerUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')} onKeyUp={() => setQuote(window.getSelection()?.toString().trim() ?? '')}>
+                      <SiteRows site={site} id={`v1-work-insp:${taskId}:${activeRun?.id ?? 'none'}`} />
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
+                  )}
+                </section>
+              ) : null}
             </PageScroll>
 
             {/* Follow-up / rework note footer */}

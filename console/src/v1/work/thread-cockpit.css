@@ -1,0 +1,298 @@
+/* Wave 2F Thread Cockpit & Structured Task Input styles.
+   Uses Slate-Indigo semantic tokens from `console/src/v1/tokens.css`, container queries
+   (`@container inspector`), reduced-motion guards, and forced-colors fallbacks. */
+
+.v1-cockpit {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Explicit horizontal lifecycle state machine rail */
+.v1-lifecycle-track {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  gap: 0;
+}
+
+.v1-lifecycle-step {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.v1-lifecycle-step:last-child {
+  flex: 0 0 auto;
+}
+
+.v1-lifecycle-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg-tertiary);
+}
+
+.v1-lifecycle-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  flex: none;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-primary);
+  color: var(--fg-tertiary);
+}
+
+.v1-lifecycle-node[data-stage-status="completed"] {
+  color: var(--fg-secondary);
+}
+
+.v1-lifecycle-node[data-stage-status="completed"] .v1-lifecycle-dot {
+  border-color: var(--state-success-mark);
+  background: var(--state-success-mark);
+  color: var(--surface-primary);
+}
+
+.v1-lifecycle-node[data-stage-status="active"] {
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.v1-lifecycle-node[data-stage-status="active"][data-tone="running"] .v1-lifecycle-dot {
+  border-color: var(--state-running-mark);
+  background: var(--state-running-soft);
+  color: var(--state-running);
+}
+
+.v1-lifecycle-node[data-stage-status="active"][data-tone="review"] .v1-lifecycle-dot {
+  border-color: var(--state-review-mark);
+  background: var(--state-review-soft);
+  color: var(--state-review);
+}
+
+.v1-lifecycle-node[data-stage-status="active"][data-tone="waiting"] .v1-lifecycle-dot {
+  border-color: var(--state-waiting-mark);
+  background: var(--state-waiting-soft);
+  color: var(--state-waiting);
+}
+
+.v1-lifecycle-node[data-stage-status="active"][data-tone="success"] .v1-lifecycle-dot {
+  border-color: var(--state-success-mark);
+  background: var(--state-success-soft);
+  color: var(--state-success);
+}
+
+.v1-lifecycle-node[data-stage-status="blocked"] {
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.v1-lifecycle-node[data-stage-status="blocked"][data-tone="waiting"] .v1-lifecycle-dot {
+  border-color: var(--state-waiting-mark);
+  background: var(--state-waiting-soft);
+  color: var(--state-waiting);
+}
+
+.v1-lifecycle-node[data-stage-status="blocked"][data-tone="failed"] .v1-lifecycle-dot {
+  border-color: var(--state-failed-mark);
+  background: var(--state-failed-soft);
+  color: var(--state-failed);
+}
+
+.v1-lifecycle-node[data-stage-status="blocked"][data-tone="ended"] .v1-lifecycle-dot {
+  border-color: var(--state-ended-mark);
+  background: var(--state-ended-soft);
+  color: var(--state-ended);
+}
+
+.v1-lifecycle-connector {
+  flex: 1 1 8px;
+  min-width: 8px;
+  height: 1.5px;
+  margin-inline: 6px;
+  border-radius: 9999px;
+  background: var(--border-subtle);
+}
+
+.v1-lifecycle-connector[data-done="true"] {
+  background: var(--state-success-border);
+}
+
+/* Anchored exception branch callout (full border + soft tint, no one-sided bar) */
+.v1-lifecycle-branch {
+  position: relative;
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: var(--radius-v1-sm);
+  border: 1px solid var(--state-waiting-border);
+  background: var(--state-waiting-soft);
+  color: var(--state-waiting);
+  padding: 5px 8px;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.v1-lifecycle-branch[data-tone="failed"] {
+  border-color: var(--state-failed-border);
+  background: var(--state-failed-soft);
+  color: var(--state-failed);
+}
+
+.v1-lifecycle-branch[data-tone="ended"] {
+  border-color: var(--state-ended-border);
+  background: var(--state-ended-soft);
+  color: var(--fg-secondary);
+}
+
+.v1-lifecycle-branch::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: clamp(16px, var(--branch-anchor-pct, 30%), calc(100% - 16px));
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  border-top: 1px solid currentColor;
+  border-left: 1px solid currentColor;
+  opacity: 0.45;
+  background: var(--surface-subtle);
+  pointer-events: none;
+}
+
+/* Calm real-time pulse indicator (compositor opacity only, reduced-motion safe) */
+@keyframes v1-pulse-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.v1-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--state-running-mark);
+}
+
+.v1-pulse-dot[data-stale="true"] {
+  background: var(--state-waiting-mark);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v1-pulse-dot[data-stale="false"] {
+    animation: v1-pulse-breathe 1.8s ease-in-out infinite;
+  }
+}
+
+/* Clamped long approval reply / markdown input with smooth fade */
+.v1-input-clamped {
+  position: relative;
+  max-block-size: 11.5rem;
+  overflow: hidden;
+}
+
+.v1-input-clamped::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2.75rem;
+  background: linear-gradient(to bottom, transparent 0%, var(--input-clamp-fade, var(--surface-primary)) 92%);
+  pointer-events: none;
+}
+
+.v1-input-clamped-subtle {
+  --input-clamp-fade: var(--surface-subtle);
+}
+
+/* Native <details> disclosure chevron (marker directly before label, smooth rotation) */
+.v1-disclosure > summary {
+  list-style: none;
+}
+
+.v1-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.v1-disclosure-chevron {
+  transition: transform 150ms var(--ease-out-expo);
+}
+
+.v1-disclosure[open] > summary .v1-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+/* Size-aware cockpit compaction inside narrow chat drawers & 390px mobile sheets */
+@container inspector (inline-size < 430px) {
+  .v1-lifecycle-node {
+    gap: 3px;
+    font-size: 10.5px;
+  }
+  .v1-lifecycle-dot {
+    width: 12px;
+    height: 12px;
+  }
+  .v1-lifecycle-connector {
+    min-width: 4px;
+    margin-inline: 3px;
+  }
+  .v1-cockpit-fact-strip {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .v1-input-clamped {
+    max-block-size: 8.5rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .v1-round-pill {
+    min-block-size: 28px;
+    padding-inline: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v1-disclosure-chevron {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .v1-lifecycle-dot {
+    border-color: CanvasText;
+    background: Canvas;
+  }
+  .v1-lifecycle-node[data-stage-status="active"] .v1-lifecycle-dot,
+  .v1-lifecycle-node[data-stage-status="completed"] .v1-lifecycle-dot {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .v1-lifecycle-branch {
+    border-color: CanvasText;
+  }
+  .v1-lifecycle-branch::before {
+    display: none;
+  }
+  .v1-input-clamped::after {
+    display: none;
+  }
+}

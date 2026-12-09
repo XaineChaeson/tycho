@@ -136,7 +136,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
     await inspector.getByRole('button', { name: /查看报告/ }).click();
     await expect(inspector.getByRole('heading', { name: '核验记录' })).toBeVisible();
     await capture(page, 'w2-work-1440-dark.png');
-    await inspector.getByRole('combobox', { name: '切换执行轮次' }).selectOption({ index: 0 });
+    await inspector.locator('[data-slot="v1-cockpit-rounds"] [data-round-index="1"]').click();
     await expect(inspector).toContainText('部署记录、回退版本与交接时间已核对');
     await expect(inspector).not.toContainText('交接窗口内 12 项探针全部通过');
     await history.getByRole('button').click();

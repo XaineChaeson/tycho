@@ -12,13 +12,16 @@ import { useI18n } from '@/lib/i18n';
 import { useMounted } from '@/hooks/use-mounted';
 import { taskQuery } from '@/lib/queries';
 import type { TaskInput, TaskPage as TaskPageData } from '@/lib/types';
+import { TaskInputBody } from './work/task-input-renderer';
 
 export function QueuedInputCard({
   taskId,
   input,
+  projectId,
 }: {
   taskId: string;
   input: TaskInput;
+  projectId?: string;
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -67,11 +70,11 @@ export function QueuedInputCard({
   }
 
   return (
-    <div className="grid gap-2 rounded-xl border  border-border-strong bg-background px-3.5 py-2.5 text-sm">
+    <div data-slot="task-input-queued" className="grid min-w-0 gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-strong)] bg-[var(--surface-primary)] px-3 py-2.5 text-xs">
       {editing ? (
         <div className="grid gap-2">
           <Textarea
-            rows={2}
+            rows={3}
             aria-label={t('tsk.queued.editAria')}
             value={draft}
             disabled={busy !== null}
@@ -101,7 +104,7 @@ export function QueuedInputCard({
           </div>
         </div>
       ) : (
-        <p className="wrap-anywhere whitespace-pre-wrap text-foreground">{input.text}</p>
+        <TaskInputBody text={input.text} projectId={projectId} />
       )}
       {error ? <Problem role="alert" className="text-xs">{error}</Problem> : null}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
