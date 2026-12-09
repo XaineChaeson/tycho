@@ -5,6 +5,8 @@
 // hide a fresh one on another login of the same subscription.
 import { effectiveRouteOfLogin, normalizeRouteKey, quotaWindowsForRoute } from '../shared/dispatch-slots.ts';
 import type { Login } from '../runner/snapshot.ts';
+import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
+import type { QuotaLogin } from '../shared/usage.ts';
 import type { TierId } from '../shared/tiers.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
 import { isTransientRestReason, restingUntil, usageNow, type LoginState, type UsageWindow } from './ledger.ts';
@@ -108,4 +110,16 @@ export function quotaPeersOf(peers: readonly QuotaPeer[], at: number): QuotaPeer
       return { windows: [...windows.values()], ...(rest === undefined ? {} : { restUntil: rest }) };
     },
   };
+}
+
+// The same source supplies the group's read status and both refresh actions.
+// A managed reader needing login still owns its status.
+export function quotaGroupReader(members: readonly QuotaLogin[]): QuotaLogin {
+  const managed = members.filter(row => row.machine === null);
+  return managed.find(row => row.read.available)
+    ?? managed.find(row => row.read.why === NEEDS_LOGIN_TEXT)
+    ?? members.find(row => row.read.available)
+    ?? members.find(row => row.read.failure)
+    ?? members.find(row => !row.status.rejected)
+    ?? members[0]!;
 }

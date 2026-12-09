@@ -908,3 +908,14 @@ test('经 cmd 启动时，带 % 的词不交给 cmd：它会把 %NAME% 换成别
   await sleep(1500);
   assert.equal(existsSync(marker), false, '被拒绝的命令不能已经跑了');
 });
+
+test('Windows node --log identifies UTF-8 for legacy readers and appends intact Chinese', async t => {
+  const s = stage(t, {platform: 'win32'});
+  const log = join(s.dir, 'node.log');
+  for (let i = 0; i < 2; i++) assert.equal(await runCli(['node','status','--log',log], s.cli), 0);
+  const bytes = readFileSync(log);
+  assert.deepEqual([...bytes.subarray(0,3)], [0xef,0xbb,0xbf]);
+  const content = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
+  assert.equal(content.split('这台机器：').length, 3);
+  assert.ok(!content.includes('\ufeff'));
+});

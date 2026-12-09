@@ -7,7 +7,7 @@ export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
-import {outputReport,releasesFor,policyOf} from './node-output.ts';
+import {closedLegacyRuns,outputReport,releasesFor,policyOf} from './node-output.ts';
 import { MESSAGE_REQUEST_HEADER } from '../shared/contracts/messages.ts';
 import type { Tier } from '../shared/adapter-types.ts';
 import { deviceLoginMissingText, joinMissingText, modelText, NEEDS_LOGIN_TEXT, WORK_GROUPS, workGroup } from '../shared/labels.ts';
@@ -95,7 +95,7 @@ import {
 } from './project-files.ts';
 import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
-import { quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
+import { quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
 import type { PoolTierDefaultsPatch } from './node-pools.ts';
 import {
@@ -1965,7 +1965,7 @@ export function createHttp(options: HttpOptions) {
     const now = (options.now ?? Date.now)();
     if (pending && (now >= pending.deadline || (quota && Date.parse(quota.at) > Math.max(pending.started, pending.previous)))) machineQuotaReads.delete(key);
     return {
-      reading: machineQuotaReads.has(key), tried_at: quota?.at ?? null, failure: quota?.error ?? null,
+      reading: machineQuotaReads.has(key), tried_at: quota?.at ?? null, failure: quota?.error ? `${machine}：${quota.error}` : null,
       ...(quota?.absent === true ? { limited: '这次没有读到额度窗口，留着上次的读数' } : {}),
     };
   };
@@ -2230,8 +2230,6 @@ export function createHttp(options: HttpOptions) {
     });
   };
 
-  const refreshTarget = (members: QuotaLogin[]): QuotaLogin | undefined =>
-    members.find((row) => row.machine !== null && row.read.available) ?? members.find((row) => row.read.available);
 
   const sumQuotaTelemetry = (members: readonly QuotaLogin[]) => {
     let five_hour_tokens = 0;
@@ -2262,7 +2260,7 @@ export function createHttp(options: HttpOptions) {
 
   const mergeQuotaGroup = (members: QuotaLogin[]): QuotaLogin => {
     const display = members.find((row) => row.machine === null) ?? members[0]!;
-    const reader = refreshTarget(members) ?? members.find((row) => !row.status.rejected) ?? display;
+    const reader = quotaGroupReader(members);
     const latest = latestQuota(members, (row) => row.status.usage);
     const aliases = members.filter((row) => row.login_id !== display.login_id)
       .map(({ login_id, name, machine, executor }): QuotaAlias => ({ login_id, name, machine, executor }));
@@ -2317,7 +2315,7 @@ export function createHttp(options: HttpOptions) {
     if (body.login_id === undefined) {
       if (body.all === true) {
         const groups = quotaGroups((options.now ?? Date.now)());
-        const targets = groups.flatMap((members) => refreshTarget(members) ?? []);
+        const targets = groups.map(quotaGroupReader).filter(row => row.read.available);
         const machines = new Map<string, string[]>();
         for (const target of targets) {
           if (target.machine !== null) {
@@ -2339,11 +2337,10 @@ export function createHttp(options: HttpOptions) {
     if (typeof body.login_id !== 'string') throw new InputError('login_id 应为登录的编号');
     const group = quotaGroups((options.now ?? Date.now)()).find((members) => members.some((row) => row.login_id === body.login_id));
     if (group === undefined) throw new InputError(`没有这个账号：${body.login_id}`);
-    const target = refreshTarget(group);
-    if (target === undefined) {
+    const target = quotaGroupReader(group);
+    if (!target.read.available) {
       if (!quota && group.every((row) => row.machine === null)) throw new HttpError(503, NO_QUOTA_READ);
-      const requested = group.find((row) => row.login_id === body.login_id) ?? group[0]!;
-      throw new InputError(requested.read.why ?? NO_QUOTA_READ);
+      throw new InputError(target.read.why ?? NO_QUOTA_READ);
     }
     if (target.machine !== null) {
       askMachineQuota(target.machine, [target.executor]);
@@ -4293,7 +4290,7 @@ export function createHttp(options: HttpOptions) {
       ? { ...command, github: true as const }
       : command ?? null;
     const answer: NodePollAnswer = {
-      ...(body.bounded_output===1?{output_policy:policyOf(name=>options.settings.get(name)),output_releases}:{}),
+      ...(body.bounded_output===1?{output_policy:policyOf(name=>options.settings.get(name)),output_releases,closed_legacy_runs:closedLegacyRuns(ledger,output)}:{}),
       protocol: NODE_PROTOCOL, command: outgoingCommand, look_every_ms: options.nodeLookEveryMs(),
       models_timeout_ms: options.nodeModelListTimeoutMs(),
       quota_timeout_ms: options.nodeQuotaReadTimeoutMs(),

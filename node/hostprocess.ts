@@ -7,6 +7,10 @@
 //   - "Is anything of this round still running?" — the processes below the one recorded,
 //     and the processes carrying the round's marker. On Windows that means WMI, which can
 //     be refused; then the answer is "unknown", never "nothing is there".
+import { readFileSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { uptime } from 'node:os';
 import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -46,7 +50,72 @@ export function subtree(table: readonly ParentLinks[], root: number): number[] {
   return found;
 }
 
+// Match only identities written by service/lock.ts and the Windows process helper.
+export function beforeCurrentBoot(platform: NodeJS.Platform, at: string, bootMs: number, bootId?: string): boolean {
+  if (platform === 'linux') {
+    const uuid = /^([a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}):\d+$/i;
+    const recorded = uuid.exec(at)?.[1];
+    return !!recorded && !!bootId && uuid.test(bootId + ':0') && recorded.toLowerCase() !== bootId.toLowerCase();
+  }
+  let started: number;
+  if (platform === 'win32' && /^\d{17,18}$/.test(at)) {
+    started = Number(BigInt(at) / 10000n) - 11644473600000;
+  } else if (platform !== 'win32' && /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(at)) {
+    started = Date.parse(at);
+  } else return false;
+  return started > 0 && started < bootMs - 60000;
+}
+
+// comm can contain spaces, newlines and closing parentheses. A zombie group
+// leader can still have live threads; field 20 determines whether to inspect them.
+function linuxStat(stat: string, pid: string) {
+  const end = stat.lastIndexOf(') ');
+  const fields = stat.slice(end + 2).trimEnd().split(' ');
+  if (!stat.startsWith(pid + ' (') || end < 0 || !/^\d+$/.test(fields[2] ?? '') || !/^[1-9]\d*$/.test(fields[17] ?? '')) {
+    throw new Error('Invalid procfs stat');
+  }
+  return { group: Number(fields[2]), dead: fields[0] === 'Z' || fields[0] === 'X', threads: Number(fields[17]) };
+}
+
+export async function linuxGroupTerminated(group: number, proc = '/proc'): Promise<boolean> {
+  const read = (path: string) => readFile(join(proc, path), 'utf8');
+  const pids = async (path: string) => (await readdir(path)).filter(name => /^\d+$/.test(name));
+  try {
+    const status = await read('self/status');
+    if (status.match(/^NSpid:[ \t]*(.+)$/m)?.[1]?.trim() !== String(process.pid)) return false;
+    const mounts = (await read('self/mountinfo')).trim().split('\n').map(line => line.split(' '));
+    const roots = mounts.filter(fields => fields[4] === '/proc');
+    if (roots.length !== 1 || mounts.some(fields => /^\/proc\/(?:\d+|self)(?:\/|$)/.test(fields[4] ?? ''))) return false;
+    const mount = roots[0]!;
+    const fs = mount.indexOf('-');
+    if (mount[3] !== '/' || fs < 6 || mount[fs + 1] !== 'proc' || !mount[fs + 3]) return false;
+    if (mount[fs + 3]!.split(',').some(opt => opt.startsWith('hidepid=') && !['hidepid=0', 'hidepid=off'].includes(opt))) return false;
+    const observed = new Set(await pids(proc));
+    let found = false;
+    for (const pid of observed) {
+      const member = linuxStat(await read(pid + '/stat'), pid);
+      if (member.group !== group) continue;
+      if (!member.dead) return false;
+      if (member.threads > 1) {
+        const tids = await pids(join(proc, pid, 'task'));
+        if (tids.length !== member.threads) return false;
+        for (const tid of tids) {
+          const thread = linuxStat(await read(pid + '/task/' + tid + '/stat'), tid);
+          if (!thread.dead || thread.group !== group) return false;
+        }
+      }
+      found = true;
+    }
+    // A child born after enumeration could have outlived its now-zombie parent.
+    return found && (await pids(proc)).every(pid => observed.has(pid));
+  } catch {
+    // A partial snapshot cannot establish that the group has no live members.
+    return false;
+  }
+}
+
 export interface HostProcesses {
+  beforeBoot?(at: string): boolean;
   alive(pid: number): boolean;
   // When the system says this process began, as text that only compares with itself. Asked
   // without holding the thread: on Windows it is a program run per pid, and the client's
@@ -71,6 +140,7 @@ export interface HostProcesses {
   // Whether the process group this one leads still has anything in it. Undefined where the
   // system has no such notion (Windows): the group is one answer that needs no table.
   groupAlive?(root: number): boolean | undefined;
+  groupTerminated?(root: number): Promise<boolean>;
 }
 
 // Windows answers through one compiled helper where this machine has one, and through WMI
@@ -141,15 +211,14 @@ export async function stopProbeTree(root: number, platform: NodeJS.Platform, pro
   try {
     if (platform !== 'win32') {
       await processes.endGroup(root, 'KILL');
-      // Signal delivery and child reaping are asynchronous. Only ESRCH confirms that
-      // the whole group is gone, even if the leader's close event has already fired.
+      // Give the parent time to reap children before inspecting procfs.
       const deadline = performance.now() + 2_000;
       let alive = processes.groupAlive?.(root);
       while (alive === true && performance.now() < deadline) {
         await sleep(50);
         alive = processes.groupAlive?.(root);
       }
-      return alive === false;
+      return alive === false || (alive === true && platform === 'linux' && await processes.groupTerminated?.(root) === true);
     }
     const before = await processes.descendants(root);
     await processes.endTree(root, 'KILL');
@@ -217,6 +286,7 @@ function posixProcesses(platform: NodeJS.Platform): HostProcesses {
 
     // One signal that is answered or refused, with nothing read: the group of a round is
     // the processes it started, which is the question residue asks.
+    ...(platform === 'linux' ? { groupTerminated: linuxGroupTerminated } : {}),
     groupAlive(root) {
       try {
         process.kill(-root, 0);
@@ -229,5 +299,12 @@ function posixProcesses(platform: NodeJS.Platform): HostProcesses {
 }
 
 export function selectProcesses(platform: NodeJS.Platform = process.platform): HostProcesses {
-  return platform === 'win32' ? windowsProcesses() : posixProcesses(platform);
+  const processes = platform === 'win32' ? windowsProcesses() : posixProcesses(platform);
+  let bootId: string | undefined;
+  if (platform === 'linux') {
+    try { bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { /* Unknown boot. */ }
+  }
+  const seconds = uptime();
+  const bootMs = seconds > 0 ? Date.now() - seconds * 1000 : NaN;
+  return { ...processes, beforeBoot: at => beforeCurrentBoot(platform, at, bootMs, bootId) };
 }

@@ -570,7 +570,7 @@ export function createRunner(options: RunnerOptions) {
       ...(host.readCapture?{readCapture:(request:Parameters<NonNullable<RemoteHost['readCapture']>>[0])=>noted(()=>host.readCapture!(request))}:{}),
       ...(host.readResult?{readResult:(request:Parameters<NonNullable<RemoteHost['readResult']>>[0])=>noted(()=>host.readResult!(request))}:{}),
       start: (request) => noted(() => host.start(request)),
-      stop: (runDir) => noted(() => host.stop(runDir)),
+      stop: (runDir, ended) => noted(() => host.stop(runDir, ended)),
       state: (runDir) => noted(() => host.state(runDir)),
       list: (asking) => noted(() => host.list(asking)),
       readRange: (remotePath, offset, options) => noted(() => host.readRange(remotePath, offset, options)),
@@ -1369,7 +1369,7 @@ export function createRunner(options: RunnerOptions) {
       const run = ledger.getRun(runId);
       if (run.state !== 'ended' || run.task_id !== taskId) continue;
       try {
-        await host.stop(runDir(run));
+        await host.stop(runDir(run), runOnMachine(run, target) ? true : undefined);
       } catch (err) {
         // The stop went out and the machine cannot tell whether it took: said, and asked
         // again on the next sweep, without holding up the other rounds of this machine.

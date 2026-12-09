@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NodePollRequest } from '../shared/node-protocol.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { aliveOf, boxOf, UNOWNED_RUN, scanRuns, runState } from './runbox.ts';
+import { aliveOf, boxOf, UNOWNED_RUN, scanRuns, runState, stoppedExit } from './runbox.ts';
 import { machineScope } from './runbox.ts';
 
 // How many rounds this machine still has something to answer for: alive, or not readable at
@@ -26,6 +26,7 @@ export async function surveyLocalRuns(dataDir: string, procs: HostProcesses) {
     }
     const state = await runState(box, procs);
     if (state.unknown === UNOWNED_RUN) {
+      if (stoppedExit(box)) runs.push({ task_id: held.task_id, run_id: held.run_id, alive: null });
       unowned++;
       continue;
     }

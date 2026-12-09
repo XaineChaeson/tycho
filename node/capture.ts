@@ -7,10 +7,10 @@ import {normalizeCaptureSpec,normalizeOutputPolicy} from '../shared/node-output.
 import type { CaptureSpec, OutputCapacity, OutputExternalUsage, OutputPolicy, OutputReference } from '../shared/node-output.ts';
 import {createOutputPool} from './output-pool.ts';
 import {openOutputWriter} from './output-store.ts';
-import {aliveOf,boxOf,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
+import {aliveOf,boxOf,confirmStoppedExit,quietStoppedExit,readExit,gateTaken,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
 import type {HostProcesses} from './hostprocess.ts';
 export const DEFAULT_OUTPUT_POLICY:OutputPolicy={store_bytes:1024*1024*1024,raw_bytes:32*1024*1024,result_bytes:16*1024*1024,retention_ms:7*86400000};
-import type { NodeStartResult, OutputRelease } from '../shared/node-protocol.ts';
+import type { NodeOutputReport, NodeStartResult, OutputRelease } from '../shared/node-protocol.ts';
 
 const SURVEY_INTERVAL_MS = 5_000;
 const IDLE_SURVEY_INTERVAL_MS = 30_000;
@@ -43,6 +43,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  let survey: Promise<void> | undefined;
  let revision = 0;
  let legacyStarts = 0;
+ const confirmedClosed = new Set<string>();
  const startedWithoutOutput = new Set<string>();
  let surveyFailed = false;
  let reportedReferences: { items: OutputReference[]; next?: string } | undefined;
@@ -51,13 +52,14 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   revision: number;
   after: string | undefined;
   usage: OutputExternalUsage;
-  legacy: { run_dir: string }[];
+  legacy: NodeOutputReport['legacy']['items'];
   capacity: OutputCapacity;
   references: { items: OutputReference[]; next?: string };
  } | undefined;
 
  async function legacy(){
-  let bytes=0,issue:string|undefined;const refs:{run_dir:string}[]=[];
+  let bytes=0,issue:string|undefined;const refs: NodeOutputReport['legacy']['items'] = [];
+  const shared = new Set<string>();
   for await (const item of scanRuns(dataDir, true)) {
    const box=boxOf(dataDir,item.relative,machine);
    if(await statIfPresent(join(box.runDir,'snapshot','output.json')))continue;
@@ -67,15 +69,31 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     if(!st.isFile()||st.isSymbolicLink()){issue='旧原始输出不是普通文件，需核对来源';continue;}
     bytes+=st.size;present=true;
    }
-   if(present)refs.push({run_dir:box.relative});
+   const ref: NodeOutputReport['legacy']['items'][number] = {run_dir:box.relative};
+   if(present)refs.push(ref);
    if(!present && !startedWithoutOutput.has(box.relative))continue;
-   if(!await statIfPresent(box.procDir)){issue='旧原始输出缺本机过程归属证据，保留计费';continue;}
+   const local = await statIfPresent(box.procDir);
+   if (local && (!local.isDirectory() || local.isSymbolicLink())) { issue = '旧输出本机过程目录异常'; continue; }
    try {
+    // The writer publishes exit after closing raw output. Foreign histories and
+    // stop-only local tombstones still consume their actual bytes until released.
+    if (!local && readExit(box) !== null && gateTaken(box)) {
+     shared.add(box.relative);
+     if (!confirmedClosed.has(box.relative)) ref.verify_closed = true;
+     else { startedWithoutOutput.delete(box.relative); continue; }
+    }
+    if (await quietStoppedExit(box, procs)) { startedWithoutOutput.delete(box.relative); continue; }
+    if (!local) { issue = '旧原始输出缺本机过程归属证据，保留计费'; continue; }
     const state = await runState(box, procs);
+    if (state.exit === null) {
+     const watch = readWatchEvidence(box);
+     if (!state.started || !watch.pid || !watch.at) { issue = '旧原始输出写者未核实，暂停新预留'; continue; }
+    }
     if (aliveOf(state).alive !== false) issue = '旧原始输出仍在写或无法核实，暂停新预留';
     else startedWithoutOutput.delete(box.relative);
    } catch { issue = '旧原始输出过程无法核实，保留计费'; }
   }
+  for (const dir of confirmedClosed) if (!shared.has(dir)) confirmedClosed.delete(dir);
   refs.sort((a, b) => a.run_dir.localeCompare(b.run_dir));
   return {usage:{bytes,...(issue?{issue}:{})},refs};
  }
@@ -155,6 +173,10 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
 
  return {
   pool, refresh,
+  confirmClosed(dirs: string[]) {
+   for (const dir of dirs) confirmedClosed.add(dir);
+   if (dirs.length) changed();
+  },
   async drain() {
    await Promise.all([survey, policyWrite]);
   },
@@ -227,6 +249,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    if(outputMetadata(dataDir,box.relative))throw new Error('有界输出不能当旧文件释放');
    const ownership=lstatSync(box.procDir,{throwIfNoEntry:false});
    if(!ownership?.isDirectory()||ownership.isSymbolicLink())throw new Error('旧输出缺本机过程归属证据，未删除');
+   await confirmStoppedExit(box, procs);
    const state=await runState(box,procs);
    if(aliveOf(state).alive!==false)throw new Error('旧输出仍在写或未核实，未删除');
    // A lost watch may leave no exit file. Only its own recorded start and a complete

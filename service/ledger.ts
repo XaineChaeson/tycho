@@ -2480,13 +2480,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
   // A project's machines are chosen by registration, never by name: a name can mean another
   // machine by the time a choice is saved. One no machine has is refused, said by which it is.
-  function heldUids(uids: readonly string[], existingUids: readonly string[] = []): string[] {
+  function heldUids(uids: readonly string[], existingUids: readonly string[] = [], preserveMissing = false): string[] {
     const existingSet = new Set(existingUids);
     for (const uid of uids) {
       const row = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
         'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE uid = ?',
         uid,
       );
+      if (!row && preserveMissing && existingSet.has(uid)) continue;
       if (!row) throw new InputError(`允许的机器里有一项（登记号 ${uid}）已经不是任何一台机器：它被删掉了，或者删掉后又有同名的机器重新接入。重新打开项目页再选`);
       if (!existingSet.has(uid)) {
         if (row.pool_id !== null) throw new InputError(`机器 ${row.id} 属于弹性算力池 ${row.pool_id}，不能固定写入项目的常驻机器白名单（请在「算力池」中配置可用项目）`);
@@ -6908,9 +6909,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run(
           `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
            ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-          ulid(),
-          nowIso(),
-          'config_proposals_v1',
+          ulid(), nowIso(), 'config_proposals_v1',
           valueJson,
         );
         db.noteNews();
@@ -9786,12 +9785,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // The machines by their registrations (machine.uid), so that one deleted and joined again
     // under its name is not in the list. A list saved replaces the whole of the old one, entries
     // of machines since deleted included: those are dropped, and the change says how many.
-    setProjectMachines(projectId: string, machines: string[], ctx: Ctx): void {
+    setProjectMachines(projectId: string, machines: string[], ctx: Ctx, preserveMissing = false): void {
       write(() => {
         const project = db.get<{ machines_json: string }>('SELECT machines_json FROM project WHERE id = ?', projectId);
         if (!project) throw new InputError('项目不存在：' + projectId);
         const existingUids = JSON.parse(project.machines_json) as string[];
-        const uids = heldUids([...new Set(machines)], existingUids);
+        const uids = heldUids([...new Set(machines)], existingUids, preserveMissing);
         if (sameConfig(JSON.parse(project.machines_json), uids)) return;
         const from = projectMachinesOf(project.machines_json);
         db.run('UPDATE project SET machines_json = ? WHERE id = ?', JSON.stringify(uids), projectId);
@@ -10182,7 +10181,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         | 'wecom.secret_set'
         | 'task.integrate'
         | 'release.launch'
-        | 'config.proposal'
+        | 'config.proposal' | 'config.proposal.approve' | 'config.proposal.revert'
         | 'machine.handover_service'
         | 'task.execution_denied'
         | 'task.execution_routed'

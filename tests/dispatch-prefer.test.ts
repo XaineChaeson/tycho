@@ -273,7 +273,7 @@ test('the spread group knows which executors already reviewed this product', (t)
 });
 
 for (const [label, usedA, usedB, pin, expected] of [
-  ['unknown P1 before preferred P2', null, null, false, 'a'],
+  ['eligible preferred P2 with no recorded quota on either login', null, null, false, 'b'],
   ['P2 fresh at P1 threshold', 0.85, 0.84, false, 'b'],
   ['all near limit', 0.9, 0.85, false, 'a'],
   ['explicit pin overrides matrix', 0.9, 0.1, true, 'a'],

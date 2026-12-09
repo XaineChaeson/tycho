@@ -14,7 +14,14 @@ export function outputReport(value:unknown):NodeOutputReport|undefined {
  const path=(s:unknown):s is string=>typeof s==='string'&&/^tasks\/[A-Za-z0-9_-]+\/runs\/[A-Za-z0-9_-]+$/.test(s);
  for(const r of v.references.items)if(!r||!path(r.run_dir)||!(typeof r.source==='string'&&/^[a-f0-9]{64}$/.test(r.source))||!['reserved','writing','sealed','release_pending','released'].includes(r.phase))throw new InputError('输出来源引用无效');
  for(const r of v.legacy.items)if(!r||!path(r.run_dir))throw new InputError('旧输出引用无效');
- return {capacity:{limit_bytes:c.limit_bytes,used_bytes:c.used_bytes,reserved_bytes:c.reserved_bytes,external_bytes:c.external_bytes,free_bytes:c.free_bytes,available_runs:c.available_runs,...(c.other_node_reserved_bytes===undefined?{}:{other_node_reserved_bytes:c.other_node_reserved_bytes}),...(c.issue?{issue:c.issue.slice(0,1000)}:{})},references:{items:v.references.items.map(r=>({source:r.source,run_dir:r.run_dir,phase:r.phase})),...(typeof v.references.next==='string'?{next:v.references.next}:{})},legacy:{items:v.legacy.items.map(r=>({run_dir:r.run_dir}))}};
+ return {capacity:{limit_bytes:c.limit_bytes,used_bytes:c.used_bytes,reserved_bytes:c.reserved_bytes,external_bytes:c.external_bytes,free_bytes:c.free_bytes,available_runs:c.available_runs,...(c.other_node_reserved_bytes===undefined?{}:{other_node_reserved_bytes:c.other_node_reserved_bytes}),...(c.issue?{issue:c.issue.slice(0,1000)}:{})},references:{items:v.references.items.map(r=>({source:r.source,run_dir:r.run_dir,phase:r.phase})),...(typeof v.references.next==='string'?{next:v.references.next}:{})},legacy:{items:v.legacy.items.map(r=>({run_dir:r.run_dir,...(r.verify_closed===true?{verify_closed:true as const}:{})}))}};
+}
+export function closedLegacyRuns(ledger: Pick<Ledger, 'endedNodeRun'>, report?: NodeOutputReport): string[] {
+ return (report?.legacy.items ?? []).filter(ref => {
+  if (!ref.verify_closed) return false;
+  const [, task, , run] = ref.run_dir.split('/');
+  return ledger.endedNodeRun(task!, run!);
+ }).map(ref => ref.run_dir);
 }
 export function releasesFor(ledger:Pick<Ledger,'outputRelease'|'confirmLegacyOutput'>,machineId:string,nodeId:string,report:NodeOutputReport|undefined):OutputRelease[]{
  if(!report)return [];const releases:OutputRelease[]=[];
