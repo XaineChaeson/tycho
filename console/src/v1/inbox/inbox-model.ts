@@ -5,7 +5,7 @@ import {
   decisionAttribution,
   type DecisionAttribution,
 } from '@shared/task-semantics.ts';
-import type { Approval, ConfigProposalRecord, Message, OutboxFailure, PendingJoin, Task } from '@/lib/types';
+import type { Approval, ConfigProposalRecord, Message, OutboxFailure, Overview, PendingJoin, Task } from '@/lib/types';
 import { humanizeDisplayPath, isBareUlid } from '../primitives.tsx';
 import type { OutboxFailureWithMeta } from '../types.ts';
 
@@ -19,6 +19,8 @@ export type InboxFilterKind = 'all' | 'decisions' | 'delivery' | 'outbox' | 'una
 
 export type InboxSelection =
   | OperationSelection
+  | { kind: 'device'; id: string; device: NonNullable<Overview['pending_devices']>[number] }
+  | { kind: 'incident'; id: string; incident: NonNullable<Overview['active_breakers']>[number] }
   | { kind: 'decision'; id: string; card: Approval }
   | { kind: 'delivery'; id: string; task: Task }
   | { kind: 'outbox'; id: string; failure: OutboxFailure }
@@ -159,6 +161,6 @@ export function parseSelectionParam(raw: string | null): { kind: InboxItemKind; 
   const kind = raw.slice(0, colon) as InboxItemKind;
   const id = raw.slice(colon + 1);
   if (!id) return null;
-  if (kind !== 'decision' && kind !== 'delivery' && kind !== 'outbox' && kind !== 'unassigned' && kind !== 'join' && kind !== 'proposal') return null;
+  if (kind !== 'decision' && kind !== 'delivery' && kind !== 'outbox' && kind !== 'unassigned' && kind !== 'join' && kind !== 'proposal' && kind !== 'device' && kind !== 'incident') return null;
   return { kind, id };
 }

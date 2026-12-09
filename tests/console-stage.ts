@@ -482,6 +482,7 @@ try {
     projectId: tyAgentId,
     leadId: tyFrontendLead.id,
     title: '核对浅色与深色主题的对比度',
+    ownerAcceptRequired: true,
     goal: '核验 Console v1 暗浅主题在 1440×900 下的对比度与顶栏 48px 对齐。',
     acceptance: 'WCAG AA 达标且零横向溢出',
     loginId: ownLogin.id,

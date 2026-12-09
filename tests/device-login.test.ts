@@ -20,7 +20,14 @@ test('only the originating credential and entrance can collect an approved login
   assert.equal(f.ledger.listConsoleSessions().length, 0);
   assert.equal(auth.deviceLogin(secret, false).state, 'missing');
   assert.equal(auth.lookupDeviceLogin(request.code)?.device, 'Chrome · Windows');
+  const [pending] = auth.pendingDeviceLogins();
+  assert.ok(pending);
+  assert.deepEqual(pending, { id: pending.id, entry: request.entry, device: request.device, created_at: request.created_at, expires_at: request.expires_at });
+  assert.notEqual(pending.id, request.code);
+  assert.notEqual(pending.id, secret);
+  assert.deepEqual(auth.pendingDeviceLogins(), [pending]);
   assert.ok(auth.decideDeviceLogin(request.code, true, USER));
+  assert.deepEqual(auth.pendingDeviceLogins(), []);
   assert.equal(auth.decideDeviceLogin(request.code, false, USER), undefined);
   assert.equal(auth.lookupDeviceLogin(request.code), undefined);
   assert.equal(auth.deviceLogin(secret, false).state, 'missing');

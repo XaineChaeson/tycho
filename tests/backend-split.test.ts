@@ -18,9 +18,15 @@ test('the three backend entry points retain their named runtime exports', () => 
 
 test('every route retains its position, method, path, audience and authentication', async t => {
   const { http } = await consoleApp(t);
-  const added = http.routes.filter(route => route.path === '/api/wiki/vaults/:id/tree');
-  assert.deepEqual(added, [{ method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' }]);
-  const previousRoutes = http.routes.filter(route => route.path !== '/api/wiki/vaults/:id/tree');
+  const additions = [
+    { method: 'POST', path: '/api/inbox/review', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/inbox/undo-review', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
+  ];
+  const addedPaths = new Set(additions.map(route => route.path));
+  assert.deepEqual(http.routes.filter(route => addedPaths.has(route.path)), additions);
+  const previousRoutes = http.routes.filter(route => !addedPaths.has(route.path));
   // Fingerprint of createHttp().routes on d1580055, including duplicate paths.
   assert.equal(createHash('sha256').update(JSON.stringify(previousRoutes)).digest('hex'), '9098b062c13aeb78bf2641d62231bd7cc035e36f7a1604192c850d12d1cefa77');
 });

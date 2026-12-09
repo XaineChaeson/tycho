@@ -39,8 +39,10 @@ import { RunReports } from '../task-detail-pane.tsx';
 export function InboxDeliveryDetail({
   task,
   agentById,
+  historical = false,
 }: {
   task: Task;
+  historical?: boolean;
   agentById: ReadonlyMap<string, Project>;
 }) {
   const { t } = useI18n();
@@ -393,7 +395,7 @@ export function InboxDeliveryDetail({
       </section>
 
       {/* Accept & Rework controls */}
-      <section className="flex flex-col gap-4 border-t border-[var(--border-subtle)] pt-5">
+      {!historical && <section className="flex flex-col gap-4 border-t border-[var(--border-subtle)] pt-5">
         <V1SectionLabel>{t('v1b3.inbox.deliveryAcceptSection')}</V1SectionLabel>
 
         {!isHeld ? (
@@ -482,7 +484,7 @@ export function InboxDeliveryDetail({
             </V1Button>
           </div>
         </div>
-      </section>
+      </section>}
 
       <V1ConfirmDialog
         open={confirmAcceptOpen}

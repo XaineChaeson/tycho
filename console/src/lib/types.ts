@@ -198,6 +198,7 @@ export interface ApprovalAction {
 }
 
 export interface Approval {
+  task_state?: string | null;
   id: string;
   task_id: string | null;
   task_title: string;
@@ -713,6 +714,8 @@ export interface ServiceState {
 }
 
 export interface OutboxFailure {
+  channel_disabled?: 0 | 1;
+  task_state?: string | null;
   project_id?: string | null;
   id: string;
   payload_json: string;
@@ -728,7 +731,20 @@ export interface Outbox {
   failures?: OutboxFailure[];
 }
 
+import type { InboxIncident } from '@shared/inbox-incident.ts';
+export type { InboxIncident } from '@shared/inbox-incident.ts';
+
+export interface PendingDevice {
+  id: string;
+  entry: 'inside' | 'outside';
+  device: string;
+  created_at: number;
+  expires_at: number;
+}
+
 export interface Overview {
+  pending_devices?: PendingDevice[];
+  active_breakers?: InboxIncident[];
   counts: {
     waiting: number;
     moving: number;

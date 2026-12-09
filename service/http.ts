@@ -1,3 +1,4 @@
+import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
 import { HttpError, sendJson } from './http-response.ts';
@@ -110,7 +111,7 @@ import type {
 } from './compute-pool.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
 import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
-import { classifyMachine, isUnreviewedAiDecision, type AttentionOwner } from '../shared/task-semantics.ts';
+import { classifyMachine, decisionInboxLane, type AttentionOwner } from '../shared/task-semantics.ts';
 import { buildLogicalLoginAliasMap, computeFleetMachineCounts, resolveBackendLogicalAccounts, type BackendMachineInput } from './logical-accounts.ts';
 import type { Wait } from './pick.ts';
 import { taskCandidates } from './pick.ts';
@@ -1321,42 +1322,6 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function formatApprovalCard(card: ReturnType<Ledger['listApprovalCards']>[number]) {
-    let action: unknown = null;
-    if (card.action_json) {
-      try { action = JSON.parse(card.action_json); } catch { action = null; }
-    }
-    return {
-      id: card.id,
-      created_at: card.created_at,
-      task_id: card.task_id,
-      task_title: card.task_title,
-      // A project's conversation & Decision Board read project_id and project_name directly.
-      project_id: card.project_id,
-      project_name: card.project_name ?? null,
-      lead_id: card.lead_id ?? null,
-      lead_name: card.lead_name ?? null,
-      action,
-      review_task_id: card.review_task_id ?? null,
-      state: card.state,
-      mode: card.mode ?? 'blocking',
-      default_answers: card.default_answers_json === null ? null : JSON.parse(card.default_answers_json),
-      auto_proceed_at: card.auto_proceed_at ?? null,
-      auto_proceeded_at: card.auto_proceeded_at ?? null,
-      questions: JSON.parse(card.questions_json),
-      answers: card.answers_json === null ? null : JSON.parse(card.answers_json),
-      answered_by: card.answered_by ?? null,
-      answered_via: card.answered_via ?? null,
-      decided_at: card.decided_at,
-      prior_answers: card.prior_answers_json === null ? null : JSON.parse(card.prior_answers_json),
-      prior_answered_by: card.prior_answered_by ?? null,
-      prior_answered_via: card.prior_answered_via ?? null,
-      reviewed_at: card.reviewed_at ?? null,
-      reviewed_by: card.reviewed_by ?? null,
-      next_step: card.next_step ?? null,
-    };
-  }
-
   function approvalCards(
     state: string | null,
     opts: { projectId?: string | null; leadId?: string | null; limit?: number; newestFirst?: boolean } = {},
@@ -1460,7 +1425,8 @@ export function createHttp(options: HttpOptions) {
     const activeListed = listed.filter(({ project_id }) => visible(project_id));
     const tasks = new Map(all.map((task) => [task.id, task]));
     const poolVersions = poolVersionCounts(options.machines.list().filter(m => m.poolId !== undefined).map(memberVersion));
-    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
     const today = new Date();
     const localDayKey = (d: Date): string =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1516,19 +1482,9 @@ export function createHttp(options: HttpOptions) {
       if (Number.isNaN(ms) || ms < sevenDaysAgo) return false;
       return card.answered_by === 'router' || card.answered_by === 'auto';
     }).length;
-    const aiUnreviewed = answeredVisible.filter(isUnreviewedAiDecision).length;
+    const aiUnreviewed = answeredVisible.filter(card => decisionInboxLane(card, now) === 'ai').length;
     const pendingJoins = options.nodes.pendingJoins().length;
-    const outboxFailures = ledger.outbox.listGivenUp().map((row) => {
-      try {
-        const payload = JSON.parse(row.payload_json) as { task_id?: unknown; project_id?: unknown };
-        const taskId = typeof payload?.task_id === 'string' ? payload.task_id : null;
-        const task = taskId ? tasks.get(taskId) : undefined;
-        return { ...row, task_title: task?.title ?? null,
-          project_id: task?.project_id ?? (typeof payload.project_id === 'string' ? payload.project_id : null) };
-      } catch {
-        return row;
-      }
-    });
+    const outboxFailures = ledger.outbox.listInboxFailures(false);
     const state = stateOf();
     const heldWorks = works.filter((work) => {
       // Avoid double-surfacing standalone review tasks whose target work already surfaces `review_held`.
@@ -1562,6 +1518,8 @@ export function createHttp(options: HttpOptions) {
       launching: state.launching_runs,
       outbox: { ...ledger.outbox.counts(), failures: outboxFailures },
       approvals,
+      active_breakers: ledger.inboxIncidents(true),
+      pending_devices: auth.pendingDeviceLogins(),
       recent_decisions: recentDecisions,
       parked_waiting: parkedWaiting.map((task) => present(task, { leadNames, handoffs, attentionCtx })),
       moving,
@@ -5618,6 +5576,12 @@ export function createHttp(options: HttpOptions) {
     { method: 'GET', path: '/api/status', outside: true, handle: ({ response }) => sendJson(response, 200, stateOf()) },
     { method: 'GET', path: '/api/tasks', outside: true, handle: listTasks },
     { method: 'GET', path: '/api/tasks/ended', outside: true, handle: listEndedWorks },
+    { method: 'POST', path: '/api/inbox/review', outside: true, handle: async ({ request, response }) =>
+      sendJson(response, 200, ledger.reviewInbox((await readJson(request)).ids, CONSOLE_ACTOR, 'console')) },
+    { method: 'POST', path: '/api/inbox/undo-review', outside: true, handle: async ({ request, response }) =>
+      sendJson(response, 200, ledger.undoInboxReview((await readJson(request)).token, CONSOLE_ACTOR, 'console')) },
+    { method: 'GET', path: '/api/inbox/history', outside: true, handle: ({ response }) =>
+      sendJson(response, 200, { outbox: ledger.outbox.listInboxFailures(true), incidents: ledger.inboxIncidents(false) }) },
     { method: 'GET', path: '/api/summary', outside: true, handle: ({ response, visitor }) => sendJson(response, 200, summary(visitor)) },
     {
       method: 'GET', path: '/api/approvals', outside: true,

@@ -3,6 +3,8 @@ export { type Receipt, type CompressedSummary, compressUpstreamText, compressRec
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
 export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
 import { createRunQueries, RUN_META_COLUMNS, sqlMarks } from './ledger-run-queries.ts';
+import { createInboxReview } from './inbox-review.ts';
+import { createInboxAudit } from './inbox-incidents.ts';
 
 import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
 import { hostInstanceId } from './host-instance-id.ts';
@@ -4331,6 +4333,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     ...messages,
     ...leads,
     policy,
+    ...createInboxAudit(db, write),
     scopePaused: (projectId: string | null, leadId: string | null = null): boolean => policy.isScopePaused(projectId, leadId),
     wiki,
     consolidation,
@@ -8573,31 +8576,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    reviewApproval(approvalId: string, actor: string, via: string): ApprovalCard {
-      return write((): ApprovalCard => {
-        const allowed = readSetting<Whitelist>('whitelist', {})[via];
-        if (!Array.isArray(allowed) || !allowed.includes(actor)) throw new InputError(`${actor} 无权经 ${via} 复核决策`);
-        const approval = db.get<ApprovalRow>('SELECT * FROM approval WHERE id = ?', approvalId);
-        if (!approval) throw new InputError(`决策不存在：${approvalId}`);
-        if (approval.state !== 'answered') throw new InputError('只有已敲定的决策才能标记为已复核');
-        if (approval.reviewed_at) return messages.getApprovalCard(approvalId)!;
-        const at = nowIso();
-        db.run(
-          `UPDATE approval SET reviewed_at = ?, reviewed_by = ? WHERE id = ?`,
-          at,
-          actor,
-          approvalId,
-        );
-        writeChange(
-          db,
-          'approval.review',
-          { actor },
-          approval.task_id ? { taskId: approval.task_id } : {},
-          { approval_id: approvalId, project_id: approval.project_id, via },
-        );
-        return messages.getApprovalCard(approvalId)!;
-      });
-    },
+    ...createInboxReview(db, write, messages.getApprovalCard, () => readSetting<Whitelist>('whitelist', {})),
 
     closeApproval(approvalId: string, ctx: Ctx): void {
       write(() => {
@@ -10482,10 +10461,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         writeSetting('whitelist', value);
         writeChange(db, 'whitelist.set', ctx, {}, { whitelist: value });
       });
-    },
-
-    recordDeviceLoginDecision(approve: boolean, detail: { entry: 'inside' | 'outside'; device: string }, ctx: Ctx): void {
-      write(() => writeChange(db, approve ? 'console.device.approve' : 'console.device.reject', ctx, {}, detail));
     },
 
     listConsoleSessions: (): ConsoleSession[] => readSetting<ConsoleSession[]>('console_sessions', []),
