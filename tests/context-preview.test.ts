@@ -10,12 +10,15 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import type { contextPreview, vaultTreePreview } from '../service/context-preview.ts';
 import type { ContextPreview } from '../shared/collaboration.ts';
 import { createNodes } from '../service/nodes.ts';
-import { consoleApp } from './console-helpers.ts';
+import { routerPromptForLocale } from '../service/router-prompt.ts';
+import { routerMaterial } from '../service/router-material.ts';
+import { consoleApp, LOGIN_TOKEN } from './console-helpers.ts';
 import { fixture, holdMachine, NODES_TUNED, testMachine, USER } from './helpers.ts';
 
 const RESIDENT_BODY = '值班时先看告警面板。';
@@ -39,7 +42,7 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   const hub = createNodes({ ...NODES_TUNED, ledger, log: () => {} });
   const app = await consoleApp(t, { f: fixtureOnce, nodes: {
     ...hub,
-    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: 'd', synced: ['deploy'], local_skills: [] } : null),
+    reportedSkills: (id: string) => (id === 'lab-1' ? { digest: 'd', synced: ['publish'], native: { codex: { linked: ['publish'], local: ['site'] } }, local_skills: [{ slug: 'site', name: '现场技能', description: '机器自有' }] } : null),
   } });
   // A vault of its own with one resident page and one on-demand page.
   const repo = join(app.f.dir, 'context-wiki');
@@ -47,6 +50,7 @@ async function setup(t: Parameters<typeof consoleApp>[0]) {
   git(repo, 'init', '-b', 'main');
   put(repo, 'global/rules.md', `---\nid: global/rules\ntitle: 值班规则\nloading: resident\n---\n${RESIDENT_BODY}\n`);
   put(repo, 'global/oncall.md', '---\nid: global/oncall\ntitle: 值班手册\n---\n按需读的值班手册。\n');
+  put(repo, 'projects/unrelated/private.md', '---\ntitle: 他人的私有材料\nloading: resident\n---\n私人正文');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'init');
   const { vault } = await ledger.wiki.createVault({ name: '上下文库', repo_path: repo, default_access: 'granted_only', autoSync: true }, USER);
@@ -94,14 +98,14 @@ test('the preview of a Router or a Lead is the material those roles are handed, 
 test('the preview refuses a role, a lead or a machine that does not belong to the request', async (t) => {
   const app = await setup(t);
   assert.equal((await preview(app, 'role=chief')).status, 400);
-  assert.equal((await preview(app, '')).status, 400);
+  assert.equal((await preview(app, 'executor=made-up')).status, 400);
   assert.equal((await preview(app, 'role=router&machine_id=lab-1')).status, 400);
-  assert.equal((await preview(app, 'role=lead')).status, 400);
+  assert.equal((await preview(app, 'role=lead')).status, 200);
   assert.equal((await preview(app, 'role=router&lead_id=' + app.lead.id)).status, 400);
   assert.equal((await preview(app, 'role=lead&lead_id=nope')).status, 404);
   assert.equal((await preview(app, `role=lead&lead_id=${app.foreignLead.id}`)).status, 404, '别的项目的分管不给看');
-  assert.equal((await preview(app, `role=lead&lead_id=${app.lead.id}&machine_id=lab-1`)).status, 400);
-  assert.equal((await preview(app, 'role=worker')).status, 400);
+  assert.equal((await preview(app, `role=lead&lead_id=${app.lead.id}&machine_id=lab-1`)).status, 200);
+  assert.equal((await preview(app, 'role=worker')).status, 200);
   assert.equal((await preview(app, 'role=worker&machine_id=nope')).status, 404);
   // A machine this project may not dispatch to is not a machine its round runs on.
   holdMachine(app.f.ledger, testMachine('lab-2'));
@@ -136,4 +140,98 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   // How the chosen machine's own report stands for the skills in scope.
   assert.deepEqual(view.native_sync, [{ machine_id: 'lab-1', host: 'lab-1', state: 'round', reason: null }]);
 
+});
+
+test('the inspector projects a real fresh prompt, scoped pages and the evidenced skill delivery', async t => {
+  const app = await setup(t);
+  const secret = 'ghp_012345678901234567890123456789';
+  const sourceRepo = join(app.f.dir, 'publish-source');
+  mkdirSync(sourceRepo);
+  git(sourceRepo, 'init', '-b', 'main');
+  put(sourceRepo, 'skills/publish/SKILL.md', `---\nname: Publish\ndescription: publish changes\n---\nToken: ${secret}`);
+  git(sourceRepo, 'add', '.');
+  git(sourceRepo, 'commit', '-qm', 'publish skill');
+  await app.f.ledger.skillSources.createSource({ name: '发布技能库', remote_url: sourceRepo, branch: 'main' }, USER);
+  app.f.ledger.putSkillBinding('publish', { enabled: true, loading: 'on_demand', project_ids: null, machine_ids: null }, USER);
+  for (const query of ['', 'role=lead&lead_id=' + app.lead.id, 'role=worker&executor=codex', 'role=worker&executor=dsh']) {
+    const response = await preview(app, query);
+    assert.equal(response.status, 200);
+    const body = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    const worker = query.includes('worker');
+    const layer = (kind: string) => body.layers.find((item: {kind: string}) => item.kind === kind)!;
+    assert.equal(body.project.id, app.projectId);
+    assert.equal(body.perspective.role, worker ? 'worker' : 'lead');
+    assert.ok(body.assembled_prompt_preview.includes(RESIDENT_BODY));
+    assert.ok(!JSON.stringify(body).includes(secret));
+    assert.ok(!JSON.stringify(body).includes('私人正文'));
+    assert.equal(String(layer('resident_wiki').items.find(item => item.path === 'global/rules.md')?.body).trim(), RESIDENT_BODY);
+    assert.ok(layer('wiki_catalog').items.some(item => item.path === 'global/oncall.md' && item.mode === 'catalog_index'));
+    assert.equal(body.budget.total_chars, Array.from(body.assembled_prompt_preview).length);
+    if (worker) {
+      assert.equal(body.perspective.machine_id, 'lab-1');
+      const native = query.endsWith('codex');
+      const skills = layer('skills').items as {slug: string, exposure: string, source: string}[];
+      assert.equal(skills.find(item => item.slug === 'publish')?.source, 'managed_git');
+      assert.equal(skills.find(item => item.slug === 'publish')?.exposure, native ? 'native_discovery' : 'round_snapshot');
+      assert.equal(skills.some(item => item.slug === 'site' && item.source === 'machine_local'), native);
+      assert.match(layer('charter').preview_text, /brief\.md/);
+    } else {
+      assert.equal(body.project.lead_id, query ? app.lead.id : null);
+      const material = routerMaterial(app.f.ledger, app.projectId, body.limit_bytes, { leadId: body.project.lead_id });
+      assert.equal(body.assembled_prompt_preview, routerPromptForLocale(body.project.lead_id) + '\n\n' + material.text);
+    }
+  }
+  assert.equal(existsSync(join(app.f.dir, 'wiki-pinned')), false);
+});
+
+test('empty project inspection leaves the Wiki and session ledger empty', async t => {
+  const app = await consoleApp(t);
+  const vaults = app.f.ledger.wiki.listVaults();
+  for (const query of ['', 'role=worker']) {
+    const response = await preview(app, query);
+    assert.equal(response.status, 200);
+    assert.ok((await response.json() as { layers: unknown[] }).layers.length >= 5);
+  }
+  assert.deepEqual(app.f.ledger.wiki.listVaults(), vaults);
+  assert.equal(app.f.ledger.currentSegment(app.f.projectId), undefined);
+});
+
+test('vault tree is session protected and omits other projects’ page details', async t => {
+  const app = await setup(t);
+  const path = '/api/wiki/vaults/' + app.vault.id + '/tree';
+  assert.equal((await fetch(app.url + path)).status, 401);
+  const response = await app.get(path);
+  assert.equal(response.status, 200);
+  const tree = await response.json() as ReturnType<typeof vaultTreePreview>;
+  assert.equal(tree.vault_id, app.vault.id);
+  assert.equal(tree.head_commit, app.vault.published_commit);
+  assert.equal(tree.private_rooms_summary.total_pages, 1);
+  assert.equal(tree.shared_tree.find((n: {prefix: string}) => n.prefix === 'global/')!.active_count, 2);
+  assert.ok(!JSON.stringify(tree).includes('他人的私有材料'));
+  const empty = await app.f.ledger.wiki.createVault({ name: '待同步库', repo_path: app.vault.repo_path, autoSync: false }, USER);
+  const emptyResponse = await app.get('/api/wiki/vaults/' + empty.vault.id + '/tree');
+  assert.equal(emptyResponse.status, 200);
+  assert.deepEqual((await emptyResponse.json() as ReturnType<typeof vaultTreePreview>).shared_tree, []);
+  assert.equal((await app.get('/api/wiki/vaults/missing/tree')).status, 404);
+});
+
+test('pasted credentials in resident text, skill summaries and legacy fields are masked throughout the answer', async t => {
+  const app = await setup(t);
+  const secret = 'ghp_sensitiveexample01234567890123';
+  const repo = app.vault.repo_path;
+  put(repo, 'global/sensitive.md', `---\nid: sensitive\ntitle: ${secret}\nloading: resident\n---\n说明 ${LOGIN_TOKEN}\nAuthorization: Bearer ${secret}\n`);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'test redaction');
+  await app.f.ledger.wiki.syncVault(app.vault.id, USER);
+  for (const query of ['role=lead', 'role=worker&executor=codex']) {
+    const response = await preview(app, query);
+    assert.equal(response.status, 200);
+    const json = await response.text();
+    assert.ok(json.includes('已隐去'));
+    assert.ok(!json.includes(secret));
+    assert.ok(!json.includes(LOGIN_TOKEN));
+    const view = JSON.parse(json) as Awaited<ReturnType<typeof contextPreview>>;
+    assert.equal(view.budget.total_chars, Array.from(view.assembled_prompt_preview).length);
+    assert.equal(view.budget.total_bytes, view.layers.reduce((n, layer) => n + layer.bytes, 0));
+  }
 });

@@ -10,7 +10,7 @@ import { wikiCitation, wikiPathMatchesPrefixes, wikiPageVisibleToProject } from 
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 import { parseReviewOf } from './review.ts';
-import { wikiMachineNote } from './wiki-brief.ts';
+import { wikiMachineNote, type PreviewPage } from './wiki-brief.ts';
 import { routerSkillsCatalog } from './skill-catalog.ts';
 import type { WikiService } from './wiki.ts';
 
@@ -48,6 +48,8 @@ export interface RouterMaterial {
 }
 
 export interface WikiMaterialOptions {
+  onPage?: (page: PreviewPage) => void;
+  onSkills?: (text: string) => void;
   // A lead's own path prefixes order the reading; they never decide it — a page the prefix does
   // not name keeps its place after the ones it does (P0-2).
   pathPrefixes?: readonly string[];
@@ -78,6 +80,9 @@ interface ScopedPage {
   page_id: string;
   cite: string;
   fingerprint: string;
+  path: string;
+  title: string;
+  commit: string;
   label: string;
   summary: string;
   resident: boolean;
@@ -108,7 +113,7 @@ function* scopedPages(wiki: MaterialWiki, projectId: string, options: WikiMateri
         vault_id: vault.id,
         page_id: ref.page_id,
         cite,
-        fingerprint,
+        fingerprint, path: ref.path, title: ref.title, commit: ref.commit_sha,
         label: `${singleLine(ref.title)}（${singleLine(cite)}）`
           + (ref.review_after !== undefined && ref.review_after !== null && ref.review_after < today ? ' [待复核]' : '')
           + wikiMachineNote(ref.machines, options.machineId),
@@ -142,6 +147,14 @@ export function routerWikiMaterial(wiki: MaterialWiki, projectId: string, option
   const texts = residents.map((page) => `### ${page.label}\n\n${(bodies.get(`${page.vault_id}\u0000${page.page_id}`) ?? '').trim()}\n`);
   const lines = ordered.filter((page) => !page.resident)
     .map((page) => `- ${page.label} ${compactTrigger(page.summary, triggerChars)}`);
+  if (options.onPage) {
+    for (const page of ordered) {
+      const body = bodies.get(`${page.vault_id}\u0000${page.page_id}`)?.trim() ?? '';
+      options.onPage({ vault_id: page.vault_id, path: page.path, title: page.title, commit: page.commit,
+        mode: page.resident ? 'resident' : 'catalog_index', ...(page.resident ? { body } : { summary: compactTrigger(page.summary, triggerChars) }),
+        chars: Array.from(page.resident ? body : compactTrigger(page.summary, triggerChars)).length });
+    }
+  }
   return {
     resident: residents.map((page) => page.fingerprint),
     residentText: texts.length === 0 ? '' : `[tycho Wiki] 常驻页面\n\n${texts.join('\n')}`,
@@ -159,6 +172,7 @@ export function routerKnowledgeMaterial(
   const skills = routerSkillsCatalog(ledger.applicableSkills?.(projectId, null) ?? [], {
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
+  options.onSkills?.(skills);
   if (skills === '') return wiki;
   return { ...wiki, catalog: wiki.catalog === '' ? skills : `${wiki.catalog}\n\n${skills}` };
 }
@@ -169,12 +183,15 @@ export const requestView = ({ id, at, channel, actor, state, text }: MessageRow)
 
 // One part of the material: a heading, its items in order, and what reads the ones left out.
 interface Part {
+  kind?: 'resident_wiki' | 'wiki_catalog';
   heading: string;
   items: Iterable<string>;
   rest: string;
 }
 
 export interface RouterMaterialOptions {
+  knowledge?: RouterMaterial;
+  onPiece?: (kind: 'charter' | 'resident_wiki' | 'wiki_catalog' | 'tools_and_runtime', text: string) => void;
   leadId?: string | null;
   openRequestsPage?: number;
   recentResumableLimit?: number;
@@ -192,7 +209,7 @@ export function routerMaterial(
   const recentResumableLimit = Math.max(0, Math.floor(options.recentResumableLimit ?? 8));
   const project = ledger.getProject(projectId);
   const lead = leadId !== null ? ledger.getLead?.(leadId) ?? null : null;
-  const wiki = routerKnowledgeMaterial(ledger, projectId, {
+  const wiki = options.knowledge ?? routerKnowledgeMaterial(ledger, projectId, {
     pathPrefixes: lead?.wiki_prefixes ?? [],
     ...(options.catalogTriggerMaxChars === undefined ? {} : { catalogTriggerMaxChars: options.catalogTriggerMaxChars }),
   });
@@ -330,7 +347,7 @@ export function routerMaterial(
         rest: '其余待拍板决策见控制台决策看板',
       }]
       : []),
-    { heading: '## 常驻 Wiki', items: wiki.residentText === '' ? [] : [wiki.residentText], rest: '其余 Wiki 页面用 list_wiki 查、read_wiki 读' },
+    { kind: 'resident_wiki', heading: '## 常驻 Wiki', items: wiki.residentText === '' ? [] : [wiki.residentText], rest: '其余 Wiki 页面用 list_wiki 查、read_wiki 读' },
     { heading: lead !== null ? '## 本分管未结束任务' : hasLeads ? '## 总负责人直管未结束任务' : '## 未结束任务', items: tasks(), rest: '其余未结束任务用 list_tasks（next 填 after）或 get_task 读' },
     ...(recentResumable.length > 0
       ? [{
@@ -349,9 +366,10 @@ export function routerMaterial(
       items: paged((after) => ledger.openRequests(projectId, { ...(after === undefined ? {} : { after }), limit: openRequestsPage, ...(scopeLeadFilter === undefined ? {} : { leadId: scopeLeadFilter }) }), requestView),
       rest: '其余未闭合要求用 list_open_requests 续读',
     },
-    { heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
+    { kind: 'wiki_catalog', heading: '', items: wiki.catalog === '' ? [] : [wiki.catalog], rest: '按需页面目录用 list_wiki 续读；技能见控制台「技能」页' },
   ];
 
+  options.onPiece?.('charter', head);
   const chunks: string[] = [head];
   const pointers: string[] = [];
   let used = bytes(head) + POINTER_ROOM;
@@ -367,6 +385,7 @@ export function routerMaterial(
         pointers.push(`${part.rest}${after ? `（after 填 ${after}）` : ''}。`);
         break;
       }
+      options.onPiece?.(part.kind ?? 'tools_and_runtime', piece);
       chunks.push(piece);
       used += bytes(piece);
       shown += 1;
@@ -376,6 +395,7 @@ export function routerMaterial(
     void shown;
   }
   const tail = pointers.length === 0 ? '' : `\n\n## 超限未列出部分（按以下工具续读）\n${pointers.map((each) => `- ${each}`).join('\n')}`;
+  options.onPiece?.('tools_and_runtime', tail);
   let text = `${chunks.join('')}${tail}`;
   // The pointers are short, but the room kept for them is a guess: never past the limit.
   if (bytes(text) > limitBytes) text = Buffer.from(text, 'utf8').subarray(0, limitBytes).toString('utf8').replace(/�+$/, '');

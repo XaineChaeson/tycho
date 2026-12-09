@@ -20,6 +20,7 @@ interface WikiScope {
   // Asked for by the console's context preview, which explains what was fitted and why. A round
   // itself never asks: the snapshot records what was delivered, not the budget it was fitted to.
   diagnostics?: boolean;
+  readOnly?: boolean;
 }
 
 interface FrozenPage {
@@ -59,7 +60,19 @@ interface WikiRow {
   fileText?: string;
 }
 
+export interface PreviewPage {
+  vault_id: string;
+  path: string;
+  title: string;
+  commit: string;
+  mode: 'resident' | 'catalog_index' | 'directory_count';
+  body?: string;
+  summary?: string;
+  chars: number;
+}
+
 interface FittedWiki {
+  projection?: { resident: string; catalog: string; pages: PreviewPage[] };
   pins: { vault_id: string; effective_commit: string }[];
   sections: string;
   files: WikiFile[];
@@ -113,7 +126,7 @@ function machineNoteOf(ref: WikiPageRef, scope: WikiScope): string {
 
 export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits: Limits, hasWikiMcp: boolean): Promise<FittedWiki> {
   const leadPrefixes = normalizeWikiPathPrefixes(scope.pathPrefixes);
-  await wiki.ensureDefaultVault();
+  if (!scope.readOnly) await wiki.ensureDefaultVault();
   const grants = wiki.projectVaultGrants(scope.projectId);
   const today = scope.today ?? new Date().toISOString().slice(0, 10);
   const pages: FrozenPage[] = [];
@@ -121,7 +134,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
   for (const vault of grants) {
     const commit = vault.effective_commit;
     if (!commit) continue;
-    for (const ref of await wiki.pagesAtCommit(vault.id, vault.repo_path, commit)) {
+    for (const ref of await wiki.pagesAtCommit(vault.id, vault.repo_path, commit, scope.readOnly)) {
       if (!scoped(ref, vault, scope)) continue;
       const global = isGlobalWikiPage(ref.path, ref, vault);
       const projectOnly = !global && (ref.projects === undefined
@@ -142,7 +155,7 @@ export async function fitWikiForRound(wiki: WikiReader, scope: WikiScope, limits
   for (const page of pages) {
     const { ref, vault } = page;
     if (ref.loading !== 'resident' && (hasWikiMcp || !page.projectOnly || snapshotBytes <= 0)) continue;
-    const blob = await wiki.readPageForSession(vault.id, ref.page_id, { projectId: scope.projectId, commit: ref.commit_sha });
+    const blob = await wiki.readPageForSession(vault.id, ref.page_id, { projectId: scope.projectId, commit: ref.commit_sha, readOnly: scope.readOnly === true });
     if (blob.path !== ref.path || blob.commit_sha !== ref.commit_sha) throw new Error('Wiki 页面与冻结的提交或路径不一致');
     const budget = ref.loading === 'resident' ? limits.entryBytes : Math.min(limits.entryBytes, snapshotBytes);
     page.rawBytes = size(blob.body);
@@ -253,17 +266,28 @@ function render(pages: FrozenPage[], limits: Limits, hasWikiMcp: boolean, diagno
   // Never hand an executor half a citation, snapshot path, or commit.
   let remaining = limits.briefBytes;
   const kept: string[] = [];
+  const projection = diagnostics ? { resident: '', catalog: '', pages: [] as PreviewPage[] } : undefined;
   const keptRows = new Set<WikiRow>();
   for (const block of blocks) {
     const cost = size(block.text) + (kept.length ? 1 : 0);
     if (cost > remaining) continue;
+    if (projection) {
+      const catalog = block.rows.length > 0 && !block.rows[0]!.resident;
+      projection[catalog ? 'catalog' : 'resident'] += (kept.length ? '\n' : '') + block.text;
+      for (const row of block.rows) {
+        const { ref, vault } = row.page;
+        projection.pages.push({ vault_id: vault.id, path: ref.path, title: ref.title, commit: ref.commit_sha,
+          mode: row.resident ? 'resident' : folded ? 'directory_count' : 'catalog_index',
+          chars: Array.from(row.resident ? row.body : block.text).length, ...(row.resident ? { body: row.body } : { summary: folded ? block.text : singleLine(ref.summary) }) });
+      }
+    }
     kept.push(block.text);
     remaining -= cost;
     for (const row of block.rows) keptRows.add(row);
   }
   const sections = kept.join('\n');
   return {
-    sections, files, ...(adjusted ? { warning } : {}),
+    sections, files, ...(projection ? { projection } : {}), ...(adjusted ? { warning } : {}),
     ...(diagnostics ? { diagnostics: wikiDiagnostics(rows, keptRows, sections, files, limits) } : {}),
   };
 }
