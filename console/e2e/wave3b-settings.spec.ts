@@ -35,6 +35,7 @@ test('a second browser requests admission again after rejection and receives its
       await owner.getByLabel('六位数字').fill(await code.innerText());
       await owner.getByRole('button',{name:'查找',exact:true}).click();
     }
+    await owner.getByRole('button',{name:'放行新设备'}).click();
     await lookup();
     await owner.getByRole('button',{name:'不是我'}).click();
     await expect(guest.getByRole('heading',{name:'这次登录没有被放行'})).toBeVisible({timeout:15_000});

@@ -15,6 +15,7 @@ export type LoginChoice = { id: string; name: string; machine?: string; poolId?:
 
 // What the owner reads and types is in the item's own unit; the service speaks milliseconds.
 export function settingShown(item: Setting, value: Setting['value'], logins: readonly LoginChoice[] = []): string {
+  if (item.key === 'quota.warnPercent') return `${100 - Number(value)}%`;
   if (item.type === 'duration') return `${Number(value) / unitOf(item).ms} ${t(unitOf(item).labelKey)}`;
   if (item.type === 'boolean') return value ? t('set.bool.on') : t('set.bool.off');
   if (Array.isArray(value)) {

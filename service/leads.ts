@@ -13,7 +13,7 @@ import type { SettingKey, SettingValue } from './settings.ts';
 import type { LeadPlacementMode } from '../shared/project-lead.ts';
 export type { LeadState, LeadPlacementMode };
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
-export type LeadLocalAccess = 'readonly' | 'controller';
+export type LeadLocalAccess = 'readonly';
 
 export interface RouterScope {
   projectId: string;
@@ -43,7 +43,7 @@ export interface ProjectLeadRow {
   placement_mode: LeadPlacementMode;
   placement_machines_json: string;
   offline_policy: LeadOfflinePolicy;
-  local_access: LeadLocalAccess;
+  local_access: LeadLocalAccess | 'controller';
   default_source_id: string | null;
   default_machine_id: string | null;
   default_pool_id: string | null;
@@ -124,7 +124,7 @@ export interface CreateLeadInput {
   placement_mode?: LeadPlacementMode;
   placement_machines?: readonly string[];
   offline_policy?: LeadOfflinePolicy;
-  local_access?: LeadLocalAccess;
+  local_access?: ProjectLeadRow['local_access'];
   default_source_id?: string | null;
   default_machine_id?: string | null;
   default_pool_id?: string | null;
@@ -346,7 +346,7 @@ export function createLeads(
       placement_mode: row.placement_mode,
       placement_machines: parseJsonArray(row.placement_machines_json),
       offline_policy: row.offline_policy,
-      local_access: row.local_access,
+      local_access: 'readonly',
       default_source_id: row.default_source_id,
       default_machine_id: row.default_machine_id,
       default_pool_id: row.default_pool_id,

@@ -76,7 +76,7 @@ test('project collaboration counts authorized pages at the grant commit and list
   const body = await response.json() as ProjectKnowledgeAccess;
   const [view] = body.wiki_vaults;
   assert.ok(view);
-  assert.deepEqual([view.effective_commit, view.page_count, view.on_demand], [pin, 3, 2]);
+  assert.deepEqual([view.effective_commit, view.grant.pinned_commit, view.page_count, view.on_demand], [pin, pin, 3, 2]);
   assert.deepEqual(view.resident, [{ page_id: 'resident', path: ownRoom + 'old.md', title: 'Old resident',
     summary: 'Project instructions', cite: wikiCitation(vault.id, 'resident', pin),
     // A resident page carries the same facts an on-demand one does, plus the byte count the brief's

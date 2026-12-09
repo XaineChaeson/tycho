@@ -63,10 +63,10 @@ test('library, administration and agent workspaces use their available columns',
       ['/compute', slot('v1-compute-accounts') + ' > div'],
       ['/compute?tab=machines', slot('v1-compute-machines') + ' > div'],
       ['/compute?tab=usage', slot('v1-compute-usage') + ' > .grid'],
-      ['/system', slot('v1-system-health') + ' > div'],
-      ['/system/channels', slot('v1-system-channels') + ' > div'],
-      ['/system/security', slot('v1-system-settings') + ' > div'],
-      ['/system/settings', slot('v1-system-settings') + ' details'],
+      ['/system', slot('v1-system-health')],
+      ['/system/channels', slot('v1-system-channels')],
+      ['/system/security', slot('v1-system-security')],
+      ['/system/settings', slot('v1-system-settings')],
       [work + '/settings', slot('v1-agent-settings') + ' > div > .grid'],
     ];
     for (const width of [1920, 1728, 1440, 1024, 390, 360]) {
@@ -75,7 +75,8 @@ test('library, administration and agent workspaces use their available columns',
       for (const [route, selector] of routes) {
         await page.goto('/#' + route);
         const content = page.locator(selector).first();
-        await measure(page, route, content, main, width);
+        const bounds = route.startsWith('/system') ? page.locator(slot('system-content')) : main;
+        await measure(page, route, content, bounds, width);
         if (route === '/skills') {
           const rows = await content.locator('li').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
           expect(rows.length).toBeGreaterThan(1);

@@ -516,17 +516,17 @@ export const SETTINGS = {
     default: true,
   },
   'outbox.giveUpAfterMs': {
-    group: NOTICES, title: '通知失败放弃时限', type: 'duration', unit: 'hours',
+    group: NOTICES, title: '通知失败放弃时限', type: 'duration', unit: 'hours', visibility: 'internal',
     help: '一条通知从第一次发送失败起，重试多久后放弃。调大能熬过更长的断网，调小能让过时的通知早点作罢。正在重试的通知，下一次发送失败时按新值判断。',
     default: HOUR_MS, min: MINUTE_MS, max: 7 * DAY_MS,
   },
   'outbox.retryFirstMs': {
-    group: NOTICES, title: '通知首次重试延迟', type: 'duration', unit: 'seconds',
+    group: NOTICES, title: '通知首次重试延迟', type: 'duration', unit: 'seconds', visibility: 'internal',
     help: '一条通知发送失败后，隔这么久再发一次；之后每失败一次，间隔翻一倍，直到下一项的上限。调小重试得更勤，调大更少去敲一个连不上的通道。下一次发送失败时按新值算。',
     default: 2 * SECOND_MS, min: SECOND_MS, max: 10 * MINUTE_MS,
   },
   'outbox.retryMaxMs': {
-    group: NOTICES, title: '通知最大重试间隔', type: 'duration', unit: 'seconds',
+    group: NOTICES, title: '通知最大重试间隔', type: 'duration', unit: 'seconds', visibility: 'internal',
     help: '通知重试的间隔一直翻倍，翻到这么长就不再变长。断网恢复后，最晚隔这么久通知就能发出去。比上一项还短时，按上一项。下一次发送失败时按新值算。',
     default: MINUTE_MS, min: SECOND_MS, max: HOUR_MS,
   },
@@ -558,32 +558,32 @@ export const SETTINGS = {
   },
   // ---- Logical notification routing & quiet-hours tunables (Wave 2D/2E-8) ----
   'push.quietHoursEnabled': {
-    group: NOTICES, title: '启用夜间免打扰窗口', type: 'boolean', visibility: 'internal',
+    group: NOTICES, title: '启用夜间免打扰窗口', type: 'boolean', visibility: 'standard',
     help: '开启后，免打扰时段内的非紧急中断通知降级进入汇总批次，窗口结束后统一发送；默认关闭。',
     default: false,
   },
   'push.quietHoursStart': {
-    group: NOTICES, title: '免打扰开始时间', type: 'clock', visibility: 'internal',
+    group: NOTICES, title: '免打扰开始时间', type: 'clock', visibility: 'standard',
     help: '24 小时制 HH:MM（含起点），按显式 UTC 偏移换算本地分钟；开始时间大于结束时间表示跨午夜，与结束时间相同表示空窗口。',
     default: '23:00',
   },
   'push.quietHoursEnd': {
-    group: NOTICES, title: '免打扰结束时间', type: 'clock', visibility: 'internal',
+    group: NOTICES, title: '免打扰结束时间', type: 'clock', visibility: 'standard',
     help: '24 小时制 HH:MM（不含终点），到达该时刻即恢复即时中断并放行积压汇总。',
     default: '08:00',
   },
   'push.quietHoursUtcOffsetMinutes': {
-    group: NOTICES, title: '免打扰本地时区偏移（分钟）', type: 'integer', visibility: 'internal',
+    group: NOTICES, title: '免打扰本地时区偏移（分钟）', type: 'integer', visibility: 'standard',
     help: '相对 UTC 的显式东偏分钟数（如北京时间填 480，UTC 填 0），用于免打扰窗口换算，不隐式读取宿主机时区。',
     default: 0, min: -1440, max: 1440,
   },
   'push.quietHoursAllowUrgentBypass': {
-    group: NOTICES, title: '允许紧急通知穿越免打扰窗口', type: 'boolean', visibility: 'internal',
+    group: NOTICES, title: '允许紧急通知穿越免打扰窗口', type: 'boolean', visibility: 'standard',
     help: '仅当本策略开启且事件自身显式声明 urgent 为真时，中断通知才允许在免打扰时段即时送出；默认关闭。',
     default: false,
   },
   'push.digestWindowMs': {
-    group: NOTICES, title: '汇总通知合并窗口', type: 'duration', unit: 'minutes', visibility: 'internal',
+    group: NOTICES, title: '汇总通知合并窗口', type: 'duration', unit: 'minutes', visibility: 'standard',
     help: '非即时汇总类通知在出站批次提交前的合并等待时长；填 0 表示在下一个推送扫描周期立即成批。',
     default: 10 * MINUTE_MS, min: 0, max: DAY_MS,
   },

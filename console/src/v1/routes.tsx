@@ -216,7 +216,8 @@ function LegacySettingsRedirect() {
   if (raw === 'inbound' || raw === 'channels' || raw === 'wecom' || raw === 'weixin') {
     return <Navigate replace to={`/system/channels${location.search}`} />;
   }
-  if (raw === 'health' || raw === 'upgrade' || raw === 'doctor' || raw === 'backup') {
+  if (raw === 'upgrade' || raw === 'backup') return <Navigate replace to={`/system/maintenance${location.search}`} />;
+  if (raw === 'health' || raw === 'doctor') {
     return <Navigate replace to={`/system${location.search}`} />;
   }
   return <Navigate replace to={settingDestination(raw, location.search)} />;
@@ -235,9 +236,7 @@ function LegacyV1PrefixRedirect() {
     return <Navigate replace to={mapLegacyProjectTarget(second, rest.join('/'), location.search)} />;
   }
   if (head === 'system') {
-    const tab = second && (second === 'security' || second === 'channels' || second === 'inbound' || second === 'settings')
-      ? (second === 'inbound' ? 'channels' : second)
-      : '';
+    const tab = second === 'inbound' ? 'channels' : second;
     return <Navigate replace to={tab ? `/system/${tab}${location.search}` : `/system${location.search}`} />;
   }
   if (head && VALID_GLOBAL_TOP.has(head)) {

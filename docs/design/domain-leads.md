@@ -25,7 +25,7 @@
 1. **账本权威永远唯一在 Host**：身份、对话、任务、决策和配置在归属服务的 `ledger.db` 维护单一事实源；知识正文由 Host 的 Git Wiki 维护。机器节点不持有分账本。
 2. **弹性深度（0~N 个常驻「分管负责人」），严格封顶 2 级**：项目内可按需声明 `0~N` 个分管负责人。配 0 个时 100% 退化为现行 1 级架构（对 `Home` 等轻量项目零侵入、零开销）；配 N 个时自然展开为 `项目负责人 → 分管负责人 → 叶子 Worker`，协议层硬禁止分管再派子分管。
 3. **演进式涌现 + 完整生命周期**：逻辑身份（`project_lead`）与运行上下文（`router_context`）解耦。新项目以 0 分管起步，由项目负责人在演进中**自发涌现**（低风险常规分管可自主成立并进决策看板报备，可一键撤回归并；扩权或超软上限则升级 `blocking` 拍板），同时支持主人随时显式指定，并具备 `active ↔ dormant → retired` 完整闭环（默认 **14 天**无活动自动休眠）；运行上下文空闲即退出、0 进程 0 Token。
-4. **控制面权威与运行时放置（Placement）解耦**：每个分管负责人可独立配置运行位置 `host`（默认，24/7 在线）或 `machine`（指定内网机器或机器池，经现有 `tycho node` 反向 HTTPS 通道运行、零入站端口），并配置离线策略（`queue` / `fallback_host`）与本地权限策略（默认只读探测 + 写操作派发为标准 Worker Task，支持按需显式开放）。
+4. **控制面权威与运行时放置（Placement）解耦**：每个分管负责人可独立配置运行位置 `host`（默认，24/7 在线）或 `machine`（指定内网机器或机器池，经现有 `tycho node` 反向 HTTPS 通道运行、零入站端口），并配置离线策略（`queue` / `fallback_host`）。修改代码或机器由分管派发 Worker 线程。
 5. **分管负责人拥有领域自治权，且严禁点对点网状互调**：分管负责人可自主调用 3 档 `ask_user`（`advisory` / `default_timeout` / `blocking`）与 `answer_approval`，结论统一汇入 Master-Detail 决策看板供主人复核或随时改选；跨方向协作统一经项目负责人中心化协调，压制去中心化协作的错误放大。
 6. **全域参数配置化但不侵入客户端 UI**：所有业务行为与策略参数统一收归 [settings.ts](../../service/settings.ts) 单一事实源（消除代码散落魔数），并引入 `standard / advanced / internal` 三级可见性——底层工程与策略调优参数标记为 `internal`，仅经 CLI/部署配置覆写，绝不把复杂参数倾倒进控制台设置页。
 
@@ -54,8 +54,8 @@ flowchart TD
     U2["主人"] --> R2["研究平台 · 项目负责人（Host 薄前台）"]
     WH["生产告警 Webhook / 触发器"] -. "确定性直达（不经过总控）" .-> L1
 
-    R2 -- "分诊 / 压缩回执" --> L1["分管：告警值守（placement: machine 池 / local: readonly）"]
-    R2 -- "分诊 / 压缩回执" --> L2["分管：门户开发（placement: machine / local: readonly）"]
+    R2 -- "分诊 / 压缩回执" --> L1["分管：告警值守（placement: machine 池）"]
+    R2 -- "分诊 / 压缩回执" --> L2["分管：门户开发（placement: machine）"]
     R2 -- "分诊 / 压缩回执" --> L3["分管：集群研究（placement: machine / local: configurable）"]
     R2 -- "简单单点直派（1 级）" --> W0["一次性叶子 Worker"]
 
@@ -94,8 +94,7 @@ CREATE TABLE IF NOT EXISTS project_lead (
   placement_machines_json TEXT NOT NULL DEFAULT '[]',
   -- 候选机器全部离线时的策略：queue（入队等待，默认）| fallback_host（切回主机重建上下文）
   offline_policy TEXT NOT NULL DEFAULT 'queue' CHECK (offline_policy IN ('queue', 'fallback_host')),
-  -- 本地命令权限策略：readonly（默认，仅本机只读探测，写操作派 Worker）| controller（显式开放受控本机编排）
-  local_access TEXT NOT NULL DEFAULT 'readonly' CHECK (local_access IN ('readonly', 'controller')),
+  -- 旧的本地访问字段仅用于历史兼容。
   -- 可选默认资源与 Wiki 页面前缀（NULL 表示继承所属项目）
   default_source_id TEXT,
   default_machine_id TEXT,
@@ -131,7 +130,7 @@ CREATE INDEX IF NOT EXISTS project_lead_by_project ON project_lead(project_id, s
 
 ```mermaid
 stateDiagram-v2
-    [*] --> active: "演进中自发成立（advisory 报备）/ 主人显式指定 / 扩权提案拍板"
+    [*] --> active: "演进中自发成立（advisory 报备）/ 主人显式指定 / 超限拍板"
     active --> dormant: "无活动超过 lead.dormantAfterDays（默认 14 天）且无未结案任务"
     dormant --> active: "总负责人路由新需求 / 主人直发消息 / 手动恢复"
     active --> retired: "主人主动退役或合并（或确认总负责人退役提案）"
@@ -145,8 +144,8 @@ stateDiagram-v2
 
 1. **演进中自发涌现（主力，零事前负担）**：
    - 新项目默认以 **0 个分管负责人** 起步；当项目负责人在真实工作演进中识别出持续出现的异构条线（例如同一方向连续派生多轮任务、接入独立 Webhook、或需长期绑定某套内网环境上下文），可调用 `ensure_lead`：
-     - **常规可逆分管（`advisory` 自主成立）**：当同时满足 `local_access = 'readonly'`、不修改既有外部入站路由、且当前项目 `active` 分管数未超过软上限（内部配置 `lead.softMaxActive`，默认 `5`）时，服务端直接原子落账创建并立刻投入使用，同时生成一条 `mode = 'advisory'` 记录进入 **Master-Detail 决策看板**——完全不阻塞推进；主人事后可一键「确认无误」，若觉得拆细了可一键「撤回并归并回项目负责人」。
-     - **扩权 / 超限分管（自动升级 `blocking` 拍板）**：若请求开启 `local_access = 'controller'`、绑定/改动外部入站路由，或当前 `active` 分管数已达 `lead.softMaxActive` 软上限仍要新增，服务端结构性拦截并自动转为 `mode = 'blocking'` 决策卡，须主人拍板后才生效。
+     - **常规可逆分管（`advisory` 自主成立）**：当项目 `active` 分管数低于软上限（内部配置 `lead.softMaxActive`，默认 `5`）时，服务端直接原子落账创建并立刻投入使用，同时生成一条 `mode = 'advisory'` 记录进入 **Master-Detail 决策看板**——完全不阻塞推进；主人事后可一键「确认无误」，若觉得拆细了可一键「撤回并归并回项目负责人」。
+     - **超限分管（主人拍板）**：当前 `active` 分管数已达 `lead.softMaxActive` 软上限仍要新增，服务端结构性拦截并自动转为 `mode = 'blocking'` 决策卡，须主人拍板后才生效。
 2. **主人随时一句话 / 设置页直接定型**：
    - 主人在对话中明确指定（如“分出告警值守、门户开发、集群研究三个分管”）时，项目负责人按主人最新明确指令直接创建，不再二次弹窗；控制台项目设置页亦支持随时手动增删改。
 3. **强制查重与复用休眠分管（防重复派生）**：
@@ -191,8 +190,8 @@ sequenceDiagram
   participant C as "内网环境 / 研究集群"
 
   H->>H: "1. 锁取消息，生成回合级临时 MCP 令牌（绑定 projectId + leadId + turnId）"
-  H->>N: "2. 经现有长轮询下发 lead_turn_start（含快照材料、会话 ref、local_access；凭据经 /api/node/lead-turns/:id/credential 单独领取）"
-  N->>N: "3. 节点看管进程按 local_access 启动受控 CLI（Claude/Codex/Gemini）"
+  H->>N: "2. 经现有长轮询下发 lead_turn_start（含快照材料、会话 ref；凭据经 /api/node/lead-turns/:id/credential 单独领取）"
+  N->>N: "3. 节点看管进程按当次来源和执行器契约启动 CLI（Claude/Codex/Gemini）"
   N->>C: "4. 本机零延迟直读内网代码、GitLab、集群状态与日志"
   N->>H: "5. CLI 经 tools-proxy + 受限 HTTPS 端点 /api/node/lead-tools/{list,call} 回连 Host 调编排工具"
   H->>H: "6. Host 校验令牌作用域并原子写账本，记录 router_call 因果轨迹"
@@ -202,14 +201,12 @@ sequenceDiagram
 #### 安全与故障边界（严守 Tycho 九条底线）
 1. **无入站端口**：沿用 [nodes.md](nodes.md) 反转连接模型，内网机无需暴露任何端口；CLI 经 `tools-proxy` 带着回合级临时令牌直连 Host 已有网关路径 `/api/node/lead-tools/{list,call}`，凭据仅通过 `POST /api/node/lead-turns/:id/credential` 单独交付，绝不出现在 `NodeCommand` 载荷中。
 2. **令牌强作用域与瞬时性**：令牌仅存 Host 内存、按 SHA-256 哈希索引，绑定 `(projectId, leadId, messageId, contextId, turnId)`，有效期与单回合一致。回合结算或被打断时立即吊销，节点失联或服务降级时暂停认证。重连且原回合仍活跃时，沿用原令牌。服务端在读请求体前从令牌推导 `(projectId, leadId)`。
-3. **本地权限分级（可配置）**：
-   - `local_access = 'readonly'`（**推荐默认**）：节点按执行器原生只读手段启动分管回合（同项目总控），可零延迟直读内网代码、集群状态、日志与数据字典；任何写代码、合 PR、改集群动作一律通过 `create_task` 派发为标准 Worker Task，保留完整时间轴、审阅门禁与失败重试。
-   - `local_access = 'controller'`（**显式按需开放**）：允许特定内网网关分管在本地调用受控编排命令（如 `cluster-controller` 探测与调度），由项目主人在该分管设置中显式开启，并如实标注在回合审计记录中。
+3. **本机回合与外部来件**。受信任分管按业务授权使用 Tycho 工具，可以直接回答或写项目文件。改代码和改机器派有回执的线程。原生工具服从运行机器的实际权限。外部来件在启动前按来源和隔离证据分流。详见[项目会话](project-sessions.md#负责人可以直接做什么)。
 4. **机器池高可用与离线降级（`offline_policy`）**：
    - `placement_machines_json` 支持填多台机器按优先级构成**内网机器池**（如 `[Win工作站, 内网Linux]`）：首选机器在线且已续接 `session_ref` 时优先留守原机（保 Prompt Cache 热度）；若原机离线而池内备机在线，自动切到备机并从 Host 账本重建上下文。
    - 池内机器全部离线时：
      - `offline_policy = 'queue'`（默认，强内网依赖）：消息安稳停在 Host 账本 `received` 状态，控制台与总负责人明确提示“所在机器离线，上线自动续接”，所有历史与决策看板照常可查可操作。
-     - `offline_policy = 'fallback_host'`（可选，适合家庭场景）：自动切回 Host 本机以只读模式从账本重建上下文继续对话、规划与排队派发，等家庭机器恢复在线后再切回。
+     - `offline_policy = 'fallback_host'`（可选，适合家庭场景）：自动切回 Host 本机从账本重建上下文继续对话、规划与排队派发，等家庭机器恢复在线后再切回。
 5. **启动命令确定未送达。** `lead_turn_start` 发送前遇到 `NodeAway`，或命令仍在主机队列里超时（`phase = queued`），返回 `notDelivered: true`。主机保留已打开的上下文及 `session_ref`，将原消息放回 `received`，暂停取该分管的后续消息。重试次数和时间仅由分管驱动在内存中保存。服务重新启动后，账本中的消息仍可取用。机器连回或主人点击局部重试时，驱动可以提前处理队首消息。
 6. **启动命令可能已送达。** 状态查询超时、节点断联或答 `missing` 时，主机保留活动登记、消息及回合授权，对同一机器上的同一 `turn_id` 退避续查。此期间控制台显示“托管回合状态核实中”。可信状态恢复后按原回合推进。显式中断、总回合时限或连续无法核实超过 `run.lostGraceMs` 时，尝试停止原回合并结算。结果仍未知的消息标记为 `unverified`，禁止自动重投。已提交的 `router_call` 与任务保持可追溯。
 7. **分管状态与局部重试。** `GET /api/status` 的 `router.projects[]` 以项目和分管编号确定作用域。`error` 表示需要干预的停摆。`remote_notice` 单独报告离线（`offline`）、等待重试（`retrying`）或上次远程回合失败（`failed`）。等待重试时可见次数和下次重试时间。分管的 `offline_reason` 按候选节点当前的连接与托管能力计算。主人可通过 `POST /api/projects/:id/leads/:leadId/retry` 清除该分管的提示和等待时间，立即检查其队列。已标记待核实的消息保持原状态。
@@ -332,6 +329,6 @@ sequenceDiagram
 ### Phase 2：节点承载协议扩展（`capabilities.lead_turns` 内网机器托管 + 离线策略）
 - **交付**：
   1. 节点协议零停机向后兼容扩展（保持 `NODE_PROTOCOL = 7`，通过 poll `capabilities: { lead_turns: true }` 协商）：新增 `lead_turn_start / lead_turn_stop / lead_turn_status` 命令、`/api/node/lead-turns/:id/credential` 一次性凭据通道与受限 `/api/node/lead-tools/{list,call}` 回合令牌通道；
-  2. 实现 `placement_mode = 'machine'` 机器池调度、`local_access` (`readonly` / `controller`) 控制与 `offline_policy` (`queue` / `fallback_host`)；
+  2. 实现 `placement_mode = 'machine'` 机器池调度与 `offline_policy` (`queue` / `fallback_host`)；
   3. 跨机断网、回合中途崩溃（`unverified` 核实）、主备内网机切换重建上下文的端到端故障测试。
 - **验收**：在云端 Host + 内网工作站节点真实链路验证 `集群研究` / `门户开发` 分管负责人内网直读、零入站端口调 Host 编排工具、断网排队/恢复续接全流程。

@@ -1,96 +1,68 @@
-import { Menu as MenuIcon } from 'lucide-react';
-import { useLayoutEffect, useRef } from 'react';
-import { NavLink, useParams } from 'react-router';
+import { Menu } from 'lucide-react';
+import { useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router';
+import { SYSTEM_SECTIONS } from '@/components/nav';
+import { settingDestination } from '@/lib/setting-destination';
 import { useI18n } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
-import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
-import { SystemChannelsTab } from './channels-tab.tsx';
-import { SystemHealthTab } from './health-tab.tsx';
-import { SystemSettingsTab } from './settings-tab.tsx';
+import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav';
+import { SystemChannelsTab } from './channels-tab';
+import { SystemHealthTab } from './health-tab';
+import { SystemSecurityTab } from './security-tab';
+import { SystemMaintenanceTab } from './maintenance-tab';
+import { SystemNotificationsTab } from './notifications-tab';
+import { SystemSettingsTab } from './settings-tab';
+import { SettingSearchInput, SettingSearchResults } from './system-search';
 
-type SystemTabId = 'health' | 'channels' | 'security' | 'settings';
+const sections = {
+  '/system': SystemHealthTab, '/system/channels': SystemChannelsTab, '/system/security': SystemSecurityTab,
+  '/system/maintenance': SystemMaintenanceTab, '/system/notifications': SystemNotificationsTab, '/system/settings': SystemSettingsTab,
+};
 
 export default function V1SystemPage() {
-  const { t } = useI18n();
-  const mobileNav = useV1MobileNav();
+  const location = useLocation();
+  const marked = new URLSearchParams(location.search).get('setting');
   const { tab } = useParams();
+  const path = tab === 'inbound' ? '/system/channels' : location.pathname.replace(/\/$/, '');
+  const target = marked ? settingDestination(marked, location.search) : (Object.hasOwn(sections,path) ? path : '/system') + location.search;
+  if (location.pathname + location.search !== target) return <Navigate replace to={target}/>;
+  return <SystemWorkspace key={path} path={path as keyof typeof sections}/>;
+}
 
-  const active: SystemTabId = tab === 'channels' || tab === 'inbound'
-    ? 'channels'
-    : tab === 'security' ? 'security' : tab === 'settings'
-      ? 'settings'
-      : 'health';
-
-  const currentLink = useRef<HTMLAnchorElement>(null);
-  useLayoutEffect(() => {
-    currentLink.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [active]);
-
-  const items: readonly { id: SystemTabId; label: string; to: string; end?: boolean }[] = [
-    { id: 'health', label: t('v1b3.system.tabHealth'), to: '/system', end: true },
-    { id: 'channels', label: t('v1b3.system.tabChannels'), to: '/system/channels' },
-    { id: 'security', label: t('w3b.system.security'), to: '/system/security' },
-    { id: 'settings', label: t('v1b3.system.tabSettings'), to: '/system/settings' },
-  ];
-
-  return (
-    <div data-slot="v1-system-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
-      {/* Canonical 48px single-row header bar */}
-      <header
-        data-slot="v1-topbar"
-        className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4"
-      >
-        <button
-          type="button"
-          onClick={mobileNav.openDrawer}
-          aria-label={t('v1.shell.openNav')}
-          className="inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-sm)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] shell:hidden"
-        >
-          <MenuIcon className="size-4" strokeWidth={1.65} aria-hidden="true" />
-        </button>
-        <MobileQuotaButton />
-
-        <h1 className="flex-none text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
-          {t('v1.shell.navSystem')}
-        </h1>
-
-        <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-section)]" />
-
-        {/* Route-backed page navigation uses `<nav>` + `<NavLink>` (modern-web-guidance `tabs` rule) */}
-        <nav
-          aria-label={t('v1b3.system.tabsAria')}
-          className="flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
-        >
-          {items.map((item) => {
-            const isCurrent = active === item.id;
-            return (
-              <NavLink
-                key={item.id}
-                ref={isCurrent ? currentLink : undefined}
-                to={item.to}
-                end={item.end}
-                aria-current={isCurrent ? 'page' : undefined}
-                className={cn(
-                  'v1-workspace-tab scroll-mx-1 last:me-1 inline-flex h-full flex-none items-center px-2.5 text-[12.5px] whitespace-nowrap no-underline transition-[color] duration-[75ms]',
-                  isCurrent
-                    ? 'font-medium text-[var(--fg-primary)]'
-                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                )}
-              >
-                {item.label}
-              </NavLink>
-            );
-          })}
-        </nav>
-      </header>
-
-      {active === 'channels' ? (
-        <SystemChannelsTab />
-      ) : active === 'settings' || active === 'security' ? (
-        <SystemSettingsTab key={active} section={active} />
-      ) : (
-        <SystemHealthTab />
-      )}
+function SystemWorkspace({path}: {path:keyof typeof sections}) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const { openDrawer } = useV1MobileNav();
+  const {key} = useLocation();
+  const [search, setSearch] = useState({key, value:''});
+  const query = search.key === key ? search.value : '';
+  const current = SYSTEM_SECTIONS.find(item=>item.to === path)!;
+  const Content = sections[path];
+  const searching = Boolean(query.trim());
+  const advanced = path === '/system/settings';
+  return <div data-slot="v1-system-page" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <header data-slot="v1-topbar" className="flex min-h-12 flex-none items-center gap-3 border-b border-border px-4">
+      <button type="button" onClick={openDrawer} aria-label={t('v1.shell.openNav')} className="inline-grid size-8 place-items-center shell:hidden"><Menu className="size-4" aria-hidden="true"/></button>
+      <MobileQuotaButton/><h1 className="text-sm font-semibold">{t('v1.shell.navSystem')}</h1>
+    </header>
+    <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] wide:grid-cols-[216px_minmax(0,1fr)] wide:grid-rows-1">
+      <nav aria-label={t('v1b3.system.tabsAria')} className="border-b border-border px-4 py-3 wide:overflow-y-auto wide:border-e wide:border-b-0 wide:py-6">
+        <select aria-label={t('v1b3.system.tabsAria')} value={path} onChange={event=>navigate(event.target.value)}
+          className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-medium wide:hidden">
+          {SYSTEM_SECTIONS.map(item=><option key={item.to} value={item.to}>{t(item.titleKey)}</option>)}
+        </select>
+        <ul className="hidden space-y-1 wide:block">{SYSTEM_SECTIONS.map(({to,titleKey,icon:Icon})=><li key={to}>
+          <Link to={to} aria-current={path === to ? 'page' : undefined} className="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm no-underline text-muted-foreground hover:bg-muted aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-semibold aria-[current=page]:text-[var(--accent)]">
+            <Icon aria-hidden="true" className="size-4"/>{t(titleKey)}
+          </Link></li>)}</ul>
+      </nav>
+      <div data-slot="system-content" className="min-h-0 min-w-0 overflow-y-auto px-4 pt-5 pb-12 sm:px-6 wide:px-8">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <h2 className="text-xl font-semibold tracking-tight">{t(current.titleKey)}</h2>
+          <SettingSearchInput value={query} onChange={value => setSearch({key,value})}/>
+        </div>
+        {searching && <SettingSearchResults query={query} advanced={advanced}/>}
+        {(!searching || advanced) && <Content query={query}/>}
+      </div>
     </div>
-  );
+  </div>;
 }

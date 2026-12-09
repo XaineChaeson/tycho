@@ -2116,7 +2116,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
           id, name, is_default, access_source: vault.access_source, effective_commit,
           all_shared_paths: effective_path_prefixes.length === 0,
           effective_path_prefixes: effective_path_prefixes.filter(prefix => wikiProjectReachesPath(prefix, projectId, [])),
-          grant: { write_path_prefixes: grant.write_path_prefixes },
+          grant: { write_path_prefixes: grant.write_path_prefixes, pinned_commit: grant.pinned_commit },
           own_room_writable: vault.own_room_writable,
           write_path_prefixes: vault.write_path_prefixes,
           page_count: pages?.length ?? null, resident, on_demand_pages: onDemandPages,

@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useNavigationDrawer } from './use-navigation-drawer';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
@@ -202,7 +203,7 @@ export function V1Shell() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(readSidebarWidth);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>(readExpandedAgents);
   const [dormantOpenByAgent, setDormantOpenByAgent] = useState<Record<string, boolean>>({});
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const {drawerOpen, setDrawerOpen, drawerRef, closeDrawerBtnRef} = useNavigationDrawer();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [recentTargets, setRecentTargets] = useState<PaletteTarget[]>([]);
   const dialogInvoker = useRef<HTMLElement | null>(null);
@@ -212,8 +213,6 @@ export function V1Shell() {
   }
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
-  const drawerRef = useRef<HTMLDialogElement | null>(null);
-  const closeDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Keep `:root[data-ui="v1"]` locked before first paint and synchronize the active color scheme.
   useLayoutEffect(() => {
@@ -252,27 +251,7 @@ export function V1Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [paletteOpen, creatingAgent]);
 
-  // Close mobile drawer and clear stale page error on route change.
-  useEffect(() => {
-    setDrawerOpen(false);
-    live.showError(null);
-  }, [live, location.pathname, location.search]);
-
-  // Sync native `<dialog>` for mobile navigation drawer.
-  useEffect(() => {
-    const el = drawerRef.current;
-    if (!el) return;
-    if (drawerOpen) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') el.showModal();
-        else el.setAttribute('open', '');
-      }
-      closeDrawerBtnRef.current?.focus();
-    } else if (el.open || el.hasAttribute('open')) {
-      if (typeof el.close === 'function') el.close();
-      else el.removeAttribute('open');
-    }
-  }, [drawerOpen]);
+  useEffect(() => { live.showError(null); }, [live, location.pathname, location.search]);
 
   // Live service & badge queries (real APIs only).
   const { data: service } = useQuery(stateQuery);
@@ -882,6 +861,7 @@ export function V1Shell() {
 
         <button
           type="button"
+          id={inDrawer ? 'drawer-language' : 'sidebar-language'}
           onClick={toggleLocale}
           aria-label={t('common.switchLanguage')}
           title={t('common.switchLanguage')}

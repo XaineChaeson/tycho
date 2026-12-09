@@ -118,7 +118,7 @@ export type DecisionMode = CanonicalDecisionMode;
 export type LeadState = CanonicalLeadState;
 export type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
 export type LeadOfflinePolicy = 'queue' | 'fallback_host';
-export type LeadLocalAccess = 'readonly' | 'controller';
+export type LeadLocalAccess = 'readonly';
 export type { AttentionOwner, FleetMachineCounts, LogicalAccountSummary, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState };
 
 export interface ProjectLead {

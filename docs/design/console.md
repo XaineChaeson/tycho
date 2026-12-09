@@ -19,10 +19,12 @@
 | 资料库 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）。 |
 | 技能目录 | `/skills` | 单列查找技能，打开一行查看说明及生效范围，另有 Git 技能源管理。 |
 | 账号与机器 | `/compute` | 「账号与调度」可查看每个登录成员的状态和设置并调整使用顺序。「机器与算力池」支持 `?machine=` 和 `?pool=` 定位。「历史用量与性能」可从 `/usage` 直达，按账号或智能体查看消耗、耗时和交付质量。 |
-| 系统 | `/system` | 健康与更新、连接与渠道、设备与安全、高级系统参数。主人在 `/system/security` 输入新设备出示的六位码，核对设备并选择期限。高级参数支持 `?setting=<key>` 定位。 |
-| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/schedule`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时线程）、线程（派发图、泳道时间线、列表）、定时（24 小时时刻带、规则和预约唤醒）、三栏并排文件与产物工作台（左目录、左对齐预览与属性栏与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（基础信息、代码源与远端目录浏览、分管、定时入口、权限与机器/账号范围）。 |
+| 系统 | `/system` | 概览、连接与渠道、设备与安全、通知、更新与备份、高级参数。桌面从 1180px 起保留 216px 分区导航，右侧单列按行编辑。主人在 `/system/security` 输入新设备出示的六位码，核对设备并选择期限。高级参数支持 `?setting=<key>` 定位。 |
+| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/schedule`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时线程）、线程（派发图、泳道时间线、列表）、定时（24 小时时刻带、规则和预约唤醒）、三栏并排文件与产物工作台（左目录、左对齐预览与属性栏与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（职责与偏好、能力边界、基础信息、代码源与远端目录浏览、分管、定时入口、权限与机器/账号范围）。 |
 
-旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` 和 `settings?section=triggers` → `schedule`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → `/system/settings?setting=:place`（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
+每个智能体可以从名字和可选的长期偏好开始。创建助手后，将填写的偏好保存为项目房间的常驻页 `projects/<项目编号>/assistant.md`。写入失败时，重试继续使用已建助手。已保存的偏好按页级版本编辑，固定提交的库显示只读。设置页在说明下列出直接回答、写项目文件、派机器工作和需要确认的交付。
+
+旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` 和 `settings?section=triggers` → `schedule`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → 设置键所属页面和编辑器（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
 
 服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）可继续使用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`，由上述兼容路由无缝落到对应新视图。改地址要同时核对 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
 
@@ -48,7 +50,7 @@
 
 未归属来件指派需要明确选择目标。收件箱更换筛选条件时从可见结果推导选中详情和可处置范围。文件台的搜索与匹配数由项目目录查询返回。窄屏 Wiki 和 Diff 使用临时目录，选定后留出整栏阅读空间。命令面板优先显示常用动作和最近打开的目标，输入关键词后检索完整目录。
 
-在手机上，系统深链会将当前标签滚入视口。收件箱将智能体筛选放在筛选菜单内。系统参数按键保留编辑中的值，切换搜索可继续修改。命令面板和旧设置书签按同一映射打开实际编辑器。账号详情关闭后焦点回到打开它的控件，算力标签可以用方向键、Home 和 End 切换。
+在手机上，系统深链同步本页的分区选择器。收件箱将智能体筛选放在筛选菜单内。系统参数按键保留编辑中的值，切换搜索可继续修改。命令面板和旧设置书签按同一映射打开实际编辑器。账号详情关闭后焦点回到打开它的控件，算力标签可以用方向键、Home 和 End 切换。
 
 快捷额度保留缺测值。冷却状态来自调度记录，百分比来自额度窗口。恢复核对需要主机状态和机器列表两份读数。Webhook 列表提供复制入口，「接入信息」展示完整地址。派发首页读取当前语言词包，公式、检视器和文件预览随内容按需加载。
 

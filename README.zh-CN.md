@@ -19,6 +19,8 @@
 
 Tycho 直接编排你本机与服务器上已有的原生 CLI —— **Claude Code**、**OpenAI Codex**、**Gemini (`agy`)** 与 **DeepSeek (`dsh`)** —— 用一本零运行时依赖的 SQLite 账本统一调度多台机器、多份订阅、任意 IM 与多端客户端。
 
+新建日常助手时填名字，可选填希望它长期怎样帮你。以后在智能体设置的「职责与偏好」修改常驻 Wiki 说明。系统页支持直接搜索设置，在「通知」中可配置免打扰时段、时区和紧急例外。
+
 ---
 
 
@@ -118,7 +120,7 @@ loginctl enable-linger "$USER"  # 退出 SSH 后持续在线
 tycho open --print              # 打印一次性登录链接
 ```
 
-先从本机或 SSH 本地转发登录控制台。在「系统 → 高级系统参数」设置公网 HTTPS 地址 `http.publicUrl`，将 `http.reverseProxyPort` 设为空闲端口（例如 `8789`）。执行 `tycho stop && tycho service start` 后，让同机 Nginx 转到 `http://127.0.0.1:8789` 并关闭 SSE 缓冲。新浏览器打开公网 HTTPS 登录页，在已登录设备的「系统 → 设备与安全」输入六位码并确认。SSH 门牌另用 `gateway.localPort`。完整命令见[远程访问指南](docs/guide/remote-access.md)。随后从远程机器接入：
+先从本机或 SSH 本地转发登录控制台。在「系统 → 连接与渠道 → 远程接入」设置公网 HTTPS 地址 `http.publicUrl`，将 `http.reverseProxyPort` 设为空闲端口（例如 `8789`）。执行 `tycho stop && tycho service start` 后，让同机 Nginx 转到 `http://127.0.0.1:8789` 并关闭 SSE 缓冲。新浏览器打开公网 HTTPS 登录页，在已登录设备的「系统 → 设备与安全」输入六位码并确认。SSH 门牌另用 `gateway.localPort`。完整命令见[远程访问指南](docs/guide/remote-access.md)。随后从远程机器接入：
 
 ```bash
 tycho node join --to https://tycho.example.com

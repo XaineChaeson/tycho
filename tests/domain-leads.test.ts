@@ -341,6 +341,12 @@ test('list_leads returns the configuration accepted by ensure_lead and update_le
   await check({ wiki_prefixes: [], default_pool_id: null, default_machine_id: null, default_source_id: null });
 });
 
+test('owner cannot request retired local controller privileges through HTTP', async t => {
+  const { f, post } = await consoleApp(t);
+  const response = await post(`/api/projects/${f.projectId}/leads`, {name:'旧客户端', local_access:'controller'});
+  assert.equal(response.status, 400);
+});
+
 test('update_lead applies metadata in place, forbids grant/local_access mutation, and HTTP exposes lead_name + active_leads', async (t) => {
   const { f, get } = await consoleApp(t);
   const pid = f.projectId;

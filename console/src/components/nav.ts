@@ -1,5 +1,5 @@
 // Canonical Console v1.0 navigation destinations for the Ctrl+K command palette.
-import { Activity, BookOpen, CalendarClock, Wrench, Cpu, Inbox, Radio, Server, Settings, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, BookOpen, HardDriveDownload, ShieldCheck, CalendarClock, Wrench, Cpu, Inbox, Radio, Server, Settings, SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import { t } from '@shared/i18n.ts';
 import type { MessageKey } from '@/lib/i18n';
 
@@ -26,12 +26,19 @@ export const WORK_PLACES: readonly Place[] = [
   place('/system', 'v1.shell.navSystem', Settings),
 ];
 
+export const SYSTEM_SECTIONS = [
+  place('/system', 'v1b3.system.tabHealth', Activity),
+  place('/system/channels', 'v1b3.system.tabChannels', Radio),
+  place('/system/security', 'w3b.system.security', ShieldCheck),
+  place('/system/notifications', 'systemNav.notifications', Bell),
+  place('/system/maintenance', 'systemNav.maintenance', HardDriveDownload),
+  place('/system/settings', 'v1b3.system.tabSettings', SlidersHorizontal),
+];
+
 export const SETUP_PLACES: readonly Place[] = [
   place('/compute?tab=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
   place('/compute?tab=machines', 'v1b3.compute.tabMachines', Server),
-  place('/system/channels', 'v1b3.system.tabChannels', Radio),
-  place('/system/security', 'w3b.system.security', Settings),
-  place('/system/settings', 'v1b3.system.tabSettings', Settings),
+  ...SYSTEM_SECTIONS.slice(1),
 ];
 
 export const PLACES: readonly Place[] = [...WORK_PLACES, ...SETUP_PLACES];

@@ -19,6 +19,8 @@
 
 Tycho orchestrates the CLI agents you already use and pay for — **Claude Code**, **OpenAI Codex**, **Gemini (`agy`)**, and **DeepSeek (`dsh`)** — across your workstation, Linux servers, and mobile devices, backed by a single zero-dependency SQLite ledger.
 
+Create a personal assistant with a name and optional standing instructions. Edit its project Wiki page under **Responsibilities & preferences** in agent settings. In **System**, search for a setting or open Notifications to set quiet hours, the time zone and urgent exceptions.
+
 ---
 
 
@@ -119,7 +121,7 @@ loginctl enable-linger "$USER"  # keeps Host alive after SSH logout
 tycho open --print              # prints a one-time login link
 ```
 
-Bootstrap through a trusted local connection (or SSH local forwarding). In **System → Advanced settings**, set `http.publicUrl` to the public HTTPS origin and `http.reverseProxyPort` to an unused port such as `8789`. Restart with `tycho stop && tycho service start`. Point same-host Nginx at `http://127.0.0.1:8789` with SSE buffering disabled. Open the HTTPS login page on the new device and enter its six-digit code in **System → Devices and security** on the signed-in device. SSH gateway deployments use their own `gateway.localPort`. See the [remote access guide](docs/guide/remote-access.md) for the SSH and TLS commands. Then join remote nodes:
+Bootstrap through a trusted local connection (or SSH local forwarding). In **System → Connections & channels → Remote access**, set `http.publicUrl` to the public HTTPS origin and `http.reverseProxyPort` to an unused port such as `8789`. Restart with `tycho stop && tycho service start`. Point same-host Nginx at `http://127.0.0.1:8789` with SSE buffering disabled. Open the HTTPS login page on the new device and enter its six-digit code in **System → Devices and security** on the signed-in device. SSH gateway deployments use their own `gateway.localPort`. See the [remote access guide](docs/guide/remote-access.md) for the SSH and TLS commands. Then join remote nodes:
 
 ```bash
 tycho node join --to https://tycho.example.com
