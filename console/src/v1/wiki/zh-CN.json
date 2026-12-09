@@ -95,5 +95,10 @@
   "at.writeOnlyNote": "另有仅授权写入的旧路径。",
   "at.treeLoad": "正在加载共享目录…",
   "at.treeFailed": "无法读取共享目录",
-  "inspector.openCurrent": "打开当前授权版本"
+  "inspector.openCurrent": "打开当前授权版本",
+  "inspector.modeWrite": "编辑",
+  "inspector.modeSplit": "并排预览",
+  "inspector.modePreview": "预览",
+  "inspector.previewEmpty": "暂无正文内容。",
+  "inspector.lineCount": "{lines} 行 · {chars} 字符"
 }

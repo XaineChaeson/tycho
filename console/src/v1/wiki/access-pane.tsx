@@ -31,16 +31,16 @@ export function WikiAccessPane({vault,agents,onMutated}: AccessProps) {
     retry:false,
   });
   const base = policyScope(vault);
-  return <div data-slot="v1-wiki-access" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+  return <div data-slot="v1-wiki-access" className="permission-shell min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] wide:flex wide:flex-col wide:overflow-hidden">
     <div className="permission-workspace">
       <DefaultPolicy vault={vault} nodes={tree.data?.shared_tree} onMutated={onMutated} />
-      <h2 className="mt-6">{t('v1b3.wiki.accessGrantsTitle')}</h2>
-      {tree.isPending && <p role="status" className="permission-meta">{copy('at.treeLoad')}</p>}
-      {tree.error && <p role="alert" className="permission-msg">{copy('at.treeFailed')} · {messageOf(tree.error)}{' '}
+      <h2 className="mt-5 flex-none">{t('v1b3.wiki.accessGrantsTitle')}</h2>
+      {tree.isPending && <p role="status" className="permission-meta flex-none">{copy('at.treeLoad')}</p>}
+      {tree.error && <p role="alert" className="permission-msg flex-none">{copy('at.treeFailed')} · {humanizeDisplayPath(messageOf(tree.error))}{' '}
         <V1Button size="xs" onClick={() => void tree.refetch()}>{copy('at.retry')}</V1Button></p>}
       <div className="permission-columns">
-        <section aria-label={copy('at.agents')}>
-          <div className="permission-column-heading"><h3>{copy('at.agents')}</h3><V1Badge>{agents.length}</V1Badge></div>
+        <section className="permission-col" aria-label={copy('at.agents')}>
+          <div className="permission-column-heading flex-none"><h3>{copy('at.agents')}</h3><V1Badge>{agents.length}</V1Badge></div>
           <div className="permission-list">
             {agents.map(agent => {
               const grant = vault.grants.find(g => g.project_id === agent.id);
@@ -50,7 +50,7 @@ export function WikiAccessPane({vault,agents,onMutated}: AccessProps) {
                 scope.all ? copy('at.readAll') : scope.read.length ? copy('at.readCount',{count:scope.read.length}) : copy('at.noShared');
               return <button type="button" className="permission-agent" key={agent.id}
                 disabled={saving} aria-pressed={agent.id === active?.id} onClick={() => setSelected(agent.id)}>
-                <ProjectMark name={name} /><span className="min-w-0"><strong>{name}</strong>
+                <ProjectMark name={name} identity={agent.identity} /><span className="min-w-0"><strong>{name}</strong>
                   <span className="permission-meta">{summary}{drafts[agent.id] && <> · {copy('at.dirty')}</>}</span></span>
               </button>;
             })}

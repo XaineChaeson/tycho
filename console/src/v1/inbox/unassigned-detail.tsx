@@ -114,37 +114,6 @@ export function InboxUnassignedDetail({
         </div>
       </section>
 
-      {/* Single message assignment */}
-      <section className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-5">
-        <label htmlFor={`unassigned-agent-${message.id}`} className="text-xs font-medium text-[var(--fg-primary)]">
-          {t('v1b3.inbox.unassignedSelectLabel')}
-        </label>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            id={`unassigned-agent-${message.id}`}
-            aria-label={t('v1b3.inbox.unassignedSelectLabel')}
-            value={selectedAgentId}
-            disabled={busy}
-            onChange={(event) => onChooseForMsg(message.id, event.target.value)}
-            className="h-8 min-w-0 max-w-full flex-[1_1_200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
-          >
-            <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
-            {agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>{agent.name}</option>
-            ))}
-          </select>
-          <V1Button
-            variant="primary"
-            size="sm"
-            disabled={busy || !selectedAgentId}
-            onClick={() => void assignIds([message.id], selectedAgentId)}
-          >
-            <CornerDownRight className="size-3.5" aria-hidden="true" />
-            <span>{busy ? t('common.sending') : t('v1b3.inbox.unassignedAssignBtn')}</span>
-          </V1Button>
-        </div>
-      </section>
-
       {/* Bulk assignment when multiple unassigned messages exist */}
       {allUnassigned.length > 1 ? (
         <section className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-4">
@@ -173,6 +142,35 @@ export function InboxUnassignedDetail({
           </div>
         </section>
       ) : null}
+
+      {/* Single message assignment (sticky primary action bar) */}
+      <footer data-slot="inspector-actions" className="inbox-sticky-actions">
+        <label htmlFor={`unassigned-agent-${message.id}`} className="text-xs font-medium text-[var(--fg-primary)]">
+          {t('v1b3.inbox.unassignedSelectLabel')}
+        </label>
+        <select
+          id={`unassigned-agent-${message.id}`}
+          aria-label={t('v1b3.inbox.unassignedSelectLabel')}
+          value={selectedAgentId}
+          disabled={busy}
+          onChange={(event) => onChooseForMsg(message.id, event.target.value)}
+          className="h-8 min-w-0 max-w-full flex-[1_1_200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
+        >
+          <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
+          {agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>{agent.name}</option>
+          ))}
+        </select>
+        <V1Button
+          variant="primary"
+          size="sm"
+          disabled={busy || !selectedAgentId}
+          onClick={() => void assignIds([message.id], selectedAgentId)}
+        >
+          <CornerDownRight className="size-3.5" aria-hidden="true" />
+          <span>{busy ? t('common.sending') : t('v1b3.inbox.unassignedAssignBtn')}</span>
+        </V1Button>
+      </footer>
       <V1ConfirmDialog open={Boolean(review && reviewIsCurrent)} title={t('v1b3.inbox.unassignedBulkBtn')}
         description={t('know.inbox.reviewVisible')} busy={busy} error={error}
         confirmLabel={t('know.inbox.assignVisible', { count: review?.messages.length ?? 0, name: review?.target.name ?? '' })}

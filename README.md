@@ -33,9 +33,11 @@ The host records incoming work, its instructions and results in SQLite. A projec
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. |
 | Adjust account scheduling | Edit the standard and light slots or concurrency in the account row. Open Dispatch Slots to apply several changes together. |
 | Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |
-| Read a verified finding later | Inspect a recipient’s startup context in Memory, or follow its citation to a Git Wiki revision. |
+| Read a verified finding later | Inspect a recipient’s startup context in Memory, follow its citation to a Git Wiki revision, or edit a private room page with live Markdown preview. |
+| Triage pending decisions | Open Inbox to answer blocking questions with sticky detail actions, snooze or batch-confirm receipts from the queue bar, and audit AI-handled items separately. |
 | Ask about part of a reply | Select the passage in chat. Choose **Quote** beside the selection to add it to your draft, or **Side Ask** to ask a separate question about it. |
 | Scan recent dispatches | Open Dispatch to inspect active work and the last 48 hours in a vertically centered causal tree (short trees center in the canvas). Expand batches of 8 or more subtasks in place, or switch to List to page older ended threads from the footer. |
+| Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and customize each agent’s icon, emoji, or monogram across 8 OKLCH badge colors synced through the host. |
 
 ## Documentation
 

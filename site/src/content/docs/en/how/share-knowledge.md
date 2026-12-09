@@ -9,13 +9,13 @@ Start with one page and one agent. Check which pages will enter its context befo
 
 ## Set one directory’s access
 
-Open Library → Access and grants. Select the agent, then a shared directory. Choose No access, Read only or Read and write. Inspect inherited access, default vault scope and the live count of covered pages. A child inherits its parent’s access. Save and reopen the same path to verify the effective grant.
+Open Library → Access and grants. On desktop screens the agent list, shared directory tree and effective preview scroll independently. Select the agent, then a shared directory. Choose No access, Read only or Read and write. Inspect inherited access, default vault scope and the live count of covered pages. A child inherits its parent’s access. Save and reopen the same path to verify the effective grant.
 
 <span id="step-commit"></span>
 
 ## Read back the committed result
 
-Ask the lead to save a verified finding with its evidence. Writes check ownership, credential scanning, locked human sections and the external-origin read-only rule. Open the change feed and read the commit. To correct a bad change, revert that commit and check the resulting page.
+Ask the lead to save a verified finding with its evidence, or edit a private room page in the split Write/Preview Markdown drawer. Writes check ownership, credential scanning, locked human sections and the external-origin read-only rule. Open the change feed and read the commit diff with pinned line numbers. To correct a bad change, revert that commit and check the resulting page.
 
 <span id="step-skill"></span>
 

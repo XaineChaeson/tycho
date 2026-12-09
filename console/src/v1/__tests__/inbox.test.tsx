@@ -540,3 +540,63 @@ test.each(['done', 'abandoned'])('a stale open decision on a %s task opens as hi
   expect(detail.queryByRole('textbox')).toBeNull();
   expect(detail.queryByRole('button', {name: /提交/})).toBeNull();
 });
+
+test('triage toolbar stays inside the queue column without offering disabled bulk-read on pending items, and scope switches reset unassigned drafts', async () => {
+  const { user } = open('#/v1/inbox', (call) => {
+    if (call.path === '/api/projects') return { projects: [makeAgent('a-1', '甲组'), makeAgent('a-2', '乙组')] };
+    if (call.path === '/api/approvals') {
+      return {
+        approvals: ['一', '二', '三'].map((n, i) => ({
+          id: 'ap-' + i,
+          project_id: 'a-1',
+          project_name: '甲组',
+          task_id: null,
+          task_title: '待确认事项 ' + n,
+          state: 'open',
+          mode: 'blocking',
+          questions: [{ question: '问题 ' + n, options: ['同意', '拒绝'] }],
+          created_at: '2026-12-08T01:0' + i + ':00Z',
+        })),
+      };
+    }
+    if (call.path === '/api/messages/unassigned') {
+      return {
+        messages: ['来件甲', '来件乙'].map((text, i) => ({
+          id: 'u-' + i,
+          channel: 'wecom',
+          external_id: 'sender',
+          text,
+          state: 'unassigned',
+          created_at: '2026-12-08T01:0' + i + ':00Z',
+        })),
+      };
+    }
+    return undefined;
+  });
+
+  for (const label of ['选择 待确认事项 一', '选择 待确认事项 二', '选择 待确认事项 三']) {
+    await user.click(await screen.findByRole('checkbox', { name: label }));
+  }
+  const queue = document.querySelector<HTMLElement>('[data-slot="v1-inbox-queue"]')!;
+  const detail = document.querySelector<HTMLElement>('[data-slot="v1-inbox-detail"]')!;
+  const toolbar = queue.querySelector<HTMLElement>('[data-slot="triage-toolbar"]');
+  expect(toolbar).not.toBeNull();
+  expect(detail.querySelector('[data-slot="triage-toolbar"]')).toBeNull();
+  expect(detail.querySelector('[data-slot="inspector-actions"]')).not.toBeNull();
+  expect(within(toolbar!).queryByRole('button', { name: '标为已阅' })).toBeNull();
+  expect(within(toolbar!).getByRole('button', { name: '稍后提醒' })).toBeEnabled();
+
+  await user.click(screen.getByRole('button', { name: /待指派来件/ }));
+  const single = await screen.findByRole('combobox', { name: '指派给智能体' });
+  const bulk = screen.getByRole('combobox', { name: '批量指派目标' });
+  await user.selectOptions(single, 'a-2');
+  await user.selectOptions(bulk, 'a-1');
+  expect(single).toHaveValue('a-2');
+  expect(bulk).toHaveValue('a-1');
+
+  await user.type(screen.getByRole('searchbox'), '来件');
+  await waitFor(() => {
+    expect(screen.getByRole('combobox', { name: '指派给智能体' })).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: '批量指派目标' })).toHaveValue('');
+  });
+});

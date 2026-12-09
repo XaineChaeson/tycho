@@ -395,7 +395,8 @@ export function InboxDeliveryDetail({
       </section>
 
       {/* Accept & Rework controls */}
-      {!historical && <section className="flex flex-col gap-4 border-t border-[var(--border-subtle)] pt-5">
+      {!historical && <>
+      <section className="flex flex-col gap-4 border-t border-[var(--border-subtle)] pt-5">
         <V1SectionLabel>{t('v1b3.inbox.deliveryAcceptSection')}</V1SectionLabel>
 
         {!isHeld ? (
@@ -413,51 +414,8 @@ export function InboxDeliveryDetail({
               autoComplete="off"
               className="h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] disabled:opacity-50"
             />
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <V1Button
-                variant="primary"
-                size="sm"
-                disabled={writeDisabled || inReview}
-                onClick={() => setConfirmAcceptOpen(true)}
-              >
-                <Check className="size-3.5" aria-hidden="true" />
-                <span>{reviewHeld ? t('v1b3.inbox.deliveryAcceptWithoutReviewBtn') : t('v1b3.inbox.deliveryAcceptBtn')}</span>
-              </V1Button>
-              {!inReview ? (
-                <V1Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={writeDisabled}
-                  onClick={() => void handleStartReview()}
-                >
-                  <ShieldCheck className="size-3.5" aria-hidden="true" />
-                  <span>{t('v1b3.inbox.deliveryStartReviewBtn')}</span>
-                </V1Button>
-              ) : null}
-              <V1Button
-                variant="ghost"
-                size="sm"
-                className="text-[var(--state-failed)] hover:text-[var(--state-failed)]"
-                disabled={writeDisabled}
-                onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
-              >
-                {t('v1b3.inbox.deliveryAbandonBtn')}
-              </V1Button>
-            </div>
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <V1Button
-              variant="ghost"
-              size="sm"
-              className="text-[var(--state-failed)] hover:text-[var(--state-failed)]"
-              disabled={writeDisabled}
-              onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
-            >
-              {t('v1b3.inbox.deliveryAbandonBtn')}
-            </V1Button>
-          </div>
-        )}
+        ) : null}
 
         <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-4">
           <label htmlFor={`rework-note-${currentTask.id}`} className="text-xs text-[var(--fg-secondary)]">
@@ -472,19 +430,54 @@ export function InboxDeliveryDetail({
             placeholder={t('v1b3.inbox.deliveryReworkPlaceholder')}
             className="w-full resize-y rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] p-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] disabled:opacity-50"
           />
-          <div>
-            <V1Button
-              variant="secondary"
-              size="sm"
-              disabled={writeDisabled || !reworkNote.trim()}
-              onClick={() => void handleRework()}
-            >
-              <RotateCcw className="size-3.5" aria-hidden="true" />
-              <span>{t('v1b3.inbox.deliveryReworkBtn')}</span>
-            </V1Button>
-          </div>
         </div>
-      </section>}
+      </section>
+
+      <footer data-slot="inspector-actions" className="inbox-sticky-actions">
+        {!isHeld ? (
+          <>
+            <V1Button
+              variant="primary"
+              size="sm"
+              disabled={writeDisabled || inReview}
+              onClick={() => setConfirmAcceptOpen(true)}
+            >
+              <Check className="size-3.5" aria-hidden="true" />
+              <span>{reviewHeld ? t('v1b3.inbox.deliveryAcceptWithoutReviewBtn') : t('v1b3.inbox.deliveryAcceptBtn')}</span>
+            </V1Button>
+            {!inReview ? (
+              <V1Button
+                variant="secondary"
+                size="sm"
+                disabled={writeDisabled}
+                onClick={() => void handleStartReview()}
+              >
+                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                <span>{t('v1b3.inbox.deliveryStartReviewBtn')}</span>
+              </V1Button>
+            ) : null}
+          </>
+        ) : null}
+        <V1Button
+          variant="secondary"
+          size="sm"
+          disabled={writeDisabled || !reworkNote.trim()}
+          onClick={() => void handleRework()}
+        >
+          <RotateCcw className="size-3.5" aria-hidden="true" />
+          <span>{t('v1b3.inbox.deliveryReworkBtn')}</span>
+        </V1Button>
+        <V1Button
+          variant="ghost"
+          size="sm"
+          className="text-[var(--state-failed)] hover:text-[var(--state-failed)]"
+          disabled={writeDisabled}
+          onClick={() => { setAbandonReason(''); setConfirmAbandonOpen(true); }}
+        >
+          {t('v1b3.inbox.deliveryAbandonBtn')}
+        </V1Button>
+      </footer>
+      </>}
 
       <V1ConfirmDialog
         open={confirmAcceptOpen}

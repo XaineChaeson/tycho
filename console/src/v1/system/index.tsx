@@ -60,13 +60,15 @@ function SystemWorkspace({path}: {path:keyof typeof sections}) {
             <Icon aria-hidden="true" className="size-4"/>{t(titleKey)}
           </Link></li>)}</ul>
       </nav>
-      <div data-slot="system-content" className="min-h-0 min-w-0 overflow-y-auto px-4 pt-5 pb-12 sm:px-6 wide:px-8">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          <h2 className="text-xl font-semibold tracking-tight">{t(current.titleKey)}</h2>
-          <SettingSearchInput value={query} onChange={value => setSearch({key,value})}/>
+      <div data-slot="system-content" className="min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-4 pt-5 pb-12 sm:px-6 wide:px-8">
+        <div data-slot="system-content-inner" className="mx-auto w-full min-w-0 max-w-[var(--content-max)]">
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <h2 className="text-xl font-semibold tracking-tight">{t(current.titleKey)}</h2>
+            <SettingSearchInput value={query} onChange={value => setSearch({key,value})}/>
+          </div>
+          {searching && <SettingSearchResults query={query} advanced={advanced}/>}
+          {(!searching || advanced) && <Content query={query}/>}
         </div>
-        {searching && <SettingSearchResults query={query} advanced={advanced}/>}
-        {(!searching || advanced) && <Content query={query}/>}
       </div>
     </div>
   </div>;

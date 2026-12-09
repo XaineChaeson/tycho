@@ -8,7 +8,7 @@ import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { DraftSource } from '@/lib/projects';
 import { PAGE } from '@/lib/queries';
-import { V1Badge, V1ConfirmDialog } from '../primitives.tsx';
+import { humanizeDisplayPath, V1Badge, V1ConfirmDialog } from '../primitives.tsx';
 
 interface GitHubStatus {
   connected: boolean;
@@ -110,7 +110,7 @@ export function AgentSourcesSection({
                     onChange={() => toggleMachine(m.uid)}
                     className="accent-[var(--cta-bg)]"
                   />
-                  <span className="font-mono">{m.name}</span>
+                  <span className="font-mono">{humanizeDisplayPath(m.name)}</span>
                 </label>
               );
             })}

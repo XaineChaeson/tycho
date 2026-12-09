@@ -5,8 +5,17 @@ import { Check, ChevronRight, Copy, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { taskDotClasses, taskStateLabel } from '@shared/labels.ts';
+import {
+  DEFAULT_AGENT_COLOR,
+  fallbackAgentAbbr,
+  formatAgentAbbr,
+  isAgentIconId,
+  splitGraphemes,
+  type AgentIdentity,
+} from '@shared/agent-identity.ts';
 import { isTaskState } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
+import { AgentIdentityGlyph } from '@/components/agent-icon';
 import { useI18n } from '@/lib/i18n';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -98,10 +107,43 @@ export function StatusDot({ state, className }: { state: string; className?: str
   );
 }
 
-export function ProjectMark({ name, className }: { name: string; className?: string }) {
+export function ProjectMark({
+  name,
+  identity,
+  className,
+}: {
+  name: string;
+  identity?: AgentIdentity | null;
+  className?: string;
+}) {
+  const color = identity?.color ?? DEFAULT_AGENT_COLOR;
+  const kind = identity?.kind ?? 'abbr';
+  let content: ReactNode;
+  let compactTwo = false;
+
+  if (identity?.kind === 'icon' && isAgentIconId(identity.value)) {
+    content = <AgentIdentityGlyph icon={identity.value} className="size-[64%] flex-none" />;
+  } else if (identity?.kind === 'emoji' && identity.value.trim() !== '') {
+    content = <span className="text-[0.95em] leading-none">{identity.value}</span>;
+  } else {
+    const abbr = identity?.kind === 'abbr' && identity.value.trim() !== ''
+      ? formatAgentAbbr(identity.value)
+      : fallbackAgentAbbr(name);
+    compactTwo = splitGraphemes(abbr).length > 1;
+    content = <span className={cn('leading-none', compactTwo && 'scale-[0.86] tracking-[-0.04em]')}>{abbr}</span>;
+  }
+
   return (
-    <span aria-hidden="true" className={cn('project-mark inline-flex size-5 flex-none items-center justify-center rounded-sm text-2xs leading-none font-semibold', className)}>
-      {[...name.trim()][0]?.toUpperCase() ?? '·'}
+    <span
+      aria-hidden="true"
+      data-agent-color={color}
+      data-agent-identity-kind={kind}
+      className={cn(
+        'project-mark inline-flex size-5 flex-none select-none items-center justify-center overflow-hidden rounded-sm text-2xs leading-none font-semibold',
+        className,
+      )}
+    >
+      {content}
     </span>
   );
 }

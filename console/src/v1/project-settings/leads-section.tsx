@@ -10,6 +10,7 @@ import { invalidateDomains } from '@/lib/query-bus';
 import { projectTeamQuery } from '@/lib/queries';
 import type { Project, ProjectLead } from '@/lib/types';
 import {
+  humanizeDisplayPath,
   V1Badge,
   V1Button,
   V1ConfirmDialog,
@@ -85,11 +86,11 @@ export function AgentLeadsSection({ agent }: { agent: Project }) {
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex items-center gap-2">
                   <Users className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                  <span className="font-medium text-[var(--fg-primary)]">{lead.name}</span>
+                  <span className="font-medium text-[var(--fg-primary)]">{humanizeDisplayPath(lead.name)}</span>
                   <V1Badge tone="neutral">{t(lead.state === 'active' ? 'proj.leads.stateActive' : 'proj.leads.stateDormant')}</V1Badge>
                 </div>
                 {lead.charter ? (
-                  <p className="text-[11.5px] text-[var(--fg-secondary)] wrap-anywhere">{lead.charter}</p>
+                  <p className="text-[11.5px] text-[var(--fg-secondary)] wrap-anywhere">{humanizeDisplayPath(lead.charter)}</p>
                 ) : null}
               </div>
               <V1Button size="xs" variant="secondary" aria-label={t('w3b.agent.leadEdit',{name:lead.name})} onClick={()=>setEditing(lead)}>{t('proj.leads.editBtn')}</V1Button>

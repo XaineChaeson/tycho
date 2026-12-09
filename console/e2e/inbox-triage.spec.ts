@@ -57,7 +57,7 @@ test('inbox triages real blockers, samples AI decisions and restores batch actio
     await box(/确认发布窗口/).check();
     await box(/单机最大并行会话数/).check();
     await expect(page.getByText(/逐项|逐条|单独核对/).first()).toBeVisible();
-    await expect(page.getByRole('toolbar').getByRole('button', { name: '标为已阅' })).toBeDisabled();
+    await expect(page.getByRole('toolbar').getByRole('button', { name: '标为已阅' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(box(/确认发布窗口/)).not.toBeChecked();
     await ai.click();

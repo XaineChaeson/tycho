@@ -240,6 +240,7 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/projects',
     'POST /api/projects/reorder',
     'POST /api/projects/categories/rename',
+    'PUT /api/projects/sidebar-groups',
     // What the chat box's `/` and `@` menus may offer one project, and what one role would be
     // handed of its Wiki and skills (docs/design/console.md).
     'GET /api/projects/:id/composer-references',

@@ -95,5 +95,10 @@
   "at.writeOnlyNote": "Some legacy paths are granted write access independently.",
   "at.treeLoad": "Loading shared paths…",
   "at.treeFailed": "Could not load shared paths",
-  "inspector.openCurrent": "Open current authorized version"
+  "inspector.openCurrent": "Open current authorized version",
+  "inspector.modeWrite": "Write",
+  "inspector.modeSplit": "Split",
+  "inspector.modePreview": "Preview",
+  "inspector.previewEmpty": "Nothing to preview yet.",
+  "inspector.lineCount": "{lines} lines · {chars} chars"
 }

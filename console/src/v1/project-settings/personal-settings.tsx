@@ -5,6 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import { settingsQuery } from '@/lib/queries';
 import type { Project } from '@/lib/types';
 import type { projectRouterAccounts } from '@/lib/project-router-accounts';
+import { humanizeDisplayPath } from '../primitives';
 import { PreferencesSection } from './preferences-section';
 
 export function PersonalSettings({ agent, accounts }: {
@@ -15,8 +16,8 @@ export function PersonalSettings({ agent, accounts }: {
   const defaults = useQuery({...settingsQuery,enabled:!agent.router?.account,refetchInterval:false});
   const loginId = agent.router?.account ?? defaults.data?.settings.find(s=>s.key==='router.account')?.value;
   const loginName = agent.router?.account_name ?? accounts.find(a=>a.id===loginId)?.name;
-  const login = loginName || (loginId || defaults.isError ? t('core.home.unknownLogin')
-    : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin'));
+  const login = humanizeDisplayPath(loginName || (loginId || defaults.isError ? t('core.home.unknownLogin')
+    : defaults.isPending ? t('common.loading') : t('acct.usage.hostLogin')));
   const grants = agent.grants ?? DEFAULT_GRANTS;
   const needsOwner = GRANT_IDS.filter(id=>!grants.includes(id)).map(id=>GRANTS[id].label);
   const autonomous = GRANT_IDS.filter(id=>grants.includes(id)).map(id=>GRANTS[id].label);
