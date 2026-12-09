@@ -8,7 +8,7 @@
 // taken for an edit, a list sent without the mode it was chosen under, or a mode sent with a
 // save that did not switch it.
 import { expect, test } from 'vitest';
-import { blankSource, changed, draftOf, moveItem, newProjectBody, projectBody, sameNames, withName, withProject, withoutName, type DraftSource } from './projects.ts';
+import { blankSource, changed, draftOf, groupActiveProjects, moveItem, newProjectBody, projectBody, sameNames, withName, withProject, withoutName, type DraftSource } from './projects.ts';
 import type { SourceView } from '@shared/sources.ts';
 import type { Project } from './types.ts';
 
@@ -167,4 +167,24 @@ test('a new project sends the sources it was given, and nothing when it was give
       { kind: 'folder', machine_uid: 'uid-h1', path: '/work/app' },
     ],
   });
+});
+
+test('groupActiveProjects respects server-persisted group order, empty groups, and collapsed flags', () => {
+  const list = [
+    project({ id: 'p1', name: '甲', category: '工程' }),
+    project({ id: 'p2', name: '乙', category: '生活' }),
+    project({ id: 'p3', name: '丙', category: null }),
+    project({ id: 'p4', name: '丁', pinned: true, category: '工程' }),
+    project({ id: 'p5', name: '归档项', archived_at: '2026-12-01T00:00:00Z', category: '归档类' }),
+  ];
+  const grouped = groupActiveProjects(list, { order: ['生活', '空组', '工程'], collapsed: ['生活'] });
+  expect(grouped.hasOrganization).toBe(true);
+  expect(grouped.pinned.map((p) => p.id)).toEqual(['p4']);
+  expect(grouped.groups.map((g) => ({ category: g.category, ids: g.projects.map((p) => p.id), collapsed: g.collapsed }))).toEqual([
+    { category: '生活', ids: ['p2'], collapsed: true },
+    { category: '空组', ids: [], collapsed: false },
+    { category: '工程', ids: ['p1'], collapsed: false },
+  ]);
+  expect(grouped.uncategorized.map((p) => p.id)).toEqual(['p3']);
+  expect(grouped.allCategories).toEqual(['生活', '空组', '工程']);
 });

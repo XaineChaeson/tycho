@@ -128,7 +128,7 @@ export function V1AgentWorkspace() {
         <MobileQuotaButton />
 
         <div className="hidden min-w-0 max-w-[28%] items-center gap-2 sm:flex">
-          <ProjectMark name={agent?.name ?? '·'} className="size-4 rounded-[4px] text-[10px]" />
+          <ProjectMark name={agent?.name ?? '·'} identity={agent?.identity} className="size-4.5 rounded-[4px] text-[10px]" />
           <h1 className="max-w-[220px] truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
             {agent?.name ?? t('v1.project.defaultTitle')}
           </h1>

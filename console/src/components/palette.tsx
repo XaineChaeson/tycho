@@ -8,7 +8,7 @@ import { useNavigate } from 'react-router';
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { taskLine, WORK_GROUPS, workGroup } from '@shared/labels.ts';
 import { isTaskInReview, isTaskResumable, taskRecencyMs } from '@shared/task-semantics.ts';
-import { StatusDot } from '@/components/bits';
+import { ProjectMark, StatusDot } from '@/components/bits';
 import { PLACES } from '@/components/nav';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { useI18n } from '@/lib/i18n';
@@ -285,6 +285,7 @@ export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onD
                 <CommandGroup heading={t('v1.shell.sectionProjects')}>
                   {shown.map((project) => (
                     <CommandItem key={project.id} value={`${t('core.palette.kwProject')} ${project.name} ${project.category ?? ''} ${project.id}`} onSelect={go(`/agents/${encodeURIComponent(project.id)}/chat`, project.name)}>
+                      <ProjectMark name={project.name} identity={project.identity} className="size-4 rounded-[4px] text-[10px]" />
                       <span className="min-w-0 flex-1 truncate">{project.name}</span>
                       {project.category ? (
                         <span className="max-w-[28%] flex-none truncate rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">{project.category}</span>

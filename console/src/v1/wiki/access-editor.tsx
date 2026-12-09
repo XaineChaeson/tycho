@@ -3,13 +3,13 @@ import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { del, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import type { WikiVaultSummary } from '@/lib/types';
+import type { AgentIdentity, WikiVaultSummary } from '@/lib/types';
 import { V1Button, V1ConfirmDialog, humanizeDisplayPath } from '../primitives';
 import { AllShared, parseDraft, ScopeFields } from './access-fields';
 import { changeLevel, countCoverage, effectiveScope, grantScope, noScope, policyScope, readPayload, type AccessTree } from './access-model';
 import { PermissionTree } from './access-tree';
 
-export interface AccessAgent {id:string; name:string}
+export interface AccessAgent {id:string; name:string; identity?: AgentIdentity | null}
 export interface GrantDraft {all:boolean; read:string; write:string; pin:string; create:boolean}
 export function AccessEditor({vault,agent,tree,onMutated,edits,setEdits}: {
   vault:WikiVaultSummary; agent:AccessAgent; tree:AccessTree | undefined; onMutated:() => Promise<void>;

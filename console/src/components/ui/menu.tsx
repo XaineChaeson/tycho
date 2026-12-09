@@ -9,9 +9,15 @@ const FLOAT = 'z-50 rounded-lg bg-raised text-sm text-foreground shadow-pop data
 const Menu = MenuPrimitive.Root;
 const MenuTrigger = MenuPrimitive.Trigger;
 
-function MenuContent({ className, align = 'end', sideOffset = 6, ...props }: React.ComponentProps<typeof MenuPrimitive.Content>) {
+function MenuContent({
+  className,
+  align = 'end',
+  sideOffset = 6,
+  container,
+  ...props
+}: React.ComponentProps<typeof MenuPrimitive.Content> & Pick<React.ComponentProps<typeof MenuPrimitive.Portal>, 'container'>) {
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Content data-slot="menu" align={align} sideOffset={sideOffset} className={cn(FLOAT, 'max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-44 overflow-y-auto overscroll-contain p-1', className)} {...props} />
     </MenuPrimitive.Portal>
   );

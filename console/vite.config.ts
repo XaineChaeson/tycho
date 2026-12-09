@@ -34,7 +34,14 @@ export default defineConfig({
     assetsInlineLimit: 0,
   },
   server: {
-    fs: { allow: [at('.'), at('../shared'), at('../adapters')] },
+    fs: {
+      allow: [at('.'), at('../shared'), at('../adapters')],
+      // Linked worktrees managed by Tycho live under `<repo>/.git/tycho-worktrees/<id>/`, which
+      // Vite's default `**/.git/**` deny glob matches against every source file in the worktree.
+      ...(/(?:^|[\\/])\.git[\\/]tycho-worktrees(?:[\\/]|$)/.test(at('..'))
+        ? { deny: ['.env', '.env.*', '*.{crt,pem}', at('../.git'), at('../.git/**')] }
+        : {}),
+    },
     // The Host header goes through as the browser sent it: the service checks a write's
     // Origin against it.
     proxy: { '/api': { target: service, changeOrigin: false }, '/login': { target: service, changeOrigin: false } },

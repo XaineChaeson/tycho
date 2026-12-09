@@ -5,6 +5,7 @@
 // the self-check, the service's own state, what a Run is doing now) is also read on a clock.
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
+import { EMPTY_SIDEBAR_GROUPS, type SidebarGroupsConfig } from '@shared/agent-identity.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
 import type { AssembledContext } from './context-preview';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
@@ -130,12 +131,22 @@ export const projectsQuery = {
   refetchInterval: POLL_MS,
 };
 
-export type SidebarProject = Pick<Project, 'id' | 'name' | 'category' | 'pinned' | 'sort_order' | 'paused_at' | 'archived_at' | 'moving' | 'waiting' | 'unfinished'>;
+export type SidebarProject = Pick<Project, 'id' | 'name' | 'identity' | 'category' | 'pinned' | 'sort_order' | 'paused_at' | 'archived_at' | 'moving' | 'waiting' | 'unfinished'>;
+
+export interface SidebarProjectsPayload {
+  projects: SidebarProject[];
+  sidebar_groups: SidebarGroupsConfig;
+}
 
 export const sidebarProjectsQuery = {
   queryKey: [...projectsQuery.queryKey, 'sidebar'],
-  queryFn: async ({ signal }: { signal: AbortSignal }) =>
-    (await api<{ projects: SidebarProject[] }>('/api/projects?view=sidebar', { signal })).projects,
+  queryFn: async ({ signal }: { signal: AbortSignal }): Promise<SidebarProjectsPayload> => {
+    const response = await api<{ projects: SidebarProject[]; sidebar_groups?: SidebarGroupsConfig }>('/api/projects?view=sidebar', { signal });
+    return {
+      projects: response.projects,
+      sidebar_groups: response.sidebar_groups ?? EMPTY_SIDEBAR_GROUPS,
+    };
+  },
 };
 
 export const conversationMetaQuery = (project: string, lead: string | null = null, segment: string | null = null) => {

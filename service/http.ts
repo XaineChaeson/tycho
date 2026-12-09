@@ -5,6 +5,8 @@ import { HttpError, sendJson } from './http-response.ts';
 import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } from './http-file-views.ts';
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
+import { createProjectOrgHandlers } from './http-project-org.ts';
+import type { AgentIdentity } from '../shared/agent-identity.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
 import {closedLegacyRuns,outputReport,releasesFor,policyOf} from './node-output.ts';
@@ -2504,9 +2506,11 @@ export function createHttp(options: HttpOptions) {
       all?: readonly TaskRow[];
       attentionCtx?: AttentionContext;
       approvals?: ReturnType<Ledger['listApprovalCards']>;
+      identities?: Readonly<Record<string, AgentIdentity>>;
     } = {},
   ) {
     const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
+    const identity = (context.identities ?? ledger.projectIdentities())[id] ?? null;
     const own = context.all === undefined ? ledger.listTasks({ projectId: id }) : context.all.filter((task) => task.project_id === id);
     const attentionCtx = context.attentionCtx ?? buildAttentionContext(own);
     const summarize = workSummaries(own, context.approvals ?? ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
@@ -2527,6 +2531,7 @@ export function createHttp(options: HttpOptions) {
       return {
         id,
         name,
+        identity,
         category: category ?? null,
         pinned: pinned === 1,
         sort_order: sort_order ?? 0,
@@ -2542,6 +2547,7 @@ export function createHttp(options: HttpOptions) {
     return {
       id,
       name,
+      identity,
       category: category ?? null,
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
@@ -3412,6 +3418,7 @@ export function createHttp(options: HttpOptions) {
     // called, so the tool and the console cannot come to different conclusions about it.
     ledger.transaction(() => {
       if (typeof body.name === 'string') ledger.setProjectName(id, body.name, { actor: CONSOLE_ACTOR });
+      if (Object.hasOwn(body, 'identity') && body.identity !== undefined) ledger.setProjectIdentity(id, body.identity, { actor: CONSOLE_ACTOR });
       if (Object.hasOwn(body, 'category') && body.category !== undefined) ledger.setProjectCategory(id, body.category as string | null, { actor: CONSOLE_ACTOR });
       if (typeof body.pinned === 'boolean') ledger.setProjectPinned(id, body.pinned, { actor: CONSOLE_ACTOR });
       if (logins || loginMode) ledger.setProjectLogins(id, logins, { actor: CONSOLE_ACTOR }, loginMode);
@@ -3428,26 +3435,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 
-  async function renameProjectCategory(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const body = await readJson(request);
-    if (typeof body.from !== 'string' || body.from.trim() === '') throw new InputError('要说明原分类名：from');
-    if (body.to !== undefined && body.to !== null && typeof body.to !== 'string') throw new InputError('目标分类名要是文字或 null');
-    requireSteady('修改项目分类');
-    const updated = ledger.renameProjectCategory(body.from, (body.to ?? null) as string | null, { actor: CONSOLE_ACTOR });
-    const projects = ledger.listProjects().map((project) => shownProject(project));
-    sendJson(response, 200, { updated, projects });
-  }
-
-  async function reorderProjects(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const body = await readJson(request);
-    if (!Array.isArray(body.project_ids) || body.project_ids.some((each: unknown) => typeof each !== 'string')) {
-      throw new InputError('project_ids 要是项目编号数组');
-    }
-    requireSteady('调整项目顺序');
-    const updated = ledger.reorderProjects(body.project_ids as string[], { actor: CONSOLE_ACTOR });
-    const projects = ledger.listProjects().map((project) => shownProject(project));
-    sendJson(response, 200, { updated, projects });
-  }
+  const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, shownProject, ledger });
 
   function accountId(encoded: string): string {
     try {
@@ -6381,21 +6369,25 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/projects', outside: true,
       handle: ({ response, url }) => {
         const projects = ledger.listProjects();
-        // `?view=sidebar`: the rail's projection only, over one reading of the Tasks and one of
-        // the approvals. The full answer (what may be deleted, machines, slots) is the default.
+        const identities = ledger.projectIdentities();
+        const sidebar_groups = ledger.sidebarGroups();
         if (url.searchParams.get('view') !== 'sidebar') {
-          sendJson(response, 200, { projects: projects.map((project) => shownProject(project)) });
+          sendJson(response, 200, { projects: projects.map((project) => projectView(project, { identities })), sidebar_groups });
           return;
         }
         const all = ledger.listTasks();
         const attentionCtx = buildAttentionContext(all);
         const approvals = ledger.listApprovalCards();
-        sendJson(response, 200, { projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals })) });
+        sendJson(response, 200, {
+          projects: projects.map((project) => projectView(project, { sidebar: true, all, attentionCtx, approvals, identities })),
+          sidebar_groups,
+        });
       },
     },
     { method: 'POST', path: '/api/projects', outside: true, handle: ({ request, response }) => createProject(request, response) },
-    { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => reorderProjects(request, response) },
-    { method: 'POST', path: '/api/projects/categories/rename', outside: true, handle: ({ request, response }) => renameProjectCategory(request, response) },
+    { method: 'POST', path: '/api/projects/reorder', outside: true, handle: ({ request, response }) => projectOrgHttp.reorderProjects(request, response) },
+    { method: 'POST', path: '/api/projects/categories/rename', outside: true, handle: ({ request, response }) => projectOrgHttp.renameProjectCategory(request, response) },
+    { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, handle: ({ request, response }) => projectOrgHttp.updateSidebarGroups(request, response) },
     {
       method: 'GET', path: '/api/projects/:id/history-evidence', outside: true, handle: ({ response, params: [id], url }) => {
         ledger.getProject(id!);

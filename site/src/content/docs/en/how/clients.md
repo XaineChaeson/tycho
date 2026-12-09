@@ -19,6 +19,12 @@ Open the HTTPS console and approve this browser. On iOS use Safari’s Share →
 
 Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
 
+## Organize sidebar groups and agent icons
+
+Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.
+
+Click an agent’s avatar card in Settings—or choose **Icon & color** from the sidebar `...` menu—to pick a curated minimal icon, a single emoji, or a 1–2 character monogram paired with 8 WCAG-verified OKLCH badge colors. Groups, collapse state, custom order, and badge appearance persist on the host and stay in sync across desktop and phone.
+
 ## Read a long skill
 
 Open **Skills** and select a skill. Scroll its text while keeping your place in the directory. Scroll sideways inside a wide table to see the remaining columns. If you switch to **Git sources** and back, the skill you selected stays open.
