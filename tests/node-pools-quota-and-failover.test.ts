@@ -3,6 +3,7 @@
 // rejection guards across HTTP/Ledger/Leads, deletePool deep cleanup, and ExecutorUpdates filtering.
 import './guard.ts';
 import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
+import type { QuotaLogin } from '../shared/usage.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -691,15 +692,15 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     + f.ledger.listMachineLogins().filter((l) => ![mlGem.id, mlDshLan.id, mlDshOff.id].includes(l.id)).length;
   const quotaRes = await app.send('GET', '/api/quota');
   assert.equal(quotaRes.status, 200);
-  const quotaBody = await quotaRes.json() as { logins: { login_id: string; read: { failure: string | null; tried_at: string } }[] };
+  const quotaBody = await quotaRes.json() as { logins: QuotaLogin[] };
   assert.equal(quotaBody.logins.find(row => row.login_id === codexAccId)?.read.failure, null);
   assert.equal(quotaBody.logins.find(row => row.login_id === codexAccId)?.read.tried_at, hostReadAt);
   assert.equal((await app.post('/api/quota/refresh', { login_id: poolLoginId('cluster', 'codex') })).status, 200);
   assert.equal((await app.post('/api/quota/refresh', { all: true })).status, 200);
   assert.deepEqual(reads, [codexAccId, codexAccId]);
   hostNeedsLogin = true;
-  const blocked = await (await app.get('/api/quota')).json();
-  const central = blocked.logins.find((row: { login_id: string }) => row.login_id === codexAccId);
+  const blocked = await (await app.get('/api/quota')).json() as { logins: QuotaLogin[] };
+  const central = blocked.logins.find(row => row.login_id === codexAccId)!;
   assert.deepEqual([central.read.available, central.read.why, central.read.failure], [false, NEEDS_LOGIN_TEXT, null]);
   assert.equal((await app.post('/api/quota/refresh', { login_id: poolLoginId('cluster', 'codex') })).status, 400);
   assert.equal(quotaBody.logins.some((l) => l.login_id.startsWith('pool:')), false, 'No shared or unsigned pool:* login should duplicate as a standalone /api/quota row');
