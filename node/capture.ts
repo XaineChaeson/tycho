@@ -7,7 +7,7 @@ import {normalizeCaptureSpec,normalizeOutputPolicy} from '../shared/node-output.
 import type { CaptureSpec, OutputCapacity, OutputExternalUsage, OutputPolicy, OutputReference } from '../shared/node-output.ts';
 import {createOutputPool} from './output-pool.ts';
 import {openOutputWriter} from './output-store.ts';
-import {aliveOf,boxOf,confirmStoppedExit,stoppedExit,readExit,gateTaken,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
+import {aliveOf,boxOf,confirmStoppedExit,quietStoppedExit,readExit,gateTaken,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
 import type {HostProcesses} from './hostprocess.ts';
 export const DEFAULT_OUTPUT_POLICY:OutputPolicy={store_bytes:1024*1024*1024,raw_bytes:32*1024*1024,result_bytes:16*1024*1024,retention_ms:7*86400000};
 import type { NodeOutputReport, NodeStartResult, OutputRelease } from '../shared/node-protocol.ts';
@@ -82,7 +82,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
      if (!confirmedClosed.has(box.relative)) ref.verify_closed = true;
      else { startedWithoutOutput.delete(box.relative); continue; }
     }
-    if (stoppedExit(box)) { startedWithoutOutput.delete(box.relative); continue; }
+    if (await quietStoppedExit(box, procs)) { startedWithoutOutput.delete(box.relative); continue; }
     if (!local) { issue = '旧原始输出缺本机过程归属证据，保留计费'; continue; }
     const state = await runState(box, procs);
     if (state.exit === null) {

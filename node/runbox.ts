@@ -418,10 +418,14 @@ export function stoppedExit(box: RunBox): boolean {
   return files.every(entry => entry.isFile() && (entry.name === 'stop' || entry.name === 'host-ended'));
 }
 
-export async function confirmStoppedExit(box: RunBox, procs: HostProcesses): Promise<boolean> {
+export async function quietStoppedExit(box: RunBox, procs: HostProcesses): Promise<boolean> {
   if (!stoppedExit(box)) return false;
   const marked = await procs.tagged(markerOf(box.runId));
-  if (marked?.length !== 0 || !stoppedExit(box)) return false;
+  return marked?.length === 0 && stoppedExit(box);
+}
+
+export async function confirmStoppedExit(box: RunBox, procs: HostProcesses): Promise<boolean> {
+  if (!await quietStoppedExit(box, procs)) return false;
   writeAtomic(join(box.procDir, 'host-ended'), '1');
   return true;
 }
@@ -461,7 +465,10 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   const first = ending();
   if (settled(first)) return over(first.exit!);
 
-  if (stop && first.exit !== null && existsSync(join(box.procDir, 'host-ended')) && stoppedExit(box)) return over(first.exit);
+  if (stop && first.exit !== null && existsSync(join(box.procDir, 'host-ended')) && stoppedExit(box)) {
+    const marked = await procs.tagged(markerOf(box.runId));
+    return { ...over(first.exit), marked: !!marked?.length, unknown: marked === undefined ? BLIND_TABLE : null };
+  }
   const watch = readWatchEvidence(box);
   const watchHolder = watch.pid === undefined ? 'gone' : await holderOf(procs, watch.pid, watch.at);
   if (watchHolder === 'ours' || watchHolder === 'unsure') {
@@ -532,7 +539,8 @@ export async function dropRun(box: RunBox, procs: HostProcesses): Promise<void> 
   const state = await runState(box, procs);
   const { alive, unknown } = aliveOf(state);
   if (alive === true) throw new Error(`这一轮还有进程，不能清理：${box.runId}`);
-  if (alive === null) throw new Error(`说不清这一轮还有没有进程，不能清理：${box.runId}（${unknown}）`);  rmSync(join(box.runDir, 'snapshot'), { recursive: true, force: true });
+  if (alive === null) throw new Error(`说不清这一轮还有没有进程，不能清理：${box.runId}（${unknown}）`);
+  rmSync(join(box.runDir, 'snapshot'), { recursive: true, force: true });
 }
 
 // Where one Task's directory is, as the host names it: "tasks/<task>" and nothing else. The

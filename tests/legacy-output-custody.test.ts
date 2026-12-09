@@ -162,3 +162,19 @@ test('a shared directory without local process records requires a Host closure f
  await assert.rejects(controller.release({kind:'legacy',run_dir:h.dir}));
  assert.equal(readFileSync(join(box.runDir,'stderr.log'),'utf8'),'shared');
 });
+
+test('a process still tagged for a stop-only history blocks both admission and authorized release', async t => {
+ const h = history(t,'lost'), data = join(h.f.dir,'tagged'), box = boxOf(data,h.dir);
+ takeGate(box); writeExit(box,0); mkdirSync(box.procDir,{recursive:true}); writeFileSync(join(box.procDir,'stop'),'');
+ writeFileSync(join(box.runDir,'stderr.log'),'keep');
+ let tagged: number[] = [];
+ const procs = {...dead,tagged:async()=>tagged};
+ const {confirmStoppedExit} = await import('../node/runbox.ts');
+ assert.ok(await confirmStoppedExit(box,procs));
+ tagged = [123];
+ const controller = captureController(data,h.run.node_id!,procs);
+ await controller.refresh();
+ assert.equal(controller.report().capacity.available_runs,0);
+ await assert.rejects(controller.release(h.release()[0]!));
+ assert.equal(readFileSync(join(box.runDir,'stderr.log'),'utf8'),'keep');
+});
