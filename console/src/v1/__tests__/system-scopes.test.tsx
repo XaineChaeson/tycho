@@ -13,6 +13,7 @@ test('single destination is explicit and changes follow the last selected agent'
     if (call.path === '/api/projects') return { projects: agents };
     return undefined;
   });
+  await user.click(await screen.findByRole('link', { name: /签名来源/ }));
   await user.click(await screen.findByRole('button', { name: '新建入站来源' }));
   const dialog = within(await screen.findByRole('dialog'));
   await user.type(dialog.getByLabelText('名字'), '报告');
@@ -37,6 +38,7 @@ test('device security uses the real session label and looks up a code with a lea
     return undefined;
   });
   expect(await screen.findByText('实验机浏览器')).toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'放行新设备'}));
   await user.type(screen.getByLabelText('六位数字'), '012345');
   await user.click(screen.getByRole('button', { name: '查找' }));
   expect(await screen.findByText('手机浏览器')).toBeInTheDocument();
@@ -60,6 +62,7 @@ test('editing an existing generic webhook keeps exactly its checked destinations
     }
     return undefined;
   });
+  await user.click(await screen.findByRole('link', { name: /签名来源/ }));
   const address = await screen.findByText('https://example.test/inbound/event');
   expect(address).not.toBeVisible();
   await user.click(screen.getByRole('button', { name: /复制.*投递地址/ }));
@@ -98,7 +101,7 @@ test('advanced settings preserve fractional minutes, explicit zero, and ordered 
   });
   await screen.findByText('2 项参数');
   expect(screen.queryByRole('spinbutton',{name:'等待时间'})).toBeNull();
-  await user.click(screen.getByText('高级系统参数',{selector:'summary'}));
+  await user.click(screen.getByRole('button',{name:/编辑.*等待时间/}));
   const duration = screen.getByRole('spinbutton',{name:'等待时间'});
   expect(duration).toHaveValue(1.5);
   expect(screen.queryByText('run.timeoutMs')).toBeNull();
@@ -118,6 +121,7 @@ test('advanced settings preserve fractional minutes, explicit zero, and ordered 
   await user.type(restored, '0');
   await user.click(within(screen.getByRole('region',{name:'等待时间'})).getByRole('button',{name:'保存'}));
   await waitFor(() => expect(calls).toContainEqual({method:'PUT',path:'/api/settings/run.timeoutMs',body:{value:0}}));
+  await user.click(screen.getByRole('button',{name:/编辑.*轻量档顺序/}));
   const order = within(screen.getByRole('region',{name:'轻量档顺序'}));
   await user.selectOptions(order.getByRole('combobox'), 'a');
   await user.click(order.getByRole('button',{name:'保存'}));
@@ -133,6 +137,7 @@ test('WeCom saves the secret with the server field name and checks the new hands
     if(call.path === '/api/wecom/reconnect') return {ok:true,wecom:{connected:false,error:'握手被拒绝'}};
     return undefined;
   });
+  await user.click(await screen.findByRole('link', { name: /企业微信/ }));
   const bot = await screen.findByLabelText('机器人 Bot ID');
   await user.type(bot,'robot');
   await user.type(screen.getByLabelText('接收人'),'receiver');
@@ -142,19 +147,25 @@ test('WeCom saves the secret with the server field name and checks the new hands
   expect(calls).toContainEqual({method:'PUT',path:'/api/wecom/secret',body:{secret:'fictional-test-secret'}});
   await user.click(screen.getByRole('button',{name:'测试连接'}));
   expect(await screen.findByText('握手被拒绝')).toBeInTheDocument();
+  await user.click(screen.getByRole('link',{name:'所有连接'}));
+  await user.click(screen.getByRole('link',{name:/远程接入/}));
   expect(screen.getByRole('heading',{name:'远程接入'})).toBeInTheDocument();
 });
 
 test('missing or failed health evidence does not turn into a success claim', async () => {
-  open('#/system',call=>{
+  const {user} = open('#/system',call=>{
     if(call.path === '/api/doctor') return {checks:[]};
     if(call.path === '/api/host/update') return {current_version:'1.0.0',installed:true, latest:null,
       last_checked_at:'2026-01-01',check_error:'版本源离线',update_available:false};
     if(call.path === '/api/machines') return {machines:[]};
     return undefined;
   });
+  expect(await screen.findByText('等待核验结果')).toBeInTheDocument();
+  expect(screen.queryByText(/全部 0 项正常/)).toBeNull();
+  await user.click(screen.getByRole('link',{name:'更新与备份'}));
   expect(await screen.findByText('版本源离线')).toBeInTheDocument();
   expect(screen.queryByText('已是最新稳定版')).toBeNull();
   expect(screen.queryByText(/全部 0 项正常/)).toBeNull();
+  await user.click(screen.getByText('机器与执行器版本',{selector:'summary'}));
   expect(screen.getAllByText('等待机器汇报').length).toBeGreaterThan(0);
 });

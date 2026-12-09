@@ -91,7 +91,7 @@
   "v1.project.archivedBadge": "Archived",
   "v1.project.pausedBadge": "Paused",
   "v1.project.subLeadsCount": "{count} leads",
-  "v1.project.newAgentDesc": "Name your personal agent and optionally attach code repositories or machines.",
+  "v1.project.newAgentDesc": "Give your agent a name to start a conversation.",
 
   "v1.compute.tabAccounts": "Accounts & Quota",
   "v1.compute.tabMachines": "Machines & Pools",

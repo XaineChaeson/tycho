@@ -78,8 +78,9 @@ test('mobile Wiki dedicates the reading surface to the page and keeps directory 
     for (const width of [360, 390]) {
       await page.setViewportSize({ width, height: 844 });
       await page.goto('/#/system/settings');
-      await expect(page.getByRole('link', { name: '高级系统参数' })).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('combobox', { name: '系统管理分区' })).toBeInViewport({ ratio: 1 });
       await page.getByRole('searchbox').fill('router.materialKb');
+      await page.locator('[data-slot="v1-system-settings"] button[aria-expanded=false]').click();
       await expect(page.locator('[id="setting-router.materialKb"] input')).toBeVisible();
       if (width === 360 && process.env.TYCHO_WAVE2B_SHOTS) {
         await page.screenshot({ animations: 'disabled', path: join(process.env.TYCHO_WAVE2B_SHOTS, '03-system-360.png') });

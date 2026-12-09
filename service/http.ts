@@ -2792,11 +2792,11 @@ export function createHttp(options: HttpOptions) {
   // The optional fields a lead create or update may carry, converted once: an empty string names
   // nothing, and a field the body does not have is left for the ledger to keep as it is.
   function leadFieldsOf(body: Record<string, unknown>) {
+    if (body.local_access !== undefined && body.local_access !== 'readonly') throw new InputError('负责人不再支持设置本机权限；改代码或改机器请派发线程');
     return {
       ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
       ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
       ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
-      ...(typeof body.local_access === 'string' ? { local_access: body.local_access as 'readonly' | 'controller' } : {}),
       ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
       ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
       ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),

@@ -4,6 +4,7 @@
 //
 // Legacy pre-v67 `push` rows (`route_status IS NULL`) stay untouched by the routed store and
 // continue draining along their original reminder / result-window loops.
+import { utcMinuteOfDayAt } from '../shared/quiet-hours.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
@@ -102,16 +103,7 @@ export interface PushPolicy {
   interruptTypes?: readonly NotificationEventType[] | null;
 }
 
-export function parseClockMinute(clock: string): number {
-  const [hour, minute] = clock.split(':').map(Number) as [number, number];
-  return hour * 60 + minute;
-}
-
-// Explicit UTC minute of day computed strictly from epoch ms, never consulting host timezone.
-export function utcMinuteOfDayAt(epochMs: number): number {
-  const totalMinutes = Math.floor(epochMs / 60_000);
-  return ((totalMinutes % 1440) + 1440) % 1440;
-}
+export { parseClockMinute, utcMinuteOfDayAt } from '../shared/quiet-hours.ts';
 
 // For a ledger opened without the service's settings: what the settings declare, not a copy.
 export const DEFAULT_PUSH_POLICY: PushPolicy = {

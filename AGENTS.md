@@ -4,6 +4,8 @@
 
 ## 原则
 
+负责人在受信任本机回合按项目授权操作 Tycho 工具，改代码、改机走有回执的线程。原生进程权限依赖机器配置，外部来件单独按执行隔离契约分流。设置搜索、命令面板与旧书签通过 `console/src/lib/setting-destination.ts` 指向唯一编辑入口。
+
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 

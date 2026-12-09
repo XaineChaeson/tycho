@@ -47,13 +47,12 @@ type AuthTab = 'pat' | 'device';
 const GITHUB_QUERY_KEY = [PAGE, 'github'] as const;
 const PAT_CREATE_URL = 'https://github.com/settings/personal-access-tokens/new?description=Tycho';
 
+export const githubStatusQuery = { queryKey: GITHUB_QUERY_KEY, queryFn: () => api<GitHubStatus>('/api/github') };
+
 export function GitHubSetup() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const query = useQuery({
-    queryKey: GITHUB_QUERY_KEY,
-    queryFn: () => api<GitHubStatus>('/api/github'),
-  });
+  const query = useQuery(githubStatusQuery);
 
   const [tab, setTab] = useState<AuthTab>('pat');
   const [token, setToken] = useState('');

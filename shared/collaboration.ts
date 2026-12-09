@@ -55,7 +55,7 @@ export interface ProjectKnowledgeAccess {
     // What this project may commit to: its own room `projects/<its id>/` always, plus the shared
     // prefixes an owner granted. The console shows and edits exactly this list.
     write_path_prefixes: string[];
-    grant: { write_path_prefixes: string[] };
+    grant: { write_path_prefixes: string[]; pinned_commit: string | null };
     own_room_writable: boolean;
     page_count: number | null;
     resident: ContextWikiPage[];

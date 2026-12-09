@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { deriveEffectiveTierSlots, type DispatchSlotName, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import type { TierId } from '@shared/tiers.ts';
@@ -11,6 +11,7 @@ import { accountMembers, effectiveSlots, resolveLogicalAccounts, type ResolvedLo
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, configProposalsQuery, PAGE } from '@/lib/queries';
 import type { AccountsAndMachines, ConfigProposalRecord, SettingsPage } from '@/lib/types';
+import { settingDestination } from '@/lib/setting-destination';
 import { cn } from '@/lib/utils';
 import {
   V1Badge,
@@ -21,7 +22,6 @@ import {
 
 const PRESET_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CONCURRENCY_OPTIONS = [null, ...Array.from({ length: 64 }, (_, i) => i + 1)];
-const MACHINE_CAP_OPTIONS = [0, 1, 2, 3, 4, 6] as const;
 
 export interface DispatchPresetEntry {
   tier: TierId;
@@ -87,12 +87,12 @@ export function ComputeSlotsTab({
   const [params] = useSearchParams();
   const marked = params.get('setting');
   const { key: navigationKey } = useLocation();
+  const autoApply = useRef<HTMLInputElement>(null);
   const presetInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (marked === 'dispatch.presets') {
-      presetInput.current?.focus();
-      presetInput.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
-    }
+    const control = marked === 'dispatch.presets' ? presetInput.current : marked === 'config.agentAutoApply' ? autoApply.current : null;
+    control?.focus();
+    control?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
   }, [marked, navigationKey]);
 
   // Internal settings query (`?include_internal=1`) reads `dispatch.presets` + `quota.warnPercent` + `dispatch.maxRunsPerMachine`.
@@ -374,41 +374,8 @@ export function ComputeSlotsTab({
 
           {/* Threshold & per-machine cap strip */}
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[var(--fg-secondary)] tabular-nums">
-                {t('w3b.compute.threshold', { pct: 100 - warnPercent })}
-              </span>
-              {[75, 85, 95, 100].map((pct) => (
-                <V1Button
-                  key={pct}
-                  size="xs"
-                  variant={warnPercent === pct ? 'primary' : 'secondary'}
-                  disabled={Boolean(busy)}
-                  onClick={() => void saveSettingValue('quota.warnPercent', pct)}
-                >
-                  {100 - pct}%
-                </V1Button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label htmlFor="v1-machine-cap" className="text-[var(--fg-secondary)]">
-                {t('v1b3.compute.slotsMachineCapLabel')}
-              </label>
-              <select
-                id="v1-machine-cap"
-                value={String(maxRunsPerMachine)}
-                disabled={Boolean(busy)}
-                onChange={(event) => void saveSettingValue('dispatch.maxRunsPerMachine', Number(event.target.value))}
-                className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 font-mono text-xs text-[var(--fg-primary)] tabular-nums"
-              >
-                {MACHINE_CAP_OPTIONS.map((cap) => (
-                  <option key={cap} value={String(cap)}>
-                    {cap === 0 ? t('v1b3.compute.slotsUnlimitedCap') : String(cap)}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Link className="underline" to={settingDestination('quota.warnPercent')}>{t('w3b.compute.threshold', { pct: 100 - warnPercent })}</Link>
+            <Link className="underline" to={settingDestination('dispatch.maxRunsPerMachine')}>{t('v1b3.compute.slotsMachineCapLabel')} ? {maxRunsPerMachine || t('v1b3.compute.slotsUnlimitedCap')}</Link>
           </div>
         </section>
 
@@ -541,6 +508,7 @@ export function ComputeSlotsTab({
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--fg-secondary)]">
               <input
                 type="checkbox"
+                ref={autoApply}
                 checked={Boolean(proposalsQuery.data?.agent_auto_apply)}
                 disabled={Boolean(busy)}
                 onChange={(event) => void saveSettingValue('config.agentAutoApply', event.target.checked)}

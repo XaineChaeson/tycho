@@ -14,9 +14,9 @@ import { V1Button } from '../primitives';
 
 type Value = Setting['value'];
 export type SettingDraft = string | string[];
-export function SettingEditor({ setting, showKey = false, logins = [], tierForms = {}, draft: suppliedDraft, onDraftChange }: {
+export function SettingEditor({ setting, inline = false, logins = [], tierForms = {}, draft: suppliedDraft, onDraftChange }: {
   draft?: SettingDraft | null; onDraftChange?: Dispatch<SetStateAction<SettingDraft | null>>;
-  setting: Setting; showKey?: boolean; logins?: LoginChoice[]; tierForms?: AccountsAndMachines['tier_forms'];
+  setting: Setting; inline?: boolean; logins?: LoginChoice[]; tierForms?: AccountsAndMachines['tier_forms'];
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
@@ -58,10 +58,9 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
   }, [setting.key]);
   return <section id={'setting-' + setting.key} tabIndex={-1} aria-label={label} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-border py-3 text-xs wrap-anywhere focus-visible:outline-2 [&_select]:max-w-full">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <h3 className="font-medium">{label}</h3>
-      <span className="text-muted-foreground">{t('set.row.default', {value: remainingPercent ? `${100 - Number(setting.default)}%` : settingShown(setting, setting.default, logins)})} · {setting.restart ? t('v1b3.system.paramsRestartBadge') : t('w3b.system.immediate')}</span>
+      {!inline && <h3 className="font-medium">{label}</h3>}
+      <span className="text-muted-foreground">{t('set.row.default', {value: settingShown(setting, setting.default, logins)})} · {setting.restart ? t('v1b3.system.paramsRestartBadge') : t('w3b.system.immediate')}</span>
     </div>
-    {showKey && <code>{setting.key}</code>}
     <p className="text-muted-foreground">{remainingPercent ? t('w3b.system.remainingHelp') : setting.help}</p>
     <div className="flex flex-wrap items-center gap-2">
       {setting.type === 'boolean' ? <input type="checkbox" aria-label={label} checked={value === true} onChange={e => setDraft(String(e.target.checked))} />
@@ -87,11 +86,11 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
         <option value="">{t('w3b.system.inherit')}</option>
         {field && !logins.some(l => l.id === field) && <option disabled value={String(field)}>{t('set.value.deletedLogin')}</option>}
         {logins.map(login => <option key={login.id} value={login.id}>{loginName(login)}</option>)}
-      </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} type={isNumber(setting) ? 'number' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
+      </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} name={setting.key} type={isNumber(setting) ? 'number' : setting.type === 'clock' ? 'time' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
         value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
       {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}
       {dirty && <V1Button size="xs" disabled={busy} onClick={() => setDraft(null)}>{t('common.cancel')}</V1Button>}
-      {setting.overridden && <V1Button size="xs" disabled={busy} onClick={() => void save(true)}>{t('v1b3.system.paramsReset')}</V1Button>}
+      {(setting.stored || setting.overridden) && <V1Button size="xs" disabled={busy} onClick={() => void save(true)}>{t('v1b3.system.paramsReset')}</V1Button>}
     </div>
     {error && <p role="alert">{error}</p>}
   </section>;

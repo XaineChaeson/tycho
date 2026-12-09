@@ -39,7 +39,7 @@ test('the palette offers the host skills directory and opens one on the skills p
   expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
   await user.click(option);
   await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
-  expect(await screen.findByRole('dialog', { name: '部署到机器' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: '部署到机器' })).toBeVisible();
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const reopened = await screen.findByRole('dialog', { name: '搜索或跳转' });
   const recent = await within(reopened).findByRole('group', { name: '最近打开' });
@@ -139,11 +139,13 @@ test('priority-sorts tasks on open, freezes order across SSE updates while open,
 });
 
 test.each([
+  ['push.quietHoursUtcOffsetMinutes', '通知时区偏移', 'spinbutton', '通知时区偏移'],
+  ['backup.dir', '备份目录', 'textbox', '备份目录'],
   ['gateway.localPort', '网关端口', 'spinbutton', '网关端口'],
   ['dispatch.presets', '派发预设', 'textbox', '预设标识'],
 ] as const)('global search opens the editable control for %s', async (key, title, role, label) => {
   const { reads, user } = open('#/inbox', (call) => {
-    if (call.path.startsWith('/api/settings')) return { settings: [{ key, title, help: '', type: 'integer', value: 3000, default: 3000 }] };
+    if (call.path.startsWith('/api/settings')) return { settings: [{ key, title, help: '', type: key === 'backup.dir' ? 'directory' : 'integer', value: 3000, default: 3000 }] };
     return undefined;
   });
   await screen.findByRole('heading', { level: 1, name: '收件箱' });

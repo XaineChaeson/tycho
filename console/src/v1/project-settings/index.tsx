@@ -26,7 +26,8 @@ import {
   V1Empty,
 } from '../primitives.tsx';
 import { AgentLeadsSection } from './leads-section.tsx';
-import { AgentSkillsSection } from './skills-section.tsx';
+import { PersonalSettings } from './personal-settings';
+import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { AgentSourcesSection } from './sources-section.tsx';
 
 import type { Project } from '@/lib/types';
@@ -85,21 +86,7 @@ function AgentSettings({agent}: {agent: Project}) {
     [accountsPage, agentId],
   );
 
-  const routerAccounts = useMemo(() => {
-    if (!accountsPage) return [];
-    const list: { id: string; name: string; executor: string }[] = [];
-    for (const acc of accountsPage.accounts) {
-      if (acc.can_route) list.push({ id: acc.id, name: acc.name, executor: acc.executor });
-    }
-    for (const m of accountsPage.machines) {
-      for (const l of m.logins ?? []) {
-        if (l.can_route && l.configured && l.id) {
-          list.push({ id: l.id, name: l.name, executor: l.executor });
-        }
-      }
-    }
-    return list;
-  }, [accountsPage]);
+  const routerAccounts = useMemo(() => projectRouterAccounts(accountsPage), [accountsPage]);
 
   const permanentMachines = useMemo(
     () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({ uid: m.uid, name: m.id, online: Boolean(m.node?.connected) })),
@@ -224,6 +211,7 @@ function AgentSettings({agent}: {agent: Project}) {
           </p>
         ) : null}
 
+        <PersonalSettings agent={agent} accounts={routerAccounts}/>
         <div className="min-w-0 divide-y divide-[var(--border-subtle)]">
           <h2 className="pb-2 text-base font-semibold">{t('w3b.agent.editHeading')}</h2>
         <section data-slot="v1-settings-basic" className="flex flex-col gap-4 py-6">
@@ -572,7 +560,6 @@ function AgentSettings({agent}: {agent: Project}) {
           </div>
         </section>
         </div>
-        <AgentSkillsSection agentId={agent.id}/>
       </div>
       </div>
       {changeCount > 0 && <div className="flex min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8">

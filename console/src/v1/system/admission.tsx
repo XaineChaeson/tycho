@@ -5,9 +5,10 @@ import { Callout, Problem } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import { Input } from '@/components/ui/input';
-import { api, messageOf, post } from '@/lib/api';
+import { messageOf, post } from '@/lib/api';
+import { deviceSessionsQuery } from './device-sessions';
 import { joinExpiryText } from '@/lib/machines';
-import { accountsQuery, nodeJoinsQuery, PAGE, POLL_MS } from '@/lib/queries';
+import { accountsQuery, nodeJoinsQuery } from '@/lib/queries';
 
 // What one six-digit number can stand for (docs/design/nodes.md §1.1 step 2): a device
 // asking to log in, or a machine asking to join. The two keep their own numbers, so one
@@ -16,16 +17,13 @@ type Match =
   | { kind: 'device'; code: string; entry: 'inside' | 'outside'; device: string; created_at: number; expires_at: number }
   | { kind: 'machine'; code: string; name: string; platform: string; hostname: string; created_at: string; expires_at: string };
 
-interface Durations {
-  session_days: number;
-  temporary_ms: number;
-}
+type Durations = Awaited<ReturnType<typeof deviceSessionsQuery.queryFn>>;
 
 export function AdmitForm() {
   const { t } = useI18n();
   const client = useQueryClient();
   // How long a device stays signed in is the sessions list's to say.
-  const { data: durations } = useQuery({ queryKey: [PAGE, 'console-sessions'], queryFn: () => api<Durations>('/api/console-sessions'), refetchInterval: POLL_MS });
+  const { data: durations } = useQuery(deviceSessionsQuery);
   const [code, setCode] = useState('');
   const [matches, setMatches] = useState<Match[]>([]);
   const [busy, setBusy] = useState(false);

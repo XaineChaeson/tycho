@@ -91,7 +91,7 @@
   "v1.project.archivedBadge": "已归档",
   "v1.project.pausedBadge": "已暂停",
   "v1.project.subLeadsCount": "{count} 位分管",
-  "v1.project.newAgentDesc": "为新的个人智能体命名，可按需绑定代码仓库或执行机器。",
+  "v1.project.newAgentDesc": "先起个名字，建立后就能进入对话。",
 
   "v1.compute.tabAccounts": "账号与额度",
   "v1.compute.tabMachines": "机器与算力池",

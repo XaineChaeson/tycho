@@ -18,6 +18,7 @@
 // resent. Error messages are developer-facing English; the machine-readable contract is the error
 // `code`.
 import { createHash } from 'node:crypto';
+import { deferInterrupt, inQuietWindow, minuteAtOffset } from '../shared/quiet-hours.ts';
 
 export type Clock = () => number;
 
@@ -126,10 +127,7 @@ export function isWithinQuietHours(window: QuietHoursWindow, minuteOfDay: number
   const start = requireInteger(window.startMinute, 'quietHours.startMinute', 0, 1439);
   const end = requireInteger(window.endMinute, 'quietHours.endMinute', 0, 1439);
   const minute = requireInteger(minuteOfDay, 'minuteOfDay', 0, 1439);
-  if (start === end) return false;
-  // A window that crosses midnight is the union of its two halves, not an interval test that would
-  // be empty by construction.
-  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+  return inQuietWindow(start, end, minute);
 }
 
 // The only conversion between an absolute instant and a local minute this module accepts: an explicit
@@ -137,7 +135,7 @@ export function isWithinQuietHours(window: QuietHoursWindow, minuteOfDay: number
 export function localMinuteOfDayFrom(utcMinuteOfDay: number, offsetMinutes: number): number {
   const utc = requireInteger(utcMinuteOfDay, 'utcMinuteOfDay', 0, 1439);
   const offset = requireInteger(offsetMinutes, 'utcOffsetMinutes', -1440, 1440);
-  return (((utc + offset) % 1440) + 1440) % 1440;
+  return minuteAtOffset(utc, offset);
 }
 
 function resolveLocalMinute(policy: NotificationPolicy): number | null {
@@ -236,11 +234,9 @@ export function classifyNotification(event: NotificationEvent, policy: Notificat
   if (localMinute === null) {
     throw invalidInput('quiet hours need an explicit local minute of day or an explicit UTC minute and offset', { field: 'quietHours' });
   }
-  if (!isWithinQuietHours({ startMinute: quietStart, endMinute: quietEnd }, localMinute)) return tier;
   if (tier !== 'interrupt') return tier;
-  // Inside the window, every interrupt waits for the digest unless the producer declared it urgent
-  // and the policy lets urgency through.
-  return allowUrgentBypass && candidate.urgent === true ? 'interrupt' : 'digest';
+  const quiet = isWithinQuietHours({ startMinute: quietStart, endMinute: quietEnd }, localMinute);
+  return deferInterrupt(quiet, allowUrgentBypass, candidate.urgent === true) ? 'digest' : 'interrupt';
 }
 
 function resolveExtraInterruptTypes(raw: readonly NotificationEventType[] | null | undefined): ReadonlySet<NotificationEventType> {

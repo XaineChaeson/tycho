@@ -38,7 +38,7 @@ ssh -N -L 127.0.0.1:18788:127.0.0.1:8787 user@your-host
 
 在云主机运行 `tycho open --print`，在本地浏览器打开链接，把地址开头换成 `http://127.0.0.1:18788`，保留登录片段并点「进入」。保持这台已登录设备可用。
 
-1. 打开「系统 → 高级系统参数」，将 `http.publicUrl` 设为自己的 HTTPS 地址（例如 `https://tycho.example.com`）。
+1. 打开「系统 → 连接与渠道 → 远程接入」，将 `http.publicUrl` 设为自己的 HTTPS 地址（例如 `https://tycho.example.com`）。
 2. 将 `http.reverseProxyPort` 设为 `8789`（示例空闲端口），保存。保留 `http.host` 的回环地址和原管理端口。SSH 门牌另用 `gateway.localPort`。
 3. 在云主机执行 `tycho stop && tycho service start`，运行 `tycho doctor` 核对实际监听。
 
@@ -116,7 +116,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 方案 2：Tailscale / WireGuard 或局域网直连
 
-不想把控制台暴露到公网时，在主机登录控制台打开 **「系统 → 高级系统参数」**：
+在主机登录控制台，使用「系统」顶部的搜索框定位以下两个设置。
 
 1. **监听地址（`http.host`）**：改为 `0.0.0.0`（确保主机防火墙仅放行局域网或 Tailscale 网卡）。
 2. **对外地址（`http.publicUrl`）**：填组网地址，例如 `https://my-host.tailnet.ts.net` 或 `http://192.168.1.10:8787`（不带路径）。
@@ -158,8 +158,8 @@ restrict,port-forwarding,permitlisten="127.0.0.1:18787" ssh-ed25519 AAAA... tych
 
 ### 3. 在控制台启用门牌
 
-1. **「系统 → 高级系统参数」**：`http.publicUrl` 设为 `https://tycho.example.com`（监听地址保持 `127.0.0.1`）。
-2. **「系统 → 高级系统参数」**：填入私钥路径 `gateway.keyFile`、`gateway.remotePort` (`18787`)、`gateway.localPort` (`8788`)，最后填 `gateway.ssh`（`tycho-gw@your-relay`）并保存（无需重启服务）。
+1. **「系统 → 连接与渠道 → 远程接入」**：`http.publicUrl` 设为 `https://tycho.example.com`（监听地址保持 `127.0.0.1`）。
+2. **「系统 → 连接与渠道 → 远程接入」**：填入私钥路径 `gateway.keyFile`、`gateway.remotePort` (`18787`)、`gateway.localPort` (`8788`)，最后填 `gateway.ssh`（`tycho-gw@your-relay`）并保存（无需重启服务）。
 3. **成功标志**：运行 `tycho doctor` 看到门牌状态为 **已连接**。
 
 ### 误改配置把自己锁在外面怎么办？

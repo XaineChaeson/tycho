@@ -55,7 +55,9 @@ test('system health executes two-step host upgrade precheck with schema delta co
     return undefined;
   });
 
+  await user.click(await screen.findByText('完整自检',{selector:'summary'}));
   expect(await screen.findByText('账本校验')).toBeInTheDocument();
+  await user.click(screen.getByRole('link', { name: '更新与备份' }));
   await user.click(await screen.findByRole('button', { name: '备份并升级至 0.2.70' }));
 
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
@@ -113,6 +115,7 @@ test('system channels shows inbound signing secret once only and formats disconn
     return undefined;
   });
 
+  await user.click(await screen.findByRole('link', { name: /签名来源/ }));
   await user.click(await screen.findByRole('button', { name: '签发密钥' }));
   expect(await screen.findByText('whsec_one_time_only_secret_999')).toBeInTheDocument();
 
