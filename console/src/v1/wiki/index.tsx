@@ -1,20 +1,20 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Menu as MenuIcon, Plus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import type { WikiPage } from '@shared/wiki.ts';
 import { api, messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { PAGE, projectCollaborationQuery, projectsQuery, WIKI, wikiQuery } from '@/lib/queries';
+import { PAGE, projectsQuery, WIKI, wikiQuery } from '@/lib/queries';
 import type { WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { useV1Agent } from '../agent-workspace.tsx';
+
 import { moveTabFocus, V1Button, V1Empty } from '../primitives.tsx';
 import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { KnowledgeNav } from './knowledge-nav.tsx';
 import { WikiAccessPane } from './access-pane.tsx';
 import { WikiAuditFeedPane } from './audit-feed.tsx';
-import { WikiContextBudgetBar } from './context-budget-bar.tsx';
+export { V1ProjectWikiRoomPage } from './project-room';
 import { WikiDocsPane } from './docs-pane.tsx';
 import { WikiPatrolPane } from './patrol-pane.tsx';
 
@@ -232,7 +232,7 @@ export default function V1WikiPage() {
       );
       return res.pages;
     },
-    enabled: Boolean(selectedVault?.id),
+    enabled: Boolean(selectedVault?.id) && activeTab === 'docs',
     retry: false,
   });
 
@@ -373,10 +373,8 @@ export default function V1WikiPage() {
       ) : activeTab === 'access' ? (
         <WikiAccessPane
           key={selectedVault.id}
-          pages={pagesQuery.data}
           vault={selectedVault}
           agents={agents}
-          agentNames={agentNames}
           onMutated={invalidateWiki}
         />
       ) : (
@@ -402,38 +400,4 @@ export default function V1WikiPage() {
       />
     </div>
   );
-}
-
-export function V1ProjectWikiRoomPage() {
-  const { agentId, agent, leads } = useV1Agent();
-  const { t } = useI18n();
-  const [params, setParams] = useSearchParams();
-  const access = useQuery(projectCollaborationQuery(agentId));
-  const vaults = access.data?.wiki_vaults ?? [];
-  const vault = params.has('vault') ? vaults.find(v => v.id === params.get('vault'))
-    : vaults.find(v => v.is_default) ?? vaults[0];
-  const pages = useMemo(() => vault ? [...vault.resident, ...vault.on_demand_pages, ...(vault.deprecated_pages ?? [])] : [], [vault]);
-  const agentNames = useMemo(() => new Map([[agentId, agent?.name ?? '']]), [agentId, agent?.name]);
-  const setPage = (page: string) => {
-    const next = new URLSearchParams(params);
-    next.set('page', page);
-    setParams(next);
-  };
-  return <div data-slot="v1-wiki-page" data-wiki-mode="agent" className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <header className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 text-xs">
-      {vaults.length > 1 ? <select aria-label={t('v1b3.wiki.vaultSelectAria')} value={vault?.id ?? ''}
-        onChange={e => setParams({vault:e.target.value})}>
-        {vaults.map(v => <option value={v.id} key={v.id}>{v.name}</option>)}
-      </select> : <span>{vault?.name}</span>}
-      <Link to="/wiki" className="text-[var(--fg-secondary)] hover:underline">{t('know.memory.manageGlobal')} ↗</Link>
-    </header>
-    <WikiContextBudgetBar key={agentId} vaultId={vault?.id} agentId={agentId} leads={leads} />
-    {access.error && <p role="alert" className="p-4 text-xs">{access.error.message}</p>}
-    {vault ? <>
-      {vault.page_count === null && <p role="status" className="px-4 py-2 text-xs">{t('know.memory.directoryUnavailable')}</p>}
-      <WikiDocsPane key={agentId + vault.id} vault={vault} pages={pages} selectedPageId={params.get('page')}
-        commit={params.get('commit') ?? vault.effective_commit} agentId={agentId} agentNames={agentNames} onSelectPage={setPage} />
-    </> : access.isPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p>
-      : !access.error && <V1Empty title={t(params.has('vault') ? 'w2.missing' : 'v1b3.wiki.emptyVaultTitle')} />}
-  </div>;
 }

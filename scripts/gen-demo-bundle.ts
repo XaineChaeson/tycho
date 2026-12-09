@@ -1108,29 +1108,29 @@ status: draft
 
     // Any page the console can open — resident or on demand — is opened at the commit granted to
     // that project, which can differ from today's page.
-    for (const projectId of [p1, p2]) {
+    for (const projectId of [p1, p2, p3]) {
       const access = seedMap[`/api/projects/${projectId}/collaboration`] as ProjectKnowledgeAccess;
       for (const vault of access.wiki_vaults) {
-        for (const page of [...vault.resident, ...(vault.on_demand_pages ?? [])]) {
-          const current = `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(page.page_id)}`;
-          const path = vault.effective_commit ? `${current}&commit=${encodeURIComponent(vault.effective_commit)}` : current;
-          if (!(path in seedMap)) seedMap[path] = await apiGet(path, true);
+        for (const page of [...vault.resident, ...vault.on_demand_pages, ...(vault.deprecated_pages ?? [])]) {
+          const prefix = `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=`;
+          const commit = vault.effective_commit ? '&commit=' + encodeURIComponent(vault.effective_commit) : '';
+          const suffix = commit + '&project_id=' + encodeURIComponent(projectId);
+          const path = prefix + encodeURIComponent(page.page_id);
+          if (!(path + commit in seedMap)) seedMap[path + commit] = await apiGet(path + commit, true);
+          const scoped = await apiGet(path + suffix, true);
+          seedMap[path + suffix] = seedMap[prefix + encodeURIComponent(page.path) + suffix] = scoped;
         }
       }
-      // The context preview is asked per role; snapshot one of each so the offline demo answers.
-      const preview = `/api/projects/${projectId}/context-preview`;
-      const takePreview = async (query: string): Promise<void> => {
-        const value = await apiGet(`${preview}?${query}`);
-        if (value !== null) seedMap[`${preview}?${query}`] = value;
-      };
-      await takePreview('role=router');
-      const activeLead = access.lead_wiki_prefixes.find((entry) => entry.state === 'active');
-      if (activeLead) await takePreview(`role=lead&lead_id=${encodeURIComponent(activeLead.id)}`);
-      const previewMachine = access.machines?.[0];
-      if (previewMachine) {
-        const worker = `role=worker&machine_id=${encodeURIComponent(previewMachine.id)}`;
-        await takePreview(worker);
-        for (const executor of ['claude', 'codex', 'gemini', 'dsh']) await takePreview(worker + '&executor=' + executor);
+      const preview = `/api/projects/${projectId}/context-preview?`;
+      const record = async (query: string) => (seedMap[preview + query] = await apiGet(preview + query, true));
+      await record('role=router');
+      for (const lead of access.lead_wiki_prefixes.filter(lead => lead.state === 'active')) {
+        await record('role=lead&lead_id=' + encodeURIComponent(lead.id));
+      }
+      for (const machine of [undefined, ...access.machines]) {
+        const basis = 'role=worker' + (machine ? '&machine_id=' + encodeURIComponent(machine.id) : '');
+        const worker = await record(basis) as { perspective: { available_executors: { id: string }[] } };
+        for (const { id } of worker.perspective.available_executors) await record(basis + '&executor=' + id);
       }
     }
 
@@ -1138,6 +1138,8 @@ status: draft
     const wikiIndex = seedMap['/api/wiki'] as { vaults?: Record<string, unknown>[] } | undefined;
     if (wikiIndex?.vaults) {
       for (const v of wikiIndex.vaults) {
+        const tree = `/api/wiki/vaults/${encodeURIComponent(String(v.id))}/tree`;
+        seedMap[tree] = await apiGet(tree, true);
         if (v.id === demoVault.id) {
           v.remote_url = 'https://github.com/acme/eng-wiki.git';
           v.repo_path = '~/.tycho/host/wikis/acme-domain-wiki';
@@ -1764,21 +1766,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       if (parsed.pathname === '/api/skills') return jsonRes(deepClone(db['/api/skills'] || { dir: '', skills: [], ignored: [], registry: {} }));
       if (parsed.pathname === '/api/skill-sources') return jsonRes(deepClone(db['/api/skill-sources'] || { sources: [] }));
       if (parsed.pathname.endsWith('/collaboration')) return jsonRes(deepClone(db[parsed.pathname] || { wiki_vaults: [], lead_wiki_prefixes: [], machines: [], skills: [], local_skills: [] }));
-      // The context preview is asked per role: answer from whichever sample of that role the seed
-      // captured, and with an empty-but-shaped report when it captured none.
-      if (parsed.pathname.endsWith('/context-preview')) {
-        const role = parsed.searchParams.get('role') ?? 'router';
-        const exact = parsed.pathname + parsed.search;
-        const sample = exact in db ? exact : Object.keys(db).find((key) => key.startsWith(parsed.pathname + '?') && key.includes('role=' + role));
-        return jsonRes(sample === undefined
-          ? {
-            role, project_id: '', lead_id: null, machine_id: null, limit_bytes: 0,
-            limit_label: role === 'worker' ? 'wiki.briefLimitKb' : 'router.materialKb',
-            blocks: [], total: { bytes: 0, tokens: 0, over_limit: false },
-            diagnostics: [], native_sync: [], text: '',
-          }
-          : deepClone(db[sample]));
-      }
+      if (parsed.pathname.endsWith('/context-preview')) return jsonRes({ error: 'This perspective was not captured in the offline demo' }, 404);
       if (parsed.pathname === '/api/project-directory') return jsonRes({ peers: [] });
       if (parsed.pathname === '/api/quota') return jsonRes({ logins: [], refreshed_at: new Date().toISOString() });
       if (parsed.pathname === '/api/usage') return jsonRes(deepClone(db['/api/usage'] || { total: { tokens: 0, cost_usd: 0, rounds: 0 }, days: [], by_project: [], by_login: [], by_machine: [], tasks: [] }));

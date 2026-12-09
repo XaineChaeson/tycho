@@ -36,6 +36,7 @@ import {
 } from '../primitives.tsx';
 import { WikiReadingOutline } from './reading-outline';
 import { groupWikiPages, type WikiTreePage } from './wiki-helpers.ts';
+import { PrivatePageEditor } from './private-page-editor';
 import './wiki-layout.css';
 
 const TREE_WIDTH_KEY = 'tycho.v1.wikiTreeWidth';
@@ -482,8 +483,6 @@ export function WikiDocsPane({
                 <span className="tabular-nums">{t('v1b3.wiki.overdueBanner', { date: detail.review_after })}</span>
               </div>
             ) : null}
-
-            {/* Clean editorial header */}
             <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-1">
@@ -495,10 +494,12 @@ export function WikiDocsPane({
                   </p>
                 </div>
 
-                <V1Button size="xs" variant="secondary" onClick={() => void handleCopyCite()}>
+                <div className="flex flex-wrap justify-end gap-2">
+                  {agentId && roomId === agentId && <PrivatePageEditor page={detail} agentId={agentId}/>}
+                  <V1Button size="xs" variant="secondary" onClick={() => void handleCopyCite()}>
                   {copiedCite ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
                   <span>{copiedCite ? t('v1b3.wiki.copiedCite') : t('v1b3.wiki.copyCite')}</span>
-                </V1Button>
+                </V1Button></div>
               </div>
 
               {copyResult && !copyResult.copied && copyResult.citation === citation && <label className="grid gap-1 text-xs" role="status">
@@ -507,7 +508,6 @@ export function WikiDocsPane({
               </label>}
 
             </header>
-            {/* Editorial Markdown / KaTeX / Mermaid body */}
             <div ref={body} className="v1-doc-prose min-w-0">
               <Markdown
                 text={markdown}
@@ -533,7 +533,6 @@ export function WikiDocsPane({
                     {t('v1b3.wiki.metaLocked', { count: detail.locked_sections.length })}</V1Badge>}
                 </div>}
             </section>
-            {/* Backlinks & Outbound Links */}
             {(detail.backlinks.length > 0 || visibleLinks.length > 0) ? (
               <footer className="flex flex-col gap-4 text-xs">
                 {detail.backlinks.length > 0 ? (
