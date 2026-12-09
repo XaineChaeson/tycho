@@ -124,23 +124,20 @@ test('a lost connection reconnects with doubling delays up to the ceiling, witho
   await connect();
   // Cut as soon as each try arrives, so that none gets as far as a subscription.
   gateway.answer = () => undefined;
-  const stamps: number[] = [];
-  let seen = gateway.connections;
-  gateway.cut();
-  const deadline = Date.now() + 2000;
-  while (stamps.length < 5 && Date.now() < deadline) {
-    if (gateway.connections !== seen) {
-      seen = gateway.connections;
-      stamps.push(Date.now());
-      gateway.cut();
-    }
-    await sleep(1);
+  // Observe the delay requested by the client. TCP delivery and a busy test runner can
+  // lengthen any single interval independently of the backoff.
+  const schedule = t.mock.method(globalThis, 'setTimeout');
+  let reconnect: unknown;
+  for (const delay of [20, 40, 80, 80, 80]) {
+    const previous = gateway.connections;
+    schedule.mock.resetCalls();
+    gateway.cut();
+    await gateway.until(() => gateway.connections > previous, '断线后再次连接');
+    const calls = schedule.mock.calls.map(call => call.arguments);
+    reconnect ??= calls[0]?.[0];
+    assert.deepEqual(calls.filter(([fn]) => fn === reconnect).map(([, ms]) => ms), [delay]);
   }
-  assert.equal(stamps.length, 5);
-  const gaps = stamps.slice(1).map((at, index) => at - stamps[index]!);
-  assert.ok(gaps[0]! < gaps[gaps.length - 1]!, `退避应变长：${gaps.join(',')}`);
-  assert.ok(gaps.every((gap) => gap < 400), `退避有上限：${gaps.join(',')}`);
-
+  gateway.cut();
   gateway.answer = () => ({ errcode: 0, errmsg: 'ok' });
   await gateway.until(() => wecom.status().connected, '最后连上');
 });

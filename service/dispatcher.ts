@@ -37,8 +37,7 @@ import type { Wait } from './pick.ts';
 import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
-import { fitWikiForRound } from './wiki-brief.ts';
-import { fitSkillsForRound, nativeSkillSlugs } from './skill-catalog.ts';
+import { workerMaterial } from './worker-material.ts';
 import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
@@ -54,7 +53,6 @@ const DEFAULT_TASK_PROJECT_FILES_MB_LIMIT = 10;
 
 // What a stretch of a brief costs against the budget it is fitted to, counted the one way
 // (service/wiki-brief.ts, service/skill-catalog.ts).
-const bytesOf = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 const DISPATCHER: Ctx = { actor: 'dispatcher' };
 // How long before an ephemeral machine that was told to leave, and is still here, is told
@@ -526,31 +524,10 @@ export function createDispatcher(options: DispatcherOptions) {
             ...(v.effective_path_prefixes.length > 0 ? { path_prefixes: v.effective_path_prefixes } : {}),
           }));
     const lead = task.lead_id ? ledger.findLead(task.lead_id) : undefined;
-    const limits = options.wikiLimits();
-    // The Wiki input this round is fitted to, frozen at the commits the project's grants name
-    // (service/wiki-brief.ts). A Task with no project reads no Wiki of its own, and a review round
-    // reads the file it was bound to instead.
-    const wiki = task.project_id === null || independent
-      ? undefined
-      : await fitWikiForRound(ledger.wiki, {
-          projectId: task.project_id,
-          machineId: machine.id,
-          // The lead's own path prefixes order the reading; the vault's grant decides what is read.
-          pathPrefixes: lead?.wiki_prefixes ?? [],
-        }, limits,
-        // The Runner mounts the Wiki MCP on a project's round (runner/runner.ts, `wantsKnowledgeMcp`),
-        // so a page can be read there and the brief carries the resident bodies and the catalog.
-        true);
-    const skills = fitSkillsForRound({
-      entries: ledger.applicableSkills(task.project_id, machine.id),
-      projectName: project?.name ?? '',
-      nativeSlugs: nativeSkillSlugs(options.reportedSkills?.(machine.id), login.executor, login.machine === undefined && login.poolId === undefined),
-      limits,
-      taken: {
-        briefBytes: bytesOf(wiki?.sections ?? ''),
-        snapshotBytes: (wiki?.files ?? []).reduce((sum, file) => sum + bytesOf(file.text), 0),
-      },
-    });
+    const { wiki, skills } = await workerMaterial(ledger, {
+      projectId: task.project_id, projectName: project?.name ?? '', machineId: machine.id, executor: login.executor,
+      pathPrefixes: lead?.wiki_prefixes ?? [], managed: login.machine === undefined && login.poolId === undefined, skipWiki: independent,
+    }, options.wikiLimits(), () => options.reportedSkills?.(machine.id));
     return prepareSnapshot(task, login, executors, {
       history: runs.map(historyEntry),
       ...(wiki ? { wiki } : {}),

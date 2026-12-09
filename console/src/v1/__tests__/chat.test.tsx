@@ -12,6 +12,8 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { PROJECT_MESSAGE_CHANNEL, projectMessageText } from '@shared/triggers.ts';
 import { IDLE_STATE, open, sources } from '@/test/harness';
+// Load the lazy chat route during collection so cold module transforms don't consume findBy's DOM timeout.
+import '../chat/index.tsx';
 
 const NOW_ISO = '2026-12-08T10:00:00Z';
 

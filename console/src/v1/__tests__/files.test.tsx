@@ -10,6 +10,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { deferred, open, refusal } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
+// Load the lazy files route during collection so cold module transforms don't consume findBy's DOM timeout.
+import '../files/index.tsx';
 
 const agent = {
   id: 'p1',
@@ -322,8 +324,8 @@ test('project search requests matching files outside the first page and shows th
   expect(reads.some(path => path.includes('q=benchmarks'))).toBe(true);
 });
 
-test('long previews disclose their boundary and a rejected citation exposes the stable reference for manual copy', async () => {
-  const { user } = open('#/agents/p1/files', ({ path }) => {
+test('long previews disclose their boundary and offer the original as a chat attachment', async () => {
+  open('#/agents/p1/files', ({ path }) => {
     if (path === '/api/projects') return { projects: [agent] };
     if (path.endsWith('file-catalog?limit=50')) return { items: [PAGE1_ITEMS[0]], next_cursor: null, ephemeral_count: 0 };
   });
@@ -333,10 +335,7 @@ test('long previews disclose their boundary and a rejected citation exposes the 
   expect(await screen.findByText(/预览已截断，仅展示前 30 万字符/)).toBeVisible();
   expect(screen.getByRole('button', { name: /复制预览/ })).toBeVisible();
   expect(screen.getByRole('link', { name: '下载完整文件' })).toHaveAttribute('href', '/api/projects/p1/files/f-md/raw?download=1');
-  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
-  await user.click(screen.getByRole('button', { name: '复制对话引用' }));
-  expect(await screen.findByRole('textbox', { name: '手动复制引用' })).toHaveValue('[architecture-notes.md](tycho-file://f-md)');
-  expect(screen.queryByText('已复制引用')).toBeNull();
+  expect(screen.getAllByRole('button', { name: '引用到对话' }).length).toBeGreaterThan(0);
 });
 
 // A gallery can span catalogue pages, but only the active directory's locally readable pictures belong in it.
@@ -420,7 +419,7 @@ test('complete image gallery uses filtered catalogue order without another read'
   });
   const catalog = await screen.findByRole('complementary', { name: '文件与产物' });
   await user.click(within(catalog).getByRole('button', { name: /交互产物/ }));
-  await within(catalog).findByRole('button', { name: /two.png/ });
+  await within(catalog).findByRole('button', { name: /^two\.png/ });
   const opener = (await screen.findAllByRole('button', { name: '全屏缩放' }))[0]!;
   await user.click(opener);
   const dialog = await screen.findByRole('dialog', { name: 'two.png' });

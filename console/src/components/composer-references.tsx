@@ -33,7 +33,8 @@ import {
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { formatFileSize } from '@/lib/file-size';
+import { fileDetail, fileTitle, imageThumbnail, canAttachCatalogFile } from '@/lib/file-reference';
+import { useRecentFileOptions } from '@/hooks/use-recent-file-options';
 import {
   detectComposerTrigger,
   formatAccountUsageSummary,
@@ -42,8 +43,8 @@ import {
   type DetectedTrigger,
 } from '@/components/composer-triggers';
 import { useI18n, type I18nContextValue } from '@/lib/i18n';
-import { accountsQuery, composerReferencesQuery, projectFilesQuery } from '@/lib/queries';
-import type { ProjectFileSummary } from '@/lib/types';
+import { accountsQuery, composerReferencesQuery } from '@/lib/queries';
+import type { ProjectFileCatalogItem } from '@/v1/types';
 import { cn } from '@/lib/utils';
 
 // The vocabulary an `@` prefix is written in: the reference kinds the console still has, plus
@@ -79,7 +80,7 @@ const CATEGORY_ALIASES: Record<string, ComposerRefCategory> = {
 
 // The `?scope=` group one `@` prefix names, so the service answers only the groups the fragment on
 // screen can show. Files are absent on purpose: they are not a catalogue group at all (they come
-// from `projectFilesQuery`), so a fragment that names only files asks the catalogue nothing.
+// from the project file catalogue), so a fragment that names only files asks the catalogue nothing.
 const CATEGORY_SCOPE: Record<ComposerRefCategory, string | null> = {
   skill: 'skills',
   wiki: 'wiki',
@@ -197,10 +198,7 @@ export function rankComposerReferences<T extends ComposerRankableItem>(items: re
 // answering as the owner types. A browse carries no search word, so it is asked at once: there is
 // nothing to coalesce, and the panel should not wait for a pause that will never come.
 const SEARCH_DEBOUNCE_MS = 200;
-// How many project files a browse shows. Files have no paging of their own (`projectFilesQuery`
-// answers with the whole list), so the panel keeps capping them itself. The catalogue's own
-// groups are not capped here: the service's browse limit is the one cap, and showing less than a
-// page while asking the next one at `offset = what is loaded` would skip rows unseen.
+// A bare trigger shows recent files; a search asks the complete project catalogue.
 const FILE_PREVIEW = 6;
 // How many results one search may carry. The service has already filtered by `q`; this only keeps
 // the panel's own list bounded when a broad word matches across every group at once.
@@ -384,7 +382,7 @@ interface ComposerOption {
   slug: string | null;
   detail: string;
   reference: ComposerReference | null;
-  file: ProjectFileSummary | null;
+  file: ProjectFileCatalogItem | null;
   command: 'usage' | 'status' | null;
   // The next page of one group, when the service said it kept rows back: this row asks for it
   // rather than choosing anything. `offset` is how many rows of that group the menu already shows.
@@ -409,20 +407,6 @@ function optionFromReference(reference: LiveComposerReference): ComposerOption {
     detail: referenceDetail(reference),
     reference,
     file: null,
-    command: null,
-    loadMore: null,
-  };
-}
-
-function optionFromFile(file: ProjectFileSummary): ComposerOption {
-  return {
-    key: `file:${file.id}`,
-    category: 'file',
-    label: file.name,
-    slug: file.name,
-    detail: formatFileSize(file.size),
-    reference: null,
-    file,
     command: null,
     loadMore: null,
   };
@@ -511,7 +495,7 @@ export interface ComposerReferenceMenuProps {
   max: number;
   onApply: (nextValue: string, nextCaret: number) => void;
   onPick: (reference: ComposerReference) => void;
-  onPickFile: (file: ProjectFileSummary) => void;
+  onPickFile: (file: ProjectFileCatalogItem) => Promise<boolean> | void;
   onUsageAction?: (summary: string) => void;
   onStateChange?: (state: ComposerReferenceMenuState) => void;
 }
@@ -640,11 +624,7 @@ export function ComposerReferenceMenu({
     enabled: catalogueRead && !searchPending,
     retry: false,
   });
-  const projectFiles = useQuery({
-    ...projectFilesQuery(projectKey),
-    enabled: Boolean(projectId) && activeKind === '@',
-    retry: false,
-  });
+  const projectFiles = useRecentFileOptions(projectKey, debouncedText, filesAnswer && !searchPending);
   const accounts = useQuery({
     ...accountsQuery,
     enabled: activeKind === '/',
@@ -663,9 +643,13 @@ export function ComposerReferenceMenu({
   const sections = useMemo<ComposerSection[]>(() => {
     if (!activeTrigger) return [];
     const shown = (category: ComposerCatalogueGroup): LiveComposerReference[] => loaded?.groups[category] ?? [];
+    const fileOption = (file: ProjectFileCatalogItem): ComposerOption => ({
+      key: file.id, category: 'file', label: fileTitle(file), slug: file.name, detail: fileDetail(file),
+      reference: null, file, command: null, loadMore: null,
+    });
     const optionsOf = (category: ComposerRefCategory): ComposerOption[] =>
       category === 'file'
-        ? (projectFiles.data?.files ?? []).map(optionFromFile)
+        ? projectFiles.data.filter(canAttachCatalogFile).map(fileOption)
         : shown(category).map(optionFromReference);
     // The row that asks for the next page of one group. It is offered only where a group's own
     // prefix is on show — a browse, not a search across groups — because `offset` counts rows of
@@ -741,7 +725,7 @@ export function ComposerReferenceMenu({
     const prefix = parsed?.category ?? null;
     const categories: ComposerRefCategory[] = prefix
       ? [prefix]
-      : ['wiki', 'file', 'task', 'machine', 'pool'];
+      : ['file', 'wiki', 'task', 'machine', 'pool'];
     // A word to search for is ranked across every category at once, so the best match is first
     // wherever it lives; a bare prefix, or no prefix at all, browses the groups in order.
     if (searchText !== '') {
@@ -845,7 +829,7 @@ export function ComposerReferenceMenu({
     ? null
     : Math.max(MENU_MIN_PX, Math.min(MENU_MAX_PX, openingSpace - MENU_CHROME_PX));
 
-  function confirm(option: ComposerOption): void {
+  async function confirm(option: ComposerOption): Promise<void> {
     if (!activeTrigger) return;
     // The next page of a group: nothing is chosen and nothing is inserted — the trigger word
     // stays in the box, and the answer is appended to the group this row sits at the end of.
@@ -871,8 +855,7 @@ export function ComposerReferenceMenu({
       return;
     }
     if (option.file) {
-      onApply(cleared.text, cleared.caret);
-      onPickFile(option.file);
+      if (await onPickFile(option.file) !== false) onApply(cleared.text, cleared.caret);
       return;
     }
     if (option.reference) {
@@ -999,7 +982,9 @@ export function ComposerReferenceMenu({
           unavailable && 'opacity-60',
         )}
       >
-        <Icon className="size-3.5 flex-none self-start text-muted-foreground" aria-hidden="true" />
+        {option.file && imageThumbnail(option.file)
+          ? <img alt="" src={imageThumbnail(option.file)} width={32} height={32} loading="lazy" className="size-8 shrink-0 rounded object-cover" />
+          : <Icon className="size-3.5 flex-none self-start text-muted-foreground" aria-hidden="true" />}
         <span className="min-w-0 flex-1 truncate font-semibold text-foreground" title={option.label}>{option.label}</span>
         {machineId !== null ? (
           <Badge tone="plain" className="flex-none text-2xs" title={machineId}>

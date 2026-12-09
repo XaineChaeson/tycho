@@ -10,6 +10,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
+  AtSign,
   Loader2,
   MessageCircleQuestion,
   MessageSquarePlus,
@@ -47,11 +48,13 @@ import { messageOf, post, uploadProjectFile } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { accountsQuery, projectFilesQuery, settingsQuery } from '@/lib/queries';
-import type { ProjectFileSummary, Segment } from '@/lib/types';
+import { useFileReferenceTarget } from '@/components/file-reference-action';
+import { MAX_ATTACHMENTS } from '@/lib/file-reference';
+import type { Segment } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
 
-const MAX_COMPOSER_ATTACHMENTS = 8;
+
 
 interface DispatchPresetEntry {
   tier: string;
@@ -151,7 +154,8 @@ export function V1ChatComposer({
   const { sending, draft, attachments, references, quotes, refused } = enabled
     ? liveState
     : { sending: null, draft: '', attachments: [], references: [], quotes: [], refused: null };
-  const locked = !enabled || sending !== null;
+  const fileReferences = useFileReferenceTarget();
+  const locked = !enabled || sending !== null || Boolean(fileReferences?.busy);
 
   const [intentOpen, setIntentOpen] = useState(false);
   const intentTrigger = useRef<HTMLButtonElement>(null);
@@ -177,6 +181,7 @@ export function V1ChatComposer({
 
   const [menuState, setMenuState] = useState<ComposerReferenceMenuState | null>(null);
   const [caret, setCaret] = useState(0);
+  const [browseFiles, setBrowseFiles] = useState(false);
   const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -191,13 +196,14 @@ export function V1ChatComposer({
   const [ownerAccept, setOwnerAccept] = useState(false);
 
   useEffect(() => {
-    if (enabled && focusSignal > 0) inputRef.current?.focus();
-  }, [enabled, focusSignal]);
+    if (!locked && focusSignal > 0) inputRef.current?.focus();
+  }, [locked, focusSignal]);
 
   useEffect(() => {
     composingRef.current = false;
     setComposing(false);
     setIntentOpen(false);
+    setBrowseFiles(false);
     setPreset('');
     setPreferExecutor('');
     setReview(false);
@@ -244,9 +250,9 @@ export function V1ChatComposer({
 
   async function handleUploadFiles(files: File[], convertedPasteText?: string): Promise<void> {
     if (files.length === 0 || locked || uploading) return;
-    const remaining = MAX_COMPOSER_ATTACHMENTS - live.getState().attachments.length;
+    const remaining = MAX_ATTACHMENTS - live.getState().attachments.length;
     if (remaining <= 0) {
-      setUploadError(t('proj.chat.maxAttachments', { max: MAX_COMPOSER_ATTACHMENTS }));
+      setUploadError(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
       return;
     }
     const batch = files.slice(0, remaining);
@@ -301,7 +307,7 @@ export function V1ChatComposer({
       return;
     }
     if (plain && new Blob([plain]).size > LARGE_PASTE_THRESHOLD) {
-      if (sending !== null || uploading || live.getState().attachments.length >= MAX_COMPOSER_ATTACHMENTS) return;
+      if (sending !== null || uploading || live.getState().attachments.length >= MAX_ATTACHMENTS) return;
       event.preventDefault();
       void handleUploadFiles([createPastedLogFile(plain)], plain);
     }
@@ -329,6 +335,11 @@ export function V1ChatComposer({
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     if (locked || composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (browseFiles && event.key === 'Escape') {
+      event.preventDefault();
+      setBrowseFiles(false);
+      return;
+    }
     if (triggerController.current.handleKeyDown(event)) return;
     if (event.key === 'Enter' && event.shiftKey) return;
     if (
@@ -421,16 +432,20 @@ export function V1ChatComposer({
         {/* `/` `@` Reference Autocomplete Popup */}
         <ComposerReferenceMenu
           projectId={agentId}
-          value={draft}
-          caret={caret}
+          value={browseFiles ? '@file:' : draft}
+          caret={browseFiles ? '@file:'.length : caret}
           disabled={locked}
           composing={composing}
           controllerRef={triggerController}
           picked={references}
           max={MAX_MESSAGE_REFERENCES}
-          onApply={handleApplyTrigger}
+          onApply={browseFiles ? () => { setBrowseFiles(false); inputRef.current?.focus(); } : handleApplyTrigger}
           onPick={handlePickReference}
-          onPickFile={(file: ProjectFileSummary) => live.addAttachment(file)}
+          onPickFile={async file => {
+            if (!await fileReferences?.attach(file)) return false;
+            const { focus, draft: current } = live.getState();
+            return current === draft && focus?.project === agentId && focus.segment === currentSegmentId && (focus.lead ?? null) === leadId;
+          }}
           onUsageAction={(summary: string) => {
             const cur = live.getState().draft.trimEnd();
             live.type(cur ? `${cur}\n${summary}` : summary);
@@ -629,6 +644,7 @@ export function V1ChatComposer({
                 aria-controls={menuState?.open === true ? menuState.listboxId : undefined}
                 aria-activedescendant={menuState?.open === true ? menuState.activeOptionId ?? undefined : undefined}
                 onChange={(event) => {
+                  setBrowseFiles(false);
                   live.type(event.target.value);
                   syncCaret(event.target);
                 }}
@@ -670,6 +686,11 @@ export function V1ChatComposer({
           {/* Bottom Utility Bar: Attachments, Dispatch Intent, Side-Ask, Segments, New Topic, Companion Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--fg-tertiary)]">
             <div className="flex flex-wrap items-center gap-1">
+              <V1Button size="xs" variant="ghost" aria-label={t('v1.files.pickRecent')} title={t('v1.files.pickRecent')}
+                disabled={locked || uploading} onClick={() => {
+                  setBrowseFiles(open => !open);
+                  inputRef.current?.focus();
+                }}><AtSign className="size-3.5" aria-hidden="true" /></V1Button>
               <input
                 ref={fileInputRef}
                 type="file"

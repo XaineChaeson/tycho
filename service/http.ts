@@ -44,12 +44,8 @@ import { assertSteady } from './degraded.ts';
 import { ConfigConflict, ConfirmationRequired, DegradedError, InputError, RevisionConflict, WikiPageMissingError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
 import { createComposerRefs, parseComposerScope } from './composer-refs.ts';
-import { nativeSkillCounts, projectKnowledgeAccess, skillNativeSync } from './project-knowledge.ts';
-import { routerKnowledgeMaterial, type RouterMaterial } from './router-material.ts';
-import { fitWikiForRound } from './wiki-brief.ts';
-import { fitSkillsForRound, nativeSkillSlugs } from './skill-catalog.ts';
-import { wikiLimits } from './service-settings.ts';
-import { estimateContextTokens, type ContextFitDiagnostics, type ContextPreview, type ContextPreviewBlock } from '../shared/collaboration.ts';
+import { nativeSkillCounts, projectKnowledgeAccess } from './project-knowledge.ts';
+import { contextPreview, vaultTreePreview } from './context-preview.ts';
 import { composerRequestReferences, type ComposerReference } from '../shared/composer-references.ts';
 import { hostZone } from './schedule.ts';
 import type { Inbounds } from './inbound.ts';
@@ -365,10 +361,10 @@ export interface HttpOptions {
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
   leadTurnAuth?: LeadTurnAuth;
-  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'>;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle'>>;
   replay?: ReplayConsole;
   ledger: Ledger;
-  tools: Pick<Tools, 'names' | 'list' | 'call'>;
+  tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;
   auth: Auth;
   session: Pick<SessionHost, 'admitTool' | 'toolTokens' | 'projectOfToken' | 'kick' | 'interrupt' | 'restart' | 'retryLead'> & Partial<Pick<SessionHost, 'releaseProject' | 'scopeOfToken' | 'retryMessage'>> & {
     status(): Omit<ReturnType<SessionHost['status']>, 'resting_until' | 'projects'> & {
@@ -5473,24 +5469,6 @@ export function createHttp(options: HttpOptions) {
 
   const selfCheck = async ({ response }: Asked): Promise<void> => sendJson(response, 200, { checks: await options.doctor() });
 
-  // What a Router's or a Lead's knowledge material costs, block by block, for the context preview.
-  // The blocks are exactly what `routerKnowledgeMaterial` returns; the byte counts are the
-  // authority and the token figures are the console's display-only estimate.
-  const materialBlocks = (material: RouterMaterial, limitBytes: number, limitLabel: string) => {
-    const source: { id: ContextPreviewBlock['id']; label: string; text: string }[] = [
-      { id: 'wiki_resident', label: '常驻 Wiki 正文', text: material.residentText },
-      { id: 'wiki_catalog', label: 'Wiki 目录与技能目录', text: material.catalog },
-    ];
-    const blocks: ContextPreviewBlock[] = source.filter((part) => part.text !== '').map((part) => {
-      const bytes = Buffer.byteLength(part.text, 'utf8');
-      return { id: part.id, label: part.label, bytes, tokens: estimateContextTokens(bytes) };
-    });
-    const text = source.map((part) => part.text).filter((each) => each !== '').join('\n\n');
-    const bytes = Buffer.byteLength(text, 'utf8');
-    return { limit_bytes: limitBytes, limit_label: limitLabel, blocks, text,
-      total: { bytes, tokens: estimateContextTokens(bytes), over_limit: bytes > limitBytes } };
-  };
-
   // The Wiki's own operations, shared by the two entrances that reach them: a signed-in browser (the
   // console's Knowledge page) and this machine's own `tycho wiki` command (cli/wiki.ts). They differ
   // only in who they are — a console session, or the local token in `service.json` — so each names
@@ -6389,81 +6367,8 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, await projectKnowledgeAccess(ledger, id!, options.nodes));
       },
     },
-    // What one role would actually be handed of this project's Wiki and skills: the very functions
-    // the round calls — `routerKnowledgeMaterial` for a Router or a Lead, `fitWikiForRound` +
-    // `fitSkillsForRound` (in the dispatcher's own order and with its own arguments) for a Worker —
-    // Read-only. This preview decides no round.
-    {
-      method: 'GET', path: '/api/projects/:id/context-preview', outside: true,
-      handle: async ({ response, params: [id], url }) => {
-        const projectId = id!;
-        const project = ledger.getProject(projectId);
-        const role = url.searchParams.get('role') ?? '';
-        if (role !== 'router' && role !== 'lead' && role !== 'worker') {
-          throw new HttpError(400, 'role 只能是 router、lead 或 worker');
-        }
-        const leadId = url.searchParams.get('lead_id');
-        const machineId = url.searchParams.get('machine_id');
-        const executor = url.searchParams.get('executor');
-        const managed = url.searchParams.get('machine_login') !== 'true';
-        if (role !== 'worker' && machineId !== null) throw new HttpError(400, 'role=router 或 role=lead 不接受 machine_id');
-        if (role === 'router' && leadId !== null) throw new HttpError(400, 'role=router 不接受 lead_id');
-        if (role === 'lead' && leadId === null) throw new HttpError(400, 'role=lead 必须给 lead_id');
-        const lead = leadId === null ? null : requireProjectLead(projectId, leadId);
-        const limits = wikiLimits(options.settings);
-        if (role === 'router' || role === 'lead') {
-          const material = routerKnowledgeMaterial(ledger, projectId, { pathPrefixes: lead?.wiki_prefixes ?? [] });
-          const answer: ContextPreview = {
-            role, project_id: projectId, lead_id: lead?.id ?? null, machine_id: null,
-            diagnostics: [], native_sync: [],
-            ...materialBlocks(material, options.settings.get('router.materialKb') * 1024, 'router.materialKb'),
-          };
-          sendJson(response, 200, answer);
-          return;
-        }
-        if (machineId === null) throw new HttpError(400, 'role=worker 必须给 machine_id');
-        const machine = ledger.composerMachines(projectId).find((each) => each.id === machineId);
-        if (!machine) throw new HttpError(404, `这个项目没有授权机器：${machineId}`);
-        const report = options.nodes.reportedSkills?.(machineId) ?? null;
-        const entries = ledger.applicableSkills(projectId, machineId);
-        const wiki = await fitWikiForRound(ledger.wiki, {
-          projectId, machineId, pathPrefixes: lead?.wiki_prefixes ?? [], diagnostics: true,
-        }, limits, true);
-        const skills = fitSkillsForRound({
-          entries,
-          projectName: project.name,
-          nativeSlugs: nativeSkillSlugs(report, executor, managed),
-          limits,
-          taken: {
-            briefBytes: Buffer.byteLength(wiki.sections, 'utf8'),
-            snapshotBytes: wiki.files.reduce((sum, file) => sum + Buffer.byteLength(file.text, 'utf8'), 0),
-          },
-          diagnostics: true,
-        });
-        const text = `${wiki.sections}${skills.sections}`;
-        const textBytes = Buffer.byteLength(text, 'utf8');
-        const blocks: ContextPreviewBlock[] = [
-          { id: 'wiki_resident' as const, label: 'Wiki 正文与目录', text: wiki.sections },
-          { id: 'skills' as const, label: '技能说明', text: skills.sections },
-        ].filter((block) => block.text !== '').map((block) => {
-          const bytes = Buffer.byteLength(block.text, 'utf8');
-          return { id: block.id, label: block.label, bytes, tokens: estimateContextTokens(bytes) };
-        });
-        const answer: ContextPreview = {
-          role: 'worker', project_id: projectId, lead_id: lead?.id ?? null, machine_id: machineId,
-          limit_bytes: limits.briefBytes, limit_label: 'wiki.briefLimitKb',
-          blocks,
-          total: { bytes: textBytes, tokens: estimateContextTokens(textBytes), over_limit: textBytes > limits.briefBytes },
-          diagnostics: [
-            ...(wiki.diagnostics === undefined ? [] : [wiki.diagnostics]),
-            ...(skills.diagnostics === undefined ? [] : [skills.diagnostics]),
-          ],
-          native_sync: entries.map((skill) => skillNativeSync(report, machineId, machine.host, skill.slug, skill.binding.project_ids !== null, executor)),
-          text,
-        };
-        sendJson(response, 200, answer);
-      },
-    },
+    { method: 'GET', path: '/api/projects/:id/context-preview', outside: true, handle: async ({ response, params, url }) => sendJson(response, 200, await contextPreview(options, params[0]!, url.searchParams)) },
+    { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, handle: ({ response, params }) => sendJson(response, 200, vaultTreePreview(ledger.wiki, params[0]!)) },
     // The Wiki MCP: on this machine by the run's own Wiki token (RPC + Streamable HTTP JSON-RPC
     // 2.0), from a machine elsewhere by that machine's node token plus the Wiki token in a header
     // of its own.

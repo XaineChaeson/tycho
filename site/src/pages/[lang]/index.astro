@@ -1,0 +1,102 @@
+---
+import logo from '../../../../assets/tycho-logo.svg?url';
+import Mechanism from '../../components/Mechanism.astro';
+import '../../styles/home.css';
+
+export function getStaticPaths() {
+  return ['en', 'zh'].map(lang => ({ params: { lang } }));
+}
+const lang = Astro.params.lang === 'zh' ? 'zh' : 'en';
+const zh = lang === 'zh';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const page = (path: string) => `${base}/${lang}/${path}`;
+const alternate = `${base}/${zh ? 'en' : 'zh'}/`;
+const title = zh ? 'Tycho · 自托管常驻智能体' : 'Tycho · A self-hosted, always-on agent';
+const description = zh
+  ? 'Tycho 是你自己托管的常驻智能体，既能在对话中写文件、定提醒，也能把工作异步派给多台机器上的原生执行器，等你回来核对交付。'
+  : 'Tycho is a self-hosted, always-on agent that writes files and sets reminders in chat, delegates background work to native executors across your machines, and records their results for you to review.';
+const sections = zh ? [
+  ['跑通你的第一轮', '从一份对话笔记开始，再委派一次机器检查。', 'tutorial/first-run/'],
+  ['查 Wiki 工具与权限', '核对工具名、读写权限和实际登记的输入。', 'reference/wiki/'],
+] : [
+  ['Run your first thread', 'Start with a note in chat, then delegate a machine check.', 'tutorial/first-run/'],
+  ['Look up Wiki tools', 'Find the registered tool names, inputs and access grants.', 'reference/wiki/'],
+];
+---
+<!doctype html>
+<html lang={zh ? 'zh-CN' : 'en'}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="light dark" />
+    <title>{title}</title>
+    <link rel="icon" href={logo} type="image/svg+xml" />
+    <link rel="canonical" href={new URL(page(''), Astro.site)} />
+    {['en', 'zh'].map(locale => <link rel="alternate" hreflang={locale === 'zh' ? 'zh-CN' : 'en'} href={new URL(`${base}/${locale}/`, Astro.site)} />)}
+    <script is:inline>
+      try {
+        const theme = localStorage.getItem('starlight-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <a href="#main" class="skip">{zh ? '跳到正文' : 'Skip to content'}</a>
+    <header class="mast">
+      <nav class="wrap mast-inner" aria-label={zh ? '主导航' : 'Main navigation'}>
+        <a class="brand" href={page('')} aria-label={zh ? 'Tycho 首页' : 'Tycho home'}><img src={logo} width="33" height="33" alt="" />Tycho</a>
+        <div class="nav-items">
+          <a href={page('tutorial/first-run/')}>{zh ? '文档' : 'Docs'}</a>
+          <a href={alternate} lang={zh ? 'en' : 'zh-CN'} hreflang={zh ? 'en' : 'zh-CN'}>{zh ? 'English' : '中文'}</a>
+          <a href="https://github.com/XaineChaeson/tycho">GitHub<span aria-hidden="true"> ↗</span></a>
+          <label class="theme" hidden>
+            <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/><path d="M10 3a7 7 0 0 1 0 14Z" fill="currentColor"/></svg>
+            <select id="appearance" aria-label={zh ? '外观' : 'Appearance'} title={zh ? '外观' : 'Appearance'}>
+              <option value="auto">{zh ? '跟随系统' : 'System theme'}</option>
+              <option value="light">{zh ? '浅色' : 'Light'}</option>
+              <option value="dark">{zh ? '深色' : 'Dark'}</option>
+            </select>
+          </label>
+        </div>
+      </nav>
+    </header>
+    <main id="main" data-pagefind-body class="wrap">
+      <section class="intro" aria-labelledby="headline">
+        <h1 id="headline">{zh ? '同一个智能体，' : 'One agent,'}<br/><span>{zh ? '从对话到交付。' : 'from chat to delivery.'}</span></h1>
+        <div class="intro-detail">
+          <p>{description}</p>
+          <div class="actions">
+            <a class="primary" href={`${base}/demo/?lang=${lang}`}>{zh ? '打开互动演示' : 'Open the demo'}<span aria-hidden="true">→</span></a>
+            <a class="secondary" href={page('tutorial/first-run/')}>{zh ? '在本机运行' : 'Run it locally'}<span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </section>
+      <Mechanism lang={lang} />
+      <section class="reading" aria-label={zh ? '阅读文档' : 'Read the docs'}>
+        {sections.map(([label, detail, path]) => <a href={page(path)}><div><h2>{label}</h2><p>{detail}</p></div><span aria-hidden="true">→</span></a>)}
+      </section>
+    </main>
+    <footer class="wrap footer">
+      <span>Tycho</span>
+      <nav aria-label={zh ? '项目资料' : 'Project resources'}>
+        <a href={page('about/security/')}>{zh ? '安全' : 'Security'}</a>
+        <a href={page('about/contributing/')}>{zh ? '参与贡献' : 'Contributing'}</a>
+        <a href={page('notes/releases/')}>{zh ? '发行版本' : 'Releases'}</a>
+      </nav>
+    </footer>
+    <script>
+      const appearance = document.querySelector<HTMLSelectElement>('#appearance');
+      if (appearance) {
+        appearance.value = document.documentElement.dataset.theme ?? 'auto';
+        appearance.closest('label')?.removeAttribute('hidden');
+        appearance.addEventListener('change', () => {
+          const theme = appearance.value;
+          if (theme === 'auto') delete document.documentElement.dataset.theme;
+          else document.documentElement.dataset.theme = theme;
+          try { localStorage.setItem('starlight-theme', theme); } catch {}
+        });
+      }
+    </script>
+  </body>
+</html>

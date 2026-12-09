@@ -18,6 +18,9 @@ test('the three backend entry points retain their named runtime exports', () => 
 
 test('every route retains its position, method, path, audience and authentication', async t => {
   const { http } = await consoleApp(t);
+  const added = http.routes.filter(route => route.path === '/api/wiki/vaults/:id/tree');
+  assert.deepEqual(added, [{ method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' }]);
+  const previousRoutes = http.routes.filter(route => route.path !== '/api/wiki/vaults/:id/tree');
   // Fingerprint of createHttp().routes on d1580055, including duplicate paths.
-  assert.equal(createHash('sha256').update(JSON.stringify(http.routes)).digest('hex'), '9098b062c13aeb78bf2641d62231bd7cc035e36f7a1604192c850d12d1cefa77');
+  assert.equal(createHash('sha256').update(JSON.stringify(previousRoutes)).digest('hex'), '9098b062c13aeb78bf2641d62231bd7cc035e36f7a1604192c850d12d1cefa77');
 });
