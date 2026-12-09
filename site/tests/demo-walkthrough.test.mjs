@@ -26,6 +26,9 @@ test('The browser opens the independent review, original run report and schedule
       const panel = page.locator('[data-slot="v1-dispatch-inspector"]');
       await panel.getByText(review, {exact:true}).first().waitFor();
       await page.goto(demo + '/dispatch');
+      await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]')
+        .getByRole('button', { name: en ? 'All' : '全部', exact: true })
+        .click();
       const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
       await graph.getByRole('button').filter({hasText:benchmark}).click();
       const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});

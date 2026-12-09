@@ -153,7 +153,12 @@ test('Agent Worklines switches across List / Timeline, groups pinned threads, an
     return undefined;
   });
 
-  // Pinned thread renders inside Pinned Threads group, and Member filter appears because hasSubLeads=true.
+  // Default open-only scope shows active work and hides done pinned threads until switching to Recent 48h.
+  expect(await screen.findByText('重构前端线程页面')).toBeInTheDocument();
+  expect(screen.queryByText('长期性能守护线程')).toBeNull();
+  const scopeGroup = screen.getByRole('group', { name: '线程范围' });
+  expect(within(scopeGroup).getByRole('button', { name: '未关闭' })).toHaveAttribute('aria-pressed', 'true');
+  await user.click(within(scopeGroup).getByRole('button', { name: '最近 48h' }));
   expect(await screen.findByText('置顶常驻')).toBeInTheDocument();
   expect(screen.getByText('长期性能守护线程')).toBeInTheDocument();
   expect(screen.getByText('重构前端线程页面')).toBeInTheDocument();
@@ -198,7 +203,7 @@ test('Agent Worklines switches across List / Timeline, groups pinned threads, an
   expect(document.querySelector('[data-slot="v1-timeline-panel"]')).not.toBeNull();
 });
 
-test('history stays collapsed until searched and reports stay bound to the selected round', async () => {
+test('default open-only shows zero-active empty state until switching to recent completed and keeps reports bound to the selected round', async () => {
   const task = makeWorkTask('archive', '巡检记录 53', 'done', { resumable: true });
   const tasks = Array.from({ length: 53 }, (_, i) => i === 52 ? task : { ...task, id: 'old-' + i, title: '巡检记录 ' + i });
   const { user, reads } = open('#/agents/p1/work?view=list', ({ path }) => {
@@ -211,8 +216,10 @@ test('history stays collapsed until searched and reports stay bound to the selec
     if (path.includes('/report?ref=')) return { text: path.includes('/old/') ? '上轮报告' : '本轮报告' };
     return undefined;
   });
-  expect(await screen.findByRole('button', { name: '已结束的线程' })).toHaveAttribute('aria-expanded', 'false');
+  expect(await screen.findByText('当前无未关闭线程')).toBeVisible();
+  expect(screen.getByText('最近 48 小时已完成 53 项线程')).toBeVisible();
   expect(screen.queryByText('巡检记录 53')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '查看最近已完成' }));
   await user.click(screen.getByRole('button',{name:'筛选'}));
   await user.type(screen.getByRole('searchbox', { name: '搜索智能体线程' }), '记录 53');
   await user.keyboard('{Escape}');
@@ -261,7 +268,8 @@ test('opens and pages ended work that has aged out of the current work feed', as
     if (path === '/api/tasks/ended?limit=50&project=p1&after=cursor') return { total: 2, works: [second], children: [], next: null };
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: /已结束的线程/ }));
+  const scopeGroup = await screen.findByRole('group', { name: '线程范围' });
+  await user.click(within(scopeGroup).getByRole('button', { name: '全部' }));
   await waitFor(() => expect(reads.filter(path => path.includes('ended'))).toContain('/api/tasks/ended?limit=50&project=p1'));
   expect(await screen.findByText('历史甲')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '加载更多' }));
@@ -337,7 +345,7 @@ test('historical deliveries download and retry by round, while PR and install co
 // The server records permanent thread archival and owns the history search and its round bindings.
 test('a completed thread can be archived and historical evidence opens its exact round', async () => {
   const task = makeWorkTask('archivable', '月度报告', 'done', { thread_pinned:true });
-  const { user, calls, reads } = open('#/agents/p1/work?view=list', call => {
+  const { user, calls, reads } = open('#/agents/p1/work?view=list&window=48h', call => {
     if (call.path === '/api/projects') return {projects:[{id:'p1', name:'研究',sources:[]}]};
     if (call.path === '/api/tasks?top=1') return {tasks:[task], children:[]};
     if (call.path.includes('/history-evidence?')) return {items:[{task_id:'archivable',task_revision:1,run_id:'feb',title:'二月结论',exit_kind:'completed',commits:[],ended_at:NOW_ISO}],next_cursor:null};

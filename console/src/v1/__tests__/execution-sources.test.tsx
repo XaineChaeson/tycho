@@ -7,7 +7,7 @@ for (const scope of ['dispatch','agents/p1/work']) {
   for (const blocked of ['history','tasks']) {
     test(scope+' waits for '+blocked+' and keeps a 503 distinct from an empty ledger', async () => {
       const response = deferred();
-      const {reads,waiting} = open('#/'+scope+'?view=timeline',({path}) => {
+      const {reads,waiting} = open('#/'+scope+'?view=timeline&window=all',({path}) => {
         if (path === '/api/projects') return {projects:[{id:'p1',name:'研究',sources:[],leads:[]}]};
         if (path === '/api/tasks?top=1') return blocked === 'tasks' ? response.promise : {tasks:[],children:[]};
         if (path.startsWith('/api/tasks/ended?')) return blocked === 'history' ? response.promise : {works:[],children:[],next:null,total:0};

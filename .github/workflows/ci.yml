@@ -26,6 +26,7 @@ jobs:
   server-and-console:
     name: Server & Console (Node 24)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,6 +78,10 @@ jobs:
       - name: Run browser E2E live-sync, draft sizing and attachment previews
         working-directory: console
         run: npx playwright test e2e/smoke.spec.ts e2e/live-sync.spec.ts e2e/wave3b-settings.spec.ts e2e/wave3a-draft-sizing.spec.ts e2e/wave3a-chat.spec.ts e2e/wave3a-files-gallery.spec.ts e2e/pdf-preview-keys.spec.ts e2e/chat-mobile-scroll.spec.ts e2e/chat-mobile-quote.spec.ts e2e/wave2-contrast.spec.ts e2e/chat-topic-drafts.spec.ts e2e/execution-views.spec.ts e2e/schedule.spec.ts e2e/cold-dispatch.spec.ts e2e/quota-recovery.spec.ts e2e/wave3a-mobile-memory-inbox.spec.ts e2e/wide-workspaces.spec.ts e2e/chat-image-activity.spec.ts e2e/decision-reading.spec.ts e2e/inbox-triage.spec.ts
+
+      - name: Run Wave 2 dense-data UI geometry and regression E2E gates
+        working-directory: console
+        run: npx playwright test e2e/wave2a-dispatch-geometry.spec.ts e2e/wave2b-compute-inspector.spec.ts e2e/wave2c-inbox-wiki-system.spec.ts e2e/wave2d-agent-identity-groups.spec.ts e2e/wave2e-approval-cards.spec.ts e2e/wave2f-thread-cockpit.spec.ts
 
   desktop-rust:
     name: Desktop Rust Tests

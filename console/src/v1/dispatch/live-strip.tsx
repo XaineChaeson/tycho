@@ -159,7 +159,7 @@ export function DispatchInlineMetrics({
   return (
     <div
       data-slot="v1-inline-metrics"
-      className="hidden min-w-0 items-center gap-0.5 overflow-hidden text-xs @min-[875px]/dispatch:flex"
+      className="hidden min-w-0 items-center gap-0.5 overflow-hidden text-xs @min-[1040px]/dispatch:flex"
     >
       <button
         type="button"
@@ -207,12 +207,12 @@ export function DispatchInlineMetrics({
 
       {metrics.scheduled > 0 ? (
         <>
-          <span aria-hidden="true" className="hidden text-[var(--fg-faint)] @min-[1100px]/dispatch:inline">·</span>
+          <span aria-hidden="true" className="hidden text-[var(--fg-faint)] @min-[1180px]/dispatch:inline">·</span>
           <button
             type="button"
             aria-pressed={activeFilter === 'scheduled'}
             onClick={() => toggle('scheduled')}
-            className={cn(metricBtnClass(activeFilter === 'scheduled'), 'hidden @min-[1100px]/dispatch:inline-flex')}
+            className={cn(metricBtnClass(activeFilter === 'scheduled'), 'hidden @min-[1180px]/dispatch:inline-flex')}
           >
             <span className="font-mono font-medium text-[var(--fg-primary)] tabular-nums">{metrics.scheduled}</span>
             <span>{t('v1.dispatch.stripScheduled')}</span>
@@ -233,7 +233,7 @@ export function DispatchInlineMetrics({
         {((metrics.poolParked ?? 0) > 0 || (metrics.poolOpenOps ?? 0) > 0 || (metrics.poolNeedsVerify ?? 0) > 0) ? (
           <span
             data-dispatch-metric="pool-state"
-            className="hidden items-center gap-1 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums @min-[1100px]/dispatch:inline-flex"
+            className="hidden items-center gap-1 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums @min-[1180px]/dispatch:inline-flex"
           >
             <span aria-hidden="true">·</span>
             {(metrics.poolParked ?? 0) > 0 ? (
@@ -253,7 +253,7 @@ export function DispatchInlineMetrics({
 
       {/* At most ONE restrained anomaly pill, strictly omitted when healthy */}
       {primaryAnomaly ? (
-        <span data-dispatch-metric="anomaly" className="ml-1.5 hidden @min-[1100px]/dispatch:inline-flex">
+        <span data-dispatch-metric="anomaly" className="ml-1.5 hidden @min-[1180px]/dispatch:inline-flex">
           {primaryAnomaly.to ? (
             <Link
               to={primaryAnomaly.to}

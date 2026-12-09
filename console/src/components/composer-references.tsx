@@ -923,9 +923,9 @@ export function ComposerReferenceMenu({
     };
   });
 
-  // One call per real change, never per render: the caller sets state from it.
+  // One call per real change, published synchronously before paint so combobox aria-expanded/aria-busy never lags a frame.
   const lastState = useRef<ComposerReferenceMenuState | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onStateChange) return;
     const next: ComposerReferenceMenuState = {
       open: isOpen,

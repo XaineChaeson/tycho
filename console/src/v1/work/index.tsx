@@ -29,14 +29,12 @@ import { Link, useSearchParams } from 'react-router';
 import { tierDisplayLabel } from '@shared/labels.ts';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
 import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
+import { WorkInlineStream } from './inline-stream';
 import { useWorkCopy } from './work-copy';
-import { SiteRows } from '@/components/run-site';
-import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
-import { accountsQuery, projectsQuery, projectTeamQuery, taskQuery, tasksQuery } from '@/lib/queries';
-import { diagnosticsSummary, projectSite } from '@/lib/timeline';
+import { accountsQuery, projectsQuery, projectTeamQuery, tasksQuery } from '@/lib/queries';
 import type { Project, Task } from '@/lib/types';
 import { taskControls, taskElapsed, taskGroup, taskGroupOrder } from '../task-presentation';
 import { cn } from '@/lib/utils';
@@ -60,7 +58,18 @@ import { PhaseLegend, V1TimelinePanel } from '../timeline/index.tsx';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { HistoryEvidence } from '@/components/history-evidence';
 import { TaskDetailPane, type WorkInspectorTab } from '../task-detail-pane';
-import { dateWindow, DateFields, inDateWindow } from './date-window';
+import {
+  applyWorkScopeParams,
+  countRecentEnded48h,
+  dateWindow,
+  DateFields,
+  inWorkScope,
+  withOpenCausalAncestors,
+  WorkOpenEmptyState,
+  WorkRecentEmptyState,
+  WorkScopeSwitch,
+  type WorkScopePreset,
+} from './date-window';
 import { EndedPageStatus, useEndedTasks } from './use-ended-tasks';
 import { useSnoozedTasks } from './snooze.ts';
 
@@ -95,47 +104,6 @@ function writeWidth(w: number | null): void {
   }
 }
 
-function WorkInlineStream({ task }: { task: Task }) {
-  const { t } = useI18n();
-  const { data: detail, isPending, error } = useQuery(taskQuery(task.id));
-  const latestRun = detail?.runs?.at(-1) ?? task.latest_run ?? null;
-  const runsForStream = useMemo(
-    () => (detail?.runs && detail.runs.length > 0 ? detail.runs : latestRun ? [latestRun] : []),
-    [detail?.runs, latestRun],
-  );
-  const streams = useRunStreams(runsForStream, latestRun?.id ?? null);
-  const events = latestRun ? streams.events(latestRun.id) : [];
-  const site = useMemo(() => projectSite(events, latestRun?.state === 'ended'), [events, latestRun?.state]);
-  const diagText = useMemo(() => diagnosticsSummary(site.diagnostics), [site.diagnostics]);
-
-  return (
-    <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] py-3 pr-5 pl-12 text-xs">
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fg-tertiary)]">
-        <span className="font-mono tabular-nums">{t('v1.dispatch.liveStepsCount', { calls: site.calls })}</span>
-        {site.failures > 0 ? (
-          <span className="font-mono text-[var(--state-failed)] tabular-nums">
-            · {t('v1.dispatch.liveFailuresCount', { failures: site.failures })}
-          </span>
-        ) : null}
-        {diagText ? <span>· {diagText}</span> : null}
-      </div>
-      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && <p role="alert">
-        {error ? messageOf(error) : streams.status || (latestRun && streams.history(latestRun.id))}
-      </p>}
-      {(error || streams.status || (latestRun && streams.history(latestRun.id))) && !events.length ? null :
-        (isPending || (latestRun && !streams.loaded(latestRun.id))) && events.length === 0 ? (
-        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorLoading')}</p>
-      ) : site.rows.length > 0 || site.diagnostics.length > 0 ? (
-        <div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable] pr-1">
-          <SiteRows site={site} id={`v1-work-inline:${task.id}:${latestRun?.id ?? 'none'}`} />
-        </div>
-      ) : (
-        <p className="text-xs text-[var(--fg-tertiary)]">{t('v1.dispatch.liveNoEvents')}</p>
-      )}
-    </div>
-  );
-}
-
 const MICRO_TONE_CLASS: Record<CockpitTone, string> = {
   running: 'text-[var(--state-running)]',
   waiting: 'text-[var(--state-waiting)]',
@@ -155,7 +123,6 @@ export default function V1AgentWorkPage() {
   const [containerWidth, setContainerWidth] = useState(1200);
   const [savedWidth, setInspectorWidth] = useState(readWidth);
   const [maximized, setMaximized] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const search = params.get('q') ?? '';
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [showSnoozed, setShowSnoozed] = useState(false);
@@ -218,16 +185,32 @@ export default function V1AgentWorkPage() {
   }, [teamData?.leads, briefLeads]);
 
   const [windowAnchor] = useState(() => Date.now());
-  const { from, to, dateStart, dateEnd, explicitStart, explicitEnd, isDefaultWindow, allHistory, invalidDates } = dateWindow(params, windowAnchor);
-  const effectiveHistoryFrom = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
-  const effectiveHistoryTo = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
+  const {
+    scope,
+    activePreset,
+    from,
+    to,
+    dateStart,
+    dateEnd,
+    explicitStart,
+    explicitEnd,
+    recentCutoffMs,
+    hasExplicitDates,
+    invalidDates,
+  } = win;
+  const endedEnabled = !invalidDates && (
+    scope === 'all'
+    || scope === 'custom'
+    || (scope === '48h' && (viewMode !== 'graph' || Boolean(search.trim()) || memberFilter !== 'all'))
+  );
   const history = useEndedTasks(
     agentId,
     memberFilter === 'all' ? '' : memberFilter,
     search,
-    !invalidDates && (historyOpen || viewMode === 'timeline' || Boolean(from || to || allHistory || search.trim()) || memberFilter !== 'all'),
-    effectiveHistoryFrom,
-    effectiveHistoryTo,
+    endedEnabled,
+    scope === 'all' ? undefined : dateStart,
+    scope === 'custom' ? dateEnd : undefined,
   );
   const agentTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -252,17 +235,20 @@ export default function V1AgentWorkPage() {
     return () => window.clearInterval(timer);
   }, [hasRunning]);
 
-  const applyDateStart = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
-  const applyDateEnd = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
-  const keepActiveInWindow = isDefaultWindow && !historyOpen;
+  const memberScopedTasks = useMemo(() => {
+    if (!hasSubLeads || memberFilter === 'all') return agentTasks;
+    return agentTasks.filter((task) => (
+      memberFilter === 'root' ? !task.lead_id : task.lead_id === memberFilter
+    ));
+  }, [agentTasks, hasSubLeads, memberFilter]);
+  const recentEnded48hCount = useMemo(
+    () => countRecentEnded48h(memberScopedTasks, recentCutoffMs),
+    [memberScopedTasks, recentCutoffMs],
+  );
   const filteredTasks = useMemo(() => {
     const kw = search.trim().toLowerCase();
-    return agentTasks.filter((task) => {
-      if (viewMode !== 'timeline' && !inDateWindow(task, applyDateStart, applyDateEnd, { keepActive: keepActiveInWindow })) return false;
-      if (hasSubLeads && memberFilter !== 'all') {
-        if (memberFilter === 'root' && task.lead_id) return false;
-        if (memberFilter !== 'root' && task.lead_id !== memberFilter) return false;
-      }
+    return memberScopedTasks.filter((task) => {
+      if (!inWorkScope(task, win)) return false;
       if (kw) {
         const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
         const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? '';
@@ -271,9 +257,9 @@ export default function V1AgentWorkPage() {
       }
       return true;
     });
-  }, [agentTasks, hasSubLeads, memberFilter, search, applyDateStart, applyDateEnd, keepActiveInWindow, viewMode]);
+  }, [memberScopedTasks, win, search]);
 
-  const filterKey = `${agentId}|${from}|${to}|${allHistory ? 'all' : 'default'}|${memberFilter}|${search.trim().toLowerCase()}`;
+  const filterKey = `${agentId}|${scope}|${from}|${to}|${memberFilter}|${search.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
     filterKey,
@@ -281,11 +267,17 @@ export default function V1AgentWorkPage() {
     viewMode === 'list',
     history.appendedIds,
   );
+  const graphTasks = useMemo(
+    () => (scope === 'open' ? withOpenCausalAncestors(visibleTasks, memberScopedTasks) : visibleTasks),
+    [scope, visibleTasks, memberScopedTasks],
+  );
   const complete = !listingError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
+  const hasSecondaryFilters = Boolean(search.trim());
+  const activeFilterCount = (hasSecondaryFilters ? 1 : 0) + (hasExplicitDates ? 1 : 0) + (hasSubLeads && memberFilter !== 'all' ? 1 : 0);
 
   const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
   const awake = visibleTasks.filter(task => !isSnoozed(task.id));
-  const hierarchy = useTaskHierarchy(history.enabled ? awake : awake.filter(task => taskGroup(task) !== 'history'), awake);
+  const hierarchy = useTaskHierarchy(awake, awake);
   // Partition into Pinned Threads, Active/Waiting, Recent Completed, and Snoozed.
   const groups = useMemo(() => {
     const result: Record<ReturnType<typeof taskGroup> | 'snoozedList', Task[]> = {
@@ -297,6 +289,12 @@ export default function V1AgentWorkPage() {
     return result;
   }, [hierarchy.roots, isSnoozed, snoozedTasks]);
 
+  function selectScope(preset: WorkScopePreset): void {
+    const next = new URLSearchParams(params);
+    applyWorkScopeParams(next, preset);
+    setParams(next, { replace: true });
+  }
+
   function updateParam(key: string, value: string | null, clearSearch = false): void {
     const next = new URLSearchParams(params);
     if (key === 'lead') {
@@ -305,8 +303,17 @@ export default function V1AgentWorkPage() {
       next.delete('thread');
       next.delete('tab');
     }
-    if (key === 'from' || key === 'to') next.delete('window');
-    if (clearSearch) next.delete('q');
+    if (key === 'from' || key === 'to') {
+      next.delete('window');
+      next.delete('history');
+    }
+    if (clearSearch) {
+      next.delete('q');
+      next.delete('from');
+      next.delete('to');
+      next.delete('window');
+      next.delete('history');
+    }
     if (!value || (key === 'lead' && value === 'all')) {
       next.delete(key);
     } else {
@@ -558,10 +565,22 @@ export default function V1AgentWorkPage() {
           data-slot="v1-work-toolbar"
           className="flex min-h-10 flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1.5"
         >
-          <ViewSwitch value={viewMode} onChange={view => updateParam('view',view)} />
-          <Sheet>
-            <SheetTrigger asChild><V1Button size="xs" variant="ghost"><SlidersHorizontal className="size-3.5" aria-hidden="true"/>{t('v1.dispatch.filterToggle')}</V1Button></SheetTrigger>
-            <SheetContent title={t('v1.dispatch.filterToggle')} className="sm:max-w-sm">
+          <ViewSwitch value={viewMode} onChange={view => updateParam('view', view)} />
+          <div className="ms-auto flex flex-wrap items-center gap-1.5">
+            <WorkScopeSwitch value={activePreset} onChange={selectScope} />
+            <Sheet>
+              <SheetTrigger asChild>
+                <V1Button size="xs" variant="ghost" aria-label={t('v1.dispatch.filterToggle')}>
+                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                  <span>{t('v1.dispatch.filterToggle')}</span>
+                  {activeFilterCount > 0 ? (
+                    <span aria-hidden="true" className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cta-bg)] px-1 font-mono text-[10px] leading-none text-[var(--cta-fg)] tabular-nums">
+                      {activeFilterCount}
+                    </span>
+                  ) : null}
+                </V1Button>
+              </SheetTrigger>
+              <SheetContent title={t('v1.dispatch.filterToggle')} className="sm:max-w-sm">
               <div className="flex flex-col gap-4">
             {/* Agent Member Filter — ONLY shown when `hasSubLeads` */}
             {hasSubLeads ? (
@@ -658,12 +677,13 @@ export default function V1AgentWorkPage() {
                 <ExternalLink className="size-3" aria-hidden="true" />
               </Link>
             ) : null}
-              <DateFields from={from} to={to} isDefaultWindow={isDefaultWindow} allHistory={allHistory} change={updateParam} />
+              <DateFields from={from} to={to} activePreset={activePreset} onSelectScope={selectScope} change={updateParam} />
               {viewMode === 'timeline' && <PhaseLegend />}
               <details className="text-xs"><summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary><HistoryEvidence key={agentId} projectId={agentId} /></details>
               </div>
             </SheetContent>
           </Sheet>
+          </div>
         </div>
 
         {/* Trigger.dev non-jumping live arrival pill */}
@@ -686,12 +706,20 @@ export default function V1AgentWorkPage() {
           <p role="alert" className="p-3 text-xs text-[var(--state-failed)]">{messageOf(history.query.error)}</p>
         ) : null}
         {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && complete && (search.trim() || memberFilter !== 'all') ? (
-            <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
+          : !visibleTasks.length && complete && scope === 'open' && !hasSecondaryFilters ? (
+            <WorkOpenEmptyState recentEndedCount={recentEnded48hCount} onViewRecent={() => selectScope('48h')} />
+          ) : !visibleTasks.length && complete && scope === '48h' && !hasSecondaryFilters ? (
+            <WorkRecentEmptyState onViewAll={() => selectScope('all')} />
+          ) : !visibleTasks.length && complete && (hasSecondaryFilters || hasExplicitDates) ? (
+            <div className="flex flex-wrap items-center gap-2 p-4 text-xs">
+              <p>{t('v1.w2.noMatches')}</p>
               <V1Button size="xs" onClick={() => updateParam('lead', 'all', true)}>{t('v1.dispatch.filterClear')}</V1Button>
+              {scope === 'open' ? (
+                <V1Button size="xs" variant="ghost" onClick={() => selectScope('all')}>{copy('empty.viewAll')}</V1Button>
+              ) : null}
             </div>
           ) : viewMode === 'graph' ? (
-            <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="agent" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => selectTask(id)} />
+            <DispatchGraph tasks={graphTasks} agentById={agentById} scope="agent" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => selectTask(id)} />
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel scope="agent" complete={complete} fromMs={explicitStart} toMs={explicitEnd}
             tasks={visibleTasks}
@@ -709,19 +737,14 @@ export default function V1AgentWorkPage() {
             {!visibleTasks.length && complete && <V1Empty title={t('v1.work.emptyTitle')} description={t('v1.work.emptyDesc')} />}
             {taskGroupOrder.map(group => {
               const items = groups[group];
-              if (!items.length && group !== 'history') return null;
-              const open = group !== 'history' || history.enabled;
+              if (!items.length) return null;
               const label = t({ attention: 'v1.w2.attention', active: 'v1.w2.active', pinned: 'v1.work.groupPinned', history: 'v1.w2.history' }[group]);
               return <section key={group} data-slot={`v1-work-${group}`} className="border-b border-[var(--border-subtle)]">
                 <div className="flex h-7 items-center gap-2 bg-[var(--surface-subtle)] px-4">
-                  {group === 'history' ? (
-                    <button type="button" aria-expanded={open} onClick={() => setHistoryOpen(!historyOpen)} className="inline-flex items-center gap-1 text-xs">
-                      {open ? <ChevronDown className="size-3"/> : <ChevronRight className="size-3"/>}{label}
-                    </button>
-                  ) : <V1SectionLabel>{label}</V1SectionLabel>}
-                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{group !== 'history' || items.length > 0 ? items.length : ''}</span>
+                  <V1SectionLabel>{label}</V1SectionLabel>
+                  <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">{items.length}</span>
                 </div>
-                {open && <div className="divide-y divide-[var(--border-subtle)]">{items.map(task => renderWorkRow(task, false))}</div>}
+                <div className="divide-y divide-[var(--border-subtle)]">{items.map(task => renderWorkRow(task, false))}</div>
               </section>;
             })}
             {history.enabled ? (

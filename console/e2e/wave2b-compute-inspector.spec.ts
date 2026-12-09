@@ -9,7 +9,8 @@ import { expect, test, type Page } from '@playwright/test';
 const widths = [[2560, 1440], [1920, 1080], [1440, 900], [390, 844]] as const;
 const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
 const bareId = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
-test.use({ channel: process.env.CI ? undefined : 'msedge' });
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 async function denseData(page: Page) {
   const names = ['平台工程', '移动端构建', '数据分析', '夜间验收', '文档维护', '客户端复核', '集成测试', '日常开发', '发布检查', '研究组', '值班账号'];
