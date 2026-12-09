@@ -57,6 +57,8 @@ Gemini 的模型目录和机器额度都使用原生只读子命令。模型查�
 
 机器读数也在适配器解析入口统一窗口名：Claude 的 `Current session` 是 `five_hour`，`Current week (all models)` 是 `seven_day`，按模型的周窗口是 `seven_day_<模型名小写>`；Codex 按 `windowDurationMins` 将 300、10080 分别记为 `five_hour`、`seven_day`，其余记为 `<分钟数>m`，非 `codex` 桶在前面加 `<limitId>_`。
 
+Codex 的托管登录和机器登录都通过 `app-server` 读取额度。窗口按原生回复中的时长识别，只有周窗口时只记周读数。POSIX 上结束查询后，Host 或节点短暂复查整组进程是否消失。到期仍能看到进程组或无权核实时，保留已读的窗口并报告清理问题。
+
 ## 4. “用量”页
 
 用量页按消耗、额度、胜任力和耗时诊断分标签。

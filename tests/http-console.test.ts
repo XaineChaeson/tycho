@@ -135,6 +135,29 @@ test('an answer goes through the ledger as console, and only the first one count
   assert.deepEqual(await json(again), { error: '问题已关闭' });
 });
 
+test('a late console answer returns a read-only conflict and the next open task still accepts its answer', async (t) => {
+  const { f, post } = await consoleApp(t);
+  const card = () => {
+    const task = f.queuedTask();
+    const id = f.ledger.openApproval(task.id, [{ question: '继续吗？' }], USER);
+    return { task, id };
+  };
+  const ended = card();
+  const waiting = card();
+  f.force("UPDATE task SET state = 'done' WHERE id = ?", ended.task.id);
+  const answer = (id: string) => post(`/api/approvals/${id}/answer`, { answers: ['继续'] });
+  const conflict = await answer(ended.id);
+  assert.equal(conflict.status, 409);
+  assert.match((await json(conflict)).error, /已结案.*只读/);
+  assert.equal(f.task(ended.task.id).state, 'done');
+  assert.equal(f.ledger.listApprovals(ended.task.id)[0]!.state, 'open');
+  assert.equal(f.count('input'), 0);
+  assert.equal(f.count('run'), 0);
+  assert.equal((await answer(waiting.id)).status, 200);
+  assert.equal(f.task(waiting.task.id).state, 'queued');
+  assert.equal(f.count('input'), 1);
+});
+
 test('force deletion releases its stop timer and reports an unconfirmed node stop', async (t) => {
   const diagnostics: string[] = [];
   const { f, send } = await consoleApp(t, {

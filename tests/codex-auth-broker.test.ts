@@ -226,6 +226,7 @@ test('Host quotaReader reads 5h and 7d windows for Codex OAuth accounts using st
   }, USER);
   assert.equal(keyAcc.signedIn, false);
 
+  let unconfirmed: string | undefined;
   const broker = createCodexAuthBroker({
     dataDir: f.dir,
     ledger: f.ledger,
@@ -236,6 +237,7 @@ test('Host quotaReader reads 5h and 7d windows for Codex OAuth accounts using st
       const auth = JSON.parse(readFileSync(join(env.CODEX_HOME!, 'auth.json'), 'utf8')) as { tokens: { refresh_token: string } };
       assert.equal(auth.tokens.refresh_token, '', 'quota read must run with refresh_token stripped');
       return {
+        unconfirmed,
         answer: JSON.stringify({
           id: 2,
           result: {
@@ -274,6 +276,10 @@ test('Host quotaReader reads 5h and 7d windows for Codex OAuth accounts using st
     windows.map((w) => ({ window: w.window, used: w.used })),
     [{ window: 'five_hour', used: 0.25 }, { window: 'seven_day', used: 0.6 }],
   );
+  unconfirmed = '无法确认读额度命令的进程树已经结束';
+  assert.deepEqual(await quota.read(oauthAcc), { ok: false, reason: unconfirmed });
+  assert.equal(quota.state(oauthAcc.id).failure, unconfirmed);
+  assert.deepEqual(f.ledger.loginState(oauthAcc.id).usage.map(w => w.used), [0.25, 0.6]);
 });
 
 test('Worker prepareCredential materializes isolated CODEX_HOME, forwards machine config without OS keyring override, and unsets CODEX_API_KEY', (t) => {

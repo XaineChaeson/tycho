@@ -62,7 +62,7 @@ import { artifactSubpathIsUsable, nameIsSafe } from './releases.ts';
 import { landingJson, parseLanding, type Landing } from './land.ts';
 import type { Account, Login, LoginConfig, Machine, MachineConfig, MachineLeftReason, MachineSource } from '../runner/snapshot.ts';
 import {
-  READY_HANDOFF_GRACE_MS,
+  isTerminalTaskState, READY_HANDOFF_GRACE_MS,
   type ExitKind,
   type RunState,
   type TaskState,
@@ -1049,7 +1049,7 @@ function settleInputDigest(exitCode: number | null, receipt: Receipt | null, opt
   }));
 }
 
-type AnswerResult = { status: 'accepted'; input_id?: string } | { status: 'closed' };
+type AnswerResult = { status: 'accepted'; input_id?: string } | { status: 'closed'; reason?: string };
 
 // Per channel, who may answer a question.
 export type Whitelist = Record<string, string[]>;
@@ -8299,8 +8299,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const questions = JSON.parse(approval.questions_json) as Question[];
-        const complete =
-          Array.isArray(answers) &&
+        const complete = Array.isArray(answers) &&
           answers.length === questions.length &&
           answers.every((answer) => answer != null && String(answer).trim() !== '');
         const answerOrigin: EventOrigin = opts?.answerOrigin ?? (isRouterDecidingWorker ? 'internal' : 'owner');
@@ -8410,6 +8409,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
 
         const task = loadTask(approval.task_id);
+        if (isTerminalTaskState(task.state)) return { status: 'closed', reason: '任务已结案，这张问题卡只读' };
         if (opts?.expectedRevision === undefined) {
           if (approval.state !== 'open' || approval.task_revision !== task.revision) return { status: 'closed' };
         } else if (opts.expectedRevision !== task.revision) {

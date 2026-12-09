@@ -8,6 +8,7 @@
 //     and the processes carrying the round's marker. On Windows that means WMI, which can
 //     be refused; then the answer is "unknown", never "nothing is there".
 import { execFile } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { isAlive, processStartLater } from '../service/lock.ts';
 import { carries, procTable, psTable } from '../service/processes.ts';
@@ -140,7 +141,15 @@ export async function stopProbeTree(root: number, platform: NodeJS.Platform, pro
   try {
     if (platform !== 'win32') {
       await processes.endGroup(root, 'KILL');
-      return processes.groupAlive?.(root) === false;
+      // Signal delivery and child reaping are asynchronous. Only ESRCH confirms that
+      // the whole group is gone, even if the leader's close event has already fired.
+      const deadline = performance.now() + 2_000;
+      let alive = processes.groupAlive?.(root);
+      while (alive === true && performance.now() < deadline) {
+        await sleep(50);
+        alive = processes.groupAlive?.(root);
+      }
+      return alive === false;
     }
     const before = await processes.descendants(root);
     await processes.endTree(root, 'KILL');

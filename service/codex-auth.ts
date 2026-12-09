@@ -351,7 +351,7 @@ export function createCodexAuthBroker(options: CodexAuthBrokerOptions) {
           reading.windows.map((w) => ({ window: w.window, used: w.used, resetsAt: w.resets_at })),
           leased.ref,
         );
-        return { ok: true };
+        return answer.unconfirmed ? { ok: false, reason: answer.unconfirmed } : { ok: true };
       } finally {
         await removeWorkDir(dir);
       }
