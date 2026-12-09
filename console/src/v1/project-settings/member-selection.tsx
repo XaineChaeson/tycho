@@ -1,6 +1,7 @@
 // An allowance belongs to the exact login, even if the group's online representative changes.
 import { useI18n } from '@/lib/i18n';
 import { accountMembers, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { humanizeDisplayPath } from '../primitives';
 
 export function MemberSelection({ accounts, selected, disabled, onChange }: {
   accounts: readonly ResolvedLogicalAccount[];
@@ -14,12 +15,12 @@ export function MemberSelection({ accounts, selected, disabled, onChange }: {
       const members = accountMembers(account);
       const count = members.filter(m => selected.includes(m.id)).length;
       return <details key={account.key} className="py-2 text-xs">
-        <summary className="cursor-pointer"><span>{account.name}</span> <span className="ml-2 tabular-nums text-[var(--fg-secondary)]">{count}/{members.length}</span></summary>
+        <summary className="cursor-pointer"><span>{humanizeDisplayPath(account.name)}</span> <span className="ml-2 tabular-nums text-[var(--fg-secondary)]">{count}/{members.length}</span></summary>
         <fieldset className="mt-2 flex flex-wrap gap-2"><legend className="sr-only">{t('w3b.agent.members')}</legend>
           {members.map(member => <label key={member.id} className="inline-flex items-center gap-2 rounded border border-[var(--border-subtle)] px-2.5 py-1.5">
             <input type="checkbox" checked={selected.includes(member.id)} disabled={disabled}
               onChange={e => onChange(e.target.checked ? [...selected, member.id] : selected.filter(id => id !== member.id))}/>
-            {member.name}
+            {humanizeDisplayPath(member.name)}
           </label>)}
         </fieldset>
       </details>;

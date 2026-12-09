@@ -33,7 +33,7 @@ export function InboxOperationDetail({ item, onDecided, historical = false }: { 
     },
   });
 
-  return <article className="inbox-detail-body grid grid-cols-[minmax(0,1fr)] gap-4 text-sm">
+  return <article className="inbox-detail-body flex flex-col gap-4 text-sm">
     <header>
       <p className="text-xs text-[var(--fg-secondary)]">{t(join ? 'w3.join' : 'w3.proposal')}</p>
       <h2 className="mt-2 text-lg font-semibold">{operationTitle(item)}</h2>
@@ -48,13 +48,13 @@ export function InboxOperationDetail({ item, onDecided, historical = false }: { 
     {decision.error && <p role="alert">{decision.error.message}</p>}
     {recoveryReadError && <p role="alert">{recoveryReadError.message}</p>}
     {recoveryLocked ? <p role="status">{t('v1b3.compute.recoveryLockedNote')}</p> : null}
-    {!historical && <div className="flex gap-2">
+    {!historical && <footer data-slot="inspector-actions" className="inbox-sticky-actions">
       {(['approve', 'reject'] as const).map(action =>
         <V1Button key={action} size="sm" variant={action === 'approve' ? 'primary' : 'secondary'}
           disabled={decision.isPending || Boolean(recoveryLocked) || (join && (!state.isSuccess || !machines.isSuccess))}
           onClick={() => decision.mutate(action, { onSuccess: onDecided })}>
           {t(action === 'reject' ? 'mach.join.reject' : join ? 'v1b3.compute.joinsApprove' : 'v1b3.compute.proposalsApprove')}
         </V1Button>)}
-    </div>}
+    </footer>}
   </article>;
 }

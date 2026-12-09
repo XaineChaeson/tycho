@@ -171,3 +171,40 @@ test('missing or failed health evidence does not turn into a success claim', asy
   await user.click(screen.getByText('机器与执行器版本',{selector:'summary'}));
   expect(screen.getAllByText('等待机器汇报').length).toBeGreaterThan(0);
 });
+
+test('setting list allows multiple expanded rows simultaneously and preserves dirty draft markers when collapsed', async () => {
+  const items = [
+    { key: 'run.timeoutMs', title: '单轮超时', value: 90000, default: 60000, type: 'duration', unit: 'minutes', group: '执行' },
+    { key: 'dispatch.maxRunsPerMachine', title: '单机并行上限', value: 4, default: 4, type: 'integer', group: '执行' },
+  ];
+  const { user } = open('#/system/settings', call => {
+    if (call.path === '/api/settings') return { settings: items };
+    if (call.path === '/api/accounts') return { accounts: [], logical_accounts: [], tier_forms: {} };
+    if (call.path === '/api/machines') return { machines: [] };
+    return undefined;
+  });
+
+  const firstToggle = await screen.findByRole('button', { name: /编辑.*单轮超时/ });
+  const secondToggle = screen.getByRole('button', { name: /编辑.*单机并行上限/ });
+  await user.click(firstToggle);
+  const timeoutField = screen.getByRole('spinbutton', { name: '单轮超时' });
+  await user.clear(timeoutField);
+  await user.type(timeoutField, '3');
+
+  const firstRow = firstToggle.closest<HTMLElement>('[data-setting-row="run.timeoutMs"]')!;
+  expect(firstRow).toHaveAttribute('data-dirty', 'true');
+
+  // Opening a second setting must keep the first open and retain its dirty marker.
+  await user.click(secondToggle);
+  expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+  expect(secondToggle).toHaveAttribute('aria-expanded', 'true');
+  expect(firstRow).toHaveAttribute('data-dirty', 'true');
+
+  // Collapsing the first row keeps its dirty marker, dot, badge, and draft value visible.
+  await user.click(firstToggle);
+  expect(firstToggle).toHaveAttribute('aria-expanded', 'false');
+  expect(firstRow).toHaveAttribute('data-dirty', 'true');
+  expect(firstRow.querySelector('[data-slot="setting-dirty-dot"]')).not.toBeNull();
+  expect(within(firstRow).getByText('未保存')).toBeVisible();
+  expect(within(firstRow).getByText(/3/)).toBeVisible();
+});

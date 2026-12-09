@@ -103,3 +103,87 @@ test('force delete discloses impact before choosing interruption and requires th
   await user.click(commit);
   await waitFor(()=>expect(calls).toContainEqual({path:'/api/projects/a',method:'DELETE',body:{confirm_name:'研究员',force:true}}));
 });
+
+test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID machine IDs with readable hostnames', async () => {
+  const ulidMachine = '01M99MAC000000000000000001';
+  const ulidLogin = '01M99LOG000000000000000001';
+  const { user } = open('#/agents/a/settings', call => {
+    if (call.path === '/api/projects') {
+      return {
+        projects: [{
+          id: 'a',
+          name: '研究员',
+          logins: [],
+          login_mode: 'all',
+          sources: [{ id: 's', kind: 'repo', url: 'https://github.com/example/quant' }],
+          machines: [],
+          grants: [],
+          spawn_machines: false,
+          dispatch_config_version: 'r',
+          moving: 0,
+          waiting: 0,
+        }],
+      };
+    }
+    if (call.path === '/api/accounts') return { accounts: [], dispatch_slots: slots };
+    if (call.path === '/api/machines') {
+      return {
+        machines: [{
+          uid: 'uid-ulid',
+          id: ulidMachine,
+          host: 'workstation-mac.local',
+          note: null,
+          pool_id: null,
+          node: { connected: true, ephemeral: false },
+          logins: [{
+            id: ulidLogin,
+            executor: 'codex',
+            name: '主机 Codex',
+            configured: true,
+            can_route: true,
+            signed_in: true,
+            tiers: {},
+            status: { usage: [], active_runs: 0 },
+          }],
+        }],
+        pools: [],
+        invites: [],
+      };
+    }
+    if (call.path.includes('/leads')) {
+      return {
+        leads: [{
+          id: 'lead-a',
+          name: '研究分管',
+          charter: '负责研究',
+          state: 'active',
+          wiki_prefixes: [],
+          placement_mode: 'host',
+          placement_machines: [],
+          offline_policy: 'queue',
+          grants_override: null,
+          active_tasks: 0,
+        }],
+      };
+    }
+    if (call.path.endsWith('/groups')) return { bindings: [], discovered: [], projects: [] };
+    if (call.path.endsWith('/triggers')) return { triggers: [], recent: [] };
+    return undefined;
+  });
+
+  expect(await screen.findByText('workstation-mac.local')).toBeVisible();
+  expect(document.body.textContent).not.toContain(ulidMachine);
+
+  await user.click(await screen.findByRole('button', { name: '编辑研究分管' }));
+  const sheet = await screen.findByRole('dialog', { name: '编辑分管负责人' });
+  expect(sheet).toHaveAttribute('data-slot', 'sheet');
+  expect(document.querySelector('dialog.v1-dialog[open]')).toBeNull();
+  await user.click(within(sheet).getByText('托管、权限与派发'));
+  expect(within(sheet).getByRole('option', { name: 'workstation-mac.local' })).toBeInTheDocument();
+  expect(within(sheet).getByRole('option', { name: 'workstation-mac.local · 主机 Codex' })).toBeInTheDocument();
+  expect(sheet.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+
+  fireEvent.change(within(sheet).getByLabelText('分管名称'), { target: { value: '改名草稿' } });
+  expect(sheet).toHaveAttribute('data-dirty', 'true');
+  expect(within(sheet).getByRole('button', { name: '保存' })).toBeEnabled();
+});

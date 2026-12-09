@@ -7,7 +7,7 @@ import { messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { settingsQuery } from '@/lib/queries';
 import { settingOwner } from '@/lib/setting-destination';
-import { V1Button } from '../primitives';
+import { humanizeDisplayPath, V1Button } from '../primitives';
 import { AdmitForm } from './admission';
 import { DeviceManager } from './device-manager';
 import { SettingList } from './setting-list';
@@ -33,7 +33,7 @@ export function SystemSecurityTab() {
     <details key={marked} open={Boolean(marked && settingOwner(marked) === 'security')} className="border-t border-border pt-4">
       <summary className="cursor-pointer text-sm font-semibold">{t('systemSections.loginPolicy')}</summary>
       <PassphraseSetup />
-      {error && <p role="alert">{messageOf(error)}</p>}
+      {error && <p role="alert">{humanizeDisplayPath(messageOf(error))}</p>}
       {data && <SettingList settings={data.settings.filter(item => settingOwner(item.key) === 'security')}
         groupOf={() => t('w3b.system.sessionPolicy')} />}
     </details>
