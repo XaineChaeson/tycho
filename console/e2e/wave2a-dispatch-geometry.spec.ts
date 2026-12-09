@@ -697,9 +697,9 @@ test.afterAll(async () => {
 });
 
 test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发图纵向居中、48h 冷历史隔离与批次折叠展开', async ({ browser }) => {
-  const cases: { width: number; height: number; scheme: 'light' | 'dark'; shot?: string; checkExpand?: boolean; checkSwimlanes?: boolean }[] = [
-    { width: 2560, height: 1440, scheme: 'light', shot: '2560-dispatch-classic-centered.png' },
-    { width: 1920, height: 1080, scheme: 'light', shot: '1920-dispatch-classic-centered.png', checkExpand: true, checkSwimlanes: true },
+  const cases: { width: number; height: number; scheme: 'light' | 'dark'; shot?: string; checkExpand?: boolean; swimlanesShot?: string }[] = [
+    { width: 2560, height: 1440, scheme: 'light', shot: '2560-dispatch-classic-centered.png', swimlanesShot: '2560-swimlanes-classic-after.png' },
+    { width: 1920, height: 1080, scheme: 'light', shot: '1920-dispatch-classic-centered.png', checkExpand: true, swimlanesShot: '1920-swimlanes-classic-after.png' },
     { width: 1920, height: 1080, scheme: 'dark', shot: '1920-dark-dispatch-classic-centered.png' },
     { width: 1440, height: 900, scheme: 'light' },
     { width: 1440, height: 900, scheme: 'dark' },
@@ -780,30 +780,69 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
         await expect(graph.getByText(/PR #201/)).toHaveCount(0);
       }
 
-      if (c.checkSwimlanes) {
+      if (c.swimlanesShot) {
         await page.getByRole('tab', { name: '泳道时间线' }).click();
         const timeline = page.locator('[data-slot="v1-timeline-panel"]');
         await expect(timeline).toBeVisible();
         // G11: zero floating Load More on swimlanes.
         await expect(page.getByRole('button', { name: '加载更多' })).toHaveCount(0);
-        // Verify sticky label column uses --lane-label-w and fixed --lane-h rhythm + honest aria-pressed.
+        // Verify sticky label column, classic hierarchical indentation, colored brackets, gridlines, causality leads & honest aria-pressed.
         const pressedCount = await timeline.locator('header [role="group"] button[aria-pressed="true"]').count();
         expect(pressedCount).toBe(1);
         const laneMetrics = await timeline.evaluate((el) => {
           const rows = [...el.querySelectorAll<HTMLElement>('.execution-lane-row')];
           const firstLabel = rows[0]?.querySelector<HTMLElement>('.lane-label');
           const labelStyle = firstLabel ? getComputedStyle(firstLabel) : null;
+          const rootRow = rows.find((r) => r.dataset.depth === '0');
+          const childRow = rows.find((r) => Number(r.dataset.depth ?? 0) > 0);
+          const rootPad = rootRow ? parseFloat(getComputedStyle(rootRow.querySelector<HTMLElement>('.lane-label')!).paddingLeft) : 0;
+          const childPad = childRow ? parseFloat(getComputedStyle(childRow.querySelector<HTMLElement>('.lane-label')!).paddingLeft) : 0;
+
+          // Verify zero overlap between parent colored bracket and execution bars on any lane.
+          const bracketOverlaps: string[] = [];
+          for (const row of rows) {
+            const bracket = row.querySelector<HTMLElement>('.trace-bracket');
+            const bar = row.querySelector<HTMLElement>('.execution-round-btn');
+            if (bracket && bar) {
+              const br = bracket.getBoundingClientRect();
+              const ba = bar.getBoundingClientRect();
+              if (br.bottom > ba.top + 0.5) {
+                bracketOverlaps.push(`${row.dataset.laneId}: bracket.bottom=${br.bottom.toFixed(1)} > bar.top=${ba.top.toFixed(1)}`);
+              }
+            }
+          }
+
           return {
             rowCount: rows.length,
             minHeight: rows[0]?.getBoundingClientRect().height ?? 0,
             sticky: labelStyle?.position,
+            rootPad,
+            childPad,
+            bracketCount: el.querySelectorAll('.trace-bracket').length,
+            leadCount: el.querySelectorAll('[data-lane-lead]').length,
+            gridlineCount: el.querySelectorAll('.lane-gridline').length,
+            bracketOverlaps,
           };
         });
         expect(laneMetrics.rowCount).toBeGreaterThan(5);
-        expect(laneMetrics.minHeight).toBeGreaterThanOrEqual(43.5);
+        expect(laneMetrics.minHeight).toBeGreaterThanOrEqual(51);
         expect(laneMetrics.sticky).toBe('sticky');
-        await assertZeroBareUlids(page, '1920 swimlanes');
-        await captureShot(page, '1920-swimlanes-after.png');
+        expect(laneMetrics.childPad, '泳道子任务必须相对父任务向右层级缩进').toBeGreaterThan(laneMetrics.rootPad + 8);
+        expect(laneMetrics.bracketCount, '泳道图必须渲染父任务彩色跨度括号').toBeGreaterThan(0);
+        expect(laneMetrics.leadCount, '泳道子任务必须渲染父子因果虚线引导').toBeGreaterThan(0);
+        expect(laneMetrics.gridlineCount, '泳道图必须渲染贯通纵向时间网格线').toBeGreaterThanOrEqual(2);
+        expect(laneMetrics.bracketOverlaps, '彩色跨度括号严禁与执行条相交').toEqual([]);
+
+        // Verify hover causal lineage highlighting on a child row dims unrelated rows and illuminates parent.
+        const firstChild = timeline.locator('.execution-lane-row[data-depth="1"]').first();
+        await firstChild.hover();
+        await expect(timeline.locator('.execution-lane-row[data-related]').first()).toBeVisible();
+        await expect(timeline.locator('.execution-lane-row[data-muted]').first()).toBeVisible();
+        await page.mouse.move(0, 0);
+        await expect(timeline.locator('.execution-lane-row[data-muted]')).toHaveCount(0);
+
+        await assertZeroBareUlids(page, `${c.width} swimlanes`);
+        await captureShot(page, c.swimlanesShot);
       }
 
       expect(errors, `${c.width}x${c.height} ${c.scheme} console/page errors`).toEqual([]);

@@ -279,4 +279,55 @@ describe('V1TimelinePanel aria-pressed honesty', () => {
     await user.click(screen.getByRole('button', { name: '近 6h' }));
     expect(screen.getByText('三小时前执行的任务')).toBeInTheDocument();
   });
+
+  it('renders classic hierarchical swimlanes with tree indentation, causality lead-in, shared gridlines and hover lineage highlight', async () => {
+    const user = userEvent.setup();
+    const now = Date.now();
+    const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString();
+    const parent = task('parent-lane', '主构建任务', {
+      state: 'done',
+      run_spans: [{ id: 'rp', created_at: at(40), started_at: at(39), ended_at: at(25), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+    const child = task('child-lane', '子验收任务', {
+      parent_id: 'parent-lane',
+      state: 'done',
+      run_spans: [{ id: 'rc', created_at: at(24), started_at: at(23), ended_at: at(12), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+    const unrelated = task('other-lane', '无关巡检任务', {
+      state: 'done',
+      run_spans: [{ id: 'ro', created_at: at(30), started_at: at(29), ended_at: at(20), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+
+    const { container } = render(
+      <I18nProvider initialLocale="zh-CN">
+        <V1TimelinePanel
+          tasks={[parent, unrelated, child]}
+          agentById={new Map()}
+          scope="agent"
+          selectedTaskId={null}
+          onSelectTask={() => {}}
+          complete
+        />
+      </I18nProvider>,
+    );
+
+    // Child is grouped directly below parent with depth=1, tree branch glyph, and causality lead-in.
+    const rows = [...container.querySelectorAll<HTMLElement>('.execution-lane-row')];
+    expect(rows.map(r => [r.dataset.laneId, r.dataset.depth])).toEqual([
+      ['parent-lane', '0'],
+      ['child-lane', '1'],
+      ['other-lane', '0'],
+    ]);
+    expect(container.querySelector('[data-lane-lead="child-lane"]')).not.toBeNull();
+    expect(container.querySelectorAll('.lane-gridline').length).toBeGreaterThanOrEqual(2);
+    // Accessible button name still starts with the task title despite visual prefix badges.
+    expect(screen.getByRole('button', { name: /^主构建任务/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^子验收任务/ })).toBeInTheDocument();
+
+    // Hovering child highlights its parent + self and dims unrelated lane.
+    await user.hover(rows[1]!);
+    expect(rows[0]!.dataset.related).toBe('true');
+    expect(rows[1]!.dataset.related).toBe('true');
+    expect(rows[2]!.dataset.muted).toBe('true');
+  });
 });

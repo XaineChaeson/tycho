@@ -15,7 +15,7 @@ Choose the dispatch graph, then select the build task. Each root and multi-child
 
 ## Compare wait and execution
 
-Switch to the swimlane timeline. A colored bracket spans a branch from its first to its last event. Solid bars mark actual runs; a gap can contain waiting. Compare two rows at the same horizontal position to see overlap. Select a run segment to open that specific attempt.
+Switch to the swimlane timeline. Parent and child tasks nest hierarchically in chronological waterfall order across shared dashed gridlines and a live `NOW` cursor. Colored brackets span each parent branch from its first to its last event, child rows show dashed causality lead-ins, accent-capped bars mark actual runs with start times, and dashed segments mark queued waiting. Hover any lane to highlight its full causal lineage, and select a run segment to open that specific attempt.
 
 <span id="step-report"></span>
 
