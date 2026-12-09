@@ -1,0 +1,465 @@
+{
+  "baseline": "e6f722d5",
+  "pages": [
+    {
+      "from": "index.html",
+      "to": "zh/",
+      "fragments": {
+        "accounts": "legacy/docs/accounts-and-nodes.html#二两类账号集中托管-vs-单机本地",
+        "deep-specs": "legacy/docs/architecture.html#核心心智模型",
+        "evolution": "zh/reference/wiki/",
+        "fleet": "legacy/docs/accounts-and-nodes.html#一接入执行机器nodes"
+      }
+    },
+    {
+      "from": "docs/accounts-and-nodes.html",
+      "to": "legacy/docs/accounts-and-nodes.html",
+      "fragments": {
+        "一接入执行机器nodes": "legacy/docs/accounts-and-nodes.html#一接入执行机器nodes",
+        "三算力档位": "legacy/docs/accounts-and-nodes.html#三算力档位",
+        "二两类账号集中托管-vs-单机本地": "legacy/docs/accounts-and-nodes.html#二两类账号集中托管-vs-单机本地",
+        "仓库取源": "legacy/docs/accounts-and-nodes.html#仓库取源",
+        "四派发策略剩余额度与自动容错": "legacy/docs/accounts-and-nodes.html#四派发策略剩余额度与自动容错",
+        "外部执行隔离与机器信任配置": "legacy/docs/accounts-and-nodes.html#外部执行隔离与机器信任配置",
+        "支持的原生执行器": "legacy/docs/accounts-and-nodes.html#支持的原生执行器",
+        "算力池休眠唤醒引擎与提供方绑定账本-v68": "legacy/docs/accounts-and-nodes.html#算力池休眠唤醒引擎与提供方绑定账本-v68"
+      }
+    },
+    {
+      "from": "docs/architecture.html",
+      "to": "legacy/docs/architecture.html",
+      "fragments": {
+        "一项任务怎样通过验收": "legacy/docs/architecture.html#一项任务怎样通过验收",
+        "上游瞬态断连怎么办": "legacy/docs/architecture.html#上游瞬态断连怎么办",
+        "为什么采用账本优先": "legacy/docs/architecture.html#为什么采用账本优先",
+        "事件受理暂停代次与双硬熔断": "legacy/docs/architecture.html#事件受理暂停代次与双硬熔断",
+        "原生执行器能力契约adapters": "legacy/docs/architecture.html#原生执行器能力契约adapters",
+        "后端代码的维护入口": "legacy/docs/architecture.html#后端代码的维护入口",
+        "安全模型与信任边界": "legacy/docs/architecture.html#安全模型与信任边界",
+        "控制台怎么保持新": "legacy/docs/architecture.html#控制台怎么保持新",
+        "数据目录与文件布局": "legacy/docs/architecture.html#数据目录与文件布局",
+        "核心心智模型": "legacy/docs/architecture.html#核心心智模型",
+        "跨项目通讯messageproject": "legacy/docs/architecture.html#跨项目通讯messageproject"
+      }
+    },
+    {
+      "from": "docs/changelog.html",
+      "to": "zh/notes/releases/",
+      "fragments": {
+        "021-2026-11-26": "legacy/docs/changelog.html#021-2026-11-26",
+        "0212-2026-11-27": "legacy/docs/changelog.html#0212-2026-11-27",
+        "0223-2026-11-29": "legacy/docs/changelog.html#0223-2026-11-29",
+        "0227-2026-11-29": "legacy/docs/changelog.html#0227-2026-11-29",
+        "0228-2026-11-30": "legacy/docs/changelog.html#0228-2026-11-30",
+        "0229-2026-11-30": "legacy/docs/changelog.html#0229-2026-11-30",
+        "0230-2026-11-30": "legacy/docs/changelog.html#0230-2026-11-30",
+        "0231-2026-11-30": "legacy/docs/changelog.html#0231-2026-11-30",
+        "0262-2026-12-03": "legacy/docs/changelog.html#0262-2026-12-03",
+        "100-2026-12-08": "legacy/docs/changelog.html#100-2026-12-08",
+        "101-2026-12-09": "legacy/docs/changelog.html#101-2026-12-09",
+        "110-2026-12-09": "legacy/docs/changelog.html#110-2026-12-09",
+        "120-2026-12-09": "legacy/docs/changelog.html#120-2026-12-09",
+        "console": "legacy/docs/changelog.html#console",
+        "console-and-test-maintenance": "legacy/docs/changelog.html#console-and-test-maintenance",
+        "console-v100-default-workbench-wave-3b-pool-controls-legacy-shell-retirement": "legacy/docs/changelog.html#console-v100-default-workbench-wave-3b-pool-controls-legacy-shell-retirement",
+        "context-and-wiki-migration-ledger-63-64": "legacy/docs/changelog.html#context-and-wiki-migration-ledger-63-64",
+        "earlier-changes-through-v0267": "legacy/docs/changelog.html#earlier-changes-through-v0267",
+        "highlights-burn-rate-load-balancing-verified-multi-account-slots-tycho-self-configuration-engine-parameter-ui-redesign-ledger-53-zero-migration": "legacy/docs/changelog.html#highlights-burn-rate-load-balancing-verified-multi-account-slots-tycho-self-configuration-engine-parameter-ui-redesign-ledger-53-zero-migration",
+        "highlights-host-one-click-safe-upgrade-project-ordering-drag-reorder-instant-force-delete-multi-account-quota-separation-ledger-53": "legacy/docs/changelog.html#highlights-host-one-click-safe-upgrade-project-ordering-drag-reorder-instant-force-delete-multi-account-quota-separation-ledger-53",
+        "highlights-initial-public-release": "legacy/docs/changelog.html#highlights-initial-public-release",
+        "highlights-intra-project-task-contracts-retired-ledger-62-63": "legacy/docs/changelog.html#highlights-intra-project-task-contracts-retired-ledger-62-63",
+        "highlights-legacy-desktop-client-seamless-upgrade-bridge-via-host-apidesktoplatest": "legacy/docs/changelog.html#highlights-legacy-desktop-client-seamless-upgrade-bridge-via-host-apidesktoplatest",
+        "highlights-milestone-4-layer-knowledge-github-domain-llm-wiki-zero-config-mcp-remaining-quota-telemetry-ledger-52": "legacy/docs/changelog.html#highlights-milestone-4-layer-knowledge-github-domain-llm-wiki-zero-config-mcp-remaining-quota-telemetry-ledger-52",
+        "highlights-milestone-route-aware-priority-slots-dynamic-discovery-desktop-self-updater": "legacy/docs/changelog.html#highlights-milestone-route-aware-priority-slots-dynamic-discovery-desktop-self-updater",
+        "highlights-single-track-git-markdown-wiki-four-unified-wiki-tools-ledger-60-61": "legacy/docs/changelog.html#highlights-single-track-git-markdown-wiki-four-unified-wiki-tools-ledger-60-61",
+        "highlights-unified-version-update-center-single-mainline-release-pipeline-ledger-53-zero-migration": "legacy/docs/changelog.html#highlights-unified-version-update-center-single-mainline-release-pipeline-ledger-53-zero-migration",
+        "highlights-usage-page-white-screen-fix-full-page-audit-account-level-quota-grouping": "legacy/docs/changelog.html#highlights-usage-page-white-screen-fix-full-page-audit-account-level-quota-grouping",
+        "maintenance-and-deployment": "legacy/docs/changelog.html#maintenance-and-deployment",
+        "performance-and-storage": "legacy/docs/changelog.html#performance-and-storage",
+        "projects-wiki-and-skills": "legacy/docs/changelog.html#projects-wiki-and-skills",
+        "security-and-reliability": "legacy/docs/changelog.html#security-and-reliability",
+        "unreleased": "legacy/docs/changelog.html#unreleased",
+        "upgrades-and-mcp": "legacy/docs/changelog.html#upgrades-and-mcp",
+        "wave-2e-kernel-integration-release-proof-ledger-66-67": "legacy/docs/changelog.html#wave-2e-kernel-integration-release-proof-ledger-66-67",
+        "wiki-direct-write-ledger-65-66": "legacy/docs/changelog.html#wiki-direct-write-ledger-65-66"
+      }
+    },
+    {
+      "from": "docs/channels-and-triggers.html",
+      "to": "legacy/docs/channels-and-triggers.html",
+      "fragments": {
+        "1-企业微信机器人官方长连接零公网回调": "legacy/docs/channels-and-triggers.html#1-企业微信机器人官方长连接零公网回调",
+        "1-定时触发器cron-间隔-一次性": "legacy/docs/channels-and-triggers.html#1-定时触发器cron-间隔-一次性",
+        "2-个人微信ilink-协议零依赖扫码接入": "legacy/docs/channels-and-triggers.html#2-个人微信ilink-协议零依赖扫码接入",
+        "2-内部生命周期事件触发器事务级原子触发": "legacy/docs/channels-and-triggers.html#2-内部生命周期事件触发器事务级原子触发",
+        "3-外部签名入站来源inbound-webhooks": "legacy/docs/channels-and-triggers.html#3-外部签名入站来源inbound-webhooks",
+        "3-飞书群聊桥接-任意自定义-imslack-discord-telegram-钉钉": "legacy/docs/channels-and-triggers.html#3-飞书群聊桥接-任意自定义-imslack-discord-telegram-钉钉",
+        "4-通知分级免打扰与多渠道可靠送达": "legacy/docs/channels-and-triggers.html#4-通知分级免打扰与多渠道可靠送达",
+        "一开箱即用的-im-通道": "legacy/docs/channels-and-triggers.html#一开箱即用的-im-通道",
+        "二插件级事件与触发器引擎": "legacy/docs/channels-and-triggers.html#二插件级事件与触发器引擎"
+      }
+    },
+    {
+      "from": "docs/cli.html",
+      "to": "zh/reference/cli/",
+      "fragments": {
+        "主命令tycho-help": "legacy/docs/cli.html#主命令tycho-help",
+        "执行节点子命令tycho-node-help": "legacy/docs/cli.html#执行节点子命令tycho-node-help",
+        "环境变量": "legacy/docs/cli.html#环境变量",
+        "退出码约定": "legacy/docs/cli.html#退出码约定"
+      }
+    },
+    {
+      "from": "docs/clients.html",
+      "to": "legacy/docs/clients.html",
+      "fragments": {
+        "androidchrome-edge": "legacy/docs/clients.html#androidchrome-edge",
+        "ios-ipadossafari": "legacy/docs/clients.html#ios-ipadossafari",
+        "linux": "legacy/docs/clients.html#linux",
+        "macos": "legacy/docs/clients.html#macos",
+        "windows": "legacy/docs/clients.html#windows",
+        "平台支持矩阵与直接下载": "legacy/docs/clients.html#平台支持矩阵与直接下载",
+        "桌面端安装说明": "legacy/docs/clients.html#桌面端安装说明",
+        "移动端ios-android安装为桌面应用pwa": "legacy/docs/clients.html#移动端ios-android安装为桌面应用pwa",
+        "维护者统一主线发布按需编译桌面外壳": "legacy/docs/clients.html#维护者统一主线发布按需编译桌面外壳"
+      }
+    },
+    {
+      "from": "docs/contributing.html",
+      "to": "en/about/contributing/",
+      "fragments": {
+        "guidelines": "legacy/docs/contributing.html#guidelines",
+        "keep-the-website-and-readme-in-sync": "legacy/docs/contributing.html#keep-the-website-and-readme-in-sync",
+        "local-development-setup": "legacy/docs/contributing.html#local-development-setup",
+        "prerequisites": "legacy/docs/contributing.html#prerequisites",
+        "repository-map": "legacy/docs/contributing.html#repository-map",
+        "verification-checklist-before-opening-a-pr": "legacy/docs/contributing.html#verification-checklist-before-opening-a-pr"
+      }
+    },
+    {
+      "from": "docs/executor-updaters.html",
+      "to": "legacy/docs/executor-updaters.html",
+      "fragments": {
+        "fields": "legacy/docs/executor-updaters.html#fields",
+        "how-built-in-auto-detection-works": "legacy/docs/executor-updaters.html#how-built-in-auto-detection-works",
+        "machine-local-overrides-tychoexecutor-updatersjson": "legacy/docs/executor-updaters.html#machine-local-overrides-tychoexecutor-updatersjson",
+        "zero-cache-leakage-hygiene": "legacy/docs/executor-updaters.html#zero-cache-leakage-hygiene"
+      }
+    },
+    {
+      "from": "docs/extensibility.html",
+      "to": "legacy/docs/extensibility.html",
+      "fragments": {
+        "1-drop-in-json-主题包tychodatathemesjson": "legacy/docs/extensibility.html#1-drop-in-json-主题包tychodatathemesjson",
+        "1-发送签名事件post-inboundsourceid": "legacy/docs/extensibility.html#1-发送签名事件post-inboundsourceid",
+        "2-回读总控发布的公开答复get-inboundsourceidresultfireid": "legacy/docs/extensibility.html#2-回读总控发布的公开答复get-inboundsourceidresultfireid",
+        "2-标准-skillmd-技能包自动全网同步": "legacy/docs/extensibility.html#2-标准-skillmd-技能包自动全网同步",
+        "一接入任意自定义-im双向签名入站-原话题回读协议": "legacy/docs/extensibility.html#一接入任意自定义-im双向签名入站-原话题回读协议",
+        "三即插即用本机额度探针插件quota-probe-plugins": "legacy/docs/extensibility.html#三即插即用本机额度探针插件quota-probe-plugins",
+        "二接入任意外部事件源github-gitlab-监控-n8n": "legacy/docs/extensibility.html#二接入任意外部事件源github-gitlab-监控-n8n",
+        "四热插拔主题皮肤包与跨机技能包": "legacy/docs/extensibility.html#四热插拔主题皮肤包与跨机技能包",
+        "核心工作原理安全隔离-群聊快慢分流": "legacy/docs/extensibility.html#核心工作原理安全隔离-群聊快慢分流"
+      }
+    },
+    {
+      "from": "docs/index.html",
+      "to": "zh/tutorial/first-run/",
+      "fragments": {}
+    },
+    {
+      "from": "docs/knowledge-and-skills.html",
+      "to": "legacy/docs/knowledge-and-skills.html",
+      "fragments": {
+        "1-host-作为唯一事实源single-writer": "legacy/docs/knowledge-and-skills.html#1-host-作为唯一事实源single-writer",
+        "1-执行轮次零配置内置-mcp开箱即用": "legacy/docs/knowledge-and-skills.html#1-执行轮次零配置内置-mcp开箱即用",
+        "2-wiki-mcp-工具集": "zh/reference/wiki/",
+        "2-推荐分层目录与-frontmatter-规范": "legacy/docs/knowledge-and-skills.html#2-推荐分层目录与-frontmatter-规范",
+        "3-两级可见性与目录前缀隔离": "legacy/docs/knowledge-and-skills.html#3-两级可见性与目录前缀隔离",
+        "3-为-tycho-之外的-cli-会话接入streamable-http-stdio": "legacy/docs/knowledge-and-skills.html#3-为-tycho-之外的-cli-会话接入streamable-http-stdio",
+        "4-内置-host-级定期巡检零-token": "legacy/docs/knowledge-and-skills.html#4-内置-host-级定期巡检零-token",
+        "5-单轨直写与四道硬护栏": "legacy/docs/knowledge-and-skills.html#5-单轨直写与四道硬护栏",
+        "6-有证据的自动整理与回退防复活": "legacy/docs/knowledge-and-skills.html#6-有证据的自动整理与回退防复活",
+        "一git-markdown-wiki知识唯一存放处": "legacy/docs/knowledge-and-skills.html#一git-markdown-wiki知识唯一存放处",
+        "三内置零配置-mcpstreamable-http-与外部-cli-接入": "legacy/docs/knowledge-and-skills.html#三内置零配置-mcpstreamable-http-与外部-cli-接入",
+        "二目录技能账本绑定与-git-技能源skills": "legacy/docs/knowledge-and-skills.html#二目录技能账本绑定与-git-技能源skills",
+        "分工一台-git-wiki目录技能与逐轮-mcp": "legacy/docs/knowledge-and-skills.html#分工一台-git-wiki目录技能与逐轮-mcp"
+      }
+    },
+    {
+      "from": "docs/operations.html",
+      "to": "legacy/docs/operations.html",
+      "fragments": {
+        "dsh-拒绝思考模式的会话历史时": "legacy/docs/operations.html#dsh-拒绝思考模式的会话历史时",
+        "v59-升到-v60": "legacy/docs/operations.html#v59-升到-v60",
+        "v60-升到-v61": "legacy/docs/operations.html#v60-升到-v61",
+        "v61-升到-v62": "legacy/docs/operations.html#v61-升到-v62",
+        "v62-升到-v63": "legacy/docs/operations.html#v62-升到-v63",
+        "v63-升到-v64": "legacy/docs/operations.html#v63-升到-v64",
+        "v64-升到-v65": "legacy/docs/operations.html#v64-升到-v65",
+        "v65-升到-v66": "legacy/docs/operations.html#v65-升到-v66",
+        "v66-升到-v67": "legacy/docs/operations.html#v66-升到-v67",
+        "一开机自启后台常驻": "legacy/docs/operations.html#一开机自启后台常驻",
+        "三安全升级与回退": "legacy/docs/operations.html#三安全升级与回退",
+        "主机服务": "legacy/docs/operations.html#主机服务",
+        "二自动备份与灾难恢复": "legacy/docs/operations.html#二自动备份与灾难恢复",
+        "五卸载": "legacy/docs/operations.html#五卸载",
+        "从-v60-账本离线导出知识与技能": "legacy/docs/operations.html#从-v60-账本离线导出知识与技能",
+        "从-v66-或-v67-升到当前账本": "legacy/docs/operations.html#从-v66-或-v67-升到当前账本",
+        "从备份恢复": "legacy/docs/operations.html#从备份恢复",
+        "命令行一键升级公开仓库免登录": "legacy/docs/operations.html#命令行一键升级公开仓库免登录",
+        "四同机多实例隔离如办公-家庭两套环境": "legacy/docs/operations.html#四同机多实例隔离如办公-家庭两套环境",
+        "在用量页检查耗时": "legacy/docs/operations.html#在用量页检查耗时",
+        "处理通知与暂停派发": "legacy/docs/operations.html#处理通知与暂停派发",
+        "开启自动备份": "legacy/docs/operations.html#开启自动备份",
+        "托管机器未收到分管消息时": "legacy/docs/operations.html#托管机器未收到分管消息时",
+        "执行节点客户端": "legacy/docs/operations.html#执行节点客户端",
+        "排查主机事件循环停顿": "legacy/docs/operations.html#排查主机事件循环停顿",
+        "控制台自动检测与安全一键升级推荐": "legacy/docs/operations.html#控制台自动检测与安全一键升级推荐",
+        "搬移带冻结附件的备份": "legacy/docs/operations.html#搬移带冻结附件的备份",
+        "放行一台新设备": "legacy/docs/operations.html#放行一台新设备",
+        "查一个项目交付过哪些文件": "legacy/docs/operations.html#查一个项目交付过哪些文件",
+        "查看跨项目协作回执": "legacy/docs/operations.html#查看跨项目协作回执",
+        "核对某一轮收到的要求": "legacy/docs/operations.html#核对某一轮收到的要求",
+        "离线包升级": "legacy/docs/operations.html#离线包升级",
+        "节点未接下任务时": "legacy/docs/operations.html#节点未接下任务时",
+        "负责人回合被上游断连时": "legacy/docs/operations.html#负责人回合被上游断连时",
+        "默认控制台工作台与算力池休眠唤醒": "legacy/docs/operations.html#默认控制台工作台与算力池休眠唤醒"
+      }
+    },
+    {
+      "from": "docs/quickstart.html",
+      "to": "zh/tutorial/first-run/",
+      "fragments": {
+        "准备清单": "legacy/docs/quickstart.html#准备清单",
+        "接下来推荐做什么": "legacy/docs/quickstart.html#接下来推荐做什么",
+        "第-1-步安装-tycho": "legacy/docs/quickstart.html#第-1-步安装-tycho",
+        "第-2-步启动主机并打开控制台": "legacy/docs/quickstart.html#第-2-步启动主机并打开控制台",
+        "第-3-步把本机接入为执行节点": "legacy/docs/quickstart.html#第-3-步把本机接入为执行节点",
+        "第-4-步跑通你的第一条任务": "legacy/docs/quickstart.html#第-4-步跑通你的第一条任务"
+      }
+    },
+    {
+      "from": "docs/quota-plugins.html",
+      "to": "legacy/docs/quota-plugins.html",
+      "fragments": {
+        "放置位置与命名": "legacy/docs/quota-plugins.html#放置位置与命名",
+        "示例tychoquota-probesdshmjs": "legacy/docs/quota-plugins.html#示例tychoquota-probesdshmjs",
+        "输入与输出协议": "legacy/docs/quota-plugins.html#输入与输出协议"
+      }
+    },
+    {
+      "from": "docs/remote-access.html",
+      "to": "legacy/docs/remote-access.html",
+      "fragments": {
+        "1-公网中转机配置专用受限-ssh-用户": "legacy/docs/remote-access.html#1-公网中转机配置专用受限-ssh-用户",
+        "2-主机生成专用私钥并在中转机锁定监听端口": "legacy/docs/remote-access.html#2-主机生成专用私钥并在中转机锁定监听端口",
+        "3-在控制台启用门牌": "legacy/docs/remote-access.html#3-在控制台启用门牌",
+        "方案-1公网云服务器-vps-直接部署推荐-247-方案": "legacy/docs/remote-access.html#方案-1公网云服务器-vps-直接部署推荐-247-方案",
+        "方案-2tailscale-wireguard-或局域网直连": "legacy/docs/remote-access.html#方案-2tailscale-wireguard-或局域网直连",
+        "方案-3nat-反向隧道门牌主机留在内网零入站端口": "legacy/docs/remote-access.html#方案-3nat-反向隧道门牌主机留在内网零入站端口",
+        "方案速选": "legacy/docs/remote-access.html#方案速选",
+        "第-1-步在云主机以普通用户安装并设为后台常驻": "legacy/docs/remote-access.html#第-1-步在云主机以普通用户安装并设为后台常驻",
+        "第-2-步在可信通道初始化控制台": "legacy/docs/remote-access.html#第-2-步在可信通道初始化控制台",
+        "第-3-步配置同机-nginx-https-入口": "legacy/docs/remote-access.html#第-3-步配置同机-nginx-https-入口",
+        "第-4-步用已登录设备放行新浏览器": "legacy/docs/remote-access.html#第-4-步用已登录设备放行新浏览器",
+        "第-5-步从任意网络接入你的执行机器与多端客户端": "legacy/docs/remote-access.html#第-5-步从任意网络接入你的执行机器与多端客户端",
+        "误改配置把自己锁在外面怎么办": "legacy/docs/remote-access.html#误改配置把自己锁在外面怎么办"
+      }
+    },
+    {
+      "from": "docs/security.html",
+      "to": "en/about/security/",
+      "fragments": {
+        "reporting-a-vulnerability": "legacy/docs/security.html#reporting-a-vulnerability",
+        "security-model-trust-boundaries": "legacy/docs/security.html#security-model-trust-boundaries",
+        "supported-versions": "legacy/docs/security.html#supported-versions"
+      }
+    },
+    {
+      "from": "docs/settings.html",
+      "to": "legacy/docs/settings.html",
+      "fragments": {
+        "上线": "legacy/docs/settings.html#上线",
+        "保留": "legacy/docs/settings.html#保留",
+        "入站来源": "legacy/docs/settings.html#入站来源",
+        "备份": "legacy/docs/settings.html#备份",
+        "执行": "legacy/docs/settings.html#执行",
+        "执行器默认档位": "legacy/docs/settings.html#执行器默认档位",
+        "服务": "legacy/docs/settings.html#服务",
+        "机器": "legacy/docs/settings.html#机器",
+        "消息通道": "legacy/docs/settings.html#消息通道",
+        "登录": "legacy/docs/settings.html#登录",
+        "目录": "legacy/docs/settings.html#目录",
+        "知识": "legacy/docs/settings.html#知识",
+        "触发器": "legacy/docs/settings.html#触发器",
+        "负责人": "legacy/docs/settings.html#负责人",
+        "账号": "legacy/docs/settings.html#账号",
+        "远程网关": "legacy/docs/settings.html#远程网关",
+        "通知": "legacy/docs/settings.html#通知"
+      }
+    },
+    {
+      "from": "docs/troubleshooting.html",
+      "to": "legacy/docs/troubleshooting.html",
+      "fragments": {
+        "一安装与启动问题": "legacy/docs/troubleshooting.html#一安装与启动问题",
+        "三节点远程访问与升级问题": "legacy/docs/troubleshooting.html#三节点远程访问与升级问题",
+        "二执行器与账号问题": "legacy/docs/troubleshooting.html#二执行器与账号问题"
+      }
+    },
+    {
+      "from": "notes/async-decision-board.html",
+      "to": "legacy/notes/async-decision-board.html",
+      "fragments": {
+        "ref-1": "legacy/notes/async-decision-board.html#ref-1",
+        "ref-2": "legacy/notes/async-decision-board.html#ref-2",
+        "ref-3": "legacy/notes/async-decision-board.html#ref-3",
+        "ref-4": "legacy/notes/async-decision-board.html#ref-4",
+        "一现场痛点平铺列表把两种完全不同的认知动作搅成了一锅": "legacy/notes/async-decision-board.html#一现场痛点平铺列表把两种完全不同的认知动作搅成了一锅",
+        "三为什么直觉上的微调解决不了问题": "legacy/notes/async-decision-board.html#三为什么直觉上的微调解决不了问题",
+        "二调研过程与核心文献依据": "legacy/notes/async-decision-board.html#二调研过程与核心文献依据",
+        "五沉淀下来的两条通用原则": "legacy/notes/async-decision-board.html#五沉淀下来的两条通用原则",
+        "参考文献与调研来源": "legacy/notes/async-decision-board.html#参考文献与调研来源",
+        "四终态抉择拆开密度异步解耦让生命周期接管可见性": "legacy/notes/async-decision-board.html#四终态抉择拆开密度异步解耦让生命周期接管可见性"
+      }
+    },
+    {
+      "from": "notes/config-visibility-and-ui-restraint.html",
+      "to": "legacy/notes/config-visibility-and-ui-restraint.html",
+      "fragments": {
+        "ref-1": "legacy/notes/config-visibility-and-ui-restraint.html#ref-1",
+        "ref-2": "legacy/notes/config-visibility-and-ui-restraint.html#ref-2",
+        "ref-3": "legacy/notes/config-visibility-and-ui-restraint.html#ref-3",
+        "一踩过的两个极端代码散落硬编码-vs-设置页爆炸": "legacy/notes/config-visibility-and-ui-restraint.html#一踩过的两个极端代码散落硬编码-vs-设置页爆炸",
+        "三终态落地150-项配置的三层可见性与-tycho-config-cli": "legacy/notes/config-visibility-and-ui-restraint.html#三终态落地150-项配置的三层可见性与-tycho-config-cli",
+        "二调研过程与核心文献依据": "legacy/notes/config-visibility-and-ui-restraint.html#二调研过程与核心文献依据",
+        "参考文献与调研来源": "legacy/notes/config-visibility-and-ui-restraint.html#参考文献与调研来源",
+        "四沉淀下来的工程原则": "legacy/notes/config-visibility-and-ui-restraint.html#四沉淀下来的工程原则"
+      }
+    },
+    {
+      "from": "notes/execution-views.html",
+      "to": "legacy/notes/execution-views.html",
+      "fragments": {
+        "一次等待如何被看见": "legacy/notes/execution-views.html#一次等待如何被看见"
+      }
+    },
+    {
+      "from": "notes/index.html",
+      "to": "legacy/notes/index.html",
+      "fragments": {}
+    },
+    {
+      "from": "notes/project-messaging.html",
+      "to": "legacy/notes/project-messaging.html",
+      "fragments": {
+        "一这次反转的一手数字": "legacy/notes/project-messaging.html#一这次反转的一手数字",
+        "三新设计改了什么": "legacy/notes/project-messaging.html#三新设计改了什么",
+        "二原来的设计错在哪": "legacy/notes/project-messaging.html#二原来的设计错在哪",
+        "五可迁移的判断": "legacy/notes/project-messaging.html#五可迁移的判断",
+        "四两条没动的不变量": "legacy/notes/project-messaging.html#四两条没动的不变量"
+      }
+    },
+    {
+      "from": "notes/role-retirement.html",
+      "to": "legacy/notes/role-retirement.html",
+      "fragments": {
+        "21-观察窗口与方法边界": "legacy/notes/role-retirement.html#21-观察窗口与方法边界",
+        "22-全量对比平均与长尾都变差中位数反而变好": "legacy/notes/role-retirement.html#22-全量对比平均与长尾都变差中位数反而变好",
+        "23-反直觉发现一劣化全部爆在长链": "legacy/notes/role-retirement.html#23-反直觉发现一劣化全部爆在长链",
+        "24-反直觉发现二排队启动与结算只占-011": "legacy/notes/role-retirement.html#24-反直觉发现二排队启动与结算只占-011",
+        "31-业界三组上下文单线程写主干token-预算": "legacy/notes/role-retirement.html#31-业界三组上下文单线程写主干token-预算",
+        "32-学术七组从失败模式到等成本对照": "legacy/notes/role-retirement.html#32-学术七组从失败模式到等成本对照",
+        "33-本项目现场自证8-分钟3-处真实漏洞": "legacy/notes/role-retirement.html#33-本项目现场自证8-分钟3-处真实漏洞",
+        "41-思辨一原地换执行器还是原地换权限": "legacy/notes/role-retirement.html#41-思辨一原地换执行器还是原地换权限",
+        "42-思辨二hiroute-为什么不进编排主链路": "legacy/notes/role-retirement.html#42-思辨二hiroute-为什么不进编排主链路",
+        "43-弯路一v59-横向泳道的双轨折中": "legacy/notes/role-retirement.html#43-弯路一v59-横向泳道的双轨折中",
+        "44-弯路二4-原语与声明式执行模式": "legacy/notes/role-retirement.html#44-弯路二4-原语与声明式执行模式",
+        "45-思辨三奥卡姆剃刀的一刀": "legacy/notes/role-retirement.html#45-思辨三奥卡姆剃刀的一刀",
+        "51-准入检验四条": "legacy/notes/role-retirement.html#51-准入检验四条",
+        "52-唯一值得留的交接按需独立复核": "legacy/notes/role-retirement.html#52-唯一值得留的交接按需独立复核",
+        "ref-1": "legacy/notes/role-retirement.html#ref-1",
+        "ref-10": "legacy/notes/role-retirement.html#ref-10",
+        "ref-11": "legacy/notes/role-retirement.html#ref-11",
+        "ref-12": "legacy/notes/role-retirement.html#ref-12",
+        "ref-2": "legacy/notes/role-retirement.html#ref-2",
+        "ref-3": "legacy/notes/role-retirement.html#ref-3",
+        "ref-4": "legacy/notes/role-retirement.html#ref-4",
+        "ref-5": "legacy/notes/role-retirement.html#ref-5",
+        "ref-6": "legacy/notes/role-retirement.html#ref-6",
+        "ref-7": "legacy/notes/role-retirement.html#ref-7",
+        "ref-8": "legacy/notes/role-retirement.html#ref-8",
+        "ref-9": "legacy/notes/role-retirement.html#ref-9",
+        "一核心工程问题工作名称被当成了治理单位": "legacy/notes/role-retirement.html#一核心工程问题工作名称被当成了治理单位",
+        "三十组实证与一份现场记录": "legacy/notes/role-retirement.html#三十组实证与一份现场记录",
+        "二一手账本数据观察窗口口径与两个反直觉发现": "legacy/notes/role-retirement.html#二一手账本数据观察窗口口径与两个反直觉发现",
+        "五极简控制面4-个任务概念轴与-3-条物理底线": "legacy/notes/role-retirement.html#五极简控制面4-个任务概念轴与-3-条物理底线",
+        "参考文献": "legacy/notes/role-retirement.html#参考文献",
+        "四三次思辨与两次弯路": "legacy/notes/role-retirement.html#四三次思辨与两次弯路",
+        "总账": "legacy/notes/role-retirement.html#总账",
+        "结语": "legacy/notes/role-retirement.html#结语"
+      }
+    },
+    {
+      "from": "notes/task-contract-retirement.html",
+      "to": "legacy/notes/task-contract-retirement.html",
+      "fragments": {
+        "一这次退役的一手数字": "legacy/notes/task-contract-retirement.html#一这次退役的一手数字",
+        "三可迁移的判断": "legacy/notes/task-contract-retirement.html#三可迁移的判断",
+        "二机制一次事务两个崩溃面一处必须补的动作": "legacy/notes/task-contract-retirement.html#二机制一次事务两个崩溃面一处必须补的动作"
+      }
+    },
+    {
+      "from": "notes/two-level-domain-leads.html",
+      "to": "legacy/notes/two-level-domain-leads.html",
+      "fragments": {
+        "1-为什么是硬性-2-级封顶而不是允许无限层级树": "legacy/notes/two-level-domain-leads.html#1-为什么是硬性-2-级封顶而不是允许无限层级树",
+        "1-生产账本实盘诊断": "legacy/notes/two-level-domain-leads.html#1-生产账本实盘诊断",
+        "2-分管负责人该由主人手工建还是由项目负责人自发演进": "legacy/notes/two-level-domain-leads.html#2-分管负责人该由主人手工建还是由项目负责人自发演进",
+        "2-前沿文献与工业实践的核心结论": "legacy/notes/two-level-domain-leads.html#2-前沿文献与工业实践的核心结论",
+        "3-常驻角色怎么避免只生不死": "legacy/notes/two-level-domain-leads.html#3-常驻角色怎么避免只生不死",
+        "4-内网可见性与账本一致性怎么兼得": "legacy/notes/two-level-domain-leads.html#4-内网可见性与账本一致性怎么兼得",
+        "ref-1": "legacy/notes/two-level-domain-leads.html#ref-1",
+        "ref-2": "legacy/notes/two-level-domain-leads.html#ref-2",
+        "ref-3": "legacy/notes/two-level-domain-leads.html#ref-3",
+        "ref-4": "legacy/notes/two-level-domain-leads.html#ref-4",
+        "ref-5": "legacy/notes/two-level-domain-leads.html#ref-5",
+        "一两头为难的困境太扁平会串台硬拆项目又逼着人来当路由器": "legacy/notes/two-level-domain-leads.html#一两头为难的困境太扁平会串台硬拆项目又逼着人来当路由器",
+        "三关键权衡围绕-4-个核心分叉做减法": "legacy/notes/two-level-domain-leads.html#三关键权衡围绕-4-个核心分叉做减法",
+        "二调研过程实盘账本数据与-5-篇成熟研究给出的铁证": "legacy/notes/two-level-domain-leads.html#二调研过程实盘账本数据与-5-篇成熟研究给出的铁证",
+        "五沉淀下来的架构边界": "legacy/notes/two-level-domain-leads.html#五沉淀下来的架构边界",
+        "参考文献与调研来源": "legacy/notes/two-level-domain-leads.html#参考文献与调研来源",
+        "四全链路回执压缩防止多级结构把-token-烧穿": "legacy/notes/two-level-domain-leads.html#四全链路回执压缩防止多级结构把-token-烧穿"
+      }
+    },
+    {
+      "from": "notes/wave-2e-integration.html",
+      "to": "legacy/notes/wave-2e-integration.html",
+      "fragments": {
+        "一wave-2e-0-至-2e-10-落地总览": "legacy/notes/wave-2e-integration.html#一wave-2e-0-至-2e-10-落地总览",
+        "三演练脚本安全护栏与复现命令": "legacy/notes/wave-2e-integration.html#三演练脚本安全护栏与复现命令",
+        "二14-项隔离副本-go-判据与自动化证明入口": "legacy/notes/wave-2e-integration.html#二14-项隔离副本-go-判据与自动化证明入口",
+        "五生产放行与回退检查单": "legacy/notes/wave-2e-integration.html#五生产放行与回退检查单",
+        "四ci-样本副本实测数据非生产账本数据": "legacy/notes/wave-2e-integration.html#四ci-样本副本实测数据非生产账本数据"
+      }
+    },
+    {
+      "from": "notes/wiki-unification.html",
+      "to": "legacy/notes/wiki-unification.html",
+      "fragments": {
+        "一两个存放处各自都对合起来是同一件东西的两个副本": "legacy/notes/wiki-unification.html#一两个存放处各自都对合起来是同一件东西的两个副本",
+        "三版本号的作用域要和它保护的东西同一个粒度": "legacy/notes/wiki-unification.html#三版本号的作用域要和它保护的东西同一个粒度",
+        "二盘点14-条活跃项里-3-条双轨并存": "legacy/notes/wiki-unification.html#二盘点14-条活跃项里-3-条双轨并存",
+        "五只读预演写任何东西之前拦下的四个-p0和两条实测约束": "legacy/notes/wiki-unification.html#五只读预演写任何东西之前拦下的四个-p0和两条实测约束",
+        "六合并之后的形状与代价": "legacy/notes/wiki-unification.html#六合并之后的形状与代价",
+        "四开关开着产出为零的机制代价是每一次扫描": "legacy/notes/wiki-unification.html#四开关开着产出为零的机制代价是每一次扫描",
+        "总账": "legacy/notes/wiki-unification.html#总账"
+      }
+    },
+    {
+      "from": "demo/index.html",
+      "to": "demo/index.html",
+      "fragments": {}
+    }
+  ]
+}
