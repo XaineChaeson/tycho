@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { routerTurnText } from './router-call-text.ts';
 import { ulid } from './ids.ts';
 import { once } from 'node:events';
-import { constants, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
+import { constants, mkdirSync, readdirSync, rmSync, writeFileSync, openSync, fchmodSync, closeSync, chmodSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -49,7 +49,7 @@ import {
   type ProjectMessageOrigin,
 } from '../shared/triggers.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
-import { DEFAULT_LOCALE, getActiveLocale, getLocalePack } from '../shared/i18n.ts';
+import { basePromptForScope, routerPromptForLocale } from './router-prompt.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
 import type { CrossProjectTurn, Tools } from './tools.ts';
@@ -72,17 +72,6 @@ const MAX_TURN_IMAGES = 4;
 
 export const MCP_SERVER = 'tycho';
 const PROXY = fileURLToPath(new URL('./tools-proxy.ts', import.meta.url));
-const ROUTER_PROMPT = readFileSync(new URL('./router-prompt.md', import.meta.url), 'utf8');
-const LEAD_PROMPT = readFileSync(new URL('./lead-prompt.md', import.meta.url), 'utf8');
-const basePromptForScope = (leadId: string | null = null): string => (leadId ? LEAD_PROMPT : ROUTER_PROMPT);
-const routerPromptForLocale = (leadId: string | null = null): string => {
-  const base = basePromptForScope(leadId);
-  const active = getActiveLocale();
-  if (active === DEFAULT_LOCALE) return base;
-  const pack = getLocalePack(active);
-  const label = pack ? `${pack.name} (${pack.nativeName}, ${pack.id})` : active;
-  return `${base}\n\n## System Language\nThe owner's console language is set to ${label}. Reply in ${pack?.name ?? active} by default unless the owner writes in another language.\n`;
-};
 const INTERNAL_PREFIX = '[tycho 内部事件]';
 // A trigger's message carries its own account of where it came from (docs/design/triggers.md §3, §6).
 const TRIGGER_PREFIX = '[tycho 触发器]';

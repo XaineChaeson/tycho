@@ -235,3 +235,5 @@ Build and preview the full static website & searchable docs locally with `npm ru
 | [IM Channels & Event Triggers](docs/guide/channels-and-triggers.md) | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
 | [Knowledge Wiki, Skills & MCP](docs/guide/knowledge-and-skills.md) | [Changelog](CHANGELOG.md) |
 | [Desktop (3.6 MB) & Mobile PWA](docs/clients.md) · [Operations](docs/guide/operations.md) | [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.txt) |
+
+Two read-only console APIs show what a project’s lead or worker receives at startup and which shared Wiki directories are available for grants. The knowledge guide explains prompt layers, skill delivery and page counts. [Knowledge and skills](docs/guide/knowledge-and-skills.md)

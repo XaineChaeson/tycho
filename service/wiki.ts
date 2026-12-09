@@ -19,6 +19,9 @@ import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { runGitProcess } from './git-process.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
+import { assertNoWikiSecrets } from './wiki-secrets.ts';
+export { assertNoWikiSecrets } from './wiki-secrets.ts';
+import { wikiTree } from './wiki-tree.ts';
 import { InputError, WikiPageMissingError } from './errors.ts';
 import { ulid } from './ids.ts';
 import { t, getActiveLocale } from '../shared/i18n.ts';
@@ -95,19 +98,6 @@ const OPERATION_KEY_TRAILER = 'Tycho-Operation-Key:';
 // round's lifetime, so the answer is in the last few commits; the bound is what keeps the search
 // from becoming a history walk.
 const OPERATION_KEY_SEARCH_DEPTH = 200;
-
-const SECRET_PATTERNS: { pattern: RegExp; what: string }[] = [
-  { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, what: '私钥' },
-  { pattern: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}/, what: 'Bearer 令牌' },
-  { pattern: /\b(?:sk|ghp|gho|glpat)[-_][A-Za-z0-9_-]{20,}/, what: '访问令牌' },
-  { pattern: /\bTYCHO_[A-Z0-9_]*(?:TOKEN|SECRET|KEY|MATERIALS)\b\s*[=:]/, what: '环境变量里的 tycho 令牌' },
-];
-
-export function assertNoWikiSecrets(text: string, where: string): void {
-  for (const { pattern, what } of SECRET_PATTERNS) {
-    if (pattern.test(text)) throw new InputError(`${where}里像是有${what}：凭据不能写入 Wiki，删掉后再提交`);
-  }
-}
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -699,7 +689,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
   const cachedTrees = new Map<string, WikiPageRef[]>();
   const pendingTrees = new Map<string, Promise<WikiPageRef[]>>();
 
-  async function loadTree(vaultId: string, repo: string, commit: string): Promise<WikiPageRef[]> {
+  async function loadTree(vaultId: string, repo: string, commit: string, readOnly: boolean): Promise<WikiPageRef[]> {
     const file = options.dataDir && join(options.dataDir, 'wiki-pinned', vaultId + '-' + commit + '.json');
     if (file) {
       try {
@@ -730,7 +720,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         pages.push({ page_id, title, summary, status, review_after, loading, projects, machines, path: entry.path, commit_sha: commit, bytes: Buffer.byteLength(parsed.body, 'utf8') });
       }
     }
-    if (file) {
+    if (file && !readOnly) {
       const temporary = file + '.' + randomUUID() + '.tmp';
       try {
         await mkdir(dirname(file), { recursive: true });
@@ -743,7 +733,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     return pages;
   }
 
-  function pagesAtCommit(vaultId: string, repo: string, commit: string): Promise<WikiPageRef[]> {
+  function pagesAtCommit(vaultId: string, repo: string, commit: string, readOnly = false): Promise<WikiPageRef[]> {
     if (!/^[a-f0-9]{40}$/i.test(commit)) throw new InputError('Wiki 提交号不合法');
     const key = vaultId + ':' + commit;
     const cached = cachedTrees.get(key);
@@ -754,7 +744,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     }
     const pending = pendingTrees.get(key);
     if (pending) return pending;
-    const loading = loadTree(vaultId, repo, commit).then((pages) => {
+    const loading = loadTree(vaultId, repo, commit, readOnly).then((pages) => {
       // An ID citation must resolve to one path, including in indexes saved by an older host.
       const ids = new Set(pages.map(page => page.page_id));
       if (ids.size !== pages.length) throw new InputError('Wiki 提交中的页面编号重复，无法唯一确定引用');
@@ -1888,6 +1878,11 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       });
     },
 
+    vaultTree(vaultId: string) {
+      const vault = db.get<Pick<VaultRow, 'id' | 'name' | 'published_commit'>>('SELECT id, name, published_commit FROM wiki_vault WHERE id = ?', vaultId);
+      if (!vault) return null;
+      return wikiTree(vault, db.all<PageRow>('SELECT path, title, status, loading FROM wiki_page WHERE vault_id = ? ORDER BY path', vaultId));
+    },
     getVault(vaultId: string): WikiVault {
       return vaultOf(requireVault(vaultId));
     },
@@ -2235,7 +2230,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       await snapshotGit(repo, ['cat-file', '-e', commit + '^{commit}:' + path]);
     },
 
-    async readPageForSession(vaultId: string, pageId: string, options?: { projectId?: string; commit?: string; readScope?: WikiReadScope }) {
+    async readPageForSession(vaultId: string, pageId: string, options?: { readOnly?: boolean; projectId?: string; commit?: string; readScope?: WikiReadScope }) {
       const vault = requireVault(vaultId);
       const projectId = options?.projectId;
       const readScope = options?.readScope ?? 'project';
@@ -2262,7 +2257,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       grantForCommit();
       const pages = ref == null
         ? db.all<Pick<WikiPageRef, 'page_id' | 'path'>>('SELECT page_id, path FROM wiki_page WHERE vault_id = ? AND (page_id = ? OR path = ?)', vault.id, pageId, pageId)
-        : await pagesAtCommit(vault.id, vault.repo_path, commit);
+        : await pagesAtCommit(vault.id, vault.repo_path, commit, options?.readOnly);
       const current = grantForCommit();
       const meta = pages.find((page) => page.page_id === pageId) ?? pages.find((page) => page.path === pageId);
       if (!meta) throw new WikiPageMissingError('Wiki 固定提交中不存在该页面');

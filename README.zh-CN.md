@@ -235,3 +235,5 @@ console.log(JSON.stringify({
 | [IM 通道与事件触发器](docs/guide/channels-and-triggers.md) | [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) |
 | [知识库、领域 Wiki、技能分发与 MCP](docs/guide/knowledge-and-skills.md) | [变更日志](CHANGELOG.md) |
 | [桌面客户端与手机 PWA](docs/clients.md) · [生产运维手册](docs/guide/operations.md) | [MIT 协议](LICENSE) · [第三方许可声明](THIRD_PARTY_NOTICES.txt) |
+
+控制台可通过两个只读接口查看负责人或 Worker 启动时收到的材料，以及可授权的 Wiki 共享目录。提示词分层、技能交付方式和页面计数见[知识库与技能指南](docs/guide/knowledge-and-skills.md)。
