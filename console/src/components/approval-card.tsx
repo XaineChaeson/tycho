@@ -2,15 +2,15 @@
 // conversation history, overview todo, task page, and Decision Board.
 // Picking only marks the choice; nothing is sent until submit or override confirm.
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ArrowRight, Bot, Check, CheckCheck, ChevronDown, ChevronUp, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
+import { ArrowRight, Bot, Check, CheckCheck, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
-import { t as translate } from '@shared/i18n.ts';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
 import { decisionAttribution, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
 import { Time } from '@/components/bits';
+import { attributionMeta, DecisionQuestion, RecordedQuestion } from './decision-reading';
 import { Markdown } from '@/components/markdown';
-import { Badge, type BadgeTone } from '@/components/ui/badge';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { ApiError, isAbortError, messageOf, post } from '@/lib/api';
@@ -27,32 +27,8 @@ interface Draft {
   otherOpen: boolean;
 }
 
-export interface PresentedQuestion {
-  title: string;
-  detail: string | null;
-  hint: string | null;
-}
-
+export { presentQuestion, attributionMeta, priorAttribution } from './decision-reading';
 export { decisionAttribution, isUnreviewedAiDecision, type DecisionAttribution };
-
-export function priorAttribution(card: Pick<Approval, 'prior_answered_by' | 'prior_answered_via'>): Exclude<DecisionAttribution, 'overridden'> {
-  if (card.prior_answered_via === 'timeout' || card.prior_answered_by === 'auto') return 'timeout';
-  if (card.prior_answered_via === 'advisory' || card.prior_answered_via === 'router' || card.prior_answered_by === 'router') return 'ai';
-  return 'owner';
-}
-
-export function attributionMeta(kind: DecisionAttribution): { labelKey: MessageKey; tone: BadgeTone } {
-  switch (kind) {
-    case 'ai':
-      return { labelKey: 'tsk.approval.byAi', tone: 'running' };
-    case 'timeout':
-      return { labelKey: 'tsk.approval.byTimeout', tone: 'waiting' };
-    case 'overridden':
-      return { labelKey: 'tsk.approval.byOwnerOverridden', tone: 'success' };
-    default:
-      return { labelKey: 'tsk.approval.byOwner', tone: 'success' };
-  }
-}
 
 export function formatAutoProceedRemaining(autoProceedAt: string | null | undefined, t: (key: MessageKey, params?: Record<string, string | number>) => string): string | null {
   if (!autoProceedAt) return null;
@@ -150,114 +126,12 @@ function confirmInCaches(client: QueryClient, answered: Approval): void {
 
 const answerOf = (draft: Draft | undefined): string => (!draft ? '' : draft.otherOpen ? draft.other.trim() : draft.choice ?? '');
 
-const LEGACY_REVIEW_HEAD = /^审阅在(.+?)的产物上又打回了，系统不再升档，要你来定：([\s\S]*?)\n\n独立审阅打回了上一轮的产物：[^\n]*(?:\n\n([\s\S]+))?$/; // i18n-ignore
-const LEGACY_REVIEW_TAIL = /\n*按这些意见改，改完照常交回执。?\s*$/; // i18n-ignore
-const LEGACY_REVIEW_HINT = '回答之后任务回到队列，回答的内容交给下一轮；不想再做就放弃这个任务'; // i18n-ignore
-
-// Format legacy numbered review lines (`1. 违反的要求：...\n   证据：...\n   要改的范围：...`)
-// into clean nested Markdown so already-persisted approvals immediately become readable.
-function formatLegacyViolations(raw: string): { markdown: string; count: number } {
-  const cleaned = raw.replace(LEGACY_REVIEW_TAIL, '').trim();
-  if (!cleaned) return { markdown: '', count: 0 };
-  const itemPattern = /(?:^|\n)(\d+)\.\s*违反的要求：([^\n]*)(?:\n\s*证据：([^\n]*))?(?:\n\s*要改的范围：([^\n]*))?/g; // i18n-ignore
-  const items: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = itemPattern.exec(cleaned)) !== null) {
-    const [, num, req, ev, scope] = match;
-    const lines = [translate('tsk.approval.legacyViolationReq', { num: num ?? '', req: (req ?? '').trim() })];
-    if (ev?.trim()) lines.push(translate('tsk.approval.legacyViolationEv', { evidence: ev.trim() }));
-    if (scope?.trim()) lines.push(translate('tsk.approval.legacyViolationScope', { scope: scope.trim() }));
-    items.push(lines.join('\n'));
-  }
-  if (items.length > 0) return { markdown: items.join('\n'), count: items.length };
-  return { markdown: cleaned, count: 0 };
-}
-
-// Separate a concise heading from structured Markdown detail. Works for both newly structured
-// approvals (`question` = heading, `about` = Markdown detail) and legacy multi-line questions
-// (including old decide-tier review rejections whose summary was duplicated in `question`).
-export function presentQuestion(question: Question): PresentedQuestion {
-  const rawQuestion = question.question.trim();
-  const rawAbout = question.about?.trim() ?? '';
-
-  const legacyReview = LEGACY_REVIEW_HEAD.exec(rawQuestion);
-  if (legacyReview) {
-    const [, tier, summaryRaw, bodyRaw = ''] = legacyReview;
-    const summary = (summaryRaw ?? '').trim();
-    const { markdown: itemsMd, count } = formatLegacyViolations(bodyRaw);
-    const parts: string[] = [];
-    if (summary) parts.push(translate('tsk.approval.legacyVerdictSummary', { summary }));
-    if (itemsMd) parts.push(itemsMd);
-    const countPart = count > 0 ? translate('tsk.approval.legacyCountPart', { count }) : '';
-    return {
-      title: translate('tsk.approval.legacyTitle', { tier: tier ?? '', countPart }),
-      detail: parts.length > 0 ? parts.join('\n\n') : null,
-      hint: rawAbout || null,
-    };
-  }
-
-  const firstBreak = rawQuestion.indexOf('\n');
-  if (firstBreak !== -1) {
-    const head = rawQuestion.slice(0, firstBreak).trim();
-    const rest = rawQuestion.slice(firstBreak + 1).trim();
-    const isHintOnly = rawAbout === LEGACY_REVIEW_HINT;
-    const detailParts = [rest, !isHintOnly ? rawAbout : ''].filter(Boolean);
-    return {
-      title: head || rawQuestion,
-      detail: detailParts.length > 0 ? detailParts.join('\n\n') : null,
-      hint: isHintOnly ? rawAbout : null,
-    };
-  }
-
-  const isHintOnly = rawAbout === LEGACY_REVIEW_HINT;
-  return {
-    title: rawQuestion,
-    detail: !isHintOnly && rawAbout ? rawAbout : null,
-    hint: isHintOnly ? rawAbout : null,
-  };
-}
-
-function shouldCollapseDetail(detail: string): boolean {
-  return detail.length > 900 || detail.split('\n').length > 16;
-}
-
 // An option is a sentence of the Worker's or Router's, as long as it made it: it takes the lines it
 // needs and never more than the card's width. The chosen one is outlined in ink.
 const OPTION = [
   'flex min-h-hit max-w-full cursor-pointer items-center gap-2 rounded-md border border-border-strong bg-raised px-3 py-1 text-left text-sm shadow-xs transition-colors duration-100',
   'hover:bg-muted aria-pressed:border-primary aria-pressed:bg-brand-soft aria-pressed:font-medium aria-pressed:text-brand-foreground disabled:cursor-default disabled:opacity-50',
 ].join(' ');
-
-function QuestionDetail({ detail, projectId }: { detail: string; projectId?: string }) {
-  const { t } = useI18n();
-  const collapsible = shouldCollapseDetail(detail);
-  const [expanded, setExpanded] = useState(false);
-
-  return (
-    <div className="mt-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-sm text-foreground">
-      <div className={cn('relative', collapsible && !expanded && 'max-h-72 overflow-hidden')}>
-        <Markdown
-          text={detail}
-          projectId={projectId}
-          className="text-sm leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_li]:my-1 [&_ol]:my-1.5 [&_ol]:pl-5 [&_p]:my-1.5 [&_ul]:my-1 [&_ul]:pl-5"
-        />
-        {collapsible && !expanded ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-muted/95 to-transparent" aria-hidden="true" />
-        ) : null}
-      </div>
-      {collapsible ? (
-        <button
-          type="button"
-          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <ChevronUp className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
-          {expanded ? t('tsk.approval.collapseDetail') : t('tsk.approval.expandAll')}
-        </button>
-      ) : null}
-    </div>
-  );
-}
 
 function QuestionView({
   card,
@@ -284,36 +158,13 @@ function QuestionView({
     onChange();
   };
 
-  const presented = presentQuestion(question);
-  const header = (
-    <>
-      <p className="font-semibold leading-snug text-foreground">{presented.title}</p>
-      {presented.detail ? <QuestionDetail detail={presented.detail} projectId={card.project_id ?? undefined} /> : null}
-      {presented.hint ? <p className="mt-1.5 text-xs text-muted-foreground">{presented.hint}</p> : null}
-    </>
-  );
+  const projectId = card.project_id ?? undefined;
   if (!editing) {
-    const given = card.answers?.[index];
-    const prior = card.prior_answers?.[index];
-    const priorChanged = prior !== undefined && String(prior) !== String(given ?? '');
-    const priorWho = priorChanged ? t(attributionMeta(priorAttribution(card)).labelKey) : '';
-    return (
-      <div>
-        {header}
-        {given === undefined ? null : (
-          <p className="mt-1.5 text-sm font-medium text-foreground">{t('tsk.approval.answerPrefix', { answer: String(given) })}</p>
-        )}
-        {priorChanged ? (
-          <p className="mt-1 text-xs text-muted-foreground line-through decoration-muted-foreground/60">
-            {t('tsk.approval.priorAnswerLabel', { who: priorWho, answer: String(prior) })}
-          </p>
-        ) : null}
-      </div>
-    );
+    return <RecordedQuestion card={card} question={question} index={index} />;
   }
   return (
     <div>
-      {header}
+      <DecisionQuestion question={question} projectId={projectId} />
       {options.length > 0 ? (
         <div className="mt-3 flex flex-wrap gap-2">
           {options.map((option, optionIndex) => {
@@ -695,7 +546,7 @@ export function ApprovalCard({
         {card.next_step ? (
           <div className="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
             <ArrowRight className="mt-0.5 size-3.5 flex-none text-primary" aria-hidden="true" />
-            <span>{t('tsk.approval.nextStepLabel', { step: card.next_step })}</span>
+            <div><span>{t('v1b3.inbox.nextStepLabel')}</span><Markdown text={card.next_step} projectId={card.project_id ?? undefined} /></div>
           </div>
         ) : null}
         {open ? (

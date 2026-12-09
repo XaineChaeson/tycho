@@ -1,3 +1,5 @@
+import { FileReferenceAction } from './file-reference-action';
+import { fileTitle } from '@/lib/file-reference';
 // Unified inline preview sheet/lightbox for all previewable project files:
 // raster images (ImageLightbox), HTML/SVG artifacts (sandboxed ArtifactFrame),
 // Markdown (rendered GFM/KaTeX/Mermaid + source toggle), CSV/TSV (table + raw toggle),
@@ -378,7 +380,8 @@ export function ProjectFilePreview({
 
   return <PreviewWindow open onOpenChange={onOpenChange} onCloseAutoFocus={onCloseAutoFocus}
     navigation={navigation} slot={kind === 'image' ? 'image-lightbox' : 'sheet'}>
-    <PreviewHeader title={file.name} navigation={navigation} closeLabel={kind === 'image' ? undefined : t('common.close')}/>
+    <PreviewHeader title={fileTitle(file)} navigation={navigation}
+      status={kind === 'image' && <FileReferenceAction image source={file} />} closeLabel={kind === 'image' ? undefined : t('common.close')}/>
     {kind === 'image' ? <ImagePreviewBody key={file.id} src={projectFileRawUrl(projectId, file.id)} alt={file.name}/>
       : kind === 'artifact' ? <ArtifactFrame key={file.id} projectId={projectId} fileId={file.id} title={file.name}
           mime={file.mime} mode="sheet" keyboard={navigation && navigation.count > 1 ? 'gallery' : 'dismiss'} onFrameNavigation={key => {

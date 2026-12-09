@@ -34,6 +34,8 @@ describe('filePreviewKind & canInlinePreview', () => {
     expect(filePreviewKind(makeFile({ name: 'spec.pdf', mime: 'application/pdf' }))).toBe('pdf');
     expect(filePreviewKind(makeFile({ name: 'main.rs', mime: 'application/octet-stream' }))).toBe('text');
     expect(filePreviewKind(makeFile({ name: 'Dockerfile', mime: 'application/octet-stream' }))).toBe('text');
+    expect(filePreviewKind(makeFile({ name: 'capture.avif', mime: 'image/avif', is_image: false, previewable: false }))).toBe('image');
+    expect(filePreviewKind(makeFile({ name: 'capture.bmp', mime: 'image/bmp', is_image: false, previewable: true }))).toBe('image');
     expect(filePreviewKind(makeFile({ name: 'archive.zip', mime: 'application/zip' }))).toBeNull();
     expect(canInlinePreview(makeFile({ name: 'archive.zip', mime: 'application/zip' }))).toBe(false);
     expect(canInlinePreview(makeFile({ name: 'README.md', mime: 'text/markdown' }))).toBe(true);

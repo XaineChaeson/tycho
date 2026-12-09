@@ -1,18 +1,15 @@
+import { fileTitle, fileDetail, cleanFileText } from '@/lib/file-reference';
+import { FileReferenceAction } from '@/components/file-reference-action';
+import { CatalogThumbnail } from '@/components/catalog-thumbnail';
 import { TemporaryCleanup } from './temporary-cleanup';
 // Left Catalog Pane (`256px`, draggable `220–360px`, `--surface-subtle`).
 // Top 40px (`h-10`) search & grouping header aligns pixel-for-pixel with the center preview
 // toolbar and right properties header. Uses featherweight borderless filter tabs, muted icons,
 // separate persistent vs ephemeral counts, and a sleek bottom upload bar (zero heavy boxes).
 import {
-  AppWindow,
   Clock,
   CloudOff,
-  File as FileIcon,
-  FileCode2,
-  FileSpreadsheet,
-  FileText,
   FolderOpen,
-  Image as ImageIcon,
   Layers,
   LayoutGrid,
   Loader2,
@@ -20,69 +17,22 @@ import {
   Upload,
 } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { FINAL_MESSAGE_REF } from '@shared/report.ts';
 import { formatResetCountdown } from '@/components/account-quota-popover';
-import { formatFileSize } from '@/lib/file-size';
 import { messageOf, uploadProjectFile } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import {
-  humanizeDisplayPath,
-  middleTruncateFilename,
   V1Button,
   V1Empty,
   V1SectionLabel,
 } from '../primitives.tsx';
 import type { ProjectFileCatalogItem } from '../types.ts';
 import {
-  isCatalogData,
-  isCatalogImage,
-  isCatalogInteractiveArtifact,
   matchesCatalogCategory,
   type FilesCategoryTab,
 } from './use-file-catalog.ts';
 
 export type CatalogGroupMode = 'category' | 'workline';
-
-function CatalogRowIcon({ item, selected }: { item: ProjectFileCatalogItem; selected: boolean }) {
-  if (isCatalogImage(item) && item.availability === 'local' && item.raw_url) {
-    return (
-      <span className="size-5 flex-none overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--surface-muted)]">
-        <img
-          src={item.raw_url}
-          alt=""
-          width={20}
-          height={20}
-          loading="lazy"
-          className="size-full object-cover"
-        />
-      </span>
-    );
-  }
-  const Icon = isCatalogInteractiveArtifact(item)
-    ? AppWindow
-    : item.source === 'run_report' || item.kind === 'report'
-      ? FileText
-      : isCatalogImage(item)
-        ? ImageIcon
-        : isCatalogData(item)
-          ? FileSpreadsheet
-          : /\.(?:ts|tsx|js|jsx|py|rs|go|sh|css|md)$/i.test(item.name)
-            ? FileCode2
-            : FileIcon;
-
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'inline-flex size-5 flex-none items-center justify-center',
-        selected ? 'text-[var(--fg-primary)]' : 'text-[var(--fg-tertiary)]',
-      )}
-    >
-      <Icon className="size-3.5" strokeWidth={1.65} />
-    </span>
-  );
-}
 
 export function FilesCatalogSidebar({
   projectId,
@@ -216,30 +166,27 @@ export function FilesCatalogSidebar({
 
   function renderFileRow(item: ProjectFileCatalogItem) {
     const selected = selectedId === item.id;
-    const rawName = item.source === 'run_report' && item.ref === FINAL_MESSAGE_REF
-      ? t('v1.files.finalReplyName')
-      : humanizeDisplayPath(item.name);
-    const displayName = middleTruncateFilename(rawName, 26);
+    const displayName = fileTitle(item);
     const expiryCountdown = item.is_ephemeral && item.expires_at ? formatResetCountdown(item.expires_at) : null;
     const unavailable = item.availability !== 'local';
 
     return (
+      <div key={item.id} className={cn('flex min-w-0 items-center gap-1 rounded px-1 py-0.5', selected && 'bg-[var(--bg-active)]')}>
+      <CatalogThumbnail item={item} />
       <button
-        key={item.id}
         type="button"
         data-slot="v1-catalog-row"
         aria-current={selected ? 'true' : undefined}
         onClick={() => onSelectFile(item)}
-        title={rawName}
+        title={displayName}
         className={cn(
-          'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 py-1.5 text-left',
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded px-1 py-1.5 text-left',
           'transition-[background-color,color] duration-[75ms]',
           selected
             ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
             : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
         )}
       >
-        <CatalogRowIcon item={item} selected={selected} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={cn('min-w-0 flex-1 truncate text-[12.5px] leading-4', selected ? 'font-medium text-[var(--fg-primary)]' : 'font-normal text-[var(--fg-primary)]')}>
@@ -255,8 +202,7 @@ export function FilesCatalogSidebar({
             ) : null}
           </div>
           <div className="flex items-center gap-1.5 font-mono text-[10.5px] leading-3.5 text-[var(--fg-tertiary)] tabular-nums">
-            {typeof item.size === 'number' ? <span>{formatFileSize(item.size)}</span> : null}
-            {item.source === 'run_report' ? <span>{t('v1.files.sourceRunReport')}</span> : null}
+            <span className="min-w-0 truncate font-sans" title={fileDetail(item)}>{fileDetail(item)}</span>
             {item.is_ephemeral ? (
               <span className="inline-flex items-center gap-0.5 text-[var(--state-waiting)]">
                 <Clock className="size-2.5" aria-hidden="true" />
@@ -271,6 +217,8 @@ export function FilesCatalogSidebar({
           </div>
         </div>
       </button>
+      <FileReferenceAction source={item} iconOnly />
+      </div>
     );
   }
 
@@ -416,7 +364,7 @@ export function FilesCatalogSidebar({
             {Array.from(worklines ?? [], ([key, items]) => (
               <div key={key ?? '__standalone__'} className="flex flex-col gap-0.5">
                 <div className="flex items-center justify-between px-2.5 py-1">
-                  <V1SectionLabel className="truncate">{items[0]?.task_title || t('v1.files.worklineStandalone')}</V1SectionLabel>
+                  <V1SectionLabel className="truncate">{cleanFileText(items[0]?.task_title ?? '') || t('v1.files.worklineStandalone')}</V1SectionLabel>
                   <span className="font-mono text-[10px] text-[var(--fg-faint)] tabular-nums">
                     {items.length}
                   </span>

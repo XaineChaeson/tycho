@@ -96,7 +96,7 @@ export function V1AgentWorkspace() {
     { to: `/agents/${encodedId}/chat`, search: leadSearch, label: t('v1.project.tabChat') },
     { to: `/agents/${encodedId}/work`, search: leadSearch, label: t('v1.project.tabWork'), count: agent?.waiting || undefined },
     { to: `/agents/${encodedId}/schedule`, label: t('v1.shell.navSchedule') },
-    { to: `/agents/${encodedId}/files`, label: t('v1.project.tabFiles') },
+    { to: `/agents/${encodedId}/files`, search: leadSearch, label: t('v1.project.tabFiles') },
     { to: `/agents/${encodedId}/wiki`, label: t('v1.project.tabWiki') },
     { to: `/agents/${encodedId}/settings`, label: t('v1.project.tabSettings') },
   ];

@@ -1,3 +1,4 @@
+import { CloseReferencedPreview, useFileReferenceTarget } from './file-reference-action';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
@@ -35,6 +36,8 @@ export function PreviewWindow({ open, onOpenChange, onCloseAutoFocus, navigation
   slot: string;
   children: ReactNode;
 }) {
+  const target = useFileReferenceTarget();
+  const referenced = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
   const windowRef = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -57,6 +60,12 @@ export function PreviewWindow({ open, onOpenChange, onCloseAutoFocus, navigation
           }
         }}
         onCloseAutoFocus={event => {
+          if (referenced.current && target?.focus) {
+            referenced.current = false;
+            event.preventDefault();
+            target.focus();
+            return;
+          }
           onCloseAutoFocus?.(event);
           if (!event.defaultPrevented) {
             event.preventDefault();
@@ -75,7 +84,7 @@ export function PreviewWindow({ open, onOpenChange, onCloseAutoFocus, navigation
           className={`fixed z-50 max-h-none max-w-none flex-col overflow-hidden border-0 bg-raised p-0 text-sm text-foreground shadow-dialog open:flex backdrop:bg-overlay ${slot === 'sheet'
             ? 'inset-y-0 right-0 left-auto m-0 h-dvh w-[min(960px,95vw)]'
             : 'inset-0 m-auto h-[92dvh] w-[94vw] rounded-2xl'}`}>
-          {children}
+          <CloseReferencedPreview value={() => { referenced.current = true; onOpenChange(false); }}>{children}</CloseReferencedPreview>
         </dialog>
       </Dialog.Content>
     </Dialog.Portal>

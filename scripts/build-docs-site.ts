@@ -8,7 +8,7 @@ import { buildInteractiveDemo } from './gen-demo-bundle.ts';
 import { SETTINGS } from '../service/settings.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = join(ROOT, 'docs-site');
+import { startedAs } from '../service/entry.ts';
 const REPO_URL = 'https://github.com/XaineChaeson/tycho';
 const DESKTOP_VERSION: string = (JSON.parse(readFileSync(join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8')) as { version: string }).version;
 const PACKAGE_VERSION: string = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }).version;
@@ -3071,24 +3071,6 @@ ${items}
 `;
 }
 
-// Build pipeline
-rmSync(OUT, { recursive: true, force: true });
-mkdirSync(join(OUT, 'docs'), { recursive: true });
-mkdirSync(join(OUT, 'notes'), { recursive: true });
-mkdirSync(join(OUT, 'assets'), { recursive: true });
-
-for (const f of ['tycho-logo-512.png', 'tycho-logo.svg']) {
-  copyFileSync(join(ROOT, 'assets', f), join(OUT, 'assets', f));
-}
-for (const f of readdirSync(join(ROOT, 'docs', 'assets'))) {
-  copyFileSync(join(ROOT, 'docs', 'assets', f), join(OUT, 'assets', f));
-}
-
-writeFileSync(join(OUT, 'index.html'), renderLandingPage(), 'utf8');
-writeFileSync(join(OUT, 'docs', 'index.html'), renderDocsHome(), 'utf8');
-writeFileSync(join(OUT, 'notes', 'index.html'), renderNotesHome(NOTES), 'utf8');
-writeFileSync(join(OUT, 'notes', 'feed.xml'), renderNotesFeed(NOTES), 'utf8');
-
 function plainSearchText(md: string): string {
   return md
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -3102,38 +3084,60 @@ function plainSearchText(md: string): string {
     .slice(0, 48000);
 }
 
-const searchIndex: { slug: string; href: string; group: string; title: string; excerpt: string; text: string }[] = [];
-for (let i = 0; i < DOC_PAGES.length; i++) {
-  const spec = DOC_PAGES[i]!;
-  const raw = readFileSync(join(ROOT, spec.source), 'utf8');
-  const { html, headings, excerpt } = parseMarkdown(raw, spec.source, 'docs');
-  writeFileSync(join(OUT, 'docs', `${spec.slug}.html`), renderDocPage(spec, i, html, headings, estimateMinutes(raw)), 'utf8');
-  searchIndex.push({
-    slug: spec.slug,
-    href: `docs/${spec.slug}.html`,
-    group: spec.group,
-    title: spec.title,
-    excerpt,
-    text: plainSearchText(raw),
-  });
-}
-for (let i = 0; i < NOTES.length; i++) {
-  const note = NOTES[i]!;
-  const { html, headings, excerpt } = parseMarkdown(note.body, note.source, 'notes');
-  const resolvedNote = note.summary ? note : { ...note, summary: excerpt };
-  writeFileSync(join(OUT, 'notes', `${note.slug}.html`), renderNotePage(resolvedNote, i, NOTES, html, headings), 'utf8');
-  searchIndex.push({
-    slug: note.slug,
-    href: `notes/${note.slug}.html`,
-    group: `演进思考${note.versions ? ` · ${note.versions}` : ''}`,
-    title: note.title,
-    excerpt: resolvedNote.summary,
-    text: plainSearchText(`${note.tags.join(' ')} ${note.versions} ${note.body}`),
-  });
-}
-writeFileSync(join(OUT, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');
-writeFileSync(join(OUT, '.nojekyll'), '', 'utf8');
+export function buildLegacyArticles(out: string): void {
+  mkdirSync(join(out, 'docs'), { recursive: true });
+  mkdirSync(join(out, 'notes'), { recursive: true });
+  mkdirSync(join(out, 'assets'), { recursive: true });
 
-await buildInteractiveDemo(join(OUT, 'demo'));
+  for (const f of ['tycho-logo-512.png', 'tycho-logo.svg']) {
+    copyFileSync(join(ROOT, 'assets', f), join(out, 'assets', f));
+  }
+  for (const f of readdirSync(join(ROOT, 'docs', 'assets'))) {
+    copyFileSync(join(ROOT, 'docs', 'assets', f), join(out, 'assets', f));
+  }
 
-console.log(`Built product site, interactive Console demo, docs and design notes in ${OUT}: index.html + demo/ + docs/ (${DOC_PAGES.length} pages) + notes/ (${NOTES.length} notes + feed.xml)`);
+  writeFileSync(join(out, 'docs', 'index.html'), renderDocsHome(), 'utf8');
+  writeFileSync(join(out, 'notes', 'index.html'), renderNotesHome(NOTES), 'utf8');
+  writeFileSync(join(out, 'notes', 'feed.xml'), renderNotesFeed(NOTES), 'utf8');
+
+  const searchIndex: { slug: string; href: string; group: string; title: string; excerpt: string; text: string }[] = [];
+  for (let i = 0; i < DOC_PAGES.length; i++) {
+    const spec = DOC_PAGES[i]!;
+    const raw = readFileSync(join(ROOT, spec.source), 'utf8');
+    const { html, headings, excerpt } = parseMarkdown(raw, spec.source, 'docs');
+    writeFileSync(join(out, 'docs', `${spec.slug}.html`), renderDocPage(spec, i, html, headings, estimateMinutes(raw)), 'utf8');
+    searchIndex.push({
+      slug: spec.slug,
+      href: `docs/${spec.slug}.html`,
+      group: spec.group,
+      title: spec.title,
+      excerpt,
+      text: plainSearchText(raw),
+    });
+  }
+  for (let i = 0; i < NOTES.length; i++) {
+    const note = NOTES[i]!;
+    const { html, headings, excerpt } = parseMarkdown(note.body, note.source, 'notes');
+    const resolvedNote = note.summary ? note : { ...note, summary: excerpt };
+    writeFileSync(join(out, 'notes', `${note.slug}.html`), renderNotePage(resolvedNote, i, NOTES, html, headings), 'utf8');
+    searchIndex.push({
+      slug: note.slug,
+      href: `notes/${note.slug}.html`,
+      group: `演进思考${note.versions ? ` · ${note.versions}` : ''}`,
+      title: note.title,
+      excerpt: resolvedNote.summary,
+      text: plainSearchText(`${note.tags.join(' ')} ${note.versions} ${note.body}`),
+    });
+  }
+  writeFileSync(join(out, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');
+  writeFileSync(join(out, '.nojekyll'), '', 'utf8');
+}
+
+if (startedAs(import.meta.filename)) {
+  const out = join(ROOT, 'docs-site');
+  rmSync(out, { recursive: true, force: true });
+  buildLegacyArticles(out);
+  writeFileSync(join(out, 'index.html'), renderLandingPage(), 'utf8');
+  await buildInteractiveDemo(join(out, 'demo'));
+  console.log(`Built product site, interactive Console demo, docs and design notes in ${out}: index.html + demo/ + docs/ (${DOC_PAGES.length} pages) + notes/ (${NOTES.length} notes + feed.xml)`);
+}

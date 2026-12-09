@@ -8,6 +8,8 @@ import { Link } from 'react-router';
 import { decisionAttribution, isUnreviewedAiDecision } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApiError, messageOf, post } from '@/lib/api';
+import { answerDisplayText, DecisionQuestion, DecisionConclusion } from '@/components/decision-reading';
+import { Markdown } from '@/components/markdown';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
@@ -21,7 +23,6 @@ import {
   V1SectionLabel,
 } from '../primitives.tsx';
 import {
-  answerDisplayText,
   attributionBadgeOf,
   beginCardSubmit,
   endCardSubmit,
@@ -108,6 +109,7 @@ export function InboxDecisionDetail({
     ?? card.project_name
     ?? t('v1b3.inbox.agentFallback');
 
+  const projectId = card.project_id ?? undefined;
   const canRevokeLead = card.action?.kind === 'emergent_lead_created'
     && Boolean(card.action.lead_id)
     && Boolean(card.action.project_id ?? card.project_id)
@@ -305,13 +307,13 @@ export function InboxDecisionDetail({
               who: attributionBadgeOf(priorAttributionOf(card), t).label,
             })}
           </V1SectionLabel>
-          <ul className="mt-2 flex flex-col gap-1 text-xs text-[var(--fg-secondary)]">
+          <ol className={cn("mt-2 flex flex-col gap-1 text-xs text-[var(--fg-secondary)]", card.questions.length > 1 && "list-decimal pl-5")}>
             {card.prior_answers.map((ans, idx) => (
-              <li key={idx} className="line-through opacity-80 wrap-anywhere">
-                {card.questions.length > 1 ? `${idx + 1}. ` : ''}{answerDisplayText(ans)}
+              <li key={idx} className="wrap-anywhere">
+                <DecisionConclusion answer={ans} projectId={projectId} />
               </li>
             ))}
-          </ul>
+          </ol>
         </section>
       ) : null}
 
@@ -322,15 +324,9 @@ export function InboxDecisionDetail({
           const recordedAnswer = card.answers?.[idx];
           return (
             <section key={idx} className="flex flex-col gap-3 py-4 first:pt-0">
-              <div className="flex flex-col gap-1">
-                <p className="text-[13.5px] leading-relaxed font-medium text-[var(--fg-primary)] wrap-anywhere">
-                  {card.questions.length > 1 ? `${idx + 1}. ` : ''}{humanizeDisplayPath(q.question)}
-                </p>
-                {q.about ? (
-                  <p className="text-xs leading-5 text-[var(--fg-secondary)] wrap-anywhere">
-                    {humanizeDisplayPath(q.about)}
-                  </p>
-                ) : null}
+              <div className="flex items-baseline gap-1.5">
+                {card.questions.length > 1 && <span>{idx + 1}.</span>}
+                <div className="min-w-0 flex-1"><DecisionQuestion question={q} projectId={projectId} /></div>
               </div>
 
               {editingForm ? (
@@ -392,7 +388,7 @@ export function InboxDecisionDetail({
                 </div>
               ) : (
                 <div className="rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--fg-primary)] wrap-anywhere">
-                  {answerDisplayText(recordedAnswer)}
+                  <DecisionConclusion answer={recordedAnswer} projectId={projectId} />
                 </div>
               )}
             </section>
@@ -404,9 +400,7 @@ export function InboxDecisionDetail({
       {card.next_step ? (
         <div className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-4">
           <V1SectionLabel>{t('v1b3.inbox.nextStepLabel')}</V1SectionLabel>
-          <p className="text-xs leading-5 text-[var(--fg-secondary)] wrap-anywhere">
-            {humanizeDisplayPath(card.next_step)}
-          </p>
+          <Markdown text={card.next_step} projectId={projectId} className="text-xs leading-5 text-muted-foreground" />
         </div>
       ) : null}
 

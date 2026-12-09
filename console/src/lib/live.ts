@@ -15,7 +15,8 @@ import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
 import { composerReferenceKey, groupComposerReferences, MAX_MESSAGE_REFERENCES } from '@shared/composer-references.ts';
 import type { ComposerReference } from '@shared/composer-references.ts';
-import type { Message, NormalizedEvent, ProjectFileSummary, Task, TurnChanges } from './types.ts';
+import { MAX_ATTACHMENTS, withAttachment } from './file-reference';
+import type { DraftAttachment, Message, NormalizedEvent, ProjectFileSummary, Task, TurnChanges } from './types.ts';
 
 const SNAPSHOT_SIZE = 50;
 const BACKOFF_START_MS = 1000;
@@ -23,7 +24,6 @@ const BACKOFF_MAX_MS = 30_000;
 const STREAM_IDLE_MS = 35_000;
 // Changes come in bursts (a Run settles in several commits): one read again for all of them.
 const GATHER_MS = 250;
-const MAX_ATTACHMENTS = 8;
 const MAX_KEPT_CONVERSATIONS = 16;
 const MAX_BACKLOG_EVENTS = 250;
 const MAX_LIVE_MESSAGES = 200;
@@ -136,7 +136,7 @@ export interface LiveState {
   // What the owner has typed to the Router and not sent. Kept here and not by the page:
   // a walk to another page and back does not lose it.
   draft: string;
-  attachments: readonly ProjectFileSummary[];
+  attachments: readonly DraftAttachment[];
   // What the owner picked from the `/` and `@` menus and has not sent yet. Kept beside the
   // attachments and not in the text: a picked thing is a chip, not a token to keep in step with.
   references: readonly ComposerReference[];
@@ -179,7 +179,7 @@ interface PendingSend {
   lead: string | null;
   segment: string | null;
   text: string;
-  attachments: readonly ProjectFileSummary[];
+  attachments: readonly DraftAttachment[];
   externalId: string;
   references: readonly ComposerReference[];
   confirmed: boolean;
@@ -717,12 +717,12 @@ export function createLive({
       changeDraft({ draft: text });
     },
 
-    addAttachment(file: ProjectFileSummary, lead?: string | null, segment?: string | null): void {
+    addAttachment(file: DraftAttachment, lead?: string | null, segment?: string | null): boolean {
       const project = file.project_id || state.focus?.project;
       const key = project ? targetKey(project, lead === undefined && state.focus?.project === project ? state.focus.lead ?? null : lead ?? null, segment) : null;
-      const current = key ? readDraft(key).attachments : state.attachments;
-      if (current.length >= MAX_ATTACHMENTS || current.some(item => item.id === file.id)) return;
-      changeDraft({ attachments: [...current, file] }, key);
+      const attachments = withAttachment(key ? readDraft(key).attachments : state.attachments, file);
+      if (attachments) changeDraft({ attachments }, key);
+      return Boolean(attachments);
     },
 
     removeAttachment(fileId: string): void {

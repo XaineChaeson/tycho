@@ -23,7 +23,7 @@ import {
 } from '@shared/composer-references.ts';
 import { deferred, holdClock, pass, serve, type Call, type Handler } from '@/test/harness';
 import { WIKI_LOADING_LABELS } from '@shared/wiki.ts';
-import type { ProjectFileSummary } from '@/lib/types';
+import type { ProjectFileCatalogItem } from '@/v1/types';
 
 // The shared union still carries the retired `knowledge` member so a message written before the
 // cutover parses; nothing the console itself offers is one any more.
@@ -102,8 +102,8 @@ const OTHER_CATALOGUE = {
   has_more: emptyComposerReferenceTally(),
 };
 
-const FILE: ProjectFileSummary = {
-  id: 'f1', project_id: 'p1', name: 'design-spec.md', mime: 'text/markdown', size: 2048,
+const FILE: ProjectFileCatalogItem = {
+  source: 'project_file', availability: 'local', file_id: 'f1', id: 'p:f1', project_id: 'p1', name: 'design-spec.md', mime: 'text/markdown', size: 2048,
   kind: 'doc', origin: 'owner', summary: null, message_id: null,
   created_at: '', updated_at: '', previewable: false, is_image: false, is_ephemeral: false,
 };
@@ -209,7 +209,7 @@ function catalogueService(groups: CatalogueGroups, caps: { browse: number; searc
       };
     }
     if (path === '/api/projects/p2/composer-references') return OTHER_CATALOGUE;
-    if (path === '/api/projects/p1/files') return { files: [FILE] };
+    if (path === '/api/projects/p1/file-catalog') return { items: [FILE] };
     if (path === '/api/accounts') return ACCOUNTS;
     if (path === '/api/machines') return { machines: [], pools: [], invites: [] };
     return undefined;
@@ -225,7 +225,7 @@ const respond: Handler = catalogueService(FULL);
 
 interface Spy {
   picks: ComposerReference[];
-  files: ProjectFileSummary[];
+  files: ProjectFileCatalogItem[];
   removals: ComposerReference[];
   usage: string[];
   states: ComposerReferenceMenuState[];
@@ -374,7 +374,7 @@ test('@ opens the five groups in order, scoped to this project, and honours each
   await screen.findByRole('group', { name: '项目文件' });
   await screen.findByRole('group', { name: '知识 / Wiki' });
   expect(screen.getByRole('listbox', { name: '引用' })).toBeInTheDocument();
-  expect(groupNames()).toEqual(['知识 / Wiki', '项目文件', '任务', '机器', '算力池']);
+  expect(groupNames()).toEqual(['项目文件', '知识 / Wiki', '任务', '机器', '算力池']);
   expect(screen.queryByRole('group', { name: '技能' })).toBeNull();
   expect(screen.getByRole('listbox')).toHaveTextContent('design-spec.md');
   expect(screen.getByRole('listbox')).not.toHaveTextContent('别的项目技能');
@@ -460,7 +460,7 @@ test('@ 模糊搜命中中英文，排序把精确与前缀匹配排在前面', 
 test('ArrowDown + Enter picks the highlighted reference, clears the fragment and never sends', async () => {
   const { user, spies } = mount();
   const box = input();
-  await user.type(box, '@');
+  await user.type(box, '@wiki');
   await screen.findByRole('option', { name: /^部署规范/ });
 
   await user.keyboard('{ArrowDown}{Enter}');
@@ -606,7 +606,7 @@ test('an Enter while the file list is still coming waits for it, and takes the f
   // catalogue's — or, as here, be the only read this fragment makes. Until it is in, the list on
   // screen is not this fragment's answer: Enter may neither take a row nor send `@file` as prose.
   const held = deferred<unknown>();
-  const holding: Handler = (call) => (call.path === '/api/projects/p1/files' ? held.promise : respond(call));
+  const holding: Handler = (call) => (call.path.startsWith('/api/projects/p1/file-catalog?') ? held.promise : respond(call));
   const { user, spies } = mount({}, holding);
   const box = input();
   await user.type(box, '@file');
@@ -623,7 +623,7 @@ test('an Enter while the file list is still coming waits for it, and takes the f
   expect(box).toHaveValue('@file');
 
   // The file's answer arrives, the same Enter lands on the list, and the pick clears the fragment.
-  await act(async () => { held.resolve({ files: [FILE] }); });
+  await act(async () => { held.resolve({ items: [FILE] }); });
   await screen.findByRole('option', { name: /design-spec\.md/ });
   await waitFor(() => expect(spies.states.at(-1)).toMatchObject({ open: true, loading: false, settled: true }));
   await user.keyboard('{Enter}');
@@ -639,7 +639,7 @@ test('at the reference ceiling the menu says so and still hands the pick to the 
   }));
   const { user, spies } = mount({ seedPicked: seeds, max: MAX_MESSAGE_REFERENCES });
   const box = input();
-  await user.type(box, '@');
+  await user.type(box, '@wiki');
   await screen.findByRole('option', { name: /^部署手册/ });
 
   expect(screen.getByText(/最多引用 16 项/)).toBeInTheDocument();

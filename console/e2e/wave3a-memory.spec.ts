@@ -60,6 +60,7 @@ test('agent memory, global library and synced skill retain their own scopes', as
     await page.getByRole('link', { name: 'handover', exact: true }).click();
     await expect(page.getByRole('heading', { name: '值班交接' })).toBeVisible();
     await capture(363);
+    await page.getByRole('dialog').getByRole('button', {name:'关闭'}).click();
     await page.getByRole('link', { name: 'Git 技能源', exact: true }).click();
     await expect(page.getByRole('button', { name: '立即同步' })).toBeVisible();
     await capture(283);

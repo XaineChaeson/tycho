@@ -22,6 +22,7 @@ import { canContinueTaskState, isTerminalTaskState } from '@shared/task-semantic
 import { DispatchForm, QueuedInputCard } from './task-inputs';
 import { taskControls, taskExecutionLabel } from './task-presentation';
 import { TaskBrief } from './task-brief';
+import { TaskDecisions } from './task-decisions';
 import { RunDelivery } from './run-delivery';
 import { TaskFeedbackPanel } from '@/components/task-feedback';
 import { RunDiagnosticsButton } from '@/components/run-diagnostics';
@@ -718,6 +719,7 @@ function Detail({
               ) : null}
 
               {task && <TaskBrief task={task} run={activeRun} round={activeRun ? runs.indexOf(activeRun) + 1 : 0} />}
+              {taskDetail.data && <TaskDecisions decisions={taskDetail.data.approvals} />}
               {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) &&
                 <details className="text-xs">
                   <summary className="cursor-pointer">{t('tsk.dispatch.title')}</summary>
