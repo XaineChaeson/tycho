@@ -9,7 +9,7 @@ Use the inbox badge to find work that needs a person. Review an AI decision sepa
 
 ## Answer a pending item
 
-Open Needs you and inspect the request. Reply to a blocking question, compare proposed changes, or review the evidence for a delivery—detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed task keeps its card for reference and rejects a late answer.
+Open Needs you and inspect the request. Blocking questions and configuration proposals share the same card language across chat, Inbox, and Dispatch Slots: pick an option row or open **Other** on demand to enter a custom note, or inspect a structured before → after diff before approving. Detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed or settled card collapses into a compact read-only summary in chat and rejects a late answer.
 
 <span id="step-batch"></span>
 

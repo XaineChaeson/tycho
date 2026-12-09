@@ -530,3 +530,80 @@ test('a refused abandon leaves the review card open, with the reason and the not
   expect((app.client.getQueryData<Approval[]>(approvalsQuery.queryKey) ?? [])[0]!.state).toBe('open');
   expect(within(region).getByRole('textbox', { name: '放弃理由' })).toHaveValue('改走别的方案');
 });
+
+test('single question hides index prefix while multi-question shows 01/02 sequence and on-demand custom note', async () => {
+  const single = openCard({
+    id: 'ap-single-clean',
+    task_title: '单题确认 01M99TASK000000000000000088',
+    questions: [{ question: '是否开启夜间巡检？', options: ['开启', '暂不'], recommend: 0 }],
+  });
+  const singleApp = mountCards([single]);
+  const singleRegion = await screen.findByRole('region', { name: /单题确认/ });
+  expect(singleRegion.textContent).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+  expect(singleRegion.textContent).not.toMatch(/\bQ1\b|\b01\b/);
+  // Custom input stays collapsed until "其他" is selected.
+  expect(within(singleRegion).queryByRole('textbox', { name: '其他答复' })).toBeNull();
+  await singleApp.user.click(within(singleRegion).getByRole('button', { name: /其他/ }));
+  const customBox = within(singleRegion).getByRole('textbox', { name: '其他答复' });
+  expect(customBox).toBeVisible();
+  await singleApp.user.type(customBox, '改为每周三 03:00 执行');
+  await singleApp.user.click(within(singleRegion).getByRole('button', { name: '提交答复' }));
+  expect(singleApp.calls).toContainEqual({
+    path: '/api/approvals/ap-single-clean/answer',
+    method: 'POST',
+    body: { answers: ['改为每周三 03:00 执行'] },
+  });
+  singleApp.unmount();
+
+  const multi = openCard({
+    id: 'ap-multi-clean',
+    task_title: '多题发布核对',
+    questions: [
+      { question: '切流时间窗？', options: ['10:00', '14:30'], recommend: 0 },
+      { question: '是否保留跨机备份？', options: ['保留', '仅本地'], recommend: 0 },
+    ],
+  });
+  mountCards([multi]);
+  const multiRegion = await screen.findByRole('region', { name: /多题发布核对/ });
+  expect(within(multiRegion).getByText('01')).toBeVisible();
+  expect(within(multiRegion).getByText('02')).toBeVisible();
+});
+
+test('settled owner and terminal cards render as compact collapsible read-only summary cards with zero disabled form controls', async () => {
+  const settledOwner = openCard({
+    id: 'ap-owner-done',
+    task_id: 'task-done-1',
+    task_state: 'done',
+    task_title: '已完成发布的窗口确认',
+    state: 'answered',
+    answers: ['工作日 10:00 切流并留 30 分钟观测'],
+    answered_by: 'console',
+    answered_via: 'console',
+    decided_at: '2026-12-09T07:30:00Z',
+    questions: [{
+      question: '本次发布窗口选哪一段？',
+      about: '背景明细只在展开后阅读。',
+      options: ['工作日 10:00 切流并留 30 分钟观测', '延后一天'],
+    }],
+  });
+
+  const app = mountCards([settledOwner]);
+  const region = await screen.findByRole('region', { name: '已完成发布的窗口确认' });
+  const details = region.querySelector('details');
+  expect(details).not.toBeNull();
+  expect(details).not.toHaveAttribute('open');
+  // Collapsed summary shows status, title, and concise answer without any form controls or buttons.
+  expect(within(region).getByText('主人拍板')).toBeVisible();
+  expect(within(region).getByText(/工作日 10:00 切流/)).toBeVisible();
+  expect(within(region).queryByRole('button')).toBeNull();
+  expect(within(region).queryByRole('textbox')).toBeNull();
+  expect(within(region).queryByRole('radio')).toBeNull();
+
+  // Expanding shows strictly read-only full question + detail with zero interactive form controls.
+  await app.user.click(region.querySelector('summary')!);
+  expect(details).toHaveAttribute('open');
+  expect(within(region).getByText('本次发布窗口选哪一段？')).toBeVisible();
+  expect(within(region).getByText('背景明细只在展开后阅读。')).toBeVisible();
+  expect(within(region).queryByRole('button')).toBeNull();
+  expect(within(region).queryByRole('textbox')).toBeNull();
+});

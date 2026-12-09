@@ -7,6 +7,7 @@ import { Markdown } from '@/components/markdown';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import type { Approval, Question } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { humanizeDisplayPath } from '@/v1/primitives';
 
 export interface PresentedQuestion {
   title: string;
@@ -81,16 +82,52 @@ export function presentQuestion(question: Question): PresentedQuestion {
   };
 }
 
+function isStructuredDetail(detail: string): boolean {
+  return detail.includes('\n') || detail.length > 110 || /```|^[-*#>\d.]\s/m.test(detail);
+}
+
 export function DecisionQuestion({ question, projectId }: { question: Question; projectId?: string }) {
   const presented = presentQuestion(question);
-  return <div>
-    <Markdown text={presented.title} projectId={projectId} className="font-semibold leading-snug" />
-    {presented.detail && <div className="mt-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-sm text-foreground">
-      <DecisionPreview key={presented.detail} text={presented.detail} projectId={projectId}
-        expandLabel="tsk.approval.expandAll" collapseLabel="tsk.approval.collapseDetail" />
-    </div>}
-    {presented.hint && <Markdown text={presented.hint} projectId={projectId} className="mt-1.5 text-xs text-muted-foreground" />}
-  </div>;
+  const structured = presented.detail ? isStructuredDetail(presented.detail) : false;
+  return (
+    <div className="min-w-0">
+      <Markdown
+        text={humanizeDisplayPath(presented.title)}
+        projectId={projectId}
+        className="text-[13.5px] leading-[1.5] font-medium text-[var(--fg-primary)]"
+      />
+      {presented.detail ? (
+        structured ? (
+          <div className="action-detail-inset text-[13px] text-[var(--fg-secondary)]">
+            <DecisionPreview
+              key={presented.detail}
+              text={humanizeDisplayPath(presented.detail)}
+              projectId={projectId}
+              expandLabel="tsk.approval.expandAll"
+              collapseLabel="tsk.approval.collapseDetail"
+            />
+          </div>
+        ) : (
+          <div className="mt-1 text-[12.5px] leading-[1.55] text-[var(--fg-secondary)]">
+            <DecisionPreview
+              key={presented.detail}
+              text={humanizeDisplayPath(presented.detail)}
+              projectId={projectId}
+              expandLabel="tsk.approval.expandAll"
+              collapseLabel="tsk.approval.collapseDetail"
+            />
+          </div>
+        )
+      ) : null}
+      {presented.hint ? (
+        <Markdown
+          text={humanizeDisplayPath(presented.hint)}
+          projectId={projectId}
+          className="mt-1.5 text-xs text-[var(--fg-tertiary)]"
+        />
+      ) : null}
+    </div>
+  );
 }
 
 export function answerDisplayText(answer: unknown): string {
@@ -108,8 +145,16 @@ export function answerDisplayText(answer: unknown): string {
 const PREVIEW_LINES = 6;
 
 export function DecisionConclusion({ answer, projectId }: { answer: unknown; projectId?: string }) {
-  const text = answerDisplayText(answer);
-  return <DecisionPreview key={text} text={text} projectId={projectId} expandLabel="tsk.approval.expandConclusion" collapseLabel="common.collapse" />;
+  const text = humanizeDisplayPath(answerDisplayText(answer));
+  return (
+    <DecisionPreview
+      key={text}
+      text={text}
+      projectId={projectId}
+      expandLabel="tsk.approval.expandConclusion"
+      collapseLabel="common.collapse"
+    />
+  );
 }
 
 function DecisionPreview({ text, projectId, expandLabel, collapseLabel }: {
@@ -135,21 +180,35 @@ function DecisionPreview({ text, projectId, expandLabel, collapseLabel }: {
   }, [text]);
 
   const folded = overflows && !expanded;
-  return <div className="min-w-0">
-    <div id={bodyId} className={cn('text-sm leading-relaxed', folded && 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]')}
-      style={folded ? { maxBlockSize: PREVIEW_LINES + 'lh' } : undefined}
-      onFocusCapture={() => { if (folded) setExpanded(true); }}>
-      <div ref={body} className="flow-root">
-        <Markdown text={text} projectId={projectId} className="text-sm leading-relaxed" />
+  return (
+    <div className="min-w-0">
+      <div
+        id={bodyId}
+        className={cn(
+          'text-[13.5px] leading-relaxed',
+          folded && 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]',
+        )}
+        style={folded ? { maxBlockSize: PREVIEW_LINES + 'lh' } : undefined}
+        onFocusCapture={() => { if (folded) setExpanded(true); }}
+      >
+        <div ref={body} className="flow-root">
+          <Markdown text={text} projectId={projectId} className="text-[13.5px] leading-relaxed" />
+        </div>
       </div>
+      {overflows ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          className="mt-1 inline-flex min-h-hit cursor-pointer items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+          {t(expanded ? collapseLabel : expandLabel)}
+        </button>
+      ) : null}
     </div>
-    {overflows && <button type="button" aria-expanded={expanded} aria-controls={bodyId}
-      className="mt-1 inline-flex min-h-hit cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
-      onClick={() => setExpanded(!expanded)}>
-      {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-      {t(expanded ? collapseLabel : expandLabel)}
-    </button>}
-  </div>;
+  );
 }
 
 export function priorAttribution(card: Pick<Approval, 'prior_answered_by' | 'prior_answered_via'>): Exclude<DecisionAttribution, 'overridden'> {
@@ -179,12 +238,22 @@ export function RecordedQuestion({ card, question, index }: {
   const given = card.answers?.[index];
   const prior = card.prior_answers?.[index];
   const changed = prior !== undefined && answerDisplayText(prior) !== answerDisplayText(given);
-  return <div>
-    <DecisionQuestion question={question} projectId={projectId} />
-    {given !== undefined && <div className="mt-2"><DecisionConclusion answer={given} projectId={projectId} /></div>}
-    {changed && <div className="mt-2">
-      <span className="text-xs text-muted-foreground">{t('tsk.approval.priorAnswerLabel', { who: t(attributionMeta(priorAttribution(card)).labelKey) })}</span>
-      <DecisionConclusion answer={prior} projectId={projectId} />
-    </div>}
-  </div>;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <DecisionQuestion question={question} projectId={projectId} />
+      {given !== undefined ? (
+        <div className="border-l-2 border-[var(--accent-border)] pl-3 text-[var(--fg-primary)]">
+          <DecisionConclusion answer={given} projectId={projectId} />
+        </div>
+      ) : null}
+      {changed ? (
+        <div className="border-l-2 border-[var(--border-section)] pl-3 text-[var(--fg-secondary)]">
+          <span className="mb-0.5 block text-[11.5px] font-medium text-[var(--fg-tertiary)]">
+            {t('tsk.approval.priorAnswerLabel', { who: t(attributionMeta(priorAttribution(card)).labelKey) })}
+          </span>
+          <DecisionConclusion answer={prior} projectId={projectId} />
+        </div>
+      ) : null}
+    </div>
+  );
 }

@@ -570,7 +570,6 @@ export function V1MessageItem({
       return (
         <div className="group/msg">
           <ApprovalCard card={item.card} />
-          <MessageStamp at={item.at} />
         </div>
       );
 
