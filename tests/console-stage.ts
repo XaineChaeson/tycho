@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { formatTaskProjectFilesScope } from '../shared/task-file-scope.ts';
 import { writeProjectFileBytes } from '../service/project-files.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registrationDir } from '../service/releases.ts';
@@ -187,6 +187,7 @@ try {
       ledger.settleRun(run.id, 0, { status: 'done', summary: report, artifacts: [{ kind: 'report', ref: '最后一条消息' }] },
         { sessionRef: session, finalReply: `# 核验记录\n\n${report}\n\n- 对照当班清单逐项复核。\n- 接班人可以按本轮记录复查。` });
       ledger.acceptTask(id, '已核对记录', USER);
+      return run.id;
     };
     ledger.setProjectSources(historyId, [{ kind: 'repo', url: 'https://example.test/release.git' }], USER);
     const instructions = Buffer.from('交接窗口内逐项核验');
@@ -230,8 +231,25 @@ try {
     const taskCtx = { actor: 'router', messageId: turn.id, toolCallId: call };
     const card = ledger.createTask({ projectId: chatId, title: '复查发布窗口内的请求延迟', goal: '核对版本切换前后的延迟分布', loginId: ownLogin.id }, taskCtx);
     ledger.finishRouterCall(call, 'returned', '已创建');
-    ledger.writeOutbound({ channel: 'console', replyTo: turn.id, final: true,
-      text: '本次发布的交接记录已整理好。\n\n1. 回退包已归档，值班同事可以从文件台打开手册。\n2. 还需查看切换后的延迟分布，指标名是 `request_duration_seconds_by_deployment_window`。\n\n剩余核验已经登记在下面的工作线。' });
+    if (process.env.TYCHO_CHAT_IMAGES_STAGE === '1') {
+      const task = ledger.createTask({ projectId: chatId, title: '复查值班控制台', goal: '检查桌面布局', loginId: ownLogin.id }, USER);
+      ledger.queueTask(task.id, USER);
+      const run = settle(task.id, task.revision, '已保存桌面截图。', 'desktop-layout');
+      const bytes = readFileSync(join(import.meta.dirname, '../docs/assets/wiki-wide.png'));
+      const name = '桌面布局.png';
+      const reg = ledger.registerArtifacts(run, [{ name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }]);
+      const dir = registrationDir(dataDir, run, reg);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), bytes);
+      const image = ledger.createProjectFile({ projectId: chatId, name: '值班页面.png', mime: 'image/png',
+        size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), kind: 'artifact', origin: 'router' });
+      writeProjectFileBytes(dataDir, chatId, image.id, bytes);
+      ledger.writeOutbound({ channel: 'console', replyTo: turn.id, final: true,
+        text: '这是复查时保存的页面。\n\n![值班页面](tycho-file://' + image.id + ')' });
+    } else {
+      ledger.writeOutbound({ channel: 'console', replyTo: turn.id, final: true,
+        text: '本次发布的交接记录已整理好。\n\n1. 回退包已归档，值班同事可以从文件台打开手册。\n2. 还需查看切换后的延迟分布，指标名是 `request_duration_seconds_by_deployment_window`。\n\n剩余核验已经登记在下面的工作线。' });
+    }
     ledger.finishMessage(turn.id, 'processed');
     return { historyId, chatId, reportId, olderFile, cardId: card.id };
   }) : null;
@@ -275,6 +293,21 @@ try {
     truncated: false,
   }));
   const asking = task('写冒烟测试', work.id);
+  if (process.env.TYCHO_DECISION_READING_STAGE === '1') {
+    const rollout = task('核对版本切换方案', work.id);
+    ledger.queueTask(rollout.id, USER);
+    const approval = ledger.openApproval(rollout.id, [{
+      question: '切换默认版本前，**先核对哪些条件**？', about: '根据 `release.md` 的发布记录和本次回退演练决定。',
+    }], USER);
+    const answer = [
+      '**保留已验证的版本**，等值班同事完成下面的核对再切换。',
+      '1. 核对 `manifest` 中的版本号和包摘要。\n2. 对照发布记录，确认候选版本与测试记录一致。\n3. 检查回退包是否仍可从值班机读取。',
+      '核验结束后再安排交接：',
+      '1. 将回退演练的结论附在发布记录中。\n2. 在值班窗口内切换默认版本并观察健康检查。\n3. 确认现场恢复后，记录交接时间。',
+    ].join('\n\n');
+    ledger.answerApproval(approval, [answer], 'router', 'router');
+    ledger.holdTask(rollout.id, '等待交接窗口', USER);
+  }
   // Queued and asked in one step: the dispatcher never sees it waiting for a machine.
   ledger.queueTask(asking.id, USER);
   // One option is a whole sentence with a machine's name in it: as long as a Worker may write one.
@@ -681,8 +714,8 @@ try {
     // The fake Router holds this owner's turn. Send the same read-only tool call it normally
     // makes after the test browser has subscribed, through the real Host HTTP and SSE paths.
     createInterface({ input: process.stdin }).on('line', async (line) => {
-      if (line === 'finish-chat' && process.env.FAKE_CLAUDE_RELEASE_TURN) {
-        writeFileSync(process.env.FAKE_CLAUDE_RELEASE_TURN, '');
+      if ((line === 'finish-chat' || line === 'first-delta') && process.env.FAKE_CLAUDE_RELEASE_TURN) {
+        writeFileSync(join(dataDir, line), '');
         return;
       }
       if (line !== 'wave2-step') return;
@@ -707,6 +740,7 @@ try {
   }
   console.log(JSON.stringify({
     wave2,
+    imageInputLog: process.env.TYCHO_CHAT_IMAGES_STAGE === '1' ? process.env.FAKE_CLAUDE_LOG : undefined,
     waterfallProject,
     modelProject: process.env.TYCHO_EXECUTION_MODEL_STAGE === '1' ? executionModelProject(ledger, ownLogin, service.machines.get(ownLogin.machine!)!) : undefined,
     url: `http://127.0.0.1:${service.port}`,

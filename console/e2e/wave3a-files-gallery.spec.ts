@@ -26,8 +26,8 @@ test('the file lightbox returns focus after keyboard navigation and the comparis
     await files.locator('input[type=file]').setInputFiles(['核验甲.png', '核验乙.png'].map(name => ({
       name, mimeType: 'image/png', buffer: png,
     })));
-    await expect(files.getByRole('button', { name: /核验乙.png/ })).toBeVisible();
-    await files.getByRole('button', { name: /核验乙.png/ }).click();
+    await expect(files.getByRole('button', { name: /^核验乙\.png/ })).toBeVisible();
+    await files.getByRole('button', { name: /^核验乙\.png/ }).click();
     const stageImage = page.locator('[data-slot="v1-files-preview"]');
     const opener = stageImage.getByRole('button', { name: '全屏缩放' }).last();
     await opener.click();

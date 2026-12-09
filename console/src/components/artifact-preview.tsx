@@ -1,3 +1,4 @@
+import { FileReferenceAction, useFileReferenceTarget } from './file-reference-action';
 // Rich visual previews rendered inside Markdown and drawers: full-size image lightbox,
 // lazily loaded Mermaid diagrams with strict SVG sanitization, and sandboxed HTML/SVG
 // artifact frames with theme synchronization and auto-height messaging.
@@ -235,11 +236,13 @@ export function FilePlaceholder({ name, expired = true }: { name?: string; expir
   );
 }
 
-export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, projectFile, onPreview }: {
+export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, projectFile, onPreview, caption }: {
   onPreview?: (trigger: HTMLButtonElement) => void;
-  src: string; alt?: string; fileName?: string; ariaLabel: string; imageClass: string; projectFile: boolean;
+  src: string; alt?: string; fileName?: string; ariaLabel: string; imageClass: string; projectFile: boolean; caption?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const target = useFileReferenceTarget();
+  const source = { src, name: fileName || alt || '' };
   const [failure, setFailure] = useState<'unavailable' | 'expired' | null>(null);
   const onError = async () => {
     setFailure('unavailable');
@@ -259,11 +262,16 @@ export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, p
   if (failure) return <FilePlaceholder name={fileName || alt} expired={failure === 'expired'} />;
   return (
     <>
+      <span className="group/image relative inline-flex max-w-full flex-col items-start">
       <button type="button" aria-label={ariaLabel} onClick={event => { if (onPreview) onPreview(event.currentTarget); else { event.currentTarget.focus(); setOpen(true); } }}
         className="inline-block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         <img src={src} alt={alt ?? ''} onError={onError} className={imageClass} />
       </button>
-      <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} onImageError={onError} />
+      {caption && <span className="max-w-44 truncate py-0.5 text-xs text-muted-foreground">{caption}</span>}
+      {target && <FileReferenceAction image source={source} overlay />}
+      </span>
+      <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} onImageError={onError}
+        status={<FileReferenceAction image source={source} />} />
     </>
   );
 }

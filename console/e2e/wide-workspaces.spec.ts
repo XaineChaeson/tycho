@@ -22,7 +22,11 @@ async function measure(page: Page, name: string, content: Locator, bounds: Locat
   expect(Math.min(left, right), name + ' centered margins').toBeLessThanOrEqual(48);
   expect(box.x, name).toBeGreaterThanOrEqual(-1);
   expect(box.x + box.width, name).toBeLessThanOrEqual(width + 1);
-  if (width >= 1440) expect(used, name + ' workspace utilization').toBeGreaterThanOrEqual(82);
+  if (name === '/skills' && width >= 1440) {
+    expect(box.width).toBeGreaterThanOrEqual(840);
+    expect(box.width).toBeLessThanOrEqual(960);
+    expect(left).toBeLessThanOrEqual(48);
+  } else if (width >= 1440) expect(used, name + ' workspace utilization').toBeGreaterThanOrEqual(82);
   expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
 }
 
@@ -72,10 +76,31 @@ test('library, administration and agent workspaces use their available columns',
         await page.goto('/#' + route);
         const content = page.locator(selector).first();
         await measure(page, route, content, main, width);
-        if (route === '/skills' && width === 1920) {
-          const cards = await content.locator('li').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
-          expect(new Set(cards).size).toBeGreaterThanOrEqual(3);
-          if (shots) await page.screenshot({path: join(shots, 'v121-08-settings-skills-wide-1920.png')});
+        if (route === '/skills') {
+          const rows = await content.locator('li').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
+          expect(rows.length).toBeGreaterThan(1);
+          expect(new Set(rows).size).toBe(1);
+          if (width === 390) await page.emulateMedia({colorScheme:'dark'});
+          if (process.env.TYCHO_V13_SHOTS && (width === 1920 || width === 390)) {
+            await page.evaluate(() => document.fonts.ready);
+            await page.screenshot({path: join(process.env.TYCHO_V13_SHOTS, `skills-directory-${width}.png`)});
+          }
+          const first = content.getByRole('link').first();
+          await first.click();
+          const detail = page.getByRole('dialog');
+          await expect(detail.getByRole('switch')).toBeVisible();
+          await detail.getByRole('button', {name:'关闭'}).click();
+          await expect(first).toBeFocused();
+          if (width === 390) await page.emulateMedia({colorScheme:'light'});
+        }
+        if (route === work + '/settings') {
+          const skills = page.getByRole('region',{name:'生效技能'});
+          await skills.locator('summary').first().click();
+          const first = skills.getByRole('link',{name:/全局|按项目授权/}).first();
+          await first.click();
+          await expect(page.getByRole('dialog').getByRole('switch')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(first).toBeFocused();
         }
       }
       for (const route of ['/wiki', work + '/wiki']) {

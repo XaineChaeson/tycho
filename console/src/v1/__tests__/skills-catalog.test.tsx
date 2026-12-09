@@ -15,8 +15,12 @@ test('catalog entries show their purpose before opening a skill, and the address
   const release = await screen.findByRole('link',{name:/release description/});
   expect(screen.getByRole('link',{name:/review description/})).toBeVisible();
   await user.click(release);
-  expect(await screen.findByText('release body')).toBeVisible();
+  const detail = await screen.findByRole('dialog', {name:'release'});
+  expect(within(detail).getByText('release body')).toBeVisible();
   expect(window.location.hash).toBe('#/skills?skill=release');
+  await user.keyboard('{Escape}');
+  expect(release).toHaveFocus();
+  expect(screen.queryByText('release body')).toBeNull();
 });
 
 test('opens the named skill and shows the Git sources available to maintain it', async () => {
@@ -45,6 +49,7 @@ test('opens the named skill and shows the Git sources available to maintain it',
   await waitFor(() => expect(calls).toContainEqual({method:'PUT',path:'/api/skills/registry/reading',body:{
     enabled:false, loading:'resident', project_ids:['agent-1'], machine_ids:['m1'],
   }}));
+  await user.click(screen.getByRole('button', {name:'关闭'}));
   await user.click(screen.getByRole('link', {name:'Git 技能源'}));
   expect(await screen.findByRole('button', {name:/添加.*源/})).toBeInTheDocument();
 });

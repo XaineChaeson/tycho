@@ -1,6 +1,7 @@
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
+import { FileReferenceDestination } from '@/components/file-reference-action';
 import { useI18n } from '@/lib/i18n';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { V1ResizeHandle } from '../primitives.tsx';
@@ -54,6 +55,8 @@ export default function V1ProjectFilesPage() {
 
 function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeSources: boolean }) {
   const { t } = useI18n();
+  const { agent } = useV1Agent();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
 
   const [catalogWidth, setCatalogWidth] = useState<number>(readCatalogWidth);
@@ -129,6 +132,9 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
   }
 
   return (
+    <FileReferenceDestination onSelect={agent?.archived_at ? undefined : source => {
+      void navigate('/agents/' + encodeURIComponent(agentId) + '/chat' + (params.get('lead') ? '?lead=' + encodeURIComponent(params.get('lead')!) : ''), { state: { referenceProject: agentId, referenceSource: source } });
+    }}>
     <div
       ref={container}
       data-slot="v1-files-workbench"
@@ -218,5 +224,6 @@ function FilesWorkbench({ agentId, hasCodeSources }: { agentId: string; hasCodeS
         ) : null}
       </div>
     </div>
+    </FileReferenceDestination>
   );
 }

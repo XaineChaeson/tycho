@@ -1,7 +1,7 @@
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleHelp, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
@@ -14,7 +14,10 @@ import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
-import type { Conversation, Message, Segment, Task } from '@/lib/types';
+import { FileReferenceTarget } from '@/components/file-reference-action';
+import { MAX_ATTACHMENTS } from '@/lib/file-reference';
+import { FileReferenceHandoff } from './file-reference-handoff';
+import type { Conversation, Message, Segment, Task, ProjectFileSummary } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
 import { V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
@@ -95,6 +98,7 @@ function AgentConversation() {
   const [sideAskOpen, setSideAskOpen] = useState(false);
   const [sideAskQuote, setSideAskQuote] = useState<SideAskQuote | null>(null);
   const [focusSignal, setFocusSignal] = useState(0);
+  const focusAfterRail = useRef(false);
   const [confirmNewTopic, setConfirmNewTopic] = useState(false);
   const [newTopicBusy, setNewTopicBusy] = useState(false);
   const [wakingLead, setWakingLead] = useState(false);
@@ -420,14 +424,26 @@ function AgentConversation() {
   const canFitInspector = Boolean(selectedTaskId) && workspaceWidth >= MIN_CENTER_WIDTH + 360;
   const effectiveInspectorW = Math.min(inspectorMax ? INSPECTOR_MAX_WIDTH : INSPECTOR_WIDTH, maxInspector);
 
+  function attachFile(file: ProjectFileSummary) {
+    if (!live.addAttachment(file, activeLeadId, shownSegment)) throw new Error(t('proj.chat.maxAttachments', { max: MAX_ATTACHMENTS }));
+    const focus = live.getState().focus;
+    if (focus?.project !== agentId || (focus.lead ?? null) !== activeLeadId || focus.segment !== shownSegment) return;
+    if (companionOpen && !canFitCompanion) {
+      focusAfterRail.current = true;
+      setRailChoice(false);
+    }
+    setFocusSignal(value => value + 1);
+  }
+
   const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
-    onAttachFile={writable && !archived ? file => live.addAttachment(file, activeLeadId, shownSegment) : undefined}
     onClose={closeCompanion} />;
   const selectionActions = <SelectionQuotePopover key={JSON.stringify([agentId, activeLeadId, shownSegment])}
     rootRef={workspaceRef} onQuote={writable && focused && !archived ? quoteToMain : undefined} onSideAsk={handleSelectionSideAsk} />;
 
   return (
+    <FileReferenceTarget project={agentId} attachments={attachments} focus={() => setFocusSignal(n => n + 1)} onAttach={focused && writable && !archived && sending === null ? attachFile : undefined} onError={live.showError}>
+    <FileReferenceHandoff project={agentId} ready={focused && Boolean(meta.data)} />
     <div
       ref={workspaceRef}
       data-slot="v1-chat-page"
@@ -558,30 +574,31 @@ function AgentConversation() {
                   </details>
                 );
                 return (
-                <V1MessageItem
-                  key={item.key}
-                  item={item}
-                  processingTurn={turnId}
-                  activity={activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
-                    ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : undefined}
-                  agentId={agentId}
-                  speakerName={speakerName}
-                  liveTasks={liveTasks}
-                  onSelectTask={(tid) => selectTask(tid)}
-                  onQuote={writable && !archived ? quoteToMain : undefined}
-                  onRetry={writable && !archived ? retryUnverified : undefined}
-                  retryingMessageId={writable && !archived ? retryingMsgId : null}
-                  empty={(
-                    <div className="mx-auto my-16 max-w-md text-center">
-                      <h2 className="text-base font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
-                        {t('v1.chat.emptyTitle', { name: speakerName })}
-                      </h2>
-                      <p className="mt-2 text-xs leading-relaxed text-[var(--fg-secondary)]">
-                        {t('v1.chat.emptyDesc')}
-                      </p>
-                    </div>
-                  )}
-                />
+                  <Fragment key={item.key}>
+                    <V1MessageItem
+                      item={item}
+                      processingTurn={turnId}
+                      agentId={agentId}
+                      speakerName={speakerName}
+                      liveTasks={liveTasks}
+                      onSelectTask={(tid) => selectTask(tid)}
+                      onQuote={writable && !archived ? quoteToMain : undefined}
+                      onRetry={writable && !archived ? retryUnverified : undefined}
+                      retryingMessageId={writable && !archived ? retryingMsgId : null}
+                      empty={(
+                        <div className="mx-auto my-16 max-w-md text-center">
+                          <h2 className="text-base font-semibold tracking-[-0.015em] text-[var(--fg-primary)]">
+                            {t('v1.chat.emptyTitle', { name: speakerName })}
+                          </h2>
+                          <p className="mt-2 text-xs leading-relaxed text-[var(--fg-secondary)]">
+                            {t('v1.chat.emptyDesc')}
+                          </p>
+                        </div>
+                      )}
+                    />
+                    {activity && item.kind === 'mine' && item.messageId === (rows.some(r => r.id === turnId && r.direction === 'in') ? turnId : processing?.id)
+                      ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : null}
+                  </Fragment>
                 );
               }) : meta.error ? null : (
                 <div className="flex flex-col gap-5 py-8" aria-hidden="true">
@@ -698,7 +715,12 @@ function AgentConversation() {
         </>
       ) : (
         <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>
-          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => { e.preventDefault(); toggleRef.current?.focus(); }}>
+          <SheetContent bodyOwnsHeader title={t('v1.chat.companionTabWork')} bodyClassName="p-0" onCloseAutoFocus={e => {
+            e.preventDefault();
+            if (focusAfterRail.current) setFocusSignal(n => n + 1);
+            else toggleRef.current?.focus();
+            focusAfterRail.current = false;
+          }}>
             <div id="chat-companion" className="h-full">{companion}</div>
           </SheetContent>
         </Sheet>
@@ -723,5 +745,6 @@ function AgentConversation() {
         onClose={() => { if (!newTopicBusy) setConfirmNewTopic(false); }}
       />
     </div>
+    </FileReferenceTarget>
   );
 }

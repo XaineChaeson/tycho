@@ -1,3 +1,4 @@
+import { cleanFileText } from '@/lib/file-reference';
 // Right Properties & Outline Pane (`280px`).
 // Auto-expanded at >= 1920px, auto-collapsed at 1280–1919px with toolbar toggle button.
 // Features a 40px header aligned flush with the catalog and preview toolbars, an editorial
@@ -161,9 +162,9 @@ export function FilesPropertiesPane({
               {formatTime(item.created_at, new Date(), locale)}
             </dd>
           </dl>
-          {item.summary ? (
+          {cleanFileText(item.summary ?? '') ? (
             <p className="mt-1 border-l-2 border-[var(--border-subtle)] pl-3 text-xs leading-5 text-[var(--fg-secondary)] wrap-anywhere">
-              {item.summary}
+              {cleanFileText(item.summary ?? '')}
             </p>
           ) : null}
         </section>
