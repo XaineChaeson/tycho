@@ -1,0 +1,197 @@
+// Prevent parent-child vertical drift, uncollapsed dense batches, card-crossing SVG paths, and lying timeline aria-pressed states.
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import { I18nProvider } from '@/lib/i18n';
+import type { Task } from '@/lib/types';
+import { BATCH_COLLAPSE_THRESHOLD, dispatchForest, routeOrthogonalEdge, type NodeBox } from './dispatch-forest';
+import { V1TimelinePanel } from './index';
+import zh from './zh-CN.json';
+import en from './en.json';
+
+function task(id: string, title: string, extra: Partial<Task> = {}): Task {
+  return {
+    id,
+    project_id: 'p1',
+    title,
+    state: 'done',
+    ...extra,
+  } as Task;
+}
+
+describe('dispatchForest grid geometry and batch collapsing', () => {
+  it('assigns aligned 1-based CSS Grid rowStart/rowSpan with zero overlapping cells', () => {
+    const tasks = [
+      task('p1', '父任务一'),
+      task('c1', '合入：父任务一', { parent_id: 'p1' }),
+      task('p2', '父任务二'),
+      task('c2a', '子任务二 A', { parent_id: 'p2' }),
+      task('c2b', '子任务二 B', { parent_id: 'p2' }),
+      task('c2c', '子任务二 C', { parent_id: 'p2' }),
+      task('p3', '父任务三'),
+      task('c3', '合入：父任务三', { parent_id: 'p3' }),
+    ];
+    const graph = dispatchForest(tasks);
+    const n = (id: string) => graph.byId.get(id)!;
+
+    // 1:1 parent and child occupy the exact same CSS Grid row track.
+    expect(n('p1').rowStart).toBe(n('c1').rowStart);
+    expect(n('p1').rowSpan).toBe(1);
+    expect(n('c1').rowSpan).toBe(1);
+    expect(n('p3').rowStart).toBe(n('c3').rowStart);
+    expect(n('p3').rowSpan).toBe(1);
+
+    // Multi-child parent spans strictly from its first child row through its last child row.
+    expect(n('p2').rowStart).toBe(n('c2a').rowStart);
+    expect(n('p2').rowStart + n('p2').rowSpan - 1).toBe(n('c2c').rowStart);
+    expect(n('p2').rowSpan).toBe(3);
+
+    // No two nodes at the same column depth may overlap in grid rows.
+    for (let i = 0; i < graph.nodes.length; i++) {
+      for (let j = i + 1; j < graph.nodes.length; j++) {
+        const a = graph.nodes[i]!;
+        const b = graph.nodes[j]!;
+        if (a.depth !== b.depth) continue;
+        const aEnd = a.rowStart + a.rowSpan - 1;
+        const bEnd = b.rowStart + b.rowSpan - 1;
+        expect(aEnd < b.rowStart || bEnd < a.rowStart).toBe(true);
+      }
+    }
+  });
+
+  it('collapses >= 8 direct subtasks of a parent task by default and expands when toggled', () => {
+    expect(BATCH_COLLAPSE_THRESHOLD).toBe(8);
+    const parent = task('parent-16', '全站重塑总单', { state: 'running' });
+    const children = Array.from({ length: 16 }, (_, i) =>
+      task(`merge-${i + 1}`, `合入：子任务 ${i + 1}`, { parent_id: 'parent-16', state: i < 2 ? 'running' : 'done' }),
+    );
+    const smallParent = task('parent-7', '常规父任务');
+    const sevenKids = Array.from({ length: 7 }, (_, i) =>
+      task(`small-${i + 1}`, `常规子项 ${i + 1}`, { parent_id: 'parent-7' }),
+    );
+    // Owner with 10 top-level tasks must NOT collapse top-level tasks.
+    const topLevels = Array.from({ length: 10 }, (_, i) => task(`top-${i + 1}`, `顶层任务 ${i + 1}`));
+
+    const collapsed = dispatchForest([parent, ...children, smallParent, ...sevenKids, ...topLevels]);
+    const batchNode = collapsed.nodes.find(node => node.batch?.parentId === 'parent-16');
+    expect(batchNode).toBeDefined();
+    expect(batchNode?.batch?.tasks).toHaveLength(16);
+    expect(collapsed.nodes.some(node => node.id === 'merge-1')).toBe(false);
+    // Parent with 7 subtasks stays expanded; 10 top-level tasks stay visible.
+    expect(collapsed.nodes.some(node => node.id === 'small-7')).toBe(true);
+    expect(collapsed.nodes.some(node => node.id === 'top-10')).toBe(true);
+    // Collapsed parent aligns directly to the batch node on the same row.
+    expect(collapsed.byId.get('parent-16')!.rowStart).toBe(batchNode!.rowStart);
+    expect(collapsed.byId.get('parent-16')!.rowSpan).toBe(1);
+
+    // Expanding the parent reveals all 16 children plus a collapse control row.
+    const expanded = dispatchForest([parent, ...children], { expandedBatches: new Set(['parent-16']) });
+    expect(expanded.nodes.some(node => node.batch?.expanded === true && node.batch.parentId === 'parent-16')).toBe(true);
+    for (let i = 1; i <= 16; i++) {
+      expect(expanded.byId.has(`merge-${i}`)).toBe(true);
+    }
+    expect(expanded.byId.get('parent-16')!.rowStart).toBe(expanded.byId.get('merge-1')!.rowStart);
+    expect(expanded.byId.get('parent-16')!.rowSpan).toBe(16);
+  });
+});
+
+describe('routeOrthogonalEdge zero-crossing routing', () => {
+  it('routes skip-column edges through free row aisles without intersecting any obstacle box', () => {
+    const boxes = new Map<string, NodeBox>([
+      ['a', { id: 'a', depth: 1, left: 200, right: 480, top: 20, bottom: 96, cy: 58 }],
+      ['mid1', { id: 'mid1', depth: 2, left: 528, right: 808, top: 20, bottom: 96, cy: 58 }],
+      ['mid2', { id: 'mid2', depth: 2, left: 528, right: 808, top: 108, bottom: 184, cy: 146 }],
+      ['b', { id: 'b', depth: 3, left: 856, right: 1136, top: 20, bottom: 96, cy: 58 }],
+    ]);
+    const colBounds = new Map<number, { left: number; right: number }>([
+      [1, { left: 200, right: 480 }],
+      [2, { left: 528, right: 808 }],
+      [3, { left: 856, right: 1136 }],
+    ]);
+    const route = routeOrthogonalEdge(boxes.get('a')!, boxes.get('b')!, [...boxes.values()], colBounds);
+    expect(route.d).toContain('Q');
+    // Every routed polyline vertex must stay strictly outside intermediate cards mid1 and mid2.
+    for (const [x, y] of route.points) {
+      for (const id of ['mid1', 'mid2']) {
+        const obs = boxes.get(id)!;
+        const inside = x > obs.left && x < obs.right && y > obs.top && y < obs.bottom;
+        expect(inside, `vertex (${x},${y}) crossed ${id}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('timeline local copy parity', () => {
+  it('has matching non-empty zh-CN and en keys with identical interpolation params', () => {
+    expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
+    const params = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+    for (const key of Object.keys(zh) as Array<keyof typeof zh>) {
+      expect(zh[key].trim(), key).not.toBe('');
+      expect(en[key].trim(), key).not.toBe('');
+      expect(params(zh[key]), key).toEqual(params(en[key]));
+    }
+  });
+});
+
+describe('V1TimelinePanel aria-pressed honesty', () => {
+  it('never marks preset buttons pressed when a custom date range is active, and picks an honest window for older recent spans', async () => {
+    const user = userEvent.setup();
+    const now = Date.now();
+    const threeHoursAgo = new Date(now - 3 * 3600_000).toISOString();
+    const twoHoursFiftyAgo = new Date(now - (3 * 3600_000 - 10 * 60_000)).toISOString();
+    const recentTask = task('t-3h', '三小时前执行的任务', {
+      run_spans: [{
+        id: 'r-3h',
+        created_at: threeHoursAgo,
+        started_at: threeHoursAgo,
+        ended_at: twoHoursFiftyAgo,
+        state: 'ended',
+        exit_kind: 'completed',
+        host: 'h1',
+        login_name: null,
+      }],
+    });
+
+    // 1. Custom date range: none of the 5 preset window buttons should falsely claim aria-pressed="true".
+    const { rerender } = render(
+      <I18nProvider initialLocale="zh-CN">
+        <V1TimelinePanel
+          tasks={[recentTask]}
+          agentById={new Map()}
+          scope="global"
+          selectedTaskId={null}
+          onSelectTask={() => {}}
+          complete
+          fromMs={now - 10 * 3600_000}
+          toMs={now}
+        />
+      </I18nProvider>,
+    );
+    const buttons = screen.getByRole('group').querySelectorAll('button');
+    expect(buttons.length).toBe(5);
+    for (const btn of buttons) {
+      expect(btn).toHaveAttribute('aria-pressed', 'false');
+    }
+
+    // 2. Without custom date range, a task from 3h ago should auto-select 6h honestly (not lying 1h).
+    rerender(
+      <I18nProvider initialLocale="zh-CN">
+        <V1TimelinePanel
+          tasks={[recentTask]}
+          agentById={new Map()}
+          scope="global"
+          selectedTaskId={null}
+          onSelectTask={() => {}}
+          complete
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByRole('button', { name: '近 1h' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '近 6h' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('三小时前执行的任务')).toBeInTheDocument();
+
+    // Clicking the already-pressed button keeps the exact same task visible (idempotent).
+    await user.click(screen.getByRole('button', { name: '近 6h' }));
+    expect(screen.getByText('三小时前执行的任务')).toBeInTheDocument();
+  });
+});

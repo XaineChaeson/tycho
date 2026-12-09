@@ -1,0 +1,5 @@
+{
+  "window.defaultNote": "默认展示活跃及近 {hours} 小时记录",
+  "window.showAll": "查看全部历史",
+  "window.resetDefault": "恢复近 {hours} 小时"
+}

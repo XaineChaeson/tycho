@@ -17,7 +17,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import { ProjectMark } from '@/components/bits';
@@ -109,12 +109,14 @@ export function DispatchTaskList({
   agentById,
   selectedTaskId,
   onSelectTask,
+  footer,
 }: {
   tasks: readonly Task[];
   allTasks?: readonly Task[];
   agentById: ReadonlyMap<string, Project>;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
+  footer?: ReactNode;
 }) {
   const { locale, t } = useI18n();
   const hierarchy = useTaskHierarchy(inputTasks, allTasks);
@@ -138,8 +140,9 @@ export function DispatchTaskList({
   const virtualizer = useVirtualizer({
     count: useVirtual ? tasks.length : 0,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => (expandedIds.has(tasks[index]?.id ?? '') ? 220 : 42),
+    estimateSize: (index) => (expandedIds.has(tasks[index]?.id ?? '') ? 220 : 44),
     overscan: 8,
+    scrollMargin: 26,
     initialRect: { width: 960, height: 680 },
   });
 
@@ -199,10 +202,26 @@ export function DispatchTaskList({
 
   if (tasks.length === 0) {
     return (
-      <V1Empty
-        title={t('v1.dispatch.emptyTitle')}
-        description={t('v1.dispatch.emptyDesc')}
-      />
+      <div
+        ref={scrollRef}
+        data-slot="v1-dispatch-list"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+      >
+        <div className="flex flex-1 flex-col justify-center">
+          <V1Empty
+            title={t('v1.dispatch.emptyTitle')}
+            description={t('v1.dispatch.emptyDesc')}
+          />
+        </div>
+        {footer ? (
+          <div
+            data-slot="v1-list-footer"
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-[var(--table-cell-px)] py-2.5 text-xs"
+          >
+            {footer}
+          </div>
+        ) : null}
+      </div>
     );
   }
 
@@ -226,11 +245,13 @@ export function DispatchTaskList({
     return (
       <>
         <div
-          style={{ paddingInlineStart: 16 + 12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0) }}
+          style={{
+            paddingInlineStart: `calc(var(--table-cell-px) + ${12 * Math.min(6, hierarchy.depths.get(task.id) ?? 0)}px)`,
+          }}
           data-slot="v1-dispatch-row"
           data-selected={selected ? 'true' : undefined}
           className={cn(
-            'group/row flex min-h-[42px] items-center gap-3 px-4 py-1.5 text-[13px]',
+            'group/row flex min-h-[var(--table-row-h)] items-center gap-3 px-[var(--table-cell-px)] py-1.5 text-[13px]',
             'transition-[background-color] duration-[75ms]',
             selected
               ? 'bg-[var(--bg-active)]'
@@ -366,17 +387,17 @@ export function DispatchTaskList({
           </div>
 
           {/* State label + tabular-nums duration */}
-          <div className="flex w-28 flex-none items-center justify-end gap-2.5">
+          <div className="flex w-36 flex-none items-center justify-end gap-2">
             <span className="truncate text-right text-[11.5px] text-[var(--fg-tertiary)]">
               {taskStateLabel(task.state, locale)}
             </span>
-            <span className="w-10 flex-none text-right font-mono text-[11.5px] text-[var(--fg-secondary)] tabular-nums">
+            <span className="w-16 flex-none text-right font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
               {elapsed}
             </span>
           </div>
 
-          {/* Hover / focus quick actions (all routed through native `<dialog>` write gate) */}
-          <div className="flex w-14 flex-none items-center justify-end opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+          {/* Hover / focus quick actions (always reachable on touch via hover:none) */}
+          <div className="flex w-14 flex-none items-center justify-end opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100">
             {isRunning ? (
               <V1Button
                 size="xs"
@@ -420,10 +441,10 @@ export function DispatchTaskList({
         data-slot="v1-dispatch-list"
         className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
       >
-        {/* Minimal 26px column header aligning right-hand metadata cleanly */}
+        {/* Minimal 26px sticky column header aligned with row cell padding and scrollMargin: 26 */}
         <div
           aria-hidden="true"
-          className="sticky top-0 z-10 flex h-[26px] items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4 text-[11px] font-medium text-[var(--fg-tertiary)] select-none"
+          className="sticky top-0 z-10 flex h-[26px] items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] px-[var(--table-cell-px)] text-[11px] font-medium text-[var(--fg-tertiary)] select-none"
         >
           <span className="-ml-1 w-5 flex-none" />
           <span className="w-4 flex-none" />
@@ -431,7 +452,7 @@ export function DispatchTaskList({
           <span data-dispatch-col="agent" className="w-28 flex-none text-right">{t('v1.dispatch.colAgent')}</span>
           <span data-dispatch-col="executor" className="w-40 flex-none text-right">{t('v1.dispatch.colExecutor')}</span>
           <span data-dispatch-col="machine" className="w-28 flex-none text-right">{t('v1.dispatch.colMachine')}</span>
-          <span className="w-28 flex-none text-right">{t('v1.dispatch.colStatusDuration')}</span>
+          <span className="w-36 flex-none text-right">{t('v1.dispatch.colStatusDuration')}</span>
           <span className="w-14 flex-none" />
         </div>
 
@@ -451,7 +472,7 @@ export function DispatchTaskList({
                     top: 0,
                     left: 0,
                     width: '100%',
-                    transform: `translateY(${virtualRow.start}px)`,
+                    transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
                   }}
                   className="border-b border-[var(--border-subtle)]"
                 >
@@ -467,6 +488,15 @@ export function DispatchTaskList({
             ))}
           </div>
         )}
+
+        {footer ? (
+          <div
+            data-slot="v1-list-footer"
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-[var(--table-cell-px)] py-2.5 text-xs"
+          >
+            {footer}
+          </div>
+        ) : null}
       </div>
 
       {confirmCopy ? (

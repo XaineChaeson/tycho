@@ -1,0 +1,5 @@
+{
+  "window.defaultNote": "Showing active & last {hours}h by default",
+  "window.showAll": "Show all history",
+  "window.resetDefault": "Back to last {hours}h"
+}

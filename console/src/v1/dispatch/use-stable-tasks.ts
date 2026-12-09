@@ -2,6 +2,8 @@
 // - Already-visible tasks update in place (status, elapsed, latest step, assignment) without moving rows.
 // - Newly arriving tasks while the user is reading/selecting buffer into `pendingNewIds` and surface
 //   a subtle top pill ("N new tasks · Merge into list") instead of jumping rows or stealing focus.
+// - Explicitly paged history rows (`appendedIds`) append cleanly at the tail without disturbing the
+//   rendered prefix order or clearing `pendingNewIds`.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Task } from '@/lib/types';
 
@@ -16,6 +18,7 @@ export function useStableTasks(
   filterKey: string,
   selectedTaskId: string | null,
   holdNewRows = true,
+  appendedIds?: ReadonlySet<string>,
 ): StableTasksResult {
   const [orderedIds, setOrderedIds] = useState<string[] | null>(null);
   const [pendingNewIds, setPendingNewIds] = useState<string[]>([]);
@@ -30,7 +33,7 @@ export function useStableTasks(
     }
   }, [filterKey, incoming]);
 
-  // Reconcile incoming SSE/poll refreshes without jumping rows.
+  // Reconcile incoming SSE/poll refreshes and explicit pagination without jumping rows.
   useEffect(() => {
     const incomingIds = incoming.map((task) => task.id);
     if (orderedIds === null) {
@@ -62,20 +65,22 @@ export function useStableTasks(
       return;
     }
 
-    // Keep existing order for already-seen rows (removing disappeared ones unless selected).
+    const toAppend = appendedIds ? brandNew.filter((id) => appendedIds.has(id)) : [];
+    const toHold = appendedIds ? brandNew.filter((id) => !appendedIds.has(id)) : brandNew;
+
+    // Keep existing prefix order for already-seen rows; append newly paged rows at the tail.
     const pruned = orderedIds.filter((id) => incomingSet.has(id) || id === selectedTaskId);
-    if (pruned.length !== orderedIds.length) {
-      setOrderedIds(pruned);
+    if (pruned.length !== orderedIds.length || toAppend.length > 0) {
+      setOrderedIds([...pruned, ...toAppend]);
     }
 
     setPendingNewIds((prev) => {
-      const next = incomingIds.filter((id) => !knownSet.has(id));
-      if (next.length === prev.length && next.every((id, idx) => id === prev[idx])) {
+      if (toHold.length === prev.length && toHold.every((id, idx) => id === prev[idx])) {
         return prev;
       }
-      return next;
+      return toHold;
     });
-  }, [incoming, orderedIds, selectedTaskId, holdNewRows]);
+  }, [incoming, orderedIds, selectedTaskId, holdNewRows, appendedIds]);
 
   const mergePendingNew = useCallback(() => {
     setOrderedIds((prev) => {
