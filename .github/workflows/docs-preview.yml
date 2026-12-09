@@ -1,0 +1,34 @@
+name: Docs preview
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Bilingual publication slice
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            site/package-lock.json
+            console/package-lock.json
+      - run: npm ci --prefix site
+      - run: npm ci --prefix console
+      - run: npm --prefix site run build
+      - run: npx --no-install playwright install --with-deps chromium
+        working-directory: site
+      - run: npm --prefix site run check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tycho-docs-preview
+          path: site/dist/
+          retention-days: 7

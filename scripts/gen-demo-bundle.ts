@@ -1190,11 +1190,28 @@ status: draft
   }
 }
 
-function buildDemoEngineSource(projectId: string, workId: string, seedMap: Record<string, unknown>): string {
+function buildDemoEngineSource(projectId: string, workId: string, seedMap: Record<string, unknown>, preview: boolean): string {
   const serialized = JSON.stringify({ projectId, workId, seedMap }).replace(/<\/script>/gi, '<\\/script>');
   return `// Tycho Interactive Static Demo Engine (runs the real React Console in-browser with zero backend)
 (function () {
   const INITIAL = ${serialized};
+  const preview = ${preview};
+  const demoBase = new URL('./', document.baseURI);
+  const locale = new URLSearchParams(location.search).get('lang');
+  if (preview && (locale === 'en' || locale === 'zh')) {
+    // Console reads the locale directory at bootstrap and the host state on subscription.
+    const selected = locale === 'zh' ? 'zh-CN' : 'en';
+    INITIAL.seedMap['/api/locales'].active = selected;
+    INITIAL.seedMap['/api/state'].locale = selected;
+    try {
+      const theme = localStorage.getItem('starlight-theme');
+      if (theme === 'light' || theme === 'dark') localStorage.setItem('tycho.theme', theme);
+      else localStorage.removeItem('tycho.theme');
+    } catch {}
+  }
+  function unsupported() {
+    return jsonRes({ error: 'This action is unavailable in the offline demo', code: 'demo_unsupported' }, 501);
+  }
   const deepClone = (v) => JSON.parse(JSON.stringify(v));
   let db = deepClone(INITIAL.seedMap);
   const DEFAULT_PROJECT = INITIAL.projectId;
@@ -1441,17 +1458,27 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
     const rawUrl = typeof input === 'string' ? input : (input instanceof Request ? input.url : String(input));
-    const parsed = new URL(rawUrl, window.location.origin);
+    const parsed = new URL(rawUrl, preview ? document.baseURI : window.location.origin);
+    if (preview && parsed.origin !== demoBase.origin) return unsupported();
     const pathWithQuery = parsed.pathname + parsed.search;
     const method = ((init && init.method) || (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
     if (!parsed.pathname.startsWith('/api/')) {
+      if (preview && !parsed.pathname.startsWith(demoBase.pathname)) return unsupported();
       return nativeFetch(input, init);
     }
 
     let body = {};
     if (init && typeof init.body === 'string') {
       try { body = JSON.parse(init.body); } catch {}
+    }
+
+    if (preview && method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
+      if (body.value !== 'en' && body.value !== 'zh-CN') return unsupported();
+      db['/api/locales'].active = body.value;
+      db['/api/state'].locale = body.value;
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ ok: true });
     }
 
     // Handle live interactive mutations
@@ -1468,6 +1495,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (apMatch) {
       const apId = decodeURIComponent(apMatch[1]);
       const apData = db['/api/approvals'];
+      if (preview && !apData?.approvals?.some(a => a.id === apId)) return unsupported();
       if (apData?.approvals) {
         for (const a of apData.approvals) {
           if (a.id === apId) {
@@ -1486,6 +1514,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (accMatch) {
       const tid = decodeURIComponent(accMatch[1]);
       const t = findTaskListing(tid);
+      if (preview && !t) return unsupported();
       if (t) { t.state = 'done'; t.summary = { dot: 'success', line: '已验收合并' }; }
       if (db['/api/tasks/' + tid]?.task) db['/api/tasks/' + tid].task.state = 'done';
       emitSSE('task', { id: tid, state: 'done' });
@@ -1505,7 +1534,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
           return jsonRes({ trigger: deepClone(found) });
         }
       }
-      return jsonRes({ ok: true });
+      return preview ? unsupported() : jsonRes({ ok: true });
     }
     // Interactive Domain LLM Wiki handlers
     if (method === 'POST' && parsed.pathname === '/api/wiki/patrol') {
@@ -1513,6 +1542,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       const nowIso = new Date().toISOString();
       const targetId = typeof body.vault_id === 'string' && body.vault_id ? body.vault_id : null;
       const vaults = (wikiBox?.vaults || []).filter(v => !targetId || v.id === targetId);
+      if (preview && targetId && !vaults.length) return unsupported();
       const results = vaults.map(v => {
         v.last_patrol_at = nowIso;
         v.last_patrol_issues = 0;
@@ -1537,6 +1567,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (wikiSyncMatch) {
       const vid = decodeURIComponent(wikiSyncMatch[1]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (preview && !v) return unsupported();
       const lint = db['/api/wiki/vaults/' + encodeURIComponent(vid) + '/lint'] || { vault_id: vid, commit_sha: v?.published_commit || '', checked_pages: v?.page_count || 0, issues: [] };
       if (v) v.last_synced_at = new Date().toISOString();
       emitSSE('changed', { at: Date.now() });
@@ -1546,6 +1577,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (wikiPushMatch) {
       const vid = decodeURIComponent(wikiPushMatch[1]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (preview && !v) return unsupported();
       if (v) v.last_pushed_at = new Date().toISOString();
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ commit: v?.published_commit || '', pushed: true });
@@ -1554,6 +1586,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (wikiPatchMatch) {
       const vid = decodeURIComponent(wikiPatchMatch[1]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (preview && !v) return unsupported();
       if (v) {
         if (body.default_access === 'granted_only' || body.default_access === 'all_projects') v.default_access = body.default_access;
         if (Array.isArray(body.default_path_prefixes)) v.default_path_prefixes = body.default_path_prefixes;
@@ -1566,6 +1599,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     if (wikiGrantMatch) {
       const vid = decodeURIComponent(wikiGrantMatch[1]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (preview && !v) return unsupported();
       if (v && body.project_id) {
         v.grants = (v.grants || []).filter(g => g.project_id !== body.project_id);
         const g = {
@@ -1579,13 +1613,15 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         emitSSE('changed', { at: Date.now() });
         return jsonRes({ grant: g });
       }
-      return jsonRes({ ok: true });
+      return preview ? unsupported() : jsonRes({ ok: true });
     }
     const wikiRevokeMatch = method === 'DELETE' && /^\\/api\\/wiki\\/vaults\\/([^/]+)\\/grants\\/([^/]+)$/.exec(parsed.pathname);
     if (wikiRevokeMatch) {
       const vid = decodeURIComponent(wikiRevokeMatch[1]);
       const pid = decodeURIComponent(wikiRevokeMatch[2]);
       const v = (db['/api/wiki']?.vaults || []).find(item => item.id === vid);
+      if (preview && !v) return unsupported();
+      if (preview && !v.grants?.some(g => g.project_id === pid)) return unsupported();
       if (v && Array.isArray(v.grants)) v.grants = v.grants.filter(g => g.project_id !== pid);
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ ok: true });
@@ -1756,6 +1792,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
         return jsonRes({ error: 'This view is unavailable in the offline demo' }, 404);
       }
       if (parsed.pathname in db) return jsonRes(deepClone(db[parsed.pathname]));
+      if (preview) return unsupported();
       if (parsed.pathname === '/api/wiki') return jsonRes(deepClone(db['/api/wiki'] || { vaults: [], projects: [], patrol: { interval_ms: 21600000, sync_remote: true } }));
       if (parsed.pathname.startsWith('/api/wiki/vaults/') && parsed.pathname.endsWith('/commits')) {
         const key = Object.keys(db).find(k => k.startsWith(parsed.pathname + '?'));
@@ -1813,6 +1850,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       return jsonRes({});
     }
 
+    if (preview) return unsupported();
     // Graceful no-op acknowledgement for any other interactive write in Demo mode
     emitSSE('changed', { at: Date.now() });
     return jsonRes({ ok: true });
@@ -1824,6 +1862,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       const bar = document.createElement('div');
       bar.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9999;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(27,27,27,0.92);color:#EAEAEA;border:1px solid rgba(255,255,255,0.14);font:12px/1.4 system-ui,-apple-system,sans-serif;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,0.45)';
       bar.innerHTML = '<span style="color:#EAEAEA;font-weight:600">● 交互式模拟工作台</span><a href="../index.html" style="color:#ADADAD;text-decoration:none;border-left:1px solid rgba(255,255,255,0.14);padding-left:8px">返回官网</a><button id="tycho-demo-reset" style="cursor:pointer;background:rgba(255,255,255,0.1);color:#EAEAEA;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 9px;font-size:11px">重置</button>';
+      if (preview) {
+        const english = locale === 'en';
+        bar.querySelector('span').textContent = english ? 'Offline demo · Chinese sample project' : '离线演示 · 示例数据';
+        const back = bar.querySelector('a');
+        back.textContent = english ? 'Back to Tycho' : '返回官网';
+        back.href = english ? '../en/' : '../zh/';
+        bar.querySelector('button').textContent = english ? 'Reset' : '重置';
+      }
       document.body.appendChild(bar);
       document.getElementById('tycho-demo-reset')?.addEventListener('click', () => {
         db = deepClone(INITIAL.seedMap);
@@ -1836,7 +1882,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
 `;
 }
 
-export async function buildInteractiveDemo(outDemoDir: string): Promise<{ projectId: string; workId: string }> {
+export async function buildInteractiveDemo(outDemoDir: string, { preview = false } = {}): Promise<{ projectId: string; workId: string }> {
   const consoleDist = join(ROOT, 'console', 'dist');
   const distHtmlPath = join(consoleDist, 'index.html');
   const hasRelativeDist = existsSync(distHtmlPath) && readFileSync(distHtmlPath, 'utf8').includes('./assets/');
@@ -1845,7 +1891,7 @@ export async function buildInteractiveDemo(outDemoDir: string): Promise<{ projec
   rmSync(outDemoDir, { recursive: true, force: true });
   mkdirSync(outDemoDir, { recursive: true });
 
-  if (hasRelativeDist) {
+  if (hasRelativeDist && !preview) {
     cpSync(consoleDist, outDemoDir, { recursive: true });
   } else {
     // Build a fresh relative-path Console SPA straight into docs-site/demo without touching console/dist!
@@ -1857,7 +1903,7 @@ export async function buildInteractiveDemo(outDemoDir: string): Promise<{ projec
     });
   }
 
-  const engineJs = buildDemoEngineSource(projectId, workId, seedMap);
+  const engineJs = buildDemoEngineSource(projectId, workId, seedMap, preview);
   writeFileSync(join(outDemoDir, 'demo-engine.js'), engineJs, 'utf8');
 
   // Inject synchronous demo-engine.js before Vite's module bundle & strip service worker registration in demo
@@ -1869,6 +1915,7 @@ export async function buildInteractiveDemo(outDemoDir: string): Promise<{ projec
   writeFileSync(htmlPath, html, 'utf8');
   rmSync(join(outDemoDir, 'sw.js'), { force: true });
 
-  console.log(`Built real interactive Console Demo in ${outDemoDir} (project=${projectId}, work=${workId}, engine=${Math.round(engineJs.length / 1024)} KB)`);
+  if (preview) console.log('Built offline Console demo from an isolated ledger');
+  else console.log(`Built real interactive Console Demo in ${outDemoDir} (project=${projectId}, work=${workId}, engine=${Math.round(engineJs.length / 1024)} KB)`);
   return { projectId, workId };
 }

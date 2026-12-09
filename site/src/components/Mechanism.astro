@@ -1,0 +1,34 @@
+---
+interface Props { lang: 'en' | 'zh' }
+const zh = Astro.props.lang === 'zh';
+---
+<figure class="mechanism" aria-labelledby="mechanism-title">
+  <figcaption>
+    <h2 id="mechanism-title">{zh ? '关掉浏览器后，谁在工作？' : 'Who keeps working when you close the tab?'}</h2>
+    <p>{zh ? '浏览器只是入口。主机继续运行，原生执行器在各自机器上完成已派的工作。' : 'The browser is your way in. The host stays running, and each native executor finishes its assigned work on its own machine.'}</p>
+  </figcaption>
+  <div class="flow">
+    <div class="source">
+      <div class="source-origin"><span class="owner-mark" aria-hidden="true">◎</span>{zh ? '主人交办' : 'Your request'}</div>
+      <span class="vertical-arrow" aria-hidden="true">↓</span>
+      <div class="agent-node">
+        <span class="node-mark" aria-hidden="true">T</span>
+        <div><strong>{zh ? '常驻负责人' : 'Always-on lead'}</strong><small>{zh ? '在你的主机上' : 'On your host'}</small></div>
+      </div>
+    </div>
+    <div class="branches">
+      <div class="branch direct">
+        <strong>{zh ? '直接处理' : 'Handle directly'}</strong>
+        <span>{zh ? '对话回复 · 文件 · 提醒' : 'Reply · file · reminder'}</span>
+      </div>
+      <div class="branch delegated">
+        <strong>{zh ? '派发线程' : 'Delegate a thread'}</strong>
+        <span>{zh ? '可用机器 → 原生执行器' : 'Available machine → native executor'}</span>
+      </div>
+    </div>
+    <div class="ledger">
+      <div class="ledger-label"><i aria-hidden="true"></i><strong>{zh ? '主机账本' : 'Host ledger'}</strong></div>
+      <p>{zh ? '保存消息、轮次和回执。下次打开，仍能核对发生了什么。' : 'Messages, runs and receipts stay here. Reopen the tab to see what happened.'}</p>
+    </div>
+  </div>
+</figure>
