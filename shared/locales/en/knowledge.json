@@ -351,6 +351,8 @@
   "know.skills.machineOnline": "Online",
   "know.skills.machineOffline": "Offline",
   "know.skills.scopeGlobal": "Global",
+  "know.skills.scopeMachine": "This machine",
+  "know.skills.purpose": "Purpose",
   "know.catalog.skillRoundLoading": "Per-round loading",
   "know.machine.localSkillsUnreported": "Waiting for the node to report its local skills.",
   "know.memory.library": "Library",

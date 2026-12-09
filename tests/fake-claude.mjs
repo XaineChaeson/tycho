@@ -59,8 +59,9 @@
 // A process that is alive with its stdin closed is fake-claude-no-stdin.ps1 on Windows
 // and fake-claude-no-stdin.sh elsewhere.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -244,14 +245,22 @@ function turn(text) {
   if (text.includes('长回合') || text.includes('不理会')) {
     // A browser can let this turn finish only after the reader and the image decoder are ready.
     const release = process.env.FAKE_CLAUDE_RELEASE_TURN;
+    let needsDelta = Boolean(release && text.includes('等待首段'));
+    const firstDelta = () => {
+      if (!needsDelta) return;
+      needsDelta = false;
+      delta('开始做');
+    };
     if (release && text.includes('长回合')) {
       const watcher = watch(dirname(release), (_, name) => {
+        if (name === 'first-delta') firstDelta();
         if (name !== basename(release)) return;
         watcher.close();
         result('采样图已核对，交接记录已更新。');
       });
+      if (needsDelta && existsSync(join(dirname(release), 'first-delta'))) firstDelta();
     }
-    delta('开始做');
+    if (!release || !text.includes('等待首段')) delta('开始做');
     waiting = text.includes('长回合');
     ignoring = !waiting;
     return undefined;
@@ -335,6 +344,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   const { text } = message.message.content[0];
-  record({ user: text });
+  const images = message.message.content.filter(block => block.type === 'image');
+  record({ user: text, ...(images.length && { imageDigests: images.map(block =>
+    createHash('sha256').update(Buffer.from(block.source.data, 'base64')).digest('hex')) }) });
   turn(text);
 });

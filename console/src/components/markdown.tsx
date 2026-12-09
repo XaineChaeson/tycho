@@ -1,3 +1,4 @@
+import { attachmentReferenceId } from '@/lib/file-reference';
 // What the Router or a Worker writes, read as GitHub-flavoured Markdown by react-markdown.
 // Raw HTML in it is dropped, never rendered (no rehype-raw): it reaches the page as the
 // elements Markdown itself makes and nothing else. Tables, display math and code blocks each
@@ -15,7 +16,7 @@ import { Link, useInRouterContext } from 'react-router';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { ArtifactFrame, ConversationImage, FilePlaceholder, MermaidBlock } from '@/components/artifact-preview';
-import { attachmentReferenceId, useAttachmentPreview } from '@/components/attachment-preview-group';
+import { useAttachmentPreview } from '@/components/attachment-preview-group';
 import { StatusDot } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { projectFileRawUrl } from '@/lib/api';
@@ -265,12 +266,6 @@ function isPreviewableArtifactMime(mime: string | null | undefined): boolean {
   return base === 'text/html' || base === 'image/svg+xml';
 }
 
-function isRasterImageMime(mime: string | null | undefined): boolean {
-  if (!mime) return false;
-  const base = mime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  return base === 'image/png' || base === 'image/jpeg' || base === 'image/gif' || base === 'image/webp';
-}
-
 function ProjectFileLinkView({
   projectId,
   fileId,
@@ -301,7 +296,7 @@ function ProjectFileLinkView({
     );
   }
 
-  if (cached && (cached.is_image || isRasterImageMime(cached.mime))) {
+  if (cached && (cached.is_image || /^image\//i.test(cached.mime))) {
     return <InlineImage src={projectFileRawUrl(projectId, fileId)} alt={label || cached.name} fileName={cached.name} onPreview={open} />;
   }
 

@@ -4,8 +4,6 @@ import type { ProjectFileSummary } from '@/lib/types';
 
 export type FilePreviewKind = 'artifact' | 'image' | 'markdown' | 'csv' | 'json' | 'pdf' | 'text';
 
-const RASTER_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
 const TEXT_MIMES = new Set([
   'application/json',
   'application/xml',
@@ -42,7 +40,7 @@ function fileBasename(name: string): string {
 }
 
 export function isArtifactPreview(file: Pick<ProjectFileSummary, 'previewable' | 'is_image' | 'mime'>): boolean {
-  return file.previewable && (!file.is_image || /svg/i.test(file.mime));
+  return file.previewable && (/svg/i.test(file.mime) || (!file.is_image && !/^image\//i.test(file.mime)));
 }
 
 export function filePreviewKind(
@@ -50,7 +48,7 @@ export function filePreviewKind(
 ): FilePreviewKind | null {
   if (isArtifactPreview(file)) return 'artifact';
   const mime = (file.mime ?? '').split(';')[0]!.trim().toLowerCase();
-  if (file.is_image || RASTER_IMAGE_MIMES.has(mime)) return 'image';
+  if (file.is_image || mime.startsWith('image/')) return 'image';
 
   const ext = fileExtension(file.name);
   const base = fileBasename(file.name);

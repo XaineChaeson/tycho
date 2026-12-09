@@ -1,3 +1,6 @@
+import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
+import { attachmentReferenceId } from '@/lib/file-reference';
+import { imageThumbnail } from '@/lib/file-reference';
 // Editorial Message Renderer for Console v1 Agent Chat (`#/v1/agents/:id/chat`).
 // Craft contract:
 // - Agent replies flow directly on `--surface-primary` canvas (zero heavy outer frame).
@@ -42,7 +45,7 @@ import { useI18n } from '@/lib/i18n';
 import type { QuoteSourceKey } from '@/lib/quotes';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { attachmentReferenceId, AttachmentPreviewGroup, useAttachmentPreview } from '@/components/attachment-preview-group';
+import { AttachmentPreviewGroup, useAttachmentPreview } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment.tsx';
 import { isArtifactPreview } from '@/lib/file-preview';
 import { wikiPagePath } from '@/lib/wiki-path';
@@ -104,7 +107,8 @@ function EmbeddedArtifactCard({
   const { t } = useI18n();
   const open = useAttachmentPreview(agentId, file.id);
   const [inlineOpen, setInlineOpen] = useState(file.kind === 'artifact');
-  const filesUrl = `/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(file.id)}`;
+  const fileDesk = useFileDeskUrl(agentId);
+  const filesUrl = fileDesk({ file: file.id });
   const downloadUrl = projectFileRawUrl(agentId, file.id, true);
 
   return (
@@ -179,8 +183,8 @@ function ReplyAttachmentsBlock({
 
   const available = remaining.filter((f) => !f.unavailable);
   const artifacts = available.filter(isArtifactPreview);
-  const images = available.filter((f) => f.is_image && !isArtifactPreview(f));
-  const others = available.filter((f) => !f.is_image && !isArtifactPreview(f));
+  const images = available.filter((f) => imageThumbnail(f) && !isArtifactPreview(f));
+  const others = available.filter((f) => !imageThumbnail(f) && !isArtifactPreview(f));
 
   return (
     <div className="mt-3 flex flex-col gap-2">
@@ -227,7 +231,6 @@ export interface V1MessageItemProps {
   onQuote?: (quote: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }) => void;
   onRetry?: (messageId: string) => void;
   retryingMessageId?: string | null;
-  activity?: ReactNode;
   processingTurn?: string;
   empty?: ReactNode;
 }
@@ -241,7 +244,6 @@ export function V1MessageItem({
   onQuote,
   onRetry,
   retryingMessageId,
-  activity,
   processingTurn,
   empty,
 }: V1MessageItemProps) {
@@ -305,9 +307,9 @@ export function V1MessageItem({
                     <FilePlaceholder key={file.id} name={file.name} />
                   ) : isArtifactPreview(file) ? (
                     <EmbeddedArtifactCard key={file.id} agentId={agentId} file={file} />
-                  ) : file.is_image ? (
+                  ) : imageThumbnail(file) ? (
                     <ChatAttachment key={file.id} projectId={agentId} file={file}
-                      imageClass="h-24 max-w-[200px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
+                      imageClass="h-16 max-w-[160px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
                     />
                   ) : (
                     <ChatAttachment key={file.id} projectId={agentId} file={file} />
@@ -342,7 +344,6 @@ export function V1MessageItem({
             ) : null}
             <MessageStamp at={item.at} />
           </div>
-          {activity}
         </div>
       );
 

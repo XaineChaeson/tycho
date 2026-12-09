@@ -1,9 +1,10 @@
+import { FileReferenceAction } from '@/components/file-reference-action';
+import { fileTitle } from '@/lib/file-reference';
 // Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
 // Top 40px (`h-10`) toolbar aligns flush with the left catalog search bar and right properties
 // header. Markdown paragraphs retain a reading measure while tables and source use the full pane.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
-  Check,
   CloudDownload,
   Code2,
   Columns2,
@@ -13,7 +14,6 @@ import {
   FileText,
   Maximize2,
   PanelRight,
-  Paperclip,
   Pin,
   SlidersHorizontal,
   Trash2,
@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { FINAL_MESSAGE_REF } from '@shared/report.ts';
 import { ArtifactFrame, ImageLightbox } from '@/components/artifact-preview';
 import { CopyButton } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
@@ -221,12 +220,12 @@ function CatalogImageLightbox({ projectId, category, search, hasMore, images, wo
   }, [available, worklineOrder]);
   const index = sequence.findIndex(image => image.id === selectedId);
   const current = sequence[index] ?? opened;
-  return <ImageLightbox src={current.raw_url!} alt={humanizeDisplayPath(current.name)} open
+  return <ImageLightbox src={current.raw_url!} alt={fileTitle(current)} open
     onOpenChange={open => { if (!open) onClose(); }}
     onCloseAutoFocus={event => { event.preventDefault(); opener.focus({ preventScroll: true }); }}
-    status={hasMore && full.isError ? <span role="alert">
+    status={<><FileReferenceAction image source={current} />{hasMore && full.isError ? <span role="alert">
       {messageOf(full.error)} <V1Button size="xs" onClick={() => void full.refetch()}>{t('common.retry')}</V1Button>
-    </span> : hasMore && full.isPending ? <span role="status">{t('common.loading')}</span> : undefined}
+    </span> : hasMore && full.isPending ? <span role="status">{t('common.loading')}</span> : undefined}</>}
     navigation={index < 0 ? undefined : {
       index, count: sequence.length, onSelect: next => { if (sequence[next]) setSelectedId(sequence[next].id); },
     }}
@@ -268,8 +267,6 @@ export function FilesPreviewStage({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [quotedToast, setQuotedToast] = useState(false);
-  const [manualCitation, setManualCitation] = useState('');
   const [truncated, setTruncated] = useState(false);
   const [reportDownload, setReportDownload] = useState<string | null>(null);
   const [expandLargeJson, setExpandLargeJson] = useState(false);
@@ -282,11 +279,7 @@ export function FilesPreviewStage({
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
 
   const previewKind = item ? catalogPreviewKind(item) : null;
-  const displayName = item
-    ? (item.source === 'run_report' && item.ref === FINAL_MESSAGE_REF
-      ? t('v1.files.finalReplyName')
-      : humanizeDisplayPath(item.name))
-    : '';
+  const displayName = item ? fileTitle(item) : '';
 
   const pinMutation = useMutation({
     mutationFn: (fileId: string) => post(`/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/pin`),
@@ -445,22 +438,6 @@ export function FilesPreviewStage({
     }
   }
 
-  async function handleQuoteToChat(): Promise<void> {
-    if (!item) return;
-    const title = displayName.replace(/([\\[\]])/g, '\\$1');
-    const target = item.file_id ? 'tycho-file://' + item.file_id : '#/agents/' + encodeURIComponent(projectId) + '/files?file=' + encodeURIComponent(item.id);
-    const token = '[' + title + '](' + target + ')';
-    setQuotedToast(false);
-    try {
-      await navigator.clipboard.writeText(token);
-      setManualCitation('');
-      setQuotedToast(true);
-      window.setTimeout(() => setQuotedToast(false), 1600);
-    } catch {
-      setManualCitation(token);
-    }
-  }
-
   if (!item) {
     return (
       <section
@@ -572,10 +549,7 @@ export function FilesPreviewStage({
 
             {textBody !== null && !truncated ? <CopyButton value={textBody} valueName={displayName} label={t('common.copy')} /> : null}
 
-            <V1Button size="xs" variant="ghost" onClick={() => void handleQuoteToChat()}>
-              {quotedToast ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
-              <span className="sr-only @min-[680px]/preview:not-sr-only">{quotedToast ? t('v1.files.actionQuoted') : t('v1.files.actionQuote')}</span>
-            </V1Button>
+            <FileReferenceAction source={item} />
 
             {item.is_ephemeral && item.file_id ? (
               <V1Button
@@ -639,10 +613,6 @@ export function FilesPreviewStage({
           </div>
         </div>
 
-        {manualCitation && <label className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
-          {t('w3a.files.manualCopy')}
-          <input aria-label={t('w3a.files.manualCopy')} className="min-w-0 flex-1 border px-2 py-1" readOnly value={manualCitation} onFocus={event => event.target.select()} />
-        </label>}
         {truncated && textBody !== null && downloadUrl && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-xs">
           <p role="status">{t('w3a.files.truncated')}</p>
           <CopyButton value={textBody} valueName={displayName} label={t('w3a.files.copyPreview')} showLabel />

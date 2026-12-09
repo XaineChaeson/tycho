@@ -1,27 +1,27 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useFileDeskUrl } from '@/hooks/use-file-desk-url';
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
-  AppWindow,
   ArrowUpRight,
   BellOff,
   BellRing,
   ChevronDown,
-  FileText,
   FolderOpen,
-  Paperclip,
   Pin,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
-import { formatFileSize } from '@/lib/file-size';
+import { fileTitle, fileDetail, recentFiles } from '@/lib/file-reference';
+import { FileReferenceAction } from '@/components/file-reference-action';
+import { CatalogThumbnail } from '@/components/catalog-thumbnail';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { useI18n } from '@/lib/i18n';
-import { projectFilesQuery, tasksQuery } from '@/lib/queries';
+import { tasksQuery } from '@/lib/queries';
 import { taskElapsed, taskExecutionLabel, taskGroup, taskGroupOrder } from '../task-presentation';
 import { projectSite } from '@/lib/timeline';
-import type { ProjectFileSummary, Task } from '@/lib/types';
+import type { Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { moveTabFocus, V1Button, V1SectionLabel, V1StatusGlyph } from '../primitives.tsx';
 import { projectFileCatalogQuery } from '../queries.ts';
@@ -69,16 +69,15 @@ export function V1ChatCompanionRail({
   leadId,
   selectedTaskId,
   onSelectTask,
-  onAttachFile,
   onClose,
 }: {
   agentId: string;
   leadId: string | null;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
-  onAttachFile?: (file: ProjectFileSummary) => void;
   onClose: () => void;
 }) {
+  const fileDesk = useFileDeskUrl(agentId);
   const { t } = useI18n();
   const [tab, setTab] = useState<CompanionTab>('work');
   const [snoozedOpen, setSnoozedOpen] = useState(false);
@@ -262,7 +261,7 @@ export function V1ChatCompanionRail({
               ) : null}
             </div>
           )
-        ) : <CompanionFiles agentId={agentId} onAttachFile={onAttachFile} />}
+        ) : <CompanionFiles agentId={agentId} />}
       </div>
 
       {/* Footer shortcuts */}
@@ -275,7 +274,7 @@ export function V1ChatCompanionRail({
           <ArrowUpRight className="size-3" aria-hidden="true" />
         </Link>
         <Link
-          to={`/agents/${encodeURIComponent(agentId)}/files`}
+          to={fileDesk()}
           className="inline-flex items-center gap-1 text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
         >
           <span>{t('v1.chat.companionOpenFiles')}</span>
@@ -286,34 +285,22 @@ export function V1ChatCompanionRail({
   );
 }
 
-function CompanionFiles({ agentId, onAttachFile }: { agentId: string; onAttachFile?: (file: ProjectFileSummary) => void }) {
+function CompanionFiles({ agentId }: { agentId: string }) {
+  const fileDesk = useFileDeskUrl(agentId);
   const { t } = useI18n();
-  const client = useQueryClient();
-  const [fileError, setFileError] = useState('');
   const [search, setSearch] = useState('');
   const catalogRes = useQuery({ ...projectFileCatalogQuery(agentId, { q: search.trim(), limit: 50 }), retry: false });
-  const outputFiles = catalogRes.data?.items ?? [];
-  async function attach(fileId: string) {
-    setFileError('');
-    try {
-      const { files } = await client.fetchQuery(projectFilesQuery(agentId));
-      const file = files.find(f => f.id === fileId);
-      if (!file) throw new Error(t('v1.chat.fileUnavailable'));
-      onAttachFile?.(file);
-    } catch (err) { setFileError(err instanceof Error ? err.message : String(err)); }
-  }
-
+  const outputFiles = recentFiles(catalogRes.data?.items ?? []);
   return (
     <>
       <p className="mb-2 px-2 text-xs text-[var(--fg-secondary)]">{t('v1.chat.filesScope')}</p>
       <input type="search" aria-label={t('v1.files.searchAria')} placeholder={t('v1.files.searchAria')} value={search} onChange={event => setSearch(event.target.value)}
         className="mb-2 w-full rounded border border-[var(--border-input)] px-2 py-1 text-xs" />
       {search.trim() && catalogRes.data?.total !== undefined && <p role="status" className="mb-2 px-2 text-xs">
-        <Link className="underline" to={'/agents/' + encodeURIComponent(agentId) + '/files?q=' + encodeURIComponent(search.trim())}>
+        <Link className="underline" to={fileDesk({ q: search.trim() })}>
           {t('w3a.files.matches', { n: catalogRes.data.total })} · {t('v1.chat.artifactOpenFiles')}
         </Link>
       </p>}
-      {fileError && <p role="alert" className="p-2 text-xs">{fileError}</p>}
       {catalogRes.error && <p role="alert" className="p-2 text-xs">{catalogRes.data ? t('v1.w2.stale', {reason: catalogRes.error.message}) : catalogRes.error.message}</p>}
       {catalogRes.isPending ? <p role="status">{t('v1.shell.loadingView')}</p> : catalogRes.isError && !catalogRes.data ? null : outputFiles.length === 0 ? (
           <p className="px-2 py-8 text-center text-xs text-[var(--fg-tertiary)]">
@@ -321,46 +308,15 @@ function CompanionFiles({ agentId, onAttachFile }: { agentId: string; onAttachFi
           </p>
         ) : (
           <ul className="flex flex-col gap-1">
-            {outputFiles.map((item) => {
-              const fileId = item.file_id ?? item.id;
-              const isArt = item.kind === 'artifact';
-              return (
-                <li
-                  key={item.id}
-                  className="group/file flex items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 py-2 transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
-                >
-                  {isArt ? (
-                    <AppWindow className="size-3.5 flex-none text-[var(--fg-secondary)]" aria-hidden="true" />
-                  ) : (
-                    <FileText className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                  )}
-                  <Link
-                    to={`/agents/${encodeURIComponent(agentId)}/files?file=${encodeURIComponent(item.id)}`}
-                    className="min-w-0 flex-1 no-underline"
-                    title={item.name}
-                  >
-                    <span className="block truncate text-xs font-medium text-[var(--fg-primary)]">{item.name}</span>
-                    {typeof item.size === 'number' ? (
-                      <span className="block font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                        {formatFileSize(item.size)}
-                      </span>
-                    ) : null}
-                  </Link>
-                  {onAttachFile && item.source === 'project_file' ? (
-                    <V1Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-6 opacity-0 transition-opacity duration-[75ms] group-hover/file:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                      aria-label={t('v1.chat.composerAttach')}
-                      title={t('v1.chat.composerAttach')}
-                      onClick={() => void attach(fileId)}
-                    >
-                      <Paperclip className="size-3" aria-hidden="true" />
-                    </V1Button>
-                  ) : null}
-                </li>
-              );
-            })}
+            {outputFiles.map(item => <li key={item.id} className="flex items-center gap-2 rounded px-1.5 py-1.5 hover:bg-[var(--bg-hover)]">
+              <CatalogThumbnail item={item} />
+              <Link to={fileDesk({ file: item.id })}
+                className="min-w-0 flex-1 no-underline hover:no-underline" title={fileTitle(item)}>
+                <span className="block truncate text-xs font-medium text-[var(--fg-primary)]">{fileTitle(item)}</span>
+                <span className="block truncate text-xs text-muted-foreground" title={fileDetail(item)}>{fileDetail(item)}</span>
+              </Link>
+              <FileReferenceAction source={item} iconOnly />
+            </li>)}
           </ul>
         )}
     </>

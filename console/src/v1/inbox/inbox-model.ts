@@ -117,18 +117,6 @@ export function priorAttributionOf(card: Approval): DecisionAttribution {
   });
 }
 
-export function answerDisplayText(answer: unknown): string {
-  if (answer === null || answer === undefined) return '—';
-  if (typeof answer === 'string') return answer;
-  if (typeof answer === 'number' || typeof answer === 'boolean') return String(answer);
-  if (Array.isArray(answer)) return answer.map(answerDisplayText).join(', ');
-  try {
-    return JSON.stringify(answer);
-  } catch {
-    return String(answer);
-  }
-}
-
 // Shared per-card submission lock so concurrent mounts never double-submit the same decision.
 const submittingIds = new Set<string>();
 const listeners = new Set<() => void>();

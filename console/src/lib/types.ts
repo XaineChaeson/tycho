@@ -58,6 +58,9 @@ export interface ProjectFileSummary {
   unavailable?: true;
 }
 
+// A materialized run artifact is reused while it remains on the same unsent message.
+export type DraftAttachment = ProjectFileSummary & { catalogId?: string };
+
 export interface Message {
   id: string;
   direction: 'in' | 'out';

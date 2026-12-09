@@ -27,6 +27,8 @@ export function inferMimeFromName(name: string): string {
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
   if (lower.endsWith('.csv')) return 'text/csv';
   if (lower.endsWith('.tsv')) return 'text/tab-separated-values';
   if (lower.endsWith('.json') || lower.endsWith('.jsonl')) return 'application/json';

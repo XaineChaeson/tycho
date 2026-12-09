@@ -644,7 +644,7 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
     ledger.queueTask(askTask.id, USER);
     ledger.openApproval(askTask.id, [{
       question: '验收合入后是否立即触发预发压测并播报 #eng-ops 群？',
-      about: '18/18 边界单测与 10k 压测基线均已通过，独立审阅进行中',
+      about: '**预发核验**\n\n1. 18 项边界测试已通过。\n2. 已核对 `10k` 压测基线。\n3. 独立审阅正在进行。',
       recommend: 0,
       options: ['自动合入并播报 #eng-ops 群（推荐）', '仅合入代码，暂不外发群播报'],
     }], USER);
