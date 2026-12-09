@@ -1,26 +1,29 @@
-// A structured decision card (project-level or task-level), shown in the project banner,
-// conversation history, overview todo, task page, and Decision Board.
+// A structured decision card (agent-level or task-level), shown in agent conversation streams.
+// Shares the unified Wave 2E ActionCardShell, tactile radio rows, and compact settled summary card.
 // Picking only marks the choice; nothing is sent until submit or override confirm.
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ArrowRight, Bot, Check, CheckCheck, CircleHelp, Clock, Pencil, RotateCcw, Sparkles, UserCheck } from 'lucide-react';
-import { useContext, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowRight, Bot, Check, CheckCheck, Clock, ExternalLink, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { useContext, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
 import { decisionAttribution, isTerminalTaskState, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
+import { formatTime, fullTime } from '@shared/time.ts';
 import { Time } from '@/components/bits';
-import { attributionMeta, DecisionQuestion, RecordedQuestion } from './decision-reading';
 import { Markdown } from '@/components/markdown';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { ApiError, isAbortError, messageOf, post } from '@/lib/api';
-import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { LiveContext } from '@/lib/live-context';
 import { approvalsQuery, overviewQuery, taskQuery } from '@/lib/queries';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { Approval, Overview, Question, TaskPage } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { humanizeDisplayPath } from '@/v1/primitives';
+import { useActionCardCopy } from './action-card-copy';
+import { ActionCardShell, ActionStatusPill, SettledSummaryCard, type ActionPillTone } from './action-card-shell';
+import { DecisionOptionRows, DecisionQuestionHeading, formatQuestionIndex, summarizeDecisionCard } from './decision-controls';
+import { attributionMeta, RecordedQuestion } from './decision-reading';
 
 interface Draft {
   choice: string | null;
@@ -40,16 +43,10 @@ export function formatAutoProceedRemaining(autoProceedAt: string | null | undefi
   return t('tsk.approval.autoProceedIn', { minutes: diffMinutes });
 }
 
-// What the owner has picked or typed into a question, kept while the console is open:
-// the same card shows in the conversation, on the overview, Decision Board, and task page,
-// and a half-written answer is not lost by walking between them.
+// Draft answers persist across route navigation while the console tab remains open.
 const drafts = new Map<string, Draft>();
 
-// One POST per decision at a time, whichever place the same card is mounted in (project
-// banner, conversation, overview todo, Task page, Decision Board): the card is pending in
-// all of them from the click until that answer is in, and a second click anywhere is the
-// same click. A lock that is never let go is worse than a repeated post, so every caller
-// takes it in `try` and gives it back in `finally`.
+// One POST per decision at a time across concurrent mounts of the same card.
 const submitting = new Set<string>();
 const submittingListeners = new Set<() => void>();
 
@@ -74,10 +71,6 @@ function useSubmitting(approvalId: string): boolean {
   return useSyncExternalStore(subscribeSubmitting, () => submitting.has(approvalId));
 }
 
-// The service answers a decision with what it committed, not with the whole card
-// (`/api/approvals/:id/answer` sends 21–61 bytes of JSON), so the card is confirmed here
-// from the answers just sent — and the service's own card is believed whenever it does
-// send one.
 function mergeApproval(card: Approval, response: unknown): Approval {
   const given = (response as { approval?: unknown } | null | undefined)?.approval;
   if (given !== null && typeof given === 'object' && (given as { id?: unknown }).id === card.id) {
@@ -86,9 +79,6 @@ function mergeApproval(card: Approval, response: unknown): Approval {
   return card;
 }
 
-// Every read that holds this decision holds the same record: the Decision Board, the
-// overview todo, and the Task page a Worker's card sits on. Each is told what was just
-// committed, in place; nothing here waits on a wide re-read to confirm the card.
 function confirmInCaches(client: QueryClient, answered: Approval): void {
   const open = answered.state === 'open';
   client.setQueryData<Approval[]>(approvalsQuery.queryKey, (cards) =>
@@ -107,17 +97,12 @@ function confirmInCaches(client: QueryClient, answered: Approval): void {
     const approvals = open
       ? page.approvals.map((card) => (card.id === answered.id ? { ...card, ...answered } : card))
       : page.approvals.filter((card) => card.id !== answered.id);
-    // How many works wait on the owner is derived, not stored: one per Task with an open
-    // card, one per open project decision, plus the parked Tasks. This card leaving the
-    // open list drops its Task's count only when no other open card of that Task is left.
     const taskStillCounted = mine?.task_id != null && approvals.some((card) => card.task_id === mine.task_id);
     const waiting = !wasOpen || taskStillCounted ? page.counts.waiting : Math.max(0, page.counts.waiting - 1);
     return {
       ...page,
       approvals,
       counts: { ...page.counts, waiting },
-      // Only a decision that has just been settled is a new row here; one already in the
-      // list keeps the order the service put it in.
       ...(answered.state === 'answered' && wasOpen
         ? { recent_decisions: [answered, ...(page.recent_decisions ?? [])].slice(0, 8) }
         : {}),
@@ -127,18 +112,41 @@ function confirmInCaches(client: QueryClient, answered: Approval): void {
 
 const answerOf = (draft: Draft | undefined): string => (!draft ? '' : draft.otherOpen ? draft.other.trim() : draft.choice ?? '');
 
-// An option is a sentence of the Worker's or Router's, as long as it made it: it takes the lines it
-// needs and never more than the card's width. The chosen one is outlined in ink.
-const OPTION = [
-  'flex min-h-hit max-w-full cursor-pointer items-center gap-2 rounded-md border border-border-strong bg-raised px-3 py-1 text-left text-sm shadow-xs transition-colors duration-100',
-  'hover:bg-muted aria-pressed:border-primary aria-pressed:bg-brand-soft aria-pressed:font-medium aria-pressed:text-brand-foreground disabled:cursor-default disabled:opacity-50',
-].join(' ');
+function statusPillFor(
+  open: boolean,
+  attribution: DecisionAttribution | null,
+  reviewed: boolean,
+): { tone: ActionPillTone; icon?: ReturnType<typeof Check> } {
+  if (open) return { tone: 'waiting' };
+  if (attribution === 'ai') {
+    return {
+      tone: reviewed ? 'success' : 'running',
+      icon: reviewed
+        ? <Check className="size-3 flex-none" aria-hidden="true" />
+        : <Bot className="size-3 flex-none" aria-hidden="true" />,
+    };
+  }
+  if (attribution === 'timeout') {
+    return {
+      tone: reviewed ? 'success' : 'waiting',
+      icon: reviewed
+        ? <Check className="size-3 flex-none" aria-hidden="true" />
+        : <Clock className="size-3 flex-none" aria-hidden="true" />,
+    };
+  }
+  if (attribution === 'owner' || attribution === 'overridden') {
+    return { tone: 'success', icon: <Check className="size-3 flex-none" aria-hidden="true" /> };
+  }
+  return { tone: 'neutral' };
+}
 
 function QuestionView({
   card,
   question,
   index,
+  total,
   editing,
+  sending,
   draftKey,
   onSubmit,
   onChange,
@@ -146,16 +154,15 @@ function QuestionView({
   card: Approval;
   question: Question;
   index: number;
+  total: number;
   editing: boolean;
+  sending: boolean;
   draftKey: string;
   onSubmit: () => void;
   onChange: () => void;
 }) {
   const { t } = useI18n();
-  const coarse = useCoarsePointer();
   const options = question.options ?? [];
-  const other = useRef<HTMLTextAreaElement>(null);
-  // Read draft without mutating the module map during render; create an entry only when edited.
   const draft = drafts.get(draftKey) ?? { choice: null, other: '', otherOpen: options.length === 0 };
   const update = (patch: Partial<Draft>): void => {
     drafts.set(draftKey, { ...draft, ...patch });
@@ -164,59 +171,36 @@ function QuestionView({
 
   const projectId = card.project_id ?? undefined;
   if (!editing) {
-    return <RecordedQuestion card={card} question={question} index={index} />;
-  }
-  return (
-    <div>
-      <DecisionQuestion question={question} projectId={projectId} />
-      {options.length > 0 ? (
-        <div className="mt-3 flex flex-wrap gap-2">
-          {options.map((option, optionIndex) => {
-            const picked = draft.choice === option && !draft.otherOpen;
-            const recommended = optionIndex === question.recommend;
-            return (
-              <button
-                key={optionIndex}
-                type="button"
-                aria-pressed={picked}
-                {...(recommended ? { 'aria-description': t('tsk.approval.recommended') } : {})}
-                className={OPTION}
-                onClick={() => update({ choice: option, otherOpen: false })}
-              >
-                {picked ? <Check className="size-3.5 flex-none" aria-hidden="true" /> : null}
-                <span className="min-w-0">{option}</span>
-                {recommended ? <span aria-hidden="true" className="flex-none rounded-xs bg-hover px-1 text-2xs font-medium text-muted-foreground">{t('tsk.approval.recommended')}</span> : null}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            aria-pressed={draft.otherOpen}
-            className={cn(OPTION, 'text-muted-foreground aria-pressed:text-foreground')}
-            onClick={() => {
-              update({ otherOpen: true });
-              requestAnimationFrame(() => other.current?.focus());
-            }}
-          >
-            {t('tsk.approval.otherOption')}
-          </button>
+    return (
+      <div className={cn('min-w-0', total > 1 && 'flex items-start gap-2.5')}>
+        {total > 1 ? (
+          <span className="action-q-index mt-0.5" aria-hidden="true">
+            {formatQuestionIndex(index)}
+          </span>
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <RecordedQuestion card={card} question={question} index={index} />
         </div>
-      ) : null}
-      <Textarea
-        ref={other}
-        enterKeyHint={coarse ? 'enter' : 'send'}
-        onKeyDown={event => {
-          if (!sendsOnEnter(event, coarse)) return;
-          event.preventDefault();
-          onSubmit();
-        }}
-        rows={2}
-        hidden={!draft.otherOpen}
-        aria-label={t('tsk.approval.otherAria')}
-        placeholder={t('tsk.approval.otherPlaceholder')}
-        className="mt-2 max-h-[40vh] overflow-y-auto"
-        value={draft.other}
-        onChange={(event) => update({ other: event.target.value })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <DecisionQuestionHeading question={question} index={index} total={total} projectId={projectId} />
+      <DecisionOptionRows
+        question={question}
+        selectedChoice={draft.choice}
+        otherOpen={draft.otherOpen}
+        otherValue={draft.other}
+        disabled={sending}
+        selectionRole="toggle"
+        otherAriaLabel={t('tsk.approval.otherAria')}
+        otherPlaceholder={t('tsk.approval.otherPlaceholder')}
+        onSelectOption={(option) => update({ choice: option, otherOpen: false })}
+        onSelectOther={() => update({ otherOpen: true })}
+        onChangeOther={(next) => update({ other: next })}
+        onSubmitShortcut={onSubmit}
       />
     </div>
   );
@@ -236,16 +220,17 @@ export function ApprovalCard({
   onActionComplete?: (approvalId?: string) => void;
 }) {
   const { t } = useI18n();
+  const copy = useActionCardCopy();
   const client = useQueryClient();
   const live = useContext(LiveContext);
   const [failure, setFailure] = useState<string | null>(null);
-  // Pending is the module lock itself, so a sibling mount of the same card is pending too.
   const sending = useSubmitting(card.id);
   const [directAction, setDirectAction] = useState<DirectAction>(null);
   const [directNote, setDirectNote] = useState('');
   const [overrideRequested, setOverriding] = useState(false);
   const [revokedNotice, setRevokedNotice] = useState(false);
   const [, redraw] = useState(0);
+
   const terminal = isTerminalTaskState(card.task_state ?? '');
   const overriding = overrideRequested && !terminal;
   const open = !terminal && card.state === 'open';
@@ -262,27 +247,17 @@ export function ApprovalCard({
   const autoProceedLabel = open && card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
   const hasDefaults = open && card.mode === 'default_timeout' && Array.isArray(card.default_answers) && card.default_answers.length === card.questions.length;
 
-  // With the stream up, the `changed` the same commit sends re-reads everything the ledger
-  // touched: a read started here would cancel and restart that one for the same fact. With
-  // the stream down nothing else would, so this decision's own reads — and its Task's — are
-  // asked again behind the confirmed card, off the path the owner waits on.
   function reconcile(): void {
     if (live?.getState().connected) return;
     void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
   }
 
-  // Another tab answered it first, or the Worker's Task moved on under this card: the
-  // ledger is the authority, so the one decision is read again rather than left holding an
-  // answer the service never took. Asked for whatever the stream is doing — what came back
-  // was not this tab's to keep — and off the path the owner waits on.
   function calibrate(): void {
     void invalidateDomains(client, ['approvals'], card.task_id ? { taskId: card.task_id } : {}).catch(() => undefined);
   }
 
-  // Confirmed the moment the service took it: the caches carry the record, the owner is
-  // free to move on, and the read that keeps the rest of the page in step is behind them.
-  function confirm(answered: Approval, response: unknown): void {
-    confirmInCaches(client, mergeApproval(answered, response));
+  function confirm(settled: Approval, response: unknown): void {
+    confirmInCaches(client, mergeApproval(settled, response));
     onActionComplete?.(card.id);
     reconcile();
   }
@@ -309,9 +284,7 @@ export function ApprovalCard({
         decided_at: new Date().toISOString(),
       }, response);
     } catch (error) {
-      // A read the browser stopped is not the service refusing; the card says nothing.
       if (isAbortError(error)) return;
-      // The answers stay where they were typed: the owner can send them again as they are.
       setFailure(messageOf(error));
       if (error instanceof ApiError && error.status === 409) calibrate();
     } finally {
@@ -372,8 +345,6 @@ export function ApprovalCard({
       }
       setOverriding(false);
       const at = new Date().toISOString();
-      // A change of conclusion keeps the one it replaced, as the ledger does: the card
-      // still shows what it was changed from.
       confirm({
         ...card,
         answers,
@@ -439,8 +410,6 @@ export function ApprovalCard({
       const response = await post(`/api/tasks/${encodeURIComponent(card.task_id)}/${action}`, body);
       setDirectAction(null);
       setDirectNote('');
-      // Accepting and abandoning both close every open decision of that Task; the card says
-      // so at once instead of waiting for a wide re-read to take it away.
       confirm({ ...card, state: 'closed', decided_at: new Date().toISOString() }, response);
     } catch (error) {
       if (isAbortError(error)) return;
@@ -450,270 +419,377 @@ export function ApprovalCard({
     }
   }
 
-  const headerTitle = card.task_title || t('tsk.approval.projectFallback');
+  const headerTitle = humanizeDisplayPath(card.task_title || t('tsk.approval.projectFallback'));
   const titleHref = card.task_id
     ? `/dispatch?task=${encodeURIComponent(card.task_id)}`
     : card.project_id
       ? `/agents/${encodeURIComponent(card.project_id)}/chat`
       : null;
 
-  const HeaderIcon = open
-    ? CircleHelp
-    : attribution === 'ai'
-      ? Bot
-      : attribution === 'timeout'
-        ? Clock
-        : attribution === 'overridden'
-          ? RotateCcw
-          : UserCheck;
+  const statusText = open
+    ? t('home.waitingYou')
+    : attrMeta
+      ? t(attrMeta.labelKey)
+      : t('tsk.approval.closed');
+  const pillSpec = statusPillFor(open, attribution, Boolean(card.reviewed_at));
+  const statusPill = (
+    <ActionStatusPill tone={pillSpec.tone} icon={pillSpec.icon}>
+      {statusText}
+    </ActionStatusPill>
+  );
 
-  const headerTone = open
-    ? 'border-waiting-border bg-waiting-soft font-medium text-waiting-foreground'
-    : attribution === 'ai'
-      ? 'border-running-border/60 bg-running-soft/45 text-running-foreground'
-      : attribution === 'timeout'
-        ? 'border-waiting-border/60 bg-waiting-soft/45 text-waiting-foreground'
-        : 'border-border bg-muted/60 text-muted-foreground';
+  const sourceLabel = showProject && card.project_name
+    ? (card.lead_name
+      ? `${humanizeDisplayPath(card.project_name)} · ${humanizeDisplayPath(card.lead_name)}`
+      : humanizeDisplayPath(card.project_name))
+    : card.lead_name
+      ? humanizeDisplayPath(card.lead_name)
+      : null;
+  const stamp = card.decided_at ?? card.created_at;
 
-  return (
-    <section
-      id={`approval-${card.id}`}
-      aria-label={terminal ? headerTitle : t('tsk.approval.cardAria', { title: headerTitle })}
-      data-state={card.state}
-      data-attribution={attribution ?? undefined}
-      className={cn(
-        'overflow-hidden rounded-xl border text-sm wrap-anywhere',
-        open
-          ? 'border-waiting-border bg-raised shadow-sm'
-          : attribution === 'ai'
-            ? 'border-running-border/50 bg-raised'
-            : attribution === 'timeout'
-              ? 'border-waiting-border/60 bg-raised'
-              : 'border-border bg-muted/40 text-muted-foreground',
-        className,
-      )}
-    >
-      <div className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b px-3.5 py-2 text-xs', headerTone)}>
-        <HeaderIcon className="size-3.5 flex-none" aria-hidden="true" />
-        <span className="flex-none font-medium">
-          {open ? t('home.waitingYou') : attrMeta ? t(attrMeta.labelKey) : t('tsk.approval.closed')}
+  const headerMeta = (
+    <>
+      {sourceLabel && card.project_id ? (
+        <Link
+          to={card.lead_id
+            ? `/agents/${encodeURIComponent(card.project_id)}/chat?lead=${encodeURIComponent(card.lead_id)}`
+            : `/agents/${encodeURIComponent(card.project_id)}/chat`}
+          className="text-xs font-medium text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)] hover:underline"
+        >
+          {sourceLabel}
+        </Link>
+      ) : sourceLabel ? (
+        <span className="text-xs text-[var(--fg-secondary)]">{sourceLabel}</span>
+      ) : null}
+      {card.questions.length > 1 && open ? (
+        <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+          {copy('wave2e.card.questionProgress', { count: card.questions.length })}
         </span>
-        <span aria-hidden="true">·</span>
-        {titleHref ? (
-          <Link to={titleHref} className="min-w-0 flex-1 truncate font-normal text-foreground no-underline hover:underline">
-            {headerTitle}
-          </Link>
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-normal text-foreground">{headerTitle}</span>
-        )}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {showProject && card.project_name && card.project_id ? (
-            <Link
-              to={card.lead_id
-                ? `/agents/${encodeURIComponent(card.project_id)}/chat?lead=${encodeURIComponent(card.lead_id)}`
-                : `/agents/${encodeURIComponent(card.project_id)}/chat`}
-              className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
-            >
-              {card.lead_name ? `${card.project_name} · ${card.lead_name}` : card.project_name}
-            </Link>
-          ) : card.lead_name && card.project_id && card.lead_id ? (
-            <Link
-              to={`/agents/${encodeURIComponent(card.project_id)}/chat?lead=${encodeURIComponent(card.lead_id)}`}
-              className="rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground no-underline hover:text-foreground"
-            >
-              {card.lead_name}
-            </Link>
-          ) : null}
-          {isProjectLevel ? (
-            <Badge tone="plain">{t('tsk.approval.projectDecision')}</Badge>
-          ) : null}
-          {autoProceedLabel ? (
-            <Badge tone="waiting" className="font-sans">
-              <Clock className="size-3 flex-none" aria-hidden="true" />
-              {autoProceedLabel}
-            </Badge>
-          ) : null}
-          {card.review_task_id ? (
-            <Link
-              to={`/dispatch?task=${encodeURIComponent(card.review_task_id)}`}
-              className="flex-none rounded px-1.5 py-0.5 text-2xs font-medium no-underline hover:underline"
-            >
-              {t('tsk.approval.viewReviewReport')}
-            </Link>
-          ) : null}
+      ) : null}
+      {autoProceedLabel ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--state-waiting-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--state-waiting)] tabular-nums">
+          <Clock className="size-3 flex-none" aria-hidden="true" />
+          <span>{autoProceedLabel}</span>
+        </span>
+      ) : null}
+      {card.review_task_id ? (
+        <Link
+          to={`/dispatch?task=${encodeURIComponent(card.review_task_id)}`}
+          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] no-underline hover:underline"
+        >
+          <span>{t('tsk.approval.viewReviewReport')}</span>
+          <ExternalLink className="size-3 flex-none" aria-hidden="true" />
+        </Link>
+      ) : null}
+      {stamp ? (
+        <time
+          dateTime={stamp}
+          title={fullTime(stamp)}
+          className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums"
+        >
+          {formatTime(stamp)}
+        </time>
+      ) : null}
+    </>
+  );
+
+  // Terminal, closed, owner-settled, or already-reviewed cards collapse into a sleek,
+  // high-density read-only summary card (zero disabled form controls in the chat flow).
+  // Unreviewed AI/advisory decisions remain expanded so the owner can inspect their Markdown conclusion.
+  const awaitingAiAudit = !terminal && answered && (
+    unreviewedAi || ((card.answered_by === 'router' || card.answered_via === 'advisory') && !card.reviewed_at)
+  );
+  const isCompactSettled = !open && !overriding && (terminal || card.state === 'closed' || (answered && !awaitingAiAudit));
+
+  if (isCompactSettled) {
+    const excerpt = summarizeDecisionCard(card, copy('wave2e.card.readOnlyClosed'));
+    const canEditSettled = !terminal && answered;
+    return (
+      <SettledSummaryCard
+        id={`approval-${card.id}`}
+        ariaLabel={terminal ? headerTitle : t('tsk.approval.cardAria', { title: headerTitle })}
+        dataSlot="approval-card"
+        dataState={card.state}
+        dataAttribution={attribution ?? undefined}
+        statusPill={statusPill}
+        title={headerTitle}
+        meta={headerMeta}
+        summary={
+          <span>
+            {excerpt.text}
+            {excerpt.count > 1 ? (
+              <span className="ml-1.5 font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                · {copy('wave2e.card.answeredSummaryCount', { count: excerpt.count })}
+              </span>
+            ) : null}
+          </span>
+        }
+        className={className}
+      >
+        <div className={cn('flex flex-col', card.questions.length > 1 ? 'divide-y divide-[var(--border-subtle)]' : 'gap-3')}>
+          {card.questions.map((question, index) => (
+            <div key={index} className={card.questions.length > 1 ? 'py-3 first:pt-0 last:pb-0' : undefined}>
+              <QuestionView
+                card={card}
+                question={question}
+                index={index}
+                total={card.questions.length}
+                editing={false}
+                sending={false}
+                draftKey={`${card.id}:${index}`}
+                onSubmit={() => undefined}
+                onChange={() => undefined}
+              />
+            </div>
+          ))}
         </div>
-      </div>
-      <div className="grid gap-3.5 px-3.5 py-3">
-        {card.questions.map((question, index) => (
-          <QuestionView
-            key={index}
-            card={card}
-            question={question}
-            index={index}
-            editing={open || overriding}
-            onSubmit={() => void (overriding ? submitOverride() : submit())}
-            draftKey={overriding ? `override:${card.id}:${index}` : `${card.id}:${index}`}
-            onChange={() => redraw((n) => n + 1)}
-          />
-        ))}
         {card.next_step ? (
-          <div className="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
-            <ArrowRight className="mt-0.5 size-3.5 flex-none text-primary" aria-hidden="true" />
-            <div><span>{t('v1b3.inbox.nextStepLabel')}</span><Markdown text={card.next_step} projectId={card.project_id ?? undefined} /></div>
+          <div className="flex items-start gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--fg-secondary)]">
+            <ArrowRight className="mt-0.5 size-3.5 flex-none text-[var(--accent)]" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.inbox.nextStepLabel')}</span>
+              <Markdown text={humanizeDisplayPath(card.next_step)} projectId={card.project_id ?? undefined} />
+            </div>
           </div>
         ) : null}
-        {open ? (
-          <div className="grid gap-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" disabled={sending} onClick={() => void submit()}>
-                {sending ? t('common.sending') : t('tsk.approval.submitReply')}
-              </Button>
-              {hasDefaults ? (
-                <Button variant="ghost" disabled={sending} onClick={() => void submit(card.default_answers ?? undefined)}>
-                  <Sparkles className="size-3.5 flex-none" aria-hidden="true" />
-                  {t('tsk.approval.proceedWithDefault')}
-                </Button>
-              ) : null}
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {isReviewEscalation ? (
-                  <Button
-                    variant="ghost"
-                    disabled={sending}
-                    aria-expanded={directAction === 'accept'}
-                    onClick={() => {
-                      setFailure(null);
-                      setDirectNote('');
-                      setDirectAction((current) => (current === 'accept' ? null : 'accept'));
-                    }}
-                  >
-                    {ACCEPT_WITHOUT_REVIEW_LABEL}
-                  </Button>
-                ) : null}
-                {isProjectLevel ? (
-                  <Button variant="ghost" disabled={sending} onClick={() => void dismissProjectDecision()}>
-                    {t('tsk.approval.dismissDecision')}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="danger"
-                    disabled={sending}
-                    aria-expanded={directAction === 'abandon'}
-                    onClick={() => {
-                      setFailure(null);
-                      setDirectNote('');
-                      setDirectAction((current) => (current === 'abandon' ? null : 'abandon'));
-                    }}
-                  >
-                    {t('tsk.actions.abandonTask')}
-                  </Button>
-                )}
-              </div>
-            </div>
-            {directAction === 'accept' ? (
-              <div className="grid gap-2 rounded-lg border border-border bg-muted/50 p-3">
-                <p className="text-xs text-muted-foreground">{t('tsk.approval.directAcceptHint')}</p>
-                <Textarea
-                  rows={2}
-                  aria-label={t('tsk.actions.acceptWithoutReviewAria')}
-                  placeholder={t('tsk.approval.directAcceptPlaceholder')}
-                  className="max-h-[30vh] overflow-y-auto"
-                  value={directNote}
-                  readOnly={sending}
-                  onChange={(event) => setDirectNote(event.target.value)}
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="primary" disabled={sending || !directNote.trim()} onClick={() => void submitDirect('accept')}>
-                    {sending ? t('common.sending') : t('tsk.actions.confirmPrefix', { label: ACCEPT_WITHOUT_REVIEW_LABEL })}
-                  </Button>
-                  <Button variant="ghost" disabled={sending} onClick={() => { setDirectAction(null); setFailure(null); }}>{t('common.cancel')}</Button>
-                </div>
-              </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--fg-tertiary)]">
+          <div className="flex flex-wrap items-center gap-2">
+            {titleHref ? (
+              <Link to={titleHref} className="font-medium text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)] hover:underline">
+                {headerTitle}
+              </Link>
             ) : null}
-            {directAction === 'abandon' ? (
-              <div className="grid gap-2 rounded-lg border border-border bg-muted/50 p-3">
-                <p className="text-xs text-muted-foreground">{t('tsk.approval.abandonConfirm')}</p>
-                <Textarea
-                  rows={2}
-                  aria-label={t('tsk.actions.abandonReasonAria')}
-                  placeholder={t('tsk.actions.abandonReasonPlaceholder')}
-                  className="max-h-[30vh] overflow-y-auto"
-                  value={directNote}
-                  readOnly={sending}
-                  onChange={(event) => setDirectNote(event.target.value)}
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="danger-solid" disabled={sending} onClick={() => void submitDirect('abandon')}>
-                    {sending ? t('common.sending') : t('tsk.actions.confirmAbandon')}
-                  </Button>
-                  <Button variant="ghost" disabled={sending} onClick={() => { setDirectAction(null); setFailure(null); }}>{t('common.cancel')}</Button>
-                </div>
-              </div>
+            {card.reviewed_at && (attribution === 'ai' || attribution === 'timeout') ? (
+              <span className="inline-flex items-center gap-1 text-[var(--state-success)]">
+                <CheckCheck className="size-3 flex-none" aria-hidden="true" />
+                {t('tsk.approval.reviewedByOwner')}
+              </span>
             ) : null}
+            {card.answered_via && !['router', 'advisory', 'timeout'].includes(card.answered_via) ? (
+              <span>{t('tsk.approval.answeredVia', { via: card.answered_via })}</span>
+            ) : null}
+            {card.decided_at ? <Time at={card.decided_at} /> : null}
           </div>
-        ) : answered ? (
-          overriding ? (
-            <div className="grid gap-2 rounded-lg border border-border bg-muted/50 p-3">
-              <p className="text-xs text-muted-foreground">{t('tsk.approval.overrideHint')}</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="primary" disabled={sending} onClick={() => void submitOverride()}>
-                  {sending ? t('common.sending') : t('tsk.approval.overrideConfirm')}
+          {canEditSettled ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canRevokeEmergentLead ? (
+                <Button variant="danger" size="sm" disabled={sending} onClick={() => void revokeEmergentLead()}>
+                  <RotateCcw className="size-3 flex-none" aria-hidden="true" />
+                  {t('tsk.approval.revokeMergeLead')}
                 </Button>
-                <Button variant="ghost" disabled={sending} onClick={cancelOverride}>
-                  {t('common.cancel')}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
-              <div className="flex flex-wrap items-center gap-2">
-                {attrMeta ? <Badge tone={attrMeta.tone} className="font-sans">{t(attrMeta.labelKey)}</Badge> : null}
-                {card.reviewed_at && (attribution === 'ai' || attribution === 'timeout') ? (
-                  <Badge tone="success" className="font-sans">
-                    <CheckCheck className="size-3 flex-none" aria-hidden="true" />
-                    {t('tsk.approval.reviewedByOwner')}
-                  </Badge>
-                ) : null}
-                {card.answered_via && !['router', 'advisory', 'timeout'].includes(card.answered_via) ? (
-                  <span>{t('tsk.approval.answeredVia', { via: card.answered_via })}</span>
-                ) : null}
-                {card.decided_at ? <Time at={card.decided_at} /> : null}
-              </div>
-              {!terminal && <div className="flex flex-wrap items-center gap-1.5">
-                {canRevokeEmergentLead ? (
-                  <Button
-                    variant="danger"
-                    disabled={sending}
-                    onClick={() => void revokeEmergentLead()}
-                  >
-                    <RotateCcw className="size-3 flex-none" aria-hidden="true" />
-                    {t('tsk.approval.revokeMergeLead')}
-                  </Button>
-                ) : null}
-                {unreviewedAi ? (
-                  <Button
-                    variant="primary"
-                    disabled={sending}
-                    onClick={() => void markReviewed()}
-                  >
-                    <CheckCheck className="size-3 flex-none" aria-hidden="true" />
-                    {t('tsk.approval.confirmReviewed')}
-                  </Button>
-                ) : null}
-                <Button variant="ghost" onClick={startOverride}>
-                  <Pencil className="size-3 flex-none" aria-hidden="true" />
-                  {t('tsk.approval.overrideBtn')}
-                </Button>
-              </div>}
-              {revokedNotice ? (
-                <p className="w-full text-xs text-success-foreground">{t('tsk.approval.revokeMergeLeadDone')}</p>
               ) : null}
+              <Button variant="ghost" size="sm" onClick={startOverride}>
+                <Pencil className="size-3 flex-none" aria-hidden="true" />
+                {t('tsk.approval.overrideBtn')}
+              </Button>
             </div>
-          )
-        ) : (
-          <p>{t('tsk.approval.closed')}</p>
-        )}
-        {failure ? <p role="alert" className="text-destructive">{failure}</p> : null}
+          ) : null}
+        </div>
+        {revokedNotice ? (
+          <p className="text-xs text-[var(--state-success)]">{t('tsk.approval.revokeMergeLeadDone')}</p>
+        ) : null}
+        {failure ? <p role="alert" className="text-xs text-[var(--state-failed)]">{failure}</p> : null}
+      </SettledSummaryCard>
+    );
+  }
+
+  const titleNode = titleHref ? (
+    <Link to={titleHref} className="text-inherit no-underline hover:text-[var(--accent)] hover:underline">
+      {headerTitle}
+    </Link>
+  ) : headerTitle;
+
+  const footer = open ? (
+    <>
+      <footer className="action-card-footer">
+        <div className="action-card-footer-group">
+          {isReviewEscalation ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={sending}
+              aria-expanded={directAction === 'accept'}
+              onClick={() => {
+                setFailure(null);
+                setDirectNote('');
+                setDirectAction((current) => (current === 'accept' ? null : 'accept'));
+              }}
+            >
+              {ACCEPT_WITHOUT_REVIEW_LABEL}
+            </Button>
+          ) : null}
+          {isProjectLevel ? (
+            <Button variant="ghost" size="sm" disabled={sending} onClick={() => void dismissProjectDecision()}>
+              {t('tsk.approval.dismissDecision')}
+            </Button>
+          ) : (
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={sending}
+              aria-expanded={directAction === 'abandon'}
+              onClick={() => {
+                setFailure(null);
+                setDirectNote('');
+                setDirectAction((current) => (current === 'abandon' ? null : 'abandon'));
+              }}
+            >
+              {t('tsk.actions.abandonTask')}
+            </Button>
+          )}
+        </div>
+        <div className="action-card-footer-group action-card-footer-primary">
+          {hasDefaults ? (
+            <Button variant="secondary" size="sm" disabled={sending} onClick={() => void submit(card.default_answers ?? undefined)}>
+              <Sparkles className="size-3.5 flex-none" aria-hidden="true" />
+              {t('tsk.approval.proceedWithDefault')}
+            </Button>
+          ) : null}
+          <Button variant="primary" size="md" disabled={sending} onClick={() => void submit()}>
+            {sending ? t('common.sending') : t('tsk.approval.submitReply')}
+          </Button>
+        </div>
+      </footer>
+
+      {directAction === 'accept' ? (
+        <div className="action-inline-panel">
+          <p className="text-xs text-[var(--fg-secondary)]">{t('tsk.approval.directAcceptHint')}</p>
+          <Textarea
+            rows={2}
+            aria-label={t('tsk.actions.acceptWithoutReviewAria')}
+            placeholder={t('tsk.approval.directAcceptPlaceholder')}
+            className="max-h-[30vh] overflow-y-auto"
+            value={directNote}
+            readOnly={sending}
+            onChange={(event) => setDirectNote(event.target.value)}
+          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="ghost" size="sm" disabled={sending} onClick={() => { setDirectAction(null); setFailure(null); }}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="primary" size="sm" disabled={sending || !directNote.trim()} onClick={() => void submitDirect('accept')}>
+              {sending ? t('common.sending') : t('tsk.actions.confirmPrefix', { label: ACCEPT_WITHOUT_REVIEW_LABEL })}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {directAction === 'abandon' ? (
+        <div className="action-inline-panel">
+          <p className="text-xs text-[var(--fg-secondary)]">{t('tsk.approval.abandonConfirm')}</p>
+          <Textarea
+            rows={2}
+            aria-label={t('tsk.actions.abandonReasonAria')}
+            placeholder={t('tsk.actions.abandonReasonPlaceholder')}
+            className="max-h-[30vh] overflow-y-auto"
+            value={directNote}
+            readOnly={sending}
+            onChange={(event) => setDirectNote(event.target.value)}
+          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="ghost" size="sm" disabled={sending} onClick={() => { setDirectAction(null); setFailure(null); }}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="danger-solid" size="sm" disabled={sending} onClick={() => void submitDirect('abandon')}>
+              {sending ? t('common.sending') : t('tsk.actions.confirmAbandon')}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  ) : overriding ? (
+    <div className="action-inline-panel">
+      <p className="text-xs text-[var(--fg-secondary)]">{t('tsk.approval.overrideHint')}</p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="ghost" size="sm" disabled={sending} onClick={cancelOverride}>
+          {t('common.cancel')}
+        </Button>
+        <Button variant="primary" size="sm" disabled={sending} onClick={() => void submitOverride()}>
+          {sending ? t('common.sending') : t('tsk.approval.overrideConfirm')}
+        </Button>
       </div>
-    </section>
+    </div>
+  ) : answered ? (
+    <footer className="action-card-footer">
+      <div className="action-card-footer-group text-xs text-[var(--fg-tertiary)]">
+        {card.answered_via && !['router', 'advisory', 'timeout'].includes(card.answered_via) ? (
+          <span>{t('tsk.approval.answeredVia', { via: card.answered_via })}</span>
+        ) : null}
+        {card.decided_at ? <Time at={card.decided_at} /> : null}
+      </div>
+      {!terminal ? (
+        <div className="action-card-footer-group action-card-footer-primary">
+          {canRevokeEmergentLead ? (
+            <Button variant="danger" size="sm" disabled={sending} onClick={() => void revokeEmergentLead()}>
+              <RotateCcw className="size-3 flex-none" aria-hidden="true" />
+              {t('tsk.approval.revokeMergeLead')}
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="sm" onClick={startOverride}>
+            <Pencil className="size-3 flex-none" aria-hidden="true" />
+            {t('tsk.approval.overrideBtn')}
+          </Button>
+          {unreviewedAi ? (
+            <Button variant="primary" size="sm" disabled={sending} onClick={() => void markReviewed()}>
+              <CheckCheck className="size-3.5 flex-none" aria-hidden="true" />
+              {t('tsk.approval.confirmReviewed')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </footer>
+  ) : undefined;
+
+  return (
+    <ActionCardShell
+      id={`approval-${card.id}`}
+      ariaLabel={terminal ? headerTitle : t('tsk.approval.cardAria', { title: headerTitle })}
+      dataSlot="approval-card"
+      dataState={card.state}
+      dataAttribution={attribution ?? undefined}
+      emphasis="active"
+      statusPill={statusPill}
+      title={titleNode}
+      meta={headerMeta}
+      footer={footer}
+      className={className}
+    >
+      <div className={cn('flex flex-col', card.questions.length > 1 ? 'divide-y divide-[var(--border-subtle)]' : 'gap-3.5')}>
+        {card.questions.map((question, index) => (
+          <div key={index} className={card.questions.length > 1 ? 'py-3.5 first:pt-0 last:pb-0' : undefined}>
+            <QuestionView
+              card={card}
+              question={question}
+              index={index}
+              total={card.questions.length}
+              editing={open || overriding}
+              sending={sending}
+              onSubmit={() => void (overriding ? submitOverride() : submit())}
+              draftKey={overriding ? `override:${card.id}:${index}` : `${card.id}:${index}`}
+              onChange={() => redraw((n) => n + 1)}
+            />
+          </div>
+        ))}
+      </div>
+
+      {card.next_step ? (
+        <div className="flex items-start gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--fg-secondary)]">
+          <ArrowRight className="mt-0.5 size-3.5 flex-none text-[var(--accent)]" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.inbox.nextStepLabel')}</span>
+            <Markdown text={humanizeDisplayPath(card.next_step)} projectId={card.project_id ?? undefined} />
+          </div>
+        </div>
+      ) : null}
+
+      {revokedNotice ? (
+        <p className="text-xs text-[var(--state-success)]">{t('tsk.approval.revokeMergeLeadDone')}</p>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+          {failure}
+        </p>
+      ) : null}
+    </ActionCardShell>
   );
 }

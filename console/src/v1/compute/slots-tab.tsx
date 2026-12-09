@@ -1,12 +1,12 @@
 import { slotOf, moveSlot, writableSlots } from './inline-policy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useLocation, useSearchParams } from 'react-router';
 import { deriveEffectiveTierSlots, type DispatchSlotName } from '@shared/dispatch-slots.ts';
-import { formatTime } from '@shared/time.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { api, messageOf, post, put } from '@/lib/api';
+import { ConfigProposalCard } from '@/components/config-proposal-card';
 import { useI18n } from '@/lib/i18n';
 import { accountMembers, effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
@@ -563,74 +563,18 @@ export function ComputeSlotsTab({
           {pendingProposals.length === 0 && recentProposals.length === 0 ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.proposalsEmpty')}</p>
           ) : (
-            <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-              {[...pendingProposals, ...recentProposals].map((prop) => {
-                const canApprove = prop.status === 'pending';
-                const canRevert = prop.status === 'applied' || prop.status === 'auto_applied';
-                return (
-                  <div key={prop.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <V1Badge
-                          tone={
-                            prop.status === 'pending'
-                              ? 'waiting'
-                              : prop.status === 'applied' || prop.status === 'auto_applied'
-                                ? 'success'
-                                : 'ended'
-                          }
-                        >
-                          {t(({ pending: 'set.proposals.statusPending', applied: 'set.proposals.statusApplied', auto_applied: 'set.proposals.statusAutoApplied', rejected: 'set.proposals.statusRejected', reverted: 'set.proposals.statusReverted' })[prop.status])}
-                        </V1Badge>
-                        <span className="font-medium text-[var(--fg-primary)]">{prop.summary}</span>
-                        <span className="font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
-                          {formatTime(prop.created_at)}
-                        </span>
-                      </div>
-                      <p className="text-[var(--fg-secondary)] wrap-anywhere">{prop.reason}</p>
-                      <p className="font-mono text-[11px] text-[var(--fg-tertiary)] wrap-anywhere">
-                        {prop.before_text} → {prop.after_text}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-none items-center gap-1.5">
-                      {canApprove ? (
-                        <>
-                          <V1Button
-                            size="xs"
-                            variant="primary"
-                            disabled={Boolean(busy)}
-                            onClick={() => void handleProposalAction(prop.id, 'approve')}
-                          >
-                            <Check className="size-3" aria-hidden="true" />
-                            <span>{t('v1b3.compute.proposalsApprove')}</span>
-                          </V1Button>
-                          <V1Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={Boolean(busy)}
-                            onClick={() => void handleProposalAction(prop.id, 'reject')}
-                          >
-                            <X className="size-3" aria-hidden="true" />
-                            <span>{t('v1b3.compute.proposalsReject')}</span>
-                          </V1Button>
-                        </>
-                      ) : null}
-                      {canRevert ? (
-                        <V1Button
-                          size="xs"
-                          variant="secondary"
-                          disabled={Boolean(busy)}
-                          onClick={() => setRevertProposal(prop)}
-                        >
-                          <RotateCcw className="size-3" aria-hidden="true" />
-                          <span>{t('v1b3.compute.proposalsRevert')}</span>
-                        </V1Button>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="flex flex-col gap-3">
+              {[...pendingProposals, ...recentProposals].map((prop) => (
+                <ConfigProposalCard
+                  key={prop.id}
+                  proposal={prop}
+                  variant="card"
+                  busy={Boolean(busy)}
+                  onApprove={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'approve') : undefined}
+                  onReject={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'reject') : undefined}
+                  onRevert={prop.status === 'applied' || prop.status === 'auto_applied' ? () => setRevertProposal(prop) : undefined}
+                />
+              ))}
             </div>
           )}
         </section>

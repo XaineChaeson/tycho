@@ -1,0 +1,159 @@
+// Config proposal cards must present structured Before -> After diffs without raw JSON dumps
+// or bare 26-char ULIDs, and settled proposals must collapse into compact read-only summary cards.
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, test, vi } from 'vitest';
+import type { ConfigProposalRecord } from '@/lib/types';
+import { parseProposalDiff } from './config-proposal-diff';
+import { ConfigProposalCard } from './config-proposal-card';
+
+const BARE_ULID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+
+function makeProposal(patch: Partial<ConfigProposalRecord> = {}): ConfigProposalRecord {
+  return {
+    id: '01M99PROP00000000000000001',
+    created_at: '2026-12-09T08:00:00Z',
+    scope: 'global',
+    project_id: '01M99PROJ00000000000000001',
+    project_name: '发布值班',
+    proposer: 'router',
+    reason: '近 24 小时排队峰值增加，建议提高单机最大并行会话数以缩短等待。',
+    status: 'pending',
+    summary: '调整全局参数「单机最大并行会话数」',
+    before_text: '4 并行/机',
+    after_text: '8 并行/机',
+    decided_at: null,
+    decided_by: null,
+    decision_note: null,
+    ...patch,
+  };
+}
+
+describe('parseProposalDiff', () => {
+  test('parses dispatch priority slots (P1 / P2 / off) into structured lane rows', () => {
+    const rows = parseProposalDiff(makeProposal({
+      summary: '调整全局「standard」档位派发槽位',
+      before_text: 'P1:[主力 Codex, 主力 Claude] · P2:[备用 Gemini] · 停用:[旧账号]',
+      after_text: 'P1:[主力 Claude, 主力 Codex] · P2:[备用 Gemini, 夜间池]',
+    }));
+    expect(rows.map((r) => ({ key: r.labelKey, before: r.before, after: r.after, changed: r.changed }))).toEqual([
+      { key: 'wave2e.card.diffSlotP1', before: '主力 Codex, 主力 Claude', after: '主力 Claude, 主力 Codex', changed: true },
+      { key: 'wave2e.card.diffSlotP2', before: '备用 Gemini', after: '备用 Gemini, 夜间池', changed: true },
+      { key: 'wave2e.card.diffSlotOff', before: '旧账号', after: '', changed: true },
+    ]);
+  });
+
+  test('parses project router binding into separate account and tier diff rows', () => {
+    const rows = parseProposalDiff(makeProposal({
+      scope: 'project',
+      summary: '调整项目「发布值班」的负责人绑定',
+      before_text: '主力 Claude (standard)',
+      after_text: '主力 Codex (light)',
+    }));
+    expect(rows.map((r) => ({ key: r.labelKey, before: r.before, after: r.after }))).toEqual([
+      { key: 'wave2e.card.diffRouterAccount', before: '主力 Claude', after: '主力 Codex' },
+      { key: 'wave2e.card.diffRouterTier', before: 'standard', after: 'light' },
+    ]);
+  });
+
+  test('parses JSON objects key-by-key instead of dumping raw JSON', () => {
+    const rows = parseProposalDiff(makeProposal({
+      summary: '调整批量运行参数',
+      before_text: JSON.stringify({ maxRunsPerMachine: 4, idleTimeoutMin: 15 }),
+      after_text: JSON.stringify({ maxRunsPerMachine: 8, idleTimeoutMin: 15 }),
+    }));
+    expect(rows).toEqual([
+      expect.objectContaining({ label: 'maxRunsPerMachine', before: '4', after: '8', changed: true }),
+    ]);
+  });
+
+  test('scrubs bare 26-char ULIDs from summary, values, and project machines diff', () => {
+    const rows = parseProposalDiff(makeProposal({
+      scope: 'project',
+      summary: '加入项目「发布值班」的机器「01M99MAC000000000000000099」',
+      before_text: 'XaineMBPM5.local',
+      after_text: 'XaineMBPM5.local、01M99MAC000000000000000099',
+    }));
+    expect(rows[0]!.labelKey).toBe('wave2e.card.diffMachinesField');
+    expect(rows[0]!.after).not.toMatch(BARE_ULID_RE);
+    expect(rows[0]!.after).toContain('#0099');
+  });
+});
+
+describe('ConfigProposalCard', () => {
+  test('renders structured Before -> After diff, reason, scope note, and zero bare ULIDs for pending proposals', async () => {
+    const onApprove = vi.fn();
+    const onReject = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(
+      <ConfigProposalCard
+        proposal={makeProposal({
+          summary: '调整全局参数「单机最大并行会话数」01M99MAC000000000000000077',
+          reason: '针对节点 01M99MAC000000000000000077 排队增长做扩容。',
+        })}
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+
+    expect(container.textContent).not.toMatch(BARE_ULID_RE);
+    expect(container.textContent).not.toContain('项目');
+    expect(screen.getByText('单机最大并行会话数')).toBeVisible();
+    expect(screen.getByText('4 并行/机')).toBeVisible();
+    expect(screen.getByText('8 并行/机')).toBeVisible();
+    expect(screen.getByText(/排队增长做扩容/)).toBeVisible();
+    expect(screen.getByText(/全局生效/)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '批准并生效' }));
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: '拒绝' }));
+    expect(onReject).toHaveBeenCalledTimes(1);
+  });
+
+  test('settled proposal card defaults to a compact collapsible summary with zero active decision buttons', async () => {
+    const user = userEvent.setup();
+    const onRevert = vi.fn();
+    const { container } = render(
+      <ConfigProposalCard
+        proposal={makeProposal({
+          status: 'applied',
+          decided_at: '2026-12-09T09:15:00Z',
+          decision_note: '核对无误后放行',
+        })}
+        onRevert={onRevert}
+      />,
+    );
+
+    const details = container.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    expect(screen.getByText('已批准生效')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '批准并生效' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '拒绝' })).toBeNull();
+
+    // Expanding reveals the full structured diff, decision note, and optional revert action.
+    await user.click(container.querySelector('summary')!);
+    expect(details).toHaveAttribute('open');
+    const panel = within(details!);
+    expect(panel.getByText('核对无误后放行')).toBeVisible();
+    await user.click(panel.getByRole('button', { name: '一键回滚' }));
+    expect(onRevert).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejected proposal card stays strictly read-only even when expanded', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <ConfigProposalCard
+        proposal={makeProposal({
+          status: 'rejected',
+          decided_at: '2026-12-09T09:15:00Z',
+        })}
+      />,
+    );
+    const details = container.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    await user.click(container.querySelector('summary')!);
+    expect(within(details).queryByRole('button')).toBeNull();
+    expect(within(details).queryByRole('textbox')).toBeNull();
+  });
+});

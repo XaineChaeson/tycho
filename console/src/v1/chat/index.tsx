@@ -1,6 +1,6 @@
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleHelp, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { ArrowUpRight, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router';
@@ -20,7 +20,7 @@ import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import { FileReferenceHandoff } from './file-reference-handoff';
 import type { Conversation, Message, Segment, Task, ProjectFileSummary } from '@/lib/types';
 import { useV1Agent } from '../agent-workspace.tsx';
-import { V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
+import { humanizeDisplayPath, V1Badge, V1Button, V1ConfirmDialog, V1ResizeHandle } from '../primitives.tsx';
 import { TaskDetailPane } from '../task-detail-pane.tsx';
 import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment';
@@ -477,17 +477,18 @@ function AgentConversation() {
           onSelectLead={selectLead}
         />
 
-        {/* Pinned Pending Decisions Strip (when open approvals exist) */}
+        {/* Pinned Pending Decisions Strip (compact single-row utility bar on desktop and mobile) */}
         {openApprovals.length > 0 ? (
           <div
             role="status"
-            className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-waiting-soft)] px-4 py-1.5 text-xs"
+            data-slot="v1-chat-pinned-decisions"
+            className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs sm:px-4"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--state-waiting)]">
-                <CircleHelp className="size-3.5" aria-hidden="true" />
-                <span>{t('v1.chat.pinnedDecisions', { count: openApprovals.length })}</span>
-              </span>
+            <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-[var(--state-waiting-soft)] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--state-waiting)]">
+              <span className="size-1.5 rounded-full bg-[var(--state-waiting-mark)]" aria-hidden="true" />
+              <span>{t('v1.chat.pinnedDecisions', { count: openApprovals.length })}</span>
+            </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {openApprovals.map((card) => {
                 const cd = card.mode === 'default_timeout' ? formatAutoProceedRemaining(card.auto_proceed_at, t) : null;
                 return (
@@ -495,19 +496,20 @@ function AgentConversation() {
                     key={card.id}
                     type="button"
                     onClick={() => document.getElementById(`approval-${card.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    className="inline-flex max-w-[220px] cursor-pointer items-center gap-1 rounded-full border border-[var(--waiting-border)] bg-[var(--surface-primary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--fg-primary)]"
+                    className="inline-flex max-w-[240px] flex-none cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--fg-primary)] transition-[background-color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                   >
-                    <span className="truncate">{card.task_title || speakerName}</span>
-                    {cd ? <span className="text-[10px] text-[var(--state-waiting)]">· {cd}</span> : null}
+                    <span className="truncate">{humanizeDisplayPath(card.task_title || speakerName)}</span>
+                    {cd ? <span className="hidden flex-none text-[10.5px] text-[var(--state-waiting)] tabular-nums sm:inline">· {cd}</span> : null}
                   </button>
                 );
               })}
             </div>
             <Link
               to="/inbox"
-              className="text-[11px] font-medium text-[var(--fg-primary)] no-underline hover:underline"
+              className="inline-flex flex-none items-center gap-0.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--fg-secondary)] no-underline hover:text-[var(--accent)] hover:underline"
             >
-              {t('v1.chat.pinnedDecisionsInbox')}
+              <span>{t('v1.chat.pinnedDecisionsInbox')}</span>
+              <ArrowUpRight className="size-3" aria-hidden="true" />
             </Link>
           </div>
         ) : null}
