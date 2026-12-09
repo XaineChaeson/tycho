@@ -154,6 +154,10 @@ for (const [width,height] of widths) for (const theme of ['light','dark'] as con
       await tabs.filter({hasText:'历史用量与性能'}).click();
       const columns = page.locator('[data-day]');
       await expect(columns).toHaveCount(7);
+      if (width === 2560) {
+        const label = page.getByRole('rowheader', { name: '平台工程' }).getByText('平台工程');
+        expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
       for (const column of await columns.all()) {
         const col = (await column.boundingBox())!;
         const bar = (await column.locator(':scope > div').boundingBox())!;

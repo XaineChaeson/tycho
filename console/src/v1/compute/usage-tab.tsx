@@ -301,7 +301,7 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
         <caption className="sr-only">{t('acct.usage.tableCaption', { dimension: dimensionLabel })}</caption>
         <thead>
           <tr className="border-b border-border">
-            <th scope="col" className={cn(head, 'text-left')}>{dimensionLabel}</th>
+            <th scope="col" className={cn(head, 'w-28 text-left')}>{dimensionLabel}</th>
             <th scope="col" className={head} title={t('acct.usage.colUnitsHint')}>{t('acct.usage.colUnits')}</th>
             <th scope="col" className={head}>{t('acct.usage.colInput')}</th>
             <th scope="col" className={head}>{t('acct.usage.colOutput')}</th>
