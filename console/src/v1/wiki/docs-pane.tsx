@@ -73,13 +73,13 @@ export function WikiDocsPane({
   agentNames,
   onSelectPage,
 }: {
-  vault: Pick<WikiVaultSummary, 'id' | 'name'>;
+  vault: Pick<WikiVaultSummary, 'id' | 'name'> & {effective_commit?: string | null};
   pages: readonly WikiTreePage[];
   selectedPageId: string | null;
   commit: string | null;
   agentId?: string | null;
   agentNames: ReadonlyMap<string, string>;
-  onSelectPage: (pageId: string) => void;
+  onSelectPage: (pageId: string, fromDirectory?: boolean) => void;
 }) {
   const { t } = useI18n();
   const [treeWidth, setTreeWidth] = useState<number>(readTreeWidth);
@@ -171,17 +171,17 @@ export function WikiDocsPane({
   const isOverdue = Boolean(
     detail && detail.status !== 'deprecated' && detail.review_after && detail.review_after < todayIso,
   );
-  const historicalGlobal = Boolean(commit && !agentId);
-  const visibleLinks = detail?.links.filter(id => !agentId || pageById.has(id)) ?? [];
-  const replacementPage = !historicalGlobal && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
-  const replacementId = historicalGlobal ? detail?.superseded_by : replacementPage?.page_id;
+  const historical = Boolean(commit && !vault.effective_commit?.startsWith(commit));
+  const visibleLinks = detail?.links.filter(id => historical || !agentId || pageById.has(id)) ?? [];
+  const replacementPage = !historical && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
+  const replacementId = historical ? detail?.superseded_by : replacementPage?.page_id;
   const citation = detail ? wikiCitation(vault.id, detail.page_id, detail.commit_sha) : '';
 
   const resolveWikiLink: WikiLinkResolver = useMemo(() => {
     return ({ target, label }) => {
       // The index describes HEAD. At a pinned revision the page endpoint resolves its own IDs and paths.
-      const found = commit && !agentId ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
-      if (!found && (!commit || agentId)) {
+      const found = historical ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
+      if (!found && !historical) {
         return { label: label || humanizeDisplayPath(target), tone: 'missing' };
       }
       const base = agentId
@@ -200,7 +200,7 @@ export function WikiDocsPane({
           : undefined,
       };
     };
-  }, [pageById, pages, agentId, vault.id, t, commit]);
+  }, [pageById, pages, agentId, vault.id, t, commit, historical]);
 
   const copiedCite = Boolean(copyResult?.copied && copyResult.citation === citation);
   async function handleCopyCite(): Promise<void> {
@@ -214,7 +214,7 @@ export function WikiDocsPane({
   }
 
   function selectFromDirectory(pageId: string): void {
-    onSelectPage(pageId);
+    onSelectPage(pageId, true);
     changeDirectory(false);
   }
 
@@ -540,7 +540,7 @@ export function WikiDocsPane({
                     <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
                       {detail.backlinks.map((refId) => {
-                        const target = historicalGlobal ? undefined : pageById.get(refId);
+                        const target = historical ? undefined : pageById.get(refId);
                         return (
                           <button
                             key={refId}
@@ -561,8 +561,8 @@ export function WikiDocsPane({
                     <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: visibleLinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
                       {visibleLinks.map((refId) => {
-                        const target = historicalGlobal ? undefined : pageById.get(refId);
-                        return historicalGlobal || target ? (
+                        const target = historical ? undefined : pageById.get(refId);
+                        return historical || target ? (
                           <button
                             key={refId}
                             type="button"

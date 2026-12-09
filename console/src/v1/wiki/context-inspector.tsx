@@ -36,8 +36,15 @@ export function ContextInspector({ agentId, leads, vaults }: {
   const menu = query.data?.perspective;
   const placement = preview?.perspective;
   const sources = preview?.layers?.find(l => l.kind === 'charter')?.items.flatMap(i => i.sources) ?? [];
-  const revisions = new Map((preview?.layers ?? []).flatMap(l => l.kind === 'wiki_catalog' || l.kind === 'resident_wiki'
-    ? l.items.map(p => [JSON.stringify([p.vault_id, p.commit]), {vault:p.vault_id, commit:p.commit}] as const) : []));
+  const revisions = new Map<string, Set<string>>();
+  for (const layer of preview?.layers ?? []) {
+    if (layer.kind !== 'wiki_catalog' && layer.kind !== 'resident_wiki') continue;
+    for (const page of layer.items) {
+      const commits = revisions.get(page.vault_id) ?? new Set<string>();
+      commits.add(page.commit);
+      revisions.set(page.vault_id, commits);
+    }
+  }
   return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--surface-primary)]">
     <div className="space-y-5 px-4 py-5 shell:px-6 wide:px-8">
       <div className="flex flex-wrap items-center gap-3">
@@ -83,7 +90,7 @@ export function ContextInspector({ agentId, leads, vaults }: {
         {(sources.length > 0 || revisions.size > 0) && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--fg-secondary)]">
           <span className="inline-flex items-center gap-1.5 font-medium"><GitBranch size={13} aria-hidden="true"/>{copy('inspector.source')}</span>
           {sources.map(s => <span key={s.id} className="wrap-anywhere">{humanizeDisplayPath(s.kind === 'repo' ? s.url : s.path)}</span>)}
-          {[...revisions].map(([key, rev]) => <span key={key}>{humanizeDisplayPath(vaults.find(v => v.id === rev.vault)?.name ?? 'Wiki')} · <code>{rev.commit.slice(0, 8)}</code></span>)}
+          {[...revisions].map(([id, commits]) => <span key={id}>{humanizeDisplayPath(vaults.find(v => v.id === id)?.name ?? 'Wiki')} · {commits.size === 1 ? <code>{[...commits][0]?.slice(0, 8)}</code> : copy('inspector.revisionCount', {n:commits.size})}</span>)}
         </div>}
         <WikiContextBudgetBar preview={preview}/>
         <ContextLayers preview={preview} agentId={agentId} vaults={vaults}/>

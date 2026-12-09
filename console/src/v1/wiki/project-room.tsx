@@ -63,7 +63,7 @@ export function V1ProjectWikiRoomPage() {
         {vault ? <>
           {vault.page_count === null && <p role="status" className="px-4 py-2 text-xs">{t('know.memory.directoryUnavailable')}</p>}
           <WikiDocsPane key={agentId + vault.id} vault={vault} pages={pages} selectedPageId={params.get('page')}
-            commit={params.get('commit') ?? vault.effective_commit} agentId={agentId} agentNames={agentNames} onSelectPage={page => update({page})}/>
+            commit={params.get('commit') ?? vault.effective_commit} agentId={agentId} agentNames={agentNames} onSelectPage={(page, directory) => update(directory ? {page, commit:null} : {page})}/>
         </> : access.isPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p>
           : !access.error && <V1Empty title={t(params.has('vault') ? 'w2.missing' : 'v1b3.wiki.emptyVaultTitle')}/>}
       </>}

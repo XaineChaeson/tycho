@@ -27,7 +27,7 @@ export function ContextLayers({preview, agentId, vaults}: {
   const charter = preview.layers.find(l => l.kind === 'charter');
   const pages = preview.layers.flatMap(l => l.kind === 'wiki_catalog' || l.kind === 'resident_wiki' ? l.items : []);
   const pageSizes = new Map(vaults.flatMap(vault =>
-    [...vault.resident, ...vault.on_demand_pages].map(page => [JSON.stringify([vault.id, page.path, vault.effective_commit]), page.bytes] as const)));
+    [...vault.resident, ...vault.on_demand_pages].map(page => [JSON.stringify([vault.id, page.path]), page.bytes] as const)));
   const skills = preview.layers.find(l => l.kind === 'skills')?.items ?? [];
   const runtime = preview.layers.find(l => l.kind === 'tools_and_runtime');
   const tasks = preview.layers.find(l => l.kind === 'task_brief');
@@ -57,7 +57,7 @@ export function ContextLayers({preview, agentId, vaults}: {
             <ul className="max-h-96 divide-y divide-[var(--border-subtle)] overflow-y-auto">
               {rows.map(p => {
                 const vault = vaults.find(v => v.id === p.vault_id);
-                const size = pageSizes.get(JSON.stringify([p.vault_id, p.path, p.commit]));
+                const size = pageSizes.get(JSON.stringify([p.vault_id, p.path]));
                 const search = new URLSearchParams({vault:p.vault_id, page:p.path, commit:p.commit});
                 return <li key={p.vault_id + ':' + p.path} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 py-2">
                   <div className="min-w-0">

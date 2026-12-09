@@ -38,6 +38,17 @@ async function inspectLayout(page: Page, panel: Locator, surface: string) {
         expect(skills.x).toBeGreaterThanOrEqual(system.x + system.width);
         expect(Math.abs(skills.y - system.y)).toBeLessThan(4);
       }
+      if (surface === 'wiki-access') {
+        const vaultPicker = (await page.getByRole('combobox', { name: '切换记忆库' }).boundingBox())!;
+        const tabs = (await page.getByRole('tablist', { name: '记忆库工作区标签' }).boundingBox())!;
+        expect(vaultPicker.y + vaultPicker.height).toBeLessThanOrEqual(tabs.y + 1);
+        if (size.width >= 1440) {
+          const [agents, tree, preview] = await Promise.all(['智能体授权清单','共享目录授权','生效预览'].map(name =>
+            panel.getByRole('region', { name, exact: true }).boundingBox()));
+          expect(agents!.x + agents!.width).toBeLessThanOrEqual(tree!.x);
+          expect(tree!.x + tree!.width).toBeLessThanOrEqual(preview!.x);
+        }
+      }
       await page.evaluate(axe.source);
       const failures = await panel.evaluate(async node => {
         const checker: typeof axe = Reflect.get(window, 'axe');
@@ -105,10 +116,10 @@ test('inspect the assembled prompt and persist shared-directory grants on an iso
     if (shots) await page.screenshot({ path: join(shots, 'worker-1440-light.png'), animations: 'disabled' });
     await memory.getByRole('button', { name: '完整组装 Prompt 原文' }).click();
     const raw = page.getByRole('dialog', { name: '完整组装 Prompt 原文' });
+    expect(await raw.innerText()).not.toMatch(opaqueId);
+    if (shots) await page.screenshot({ path: join(shots, 'assembled-prompt-1440-light.png'), animations: 'disabled' });
     await raw.getByRole('searchbox', { name: '搜索原文' }).fill('brief.md');
     await expect(raw.locator('mark').first()).toContainText(/brief\.md/i);
-    expect(await raw.innerText()).not.toMatch(opaqueId);
-    if (shots) await page.screenshot({ path: join(shots, 'prompt-search-1440-light.png'), animations: 'disabled' });
     await raw.getByRole('button', { name: '复制原文' }).click();
     // Windows' native text clipboard represents line breaks as CRLF.
     const expectedText = process.platform === 'win32' ? actual.assembled_prompt_preview.replace(/\r?\n/g, '\r\n') : actual.assembled_prompt_preview;

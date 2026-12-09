@@ -206,7 +206,7 @@ test('wiki docs folds deprecated pages at bottom, shows overdue/deprecated banne
 
 test('agent wiki room prioritizes an authorized private room and edits its loaded revision', async () => {
   const filename = '01M8X2HPR83N9RZW8BZAJ74EZ6.md';
-  const { reads, user, calls } = open(`#/v1/agents/${AGENT_ID}/wiki?view=room`, (call) => {
+  const { reads, user, calls } = open(`#/v1/agents/${AGENT_ID}/wiki?vault=${VAULT_ID}&page=notes&commit=bbbbbbb`, (call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [{
@@ -278,6 +278,10 @@ test('agent wiki room prioritizes an authorized private room and edits its loade
   });
 
   await screen.findByRole('heading', {name: '私有房间备忘'});
+  expect(screen.queryByRole('button', {name:'编辑私有页'})).toBeNull();
+  const current = screen.getByRole('link', {name:'打开当前授权版本'});
+  expect(current.getAttribute('href')).not.toContain('commit=');
+  await user.click(current);
   for (const name of ['变更审计','访问与授权','巡检与远端']) expect(screen.queryByRole('tab', {name})).toBeNull();
   expect(screen.getByRole('link', {name:/到全局记忆库维护/})).toHaveAttribute('href', '#/wiki');
   expect(document.body.textContent).not.toContain(filename);

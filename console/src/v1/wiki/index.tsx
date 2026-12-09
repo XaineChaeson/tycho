@@ -293,9 +293,9 @@ export default function V1WikiPage() {
     <div data-slot="v1-wiki-page" data-wiki-mode="global" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
       <header
         data-slot="v1-topbar"
-        className="flex h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
+        className="flex min-h-12 flex-none items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4"
       >
-        <div className="flex h-full min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={mobileNav.openDrawer}
@@ -362,7 +362,7 @@ export default function V1WikiPage() {
           selectedPageId={selectedPageId}
           commit={commit}
           agentNames={agentNames}
-          onSelectPage={(pageId) => updateParams({ page: pageId })}
+          onSelectPage={(page, directory) => updateParams(directory ? {page, commit:null} : {page})}
         />
       ) : activeTab === 'audit' ? (
         <WikiAuditFeedPane

@@ -92,7 +92,7 @@ superseded_by: ""               # 当 status 为 deprecated 时指向新页面 i
 
 前缀 `projects/{project_slug}/` 按项目的固定 ID 展开，项目改名仍指向同一目录；默认库把它给每个项目当自己的房间，项目在这里写入不必先手工授权。**授权前缀管的是上下文与写入，不是读的门槛。** 常驻注入、默认目录、默认 `search_wiki` 与可写范围都停在这份前缀（加项目自己的房间）之内，这就是上下文信噪比和 KV-Cache 的来源；而**调用方自己点名一个位置**时——`list_wiki` 传 `path_prefix`、`search_wiki` 传 `include_other_rooms` 或点名目录、`read_wiki` 直接按引用读那一页——负责人回合与执行轮次按需查阅所在库的任意页面，不需要任何开关，目标页 `projects` 只写了别的项目也不再硬拒。
 
-真正的读隔离只剩两处：**物理分仓**（没被本项目挂载的另一台 Wiki 仓库永远读不到、搜不到、列不出、写不进）与 **`external` 外部入站回合**。Host 按账本里的真实入站批次给每一轮盖章（`owner` / `internal` / `external`，混合批次 `external > owner > internal`，跨项目消息经 `message_project` 继承来源），模型自述不算数；`external` 回合的四个读路径一律收窄回共享目录与本项目房间（尊重 `read_prefixes` 与页面 `projects`），显式跨房间的 `path_prefix`、`include_other_rooms` 或引用会被明确拒绝，`read_wiki` 返回的反链也同步过滤掉范围外的页面。**写入归属照旧**：跨项目房间的 `write_wiki` 一律硬拒。控制台在「知识库 › 访问与授权」里把这份前缀标成项目的**默认目录范围**，并把空前缀表的授权标为「默认放开全库共享目录」，方便主人一键收窄。
+真正的读隔离只剩两处：**物理分仓**（没被本项目挂载的另一台 Wiki 仓库永远读不到、搜不到、列不出、写不进）与 **`external` 外部入站回合**。Host 按账本里的真实入站批次给每一轮盖章（`owner` / `internal` / `external`，混合批次 `external > owner > internal`，跨项目消息经 `message_project` 继承来源），模型自述不算数；`external` 回合的四个读路径一律收窄回共享目录与本项目房间（尊重 `read_prefixes` 与页面 `projects`），显式跨房间的 `path_prefix`、`include_other_rooms` 或引用会被明确拒绝，`read_wiki` 返回的反链也同步过滤掉范围外的页面。**写入归属照旧**：跨项目房间的 `write_wiki` 一律硬拒。在「记忆库 › 访问与授权」选中智能体，可看到这些规则合并后的共享读写范围。
 
 当某项目同时命中仓库默认范围与项目显式授权时，Tycho 自动取目录前缀的**并集**，并集同样只是这个项目的默认上下文。
 

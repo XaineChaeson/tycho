@@ -1,28 +1,17 @@
+import { searchPrompt } from './prompt-search';
 import { useWikiCopy } from './wiki-copy';
 import { useMemo, useState } from 'react';
 import { CodeXml, Search } from 'lucide-react';
 import { CopyButton } from '@/components/bits';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import type { AssembledContext } from '@/lib/context-preview';
-
-import { humanizeDisplayPath, V1Button } from '../primitives';
+import { V1Button } from '../primitives';
 
 export function PromptSheet({ preview }: { preview: AssembledContext }) {
-
   const copy = useWikiCopy();
   const [query, setQuery] = useState('');
   const text = preview.assembled_prompt_preview;
-  const sections = useMemo(() => {
-    // Service offsets count Unicode code points; JS string offsets count UTF-16 code units.
-    const chars = Array.from(text);
-    return preview.sections.map(section => ({
-      ...section, shown: humanizeDisplayPath(chars.slice(section.start_char, section.end_char).join('')),
-    }));
-  }, [text, preview.sections]);
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = escaped ? new RegExp('(' + escaped + ')', 'iu') : null;
-  const results = sections.map(section => ({ ...section, words: pattern ? section.shown.split(pattern) : [section.shown] }))
-    .filter(section => !pattern || section.words.length > 1);
+  const results = useMemo(() => searchPrompt(text,preview.sections,query), [text,preview.sections,query]);
   return <Sheet onOpenChange={open => { if (!open) setQuery(''); }}>
     <SheetTrigger asChild><V1Button variant="primary" size="md"><CodeXml size={16} aria-hidden="true" />{copy('inspector.raw')}</V1Button></SheetTrigger>
     <SheetContent title={copy('inspector.raw')} description={copy('inspector.rawNote')} className="w-[min(56rem,100%)]"
@@ -41,8 +30,8 @@ export function PromptSheet({ preview }: { preview: AssembledContext }) {
           <h3 className="mb-2 flex items-baseline justify-between gap-2 text-xs font-semibold">
             {section.label}<span className="font-mono font-normal text-[var(--fg-secondary)]">{section.start_char}–{section.end_char}</span>
           </h3>
-          <pre className="m-0 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{section.words.map((word, i) => i % 2
-            ? <mark key={i} className="bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]">{word}</mark> : word)}</pre>
+          <pre className="m-0 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{section.words.map((word, i) => word.hit
+            ? <mark key={i} className="bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]">{word.text}</mark> : word.text)}</pre>
         </section>)}
       </div>
     </SheetContent>
