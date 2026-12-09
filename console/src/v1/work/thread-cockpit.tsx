@@ -269,10 +269,10 @@ export function ThreadCockpit({
           </ol>
 
           {/* Live Ball Ownership line (preserves `data-slot="v1-run-identity"` with executor/machine info) */}
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[11px] leading-4">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[11px] leading-4 @min-[430px]/inspector:flex-nowrap">
             <div
               data-slot="v1-run-identity"
-              className="flex min-w-0 items-center gap-1.5 tabular-nums"
+              className="flex min-w-0 items-center gap-1.5 tabular-nums @min-[430px]/inspector:flex-1"
             >
               <span
                 className={cn('size-1.5 flex-none rounded-full', BALL_DOT_CLASS[ballOwner.tone])}
@@ -574,7 +574,7 @@ function RoundLoopBar({
       role="group"
       data-slot="v1-cockpit-rounds"
       aria-label={copy('round.groupAria')}
-      className="flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto"
+      className="flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto @min-[430px]/inspector:shrink-0"
     >
       {entries.map((entry, idx) => (
         <div key={entry.kind === 'run' ? entry.run.id : `rev:${entry.id}`} className="flex flex-none items-center gap-0.5">
