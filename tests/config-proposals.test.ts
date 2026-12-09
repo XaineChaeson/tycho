@@ -1,4 +1,5 @@
-// Guards approval, atomic rollback, project isolation and machine registration identity.
+// Guards approval, atomic rollback, project isolation, machine registration identity,
+// stale-proposal auto-invalidation/unconditional rejection, and human-readable ULID projection.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -316,4 +317,345 @@ test('global and project slot proposals preserve disabled keys without a visible
     assert.deepEqual((scope === 'global' ? ledger.dispatchSlots() : ledger.projectDispatchSlots(projectA))?.standard,
       { ...slots, p1: slots.p2, p2: [] });
   }
+});
+
+test('approving a newer same-target proposal auto-closes older pending ones and stale approve returns clear 409', async (t) => {
+  const { consoleApp } = await import('./console-helpers.ts');
+  const { fixture, USER } = await import('./helpers.ts');
+  const f = fixture(t);
+  const settings = createSettings({ ledger: f.ledger });
+  const liveLogins = {
+    get: (id: string) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const proposals = createConfigProposals({ ledger: f.ledger, settings, logins: liveLogins, connected: () => true });
+  const app = await consoleApp(t, { f, configProposals: proposals });
+
+  const older = proposals.propose({
+    projectId: f.projectId,
+    actor: 'router',
+    reason: '第一次调整槽位',
+    change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: ['t1'], p2: [], off: [] } },
+  }).proposal;
+  const newer = proposals.propose({
+    projectId: f.projectId,
+    actor: 'router',
+    reason: '第二次调整槽位',
+    change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: [], p2: ['t1'], off: [] } },
+  }).proposal;
+  assert.equal(proposals.list({ status: 'pending' }).length, 2);
+
+  // Approving the newer proposal auto-closes the older superseded one into history.
+  const approveNew = await app.post(`/api/config-proposals/${newer.id}/approve`, {});
+  assert.equal(approveNew.status, 200);
+  assert.deepEqual(proposals.list({ status: 'pending' }), []);
+  const closedOlder = proposals.list().find((item) => item.id === older.id)!;
+  assert.equal(closedOlder.status, 'rejected');
+  assert.match(closedOlder.decision_note ?? '', /过时|自动关闭|更新/);
+
+  // Attempting to approve the superseded proposal returns 409 with a proposal-specific message,
+  // never the settings-form prompt "请重新读取后再保存".
+  const approveOld = await app.post(`/api/config-proposals/${older.id}/approve`, {});
+  assert.equal(approveOld.status, 409);
+  const errBody = await approveOld.json() as { error: string };
+  assert.match(errBody.error, /过时|已变更/);
+  assert.doesNotMatch(errBody.error, /请重新读取后再保存/);
+
+  // Same-target global_setting approval closes its sibling without invalidating an unrelated setting.
+  const warn1 = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '调低到 75',
+    change: { kind: 'global_setting', key: 'quota.warnPercent', value: 75 },
+  }).proposal;
+  const warn2 = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '调低到 70',
+    change: { kind: 'global_setting', key: 'quota.warnPercent', value: 70 },
+  }).proposal;
+  const unrelated = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '限制单机并行',
+    change: { kind: 'global_setting', key: 'dispatch.maxRunsPerMachine', value: 3 },
+  }).proposal;
+  proposals.approve(warn2.id, USER);
+  assert.equal(proposals.list().find((item) => item.id === warn1.id)?.status, 'rejected');
+  assert.equal(proposals.list().find((item) => item.id === unrelated.id)?.status, 'pending');
+});
+
+test('manual config edits and pre-existing stale ledger proposals auto-converge out of pending', async (t) => {
+  const { consoleApp } = await import('./console-helpers.ts');
+  const { fixture } = await import('./helpers.ts');
+  const f = fixture(t);
+  const settings = createSettings({ ledger: f.ledger });
+  const liveLogins = {
+    get: (id: string) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const proposals = createConfigProposals({ ledger: f.ledger, settings, logins: liveLogins, connected: () => true });
+  const app = await consoleApp(t, { f, configProposals: proposals });
+
+  const slotProp = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '调整全局槽位',
+    change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: ['t1'], p2: [], off: [] } },
+  }).proposal;
+  const settingProp = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '调整并发上限',
+    change: { kind: 'global_setting', key: 'dispatch.maxRunsPerMachine', value: 2 },
+  }).proposal;
+  const maxRunsProp = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '限制登录并发',
+    change: { kind: 'login_max_runs', login_id: 't1', max_runs: 2 },
+  }).proposal;
+  const routerProp = proposals.propose({
+    projectId: f.projectId, actor: 'router', reason: '设置负责人',
+    change: { kind: 'project_router', project_id: f.projectId, account: 't1', tier: 'standard' },
+  }).proposal;
+
+  // Manual edits via console HTTP invalidate every affected pending proposal.
+  assert.equal((await app.send('PUT', '/api/dispatch/slots', { tier: 'standard', p1: [], p2: ['t1'], off: [] })).status, 200);
+  assert.equal((await app.send('PUT', '/api/settings/dispatch.maxRunsPerMachine', { value: 4 })).status, 200);
+  assert.equal((await app.send('PUT', '/api/logins/t1/max-runs', { max_runs: 3 })).status, 200);
+  assert.equal((await app.send('PUT', `/api/projects/${f.projectId}`, { router: { account: 't1', tier: 'light' } })).status, 200);
+
+  for (const id of [slotProp.id, settingProp.id, maxRunsProp.id, routerProp.id]) {
+    const found = proposals.list().find((item) => item.id === id)!;
+    assert.equal(found.status, 'rejected', `proposal ${id} should auto-close after manual edit`);
+    assert.match(found.decision_note ?? '', /过时|自动关闭|更新/);
+  }
+
+  // Pre-existing deadlocked pending proposal already persisted in config_proposals_v1 (upgrade from v1.3.0)
+  // lazily converges on GET /api/config-proposals and persists the converged state.
+  const stuckId = '01M9STUCKPROPOSAL000000001';
+  f.ledger.writeConfigProposalsJson(JSON.stringify([{
+    id: stuckId,
+    created_at: '2026-12-09T14:04:20.000Z',
+    scope: 'global',
+    project_id: f.projectId,
+    project_name: 'proj',
+    proposer: 'router',
+    reason: '旧版本遗留死锁提案',
+    status: 'pending',
+    change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: ['t1'], p2: [], off: [] } },
+    before: { slots: null },
+    config_version: 'stale-version-hash-from-v130',
+    summary: '调整全局「standard」档位派发槽位',
+    before_text: '沿用全局',
+    after_text: 'P1:[t1]',
+    decided_at: null,
+    decided_by: null,
+    decision_note: null,
+  }]));
+
+  const res = await app.get('/api/config-proposals');
+  assert.equal(res.status, 200);
+  const body = await res.json() as { proposals: { id: string; status: string; decision_note: string | null }[] };
+  assert.equal(body.proposals.length, 1);
+  assert.equal(body.proposals[0]!.id, stuckId);
+  assert.equal(body.proposals[0]!.status, 'rejected');
+  assert.match(body.proposals[0]!.decision_note ?? '', /过时|自动关闭|更新/);
+  const persisted = JSON.parse(f.ledger.readConfigProposalsJson() ?? '[]') as { id: string; status: string }[];
+  assert.equal(persisted[0]?.status, 'rejected');
+});
+
+test('reject never checks config_version and race-window stale approve auto-closes with clear 409', async (t) => {
+  const { consoleApp } = await import('./console-helpers.ts');
+  const { fixture } = await import('./helpers.ts');
+  const f = fixture(t);
+  const settings = createSettings({ ledger: f.ledger });
+  const liveLogins = {
+    get: (id: string) => f.ledger.getAccount(id) ?? f.ledger.getMachineLoginById(id),
+    list: () => [...f.ledger.listAccounts(), ...f.ledger.listMachineLogins()],
+  };
+  const proposals = createConfigProposals({ ledger: f.ledger, settings, logins: liveLogins, connected: () => true });
+  const app = await consoleApp(t, { f, configProposals: proposals });
+
+  const staleSlotId = '01M9STALEREJECT00000000001';
+  const missingProjId = '01M9STALEREJECT00000000002';
+  const deletedProjUlid = '01M9HJKMNPQRSTVWXYZ0000001';
+  const raceApproveId = '01M9RACEAPPROVE00000000003';
+  f.ledger.writeConfigProposalsJson(JSON.stringify([
+    {
+      id: staleSlotId,
+      created_at: '2026-12-09T14:04:20.000Z',
+      scope: 'global',
+      project_id: f.projectId,
+      project_name: 'proj',
+      proposer: 'router',
+      reason: '旧版本槽位提案',
+      status: 'pending',
+      change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: ['t1'], p2: [], off: [] } },
+      before: { slots: null },
+      config_version: 'mismatch-version-1',
+      summary: '调整全局「standard」档位派发槽位',
+      before_text: '沿用全局',
+      after_text: 'P1:[t1]',
+      decided_at: null,
+      decided_by: null,
+      decision_note: null,
+    },
+    {
+      id: missingProjId,
+      created_at: '2026-12-09T14:04:21.000Z',
+      scope: 'project',
+      project_id: deletedProjUlid,
+      project_name: deletedProjUlid,
+      proposer: 'router',
+      reason: '目标项目已删除',
+      status: 'pending',
+      change: { kind: 'project_router', project_id: deletedProjUlid, account: 't1', tier: 'standard' },
+      before: { account: null, tier: null },
+      config_version: 'mismatch-version-2',
+      summary: '调整项目负责人',
+      before_text: '沿用全局',
+      after_text: 't1 (standard)',
+      decided_at: null,
+      decided_by: null,
+      decision_note: null,
+    },
+    {
+      id: raceApproveId,
+      created_at: '2026-12-09T14:04:22.000Z',
+      scope: 'global',
+      project_id: f.projectId,
+      project_name: 'proj',
+      proposer: 'router',
+      reason: '竞态批准窗口测试',
+      status: 'pending',
+      change: { kind: 'global_dispatch_slots', tier: 'standard', slots: { p1: ['t1'], p2: [], off: [] } },
+      before: { slots: null },
+      config_version: 'mismatch-version-3',
+      summary: '调整全局「standard」档位派发槽位',
+      before_text: '沿用全局',
+      after_text: 'P1:[t1]',
+      decided_at: null,
+      decided_by: null,
+      decision_note: null,
+    },
+  ]));
+
+  // Reject succeeds unconditionally even when config_version mismatches or target project no longer exists.
+  const r1 = await app.post(`/api/config-proposals/${staleSlotId}/reject`, { note: '手动关闭' });
+  assert.equal(r1.status, 200);
+  assert.equal(((await r1.json()) as { proposal: { status: string; decision_note: string } }).proposal.status, 'rejected');
+
+  const r2 = await app.post(`/api/config-proposals/${missingProjId}/reject`, {});
+  assert.equal(r2.status, 200);
+  const body2 = (await r2.json()) as { proposal: { status: string; project_name: string | null } };
+  assert.equal(body2.proposal.status, 'rejected');
+  assert.equal(body2.proposal.project_name, '已删除项目');
+
+  // Race-window approve on a still-pending stale proposal returns 409 with human-friendly copy AND auto-closes it.
+  const r3 = await app.post(`/api/config-proposals/${raceApproveId}/approve`, {});
+  assert.equal(r3.status, 409);
+  const body3 = await r3.json() as { error: string };
+  assert.match(body3.error, /过时|已变更/);
+  assert.doesNotMatch(body3.error, /请重新读取后再保存/);
+  assert.equal(proposals.list().find((item) => item.id === raceApproveId)?.status, 'rejected');
+
+  // Clicking reject on a proposal that was already auto-closed by the system also succeeds without blocking.
+  const r4 = await app.post(`/api/config-proposals/${raceApproveId}/reject`, {});
+  assert.equal(r4.status, 200);
+});
+
+test('configProposals resolves account, login, project, and deleted-entity ULIDs to readable names on create and read', (t) => {
+  const s = setup(t);
+  const ULID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
+  const codexUlid = '01M7MGCEZ379BNKBQAGZY28JMT';
+  const deletedUlid = '01M7MGCEZ379BNKBQAGZY99999';
+  s.ledger.putAccount({ id: codexUlid, name: 'codex 主力号', executor: 'codex', tiers: { standard: claudeTier('/x') } }, { actor: 'test' }, 'cred-ulid');
+  s.ledger.setLoginAlias(s.mlId, '本机 Gemini 别名');
+
+  // Seed initial global slots with the ULID account so `before_text` also exercises ULID resolution.
+  s.ledger.setTierDispatchSlots('standard', { p1: [codexUlid, 'executor:dsh:lan-gw'], p2: [s.mlId], off: [] });
+
+  const created = s.proposals.propose({
+    projectId: s.projectA,
+    actor: 'router:alpha',
+    reason: `账号 ${codexUlid} 额度吃紧，项目 ${s.projectA} 切到 ${s.mlId}`,
+    change: {
+      kind: 'global_dispatch_slots',
+      tier: 'standard',
+      slots: { p1: [s.mlId, 'executor:dsh:lan-gw'], p2: [codexUlid], off: [] },
+    },
+  }).proposal;
+
+  // Displayed fields contain readable names and zero raw 26-char ULIDs.
+  assert.equal(created.before_text, 'P1:[codex 主力号, executor:dsh:lan-gw] · P2:[本机 Gemini 别名]');
+  assert.equal(created.after_text, 'P1:[本机 Gemini 别名, executor:dsh:lan-gw] · P2:[codex 主力号]');
+  assert.match(created.reason, /codex 主力号/);
+  assert.match(created.reason, /alpha/);
+  assert.match(created.reason, /本机 Gemini 别名/);
+  for (const field of [created.summary, created.before_text, created.after_text, created.reason, created.project_name ?? '']) {
+    assert.ok(!ULID_RE.test(field), `field should not expose raw ULID: ${field}`);
+  }
+
+  // Underlying change payload preserves exact ULIDs so approve/revert still work accurately.
+  s.proposals.approve(created.id, { actor: 'owner' });
+  assert.deepEqual(s.ledger.dispatchSlots()?.standard, { p1: [s.mlId, 'executor:dsh:lan-gw'], p2: [codexUlid], off: [] });
+  s.proposals.revert(created.id, { actor: 'owner' });
+  assert.deepEqual(s.ledger.dispatchSlots()?.standard, { p1: [codexUlid, 'executor:dsh:lan-gw'], p2: [s.mlId], off: [] });
+
+  // Historical already-persisted proposal containing raw 26-char ULIDs (live + deleted) resolves cleanly on list().
+  const legacyId = '01M9LEGACYULID000000000001';
+  s.ledger.writeConfigProposalsJson(JSON.stringify([{
+    id: legacyId,
+    created_at: '2026-12-09T14:04:51.000Z',
+    scope: 'global',
+    project_id: s.projectA,
+    project_name: s.projectA,
+    proposer: 'router',
+    reason: `历史提案引用 ${codexUlid} 与已删账号 ${deletedUlid}`,
+    status: 'applied',
+    change: {
+      kind: 'global_dispatch_slots',
+      tier: 'standard',
+      slots: { p1: [codexUlid, 'executor:dsh:lan-gw'], p2: [deletedUlid], off: [] },
+    },
+    before: {
+      slots: { p1: [deletedUlid, 'executor:dsh:lan-gw'], p2: [codexUlid], off: [] },
+    },
+    summary: `调整全局「standard」档位派发槽位 (${s.projectA})`,
+    before_text: `P1:[${deletedUlid}, executor:dsh:lan-gw] · P2:[${codexUlid}]`,
+    after_text: `P1:[${codexUlid}, executor:dsh:lan-gw] · P2:[${deletedUlid}]`,
+    decided_at: '2026-12-09T15:08:00.000Z',
+    decided_by: 'console',
+    decision_note: `批准保留 ${codexUlid}`,
+  }]));
+
+  const [projected] = s.proposals.list();
+  assert.ok(projected);
+  assert.equal(projected.project_name, 'alpha');
+  assert.equal(projected.before_text, 'P1:[已删除账号, executor:dsh:lan-gw] · P2:[codex 主力号]');
+  assert.equal(projected.after_text, 'P1:[codex 主力号, executor:dsh:lan-gw] · P2:[已删除账号]');
+  assert.match(projected.summary, /alpha/);
+  assert.match(projected.reason, /codex 主力号/);
+  assert.match(projected.reason, /已删除账号/);
+  assert.match(projected.decision_note ?? '', /codex 主力号/);
+  for (const field of [projected.summary, projected.before_text, projected.after_text, projected.reason, projected.project_name ?? '', projected.decision_note ?? '']) {
+    assert.ok(!ULID_RE.test(field), `historical projected field should not expose raw ULID: ${field}`);
+  }
+
+  // login_max_runs & project_router (including deleted previous router account ULID & machine UID in reason).
+  const m1Uid = s.ledger.getMachine('m1')!.uid;
+  const maxProp = s.proposals.propose({
+    projectId: s.projectA,
+    actor: 'router:alpha',
+    reason: `机器 ${m1Uid} 上的 ${s.mlId} 负载偏高`,
+    change: { kind: 'login_max_runs', login_id: s.mlId, max_runs: 2 },
+  }).proposal;
+  assert.equal(maxProp.summary, '调整「本机 Gemini 别名」最大并行会话数');
+  assert.equal(maxProp.reason, '机器 m1 上的 本机 Gemini 别名 负载偏高');
+
+  s.ledger.setProjectRouter(s.projectA, deletedUlid, 'standard', { actor: 'test' });
+  const routerProp = s.proposals.propose({
+    projectId: s.projectA,
+    actor: 'router:alpha',
+    reason: '切回可用 Codex 账号',
+    change: { kind: 'project_router', project_id: s.projectA, account: codexUlid, tier: 'standard' },
+  }).proposal;
+  assert.equal(routerProp.before_text, '已删除账号 (standard)');
+  assert.equal(routerProp.after_text, 'codex 主力号 (standard)');
+
+  // Deleting an account after a proposal already captured its readable name preserves that name in history.
+  s.proposals.approve(routerProp.id, { actor: 'owner' });
+  s.ledger.deleteAccount(codexUlid, { actor: 'owner' });
+  const afterDelete = s.proposals.list().find((item) => item.id === routerProp.id)!;
+  assert.equal(afterDelete.after_text, 'codex 主力号 (standard)');
 });
