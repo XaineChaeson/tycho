@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import type { SkillSource } from '@/lib/types';
 import { open, type Call, type Handler } from '@/test/harness';
 
-test('catalog entries show their purpose before opening a skill, and the address takes the reader to its body', async () => {
+test('the directory shows its first skill and selecting another updates the inline details and address', async () => {
   const { user } = open('#/skills', call => {
     if (call.path === '/api/skills') return {dir:'/skills', ignored:[], registry:{}, skills:['release','review'].map(slug => ({
       id:slug,slug,name:slug,body:slug+' body',description:slug+' description',rel_path:slug+'/SKILL.md',bytes:20,
@@ -12,15 +12,14 @@ test('catalog entries show their purpose before opening a skill, and the address
     }))};
     return undefined;
   });
-  const release = await screen.findByRole('link',{name:/release description/});
-  expect(screen.getByRole('link',{name:/review description/})).toBeVisible();
-  await user.click(release);
-  const detail = await screen.findByRole('dialog', {name:'release'});
+  const detail = await screen.findByRole('article');
   expect(within(detail).getByText('release body')).toBeVisible();
-  expect(window.location.hash).toBe('#/skills?skill=release');
-  await user.keyboard('{Escape}');
-  expect(release).toHaveFocus();
-  expect(screen.queryByText('release body')).toBeNull();
+  const review = screen.getByRole('link',{name:/host:review/});
+  await user.click(review);
+  expect(review).toHaveAttribute('aria-current','true');
+  expect(await within(detail).findByText('review body')).toBeVisible();
+  expect(within(detail).getByText('review description')).toBeVisible();
+  expect(window.location.hash).toBe('#/skills?skill=review');
 });
 
 test('opens the named skill and shows the Git sources available to maintain it', async () => {
@@ -49,7 +48,6 @@ test('opens the named skill and shows the Git sources available to maintain it',
   await waitFor(() => expect(calls).toContainEqual({method:'PUT',path:'/api/skills/registry/reading',body:{
     enabled:false, loading:'resident', project_ids:['agent-1'], machine_ids:['m1'],
   }}));
-  await user.click(screen.getByRole('button', {name:'关闭'}));
   await user.click(screen.getByRole('link', {name:'Git 技能源'}));
   expect(await screen.findByRole('button', {name:/添加.*源/})).toBeInTheDocument();
 });

@@ -306,8 +306,6 @@
   "know.skills.machineOnline": "在线",
   "know.skills.machineOffline": "离线",
   "know.skills.scopeGlobal": "全局",
-  "know.skills.scopeMachine": "仅此机器",
-  "know.skills.purpose": "用途",
   "know.catalog.skillRoundLoading": "逐轮材料加载",
   "know.machine.localSkillsUnreported": "等节点上报本机技能。",
   "know.memory.library": "资料库",

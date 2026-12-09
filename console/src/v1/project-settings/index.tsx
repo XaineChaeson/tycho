@@ -26,7 +26,6 @@ import {
   V1Empty,
 } from '../primitives.tsx';
 import { AgentLeadsSection } from './leads-section.tsx';
-import { AgentSkillsSection } from './skills-section.tsx';
 import { PersonalSettings } from './personal-settings';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { AgentSourcesSection } from './sources-section.tsx';
@@ -561,7 +560,6 @@ function AgentSettings({agent}: {agent: Project}) {
           </div>
         </section>
         </div>
-        <AgentSkillsSection agentId={agent.id}/>
       </div>
       </div>
       {changeCount > 0 && <div className="flex min-h-12 flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--border-section)] bg-[var(--surface-primary)] px-4 py-2 sm:px-8">

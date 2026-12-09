@@ -22,24 +22,9 @@ function openAgent(options: {offline?: number; allowed?: string[]} = {}) {
     if (call.path.includes('/leads')) return {leads:[{id:'lead-a',name:'研究分管',charter:'研究',state:'active',wiki_prefixes:['alpha/'],placement_mode:'host',placement_machines:[],offline_policy:'queue',grants_override:null,active_tasks:0}]};
     if (call.path.endsWith('/groups')) return {bindings:[],discovered:[],projects:[]};
     if (call.path.endsWith('/triggers')) return {triggers:[],recent:[]};
-    if (call.path.endsWith('/collaboration')) return {
-      skills:[{slug:'release', name:'发布前自检', description:'核验清单', scope:'project', source:'directory', machine_ids:null}],
-      local_skills:[{machine_id:'m1',host:'研究机',skills:[{slug:'local',name:'研究周报',description:'在本机生成周报'}]}],
-    };
     return undefined;
   });
 }
-test('project skill settings open only the effective skills and identify a machine-owned skill', async () => {
-  const {user,calls} = openAgent();
-  await user.click(await screen.findByText('生效技能'));
-  const skills = await screen.findByRole('region', {name:'生效技能'});
-  const release = await within(skills).findByRole('link',{name:/发布前自检/});
-  expect(release).toHaveTextContent('按项目授权');
-  expect(within(skills).getByText('研究机')).toBeVisible();
-  expect(calls.some(c => c.path === '/api/skills')).toBe(false);
-  await user.click(release);
-  expect(window.location.hash).toContain('/agents/a/settings?skill=release');
-});
 test('opening inherited roles preserves standard and light and leaves the draft clean until one role changes', async () => {
   const { user, calls } = openAgent();
   await user.click(await screen.findByRole('button',{name:'为本智能体自定义槽位'}));

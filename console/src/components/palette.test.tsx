@@ -39,7 +39,7 @@ test('the palette offers the host skills directory and opens one on the skills p
   expect(within(palette).queryByRole('option', { name: /关掉的/ })).toBeNull();
   await user.click(option);
   await waitFor(() => expect(window.location.hash).toBe('#/skills?skill=deploy'));
-  expect(await screen.findByRole('dialog', { name: '部署到机器' })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: '部署到机器' })).toBeVisible();
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
   const reopened = await screen.findByRole('dialog', { name: '搜索或跳转' });
   const recent = await within(reopened).findByRole('group', { name: '最近打开' });

@@ -257,6 +257,8 @@ function AgentSettingsRoute() {
     params.delete('section');
     return <Navigate replace to={{ pathname: '/agents/' + encodeURIComponent(id) + '/schedule', search: params.toString() }} />;
   }
+  const skill = params.get('skill');
+  if (skill) return <Navigate replace to={'/skills?skill=' + encodeURIComponent(skill)} />;
   return <LazySlot><V1ProjectSettingsPage /></LazySlot>;
 }
 
