@@ -10,6 +10,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { deferred, open, refusal } from '@/test/harness';
 import type { ProjectFileCatalogItem } from '../types.ts';
+// Load the lazy files route during collection so cold module transforms don't consume findBy's DOM timeout.
+import '../files/index.tsx';
 
 const agent = {
   id: 'p1',
