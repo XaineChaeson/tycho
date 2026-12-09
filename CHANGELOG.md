@@ -7,6 +7,31 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+### Console
+
+- **Dispatch and threads.** Dispatch and each agent’s Threads page now share a graph, a swimlane timeline and a list. The graph follows recorded parent and independent-review links. Collapse idle stretches or focus on recent runs in the timeline. Thread rows and task details show the executor and machine. Reported model names take precedence, and a model from the frozen tier settings is labelled as such. On phones, review cards identify both tasks and the pause control works across its full width. [#97](https://github.com/XaineChaeson/tycho/pull/97) · [#102](https://github.com/XaineChaeson/tycho/pull/102)
+- **Schedule.** The global Schedule page collects rules and scheduled wake-ups across agents. Open the owning agent to edit one. Copying a rule opens the saved copy, with its own review settings, review focus and owner acceptance requirement. Two rules with the same name can be enabled or disabled independently. [#97](https://github.com/XaineChaeson/tycho/pull/97) · [#102](https://github.com/XaineChaeson/tycho/pull/102)
+- **Chat on phones.** Scroll back while a reply streams and your reading position holds. Main chat, side questions and task activity each remember their place. Draft text, references and attachments survive a refresh in the same browser tab, scoped to the agent, lead and topic. [#97](https://github.com/XaineChaeson/tycho/pull/97)
+- **Accounts, machines and settings.** Quota is accessible from the phone header. A measured 0% and an account cooling down without a reading now have distinct displays. Machines show errors and the last successful reading when a refresh fails. Advanced settings keep drafts during search, old bookmarks open the right editor, and Webhook details expose the full address for copying. [#99](https://github.com/XaineChaeson/tycho/pull/99)
+
+### Performance and storage
+
+- **Live updates and cold loads.** The Host reads committed task and run changes for SSE, periodically reconciles missed changes and batches review reads. Between reconciliations, an idle subscription read zero ledger bytes (zero SQL queries) in tests with both one and 64 historical tasks. Reconnecting restores the message snapshot. Dispatch loads the selected language first and defers math, previews and inspectors. In the same-machine Edge cold-load measurement, transferred JS and CSS fell from 639,819 to 467,639 bytes (26.9%). [#95](https://github.com/XaineChaeson/tycho/pull/95) · [#99](https://github.com/XaineChaeson/tycho/pull/99)
+- **Frozen attachments.** Runs share attachment content by SHA-256. In a five-round test, snapshots shrank from 7,571,628 to 8,398 bytes, plus 1,155,072 bytes of shared objects. Copy the entire backup including its object directory. Workers, the Console, project handover and restore can still read inline attachments. Ledger schema stays at 68 and node protocol at 7. [#95](https://github.com/XaineChaeson/tycho/pull/95)
+
+### Security and reliability
+
+- **Rollback and chat interruption.** If a failed upgrade wrote frozen attachment references, the installer checks that the previous Host can read them before rolling back. It preserves the ledger and objects when recovery requires the matching backup. Chat interrupts validate the complete scope before recording the request or stopping any driver. Credential check errors reach the caller, and project deletion checks that execution has stopped. [#95](https://github.com/XaineChaeson/tycho/pull/95) · [#101](https://github.com/XaineChaeson/tycho/pull/101)
+- **Host, nodes and CLI.** Concurrent Host upgrades start once. After restart, pools reconcile pending provider operations and deduplicate replay. Eligible dsh tasks have a bounded recovery path for incompatible session history. Node self-update checks local worker ownership so stale markers on shared storage cannot indefinitely block an idle node. Upgrade jobs are isolated by installation, downloads and health checks bound the bytes they read, and restricted Workers can inspect service status with `tycho status --json`. [#95](https://github.com/XaineChaeson/tycho/pull/95) · [#96](https://github.com/XaineChaeson/tycho/pull/96)
+- **Desktop 0.2.5.** Update checks follow the active connection. AppImage updates retain the old executable until the replacement starts, macOS shows the installation step after opening a DMG, and a damaged configuration is preserved for recovery. A changed desktop tree must now advance the numeric major, minor or patch beyond the last published shell. An identical tree and version can reuse all five checksum-verified installers. [#96](https://github.com/XaineChaeson/tycho/pull/96) · [#101](https://github.com/XaineChaeson/tycho/pull/101)
+
+### Maintenance and deployment
+
+- The ledger, HTTP service and node client now delegate run queries, response streaming and node transport to smaller modules. CI limits new checked runtime files to 800 source lines, ratchets existing exceptions and checks dependency cycles. Console typechecking catches unused variables and parameters. [#98](https://github.com/XaineChaeson/tycho/pull/98) · [#99](https://github.com/XaineChaeson/tycho/pull/99)
+- The public Nginx guide covers the dedicated loopback listener, HTTPS setup and six-digit device approval. CI checks the documented access boundaries, Pages build and demo seed. Detailed maintenance rules moved into topic guides, bringing the root agent instructions below the 24 KB target. With the system Bash 3.2 fixes, the Wave 4 macOS Node suite recorded 4,790 passes, 79 skips and zero failures. [#100](https://github.com/XaineChaeson/tycho/pull/100)
+
 ## [1.1.0] - 2026-12-09
 
 - **Work and dispatch.** Expand a parent task in either list to see its children, including completed ones. The execution timeline shows when each run queued, ran or went through review, with retries linked to the corresponding run. Schedule and event triggers now live in the owning agent’s settings. [Wave 3B](https://github.com/XaineChaeson/tycho/pull/93)
