@@ -11,7 +11,6 @@ import {
   KeyRound,
   Moon,
   RefreshCw,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -28,6 +27,7 @@ import {
   V1ConfirmDialog,
   V1SectionLabel,
 } from '../primitives.tsx';
+import { ActionExplanation } from './machine-action-button';
 import { poolComputeQuery } from '../queries.ts';
 import type {
   ComputeInstanceApiView,
@@ -174,7 +174,7 @@ function instanceStateBadge(
     case 'active':
       return { tone: 'success', label: t('v1.compute.pool3b.stateActive') };
     case 'parked':
-      return { tone: 'waiting', label: t('v1.compute.pool3b.stateParked') };
+      return { tone: 'ended', label: t('v1.compute.pool3b.stateParked') };
     case 'destroyed':
       return { tone: 'ended', label: t('v1.compute.pool3b.stateDestroyed') };
     default:
@@ -243,7 +243,6 @@ export function PoolComputePanel({
     [members],
   );
 
-  if (!shouldLoad) return null;
 
   const data = computeQuery.data;
   const provider = data?.provider ?? pool.provider ?? null;
@@ -365,6 +364,8 @@ export function PoolComputePanel({
     };
   }, [intent, t]);
 
+  if (!shouldLoad) return null;
+
   return (
     <div
       data-slot="v1-pool-compute"
@@ -375,35 +376,40 @@ export function PoolComputePanel({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <V1SectionLabel>{t('v1.compute.pool3b.sectionTitle')}</V1SectionLabel>
-          {provider?.kind ? (
-            <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
-              {provider.kind}
-            </span>
-          ) : null}
           {providerBadge ? (
             <V1Badge tone={providerBadge.tone}>{providerBadge.label}</V1Badge>
           ) : null}
-          {provider && provider.status !== 'unconfigured' ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-tertiary)]">
-              <KeyRound className="size-3 flex-none" aria-hidden="true" />
-              <span>
-                {provider.has_secret
-                  ? t('v1.compute.pool3b.providerSecretBound')
-                  : t('v1.compute.pool3b.providerNoSecret')}
-              </span>
-            </span>
-          ) : null}
-          {provider?.capabilities?.sleep ? (
-            <V1Badge tone="neutral">{t('v1.compute.pool3b.capSleep')}</V1Badge>
-          ) : null}
-          {provider?.capabilities?.wake ? (
-            <V1Badge tone="neutral">{t('v1.compute.pool3b.capWake')}</V1Badge>
-          ) : null}
-          {provider && provider.config_keys.length > 0 ? (
-            <span className="font-mono text-[10.5px] text-[var(--fg-faint)]">
-              {t('v1.compute.pool3b.providerConfigKeys', { keys: provider.config_keys.join(', ') })}
-            </span>
-          ) : null}
+          {provider && <details>
+            <summary className="cursor-pointer text-[var(--fg-secondary)]">{t('mach.cli.viewDetails')}</summary>
+            <div className="flex flex-wrap items-center gap-2 py-2">
+              {provider.kind ? (
+                <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
+                  {provider.kind}
+                </span>
+              ) : null}
+              {provider.status !== 'unconfigured' ? (
+                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-tertiary)]">
+                  <KeyRound className="size-3 flex-none" aria-hidden="true" />
+                  <span>
+                    {provider.has_secret
+                      ? t('v1.compute.pool3b.providerSecretBound')
+                      : t('v1.compute.pool3b.providerNoSecret')}
+                  </span>
+                </span>
+              ) : null}
+              {provider.capabilities?.sleep ? (
+                <V1Badge tone="neutral">{t('v1.compute.pool3b.capSleep')}</V1Badge>
+              ) : null}
+              {provider.capabilities?.wake ? (
+                <V1Badge tone="neutral">{t('v1.compute.pool3b.capWake')}</V1Badge>
+              ) : null}
+              {provider.config_keys.length > 0 ? (
+                <span className="font-mono text-[10.5px] text-[var(--fg-faint)]">
+                  {t('v1.compute.pool3b.providerConfigKeys', { keys: provider.config_keys.join(', ') })}
+                </span>
+              ) : null}
+            </div>
+          </details>}
         </div>
 
         {(hasOpenOps || hasNeedsVerify) ? (
@@ -494,12 +500,12 @@ export function PoolComputePanel({
                         {handle}
                       </span>
                     ) : null}
-                    <V1Badge tone={stateBadge.tone}>{stateBadge.label}</V1Badge>
+                    {(!activeOp || inst.state === 'unknown') && <V1Badge tone={stateBadge.tone}>{stateBadge.label}</V1Badge>}
                     {activeOp && <span>{t('w3b.compute.lastConfirmed', { state: inst.state === 'unknown'
                       ? lastConfirmed ? opActionLabel(lastConfirmed.action, t) : t('w3b.compute.noObservation')
                       : stateBadge.label })}</span>}
-                    {activeOp?.action === 'wake' && <span>{t('w3b.compute.verifyWake')}</span>}
-                    {inst.needs_verification ? (
+                    {activeOp?.action === 'wake' && <V1Badge tone="waiting">{t('w3b.compute.verifyWake')}</V1Badge>}
+                    {inst.needs_verification && activeOp?.action !== 'wake' ? (
                       <V1Badge tone="waiting">
                         <AlertTriangle className="size-3" aria-hidden="true" />
                         <span>{t('v1.compute.pool3b.needsVerifyBadge')}</span>
@@ -516,10 +522,19 @@ export function PoolComputePanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {inst.state === 'active' ? (
+                    {inst.state === 'active' && parkBlocks.length > 0 ? (
+                      <ActionExplanation label={t('v1.compute.pool3b.parkBtn')} disabled={busy}
+                        hint={parkBlocks.map(block => formatParkBlockReason(block, t, elig?.idle_ms, elig?.required_idle_ms)).join('\n')}>
+                        {parkDisabledReason && <p>{parkDisabledReason}</p>}
+                        {parkBlocks.map(block => <p key={block}>{formatParkBlockReason(block, t, elig?.idle_ms, elig?.required_idle_ms)}</p>)}
+                        {elig?.blocks.includes('idle_too_short') && elig.idle_ms !== null && elig.required_idle_ms > elig.idle_ms &&
+                          <p>{t('w3b.compute.idle', { n: Math.ceil((elig.required_idle_ms - elig.idle_ms) / 60_000) })}</p>}
+                        <V1Button size="xs" disabled={computeQuery.isFetching} onClick={() => void computeQuery.refetch()}>{t('w3b.compute.recheck')}</V1Button>
+                      </ActionExplanation>
+                    ) : inst.state === 'active' ? (
                       <V1Button
                         size="xs"
-                        variant={parkBlocks.length > 0 ? 'ghost' : 'secondary'}
+                        variant="secondary"
                         disabled={parkDisabled}
                         title={parkDisabledReason}
                         onClick={() => {
@@ -580,27 +595,6 @@ export function PoolComputePanel({
                   </p>
                 ) : null}
 
-                {/* Inline dual-gate park eligibility blocks */}
-                {inst.state === 'active' && parkBlocks.length > 0 ? (
-                  <div
-                    data-park-blocks={inst.resource_uid}
-                    className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-2.5 py-1.5 text-[11px] text-[var(--state-waiting)]"
-                  >
-                    <ShieldCheck className="size-3 flex-none" aria-hidden="true" />
-                    <span className="font-medium">{t('v1.compute.pool3b.parkBlockedPrefix')}</span>
-                    {elig?.blocks.includes('idle_too_short') && elig.idle_ms !== null &&
-                      <span>{t('w3b.compute.idle', { n: Math.max(0, Math.ceil((elig.required_idle_ms - elig.idle_ms) / 60_000)) })}</span>}
-                    <V1Button size="xs" variant="secondary" disabled={computeQuery.isFetching} onClick={() => void computeQuery.refetch()}>{t('w3b.compute.recheck')}</V1Button>
-                    {parkBlocks.map((block) => (
-                      <span
-                        key={block}
-                        className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-primary)]/70 px-1.5 py-0.5 text-[10.5px] text-[var(--fg-primary)]"
-                      >
-                        {formatParkBlockReason(block, t, elig?.idle_ms, elig?.required_idle_ms)}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
               </div>
             );
           })}

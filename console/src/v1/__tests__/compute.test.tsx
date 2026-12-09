@@ -275,7 +275,12 @@ test('account details restore the opener or the account filters when the row dis
 
 test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab saves dispatch.presets', async () => {
   const { user, calls } = open('#/v1/compute', (call) => {
-    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/accounts') {
+      const data = accountsFixture();
+      return { ...data, accounts: data.accounts.map(acc => acc.id === LOGIN_1 ? {
+        ...acc, status: { ...acc.status, rest: { until: '2027-01-01T04:00:00Z', reason: 'quota' } },
+      } : acc) };
+    }
     if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
     if (call.path === '/api/quota') {
       return {
@@ -310,6 +315,9 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
 
   // 1. Accounts & Quota tab assertions:
   expect(await screen.findByText('无限额 · 已用 $18.2', undefined, { timeout: 3000 })).toBeInTheDocument();
+  const cooling = screen.getByRole('row', { name: /主力 Codex/ });
+  expect(within(cooling).getByText(/歇到/)).toBeInTheDocument();
+  expect(within(cooling).queryByText(/429/)).toBeNull();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
   expect(screen.getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
@@ -333,7 +341,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
 });
 
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
-  const { calls } = open('#/v1/compute?tab=machines', (call) => {
+  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return machinesFixture();
     if (call.path === '/api/node/joins') return { joins: [] };
@@ -348,10 +356,15 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   expect(await screen.findByText('部分已知')).toBeInTheDocument();
   expect(screen.getByText(/已禁用一切破坏性写入操作/)).toBeInTheDocument();
 
-  // Blocked machine row disables Remove and links directly to the blocking task.
-  const blockedRow = document.querySelector('[data-machine-id="gpu-blocked"]') as HTMLElement;
-  expect(within(blockedRow).getByRole('button', { name: '移除机器' })).toBeDisabled();
-  expect(within(blockedRow).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
+  const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
+  expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
+  expect(blockedRow.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=gpu-blocked');
+  expect(blockedRow.queryByRole('link', { name: /长程训练任务/ })).toBeNull();
+  await user.click(blockedRow.getByText('机器管理'));
+  await user.click(blockedRow.getByRole('button', { name: /移除机器/ }));
+  const reason = screen.getByRole('dialog', { name: /移除机器/ });
+  expect(within(reason).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
+  expect(within(reason).queryByRole('button', { name: '确认移除' })).toBeNull();
 
   // Pool nodes distinguish `已退池 · 外部实例已保留` vs `已销毁` and truncate long `external_id`.
   expect(screen.getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
@@ -377,7 +390,7 @@ test('pool node retire dialog passes keep_external=true when recovery is confirm
   });
 
   expect(await screen.findByText('pool-node-live')).toBeInTheDocument();
-  expect(screen.getByText('已确认')).toBeInTheDocument();
+  expect(screen.queryByText('恢复待核实状态')).toBeNull();
   const liveNode = document.querySelector('[data-pool-node="pool-node-live"]') as HTMLElement;
   await user.click(within(liveNode).getByRole('button', { name: '退池' }));
 
@@ -513,15 +526,17 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
     return undefined;
   });
 
-  expect(await screen.findByText('隔离受信任 · Linux 命名空间')).toBeInTheDocument();
-  expect(screen.getByText('信任待核验')).toBeInTheDocument();
+  await screen.findByText('iso-stale');
+  expect(screen.queryByText('信任待核验')).toBeNull();
 
   // Open isolation config dialog on stale machine, adopt current boot ID, and save.
   const staleRow = document.querySelector('[data-machine-id="iso-stale"]') as HTMLElement;
+  await user.click(within(staleRow).getByText('机器管理'));
   await user.click(within(staleRow).getByRole('button', { name: '隔离信任' }));
 
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
+  expect(within(dialog!).getByText('信任待核验')).toBeVisible();
   expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
   await user.click(within(dialog!).getByRole('button', { name: '保存信任配置' }));
 
@@ -540,9 +555,11 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
 
   // Revoke trust on trusted machine sends `external_isolation_trust: null`.
   const trustedRow = document.querySelector('[data-machine-id="iso-trusted"]') as HTMLElement;
+  await user.click(within(trustedRow).getByText('机器管理'));
   await user.click(within(trustedRow).getByRole('button', { name: '隔离信任' }));
   const revokeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(revokeDialog).not.toBeNull();
+  expect(within(revokeDialog!).getByText('隔离受信任 · Linux 命名空间')).toBeVisible();
   await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
 
   await waitFor(() => expect(calls).toContainEqual({
@@ -726,19 +743,20 @@ test('Wave 3B compute-pool panel renders redacted provider, dual-gate park block
   expect(within(panel).getByText('凭据已引用')).toBeInTheDocument();
   expect(within(panel).getByText('配置项：endpoint, namespace')).toBeInTheDocument();
 
-  // Inline park-gate blocks shown for active instance, and bare ULIDs never leak in visible text.
-  expect(within(panel).getByText('存在在途运行')).toBeInTheDocument();
-  expect(within(panel).getByText('空闲时长不足（已空闲 4 分钟，需满 15 分钟）')).toBeInTheDocument();
   expect(within(panel).getByText('受管实例 #2')).toBeInTheDocument();
   expect(document.body.textContent ?? '').not.toContain(ULID_RES_PARKED);
   expect(document.body.textContent ?? '').not.toContain(ULID_OP);
 
-  // The server already reported an ineligible instance. Rechecking reads its gates again.
-  const activeRow = panel.querySelector('[data-compute-instance="inst-gpu-01"]') as HTMLElement;
-  expect(within(activeRow).getByRole('button', { name: '休眠' })).toBeDisabled();
-  expect(within(activeRow).getByText('还差约 11 分钟可休眠')).toBeInTheDocument();
-  await user.click(within(activeRow).getByRole('button', { name: '重新核实' }));
-  expect(document.querySelector('dialog[open]')).toBeNull();
+  const activeRow = within(panel.querySelector<HTMLElement>('[data-compute-instance="inst-gpu-01"]')!);
+  expect(activeRow.queryByText('存在在途运行')).toBeNull();
+  await user.click(activeRow.getByRole('button', { name: /休眠/ }));
+  const blocked = within(screen.getByRole('dialog', { name: /休眠/ }));
+  expect(blocked.getByText('存在在途运行')).toBeVisible();
+  expect(blocked.getByText('空闲时长不足（已空闲 4 分钟，需满 15 分钟）')).toBeVisible();
+  expect(blocked.getByText('还差约 11 分钟可休眠')).toBeVisible();
+  await user.click(blocked.getByRole('button', { name: '重新核实' }));
+  expect(calls.some(call => call.path.endsWith('/park') && call.method === 'POST')).toBe(false);
+  await user.keyboard('{Escape}');
 
   // Wake opens native `<dialog>` (Cancel focused first) and submits exact payload.
   const parkedRow = panel.querySelector(`[data-compute-instance="${ULID_RES_PARKED}"]`) as HTMLElement;
@@ -859,4 +877,37 @@ test('pool edit preserves the actual allowed agents and addresses only that pool
   const confirmation = await screen.findByRole('dialog', { name: '轮换加入令牌' });
   await user.click(within(confirmation).getByRole('button', { name: '轮换加入令牌' }));
   expect(await screen.findByText('example-new-token')).toBeInTheDocument();
+});
+
+test('a local-only version does not claim to be the upstream stable release', async () => {
+  const data = machinesFixture();
+  open('#/compute?tab=machines', call => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return { ...data, machines: [{
+      ...data.machines[0], node: { ...data.machines[0]!.node, executors: { executors: [
+        { executor: 'codex', installed: true, version: 'codex-cli 0.172.0' },
+      ] } },
+    }] };
+    if (call.path === '/api/executors/updates') return { policy: { enabled: false }, upstream: {}, jobs: [], active_by_key: {} };
+  });
+  const fleet = (await screen.findByText('执行器升级状态')).closest('section')!;
+  expect(await within(fleet).findByText('v0.172.0')).toBeVisible();
+  expect(within(fleet).queryByText('已是最新稳定版')).toBeNull();
+});
+
+test('a reported zero list price stays distinct from missing pricing in the total and chart', async () => {
+  const dimensions = { day: '2026-12-09', source: 'run', project_id: null, project_dropped: false,
+    role_id: null, tier: null, login_id: null, executor: 'claude', units: 1 };
+  const { user } = open('#/compute?tab=usage', call => {
+    if (call.path.startsWith('/api/usage?')) return {
+      units: [{ ...dimensions, without_usage: 0, duration_ms: 10 }],
+      usage: [{ ...dimensions, model: null, model_basis: null, input: 10, output: 1,
+        cache_read: 0, cache_write: 0, list_cost_usd: 0, unpriced: 0 }],
+      top_tasks: [], names: { projects: {}, roles: {}, logins: {} },
+    };
+  });
+  const metric = await screen.findByRole('radio', { name: '标价折算' });
+  await user.click(metric);
+  expect(screen.queryByText(/暂无法绘制费用柱状图/)).toBeNull();
+  expect(screen.getAllByText('$0').length).toBeGreaterThan(1);
 });

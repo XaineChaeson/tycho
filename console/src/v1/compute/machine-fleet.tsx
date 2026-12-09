@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import { cliReference, isVersionBehind, type ExecutorFleetStatus } from '@shared/executor-updates.ts';
+import { cliReference, isVersionBehind, versionOf, type ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import { post, put } from '@/lib/api';
+import { providerLabelOf } from '@/lib/logical-accounts';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines } from '@/lib/types';
@@ -63,7 +64,9 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
       const ref = cliReference(upstreamLatest, installedVersions);
       const outdatedCount = installedVersions.filter((v) => isVersionBehind(v, ref.ref)).length;
       const activeJobs = Object.values(fleet?.active_by_key ?? {}).filter((j) => j.executor === executor);
-      return { executor, latestVersion: ref.ref, outdatedCount, installedCount: installedVersions.length, activeJobs };
+      const upToDate = ref.source === 'upstream' && !ref.ref.includes('-') && installedVersions.length > 0
+        && installedVersions.every(version => version && versionOf(version) === ref.ref);
+      return { executor, upToDate, latestVersion: ref.ref, outdatedCount, installedCount: installedVersions.length, activeJobs };
     }).filter((row) => row.installedCount > 0 || row.latestVersion !== null);
   }, [accountsPage?.executors, fleet, machines]);
 
@@ -99,12 +102,12 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
             {fleetRows.map((item) => (
               <div key={item.executor} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono font-medium text-[var(--fg-primary)]">{item.executor}</span>
+                  <span className="font-mono font-medium text-[var(--fg-primary)]">{providerLabelOf(item.executor)}</span>
                   {item.latestVersion ? (
                     <V1Badge tone="neutral" className="font-mono">v{item.latestVersion}</V1Badge>
                   ) : null}
                   <span className="text-[var(--fg-tertiary)] tabular-nums">
-                    {item.outdatedCount > 0 ? `${item.outdatedCount} / ${item.installedCount}` : t('v1b3.system.upgradeUpToDate')}
+                    {item.outdatedCount > 0 ? `${item.outdatedCount} / ${item.installedCount}` : item.upToDate ? t('v1b3.system.upgradeUpToDate') : null}
                   </span>
                   {item.activeJobs.map((job) => (
                     <V1Badge key={job.id} tone={job.state === 'failed' ? 'failed' : job.state === 'succeeded' ? 'success' : 'running'}>

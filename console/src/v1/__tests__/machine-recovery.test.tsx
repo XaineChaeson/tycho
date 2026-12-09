@@ -21,7 +21,7 @@ test.each(['/api/state', '/api/machines'])('waits for %s before confirming, even
   expect(await screen.findByText('正在核对…')).toBeInTheDocument();
   expect(recovery().queryByText('已确认')).toBeNull();
   delayed.resolve(path === '/api/state' ? IDLE_STATE : machines);
-  expect(await screen.findByText('已确认')).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText('恢复待核实状态')).toBeNull());
 });
 
 test.each(['/api/state', '/api/machines'])('shows a read failure when %s returns 503, including after an earlier success', async (path) => {
@@ -37,7 +37,7 @@ test.each(['/api/state', '/api/machines'])('shows a read failure when %s returns
   expect(recovery().queryByText('已确认')).toBeNull();
   failing = false;
   await pass(POLL_MS);
-  expect(await screen.findByText('已确认')).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText('恢复待核实状态')).toBeNull());
   failing = true;
   await pass(POLL_MS);
   expect(await screen.findByText('刷新失败，显示上次成功读取的数据。')).toBeInTheDocument();
@@ -56,7 +56,7 @@ test.each([
     if (call.path === '/api/machines') return { ...machines, public_url: publicUrl };
     return undefined;
   });
-  await screen.findByText('已确认');
+  await screen.findByText('尚未接入任何执行机器。');
   await user.click(screen.getByRole('button', { name: '接入机器' }));
   expect(screen.getByText(`tycho node join --to ${publicUrl || window.location.origin}`)).toBeVisible();
   const configure = screen.queryByRole('link', { name: '配置可达地址' });
@@ -66,4 +66,30 @@ test.each([
   } else {
     expect(configure).toBeNull();
   }
+});
+
+test('a fresh running count blocks removal even with no pending output or task links', async () => {
+  holdClock();
+  let active = 0;
+  const { user, calls } = open('#/compute?tab=machines', call => {
+    if (call.path === '/api/accounts') return accounts;
+    if (call.path === '/api/machines') return { ...machines, machines: [{
+      id: 'worker', uid: 'registered-worker', active_runs: active, node: { connected: true, reported_runs: active },
+    }] };
+    return undefined;
+  });
+  await user.click(await screen.findByText('机器管理'));
+  await user.click(screen.getByRole('button', { name: '移除机器' }));
+  const confirm = within(screen.getByRole('dialog', { name: /确认移除/ })).getByRole('button', { name: '确认移除' });
+  expect(confirm).toBeEnabled();
+  active = 2;
+  await pass(POLL_MS);
+  expect(confirm).toBeDisabled();
+  await user.click(confirm);
+  expect(calls.some(call => call.method === 'DELETE')).toBe(false);
+  await user.click(screen.getByRole('button', { name: '取消' }));
+  await user.click(screen.getByRole('button', { name: /移除机器/ }));
+  const reason = within(screen.getByRole('dialog', { name: /移除机器/ }));
+  expect(reason.getByText(/在跑 2 轮/)).toBeVisible();
+  expect(reason.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=worker');
 });

@@ -223,8 +223,12 @@ test('Wave 3B compute pool controls enforce dual gates, native dialog focus-on-C
   await expect(poolPanel).not.toContainText(BARE_ULID_RE);
 
   const worker01 = poolPanel.locator('[data-compute-instance="gpu-worker-01"]');
-  await expect(worker01).toContainText(/还差约.*分钟/);
-  await expect(worker01.getByRole('button',{name:'重新核实'})).toBeVisible();
+  await expect(worker01.getByText(/还差约.*分钟/)).not.toBeVisible();
+  await worker01.getByRole('button', { name: /休眠/ }).click();
+  const reason = page.getByRole('dialog', { name: /休眠/ });
+  await expect(reason).toContainText(/还差约.*分钟/);
+  await expect(reason.getByRole('button', { name: '重新核实' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 
   // Wake parked `gpu-worker-02`.

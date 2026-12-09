@@ -139,8 +139,12 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
   await expect(poolPanel).not.toContainText('01M9STAGEWAKEUNKNOWN000001');
 
   const worker01 = poolPanel.locator('[data-compute-instance="gpu-worker-01"]');
-  await expect(worker01).toContainText(/还差约.*分钟/);
-  await expect(worker01.getByRole('button', { name: '重新核实' })).toBeVisible();
+  await expect(worker01.getByText(/还差约.*分钟/)).not.toBeVisible();
+  await worker01.getByRole('button', { name: /休眠/ }).click();
+  const parkReason = page.getByRole('dialog', { name: /休眠/ });
+  await expect(parkReason).toContainText(/还差约.*分钟/);
+  await expect(parkReason.getByRole('button', { name: '重新核实' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 
   // Parked instance `gpu-worker-02` wakes cleanly to `active`.
