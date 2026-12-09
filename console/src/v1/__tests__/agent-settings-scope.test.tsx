@@ -2,6 +2,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test } from 'vitest';
 import { open } from '@/test/harness';
+// Finish cold route transforms before the first DOM query starts its timeout.
+import '../project-settings/index.tsx';
 
 beforeEach(() => sessionStorage.clear());
 

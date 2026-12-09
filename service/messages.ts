@@ -225,6 +225,7 @@ export interface TaskRunSpan {
 }
 
 export interface TaskSummary {
+  owner_accept_required: 0 | 1;
   id: string;
   created_at: string;
   closed_at: string | null;
@@ -247,12 +248,17 @@ export interface TaskSummary {
 
 // `project_id`: the decision's or Task's project, for project banners and Decision Board.
 export type ApprovalCard = ApprovalRow & {
+  task_state: string | null;
   task_title: string;
   project_id: string | null;
   project_name: string | null;
   lead_id: string | null;
   lead_name: string | null;
 };
+
+const APPROVAL_CARD_COLUMNS = `SELECT a.*, t.state AS task_state, COALESCE(t.title, a.title, '') AS task_title,
+                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
+                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name`;
 
 const HOST: Ctx = { actor: 'session-host' };
 const APPROVAL_STATES = ['open', 'answered', 'closed'];
@@ -1365,7 +1371,7 @@ export function createMessages(
           : '1 = 1';
       return db.all<TaskSummary>(
         `SELECT task.id, task.created_at, task.closed_at, task.project_id, task.lead_id, task.title, task.state, task.reason, task.wake_at, task.source_json,
-                task.tier, task.login_id, task.thread_pinned, task.thread_archived_at,
+                task.tier, task.owner_accept_required, task.login_id, task.thread_pinned, task.thread_archived_at,
                 COALESCE(MAX(c.at), task.created_at) AS updated_at
          FROM task
          LEFT JOIN change c ON c.task_id = task.id
@@ -1447,9 +1453,7 @@ export function createMessages(
       const cap = limit !== undefined && Number.isInteger(limit) && limit > 0 ? ' LIMIT ?' : '';
       if (cap) params.push(limit!);
       return db.all<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
-                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
-                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name
+        `${APPROVAL_CARD_COLUMNS}
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
@@ -1463,9 +1467,7 @@ export function createMessages(
       const leadClause = leadId === undefined ? '' : leadId === null ? 'AND a.lead_id IS NULL' : 'AND a.lead_id = ?';
       const leadParams = typeof leadId === 'string' ? [leadId] : [];
       return db.all<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
-                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
-                a.lead_id AS lead_id, l.name AS lead_name
+        `${APPROVAL_CARD_COLUMNS}
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
@@ -1498,9 +1500,7 @@ export function createMessages(
       const cap = Math.max(1, Math.min(50, opts.limit ?? 20));
       params.push(cap);
       return db.all<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
-                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
-                a.lead_id AS lead_id, l.name AS lead_name
+        `${APPROVAL_CARD_COLUMNS}
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
@@ -1514,9 +1514,7 @@ export function createMessages(
 
     getApprovalCard: (id: string): ApprovalCard | undefined =>
       db.get<ApprovalCard>(
-        `SELECT a.*, COALESCE(t.title, a.title, '') AS task_title,
-                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
-                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name
+        `${APPROVAL_CARD_COLUMNS}
          FROM approval a
          LEFT JOIN task t ON t.id = a.task_id
          LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)

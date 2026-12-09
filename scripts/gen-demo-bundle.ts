@@ -649,6 +649,12 @@ async function collectSeed(): Promise<{ projectId: string; workId: string; seedM
       options: ['自动合入并播报 #eng-ops 群（推荐）', '仅合入代码，暂不外发群播报'],
     }], USER);
 
+    ledger.openProjectDecision(p1, {
+      title: '预发压测的对照版本',
+      mode: 'advisory',
+      questions: [{ question: '用哪个版本做对照？', options: ['当前生产版', '上次预发版'], recommend: 0 }],
+    }, { actor: 'router' });
+
     // Log in via real HTTP signIn() — ALL Demo entities (triggers, inbound, IM groups, Wiki)
     // are created via REAL ledger & HTTP APIs so the Demo can NEVER drift from source schemas!
     const client = await signIn(service);
@@ -951,6 +957,7 @@ status: draft
       [`/api/tasks/ended?limit=20&offset=0&project=${p1}`, false],
       [`/api/tasks/ended?limit=20&offset=0&project=${p2}`, false],
       ['/api/approvals', true],
+      ['/api/inbox/history', true],
       ['/api/projects', true],
       ['/api/projects?view=sidebar', true],
       ['/api/messages?limit=1', true],
@@ -1214,6 +1221,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   }
   const deepClone = (v) => JSON.parse(JSON.stringify(v));
   let db = deepClone(INITIAL.seedMap);
+  const inboxReviewBatches = new Map();
   const DEFAULT_PROJECT = INITIAL.projectId;
   const DEFAULT_WORK = INITIAL.workId;
 
@@ -1482,6 +1490,26 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     }
 
     // Handle live interactive mutations
+    if (method === 'POST' && parsed.pathname === '/api/inbox/review') {
+      const cards = db['/api/approvals']?.approvals || [];
+      const selected = (body.ids || []).map(id => cards.find(card => card.id === id));
+      if (!selected.length || selected.some(card => !card || card.state !== 'answered' || card.reviewed_at)) return unsupported();
+      const token = crypto.randomUUID();
+      const at = new Date().toISOString();
+      for (const card of selected) card.reviewed_at = at;
+      inboxReviewBatches.set(token, { selected, at });
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ token });
+    }
+    if (method === 'POST' && parsed.pathname === '/api/inbox/undo-review') {
+      const batch = inboxReviewBatches.get(body.token);
+      if (!batch) return unsupported();
+      const restored = batch.selected.filter(card => card.reviewed_at === batch.at);
+      for (const card of restored) card.reviewed_at = null;
+      inboxReviewBatches.delete(body.token);
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ restored: restored.length });
+    }
     if (method === 'POST' && parsed.pathname === '/api/messages') {
       return handleSendMessage(body, new Headers(init?.headers).get(${JSON.stringify(MESSAGE_REQUEST_HEADER)}));
     }

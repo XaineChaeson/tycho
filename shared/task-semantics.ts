@@ -228,6 +228,19 @@ export function isUnreviewedAiDecision(card: DecisionAttributionInput): boolean 
   return (attr === 'ai' || attr === 'timeout') && !card.reviewed_at;
 }
 
+export const AI_SPOT_CHECK_MS = 72 * 60 * 60 * 1000;
+
+export function decisionInboxLane(
+  card: DecisionAttributionInput & { mode?: string; task_state?: string | null; decided_at?: string | null; created_at?: string },
+  now: number,
+): 'pending' | 'ai' | 'history' {
+  if (card.task_state && isTerminalTaskState(card.task_state)) return 'history';
+  if (card.state === 'open') return card.mode === 'advisory' ? 'history' : 'pending';
+  if (!isUnreviewedAiDecision(card)) return 'history';
+  const at = Date.parse(card.decided_at ?? card.created_at ?? '');
+  return Number.isFinite(at) && now >= at + AI_SPOT_CHECK_MS ? 'history' : 'ai';
+}
+
 // ---- Canonical Machine Classification & Lifecycle SSOT (shared by http.ts, tools.ts & Console) ----
 
 export const MACHINE_CLASSES = ['permanent', 'pool_member', 'ephemeral'] as const;

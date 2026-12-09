@@ -25,6 +25,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { useNavigationDrawer } from './use-navigation-drawer';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
+import { useInbox } from './inbox/use-inbox';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { HashLink, ProjectMark } from '@/components/bits';
@@ -287,24 +288,7 @@ export function V1Shell() {
     return allTasks.filter(task => task.state === 'running' && (task.project_id == null || !archivedIds.has(task.project_id))).length;
   }, [allTasks, archivedIds]);
 
-  const inboxCount = useMemo(() => {
-    const openApprovals = (approvals ?? []).filter(
-      (card) => card.state === 'open' && (card.project_id == null || !archivedIds.has(card.project_id)),
-    );
-    const openProjectDecisions = openApprovals.filter((card) => card.task_id == null).length;
-    const heldReviewIds = new Set(
-      allTasks
-        .map((task) => (task.review_gate?.kind === 'review_held' ? task.review_gate.review_task_id : null))
-        .filter((id): id is string => Boolean(id)),
-    );
-    const waitingTasks = allTasks.filter(
-      (task) => task.summary?.leaf !== false
-        && !heldReviewIds.has(task.id)
-        && taskNeedsOwnerAttention(task)
-        && (task.project_id == null || !archivedIds.has(task.project_id)),
-    ).length;
-    return waitingTasks + openProjectDecisions;
-  }, [approvals, allTasks, archivedIds]);
+  const inboxCount = useInbox({ sidebarArchived: archivedIds }).pending.length;
 
   const bannerList = useMemo<BannerNote[]>(() => [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),

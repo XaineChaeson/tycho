@@ -89,6 +89,7 @@ const IDLE: Record<string, () => unknown> = {
   'GET /api/summary': () => ({ since: '2026-11-05T00:00:00Z', delivered: 0, running: 0, waiting: 0 }),
   'GET /api/messages?limit=1': () => ({ messages: [] }),
   'GET /api/tasks?top=1': () => ({ tasks: [], children: [] }),
+  'GET /api/inbox/history': () => ({ outbox: [], incidents: [] }),
   'GET /api/approvals': () => ({ approvals: [] }),
   'GET /api/projects': () => ({ projects: [] }),
   'GET /api/projects?view=sidebar': () => ({ projects: [] }),
