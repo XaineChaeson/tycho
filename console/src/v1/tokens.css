@@ -76,6 +76,37 @@
   --hit: 30px;
   --hit-sm: 26px;
 
+  --pop-h: 32px;
+  --pop-pad: 4px;
+  --pop-gap: 2px;
+  --pop-radius: 10px;
+  --pop-btn-h: 24px;
+  --pop-btn-radius: 6px;
+  --pop-btn-pad-x: 8px;
+  --pop-btn-pad-x-icon: 6px;
+  --pop-icon: 14px;
+  --pop-font: 12px;
+  --pop-sep: 1px;
+  --pop-border: var(--border-strong);
+  --pop-shadow: var(--shadow-popover);
+  --pop-emphasis-fg: var(--accent);
+  --pop-emphasis-bg: var(--accent-soft);
+  --pop-tap: 44px;
+
+  --content-max: 1680px;
+  --table-row-h: 44px;
+  --table-row-h-dense: 34px;
+  --table-head-h: 32px;
+  --table-cell-px: 12px;
+  --inspector-w: 560px;
+  --graph-card-w-min: 220px;
+  --graph-card-w-max: 320px;
+  --graph-card-min-h: 68px;
+  --graph-row-gap: 12px;
+  --graph-col-gap: 48px;
+  --lane-label-w: clamp(160px, 18%, 288px);
+  --lane-h: 44px;
+
   /* Categorical chart series (identity only). */
   --series-1: light-dark(#204FB5, #89BEFF);
   --series-2: light-dark(#864600, #FBBF24);
@@ -135,7 +166,11 @@
 }
 
 @media (pointer: coarse) {
-  :root {
+  :root, :root[data-ui="v1"] {
+    --pop-h: 36px;
+    --pop-btn-h: 28px;
+    --pop-icon: 16px;
+    --pop-font: 13px;
     --hit: 44px;
     --hit-sm: 40px;
   }
@@ -231,10 +266,10 @@ dialog.v1-drawer-dialog::backdrop {
 /* Container queries for Dispatch center & task list rows so top-bar anomalies and list
    metadata columns step down gracefully when the right inspector opens, keeping titles airy. */
 [data-slot="v1-dispatch-center"] {
-  container: dispatch-center / inline-size;
+  container: dispatch / inline-size;
 }
 
-@container dispatch-center (inline-size < 920px) {
+@container dispatch (inline-size < 920px) {
   [data-dispatch-metric="anomaly"] {
     display: none;
   }
@@ -356,7 +391,6 @@ dialog.v1-drawer-dialog::backdrop {
 }
 
 .v1-doc-prose .prose .prose-table td:first-child {
-  white-space: nowrap;
   font-weight: 500;
 }
 

@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Component, useEffect, useState, type ReactNode } from 'react';
-import { HashRouter } from 'react-router';
+import { Component, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createHashRouter, RouterProvider } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { getActiveLocale } from '@shared/i18n.ts';
 import { I18nProvider, translate } from '@/lib/i18n';
 import { createLive } from '@/lib/live';
 import { LiveContext } from '@/lib/live-context';
-import V1Routes from '@/v1/routes';
+import { consoleRoutes } from '@/v1/routes';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -56,6 +56,16 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
   }
 }
 
+function ConsoleRouter() {
+  const [router, setRouter] = useState<ReturnType<typeof createHashRouter>>();
+  useLayoutEffect(() => {
+    const current = createHashRouter(consoleRoutes);
+    setRouter(current);
+    return () => current.dispose();
+  }, []);
+  return router ? <RouterProvider router={router} /> : null;
+}
+
 export function App() {
   // A read that fails says so on the page and is tried again by the page's own rhythm:
   // nothing is retried behind the owner's back.
@@ -72,9 +82,7 @@ export function App() {
       <QueryClientProvider client={client}>
         <LiveContext value={live}>
           <ErrorBoundary>
-            <HashRouter>
-              <V1Routes />
-            </HashRouter>
+            <ConsoleRouter />
           </ErrorBoundary>
         </LiveContext>
       </QueryClientProvider>

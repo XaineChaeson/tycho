@@ -8,7 +8,7 @@
 // `/settings/:place`, `/legacy`) without dropping query parameters.
 import { settingDestination } from '@/lib/setting-destination';
 import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router';
+import { createRoutesFromElements, Navigate, Route, useLocation, useParams, useRouteError } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { resolveLogicalAccounts } from '@/lib/logical-accounts';
@@ -266,7 +266,7 @@ function AgentChatRedirect() {
   return <PreserveSearchRedirect to={`/agents/${encodeURIComponent(id)}/chat`} />;
 }
 
-export default function V1Routes() {
+function ReadyShell() {
   const client = useQueryClient();
   const live = useLive();
   const ready = useSyncExternalStore(live.subscribe, () => live.getState().subscriptionReady);
@@ -286,9 +286,16 @@ export default function V1Routes() {
     };
   }, [client, ready]);
   if (!ready) return <div role="status" className="p-4 text-sm text-muted-foreground">{t('v1.shell.loadingView')}</div>;
-  return (
-    <Routes>
-      <Route element={<V1Shell />}>
+  return <V1Shell />;
+}
+
+// Rendering failures belong to the console's localized error boundary.
+function RouteError(): never {
+  throw useRouteError();
+}
+
+export const consoleRoutes = createRoutesFromElements(
+      <Route element={<ReadyShell />} errorElement={<RouteError />}>
         {/* Default root `/` -> Global Dispatch Command Center */}
         <Route index element={<PreserveSearchRedirect to="/dispatch" />} />
 
@@ -335,7 +342,5 @@ export default function V1Routes() {
         <Route path="legacy" element={<LazySlot><LegacyConversation /></LazySlot>} />
 
         <Route path="*" element={<Navigate replace to="/dispatch" />} />
-      </Route>
-    </Routes>
-  );
-}
+      </Route>,
+);

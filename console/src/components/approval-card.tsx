@@ -655,10 +655,10 @@ export function ApprovalCard({
             <div className="grid gap-2 rounded-lg border border-border bg-muted/50 p-3">
               <p className="text-xs text-muted-foreground">{t('tsk.approval.overrideHint')}</p>
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="primary" size="sm" disabled={sending} onClick={() => void submitOverride()}>
+                <Button variant="primary" disabled={sending} onClick={() => void submitOverride()}>
                   {sending ? t('common.sending') : t('tsk.approval.overrideConfirm')}
                 </Button>
-                <Button variant="ghost" size="sm" disabled={sending} onClick={cancelOverride}>
+                <Button variant="ghost" disabled={sending} onClick={cancelOverride}>
                   {t('common.cancel')}
                 </Button>
               </div>
@@ -682,9 +682,7 @@ export function ApprovalCard({
                 {canRevokeEmergentLead ? (
                   <Button
                     variant="danger"
-                    size="sm"
                     disabled={sending}
-                    className="h-7 min-h-0 px-2.5 text-xs"
                     onClick={() => void revokeEmergentLead()}
                   >
                     <RotateCcw className="size-3 flex-none" aria-hidden="true" />
@@ -694,16 +692,14 @@ export function ApprovalCard({
                 {unreviewedAi ? (
                   <Button
                     variant="primary"
-                    size="sm"
                     disabled={sending}
-                    className="h-7 min-h-0 px-2.5 text-xs"
                     onClick={() => void markReviewed()}
                   >
                     <CheckCheck className="size-3 flex-none" aria-hidden="true" />
                     {t('tsk.approval.confirmReviewed')}
                   </Button>
                 ) : null}
-                <Button variant="ghost" size="sm" className="h-7 min-h-0 px-2 text-xs" onClick={startOverride}>
+                <Button variant="ghost" onClick={startOverride}>
                   <Pencil className="size-3 flex-none" aria-hidden="true" />
                   {t('tsk.approval.overrideBtn')}
                 </Button>

@@ -292,7 +292,7 @@ export function SkillSourcesPanel() {
   };
 
   return (
-    <section aria-label={t('know.skillSources.aria')} className="grid gap-3">
+    <section aria-label={t('know.skillSources.aria')} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
       <SectionTitle
         count={sources.length > 0 ? sources.length : undefined}
         action={(
@@ -368,7 +368,7 @@ export function SkillSourcesPanel() {
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {source.synced_slugs.length > 0 ? (
                           source.synced_slugs.map((slug) => (
-                            <Link key={slug} to={`/skills?skill=${encodeURIComponent(slug)}`} className="underline underline-offset-2">{slug}</Link>
+                            <Link key={slug} to={`/skills?skill=${encodeURIComponent(slug)}`} className="min-w-0 wrap-anywhere underline underline-offset-2">{slug}</Link>
                           ))
                         ) : (
                           <span className="text-xs text-faint">{t('know.skillSources.noSyncedSlugs')}</span>

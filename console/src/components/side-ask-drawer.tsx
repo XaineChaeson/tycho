@@ -1,5 +1,5 @@
 import { ArrowUp, CornerUpLeft, Loader2, MessageCircleQuestion, Quote, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from '@/components/markdown';
 import { PageScroll } from '@/components/page-scroll';
 import { Button } from '@/components/ui/button';
@@ -67,6 +67,25 @@ export function SideAskDrawer({
   const promoteTimerRef = useRef<number | undefined>(undefined);
   const openerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const drawerRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const drawer = drawerRef.current;
+    if (!open || !drawer || !viewport) return;
+    const fit = () => {
+      drawer.style.setProperty('--visible-height', viewport.height + 'px');
+      const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+      drawer.style.setProperty('--keyboard-inset', inset + 'px');
+    };
+    fit();
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', fit);
+    return () => {
+      viewport.removeEventListener('resize', fit);
+      viewport.removeEventListener('scroll', fit);
+    };
+  }, [open]);
 
   // Reset ephemeral state and invalidate in-flight requests when switching projects.
   useEffect(() => {
@@ -172,9 +191,10 @@ export function SideAskDrawer({
 
   return (
     <aside
+      ref={drawerRef}
       role="dialog"
       aria-label={t('sideAsk.title')}
-      className="fixed right-4 bottom-4 z-[25] flex h-[min(560px,calc(var(--app-height,100dvh)-96px))] w-[min(430px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-border bg-raised shadow-dialog"
+      className="fixed right-4 bottom-[calc(1rem+var(--keyboard-inset,0px))] z-[25] flex h-[min(560px,calc(var(--visible-height,100dvh)-2rem))] w-[min(430px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-border bg-raised shadow-dialog"
     >
       <header className="flex flex-none items-center justify-between gap-2 border-b border-border bg-muted/50 px-3.5 py-2.5">
         <div className="min-w-0">

@@ -356,7 +356,6 @@ export default function V1DispatchPage() {
       {/* Center Primary Column: owns Layer 1 (48px) + Layer 2 (32px) + 85%+ Live Task Stream */}
       <div
         data-slot="v1-dispatch-center"
-        style={{containerType:"inline-size",containerName:"dispatch"}}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]"
       >
         <header

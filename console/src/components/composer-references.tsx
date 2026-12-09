@@ -1042,7 +1042,7 @@ export function ComposerReferenceMenu({
       aria-label={t('proj.composer.refTitle')}
       aria-multiselectable="false"
       className={cn(
-        'absolute right-0 left-0 z-30 overflow-hidden rounded-xl border border-border-strong bg-raised shadow-dialog',
+        'absolute start-0 z-30 w-full max-w-md overflow-hidden rounded-xl border border-border-strong bg-raised shadow-dialog',
         opensBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5',
       )}
     >

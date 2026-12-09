@@ -445,8 +445,6 @@ function AgentConversation() {
   const companion = <V1ChatCompanionRail agentId={agentId} leadId={activeLeadId}
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
     onClose={closeCompanion} />;
-  const selectionActions = <SelectionQuotePopover key={JSON.stringify([agentId, activeLeadId, shownSegment])}
-    rootRef={workspaceRef} onQuote={writable && focused && !archived ? quoteToMain : undefined} onSideAsk={handleSelectionSideAsk} />;
 
   return (
     <FileReferenceTarget project={agentId} attachments={attachments} focus={() => setFocusSignal(n => n + 1)} onAttach={focused && writable && !archived && sending === null ? attachFile : undefined} onError={live.showError}>
@@ -683,7 +681,6 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
               focusSignal={focusSignal}
-              selectionActions={selectionActions}
               legacyCount={meta.data?.legacy}
               segments={meta.data?.segments ?? []}
               currentSegmentId={shownSegment}
@@ -705,7 +702,8 @@ function AgentConversation() {
             </AttachmentPreviewGroup>
           </details>
         ) : null}
-        {(archived || meta.data?.writable === false) && selectionActions}
+        <SelectionQuotePopover key={JSON.stringify([agentId, activeLeadId, shownSegment])}
+          rootRef={workspaceRef} onQuote={writable && focused && !archived ? quoteToMain : undefined} onSideAsk={handleSelectionSideAsk} />
       </div>
 
       {/* On-Demand Task Inspector (when clicking a receipt card or companion workline) OR 340px Companion Rail */}

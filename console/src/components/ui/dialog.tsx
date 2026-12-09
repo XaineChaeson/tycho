@@ -80,7 +80,7 @@ function SheetContent({ title, bodyOwnsHeader, description, footer, side = 'righ
       <DialogPrimitive.Content
         data-slot="sheet"
         className={cn(
-          'fixed inset-y-0 z-50 flex h-full w-[min(540px,100%)] flex-col bg-raised text-sm shadow-dialog wrap-anywhere',
+          'fixed inset-y-0 z-50 flex h-full w-[min(var(--inspector-w,560px),100%)] flex-col bg-raised text-sm shadow-dialog wrap-anywhere',
           side === 'right' ? 'right-0 data-[state=open]:animate-slide-in-right' : 'left-0 data-[state=open]:animate-slide-in-left',
           className,
         )}

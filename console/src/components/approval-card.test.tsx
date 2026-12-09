@@ -1,3 +1,4 @@
+// Decision controls must keep answers intact and fold only text that overflows the reader.
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -141,20 +142,32 @@ test('non-review approval card omits review-only shortcuts, offers direct abando
     answered_via: null,
   };
 
-  const app = mountCard(card);
-  const region = screen.getByRole('region', { name: '等你决定 · 普通选型' });
-  expect(within(region).queryByRole('link', { name: '查看复审报告' })).toBeNull();
-  expect(within(region).queryByRole('button', { name: '不经审阅验收' })).toBeNull();
+  // jsdom has no layout. Give this card the dimensions of an actual long reading column.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 480, 400));
+  const style = document.createElement('style');
+  style.textContent = '* { line-height: 20px }';
+  document.head.append(style);
+  try {
+    const app = mountCard(card);
+    const region = screen.getByRole('region', { name: '等你决定 · 普通选型' });
+    expect(within(region).queryByRole('link', { name: '查看复审报告' })).toBeNull();
+    expect(within(region).queryByRole('button', { name: '不经审阅验收' })).toBeNull();
 
-  // Direct abandon is also available on non-review open approvals with inline confirmation.
-  await app.user.click(within(region).getByRole('button', { name: '放弃任务' }));
-  await app.user.type(within(region).getByRole('textbox', { name: '放弃理由' }), '需求已取消');
-  await app.user.click(within(region).getByRole('button', { name: '确认放弃' }));
-  expect(app.calls.some((c) => c.path === '/api/tasks/task-1/abandon' && JSON.stringify(c.body) === JSON.stringify({ reason: '需求已取消' }))).toBe(true);
+    // Direct abandon is also available on non-review open approvals with inline confirmation.
+    await app.user.click(within(region).getByRole('button', { name: '放弃任务' }));
+    await app.user.type(within(region).getByRole('textbox', { name: '放弃理由' }), '需求已取消');
+    await app.user.click(within(region).getByRole('button', { name: '确认放弃' }));
+    expect(app.calls.some((c) => c.path === '/api/tasks/task-1/abandon' && JSON.stringify(c.body) === JSON.stringify({ reason: '需求已取消' }))).toBe(true);
 
-  const toggle = within(region).getByRole('button', { name: '展开全部' });
-  await app.user.click(toggle);
-  expect(within(region).getByRole('button', { name: '收起明细' })).toBeInTheDocument();
+    const toggle = within(region).getByRole('button', { name: '展开全部' });
+    const preview = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(preview).toContainElement(within(region).getByText(/详细背景说明条目 1：/));
+    await app.user.click(toggle);
+    expect(within(region).getByRole('button', { name: '收起明细' })).toBeInTheDocument();
+  } finally {
+    style.remove();
+    vi.restoreAllMocks();
+  }
 });
 
 test('3-option decide-tier review escalation card submits chosen native option smoothly', async () => {
