@@ -9,6 +9,8 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open, refusal, shellStream } from '@/test/harness';
+// Load the lazy compute route during collection so cold module transforms don't consume findBy's DOM timeout.
+import '../compute/index.tsx';
 
 const LOGIN_1 = '01M99LOGIN1111111111111111';
 const LOGIN_2 = '01M99LOGIN2222222222222222';
