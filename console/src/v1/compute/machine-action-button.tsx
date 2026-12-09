@@ -34,7 +34,6 @@ export function MachineActionButton({ machine, unverified, label, children, onCl
     return <V1Button {...props} disabled={disabled} onClick={onClick}>{content}</V1Button>;
   }
 
-  const heading = label + ' · ' + t('w3a.chat.unavailableLogin');
   const reasons = [
     active > 0 && t('mach.runs.running', { count: active }) + ' · ' + t('w3b.compute.waiting_idle'),
     reserved && t('v1.compute.pool3b.blockPendingOutputs'),
@@ -42,9 +41,24 @@ export function MachineActionButton({ machine, unverified, label, children, onCl
     unverified && t('v1b3.compute.recoveryTitle'),
   ].filter((reason): reason is string => typeof reason === 'string');
   const hint = [...reasons, ...unfinishedTasks.map(task => humanizeDisplayPath(task.title))].join('\n');
+  return <ActionExplanation label={label} hint={hint} disabled={disabled}>
+    {reasons.map(reason => <p key={reason}>{reason}</p>)}
+    {unfinishedTasks.length > 0 ? <div className="grid gap-1">
+      <span>{t('v1b3.compute.machineBlockingTasks')}</span>
+      {unfinishedTasks.map(task => <Link key={task.task_id} className="wrap-anywhere underline underline-offset-2"
+        to={'/dispatch?task=' + encodeURIComponent(task.task_id)}>{humanizeDisplayPath(task.title)}</Link>)}
+    </div> : <MachineTasksLink machine={machine} />}
+  </ActionExplanation>;
+}
+
+export function ActionExplanation({ label, hint, disabled, children }: Pick<V1ButtonProps, 'disabled' | 'children'> & {
+  label: string; hint: string;
+}) {
+  const { t } = useI18n();
+  const heading = label + ' · ' + t('w3a.chat.unavailableLogin');
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <V1Button size={props.size} variant="secondary" disabled={disabled} title={hint} aria-label={heading}>
+      <V1Button size="xs" variant="secondary" disabled={disabled} title={hint} aria-label={heading}>
         <LockKeyhole className="size-3" aria-hidden="true" /><span>{label}</span>
       </V1Button>
     </Popover.Trigger>
@@ -52,12 +66,7 @@ export function MachineActionButton({ machine, unverified, label, children, onCl
       <Popover.Content align="end" sideOffset={6} collisionPadding={12} aria-label={heading}
         className="z-50 grid max-h-[var(--radix-popover-content-available-height)] max-w-[min(21rem,calc(100vw-24px))] gap-2 overflow-y-auto overscroll-contain rounded-[var(--radius-v1-sm)] border border-[var(--border-section)] bg-[var(--surface-elevated)] p-3 text-xs text-[var(--fg-secondary)] shadow-md">
         <strong className="text-[var(--fg-primary)]">{heading}</strong>
-        {reasons.map(reason => <p key={reason}>{reason}</p>)}
-        {unfinishedTasks.length > 0 ? <div className="grid gap-1">
-          <span>{t('v1b3.compute.machineBlockingTasks')}</span>
-          {unfinishedTasks.map(task => <Link key={task.task_id} className="wrap-anywhere underline underline-offset-2"
-            to={'/dispatch?task=' + encodeURIComponent(task.task_id)}>{humanizeDisplayPath(task.title)}</Link>)}
-        </div> : <MachineTasksLink machine={machine} />}
+        {children}
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>;

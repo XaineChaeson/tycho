@@ -12,7 +12,7 @@ import { resolveLogicalAccounts } from '@/lib/logical-accounts';
 import { CompetencePanel } from './competence-panel';
 import { PerformancePanel } from './performance-panel';
 import {
-  DIMENSIONS, DRAWN, RANGES, axisLabel, dayLabel, daysOf, formatDuration, formatTokens, formatUsd, metricOf, niceMax, rangeOf, summarize, tokensOf, usagePath,
+  DIMENSIONS, DRAWN, RANGES, axisLabel, dayLabel, daysOf, formatDuration, formatTokens, formatUsd, keyOf, metricOf, niceMax, rangeOf, summarize, tokensOf, usagePath,
   type Day, type Dimension, type Group, type Metric, type Range,
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
@@ -103,12 +103,15 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
   };
   const { totals } = summary;
   const nothing = totals.units === 0;
-  const noPricedData = metric === 'cost' && totals.list_cost_usd === 0;
+  const pricedGroups = new Set(report.usage
+    .filter(cell => cell.list_cost_usd > 0 || cell.unpriced === 0 || cell.units > cell.unpriced)
+    .map(cell => keyOf(cell, dimension, report.names, aliasToPrimary)));
+  const noPricedData = metric === 'cost' && pricedGroups.size === 0;
   const topTasks = report.top_tasks.filter(task => tokensOf(task) > 0);
   const dimensionLabel = DIMENSIONS.find((each) => each.value === dimension)!.label;
   return (
     <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-5', fetching && 'opacity-70 transition-opacity')}>
-      <Tiles summary={summary} />
+      <Tiles summary={summary} priced={pricedGroups.size > 0} />
       {nothing ? (
         <Empty title={t('acct.usage.emptySpendTitle')}>{t('acct.usage.emptySpendBody')}</Empty>
       ) : (
@@ -135,8 +138,8 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
           </div>
           <div className={cn('grid min-w-0 items-start gap-5', topTasks.length > 0 && '@min-[76rem]/usage:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
             <div className="min-w-0 space-y-2">
-              <GroupTable groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
-              {summary.groups.some((group) => group.unpriced > 0 && group.list_cost_usd > 0) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
+              <GroupTable pricedGroups={pricedGroups} groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
+              {summary.groups.some((group) => group.unpriced > 0 && pricedGroups.has(group.key)) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
               {totals.without_usage > 0 ? <Note className="text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
             </div>
             {topTasks.length > 0 && <TopTasks tasks={topTasks} names={report.names.projects} />}
@@ -147,9 +150,8 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
   );
 }
 
-function Tiles({ summary: { totals } }: { summary: ReturnType<typeof summarize> }) {
+function Tiles({ summary: { totals }, priced }: { summary: ReturnType<typeof summarize>; priced: boolean }) {
   const { t } = useI18n();
-  const priced = totals.list_cost_usd > 0;
   const netTokens = totals.input + totals.output;
   const cacheTokens = totals.cache_read + totals.cache_write;
   const tiles = [
@@ -278,14 +280,14 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
   );
 }
 
-function GroupTable({ groups, dimension, dimensionLabel, colorOf, drawn }: { groups: Group[]; dimension: Dimension; dimensionLabel: string; colorOf: (key: string) => string; drawn: string[] }) {
+function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, drawn }: { groups: Group[]; pricedGroups: ReadonlySet<string>; dimension: Dimension; dimensionLabel: string; colorOf: (key: string) => string; drawn: string[] }) {
   const { t } = useI18n();
   // A group whose rounds reported nothing has no figure, which is not a figure of zero.
-  const none = (group: Group): boolean => tokensOf(group) === 0 && group.unpriced === 0 && group.list_cost_usd === 0;
+  const none = (group: Group): boolean => group.units === group.without_usage && !pricedGroups.has(group.key) && group.unpriced === 0;
   const tokens = (group: Group, value: number): string => (none(group) ? '—' : formatTokens(value));
   const cost = (group: Group): string => {
     if (none(group)) return '—';
-    if (group.list_cost_usd === 0 && group.unpriced > 0) return t('acct.usage.noData');
+    if (!pricedGroups.has(group.key) && group.unpriced > 0) return t('acct.usage.noData');
     return `${formatUsd(group.list_cost_usd)}${group.unpriced > 0 ? '*' : ''}`;
   };
   const head = 'px-3 py-2 text-right text-xs font-medium text-muted-foreground whitespace-nowrap';
@@ -322,7 +324,7 @@ function GroupTable({ groups, dimension, dimensionLabel, colorOf, drawn }: { gro
               <td className={cell}>{tokens(group, group.cache_read)}</td>
               <td className={cell}>{tokens(group, group.cache_write)}</td>
               <td className={cn(cell, 'font-medium')}>{tokens(group, tokensOf(group))}</td>
-              <td className={cn(cell, group.list_cost_usd === 0 && group.unpriced > 0 && 'text-faint')}>{cost(group)}</td>
+              <td className={cn(cell, !pricedGroups.has(group.key) && group.unpriced > 0 && 'text-faint')}>{cost(group)}</td>
               {dimension === 'model' ? null : <td className={cell}>{group.duration_ms ? formatDuration(group.duration_ms) : '—'}</td>}
             </tr>
           ))}
@@ -346,7 +348,7 @@ function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, 
             </span>
             <span className="text-right text-sm tabular-nums">
               {formatTokens(tokensOf(task))}
-              <span className="block text-xs text-faint">{task.list_cost_usd > 0 ? formatUsd(task.list_cost_usd) : task.unpriced > 0 ? t('acct.usage.unpriced') : ''}</span>
+              <span className="block text-xs text-faint">{task.list_cost_usd > 0 || task.unpriced === 0 ? formatUsd(task.list_cost_usd) : t('acct.usage.unpriced')}</span>
             </span>
           </Link>
         ))}

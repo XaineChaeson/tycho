@@ -68,7 +68,7 @@ export function PoolManagement({ pool, refresh }: { pool?: NodePool; refresh(): 
         <form className="grid gap-3" onSubmit={e => { e.preventDefault(); void save(); }}>
           {!pool && <label>{t('w3b.compute.poolId')}<Input required value={id} onChange={e => setId(e.target.value)} /></label>}
           <label>{t('w3b.compute.poolName')}<Input required value={name} onChange={e => setName(e.target.value)} /></label>
-          <label>{t('w3b.compute.poolDescription')}<Input value={description} onChange={e => setDescription(e.target.value)} /></label>
+          <label>{t('w3b.compute.poolDescription')}<textarea rows={3} className="mt-1 block w-full resize-y rounded-md border border-input px-3 py-2" value={description} onChange={e => setDescription(e.target.value)} /></label>
           <label>{t('w3b.compute.maxNodes')}<Input type="number" min={1} value={cap} onChange={e => setCap(e.target.value)} /></label>
           <fieldset className="grid gap-2"><legend>{t('w3b.compute.scope')}</legend>
             <label><input type="radio" checked={allowed === null} onChange={() => setAllowed(null)} /> {t('w3b.compute.allAgents')}</label>

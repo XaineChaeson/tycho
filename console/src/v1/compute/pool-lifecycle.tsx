@@ -191,10 +191,12 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                         </V1Badge>
                       ) : null}
                     </div>
-                    {pool.description ? (
-                      <span className="text-[11px] text-[var(--fg-tertiary)]">{pool.description}</span>
-                    ) : null}
                   </div>
+
+                  {pool.description?.trim() && <details className="text-xs text-[var(--fg-secondary)]">
+                    <summary className="w-fit cursor-pointer">{t('mach.note.label')}</summary>
+                    <p className="mt-1 max-w-prose whitespace-pre-wrap wrap-anywhere leading-relaxed">{pool.description}</p>
+                  </details>}
 
                   {members.length > 0 ? (
                     <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
@@ -210,11 +212,11 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                               <span className="font-medium text-[var(--fg-primary)]">{member.id}</span>
 
                               {isRetained ? (
-                                <V1Badge tone="waiting">{t('v1b3.compute.poolNodeRetained')}</V1Badge>
+                                <V1Badge tone="ended">{t('v1b3.compute.poolNodeRetained')}</V1Badge>
                               ) : isDestroyed ? (
                                 <V1Badge tone="ended">{t('v1b3.compute.poolNodeDestroyed')}</V1Badge>
                               ) : isRetired ? (
-                                <V1Badge tone="waiting">{t('v1b3.compute.poolNodeRetiring')}</V1Badge>
+                                <V1Badge tone="neutral">{t('v1b3.compute.poolNodeRetiring')}</V1Badge>
                               ) : (
                                 <V1Badge tone={member.node.connected ? 'success' : 'ended'}>
                                   {member.node.connected ? t('v1b3.compute.machineOnline') : t('v1b3.compute.machineOfflineNever')}

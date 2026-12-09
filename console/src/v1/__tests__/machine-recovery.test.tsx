@@ -78,7 +78,8 @@ test('a fresh running count blocks removal even with no pending output or task l
     }] };
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: '移除机器' }));
+  await user.click(await screen.findByText('机器管理'));
+  await user.click(screen.getByRole('button', { name: '移除机器' }));
   const confirm = within(screen.getByRole('dialog', { name: /确认移除/ })).getByRole('button', { name: '确认移除' });
   expect(confirm).toBeEnabled();
   active = 2;

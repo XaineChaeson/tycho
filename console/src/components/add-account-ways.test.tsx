@@ -212,15 +212,15 @@ async function machinesPage(handler: (call: Call) => unknown = () => undefined) 
   return p;
 }
 
-async function openMachineSignIn(p: Awaited<ReturnType<typeof machinesPage>>): Promise<void> {
+async function openMachineSignIn(p: Awaited<ReturnType<typeof machinesPage>>, manage = false): Promise<void> {
   const b1 = await waitFor(() => {
     const el = document.querySelector('[data-machine-id="b1"]');
     expect(el).not.toBeNull();
     return el as HTMLElement;
   });
-  const execWrap = b1.querySelector('[data-machine-exec="codex"]') as HTMLElement;
-  expect(execWrap).not.toBeNull();
-  await p.user.click(within(execWrap).getByRole('button', { name: /登录|重新登录/ }));
+  if (manage) await p.user.click(within(b1).getByRole('button', { name: '机器管理' }));
+  const button = within(b1).getByRole('button', { name: /登录.*Codex/ });
+  await p.user.click(button);
 }
 
 test('机器页上的 Codex 单机登录：网址在新标签页打开、用户码完整可复制；登录好后档位存到那台机器上', async () => {
@@ -276,7 +276,7 @@ test('登录完成时表单从那台机器现有的登录读初值：现有档�
     if (call.method === 'PUT' && (call.path.startsWith('/api/machines/') || call.path.startsWith('/api/logins/'))) { saved.push(call); return { machine }; }
     return flow.handle(call);
   });
-  await openMachineSignIn(p);
+  await openMachineSignIn(p, true);
   await p.user.click(within(dialog()).getByRole('button', { name: '开始登录' }));
   flow.move({ state: 'done', signed_in: true });
   const decide = await within(dialog()).findByRole('group', { name: '第 2 个档位' }, { timeout: 3000 });
@@ -348,6 +348,7 @@ test('离线机器上的执行器不开启单机重登流程', async () => {
     expect(el).not.toBeNull();
     return el as HTMLElement;
   });
+  await p.user.click(within(b1).getByRole('button', { name: '机器管理' }));
   await p.user.click(within(b1).getByRole('button', { name: /登录|重新登录/ }));
   expect(dialog()).toHaveTextContent('这台机器没有在线，或没有报告可用的 codex');
   expect(within(dialog()).getByRole('button', { name: '开始登录' })).toBeDisabled();

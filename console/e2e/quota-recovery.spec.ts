@@ -60,14 +60,22 @@ for (const width of [1920, 390]) {
         const response = await route.fetch();
         const data = await response.json();
         const base = data.machines[0];
-        const machines = ['xaineubuntu', 'XaineMBPM5.local', 'kr'].map((id, i) => ({
-          ...base, id, uid: id, pool_id: null, active_runs: i === 1 ? 1 : 0, unfinished_tasks: i === 1 ? [task] : [],
-          node: { ...base.node, connected: true, reported_runs: i === 1 ? 1 : 0, reported_unknown: 0, bounded_output: 1,
+        const machines = ['xaineubuntu', 'XaineMBPM5.local', 'kr', 'office-linux'].map((id, i) => ({
+          ...base, id, uid: id, pool_id: null, managed_routes: {}, active_runs: i === 1 ? 1 : 0, unfinished_tasks: i === 1 ? [task] : [],
+          node: { ...base.node, connected: i !== 3, reported_runs: i === 1 ? 1 : 0, reported_unknown: 0, bounded_output: 1,
             output: { capacity: { limit_bytes: 1024, reserved_bytes: 128, used_bytes: 64, external_bytes: 0, free_bytes: 832, available_runs: 6 }, unknown_sources: i === 2 ? 2 : 0 },
-            executors: { executors: [{ executor: 'codex', installed: true, version: 'codex-cli 0.173.0', logged_in: true }] },
+            executors: { executors: [
+              { executor: 'codex', installed: true, version: 'codex-cli 0.172.0', logged_in: i !== 1 },
+              { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true },
+              { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true },
+              { executor: 'dsh', installed: true, version: 'dsh 0.2.2-rc.5', logged_in: true },
+            ] },
           },
         }));
-        await route.fulfill({ json: { ...data, machines } });
+        const poolMember = { ...machines[0], id: 'gpu-node-01', uid: 'gpu-node-01', pool_id: 'gpu-elastic' };
+        const pools = data.pools.map((pool: { id: string }) => pool.id === 'gpu-elastic'
+          ? { ...pool, online_nodes: 1, total_nodes: 1, description: '模式 1 直连，共享执行器登录目录，每个容器使用独立的工作副本。' } : pool);
+        await route.fulfill({ json: { ...data, pools, machines: [...machines, poolMember] } });
       });
       await page.goto(stage.login);
       await page.locator('#enter button').click();
@@ -82,6 +90,7 @@ for (const width of [1920, 390]) {
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: join(process.env.TYCHO_MACHINE_SHOTS, `${name}-${width}.png`), animations: 'disabled' });
       };
+      await expect(page.locator('[data-pool-compute="gpu-elastic"]')).toBeVisible();
       await capture('machines');
       await expect(page.getByText('恢复待核实状态')).toHaveCount(0);
       for (const row of [idle, busy]) {
@@ -90,10 +99,30 @@ for (const width of [1920, 390]) {
       }
       await expect(unknown.getByText('待传输出有 2 个未知来源')).toBeVisible();
       await expect(unknown.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=kr');
+      for (const version of ['Codex 0.172.0', 'Claude 2.1.332', 'Gemini 1.5.27', 'DSH 0.2.2-rc.5']) {
+        await expect(idle.getByText(version, { exact: true })).toBeVisible();
+      }
+      await expect(idle.getByRole('button', { name: /重新登录/ })).toHaveCount(0);
+      await expect(busy.getByRole('button', { name: /登录订阅/ })).toBeVisible();
+      await expect(page.locator('[data-machine-id="office-linux"]')).toContainText(/离线|已断开/);
+      const pools = page.locator('[data-pool-id="gpu-elastic"]');
+      await expect(pools.getByText('gpu-node-01', { exact: true })).toBeVisible();
+      await expect(pools.getByText(/共享执行器登录目录/)).not.toBeVisible();
+      if (width === 390) {
+        await pools.scrollIntoViewIfNeeded();
+        await capture('pools');
+      }
+      await pools.locator('summary').filter({ hasText: '备注' }).click();
+      await expect(pools.getByText(/共享执行器登录目录/)).toBeVisible();
+      await pools.locator('summary').filter({ hasText: '备注' }).click();
+      await idle.getByText('机器管理').click();
+      await expect(idle.getByRole('button', { name: /重新登录.*Codex/ })).toBeVisible();
       await idle.getByRole('button', { name: /移除机器/ }).click();
       await expect(page.getByRole('dialog').getByText('存在未确认待传输出')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(idle.getByRole('button', { name: /移除机器/ })).toBeFocused();
+      await idle.getByText('机器管理').click();
+      await busy.getByText('机器管理').click();
       await busy.getByRole('button', { name: /移除机器/ }).focus();
       await page.keyboard.press('Enter');
       const reason = page.getByRole('dialog', { name: /移除机器/ });
@@ -102,7 +131,7 @@ for (const width of [1920, 390]) {
       await capture('remove');
       await page.keyboard.press('Escape');
       await expect(busy.getByRole('button', { name: /移除机器/ })).toBeFocused();
-      await idle.locator('summary').first().click();
+      await idle.getByText('机器管理').click();
       await expect(idle.getByText(/输出有界/)).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     } finally {

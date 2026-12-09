@@ -454,12 +454,7 @@ export function ComputeAccountsTab({
                   const win7d = findWindow(acc.usage, '7d');
                   const isMissingCred = acc.centralAccount?.credential === 'missing';
                   const is401 = (!isMissingCred && acc.needsRelogin) || acc.centralAccount?.credential === 'rejected';
-                  const has429Window = Boolean(
-                    acc.resting && acc.restUntil
-                    || (readInfo?.limited && readInfo.retry_at),
-                  );
-                  const has429NoWindow = Boolean(!has429Window && readInfo?.limited && !readInfo.retry_at);
-                  const retryTime = acc.restUntil ?? readInfo?.retry_at ?? null;
+                  const retryTime = readInfo?.limited ? readInfo.retry_at : null;
                   const offline = !acc.onlineMachines.length && !acc.centralAccount;
                   const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance):/.test(w.window));
 
@@ -526,14 +521,18 @@ export function ComputeAccountsTab({
                             </V1Badge>
                           ) : isMissingCred ? (
                             <V1Badge tone="waiting">{t('v1b3.compute.statusMissingCred')}</V1Badge>
-                          ) : has429Window && retryTime ? (
+                          ) : retryTime ? (
                             <V1Badge tone="waiting" className="tabular-nums" title={fullTime(retryTime)}>
                               {t('v1b3.compute.status429Window', { time: formatTime(retryTime) })}
                             </V1Badge>
-                          ) : has429NoWindow ? (
+                          ) : readInfo?.limited ? (
                             <V1Badge tone="neutral">
                               {t('v1b3.compute.status429NoWindow')}
                             </V1Badge>
+                          ) : acc.resting ? (
+                            <V1Badge tone="neutral">{acc.restUntil
+                              ? t('acct.usage.restingUntil', { time: formatTime(acc.restUntil) })
+                              : t('acct.status.resting')}</V1Badge>
                           ) : (
                             <V1Badge tone="neutral">{t('v1b3.compute.statusReady')}</V1Badge>
                           )}

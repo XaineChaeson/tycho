@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
 import type { ExecutorFleetStatus, ExecutorUpdateJobView } from '@shared/executor-updates.ts';
 import { formatTime } from '@shared/time.ts';
 import { messageOf, post, put } from '@/lib/api';
@@ -6,21 +7,27 @@ import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
 import { V1Button } from '../primitives';
 
-export function MachineManagement({ machine, fleet, refresh }: { machine: Machine; fleet: ExecutorFleetStatus | undefined; refresh(): Promise<void> }) {
+export function MachineManagement({ machine, fleet, refresh, children }: { children: ReactNode; machine: Machine; fleet: ExecutorFleetStatus | undefined; refresh(): Promise<void> }) {
   const { t } = useI18n();
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
   const [error, setError] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   const manager = machine.node.service_manager?.services.find(s => s.role === 'node' && s.manager === 'systemd');
   async function run(action: () => Promise<string>) {
     setBusy(true); setError(''); setResult('');
     try { setResult(await action()); await refresh(); } catch (err) { setError(messageOf(err)); }
     finally { setBusy(false); }
   }
-  return <details className="text-xs">
-    <summary className="cursor-pointer">{t('w3b.compute.machineOps')}</summary>
-    <div className="grid gap-3 py-3">
+  return <>
+    <V1Button size="xs" variant="ghost" className="col-start-2 row-start-1" aria-expanded={expanded} aria-controls={panelId}
+      onClick={() => setExpanded(!expanded)}>
+      {t('w3b.compute.machineOps')}<ChevronDown aria-hidden="true" className={expanded ? 'size-3 rotate-180' : 'size-3'} />
+    </V1Button>
+    <div id={panelId} hidden={!expanded} className="col-span-full row-start-3 grid gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] p-3 text-xs">
+      {children}
       <p className="text-[var(--fg-secondary)]">{machine.node.bounded_output === 1
         ? machine.node.output?.capacity
           ? t('v1b3.compute.machineBoundedOk', { runs: machine.node.output.capacity.available_runs })
@@ -50,5 +57,5 @@ export function MachineManagement({ machine, fleet, refresh }: { machine: Machin
       {result && <pre role="status" className="whitespace-pre-wrap wrap-anywhere">{result}</pre>}
       {error && <p role="alert">{error}</p>}
     </div>
-  </details>;
+  </>;
 }

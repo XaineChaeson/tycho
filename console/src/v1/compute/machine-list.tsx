@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { RefreshCw, Server, Shield, Trash2 } from 'lucide-react';
-import { executorAuthState } from '@shared/node-protocol.ts';
+import { MachineExecutors } from './machine-executors';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import { formatTime } from '@shared/time.ts';
 import { MachineSignInSteps } from '@/components/machine-sign-in';
@@ -63,14 +63,14 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
         ) : (
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
             {permanentMachines.map((machine) => {
-              const reportedExecutors = machine.node.executors?.executors ?? [];
+              const executorProps = { machine, logins: accountsPage.account_logins, busy: Boolean(busyKey),
+                onSignIn: (executor: string) => setSignInTarget({ machine, executor }) };
 
               return (
-                <div key={machine.uid} data-machine-id={machine.id} className="flex flex-col gap-2 py-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
+                <div key={machine.uid} data-machine-id={machine.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 py-3 text-xs">
+                  <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
                       <Server className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-medium text-[var(--fg-primary)]">{machine.id}</span>
+                      <span className="font-medium text-[var(--fg-primary)] wrap-anywhere">{machine.id}</span>
                       <V1Badge tone={machine.node.connected ? 'success' : 'ended'}>
                         {machine.node.connected
                           ? t('v1b3.compute.machineOnline')
@@ -81,9 +81,10 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                       <span className="font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
                         {t('v1b3.compute.machineConcurrency', { active: machine.active_runs ?? machine.node.reported_runs ?? 0 })}
                       </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
+                  </div>
+                  <div className="col-span-full row-start-2 empty:hidden"><MachineExecutors {...executorProps} /></div>
+                  <MachineManagement machine={machine} fleet={fleet} refresh={refreshAll}>
+                    <div className="flex flex-wrap items-center gap-2">
                       <V1Button
                         size="xs"
                         variant="ghost"
@@ -107,51 +108,10 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                         <Trash2 className="size-3" aria-hidden="true" />
                       </MachineActionButton>
                     </div>
-                  </div>
-
-                  {checks[machine.id] && <p role="status">{formatTime(checks[machine.id]!.at)} · {checks[machine.id]!.text}</p>}
-                  <MachineManagement machine={machine} fleet={fleet} refresh={refreshAll} />
-                  {/* Executor auth summary strictly via canonical `executorAuthState()` */}
-                  {reportedExecutors.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 pl-5">
-                      {reportedExecutors.map((ex) => {
-                        const auth = executorAuthState(ex);
-                        const offersMachineSignIn = Boolean(
-                          accountsPage.account_logins?.[ex.executor]?.some((o) => o.way === 'machine'),
-                        );
-                        const canSignIn = Boolean(
-                          ex.installed
-                          && ex.unusable === undefined
-                          && offersMachineSignIn,
-                        );
-                        return (
-                          <span
-                            key={ex.executor}
-                            data-machine-exec={ex.executor}
-                            className="inline-flex items-center gap-1"
-                          >
-                            <V1Badge
-                              tone={auth === 'signed_in' ? 'success' : auth === 'signed_out' ? 'waiting' : 'neutral'}
-                            >
-                              {ex.executor}{ex.version ? ` ${ex.version}` : ''}
-                            </V1Badge>
-                            {canSignIn ? (
-                              <V1Button
-                                size="xs"
-                                variant="ghost"
-                                disabled={Boolean(busyKey)}
-                                onClick={() => setSignInTarget({ machine, executor: ex.executor })}
-                              >
-                                {auth === 'signed_in' ? t('mach.exec.reSignIn') : t('mach.pool.signInBtn')}
-                              </V1Button>
-                            ) : null}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-
-                  <MachineOutputNotice machine={machine} />
+                    {checks[machine.id] && <p role="status">{formatTime(checks[machine.id]!.at)} · {checks[machine.id]!.text}</p>}
+                    <MachineExecutors {...executorProps} manage />
+                  </MachineManagement>
+                  <div className="col-span-full empty:hidden"><MachineOutputNotice machine={machine} /></div>
                 </div>
               );
             })}
