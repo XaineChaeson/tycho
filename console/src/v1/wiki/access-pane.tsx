@@ -50,7 +50,7 @@ export function WikiAccessPane({vault,agents,onMutated}: AccessProps) {
                 scope.all ? copy('at.readAll') : scope.read.length ? copy('at.readCount',{count:scope.read.length}) : copy('at.noShared');
               return <button type="button" className="permission-agent" key={agent.id}
                 disabled={saving} aria-pressed={agent.id === active?.id} onClick={() => setSelected(agent.id)}>
-                <ProjectMark name={name} /><span className="min-w-0"><strong>{name}</strong>
+                <ProjectMark name={name} identity={agent.identity} /><span className="min-w-0"><strong>{name}</strong>
                   <span className="permission-meta">{summary}{drafts[agent.id] && <> · {copy('at.dirty')}</>}</span></span>
               </button>;
             })}

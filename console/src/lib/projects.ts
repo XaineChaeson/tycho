@@ -4,6 +4,7 @@
 // A project's list of logins only says which may be used; which one comes first is the
 // tier's global order, so the list has no order of its own (roles-and-tiers.md).
 import { t } from '@shared/i18n.ts';
+import { EMPTY_SIDEBAR_GROUPS, type SidebarGroupsConfig } from '@shared/agent-identity.ts';
 import type { Source } from '@shared/sources.ts';
 import type { LoginMode, Project } from './types.ts';
 
@@ -171,12 +172,16 @@ export const projectCategories = (projects: readonly Pick<Project, 'category' | 
 
 export interface GroupedProjects<T> {
   pinned: T[];
-  groups: { category: string; projects: T[] }[];
+  groups: { category: string; projects: T[]; collapsed: boolean }[];
   uncategorized: T[];
+  allCategories: string[];
   hasOrganization: boolean;
 }
 
-export function groupActiveProjects<T extends Pick<Project, 'archived_at' | 'category' | 'pinned'>>(projects: readonly T[]): GroupedProjects<T> {
+export function groupActiveProjects<T extends Pick<Project, 'archived_at' | 'category' | 'pinned'>>(
+  projects: readonly T[],
+  sidebarGroups: SidebarGroupsConfig = EMPTY_SIDEBAR_GROUPS,
+): GroupedProjects<T> {
   const open = activeProjects(projects);
   const pinned: T[] = [];
   const byCategory = new Map<string, T[]>();
@@ -195,13 +200,32 @@ export function groupActiveProjects<T extends Pick<Project, 'archived_at' | 'cat
       else byCategory.set(cat, [project]);
     }
   }
-  const groups = [...byCategory.entries()]
-    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
-    .map(([category, list]) => ({ category, projects: list }));
+  const collapsedSet = new Set(sidebarGroups.collapsed);
+  const seen = new Set<string>();
+  const orderedCategories: string[] = [];
+  for (const cat of sidebarGroups.order) {
+    const trimmed = normalizedCategory(cat);
+    if (trimmed === null || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    orderedCategories.push(trimmed);
+  }
+  const extraCategories = [...byCategory.keys()]
+    .filter((cat) => !seen.has(cat))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  for (const cat of extraCategories) {
+    seen.add(cat);
+    orderedCategories.push(cat);
+  }
+  const groups = orderedCategories.map((category) => ({
+    category,
+    projects: byCategory.get(category) ?? [],
+    collapsed: collapsedSet.has(category),
+  }));
   return {
     pinned,
     groups,
     uncategorized,
+    allCategories: orderedCategories,
     hasOrganization: pinned.length > 0 || groups.length > 0,
   };
 }

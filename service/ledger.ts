@@ -3,6 +3,7 @@ export { type Receipt, type CompressedSummary, compressUpstreamText, compressRec
 import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type UnknownMarks, unknownMarks, lostBasis } from './run-state.ts';
 export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
 import { createRunQueries, RUN_META_COLUMNS, sqlMarks } from './ledger-run-queries.ts';
+import { createProjectOrganization, projectCategoryOf } from './project-organization.ts';
 import { createInboxReview } from './inbox-review.ts';
 import { createInboxAudit } from './inbox-incidents.ts';
 
@@ -1182,19 +1183,6 @@ function projectNameOf(name: string): string {
   // It becomes a directory name when the dispatcher looks for skills.
   if (/[\\/]|^\.+$/.test(name.trim())) throw new InputError(`项目名不能含路径分隔符：${name}`);
   return name.trim();
-}
-
-const PROJECT_CATEGORY_MAX_CHARS = 40;
-
-function projectCategoryOf(raw: string | null | undefined): string | null {
-  if (raw === null || raw === undefined) return null;
-  const trimmed = raw.trim();
-  if (trimmed === '') return null;
-  if (/[\x00-\x1f\x7f]/.test(trimmed)) throw new InputError('项目分类不能含换行或控制字符');
-  if ([...trimmed].length > PROJECT_CATEGORY_MAX_CHARS) {
-    throw new InputError(`项目分类不能超过 ${PROJECT_CATEGORY_MAX_CHARS} 个字符`);
-  }
-  return trimmed;
 }
 
 // What deleting a project would take, as the ledger reads it (project-sessions, "项目的生命周期"):
@@ -3371,6 +3359,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     );
   }
 
+  const projectOrg = createProjectOrganization(db, write, writeSetting);
+
   function isPaused(): boolean {
     return readSetting('pause.user', false);
   }
@@ -4200,6 +4190,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       if (taskIds.length > 0) db.run(`DELETE FROM task WHERE id IN (${marks(taskIds)})`, ...taskIds);
       db.run('DELETE FROM project_lead WHERE project_id = ?', projectId);
       db.run('DELETE FROM project WHERE id = ?', projectId);
+      projectOrg.removeProjectIdentity(projectId);
       const registry = readSkillRegistry();
       let registryChanged = false;
       const nextRegistry: SkillRegistryMap = {};
@@ -5226,6 +5217,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           pinned,
           sortOrder,
         );
+        projectOrg.ensureSidebarGroupInOrder(category);
         writeChange(db, 'project.create', ctx, {}, { project_id: id });
       });
       // Both databases use authority first, ledger second. A creation whose ledger
@@ -10229,70 +10221,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    setProjectCategory(projectId: string, category: string | null, ctx: Ctx): ProjectRow {
-      return write(() => {
-        const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', projectId);
-        if (!project) throw new InputError(`项目不存在：${projectId}`);
-        const to = projectCategoryOf(category);
-        const prev = project.category ?? null;
-        if (prev === to) return project;
-        db.run('UPDATE project SET category = ? WHERE id = ?', to, projectId);
-        writeChange(db, 'project.category', ctx, {}, { project_id: projectId, from: prev, to });
-        return { ...project, category: to };
-      });
-    },
-
-    setProjectPinned(projectId: string, pinned: boolean, ctx: Ctx): ProjectRow {
-      return write(() => {
-        const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', projectId);
-        if (!project) throw new InputError(`项目不存在：${projectId}`);
-        const next = pinned ? 1 : 0;
-        if ((project.pinned ?? 0) === next) return project;
-        db.run('UPDATE project SET pinned = ? WHERE id = ?', next, projectId);
-        writeChange(db, 'project.pin', ctx, {}, { project_id: projectId, pinned });
-        return { ...project, pinned: next };
-      });
-    },
-
-    renameProjectCategory(from: string, to: string | null, ctx: Ctx): number {
-      return write(() => {
-        const source = projectCategoryOf(from);
-        if (source === null) throw new InputError('要修改的分类名不能为空');
-        const target = projectCategoryOf(to);
-        if (source === target) return 0;
-        const matched = db.all<{ id: string }>('SELECT id FROM project WHERE category = ?', source);
-        if (matched.length === 0) return 0;
-        db.run('UPDATE project SET category = ? WHERE category = ?', target, source);
-        writeChange(db, 'project.category_rename', ctx, {}, { from: source, to: target, count: matched.length });
-        return matched.length;
-      });
-    },
-
-    reorderProjects(projectIds: readonly string[], ctx: Ctx): number {
-      return write(() => {
-        if (projectIds.length === 0) return 0;
-        const seen = new Set<string>();
-        for (const id of projectIds) {
-          if (typeof id !== 'string' || id.trim() === '') throw new InputError('项目排序列表包含无效编号');
-          if (seen.has(id)) throw new InputError(`项目排序列表有重复编号：${id}`);
-          seen.add(id);
-        }
-        const current = db.all<{ id: string }>('SELECT id FROM project ORDER BY sort_order ASC, created_at DESC, rowid DESC').map((r) => r.id);
-        const existing = new Set(current);
-        for (const id of projectIds) {
-          if (!existing.has(id)) throw new InputError(`项目不存在：${id}`);
-        }
-        // Re-slot only the listed IDs among the positions they already occupy, so reordering within
-        // one sidebar bucket (pinned, a category, or uncategorized) never disturbs other buckets.
-        let cursor = 0;
-        const merged = current.map((id) => (seen.has(id) ? projectIds[cursor++]! : id));
-        merged.forEach((id, index) => {
-          db.run('UPDATE project SET sort_order = ? WHERE id = ?', index * 10, id);
-        });
-        writeChange(db, 'project.reorder', ctx, {}, { project_ids: [...projectIds] });
-        return projectIds.length;
-      });
-    },
+    setProjectCategory: projectOrg.setProjectCategory,
+    setProjectPinned: projectOrg.setProjectPinned,
+    renameProjectCategory: projectOrg.renameProjectCategory,
+    reorderProjects: projectOrg.reorderProjects,
+    projectIdentities: projectOrg.projectIdentities,
+    projectIdentity: projectOrg.projectIdentity,
+    setProjectIdentity: projectOrg.setProjectIdentity,
+    sidebarGroups: projectOrg.sidebarGroups,
+    updateSidebarGroups: projectOrg.updateSidebarGroups,
 
     // Whether a project may be deleted, why not, and what would go with it. The console asks
     // the same question before it offers the delete (project-sessions, "项目的生命周期").

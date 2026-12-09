@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUpRight,
   ChevronRight,
+  Palette as PaletteIcon,
   Pause,
   Play,
   Trash2,
@@ -10,7 +11,9 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
+import { DEFAULT_AGENT_COLOR, type AgentIdentity } from '@shared/agent-identity.ts';
 import type { TierId } from '@shared/tiers.ts';
+import { ProjectMark } from '@/components/bits';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { effectiveSlots as effectiveTierSlots, resolveLogicalAccounts } from '@/lib/logical-accounts';
@@ -37,6 +40,7 @@ import { CategoryRename } from './category-rename';
 import { DeleteAgent } from './delete-agent';
 import { MemberSelection } from './member-selection';
 import { GroupBindings } from '../system/group-bindings';
+import { AgentIdentityEditor } from '../sidebar/agent-identity-picker.tsx';
 
 interface SettingsDraft {
   fields?: Partial<ProjectDraft>;
@@ -83,6 +87,9 @@ function AgentSettings({agent}: {agent: Project}) {
 
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [identityOpen, setIdentityOpen] = useState(false);
+  const [identityPreview, setIdentityPreview] = useState<AgentIdentity | null | undefined>(undefined);
+  const shownIdentity = identityOpen && identityPreview !== undefined ? identityPreview : agent.identity;
   const logicalAccounts = useMemo(
     () => (accountsPage ? resolveLogicalAccounts(accountsPage, {projectId:agentId}) : []),
     [accountsPage, agentId],
@@ -222,7 +229,84 @@ function AgentSettings({agent}: {agent: Project}) {
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.agentSettings.basicTitle')}</h2>
               <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.agentSettings.basicDesc')}</p>
             </div>
+          </div>
 
+          <div
+            data-slot="v1-agent-identity-card"
+            className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                data-slot="v1-agent-identity-trigger"
+                aria-expanded={identityOpen}
+                onClick={() => {
+                  setIdentityPreview(undefined);
+                  setIdentityOpen((open) => !open);
+                }}
+                className="group/avatar flex min-w-0 cursor-pointer items-center gap-3 rounded-[var(--radius-v1-sm)] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
+              >
+                <ProjectMark
+                  name={shown.name || agent.name}
+                  identity={shownIdentity}
+                  className="size-10 rounded-[8px] text-sm transition-transform duration-100 group-hover/avatar:scale-[1.03]"
+                />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="truncate text-[13px] font-medium text-[var(--fg-primary)]">
+                    {t('v1.identity.sectionLabel')}
+                  </span>
+                  <span className="text-[11.5px] text-[var(--fg-secondary)]">
+                    {t(`v1.identity.color.${shownIdentity?.color ?? DEFAULT_AGENT_COLOR}`)}
+                  </span>
+                </div>
+              </button>
+              <div className="flex items-center gap-2">
+                {identityOpen ? (
+                  <span
+                    aria-label={t('v1.identity.previewLabel')}
+                    className="inline-flex max-w-[140px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] bg-[var(--surface-chrome)] px-2 py-1 text-[11.5px] text-[var(--fg-secondary)]"
+                  >
+                    <ProjectMark
+                      name={shown.name || agent.name}
+                      identity={shownIdentity}
+                      className="size-[15px] rounded-[3px] text-[9.5px]"
+                    />
+                    <span className="truncate">{shown.name || agent.name}</span>
+                  </span>
+                ) : null}
+                <V1Button
+                  size="xs"
+                  variant="secondary"
+                  aria-expanded={identityOpen}
+                  onClick={() => {
+                    setIdentityPreview(undefined);
+                    setIdentityOpen((open) => !open);
+                  }}
+                >
+                  <PaletteIcon className="size-3.5" aria-hidden="true" />
+                  <span>{identityOpen ? t('v1.identity.closeEditor') : t('v1.identity.editButton')}</span>
+                </V1Button>
+              </div>
+            </div>
+
+            {identityOpen ? (
+              <AgentIdentityEditor
+                inline
+                agentId={agent.id}
+                agentName={shown.name || agent.name}
+                currentIdentity={agent.identity}
+                onPreviewChange={setIdentityPreview}
+                onSaved={() => {
+                  setIdentityPreview(undefined);
+                  setIdentityOpen(false);
+                  setNotice(t('v1.identity.saved'));
+                }}
+                onCancel={() => {
+                  setIdentityPreview(undefined);
+                  setIdentityOpen(false);
+                }}
+              />
+            ) : null}
           </div>
 
           <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">

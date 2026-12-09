@@ -8,14 +8,10 @@ import {
   BookOpen,
   CalendarClock,
   Wrench,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   Inbox,
   Monitor,
   Moon,
-  Pause,
-  Plus,
   Search,
   Settings,
   Sun,
@@ -23,12 +19,13 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigationDrawer } from './use-navigation-drawer';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { bannerNotes, type BannerNote } from '@shared/labels.ts';
+import { EMPTY_SIDEBAR_GROUPS } from '@shared/agent-identity.ts';
 import { useInbox } from './inbox/use-inbox';
 import { taskNeedsOwnerAttention } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
-import { HashLink, ProjectMark } from '@/components/bits';
+import { HashLink } from '@/components/bits';
 import { NewProjectDialog } from '@/components/new-project';
 import { AccountQuotaPopover } from '@/components/account-quota-popover';
 import { ConsoleVersionNotice } from '@/components/console-version-notice';
@@ -38,12 +35,16 @@ import { api, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { groupActiveProjects, archivedProjectIds } from '@/lib/projects';
-import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery } from '@/lib/queries';
+import { approvalsQuery, PAGE, projectsQuery, sidebarProjectsQuery, stateQuery, tasksQuery, type SidebarProject } from '@/lib/queries';
 import { applyTheme, readTheme, saveTheme, syncColorSchemeMeta, type ThemeChoice } from '@/lib/theme';
-import type { ProjectLeadBrief, ServiceState } from '@/lib/types';
+import type { ServiceState } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1MobileNavContext, type V1MobileNavState } from './mobile-nav.tsx';
 import { V1Button, V1ResizeHandle, V1SectionLabel } from './primitives.tsx';
+import { AgentIdentityDialog } from './sidebar/agent-identity-picker.tsx';
+import { SidebarAgentTree } from './sidebar/sidebar-agent-tree.tsx';
+import { DissolveGroupDialog, SidebarGroupNameDialog, type SidebarGroupDialogState } from './sidebar/sidebar-group-dialogs.tsx';
+import { useSidebarOrganization } from './sidebar/use-sidebar-organization.ts';
 
 const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 const SIDEBAR_WIDTH_KEY = 'tycho.v1.sidebarWidth';
@@ -213,7 +214,11 @@ export function V1Shell() {
     setOpen(true);
   }
   const [creatingAgent, setCreatingAgent] = useState(false);
+  const [identityTarget, setIdentityTarget] = useState<SidebarProject | null>(null);
+  const [groupDialog, setGroupDialog] = useState<SidebarGroupDialogState | null>(null);
+  const [dissolveTarget, setDissolveTarget] = useState<{ category: string; count: number } | null>(null);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
+  const sidebarOrg = useSidebarOrganization();
 
   // Keep `:root[data-ui="v1"]` locked before first paint and synchronize the active color scheme.
   useLayoutEffect(() => {
@@ -257,7 +262,9 @@ export function V1Shell() {
   // Live service & badge queries (real APIs only).
   const { data: service } = useQuery(stateQuery);
   const { data: approvals } = useQuery(approvalsQuery);
-  const { data: projects } = useQuery(sidebarProjectsQuery);
+  const { data: sidebarData } = useQuery(sidebarProjectsQuery);
+  const projects = sidebarData?.projects;
+  const sidebarGroups = sidebarData?.sidebar_groups ?? EMPTY_SIDEBAR_GROUPS;
   const peers = useQuery({
     queryKey: [PAGE, 'project-directory'],
     queryFn: ({ signal }) => api<DirectoryView>('/api/project-directory', { signal }),
@@ -276,7 +283,7 @@ export function V1Shell() {
     }
   }, [service?.locale, locale, setLocale]);
 
-  const groups = useMemo(() => groupActiveProjects(projects ?? []), [projects]);
+  const groups = useMemo(() => groupActiveProjects(projects ?? [], sidebarGroups), [projects, sidebarGroups]);
   const archivedIds = useMemo(() => archivedProjectIds(projects ?? []), [projects]);
 
   // Count owner actions using the same task and approval facts as the inbox.
@@ -509,298 +516,43 @@ export function V1Shell() {
         {/* Physical 14% translucent divider between Global Command and Agents */}
         <div role="separator" className="my-3.5 mx-1 border-t border-[var(--border-section)]" />
 
-        {/* Lower zone: Adaptive 1–2 level Personal Agents tree (strictly capped at Agent -> Sub-lead; zero tasks) */}
-        <nav onFocusCapture={() => setBrowsingAgents(true)} onPointerEnter={() => setBrowsingAgents(true)} aria-label={t('v1.shell.sectionProjects')} className="group/agentsec flex min-h-0 flex-col gap-0.5 overflow-y-auto [scrollbar-gutter:stable] [&>*]:shrink-0">
-          <div className="flex h-6 items-center justify-between px-2.5 pb-0.5">
-            <V1SectionLabel>{t('v1.shell.sectionProjects')}</V1SectionLabel>
-            <button
-              type="button"
-              onClick={event => openShellDialog(setCreatingAgent, event.currentTarget)}
-              aria-label={t('v1.shell.newAgent')}
-              title={t('v1.shell.newAgent')}
-              className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-            >
-              <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-          {[
-            { category: t('w2.shell.pinned'), projects: groups.pinned },
-            ...groups.groups,
-            { category: groups.hasOrganization ? t('w2.shell.uncategorized') : '', projects: groups.uncategorized },
-          ].filter(group => group.projects.length).map((group, i) => (
-            <div key={i}>
-              {group.category && <div className="px-2.5 pt-2 pb-1"><V1SectionLabel>{group.category}</V1SectionLabel></div>}
-              {group.projects.map(agent => {
-              const target = smartAgentHref(location.pathname, agent.id);
-              const nonRetiredLeads = (directoryById.get(agent.id)?.leads ?? []).filter(
-                (lead) => lead.state !== 'retired',
-              );
-              const activeLeads = nonRetiredLeads.filter((lead) => lead.state === 'active');
-              const dormantLeads = nonRetiredLeads.filter((lead) => lead.state === 'dormant');
-              const hasSubLeads = nonRetiredLeads.length > 0;
-              const isWithinAgent = activeAgentId === agent.id;
-              const matchedLeadId = isWithinAgent && activeLeadId && nonRetiredLeads.some((l) => l.id === activeLeadId)
-                ? activeLeadId
-                : null;
-              const isParentExactCurrent = isWithinAgent && matchedLeadId === null;
-              const paused = agent.paused_at != null;
-
-              if (!hasSubLeads) {
-                // Direct personal agent (0 sub-leads): crisp single row, zero chevron, zero indentation.
-                return (
-                  <Link
-                    key={agent.id}
-                    to={target}
-                    data-v1-nav-row="agent"
-                    data-agent-tree="flat"
-                    aria-current={isParentExactCurrent ? 'page' : undefined}
-                    onClick={() => setDrawerOpen(false)}
-                    title={agent.name}
-                    className={NAV_ROW}
-                  >
-                    <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
-                    <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
-                      {agent.name}
-                    </span>
-                    {paused ? (
-                      <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
-                    ) : null}
-                    {agent.moving > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
-                      />
-                    ) : null}
-                    {agent.waiting > 0 ? (
-                      <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
-                        {agent.waiting}
-                      </span>
-                    ) : null}
-                  </Link>
-                );
-              }
-
-              const leadStats = (lead: ProjectLeadBrief) => {
-                const key = `${agent.id}::${lead.id}`;
-                const runningTasks = leadActivity.running.get(key) ?? 0;
-                const waitingCount = Math.max(leadActivity.waiting.get(key) ?? 0, lead.open_decisions ?? 0);
-                const runningDisplay = runningTasks > 0
-                  ? runningTasks
-                  : (waitingCount === 0 && (lead.active_tasks ?? 0) > 0 ? lead.active_tasks : 0);
-                const leadPaused = lead.paused_at != null;
-                return { runningDisplay, waitingCount, leadPaused };
-              };
-
-              const hasActiveOrWaitingLead = activeLeads.some((lead) => {
-                const stats = leadStats(lead);
-                return stats.runningDisplay > 0 || stats.waitingCount > 0;
-              });
-              const expanded = Object.hasOwn(expandedOverrides, agent.id)
-                ? Boolean(expandedOverrides[agent.id])
-                : (isWithinAgent || hasActiveOrWaitingLead);
-              const activeIsDormant = matchedLeadId !== null && dormantLeads.some((l) => l.id === matchedLeadId);
-              const showDormant = activeIsDormant || Boolean(dormantOpenByAgent[agent.id]);
-              const sublistId = `v1-agent-leads-${inDrawer ? 'drawer' : 'rail'}-${agent.id}`;
-
-              const renderLeadRow = (lead: ProjectLeadBrief, dormant: boolean) => {
-                const { runningDisplay, waitingCount, leadPaused } = leadStats(lead);
-                const isLeadActive = isWithinAgent && matchedLeadId === lead.id;
-                return (
-                  <li key={lead.id}>
-                    <Link
-                      to={smartLeadHref(location.pathname, agent.id, lead.id)}
-                      data-v1-nav-row="lead"
-                      data-lead-id={lead.id}
-                      data-lead-state={lead.state}
-                      aria-current={isLeadActive ? 'page' : undefined}
-                      onClick={() => setDrawerOpen(false)}
-                      title={lead.name}
-                      className={cn(
-                        'flex h-[26px] min-w-0 items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-[12.5px] leading-5 no-underline transition-[background-color,color] duration-[75ms]',
-                        dormant ? 'text-[var(--fg-tertiary)]' : 'text-[var(--fg-secondary)]',
-                        'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-                        'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
-                      )}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          'size-1.5 flex-none rounded-full',
-                          leadPaused
-                            ? 'bg-[var(--state-waiting)]'
-                            : runningDisplay > 0
-                              ? 'bg-[var(--state-running)]'
-                              : waitingCount > 0
-                                ? 'bg-[var(--state-waiting)]'
-                                : dormant
-                                  ? 'bg-[var(--fg-faint)] opacity-55'
-                                  : 'bg-[var(--fg-faint)]',
-                        )}
-                      />
-                      <span className={cn('min-w-0 flex-1 truncate', leadPaused && 'text-[var(--fg-tertiary)]')}>
-                        {lead.name}
-                      </span>
-                      {leadPaused ? (
-                        <Pause
-                          className="size-2.5 flex-none text-[var(--state-waiting)]"
-                          strokeWidth={1.75}
-                          aria-label={t('v1.shell.leadPausedTitle')}
-                        />
-                      ) : null}
-                      {runningDisplay > 0 ? (
-                        <span
-                          title={t('v1.shell.leadRunningTitle', { count: runningDisplay })}
-                          className="flex-none font-mono text-[10.5px] leading-none font-medium text-[var(--state-running)] tabular-nums"
-                        >
-                          {runningDisplay}
-                        </span>
-                      ) : null}
-                      {waitingCount > 0 ? (
-                        <span
-                          title={t('v1.shell.leadWaitingTitle', { count: waitingCount })}
-                          className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none font-medium text-[var(--state-waiting)] tabular-nums"
-                        >
-                          {waitingCount}
-                        </span>
-                      ) : null}
-                    </Link>
-                  </li>
-                );
-              };
-
-              return (
-                <div
-                  key={agent.id}
-                  data-v1-agent-group={agent.id}
-                  data-agent-tree="nested"
-                  data-expanded={expanded ? 'true' : 'false'}
-                  className="flex flex-col"
-                >
-                  <div
-                    className={cn(
-                      'flex h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
-                      isParentExactCurrent
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--accent)]'
-                        : isWithinAgent
-                          ? 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
-                          : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      data-v1-tree-toggle={agent.id}
-                      aria-expanded={expanded}
-                      aria-controls={sublistId}
-                      aria-label={
-                        expanded
-                          ? t('v1.shell.collapseAgentLeads', { name: agent.name })
-                          : t('v1.shell.expandAgentLeads', { name: agent.name })
-                      }
-                      onClick={() => toggleAgentExpanded(agent.id, expanded)}
-                      className="ml-0.5 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                    >
-                      {expanded ? (
-                        <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <ChevronRight className="size-3" strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                    </button>
-                    <Link
-                      to={target}
-                      data-v1-nav-row="agent"
-                      data-agent-tree="nested"
-                      aria-current={isParentExactCurrent ? 'page' : undefined}
-                      onClick={() => setDrawerOpen(false)}
-                      title={agent.name}
-                      className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2.5 pl-0.5 text-[13px] leading-5 text-inherit no-underline"
-                    >
-                      <ProjectMark name={agent.name} className="size-[15px] rounded-[3px] text-[9.5px]" />
-                      <span className={cn('min-w-0 flex-1 truncate', paused && 'text-[var(--fg-tertiary)]')}>
-                        {agent.name}
-                      </span>
-                      {paused ? (
-                        <Pause className="size-3 flex-none text-[var(--fg-tertiary)]" strokeWidth={1.75} aria-label={t('v1.project.pausedBadge')} />
-                      ) : null}
-                      {!expanded && agent.moving > 0 ? (
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 flex-none rounded-full bg-[var(--state-success)]"
-                        />
-                      ) : null}
-                      {!expanded && agent.waiting > 0 ? (
-                        <span className="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-1 font-mono text-[10.5px] leading-none font-medium text-[var(--state-waiting)] tabular-nums">
-                          {agent.waiting}
-                        </span>
-                      ) : null}
-                    </Link>
-                  </div>
-
-                  {expanded ? (
-                    <ul
-                      id={sublistId}
-                      role="list"
-                      data-slot="v1-agent-subleads"
-                      aria-label={t('v1.shell.subLeadsAria', { name: agent.name })}
-                      className="mt-0.5 mb-1 ml-[12px] flex flex-col gap-0.5 border-l border-[var(--border-subtle)] pl-2.5"
-                    >
-                      {activeLeads.map((lead) => renderLeadRow(lead, false))}
-                      {dormantLeads.length > 0 ? (
-                        <li className="flex flex-col gap-0.5">
-                          <button
-                            type="button"
-                            data-v1-dormant-toggle={agent.id}
-                            aria-expanded={showDormant}
-                            aria-label={t('v1.shell.dormantLeadsToggleAria')}
-                            onClick={() => toggleDormantLeads(agent.id, showDormant)}
-                            className="flex h-[24px] w-full cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-left text-[11px] text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]"
-                          >
-                            {showDormant ? (
-                              <ChevronDown className="size-2.5 flex-none" strokeWidth={1.75} aria-hidden="true" />
-                            ) : (
-                              <ChevronRight className="size-2.5 flex-none" strokeWidth={1.75} aria-hidden="true" />
-                            )}
-                            <span className="tabular-nums">
-                              {t('v1.shell.dormantLeadsCount', { count: dormantLeads.length })}
-                            </span>
-                          </button>
-                          {showDormant ? (
-                            <ul role="list" className="flex flex-col gap-0.5">
-                              {dormantLeads.map((lead) => renderLeadRow(lead, true))}
-                            </ul>
-                          ) : null}
-                        </li>
-                      ) : null}
-                    </ul>
-                  ) : null}
-                </div>
-              );
-              })}
-            </div>
-          ))}
-          {(peers.data?.peers?.length ?? 0) > 0 && <details className="px-2 pt-2">
-            <summary className="cursor-pointer text-xs text-[var(--fg-secondary)]">{t('w3a.chat.peerAgents')}</summary>
-            {peers.data?.peers.map(peer => <section key={peer.service_id} className="mt-2 grid gap-1 text-xs">
-              <a className="font-medium hover:underline" href={peer.origin} target="_blank" rel="noreferrer">
-                {peer.environment} · {t(peer.status === 'online' ? 'common.online' : 'common.offline')}
-              </a>
-              {peer.projects.map(project => <a key={project.id} className="truncate hover:underline" href={new URL('/#/agents/' + encodeURIComponent(project.id) + '/chat', peer.origin).href} target="_blank" rel="noreferrer">{project.name}</a>)}
-            </section>)}
-          </details>}
-          {archivedIds.size > 0 && <details className="px-2 pt-2">
-            <summary className="cursor-pointer text-xs text-[var(--fg-secondary)]">{t('v1.project.archivedBadge')} ({archivedIds.size})</summary>
-            {projects?.filter(agent => archivedIds.has(agent.id)).map(agent => <Link key={agent.id} to={smartAgentHref(location.pathname, agent.id)} className={NAV_ROW} onClick={() => setDrawerOpen(false)}>{agent.name}</Link>)}
-          </details>}
-          {projects && projects.length === 0 ? (
-            <button
-              type="button"
-              onClick={event => openShellDialog(setCreatingAgent, event.currentTarget)}
-              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2.5 text-left text-xs text-[var(--fg-tertiary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-            >
-              <Plus className="size-3.5" aria-hidden="true" />
-              <span>{t('v1.shell.createFirstProject')}</span>
-            </button>
-          ) : null}
-        </nav>
+        {/* Lower zone: Adaptive 1–2 level Personal Agents tree with server-persisted groups & ordering */}
+        <SidebarAgentTree
+          inDrawer={inDrawer}
+          portalContainer={inDrawer ? drawerRef.current : undefined}
+          pathname={location.pathname}
+          projects={projects}
+          grouped={groups}
+          archivedIds={archivedIds}
+          directoryById={directoryById}
+          peers={peers.data}
+          activeAgentId={activeAgentId}
+          activeLeadId={activeLeadId}
+          expandedOverrides={expandedOverrides}
+          dormantOpenByAgent={dormantOpenByAgent}
+          leadActivity={leadActivity}
+          announcement={sidebarOrg.announcement}
+          smartAgentHref={smartAgentHref}
+          smartLeadHref={smartLeadHref}
+          onStartBrowsing={() => setBrowsingAgents(true)}
+          onNavigate={() => setDrawerOpen(false)}
+          onToggleAgentExpanded={toggleAgentExpanded}
+          onToggleDormantLeads={toggleDormantLeads}
+          onOpenNewAgent={(trigger) => openShellDialog(setCreatingAgent, trigger)}
+          onOpenNewGroup={(trigger) => {
+            dialogInvoker.current = trigger instanceof HTMLElement ? trigger : null;
+            setGroupDialog({ kind: 'create' });
+          }}
+          onOpenAssignNewGroup={(agent) => setGroupDialog({ kind: 'create-and-assign', agent })}
+          onOpenRenameGroup={(category) => setGroupDialog({ kind: 'rename', from: category })}
+          onOpenDissolveGroup={(category, count) => setDissolveTarget({ category, count })}
+          onOpenEditIdentity={(agent) => setIdentityTarget(agent)}
+          onPatchAgent={sidebarOrg.patchAgent}
+          onReorderAgentsInBucket={sidebarOrg.reorderAgentsInBucket}
+          onMoveAgentAcrossBuckets={sidebarOrg.moveAgentAcrossBuckets}
+          onToggleGroupCollapsed={sidebarOrg.toggleGroupCollapsed}
+          onReorderGroups={sidebarOrg.reorderGroups}
+        />
       </div>
 
       <nav aria-label={t('w2.shell.manage')} className="flex flex-none flex-col gap-0.5 border-t border-[var(--border-subtle)] px-2 py-2">
@@ -887,7 +639,13 @@ export function V1Shell() {
           onClick={(event) => {
             if (event.target === event.currentTarget) setDrawerOpen(false);
           }}
-          onCancel={event => { if (paletteOpen || creatingAgent) event.preventDefault(); else setDrawerOpen(false); }}
+          onCancel={event => {
+            if (paletteOpen || creatingAgent || identityTarget !== null || groupDialog !== null || dissolveTarget !== null) {
+              event.preventDefault();
+            } else {
+              setDrawerOpen(false);
+            }
+          }}
           onClose={() => setDrawerOpen(false)}
         >
           <div className="h-full w-[min(264px,82vw)] border-r border-[var(--border-strong)] shadow-[var(--shadow-popover)]">
@@ -939,6 +697,25 @@ export function V1Shell() {
             void navigate(`/agents/${encodeURIComponent(created.id)}/chat`);
           }}
         />}
+        <AgentIdentityDialog
+          agent={identityTarget}
+          container={drawerOpen ? drawerRef.current : undefined}
+          onClose={() => setIdentityTarget(null)}
+        />
+        <SidebarGroupNameDialog
+          state={groupDialog}
+          existingCategories={groups.allCategories}
+          container={drawerOpen ? drawerRef.current : undefined}
+          onClose={() => setGroupDialog(null)}
+          onCreateGroup={sidebarOrg.createGroup}
+          onAssignNewGroup={sidebarOrg.assignNewGroup}
+          onRenameGroup={sidebarOrg.renameGroup}
+        />
+        <DissolveGroupDialog
+          target={dissolveTarget}
+          onClose={() => setDissolveTarget(null)}
+          onConfirmDissolve={sidebarOrg.dissolveGroup}
+        />
       </div>
     </V1MobileNavContext>
   );

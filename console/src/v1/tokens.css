@@ -114,6 +114,39 @@
   --series-4: light-dark(#B51D1D, #FF9090);
   --series-5: light-dark(#6B7280, #9CA3AF);
 
+  /* Curated 8-color OKLCH palette for agent identity marks (in-gamut sRGB, >= 6.5:1 light & >= 8.7:1 dark). */
+  --agent-slate-bg: light-dark(oklch(0.942 0.008 258), oklch(0.255 0.014 258));
+  --agent-slate-fg: light-dark(oklch(0.38 0.022 258), oklch(0.84 0.016 258));
+  --agent-slate-swatch: light-dark(oklch(0.50 0.022 258), oklch(0.70 0.020 258));
+
+  --agent-indigo-bg: light-dark(oklch(0.942 0.024 266), oklch(0.265 0.058 266));
+  --agent-indigo-fg: light-dark(oklch(0.43 0.165 266), oklch(0.82 0.084 266));
+  --agent-indigo-swatch: light-dark(oklch(0.51 0.180 266), oklch(0.70 0.140 266));
+
+  --agent-sky-bg: light-dark(oklch(0.945 0.020 238), oklch(0.260 0.044 238));
+  --agent-sky-fg: light-dark(oklch(0.44 0.095 238), oklch(0.83 0.088 238));
+  --agent-sky-swatch: light-dark(oklch(0.55 0.115 238), oklch(0.72 0.115 238));
+
+  --agent-teal-bg: light-dark(oklch(0.948 0.020 190), oklch(0.255 0.036 190));
+  --agent-teal-fg: light-dark(oklch(0.42 0.072 190), oklch(0.83 0.085 190));
+  --agent-teal-swatch: light-dark(oklch(0.53 0.090 190), oklch(0.72 0.105 190));
+
+  --agent-emerald-bg: light-dark(oklch(0.948 0.022 156), oklch(0.255 0.042 156));
+  --agent-emerald-fg: light-dark(oklch(0.41 0.095 156), oklch(0.83 0.100 156));
+  --agent-emerald-swatch: light-dark(oklch(0.53 0.125 156), oklch(0.72 0.130 156));
+
+  --agent-amber-bg: light-dark(oklch(0.954 0.028 78), oklch(0.265 0.040 70));
+  --agent-amber-fg: light-dark(oklch(0.44 0.090 68), oklch(0.85 0.108 78));
+  --agent-amber-swatch: light-dark(oklch(0.60 0.120 72), oklch(0.76 0.130 76));
+
+  --agent-rose-bg: light-dark(oklch(0.945 0.022 10), oklch(0.265 0.056 10));
+  --agent-rose-fg: light-dark(oklch(0.44 0.145 10), oklch(0.83 0.082 10));
+  --agent-rose-swatch: light-dark(oklch(0.55 0.165 10), oklch(0.71 0.145 10));
+
+  --agent-violet-bg: light-dark(oklch(0.945 0.022 296), oklch(0.265 0.054 296));
+  --agent-violet-fg: light-dark(oklch(0.43 0.145 296), oklch(0.83 0.088 296));
+  --agent-violet-swatch: light-dark(oklch(0.53 0.165 296), oklch(0.72 0.135 296));
+
   /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
   --v1-scrollbar-thumb: var(--border-input);
   --v1-scrollbar-track: transparent;
@@ -424,5 +457,75 @@ dialog.v1-drawer-dialog::backdrop {
 @media (prefers-reduced-motion: no-preference) {
   .v1-inspector-enter {
     animation: v1-inspector-in var(--dur-fast) var(--ease-out-expo);
+  }
+}
+
+/* Agent identity avatar badge tones: restrained soft tint + crisp AA+ foreground & hairline border. */
+.project-mark[data-agent-color="slate"] { --mark-bg: var(--agent-slate-bg); --mark-fg: var(--agent-slate-fg); }
+.project-mark[data-agent-color="indigo"] { --mark-bg: var(--agent-indigo-bg); --mark-fg: var(--agent-indigo-fg); }
+.project-mark[data-agent-color="sky"] { --mark-bg: var(--agent-sky-bg); --mark-fg: var(--agent-sky-fg); }
+.project-mark[data-agent-color="teal"] { --mark-bg: var(--agent-teal-bg); --mark-fg: var(--agent-teal-fg); }
+.project-mark[data-agent-color="emerald"] { --mark-bg: var(--agent-emerald-bg); --mark-fg: var(--agent-emerald-fg); }
+.project-mark[data-agent-color="amber"] { --mark-bg: var(--agent-amber-bg); --mark-fg: var(--agent-amber-fg); }
+.project-mark[data-agent-color="rose"] { --mark-bg: var(--agent-rose-bg); --mark-fg: var(--agent-rose-fg); }
+.project-mark[data-agent-color="violet"] { --mark-bg: var(--agent-violet-bg); --mark-fg: var(--agent-violet-fg); }
+
+.project-mark[data-agent-color] {
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--mark-fg) 22%, transparent);
+}
+
+/* Subtle active emphasis strictly on the avatar badge itself when its agent row is active. */
+[aria-current="page"] > .project-mark[data-agent-color] {
+  box-shadow: inset 0 0 0 1.25px color-mix(in oklab, var(--mark-fg) 48%, transparent);
+}
+
+/* Color picker swatch circles (preserve color fidelity in forced-colors as swatch is essential info). */
+.agent-swatch {
+  forced-color-adjust: none;
+}
+.agent-swatch[data-agent-color="slate"] { background: var(--agent-slate-swatch); }
+.agent-swatch[data-agent-color="indigo"] { background: var(--agent-indigo-swatch); }
+.agent-swatch[data-agent-color="sky"] { background: var(--agent-sky-swatch); }
+.agent-swatch[data-agent-color="teal"] { background: var(--agent-teal-swatch); }
+.agent-swatch[data-agent-color="emerald"] { background: var(--agent-emerald-swatch); }
+.agent-swatch[data-agent-color="amber"] { background: var(--agent-amber-swatch); }
+.agent-swatch[data-agent-color="rose"] { background: var(--agent-rose-swatch); }
+.agent-swatch[data-agent-color="violet"] { background: var(--agent-violet-swatch); }
+
+/* Thin indigo drop-target indicator line for sidebar drag-and-drop reordering. */
+.v1-drop-before::before,
+.v1-drop-after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 6px;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 10;
+}
+
+.v1-drop-before::before {
+  top: -1px;
+}
+
+.v1-drop-after::after {
+  bottom: -1px;
+}
+
+.v1-drop-inside {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+@media (forced-colors: active) {
+  .v1-drop-before::before,
+  .v1-drop-after::after {
+    background: Highlight;
+  }
+  .v1-drop-inside {
+    outline: 2px solid Highlight;
   }
 }

@@ -1,4 +1,6 @@
 import type { ProjectLeadBrief, LeadPlacementMode } from '@shared/project-lead.ts';
+import type { AgentIdentity } from '@shared/agent-identity.ts';
+export type { AgentIdentity, SidebarGroupsConfig } from '@shared/agent-identity.ts';
 import type { LoginTelemetry } from '@shared/usage.ts';
 import type { ImChannel, ImGroupTriggerMode, ImGroupBindingView as ImGroupBinding, DiscoveredImGroup } from '@shared/im.ts';
 import type { AttentionOwner, DecisionMode as CanonicalDecisionMode, LeadState as CanonicalLeadState, MachineClass, MachineLifecycle, SummaryDot, TaskBucket, TaskState } from '@shared/task-semantics.ts';
@@ -1101,6 +1103,8 @@ export interface Project {
   home?: ProjectHome | null;
   id: string;
   name: string;
+  // Optional curated visual badge (icon / emoji / 1-2 char abbr + 8-color OKLCH palette).
+  identity?: AgentIdentity | null;
   // Optional single-group category for organizing projects in the sidebar and projects directory.
   category?: string | null;
   // True when pinned to the top of the project list.
