@@ -9,10 +9,12 @@ Select a tag on GitHub Releases. Its assets include the host and node archive, i
 
 Use `tycho version` to read the installed version, then `tycho status` to inspect the running service. Find the matching heading in the changelog for behavior changes. Check its migration and recovery instructions before upgrading.
 
-[Download a stable release](https://github.com/XaineChaeson/tycho/releases/tag/v1.3.0) · [Browse changes by version](https://github.com/XaineChaeson/tycho/blob/v1.3.0/CHANGELOG.md)
+[Download the latest stable release](https://github.com/XaineChaeson/tycho/releases/latest) · [Browse changes by version](https://github.com/XaineChaeson/tycho/blob/main/CHANGELOG.md)
 
-[Tycho v1.3.0 release and checksums](https://github.com/XaineChaeson/tycho/releases/tag/v1.3.0)
+[View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
-In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action. [Trace a run](../../how/trace-run/)
+v1.3.1 delivers reboot-safe node self-healing, verified Linux quota probe cleanup, cross-slot executor preference, project machine approvals, automatic closure of stale config proposals, and a full Console polish (centered dispatch graph and default open filter, dual-column account scheduling and unified inspector, persisted sidebar groups and agent badges, redesigned approval and proposal cards, explicit live thread cockpit and multi-round stream boundaries, and shared 2.5× touch-zoom lightbox). [Trace a run](../../how/trace-run/)
+
+In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
 [Read the original design notes (Chinese)](/tycho/history/) · [Subscribe to the English manual](/tycho/en/feed.xml)
