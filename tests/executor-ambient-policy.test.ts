@@ -74,10 +74,13 @@ function indexOfBlock(argv: readonly string[], block: readonly string[]): number
 // shape the caller needs. Every case below reads its own dump, so the stand-in never has to be
 // more faithful than the switch under test.
 const DUMP = `
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const argv = process.argv.slice(2);
-writeFileSync(process.env.AMBIENT_DUMP, JSON.stringify({ argv, env: { ...process.env } }));
+// A polling reader treats the final name as evidence that the complete JSON is ready.
+const pending = process.env.AMBIENT_DUMP + '.' + process.pid + '.tmp';
+writeFileSync(pending, JSON.stringify({ argv, env: { ...process.env } }));
+renameSync(pending, process.env.AMBIENT_DUMP);
 const mode = process.env.AMBIENT_MODE ?? 'exit';
 if (mode === 'app-server') {
   createInterface({ input: process.stdin }).on('line', (line) => {
