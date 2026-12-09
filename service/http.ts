@@ -1376,7 +1376,7 @@ export function createHttp(options: HttpOptions) {
     const { answers } = await readJson(request);
     if (!Array.isArray(answers)) throw new HttpError(400, '缺少 answers');
     const result = ledger.answerApproval(approvalId, answers, CONSOLE_ACTOR, 'console');
-    if (result.status === 'closed') throw new HttpError(409, '问题已关闭');
+    if (result.status === 'closed') throw new HttpError(409, result.reason ?? '问题已关闭');
     sendJson(response, 200, result);
     kickAfterDecision();
   }

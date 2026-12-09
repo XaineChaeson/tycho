@@ -173,6 +173,33 @@ function talkChild() {
   return { child, spawn, processes, written, ended, stdout, stdin };
 }
 
+for (const platform of ['linux', 'darwin'] as const) {
+  test(`quota talk on ${platform} confirms the group after its last member has been reaped`, async () => {
+    const fake = talkChild();
+    let probes = 0;
+    fake.processes.groupAlive = () => ++probes === 1;
+    const result = shellTalk(['er', 'server'], [{ say: ['one'], answers: () => true }], 5_000, platform, {
+      spawn: fake.spawn, processes: fake.processes, launch: WRAPPED,
+    });
+    fake.stdout.write('quota\n');
+    assert.deepEqual(await result, { answer: 'quota' });
+    assert.equal(probes, 2);
+    assert.deepEqual(fake.ended, [700]);
+  });
+}
+
+test('quota talk keeps cleanup owed when the leader closes and its group survives', async () => {
+  const fake = talkChild();
+  fake.processes.groupAlive = () => true;
+  const result = shellTalk(['er', 'server'], [{ say: ['one'], answers: () => true }], 5_000, 'linux', {
+    spawn: fake.spawn, processes: fake.processes, launch: WRAPPED,
+  });
+  fake.stdout.write('quota\n');
+  fake.child.emit('close', 0);
+  assert.deepEqual(await result, { answer: 'quota', unconfirmed: '无法确认读额度命令的进程树已经结束', owed: 700 });
+  assert.deepEqual(fake.ended, [700]);
+});
+
 test('对话按步走：写第一问、等它的回答、再写下一问；答到最后一问就关标准输入并结束进程树', async () => {
   const fake = talkChild();
   const steps: QuotaStep[] = [{ say: ['one'], answers: (line) => line === 'a1' }, { say: ['two', 'three'], answers: (line) => line === 'a2' }];

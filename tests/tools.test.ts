@@ -574,7 +574,8 @@ test('list_logins reports when a light task will use standard content', async (t
 test('the Router prompt stays crisp and removes deprecated tool references', () => {
   const prompt = readFileSync(new URL('../service/router-prompt.md', import.meta.url), 'utf8');
   assert.match(prompt, /你是 tycho 项目负责人/);
-  assert.match(prompt, /所有编排工具仅作用于本项目/);
+  assert.match(prompt, /调用身份绑定本项目/);
+  assert.match(prompt, /跨项目投递按消息通道授权判定/);
   assert.doesNotMatch(prompt, /set_project_logins|add_machine|remove_machine|create_project|note_decision|list_decisions|list_projects/, '移走和删掉的工具不再出现在提示词里');
 });
 

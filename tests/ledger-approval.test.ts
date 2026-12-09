@@ -33,6 +33,20 @@ test('answer records the sheet, writes an input and requeues the Task', (t) => {
   assert.equal(f.peek(`SELECT 1 FROM outbox WHERE kind = 'approval_answered'`).length, 1);
 });
 
+for (const state of ['done', 'abandoned']) {
+  test(`an open approval cannot change a task in state ${state} even with the matching revision`, (t) => {
+    const f = fixture(t);
+    const { task, approvalId } = ask(f);
+    f.force('UPDATE task SET state = ? WHERE id = ?', state, task.id);
+    const before = f.dump();
+    for (const options of [undefined, { expectedRevision: task.revision }]) {
+      const result = f.ledger.answerApproval(approvalId, ['甲', '发'], 'user', 'console', undefined, options);
+      assert.equal(result.status, 'closed');
+      assert.deepEqual(f.dump(), before);
+    }
+  });
+}
+
 test('of two answers only the first is accepted', (t) => {
   const f = fixture(t);
   const { task, approvalId } = ask(f);

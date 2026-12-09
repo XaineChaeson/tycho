@@ -377,7 +377,7 @@ Runner 在一个事务里：按 §3 的结算校验；写 `exit_code`、`receipt
 
 ## 6. Session Host 与编排工具
 
-- 启动：`claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --settings <tier> --mcp-config <编排工具> --session-id <标记>`，加上 project-sessions.md“总控能读、不能写”里管工具和权限的参数（那里是这些参数和工作目录的唯一出处）。`init` 的工具列表必须恰好是那里的内置工具加编排工具（集合相等、无重复），否则停摆。角色说明是仓库里的固定文本 `service/router-prompt.md`，经 `--append-system-prompt` 传入；它只是说明，约束仍来自工具集合与服务端校验。
+- 启动：`claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --settings <tier> --mcp-config <编排工具> --session-id <标记>`。角色说明 `service/router-prompt.md` 经 `--append-system-prompt` 传入。Host 在 `init` 时核对 Tycho 工具清单，清单不符即停摆。原生权限随适配器、运行用户和机器配置生效。Host 在每次 Tycho 工具调用时校验来源与授权。工作目录和外部来件的启动前分流见[负责人可以直接做什么](project-sessions.md#负责人可以直接做什么)。
 - 启动参数每次拉起进程前现取，所以一次启动用的是那一刻的设置：用哪个 Claude Code（`router.cli`，留空就自动找：和机器找执行器同一处（`node/locate.ts`），先在 PATH 里找 `claude`，再找原生安装器的 `~/.local/bin`，Windows 上再找桌面应用自己装的那一份、多个版本取最新的；填的路径不在了也按这条规则另找一份，自检里写明设置里那条不存在、改用了哪一个）、绑定的账号（`router.account`，它只给登录令牌；留空就是这台电脑已有的登录）、总控的档位（`router.tier`，绑定账号里的一档；留空不传 `--settings`）。档位的内容写进 `<数据目录>/router/` 下这一次的设置文件再交给 `--settings`（没有档位也写一份，只带排除项）：令牌不进这个文件。给总控的环境先去掉继承来的 `CLAUDE_CONFIG_DIR` 和总控标记（不分大小写），再按这次的参数设置：服务自己的环境不是第二个设置登录的地方。Windows 上先找 `claude.exe`；找到的是 npm 的 `claude.cmd` 时改用 node 直接启动它旁边的脚本（Node 不经 shell 启动不了 `.cmd`，经 shell 会弄坏角色说明），不是 npm 的布局就停摆并提示填 `claude.exe` 的路径。
 - 标记有四处：新会话的 `--session-id`、`--mcp-config` 的文件名（续接时命令行只有 `--resume`）、MCP 代理命令行的 `--marker`、总控环境里的 `TYCHO_ROUTER_MARKER`。放进环境是因为进程可以改写自己的命令行，改不了拿到的环境；总控拉起的进程也继承它。
 - 查找和结束总控进程按平台实现（`service/processes.ts`），对外只有两件事：按标记找进程；结束一个进程和它拉起的一切。结束调用返回不证明什么，Session Host 之后总要按标记再找一遍。
@@ -575,7 +575,7 @@ Console：
 - 从互联网来的请求碰不到只该本机用的接口。两个监听共用 `service/http.ts` 的路由表，每个接口一行，只有显式 `outside: true` 才经门牌可达，默认只在对内；令牌接口在类型上不能标成对外。对外请求不进入本机令牌认证，不靠回环对端认本机，带本机令牌也不能获得本机接口。
 - 控制台功能完备（2026-11-06 主人裁定）：主机以后可能在云上，没有本机浏览器。经门牌登录的主人能做控制台里的一切，包括改总控用的程序、门牌、对外地址、企业微信和账号、机器。留在对内监听的是给本机程序用的令牌接口：总控工具转发、生成登录链接、停止服务、实例身份、用令牌问自检；它们不是控制台功能。各接口用各自的令牌（§2），不把敏感设置另划成本机权限。
 - 门牌受信任，负责 HTTPS 和覆盖转发来源。它能看到登录 Cookie，也能伪造来源；本项目不为“门牌被攻破”加机制。对外会话、Secure Cookie 和来源校验按 §9 执行。
-- 总控：只读的内置工具加编排工具（project-sessions.md“总控能读、不能写”）；可以在设置里给它绑一个账号（只换令牌）。
+- 总控：主人和内部事件触发的受信任本机回合按项目授权答复、写项目文件、更新 Wiki 或派发，改代码和改机器交给有回执的线程。外部来件按隔离契约处理。可以在设置里绑定账号。详见[负责人可以直接做什么](project-sessions.md#负责人可以直接做什么)。
 - 密钥不进账本、备份、接口答复、`change` 和日志，文件只有运行服务的用户可读（§2）。
 - Worker 在项目允许的机器上使用执行器原生权限。独立复核通过冻结证据、新会话和作者回避取得异源结论；机器和系统用户决定操作系统层面的访问边界。
 - 推 main 和改生产由 GitLab 保护分支和生产系统权限挡住；Worker 的 Git 身份没有合入 main 的权限。
