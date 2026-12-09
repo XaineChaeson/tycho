@@ -16,7 +16,16 @@ let stage: { url: string; login: string; wave2: { chatId: string }; imageInputLo
 let page: Page;
 const editor = () => page.locator('[data-slot="v1-chat-composer"] textarea');
 const log = () => page.getByRole('log');
-const left = (node: Locator) => node.evaluate(el => el.getBoundingClientRect().left);
+const lefts = async (...nodes: Locator[]): Promise<number[]> => {
+  const handles = await Promise.all(nodes.map(node => node.elementHandle()));
+  try {
+    // Sample every compared element in one synchronous layout pass so an async ResizeObserver
+    // update (e.g. companion rail mount/resize after setViewportSize) cannot split the pair.
+    return await page.evaluate(els => els.map(el => el!.getBoundingClientRect().left), handles);
+  } finally {
+    await Promise.all(handles.map(handle => handle?.dispose()));
+  }
+};
 async function capture(name: string) {
   await page.evaluate(() => document.fonts.ready);
   expect(await page.locator('body').innerText()).not.toMatch(/\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/);
@@ -67,10 +76,14 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   await expect(activity).toContainText('已 0 步');
   await expect(log().getByText('开始做', { exact: true })).toHaveCount(0);
   const widths = [1440, 1920, 390];
-  const resize = (width: number) => page.setViewportSize({ width, height: width === 390 ? 844 : width === 1920 ? 1080 : 900 });
+  const resize = async (width: number) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : width === 1920 ? 1080 : 900 });
+    await expect(page.locator('#chat-companion')).toHaveCount(width === 390 ? 0 : 1);
+  };
   for (const width of widths) {
     await resize(width);
-    expect(await left(activity)).toBeCloseTo(await left(baseline), 0);
+    const [activityLeft, baselineLeft] = await lefts(activity, baseline);
+    expect(activityLeft).toBeCloseTo(baselineLeft, 0);
   }
   host.stdin.write('first-delta\n');
   const draft = log().getByText('开始做', { exact: true });
@@ -82,9 +95,15 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   for (const width of widths) {
     await resize(width);
     await page.emulateMedia({ colorScheme: width === 390 ? 'dark' : 'light' });
-    const x = await left(baseline);
-    for (const child of [draft, activity.getByRole('button', { name: /已 1 步/ }), tool]) expect(await left(child)).toBeCloseTo(x, 0);
-    expect(await left(log().getByText(message, { exact: true }))).toBeGreaterThan(x);
+    const [x, draftLeft, stepLeft, toolLeft, ownerLeft] = await lefts(
+      baseline,
+      draft,
+      activity.getByRole('button', { name: /已 1 步/ }),
+      tool,
+      log().getByText(message, { exact: true }),
+    );
+    for (const childLeft of [draftLeft, stepLeft, toolLeft]) expect(childLeft).toBeCloseTo(x, 0);
+    expect(ownerLeft).toBeGreaterThan(x);
     await tool.scrollIntoViewIfNeeded();
     if (width !== 1920) await capture('assistant-activity-' + width + '.png');
   }
@@ -93,7 +112,8 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   await expect(final).toBeVisible();
   for (const width of widths) {
     await resize(width);
-    expect(await left(final)).toBeCloseTo(await left(baseline), 0);
+    const [finalLeft, baselineLeft] = await lefts(final, baseline);
+    expect(finalLeft).toBeCloseTo(baselineLeft, 0);
   }
   await expect(activity).toHaveCount(0);
 });
