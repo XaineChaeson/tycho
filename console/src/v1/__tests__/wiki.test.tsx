@@ -1,5 +1,5 @@
 // Guards Memory Wiki (`#/v1/wiki` & `#/v1/agents/:id/wiki`) Batch 3 contracts:
-// - Document Reading tab folds deprecated pages at the bottom of the 256px tree, renders
+// - Document Reading tab folds deprecated pages at the bottom of the directory, renders
 //   `已废弃 · 替代` & `已逾期` banners, and hides bare 26-char ULIDs.
 // - Audit Feed tab starts commits collapsed, computes real LCS line-level diff via `line-diff.ts`
 //   on expand, gates `revert` behind native `<dialog>` (Cancel focused first), and exposes one-time Undo.

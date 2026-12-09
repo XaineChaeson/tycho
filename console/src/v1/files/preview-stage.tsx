@@ -1,6 +1,6 @@
 // Center Full-Width Preview Stage (`flex-1`, >= 65% at 1440px, hard min 420px).
 // Top 40px (`h-10`) toolbar aligns flush with the left catalog search bar and right properties
-// header. Markdown/report prose renders in an editorial `max-w-[74ch] mx-auto px-10 py-8` stage.
+// header. Markdown paragraphs retain a reading measure while tables and source use the full pane.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Check,
@@ -713,11 +713,11 @@ export function FilesPreviewStage({
               </div>
             )
           ) : loading ? (
-            <div role="status" className="mx-auto w-full max-w-[74ch] px-10 py-8 text-xs text-[var(--fg-tertiary)]">
+            <div role="status" className="min-w-0 w-full px-4 py-6 @min-[640px]/preview:px-8 text-xs text-[var(--fg-tertiary)]">
               {t('common.loading')}
             </div>
           ) : loadError ? (
-            <div className="mx-auto w-full max-w-[74ch] px-10 py-8">
+            <div className="min-w-0 w-full px-4 py-6 @min-[640px]/preview:px-8">
               <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
                 {loadError}
               </p>
@@ -729,13 +729,13 @@ export function FilesPreviewStage({
               className="min-h-full w-full flex-1 border-0 bg-[var(--surface-subtle)]"
             />
           ) : previewKind === 'markdown' && viewMode === 'rich' && textBody !== null ? (
-            <article className="v1-doc-prose mx-auto w-full max-w-[74ch] px-6 py-7 shell:px-10 shell:py-8">
+            <article className="wide-reading v1-doc-prose min-w-0 w-full px-4 py-6 @min-[640px]/preview:px-8 @min-[640px]/preview:py-8">
               <Markdown text={textBody} projectId={projectId} />
             </article>
           ) : previewKind === 'csv' && viewMode === 'rich' && csvParsed ? (
-            <div className="px-8 py-6">
+            <div className="min-w-0 w-full px-4 py-6 @min-[640px]/preview:px-8">
               {csvParsed.rows.length > 0 ? (
-                <div className="overflow-x-auto border-y border-[var(--border-subtle)]">
+                <div tabIndex={0} role="region" aria-label={displayName} className="overflow-x-auto border-y border-[var(--border-subtle)]">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead className="sticky top-0 bg-[var(--surface-primary)]">
                       <tr className="border-b border-[var(--border-section)]">
@@ -768,7 +768,7 @@ export function FilesPreviewStage({
               )}
             </div>
           ) : previewKind === 'json' && jsonFormatted ? (
-            <div className="mx-auto flex w-full max-w-[92ch] flex-col gap-3 px-8 py-6">
+            <div className="flex min-w-0 w-full flex-col gap-3 px-4 py-6 @min-[640px]/preview:px-8">
               {!expandLargeJson && jsonFormatted.lineCount > LARGE_JSON_LINE_THRESHOLD ? (
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5 text-xs text-[var(--fg-secondary)]">
                   <span>{t('v1.files.largeJsonNotice', { lines: LARGE_JSON_LINE_THRESHOLD })}</span>
@@ -791,7 +791,7 @@ export function FilesPreviewStage({
               </pre>
             </div>
           ) : textBody !== null ? (
-            <div className="mx-auto w-full max-w-[92ch] px-8 py-6">
+            <div className="min-w-0 w-full px-4 py-6 @min-[640px]/preview:px-8">
               <pre
                 className={cn(
                   'rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-5 font-mono text-xs leading-relaxed text-[var(--fg-primary)]',

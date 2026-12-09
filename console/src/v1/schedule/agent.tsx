@@ -91,8 +91,8 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
   }
   const rule=selected?.rule;
   const wake=selected?.wake;
-  return <section aria-label={t('schedule.title')} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-    <div className="mx-auto w-full max-w-[100rem] p-3 sm:p-5">
+  return <section aria-label={t('schedule.title')} className="@container/schedule min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <div className="w-full p-3 sm:p-5">
       {typeof back==='string' && <Link className="mb-2 inline-flex items-center gap-1 text-xs hover:underline" to={'/schedule'+back}>
         <ArrowLeft className="size-3" aria-hidden="true"/>{t('schedule.back')}</Link>}
       <header className="mb-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
@@ -105,8 +105,8 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
         {!editing && <V1Button variant="primary" onClick={create}><Plus className="size-3.5" aria-hidden="true"/>{t('schedule.create')}</V1Button>}
       </header>
       {editing
-        ? <div className="max-w-3xl"><RuleForm key={editing.id ?? 'new'} projectId={projectId} id={editing.id} initial={editing.draft}
-          data={page} busy={busy} error={error} onCancel={cancel} onSave={save}/></div>
+        ? <RuleForm key={editing.id ?? 'new'} projectId={projectId} id={editing.id} initial={editing.draft}
+          data={page} busy={busy} error={error} onCancel={cancel} onSave={save}/>
         : <>
           <DayBand timeline={timeline} onSelect={node=>{
             const hit=items.find(i=>i.id===(node.taskId ?? node.id));
@@ -126,7 +126,7 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
           {error && <p role="alert" className="py-2 text-sm text-[var(--state-failed)]">{error}</p>}
           {focusId && !target && <p role="status" className="py-2 text-sm">{t('schedule.notFound')}</p>}
           {visible.length===0 ? <V1Empty title={t('schedule.empty')}/> :
-            <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(16rem,2fr)_minmax(23rem,3fr)] lg:gap-6">
+            <div className="grid min-w-0 gap-3 @min-[720px]/schedule:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[720px]/schedule:gap-6">
               <div className="min-w-0">
                 <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
                   {visible.map(item=>{
@@ -144,7 +144,7 @@ function Schedule({projectId,page}:{projectId:string;page:TriggersPage}) {
                 </ul>
                 {status==='ended' && ended.length>0 && <V1Button className="mt-2" size="xs" onClick={()=>setRemove(ended)}>{t('proj.trig.clearEndedBtn',{count:ended.length})}</V1Button>}
               </div>
-              {selected && <article className="min-w-0 border-t border-[var(--border-subtle)] py-3" aria-label={t('schedule.ruleDetail')}>
+              {selected && <article className="min-w-0 border-t border-[var(--border-subtle)] py-3 wrap-anywhere [&_p]:max-w-[60rem]" aria-label={t('schedule.ruleDetail')}>
                 <header className="flex flex-wrap items-center gap-2"><h3 className="break-words text-base font-semibold">{selected.name}</h3>
                   <V1Badge tone={selected.status==='active'?'success':'neutral'}>{t('schedule.'+selected.status)}</V1Badge></header>
                 {rule && <>

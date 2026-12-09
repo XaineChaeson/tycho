@@ -71,8 +71,8 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
   }
 
   return (
-    <div data-slot="v1-compute-machines" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+    <div data-slot="v1-compute-machines" className="@container/machines min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
+      <div className="flex w-full min-w-0 flex-col divide-y divide-[var(--border-subtle)] px-4 py-5 sm:px-6 wide:px-8">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -114,7 +114,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
           ) : null}
         </section>
         <MachineJoin accountsPage={accounts.data} actions={actions} unverified={unverified} />
-        {accounts.data && <>
+        {accounts.data && <div className="grid min-w-0 items-start gap-x-8 @min-[70rem]/machines:grid-cols-2">
           <MachineList accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} onIsolation={setIsolationMachine} />
           <PoolLifecycle
             pools={accounts.data.pools ?? []}
@@ -124,7 +124,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
             steadyBlocked={state.status !== 'success' || accounts.status !== 'success' || Boolean(state.data?.dispatch?.degraded || state.data?.dispatch?.recovering)}
             onIsolation={setIsolationMachine}
           />
-        </>}
+        </div>}
         <MachineFleet accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} />
       </div>
       <IsolationTrustDialog

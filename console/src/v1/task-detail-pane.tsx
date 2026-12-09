@@ -125,8 +125,8 @@ export function RunReports({ run, projectId }: { run: Run; projectId?: string })
     enabled: !!ref,
   });
   return run.report_files?.map(file => (
-    <section key={file.ref} className="min-w-0 text-xs">
-      <V1Button size="xs" aria-expanded={ref === file.ref} onClick={() => setRef(ref === file.ref ? null : file.ref)}>
+    <section key={file.ref} className="wide-reading min-w-0 text-xs wrap-anywhere">
+      <V1Button size="xs" className="h-auto min-h-6 max-w-full whitespace-normal break-all text-start" aria-expanded={ref === file.ref} onClick={() => setRef(ref === file.ref ? null : file.ref)}>
         {t('tsk.reportArtifact.viewLabel', { name: humanizeDisplayPath(file.name) })}
       </V1Button>
       {ref === file.ref && (
@@ -398,7 +398,7 @@ function Detail({
         data-slot={dispatch ? "v1-dispatch-inspector" : "v1-work-inspector"}
         aria-label={t(dispatch ? 'v1.dispatch.inspectorDiagSection' : 'v1.work.inspectorTabsAria')}
         style={{ width: sheet ? '100%' : `${width}px` }}
-        className="v1-inspector-enter flex h-full min-h-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
+        className="v1-inspector-enter @container/inspector flex h-full min-h-0 min-w-0 flex-none flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
       >
         {/* Top 40px Inspector Header aligned with Work secondary bar */}
         <header data-slot="v1-inspector-topbar" className="flex h-12 flex-none items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
@@ -476,13 +476,13 @@ function Detail({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             {runs.length > 1 ? (
               <select
                 aria-label={t('v1.work.inspectorRunSelect')}
                 value={activeRun?.id ?? ''}
                 onChange={(event) => setSelectedRunId(event.target.value || null)}
-                className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 font-mono text-[11px] text-[var(--fg-primary)]"
+                className="h-6 min-w-0 max-w-full rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 font-mono text-[11px] text-[var(--fg-primary)]"
               >
                 {runs.map((run, idx) => (
                   <option key={run.id} value={run.id}>
@@ -580,7 +580,7 @@ function Detail({
                   ) : null}
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 @min-[540px]/inspector:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-1">
                     <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1.dispatch.inspectorPrediction')}</span>
                     {diag.prediction ? (
@@ -736,7 +736,7 @@ function Detail({
               {activeRun?.receipt?.summary ? (
                 <section className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-4">
                   <V1SectionLabel>{t('v1.work.inspectorReceiptTitle')}</V1SectionLabel>
-                  <div className="text-xs leading-relaxed text-[var(--fg-primary)]">
+                  <div className="wide-reading min-w-0 text-xs leading-relaxed text-[var(--fg-primary)]">
                     <Markdown text={activeRun.receipt.summary} projectId={task?.project_id ?? undefined} />
                   </div>
                 </section>

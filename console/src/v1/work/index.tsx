@@ -65,28 +65,29 @@ import { useSnoozedTasks } from './snooze.ts';
 type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
-const DEFAULT_INSPECTOR_WIDTH = 480;
+const DEFAULT_INSPECTOR_FLOOR = 480;
 const DIFF_PREFERRED_WIDTH = 760;
 const MIN_INSPECTOR_WIDTH = 360;
 const MAX_INSPECTOR_WIDTH = 780;
 const MAXIMIZED_INSPECTOR_WIDTH = 920;
 const MIN_CENTER_WIDTH = 420;
 
-function readWidth(): number {
+function readWidth(): number | null {
   try {
     const raw = localStorage.getItem(WORK_INSPECTOR_WIDTH_KEY);
-    if (!raw) return DEFAULT_INSPECTOR_WIDTH;
+    if (!raw) return null;
     const n = Number(raw);
-    if (!Number.isFinite(n)) return DEFAULT_INSPECTOR_WIDTH;
+    if (!Number.isFinite(n)) return null;
     return Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.round(n)));
   } catch {
-    return DEFAULT_INSPECTOR_WIDTH;
+    return null;
   }
 }
 
-function writeWidth(w: number): void {
+function writeWidth(w: number | null): void {
   try {
-    localStorage.setItem(WORK_INSPECTOR_WIDTH_KEY, String(w));
+    if (w === null) localStorage.removeItem(WORK_INSPECTOR_WIDTH_KEY);
+    else localStorage.setItem(WORK_INSPECTOR_WIDTH_KEY, String(w));
   } catch {
     // Ignore storage refusal.
   }
@@ -140,7 +141,7 @@ export default function V1AgentWorkPage() {
   const [params, setParams] = useSearchParams();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(1200);
-  const [inspectorWidth, setInspectorWidth] = useState<number>(readWidth);
+  const [savedWidth, setInspectorWidth] = useState(readWidth);
   const [maximized, setMaximized] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const search = params.get('q') ?? '';
@@ -366,6 +367,7 @@ export default function V1AgentWorkPage() {
   })();
 
   const maxAllowedInspector = Math.max(MIN_INSPECTOR_WIDTH, containerWidth - MIN_CENTER_WIDTH);
+  const inspectorWidth = savedWidth ?? Math.min(MAX_INSPECTOR_WIDTH, Math.max(DEFAULT_INSPECTOR_FLOOR, Math.round(containerWidth * 0.42)));
   const desiredWidth = maximized
     ? MAXIMIZED_INSPECTOR_WIDTH
     : inspectorTab === 'diff'
@@ -720,8 +722,8 @@ export default function V1AgentWorkPage() {
             }}
             onReset={() => {
               setMaximized(false);
-              setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
-              writeWidth(DEFAULT_INSPECTOR_WIDTH);
+              setInspectorWidth(null);
+              writeWidth(null);
             }}
           />}
           <TaskDetailPane key={selectedTaskId} sheet={!showInspector}

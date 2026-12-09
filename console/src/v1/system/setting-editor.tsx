@@ -56,7 +56,7 @@ export function SettingEditor({ setting, showKey = false, logins = [], tierForms
     row?.focus();
     row?.scrollIntoView?.({ block: 'center' });
   }, [setting.key]);
-  return <section id={'setting-' + setting.key} tabIndex={-1} aria-label={label} className="grid min-w-0 gap-2 border-b border-border py-3 text-xs focus-visible:outline-2">
+  return <section id={'setting-' + setting.key} tabIndex={-1} aria-label={label} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-border py-3 text-xs wrap-anywhere focus-visible:outline-2 [&_select]:max-w-full">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
       <h3 className="font-medium">{label}</h3>
       <span className="text-muted-foreground">{t('set.row.default', {value: remainingPercent ? `${100 - Number(setting.default)}%` : settingShown(setting, setting.default, logins)})} · {setting.restart ? t('v1b3.system.paramsRestartBadge') : t('w3b.system.immediate')}</span>

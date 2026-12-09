@@ -355,7 +355,7 @@ export function ComputeAccountsTab({
 
   return (
     <div data-slot="v1-compute-accounts" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full flex-col gap-5 px-4 py-4 sm:px-6 wide:px-10">
+      <div className="flex w-full min-w-0 flex-col gap-5 px-4 py-4 sm:px-6 wide:px-8">
         {/* Compact toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">

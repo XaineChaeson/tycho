@@ -1,8 +1,9 @@
-// Global Inbox (`#/v1/inbox`): Master-Detail triage workspace (left queue 340-400px + centered 74ch detail).
+// The triage queue and selected item scroll independently on desktop.
 // Covers Decision cards (default_timeout, attribution, inline answer/override/close, run-lock),
 // Waiting deliveries (artifact previews, accept/rework), Outbox failures (confirm/resend),
 // and conditional Unassigned inbound messages (vanishes at 0, preserves selection on failure).
 import { useQuery } from '@tanstack/react-query';
+import './detail.css';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -416,7 +417,7 @@ export default function V1InboxPage() {
       </header>
 
       {problem && <p className="px-4 py-2 text-xs" role="alert">{t(problem.data ? 'w2.stale' : 'w2.loadError')} · {problem.error?.message} <V1Button size="xs" onClick={() => void Promise.all(sources.filter(q => q.error).map(q => q.refetch()))}>{t('common.retry')}</V1Button></p>}
-      {/* Master-Detail Split: Left Queue (340-400px) + Right Editorial Detail (`max-w-[74ch]`) */}
+      {/* Keep queue navigation independent from detail scrolling. */}
       <div ref={workspace} className="flex min-h-0 min-w-0 flex-1 overflow-clip">
         <aside
           onKeyDown={event => {
@@ -755,7 +756,6 @@ export default function V1InboxPage() {
           }}
         />}
 
-        {/* Right Detail Canvas (`flex-1`, centered `max-w-[74ch]`) */}
         {!compact && <section
           data-slot="v1-inbox-detail"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"

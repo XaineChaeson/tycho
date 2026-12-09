@@ -281,7 +281,7 @@ function DocumentPreviewBody({
         ) : kind === 'pdf' && pdf ? (
           <PdfPreview blob={pdf.blob} name={file.name} />
         ) : kind === 'markdown' && viewMode === 'rich' && text !== null ? (
-          <div className="mx-auto max-w-[780px]">
+          <div className="wide-reading min-w-0 w-full">
             {truncatedChars ? (
               <Note className="mb-3 rounded-lg bg-waiting-soft/50 px-3 py-2 text-xs text-waiting-foreground">
                 {t('proj.preview.truncatedChars')}
@@ -290,14 +290,14 @@ function DocumentPreviewBody({
             <Markdown text={text} projectId={projectId} />
           </div>
         ) : kind === 'csv' && viewMode === 'rich' && csvParsed ? (
-          <div className="grid gap-2.5">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
             {csvParsed.truncated || truncatedChars ? (
               <Note className="rounded-lg bg-muted px-3 py-2 text-xs">
                 {t('proj.preview.csvTruncated', { max: MAX_CSV_ROWS })}
               </Note>
             ) : null}
             {csvParsed.rows.length > 0 ? (
-              <div className="overflow-auto rounded-lg border border-border">
+              <div tabIndex={0} role="region" aria-label={file.name} className="overflow-auto rounded-lg border border-border">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 bg-muted/90 backdrop-blur-xs">
                     <tr className="border-b border-border">
@@ -328,7 +328,7 @@ function DocumentPreviewBody({
             )}
           </div>
         ) : text !== null ? (
-          <div className="grid gap-2.5">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
             {truncatedChars ? (
               <Note className="rounded-lg bg-waiting-soft/50 px-3 py-2 text-xs text-waiting-foreground">
                 {t('proj.preview.truncatedChars')}

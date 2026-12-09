@@ -49,10 +49,14 @@ export function SystemSettingsTab({section}: {section:'settings'|'security'}) {
   return <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 wide:px-8" data-slot="v1-system-settings">
     {error && <p role="alert">{messageOf(error)}</p>}
     {section === 'security' ? <div className="grid items-start gap-x-10 gap-y-8 wide:grid-cols-2">
-      <section className="grid gap-4"><h2 className="font-semibold">{t('w3b.system.admit')}</h2><AdmitForm /></section>
-      <DeviceManager />
-      <PassphraseSetup />
-      <section className="grid gap-1"><h2 className="font-semibold">{t('w3b.system.sessionPolicy')}</h2>{controls}</section>
+      <div className="grid min-w-0 gap-8">
+        <section className="grid gap-4"><h2 className="font-semibold">{t('w3b.system.admit')}</h2><AdmitForm /></section>
+        <PassphraseSetup />
+      </div>
+      <div className="grid min-w-0 gap-8">
+        <DeviceManager />
+        <section className="grid gap-1"><h2 className="font-semibold">{t('w3b.system.sessionPolicy')}</h2>{controls}</section>
+      </div>
     </div> : <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <input aria-label={t('v1b3.system.paramsTitle')} type="search" className="h-9 min-w-0 rounded border px-3" value={query}
@@ -63,7 +67,7 @@ export function SystemSettingsTab({section}: {section:'settings'|'security'}) {
       </div>
       <details open={expanded || Boolean(kw)} onToggle={e => { if (!kw) setExpanded(e.currentTarget.open); }} className="border-y py-3">
         <summary className="cursor-pointer font-medium">{t('v1b3.system.tabSettings')}</summary>
-        {(expanded || kw) && <div className="grid gap-x-10 wide:grid-cols-2">{controls}</div>}
+        {(expanded || kw) && <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,27rem),1fr))] items-start gap-x-8">{controls}</div>}
       </details>
       <V1Button size="sm" disabled={restarting} onClick={async () => {
         setRestarting(true);

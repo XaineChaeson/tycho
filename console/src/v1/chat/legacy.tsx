@@ -42,7 +42,7 @@ export default function LegacyConversation() {
       {project && <Link to={`/agents/${encodeURIComponent(project)}/chat`} className="ml-auto text-xs underline">{t('v1.project.tabChat')}</Link>}
     </header>
     <section className="min-h-0 flex-1 overflow-auto px-4 py-5">
-      <div className="mx-auto grid max-w-3xl gap-4">
+      <div className="grid min-w-0 max-w-[60rem] gap-4">
         <p className="text-xs text-[var(--fg-secondary)]">{t('w3a.chat.legacySegment')}</p>
         {read.isPending && <p role="status">{t('common.loading')}</p>}
         {read.error && <p role="alert">{read.error.message}</p>}

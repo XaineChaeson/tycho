@@ -1,6 +1,4 @@
-// Document Reading tab for Console v1 Wiki:
-// Left 256px tree (active pages grouped cleanly, deprecated pages folded at tree bottom in `<details>`),
-// Right `max-w-[74ch]` centered Markdown/KaTeX/Mermaid reading stage with deprecated & overdue headers.
+// Global and project Wiki readers share the authorized page detail and reading layout.
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -36,12 +34,14 @@ import {
   V1ResizeHandle,
   V1SectionLabel,
 } from '../primitives.tsx';
+import { WikiReadingOutline } from './reading-outline';
 import { groupWikiPages, type WikiTreePage } from './wiki-helpers.ts';
+import './wiki-layout.css';
 
 const TREE_WIDTH_KEY = 'tycho.v1.wikiTreeWidth';
-const DEFAULT_TREE_WIDTH = 256;
+const DEFAULT_TREE_WIDTH = 336;
 const MIN_TREE_WIDTH = 220;
-const MAX_TREE_WIDTH = 340;
+const MAX_TREE_WIDTH = 440;
 
 function readTreeWidth(): number {
   try {
@@ -86,6 +86,7 @@ export function WikiDocsPane({
   const [copyResult, setCopyResult] = useState<{ citation: string; copied: boolean } | null>(null);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const scrollPosition = useRef(0);
+  const body = useRef<HTMLDivElement>(null);
   const directoryScroll = useRef<HTMLDivElement>(null);
 
   function changeDirectory(open: boolean): void {
@@ -161,6 +162,7 @@ export function WikiDocsPane({
   });
 
   const detail = pageDetailQuery.data;
+  const markdown = detail ? stripDuplicateLeadingH1(detail.title, detail.body) : '';
   const roomId = detail && wikiPathRoom(detail.path);
   const roomName = roomId === agentId && roomId ? t('v1b3.wiki.groupCurrentRoom')
     : roomId ? agentNames.get(roomId) ?? t('v1b3.wiki.scopeGlobal') : t('v1b3.wiki.scopeGlobal');
@@ -290,7 +292,7 @@ export function WikiDocsPane({
                       active ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]' : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
                     )}
                   >
-                    <span className="truncate text-xs font-medium">{hit.title}</span>
+                    <span className="line-clamp-2 wrap-anywhere text-xs font-medium">{hit.title}</span>
                     {hit.summary ? (
                       <span className="truncate text-[11px] text-[var(--fg-tertiary)]">{hit.summary}</span>
                     ) : null}
@@ -319,14 +321,14 @@ export function WikiDocsPane({
                         onClick={() => selectFromDirectory(page.page_id)}
                         title={page.title}
                         className={cn(
-                          'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-[12.5px] transition-[background-color,color] duration-[75ms]',
+                          'flex min-h-7 w-full cursor-pointer items-center gap-1.5 py-1 rounded-[var(--radius-v1-sm)] px-2 text-left text-[12.5px] transition-[background-color,color] duration-[75ms]',
                           active
                             ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
                             : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
                         )}
                       >
                         <FileText className="size-3.5 flex-none opacity-65" strokeWidth={1.6} aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{page.title}</span>
+                        <span className="min-w-0 flex-1 line-clamp-2 wrap-anywhere">{page.title}</span>
                         {resident ? (
                           <span className="flex-none rounded-[3px] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--fg-tertiary)]">
                             {t('v1b3.wiki.residentBadge')}
@@ -369,13 +371,13 @@ export function WikiDocsPane({
                           type="button"
                           onClick={() => selectFromDirectory(page.page_id)}
                           className={cn(
-                            'flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-left text-xs transition-[background-color,color] duration-[75ms]',
+                            'flex min-h-7 w-full cursor-pointer items-center gap-1.5 py-1 rounded-[var(--radius-v1-sm)] px-2 text-left text-xs transition-[background-color,color] duration-[75ms]',
                             active
                               ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
                               : 'text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-secondary)]',
                           )}
                         >
-                          <span className="min-w-0 flex-1 truncate line-through">{page.title}</span>
+                          <span className="min-w-0 flex-1 line-clamp-2 wrap-anywhere line-through">{page.title}</span>
                         </button>
                       );
                     })}
@@ -420,7 +422,6 @@ export function WikiDocsPane({
         }}
       /></div>
 
-      {/* Right Editorial Reading Stage (`max-w-[74ch]` centered) */}
       <section
         data-slot="v1-wiki-reader"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"
@@ -434,11 +435,12 @@ export function WikiDocsPane({
             className="my-auto"
           />
         ) : pageDetailQuery.isPending ? (
-          <div role="status" className="mx-auto w-full max-w-[74ch] px-10 py-8 text-xs text-[var(--fg-tertiary)]">
+          <div role="status" className="w-full px-6 shell:px-8 py-8 text-xs text-[var(--fg-tertiary)]">
             {t('common.loading')}
           </div>
         ) : detail ? (
-          <article className="mx-auto flex w-full max-w-[74ch] flex-col gap-5 px-6 py-7 shell:px-10 shell:py-8">
+          <div className="wiki-reader-layout">
+          <article data-slot="wiki-article" className="wide-reading flex min-w-0 flex-col gap-5">
             {/* Deprecated banner (`已废弃 · 替代`) */}
             {detail.status === 'deprecated' ? (
               <div
@@ -485,7 +487,7 @@ export function WikiDocsPane({
             <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-5">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-1">
-                  <h2 className="text-[20px] leading-snug font-semibold tracking-[-0.02em] text-[var(--fg-primary)] text-balance">
+                  <h2 className="wrap-anywhere text-[20px] leading-snug font-semibold tracking-[-0.02em] text-[var(--fg-primary)] text-balance">
                     {detail.title}
                   </h2>
                   <p className="font-mono text-[11.5px] text-[var(--fg-tertiary)] truncate">
@@ -504,49 +506,36 @@ export function WikiDocsPane({
                 <input readOnly value={citation} onFocus={event => event.target.select()} className="w-full rounded border p-1 font-mono" />
               </label>}
 
-              <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--fg-secondary)]">
-                {detail.loading === 'resident' && detail.status === 'active' ? (
-                  <V1Badge tone="success">{t('v1b3.wiki.residentBadge')}</V1Badge>
-                ) : null}
-                {detail.owner ? (
-                  <span>
-                    <span className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.metaOwner')} </span>
-                    {ownerDisplayLabel(detail.owner)}
-                  </span>
-                ) : null}
-                {detail.scope ? (
-                  <span>
-                    <span className="text-[var(--fg-tertiary)]">· {t('v1b3.wiki.metaScope')} </span>
-                    {scopeDisplayLabel(detail.scope)}
-                  </span>
-                ) : null}
-                {detail.review_after ? (
-                  <span className="tabular-nums">
-                    <span className="text-[var(--fg-tertiary)]">· {t('v1b3.wiki.metaReview')} </span>
-                    {detail.review_after}
-                  </span>
-                ) : null}
-                {detail.locked_sections.length > 0 ? (
-                  <V1Badge tone="neutral">
-                    <Lock className="size-2.5" aria-hidden="true" />
-                    <span>{t('v1b3.wiki.metaLocked', { count: detail.locked_sections.length })}</span>
-                  </V1Badge>
-                ) : null}
-              </div>
             </header>
-
             {/* Editorial Markdown / KaTeX / Mermaid body */}
-            <div className="v1-doc-prose">
+            <div ref={body} className="v1-doc-prose min-w-0">
               <Markdown
-                text={stripDuplicateLeadingH1(detail.title, detail.body)}
+                text={markdown}
                 projectId={agentId ?? undefined}
                 wikiLink={resolveWikiLink}
               />
             </div>
-
+          </article>
+          <aside data-slot="wiki-reading-rail" aria-label={t('know.wiki.pageDetails')} className="wiki-reading-rail">
+            <WikiReadingOutline body={body} markdown={markdown} page={detail.page_id} vault={vault.id} />
+            <section>
+              <V1SectionLabel>{t('know.wiki.pageDetails')}</V1SectionLabel>
+              <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs text-[var(--fg-secondary)]">
+                <dt>{t('know.wiki.pageVault')}</dt><dd>{vault.name}</dd>
+                {detail.owner && <><dt>{t('v1b3.wiki.metaOwner')}</dt><dd>{ownerDisplayLabel(detail.owner)}</dd></>}
+                {detail.scope && <><dt>{t('v1b3.wiki.metaScope')}</dt><dd>{scopeDisplayLabel(detail.scope)}</dd></>}
+                {detail.review_after && <><dt>{t('v1b3.wiki.metaReview')}</dt><dd className="tabular-nums">{detail.review_after}</dd></>}
+              </dl>
+              {(detail.loading === 'resident' && detail.status === 'active' || detail.locked_sections.length > 0) &&
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {detail.loading === 'resident' && detail.status === 'active' && <V1Badge tone="success">{t('v1b3.wiki.residentBadge')}</V1Badge>}
+                  {detail.locked_sections.length > 0 && <V1Badge tone="neutral"><Lock className="size-2.5" aria-hidden="true" />
+                    {t('v1b3.wiki.metaLocked', { count: detail.locked_sections.length })}</V1Badge>}
+                </div>}
+            </section>
             {/* Backlinks & Outbound Links */}
             {(detail.backlinks.length > 0 || visibleLinks.length > 0) ? (
-              <footer className="mt-4 flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-5 text-xs">
+              <footer className="flex flex-col gap-4 text-xs">
                 {detail.backlinks.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
                     <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
@@ -597,7 +586,8 @@ export function WikiDocsPane({
                 ) : null}
               </footer>
             ) : null}
-          </article>
+          </aside>
+          </div>
         ) : null}
       </section>
     </div>

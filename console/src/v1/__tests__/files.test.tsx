@@ -1,8 +1,8 @@
 // Guards Agent Three-Pane Files & Artifacts Workbench (`#/v1/agents/:id/files`) contracts:
 // - Consumes `GET /api/projects/:id/file-catalog` with cursor pagination and zero side effects on browse.
 // - Separates ephemeral temporary files from persistent agent library counts.
-// - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown in 74ch
-//   editorial stage, strictly sandboxed HTML ArtifactFrame without `allow-same-origin`, unretrieved
+// - Consecutively selecting 3 files updates `?file=`, renders each preview inline (Markdown,
+//   strictly sandboxed HTML ArtifactFrame without `allow-same-origin`, unretrieved
 //   artifact placeholder), and NEVER occludes the left catalog.
 // - Unretrieved artifacts trigger `POST /api/tasks/:taskId/artifacts` only on explicit click.
 // - Deleting a file requires native `<dialog>` confirmation with initial focus on Cancel.

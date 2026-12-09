@@ -34,7 +34,7 @@ test('a compact task brief separates the current revision from both frozen runs 
       const path = new URL(request.url()).pathname;
       if (/^\/api\/runs\/[^/]+\/snapshot$/.test(path)) snapshots.push(path);
     });
-    for (const width of [1440, 390]) {
+    for (const width of [1440, 1728, 1920, 390]) {
       const before = snapshots.length;
       await page.setViewportSize({ width, height: 844 });
       await page.goto(`/#/agents/${chatId}/work?task=${cardId}`);
@@ -45,6 +45,12 @@ test('a compact task brief separates the current revision from both frozen runs 
       await page.goto(`/#/agents/${historyId}/work?task=${reportId}`);
       const section = page.locator('[data-slot="task-brief"]');
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      if (width >= 1728) {
+        const pane = page.locator('[data-slot="v1-work-inspector"]');
+        const workspace = page.locator('[data-slot="v1-work-page"]');
+        const available = (await workspace.boundingBox())!.width;
+        expect((await pane.boundingBox())!.width).toBeGreaterThan(available * 0.38);
+      }
       const rect = await toggle.boundingBox();
       expect(rect!.height).toBeLessThanOrEqual(32);
       expect(rect!.y).toBeLessThan(550);

@@ -63,7 +63,7 @@ export function InboxUnassignedDetail({
   }
 
   return (
-    <div data-slot="v1-inbox-unassigned-detail" className="mx-auto flex w-full max-w-[74ch] flex-col gap-6 px-6 py-7 shell:px-10">
+    <div data-slot="v1-inbox-unassigned-detail" className="wide-reading inbox-detail-body flex flex-col gap-6">
       <header className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <V1Badge tone="waiting">
@@ -126,7 +126,7 @@ export function InboxUnassignedDetail({
             value={selectedAgentId}
             disabled={busy}
             onChange={(event) => onChooseForMsg(message.id, event.target.value)}
-            className="h-8 min-w-[200px] flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
+            className="h-8 min-w-0 max-w-full flex-[1_1_200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
           >
             <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
             {agents.map((agent) => (
@@ -155,7 +155,7 @@ export function InboxUnassignedDetail({
               value={bulkTarget?.id ?? ''}
               disabled={busy}
               onChange={(event) => onChooseBulk(event.target.value)}
-              className="h-8 min-w-[200px] flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
+              className="h-8 min-w-0 max-w-full flex-[1_1_200px] rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)]"
             >
               <option value="">{t('v1b3.inbox.unassignedSelectPlaceholder')}</option>
               {agents.map((agent) => (

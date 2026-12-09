@@ -151,7 +151,7 @@ export function WikiPatrolPane({
 
   return (
     <div data-slot="v1-wiki-patrol" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
+      <div className="grid w-full min-w-0 items-start gap-6 px-4 py-6 shell:px-8 xl:grid-cols-2 xl:gap-x-10 [&>p]:col-span-full">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -244,7 +244,7 @@ export function WikiPatrolPane({
         </section>
 
         {/* Section 2: Lint report */}
-        <section className="flex flex-col gap-3 py-6">
+        <section className="flex min-w-0 flex-col gap-3">
           <V1SectionLabel>{t('v1b3.wiki.patrolLintTitle')}</V1SectionLabel>
           {lintQuery.isPending ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
@@ -286,7 +286,7 @@ export function WikiPatrolPane({
         </section>
 
         {/* Section 3: Remove registration */}
-        <section className="flex items-center justify-between gap-4 pt-6">
+        <section className="col-span-full flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-6">
           <div className="flex flex-col gap-0.5">
             <span className="text-xs font-medium text-[var(--fg-primary)]">{t('know.wiki.deleteVaultBtn')}</span>
             <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolRemoveDesc')}</span>

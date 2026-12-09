@@ -1,0 +1,48 @@
+.wiki-reader-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  padding: clamp(1rem, 2vw, 2rem);
+}
+.wiki-reading-rail {
+  display: grid;
+  align-content: start;
+  gap: 1.5rem;
+  min-inline-size: 0;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+.wiki-reading-rail dl dt { color: var(--fg-tertiary); }
+.wiki-reading-rail [data-slot="wiki-outline"] { display: none; }
+.wiki-reader-layout :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-block-start: 1rem; }
+.wiki-reader-layout :is(pre, .prose-table) { max-inline-size: 100%; overflow-x: auto; }
+
+@media (min-width: 1440px) {
+  [data-slot="v1-wiki-reader"] { container-type: size; }
+  .wiki-reader-layout {
+    grid-template-columns: minmax(0, 1fr) 15rem;
+    align-items: start;
+  }
+  .wiki-reading-rail {
+    position: sticky;
+    inset-block-start: 2rem;
+    max-block-size: calc(100cqh - 4rem);
+    overflow-y: auto;
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--border-subtle);
+    padding-block: 0 .5rem;
+    padding-inline-start: 1.25rem;
+  }
+  .wiki-reading-rail [data-slot="wiki-outline"] { display: block; }
+}
+@media (max-width: 639px) {
+  [data-wiki-mode="global"] > header {
+    flex-wrap: wrap;
+    block-size: auto;
+    gap: .25rem;
+    padding-block: .25rem;
+  }
+  [data-wiki-mode="global"] > header > div { min-block-size: 2rem; }
+  [data-wiki-mode] > header select { max-inline-size: 45vw; }
+}

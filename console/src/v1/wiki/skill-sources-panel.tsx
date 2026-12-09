@@ -8,7 +8,7 @@ import {
   DEFAULT_SKILL_SOURCE_INTERVAL_MS,
   DEFAULT_SKILL_SOURCE_SUBPATH,
 } from '@shared/skill-sources.ts';
-import { Callout, Dot, Empty, Field, Mono, Problem, Rows, SectionTitle, Time } from '@/components/bits';
+import { Callout, Dot, Empty, Field, Mono, Problem, SectionTitle, Time } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Choice } from '@/components/ui/checkbox';
@@ -329,8 +329,7 @@ export function SkillSourcesPanel() {
           {t('know.skillSources.emptyBody')}
         </Empty>
       ) : (
-        <Rows>
-          <ul className="divide-y divide-border">
+          <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,30rem),1fr))] items-start gap-4">
             {sources.map((source) => {
               const busy = syncingId === source.id || syncingAll;
               const tone = !source.enabled
@@ -341,7 +340,7 @@ export function SkillSourcesPanel() {
                     ? 'success'
                     : 'waiting';
               return (
-                <li key={source.id} aria-label={source.name} className="px-3.5 py-3 text-sm">
+                <li key={source.id} aria-label={source.name} className="min-w-0 rounded-md border border-border px-3.5 py-3 text-sm">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -435,7 +434,6 @@ export function SkillSourcesPanel() {
               );
             })}
           </ul>
-        </Rows>
       )}
 
       {editing ? (

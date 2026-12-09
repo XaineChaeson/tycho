@@ -205,7 +205,7 @@ export function InboxDecisionDetail({
   const writeDisabled = submitting || activeRunLocked;
 
   return (
-    <div data-slot="v1-inbox-decision-detail" className="mx-auto flex w-full max-w-[74ch] flex-col gap-6 px-6 py-7 shell:px-10">
+    <div data-slot="v1-inbox-decision-detail" className="wide-reading inbox-detail-body flex flex-col gap-6">
       {/* Header metadata strip */}
       <header className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-5">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">

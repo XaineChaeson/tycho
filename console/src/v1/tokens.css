@@ -267,6 +267,10 @@ dialog.v1-drawer-dialog::backdrop {
   font-size: 14.5px;
 }
 
+.wide-reading .prose > :is(p, ul, ol, dl, blockquote, h1, h2, h3, h4, h5, h6) {
+  max-inline-size: 60rem;
+}
+
 .v1-doc-prose .prose {
   font-size: 14.5px;
   line-height: 1.78;
