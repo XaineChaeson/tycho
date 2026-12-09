@@ -53,7 +53,7 @@
     "check:arch": "node scripts/check-architecture.ts",
     "docs:gen": "node scripts/gen-docs-reference.ts",
     "docs:check": "node scripts/gen-docs-reference.ts --check && node scripts/check-docs-sync.ts",
-    "docs:site": "node scripts/build-docs-site.ts"
+    "docs:site": "npm --prefix site run build"
   },
   "devDependencies": {
     "@types/node": "26.6.4",

@@ -1,0 +1,26 @@
+---
+title: "Tycho documentation"
+description: "Choose a starting point by the result you need. These guides follow the v1.3.0 console and the same persistent agent from its first message to delivery."
+---
+
+Choose a starting point by the result you need. These guides follow the v1.3.0 console and the same persistent agent from its first message to delivery.
+
+<span id="step-start"></span>
+
+## Try it on your machine
+
+[Run your first thread](../tutorial/first-run/) to install the host, create a project file in chat and collect a machine report. [Set up a personal assistant](../tutorial/personal-assistant/) to keep preferences and reminders.
+
+<span id="step-do"></span>
+
+## Finish a particular task
+
+[Approve a device](../how/remote-access/), [connect a node](../how/connect-machine/), [receive messages](../how/receive-messages/) or [recover from backup](../how/operate-host/#step-restore). To inspect a result, [trace its run](../how/trace-run/).
+
+<span id="step-understand"></span>
+
+## Understand the mechanism
+
+Read [who owns the work](../explain/threads/), [why a machine was chosen](../explain/dispatch/), [what the receipt proves](../explain/evidence/) or [what reaches the next run](../explain/memory/).
+
+[Look up commands, settings and grants](/tycho/en/reference/) · [Open v1.3.0 downloads](/tycho/en/notes/releases/)

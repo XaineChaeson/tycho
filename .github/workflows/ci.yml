@@ -19,6 +19,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  publication:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/docs-preview.yml
+
   server-and-console:
     name: Server & Console (Node 24)
     runs-on: ubuntu-latest
@@ -61,10 +65,6 @@ jobs:
           node scripts/check-oss-hygiene.ts
           npm run docs:check
           node scripts/gen-third-party-notices.ts --check
-
-      - name: Build Pages site and exercise the interactive demo seed
-        if: github.event_name == 'pull_request'
-        run: npm run docs:site
 
       - name: Install Playwright Chromium for E2E live-sync gate
         working-directory: console

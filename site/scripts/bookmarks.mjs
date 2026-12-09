@@ -29,7 +29,4 @@ export function writeBookmarks(dist) {
   for (const { from, to, fragments } of bookmarks.pages) {
     if (from !== to) writePage(dist, from, to, fragments, from === 'index.html');
   }
-  // Old article templates link to their own homepage and sibling demo.
-  writePage(dist, 'legacy/index.html', 'index.html', {});
-  writePage(dist, 'legacy/demo/index.html', 'demo/index.html', {});
 }

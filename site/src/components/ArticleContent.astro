@@ -1,0 +1,16 @@
+---
+import MarkdownContent from '@astrojs/starlight/components/MarkdownContent.astro';
+---
+<MarkdownContent><slot /></MarkdownContent>
+<script>
+  // Wide command lines and reference tables remain readable with a keyboard at any viewport size.
+  const sizes = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      if (target instanceof HTMLElement) target.tabIndex = target.scrollWidth > target.clientWidth ? 0 : -1;
+    }
+  });
+  for (const block of document.querySelectorAll('.sl-markdown-content pre, .sl-markdown-content table')) sizes.observe(block);
+</script>
+<style is:global>
+  .sl-markdown-content :is(pre,table):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+</style>

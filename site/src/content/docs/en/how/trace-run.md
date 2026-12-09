@@ -1,0 +1,30 @@
+---
+title: "Trace a run from graph to receipt"
+description: "Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file."
+---
+
+Start with one task title in Dispatch or in an agent’s Threads tab. Use the same title to move between relationships, time and the delivered file.
+
+<span id="step-graph"></span>
+
+## Follow the edges
+
+Choose the dispatch graph, then select the build task. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
+
+<span id="step-timeline"></span>
+
+## Compare wait and execution
+
+Switch to the swimlane timeline. A colored bracket spans a branch from its first to its last event. Solid bars mark actual runs; a gap can contain waiting. Compare two rows at the same horizontal position to see overlap. Select a run segment to open that specific attempt.
+
+<span id="step-report"></span>
+
+## Verify and share the selected run
+
+Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
+
+[Understand review evidence](/tycho/en/explain/evidence/) · [Find the next wake-up](/tycho/en/how/schedule/)
+
+![The highlighted build task and its review edge.](/tycho/screens/v1.3/en/dispatch.webp)
+
+![Branch brackets and individual runs share a time scale.](/tycho/screens/v1.3/en/swimlanes.webp)

@@ -1,16 +1,24 @@
-name: Docs preview
+name: Build and verify documentation
 
 on:
-  pull_request:
-    branches: [main]
+  workflow_call:
+    inputs:
+      for_pages:
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      benchmark:
+        type: boolean
+        default: false
+        description: Measure cold and warm publications on three independent runners
 
 permissions:
   contents: read
 
 jobs:
-  preview:
-    name: Bilingual publication slice
+  publication:
+    name: Bilingual Pages publication
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,14 +29,30 @@ jobs:
           cache-dependency-path: |
             site/package-lock.json
             console/package-lock.json
-      - run: npm ci --prefix site
-      - run: npm ci --prefix console
-      - run: npm --prefix site run build
-      - run: npx --no-install playwright install --with-deps chromium
-        working-directory: site
-      - run: npm --prefix site run check
-      - uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/publish-docs
         with:
-          name: tycho-docs-preview
-          path: site/dist/
-          retention-days: 7
+          for_pages: ${{ inputs.for_pages || false }}
+
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.benchmark
+    strategy:
+      matrix:
+        sample: [1, 2, 3]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cold publication
+        uses: ./.github/actions/publish-docs
+        env:
+          npm_config_cache: ${{ runner.temp }}/publication-npm
+        with:
+          preview_name: benchmark-${{ matrix.sample }}-cold
+      - name: Warm publication
+        uses: ./.github/actions/publish-docs
+        env:
+          npm_config_cache: ${{ runner.temp }}/publication-npm
+        with:
+          preview_name: benchmark-${{ matrix.sample }}-warm

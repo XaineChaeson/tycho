@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, globSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, globSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildLegacyArticles } from '../../scripts/build-docs-site.ts';
+import { publishHistory } from './history.mjs';
+import { writePublicFiles } from './public-files.mjs';
 import { writeBookmarks } from './bookmarks.mjs';
 import { generateReference } from './reference.mjs';
 import { checkTranslations } from './contracts.mjs';
@@ -27,15 +28,11 @@ try {
   stage('astro + pagefind', () => execFileSync(process.execPath,
     [join(site, 'node_modules/astro/bin/astro.mjs'), 'build'], { cwd: site, stdio: 'inherit',
       env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' } }));
-  stage('legacy articles + bookmarks', () => {
+  await publishHistory(dist);
+  stage('bookmarks', () => {
     cpSync(join(site, '../assets/tycho-logo.svg'), join(dist, 'tycho-logo.svg'));
-    const legacy = join(dist, 'legacy');
-    buildLegacyArticles(legacy);
     writeBookmarks(dist);
-    mkdirSync(join(dist, 'notes'), { recursive: true });
-    cpSync(join(legacy, 'notes/feed.xml'), join(dist, 'notes/feed.xml'));
-    cpSync(join(legacy, 'search-index.json'), join(dist, 'search-index.json'));
-    cpSync(join(legacy, 'assets'), join(dist, 'assets'), { recursive: true });
+    writePublicFiles(site, dist);
   });
   stage('isolated ledger + relative Console', () => execFileSync(process.execPath,
     [join(site, 'scripts/demo.mjs'), join(dist, 'demo')], { cwd: site, env, stdio: 'inherit' }));

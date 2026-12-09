@@ -56,13 +56,9 @@
 
 ## 软件与文档同一 PR 交付
 
-影响用户操作或契约时，同一 PR 更新 `README.md`、`README.zh-CN.md` 和对应文档站入口，运行 `npm run docs:check`。PR CI 另构建 Pages，并对真实临时账本运行演示种子。
+影响用户操作或契约时，同一 PR 更新两份根 README 和 `site/src/content/docs/{zh,en}/` 的对应页面。控制台改教程、操作指南、机制解释或双语首页；控制面改指南、解释或参考；安装部署改上手、远程接入、运维或 CLI。源码参考的共用生成器可同时更新两语。路由同步 `docs/design/console.md`，部署入口同步 `docs/deploy.md`，界面配图从隔离的发行版控制台拍摄。
 
-| 改动面 | 文档站和维护入口 |
-| --- | --- |
-| 控制台 UI、视觉、导航 | 改对应的架构、运维、快速上手、账号指南、客户端页或站点首页；路由和导航同步 `docs/design/console.md`，界面图随真实页面更新。 |
-| 控制面、执行器模型、档位、复核、MCP | 改相关 `docs/guide/` 指南或配置与 CLI 参考；默认值同步双语 README，四个 Wiki 工具名和 grants 同步知识指南的表。 |
-| 安装、部署、升级、自启 | 改快速上手、远程接入、运维或 CLI 参考；部署入口变化同步 `docs/deploy.md`。 |
+运行 `DOCS_PR_BASE=origin/main npm run docs:check`。站点与控制台各用自己的锁文件；`npm run docs:site` 生成 `site/dist/`，`npm --prefix site run check` 经真实子路径核验。同一工作流将已验成品交给 PR 预览或 Pages 发布。旧书签清单在 `site/legacy-bookmarks.json`，运行包按原白名单打包。
 
 路径门禁和本地复现方法见 [站点维护说明](CONTRIBUTING.md)。历史证据标明版本并限在明确的历史段落，当前操作说明须可用。
 

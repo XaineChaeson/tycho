@@ -1,2 +1,6 @@
 .astro/
-/src/content/docs/*/reference/
+/src/content/docs/*/reference/cli.md
+/src/content/docs/*/reference/settings.md
+/src/content/docs/*/reference/settings/
+/src/content/docs/*/reference/mcp.md
+/src/content/docs/*/reference/wiki.md

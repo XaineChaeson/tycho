@@ -16,3 +16,9 @@
 .sl-markdown-content :is(h2,h3,h4) { scroll-margin-top: 5rem; }
 .sl-markdown-content :is(p,li) { text-wrap: pretty; }
 .sl-markdown-content a { text-underline-offset: .17em; }
+
+nav.sidebar a[aria-current="page"] {
+  color: var(--fg-primary);
+  background-color: var(--accent-soft);
+  box-shadow: inset .1875rem 0 var(--accent);
+}

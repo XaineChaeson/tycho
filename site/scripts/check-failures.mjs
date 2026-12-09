@@ -9,8 +9,8 @@ const site = resolve(import.meta.dirname, '..');
 const copy = mkdtempSync(join(tmpdir(), 'tycho-docs-faults-'));
 const cases = [
   { name: 'missing translation', path: 'en/tutorial/first-run/index.html', expected: 'Missing page en/tutorial/first-run/' },
-  { name: 'broken bookmark', path: 'legacy/docs/settings.html', edit: s => s.replace('id="备份"', 'id="moved"'),
-    expected: 'Missing fragment legacy/docs/settings.html#备份' },
+  { name: 'broken bookmark', path: 'zh/how/operate-host/index.html', edit: s => s.replace('id="step-restore"', 'id="moved"'),
+    expected: 'Missing fragment zh/how/operate-host/#step-restore' },
   { name: 'changed grant', path: 'en/reference/wiki/index.html', edit: s => s.replace(/(>write_wiki<[^\n]+\n[^\n]+>)write(<\/code>)/, '$1read$2'),
     expected: 'Wiki tool name or grant differs' },
   { name: 'unknown action claims success', path: 'demo/demo-engine.js', edit: s => s.replace(

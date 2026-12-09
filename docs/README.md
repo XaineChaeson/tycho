@@ -1,15 +1,8 @@
-# Tycho 文档中心
+# Tycho 文档源码索引
 
-- 想在自己电脑 90 秒跑通 → [5 分钟快速上手](guide/quickstart.md)
-- 想部署在公网云服务器 24×7 串联多台电脑与手机 → [部署拓扑与公网云服务器](guide/remote-access.md)
+[中文使用文档](https://xainechaeson.github.io/tycho/zh/docs/) · [English manual](https://xainechaeson.github.io/tycho/en/docs/) · [在本地复现出版链](../site/preview.md)
 
-[在线文档站](https://xainechaeson.github.io/tycho/docs/) 随主线发布。任务默认 `standard`，例行工作可选 `light`；用 `/` 选技能，`@` 引用上下文。对代码或报告开启独立复核时，用 `review_focus` 指定重点。[退役 Role 的架构反思](notes/2026-12-03-role-retirement.md)记录了单机工作交回原生 Harness 的依据，以及哪些决定仍须由控制面核实。
-
-在控制台打开「定时」可查看跨智能体的下次触发时间。进入「智能体 → 定时」可编辑规则、核对未来三次触发或立即唤醒预约任务。
-
-在命令面板中搜索 `dispatch.presets` 可直接编辑派发预设。机器接入与额度核对见[账号池、档位与执行机器](guide/accounts-and-nodes.md)。
-
-打开「系统」可查异常、放行设备或配置免打扰。手机使用页内分区选择器。日常助手的常驻说明在智能体设置的「职责与偏好」里维护。
+站点正文在 `site/src/content/docs/`。本目录保存架构设计、维护指南、生成参考和有日期的历史资料。
 
 ## 使用指南
 

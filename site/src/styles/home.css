@@ -115,3 +115,25 @@ h2 { font-size: clamp(1.4rem, 2vw, 2.2rem); letter-spacing: -.035em; line-height
 @media (forced-colors: active) {
   .agent-node, .actions .primary { border: 1px solid ButtonText; }
 }
+.product-tour { margin-block-end: clamp(2.8rem, 6vw, 6rem); }
+.product-heading, .product-shot figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.product-heading { margin-block-end: 1rem; }
+.product-heading a { color: var(--accent); padding-block: .65rem; font-weight: 620; }
+.product-heading a:hover, .nav-items a:hover { text-decoration: underline; text-underline-offset: .22em; }
+.product-shot { padding: clamp(.6rem, 1.75vw, 1.65rem); background: var(--surface-subtle); border: 1px solid var(--border-section); border-radius: .85rem; }
+.product-shot picture { display: block; }
+.product-shot img { display: block; width: 100%; height: auto; border: 1px solid var(--border-section); border-radius: .38rem; }
+.product-shot figcaption { padding: .9rem .18rem 0; color: var(--fg-secondary); line-height: 1.45; font-size: .89rem; }
+.product-shot figcaption > :last-child { white-space: nowrap; }
+.mobile-caption { display: none; }
+.reading a:nth-child(odd) { margin-inline-end: 1.5rem; padding-inline-start: 0; border-inline-start: 0; }
+.reading a:nth-child(n+3) { border-block-start: 1px solid var(--border-section); }
+@media (max-width: 42rem) {
+  .product-heading { align-items: center; }
+  .product-heading a { font-size: .85rem; }
+  .product-shot picture { width: min(100%, 22rem); margin-inline: auto; }
+  .desktop-caption { display: none; }
+  .mobile-caption { display: inline; }
+  .reading a:nth-child(n) { margin-inline: 0; padding-inline-start: 0; }
+  .nav-items a, .theme:not([hidden]) { min-height: 2.75rem; display: inline-flex; align-items: center; }
+}

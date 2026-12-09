@@ -1,89 +1,34 @@
 name: Docs Pages
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-    paths:
-      - 'package.json'
-      - 'desktop/src-tauri/tauri.conf.json'
-      - 'console/package*.json'
-      - 'shared/**'
-      - 'AGENTS.md'
-      - 'docs/**'
-      - 'console/src/**'
-      - 'console/index.html'
-      - 'console/public/**'
-      - 'console/vite.config.ts'
-      - 'service/settings.ts'
-      - 'cli/main.ts'
-      - 'node/cli.ts'
-      - 'scripts/build-docs-site.ts'
-      - 'scripts/gen-demo-bundle.ts'
-      - 'scripts/gen-docs-reference.ts'
-      - 'scripts/check-docs-sync.ts'
-      - 'assets/tycho-logo*'
-      - 'README.md'
-      - 'README.zh-CN.md'
-      - 'SECURITY.md'
-      - 'CONTRIBUTING.md'
-      - 'CHANGELOG.md'
-      - '.github/workflows/docs-pages.yml'
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install console dependencies
-        run: npm --prefix console ci
-
-      - name: Build relative-path Console SPA for interactive Demo
-        shell: bash
-        env:
-          TYCHO_CONSOLE_BASE: './'
-        run: |
-          VER="$(node -e "const m=/^## \[(\d+\.\d+\.\d+)\]/m.exec(require('fs').readFileSync('CHANGELOG.md','utf8')); console.log(m?m[1]:'');")"
-          TYCHO_RELEASE_VERSION="$VER" npm --prefix console run build
-
-      - name: Verify generated docs have zero drift
-        run: npm run docs:check
-
-      - name: Build static website, interactive demo, and docs
-        run: node scripts/build-docs-site.ts
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs-site
-
+    uses: ./.github/workflows/docs-preview.yml
+    with:
+      for_pages: true
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy the verified Pages artifact
         id: deployment
         uses: actions/deploy-pages@v4

@@ -1,0 +1,30 @@
+---
+title: "How memory reaches a run"
+description: "A Wiki page records what the project learned. A skill describes a repeatable procedure. Inspect the context of a specific recipient to see what it received."
+---
+
+A Wiki page records what the project learned. A skill describes a repeatable procedure. Inspect the context of a specific recipient to see what it received.
+
+<span id="step-git"></span>
+
+## Pages have a revision
+
+The host stores Markdown in a Git Wiki. A citation names the vault, page and commit. The lead can read a cited version later even after edits. Project prefixes determine resident context and writing ownership. External inbound turns receive a narrower read scope.
+
+<span id="step-inspect"></span>
+
+## Inspect context for one recipient
+
+In the agent’s Memory tab choose the project lead, a domain lead or a Worker on a machine. Inspect resident page text, available on-demand references, skill delivery and the assembled prompt. Use the selected run’s snapshot to answer a historical question.
+
+<span id="step-skills"></span>
+
+## Check where a skill is available
+
+Enabled global skills can be projected into a machine’s native skill directory within machine scope. A same-named machine skill takes precedence. Project-only skills travel with an authorized run. A received mirror and a confirmed native entry are reported separately.
+
+[Grant a directory and inspect a commit](/tycho/en/how/share-knowledge/) · [Wiki grants](/tycho/en/reference/wiki/)
+
+![Startup context for the selected recipient.](/tycho/screens/v1.3/en/context.webp)
+
+The assembled prompt preserves the host’s original text, including native Chinese instructions. The surrounding inspector identifies the recipient and material in your console language.
