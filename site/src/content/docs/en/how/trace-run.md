@@ -9,7 +9,7 @@ Start with one task title in Dispatch or in an agent’s Threads tab. Use the sa
 
 ## Follow the edges
 
-Choose the dispatch graph, then select the build task. By default the graph focuses on active work and the last 48 hours; clear the window in Filters or expand ended threads at the bottom of the List view to inspect older history. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
+Choose the dispatch graph, then select the build task. Each root and multi-child parent stays vertically centered across its subtree with symmetrical upward and downward branches, and shorter graphs center within the canvas. By default the graph focuses on active work and the last 48 hours; clear the window in Filters or expand ended threads at the bottom of the List view to inspect older history. When a parent has 8 or more subtasks, click its collapsed batch card to expand or fold the group in place. Follow its parent and review edges. A review edge exists when the ledger binds a review to a source task. Look at the highlighted neighbors to tell which artifact the reviewer received.
 
 <span id="step-timeline"></span>
 

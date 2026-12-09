@@ -7,5 +7,6 @@
   "graph.batchExpandHint": "Click to expand all {count}",
   "graph.batchRunning": "{count} running",
   "graph.batchDone": "{count} done",
-  "graph.batchOther": "{count} other"
+  "graph.batchOther": "{count} other",
+  "graph.ownerTasks": "{count} tasks"
 }

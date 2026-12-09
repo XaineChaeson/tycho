@@ -1,8 +1,9 @@
-// Production-density geometric gates G9-G12 for Wave 2A Dispatch Graph, 48h Window, Swimlanes, and List:
+// Production-density geometric gates G9-G12 for Wave 2A Dispatch Graph, Classic Vertical Centering, 48h Window, Swimlanes, and List:
 // - G9: Zero card-card overlap, scrollHeight <= clientHeight + 1 (including minimumFontSize=20),
 //       2560px card width <= 320px & text blank ratio <= 0.35, 0 SVG edge samples crossing any non-endpoint card.
-// - G10: Parent-child vertical alignment with zero drift, 16-subtask parent collapsed by default & expandable,
-//        zero list row overlap.
+// - G10: Root (`主智能体`) & every multi-child parent (including expanded 16-subtask batch) strictly vertically centered
+//        across their subtree span with bidirectional UP/DOWN fan-out, short-graph canvas centered on both axes,
+//        tall-graph zero top-card clipping, 1:1 parent-child zero drift, zero list row overlap.
 // - G11: Default dispatch open shows 0 cold history tasks older than 48h, zero floating Load More on graph/swimlanes,
 //        Load More lives inside scrollable list footer (`data-slot="v1-list-footer"`).
 // - G12: Clicking Load More appends page 2 without reordering already-rendered prefix rows or jumping.
@@ -398,7 +399,14 @@ async function assertZeroBareUlids(page: Page, label: string) {
 
 async function assertGraphGeometryG9G10(
   page: Page,
-  options: { width: number; checkBlankRatio?: boolean; expectColumns?: boolean; label: string },
+  options: {
+    width: number;
+    checkBlankRatio?: boolean;
+    expectColumns?: boolean;
+    expectVerticalCanvasCenter?: boolean;
+    minCardCount?: number;
+    label: string;
+  },
 ) {
   const graph = page.locator('[data-slot="dispatch-graph"]');
   await expect(graph).toBeVisible();
@@ -411,7 +419,10 @@ async function assertGraphGeometryG9G10(
     await expect.poll(async () => graph.locator('svg.graph-edges path[data-edge-kind]').count()).toBeGreaterThan(0);
   }
 
-  const metrics = await graph.evaluate((root, checkBlankRatio) => {
+  const metrics = await graph.evaluate((root, { checkBlankRatio, expectVerticalCanvasCenter }) => {
+    const rootRect = root.getBoundingClientRect();
+    const canvas = root.querySelector<HTMLElement>('.graph-canvas');
+    const canvasRect = canvas?.getBoundingClientRect() ?? null;
     const cards = [...root.querySelectorAll<HTMLElement>('[data-node-id]')].map((el) => {
       const r = el.getBoundingClientRect();
       const style = getComputedStyle(el);
@@ -433,9 +444,11 @@ async function assertGraphGeometryG9G10(
 
       return {
         id: el.dataset.nodeId!,
+        kind: el.dataset.nodeKind ?? 'task',
         parentId: el.dataset.parentId ?? null,
         isTaskCard,
         isBatch: el.classList.contains('graph-batch'),
+        alignSelf: style.alignSelf,
         depth: Number(el.dataset.depth ?? 0),
         rowStart: Number(el.dataset.rowStart ?? 0),
         rowSpan: Number(el.dataset.rowSpan ?? 1),
@@ -449,7 +462,7 @@ async function assertGraphGeometryG9G10(
         scrollHeight: el.scrollHeight,
         clientHeight: el.clientHeight,
         blankRatio,
-        title: el.querySelector('.graph-node-title')?.textContent?.trim() ?? '',
+        title: el.querySelector('.graph-node-title, .graph-owner-title')?.textContent?.trim() ?? '',
       };
     });
 
@@ -483,6 +496,7 @@ async function assertGraphGeometryG9G10(
     // G9-4: SVG edge sampling — 0 sample points may fall inside any non-endpoint card rect.
     const svg = root.querySelector<SVGSVGElement>('svg.graph-edges');
     const edgeCrossings: string[] = [];
+    const directTargetsByFrom = new Map<string, Set<string>>();
     let sampledEdgeCount = 0;
     if (svg) {
       const svgRect = svg.getBoundingClientRect();
@@ -491,6 +505,11 @@ async function assertGraphGeometryG9G10(
       for (const path of paths) {
         const fromId = path.dataset.edgeFrom ?? '';
         const toId = path.dataset.edgeTo ?? '';
+        if (fromId && toId) {
+          const set = directTargetsByFrom.get(fromId) ?? new Set<string>();
+          set.add(toId);
+          directTargetsByFrom.set(fromId, set);
+        }
         const total = path.getTotalLength();
         if (total <= 0) continue;
         const samples = 44;
@@ -509,8 +528,12 @@ async function assertGraphGeometryG9G10(
       }
     }
 
-    // G10-1: Parent-child vertical alignment (columns layout only).
+    // G10-1 & G10-2: Root (`主智能体`) & multi-child parent strict vertical centering + bidirectional UP/DOWN fan-out.
     const alignmentViolations: string[] = [];
+    const centeringViolations: string[] = [];
+    let centeredMultiParentCount = 0;
+    let ownerCentered = false;
+    const canvasCenterViolations: string[] = [];
     if (root.dataset.layout === 'columns') {
       const byId = new Map(cards.map((c) => [c.id, c]));
       const childrenByParent = new Map<string, typeof cards>();
@@ -536,6 +559,76 @@ async function assertGraphGeometryG9G10(
           }
         }
       }
+
+      // Every spanning node (root owner + every multi-child parent, including expanded 16-subtask batch) must be vertically centered!
+      for (const p of cards) {
+        if (p.rowSpan <= 1) continue;
+        if (p.alignSelf !== 'center') {
+          centeringViolations.push(`${p.kind} ${p.id} (rowSpan=${p.rowSpan}) alignSelf=${p.alignSelf}, expected center`);
+        }
+        const spanEnd = p.rowStart + p.rowSpan - 1;
+        const spannedDescendants = cards.filter(
+          (c) => c.depth > p.depth && c.rowStart >= p.rowStart && (c.rowStart + c.rowSpan - 1) <= spanEnd,
+        );
+        if (spannedDescendants.length > 0) {
+          const spanTop = Math.min(...spannedDescendants.map((c) => c.top));
+          const spanBottom = Math.max(...spannedDescendants.map((c) => c.bottom));
+          const expectedMidY = (spanTop + spanBottom) / 2;
+          const drift = Math.abs(p.cy - expectedMidY);
+          if (drift > 2.5) {
+            centeringViolations.push(
+              `${p.kind} ${p.id} (rowSpan=${p.rowSpan}) cy=${p.cy.toFixed(1)} drifted ${drift.toFixed(1)}px from subtree mid=${expectedMidY.toFixed(1)}`,
+            );
+          } else {
+            centeredMultiParentCount += 1;
+            if (p.kind === 'owner') ownerCentered = true;
+          }
+        }
+        // Verify genuine bidirectional UP + DOWN fan-out across immediate next-column children.
+        const directKids = [...(directTargetsByFrom.get(p.id) ?? [])]
+          .map((id) => byId.get(id))
+          .filter((c): c is NonNullable<typeof c> => c !== undefined && c.depth === p.depth + 1);
+        if (directKids.length >= 2) {
+          const minKidCy = Math.min(...directKids.map((k) => k.cy));
+          const maxKidCy = Math.max(...directKids.map((k) => k.cy));
+          if (!(minKidCy < p.cy - 1 && maxKidCy > p.cy + 1)) {
+            centeringViolations.push(
+              `${p.kind} ${p.id} did not fan symmetrically up & down: p.cy=${p.cy.toFixed(1)}, kids=[${minKidCy.toFixed(1)}, ${maxKidCy.toFixed(1)}]`,
+            );
+          }
+        }
+      }
+
+      // G10-3: Short-graph canvas vertical + horizontal centering vs tall-graph top-start no clipping.
+      if (canvasRect) {
+        if (expectVerticalCanvasCenter) {
+          if (root.scrollHeight > root.clientHeight + 2) {
+            canvasCenterViolations.push(`short graph overflowed vertically: scrollHeight=${root.scrollHeight} > clientHeight=${root.clientHeight}`);
+          }
+          const containerMidY = (rootRect.top + rootRect.bottom) / 2;
+          const canvasMidY = (canvasRect.top + canvasRect.bottom) / 2;
+          const driftY = Math.abs(canvasMidY - containerMidY);
+          if (driftY > 2.5) {
+            canvasCenterViolations.push(`short graph canvas not vertically centered: canvasMidY=${canvasMidY.toFixed(1)} vs containerMidY=${containerMidY.toFixed(1)}`);
+          }
+          const topMargin = canvasRect.top - rootRect.top;
+          const bottomMargin = rootRect.bottom - canvasRect.bottom;
+          if (topMargin < 40 || bottomMargin < 40) {
+            canvasCenterViolations.push(`short graph lacks symmetric vertical breathing room: top=${topMargin.toFixed(1)}, bottom=${bottomMargin.toFixed(1)}`);
+          }
+          const containerMidX = (rootRect.left + rootRect.right) / 2;
+          const canvasMidX = (canvasRect.left + canvasRect.right) / 2;
+          const driftX = Math.abs(canvasMidX - containerMidX);
+          if (driftX > 2.5) {
+            canvasCenterViolations.push(`short graph canvas not horizontally centered: canvasMidX=${canvasMidX.toFixed(1)} vs containerMidX=${containerMidX.toFixed(1)}`);
+          }
+        } else if (root.scrollHeight > root.clientHeight + 2 && root.scrollTop === 0) {
+          const minCardTop = Math.min(...cards.map((c) => c.top));
+          if (minCardTop < rootRect.top - 0.5) {
+            canvasCenterViolations.push(`tall graph clipped top card at scrollTop=0: minCardTop=${minCardTop.toFixed(1)} < containerTop=${rootRect.top.toFixed(1)}`);
+          }
+        }
+      }
     }
 
     return {
@@ -547,10 +640,14 @@ async function assertGraphGeometryG9G10(
       sampledEdgeCount,
       edgeCrossings,
       alignmentViolations,
+      centeringViolations,
+      centeredMultiParentCount,
+      ownerCentered,
+      canvasCenterViolations,
     };
-  }, Boolean(options.checkBlankRatio));
+  }, { checkBlankRatio: Boolean(options.checkBlankRatio), expectVerticalCanvasCenter: Boolean(options.expectVerticalCanvasCenter) });
 
-  expect(metrics.cardCount, `${options.label}: 应渲染真实任务卡片`).toBeGreaterThan(10);
+  expect(metrics.cardCount, `${options.label}: 应渲染真实任务卡片`).toBeGreaterThanOrEqual(options.minCardCount ?? 10);
   expect(metrics.overlaps, `${options.label} G9: 卡片严禁相交`).toEqual([]);
   expect(metrics.overflowCards, `${options.label} G9: 每卡 scrollHeight <= clientHeight + 1`).toEqual([]);
   if (options.expectColumns) {
@@ -558,6 +655,10 @@ async function assertGraphGeometryG9G10(
     expect(metrics.sampledEdgeCount, `${options.label} G9: 应绘制实测正交连线`).toBeGreaterThan(0);
     expect(metrics.edgeCrossings, `${options.label} G9: 0 采样点落入非端点卡片内`).toEqual([]);
     expect(metrics.alignmentViolations, `${options.label} G10: 父子严格对齐零漂移`).toEqual([]);
+    expect(metrics.centeringViolations, `${options.label} G10: 根节点与多子父节点必须严格纵向居中并上下对称扇出`).toEqual([]);
+    expect(metrics.ownerCentered, `${options.label} G10: 主智能体根节点必须跨越子树严格纵向居中`).toBe(true);
+    expect(metrics.centeredMultiParentCount, `${options.label} G10: 应至少验证根节点与多子父节点纵向居中`).toBeGreaterThanOrEqual(2);
+    expect(metrics.canvasCenterViolations, `${options.label} G10: 短图画布纵横居中、长图顶部零裁切`).toEqual([]);
   }
   if (options.checkBlankRatio) {
     expect(metrics.blankViolations, `${options.label} G9: 2560px 卡片空白比 <= 0.35`).toEqual([]);
@@ -595,11 +696,11 @@ test.afterAll(async () => {
   }
 });
 
-test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发图几何、48h 冷历史隔离与批次折叠展开', async ({ browser }) => {
+test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发图纵向居中、48h 冷历史隔离与批次折叠展开', async ({ browser }) => {
   const cases: { width: number; height: number; scheme: 'light' | 'dark'; shot?: string; checkExpand?: boolean; checkSwimlanes?: boolean }[] = [
-    { width: 2560, height: 1440, scheme: 'light', shot: '2560-dispatch-graph-after.png' },
-    { width: 1920, height: 1080, scheme: 'light', shot: '1920-dispatch-graph-after.png', checkExpand: true, checkSwimlanes: true },
-    { width: 1920, height: 1080, scheme: 'dark', shot: '1920-dark-dispatch-after.png' },
+    { width: 2560, height: 1440, scheme: 'light', shot: '2560-dispatch-classic-centered.png' },
+    { width: 1920, height: 1080, scheme: 'light', shot: '1920-dispatch-classic-centered.png', checkExpand: true, checkSwimlanes: true },
+    { width: 1920, height: 1080, scheme: 'dark', shot: '1920-dark-dispatch-classic-centered.png' },
     { width: 1440, height: 900, scheme: 'light' },
     { width: 1440, height: 900, scheme: 'dark' },
     { width: 390, height: 844, scheme: 'light', shot: '390-dispatch-after.png' },
@@ -644,11 +745,20 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
       await assertZeroBareUlids(page, `${c.width}x${c.height} ${c.scheme} graph`);
 
       if (c.shot) {
+        if (c.width >= 560) {
+          // Center the symmetric root hub in the viewport for visual inspection of upward+downward fan-out.
+          await graph.locator('[data-node-kind="owner"]').first().evaluate((el) => {
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+          });
+        }
         await captureShot(page, c.shot);
+        if (c.width >= 560) {
+          await graph.evaluate((el) => { el.scrollTop = 0; });
+        }
       }
 
       if (c.checkExpand) {
-        // Click batch node to expand all 16 subtasks in place and re-verify G9 zero-overlap + zero-crossing!
+        // Click batch node to expand all 16 subtasks in place and re-verify G9 zero-overlap + G10 parent vertical centering!
         await batchToggle.click();
         await expect(batchToggle).toHaveAttribute('aria-expanded', 'true');
         await expect(graph.getByText(/PR #201/)).toBeVisible();
@@ -658,6 +768,11 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
           expectColumns: true,
           label: `${c.width}x${c.height} expanded-batch`,
         });
+        // Specifically assert that the expanded 16-item batch parent (`rowSpan=16`) is vertically centered (not pinned to start)!
+        const expandedBatchParent = graph.locator(`[data-node-id="${stage.batchParentId}"]`);
+        await expect(expandedBatchParent).toHaveAttribute('data-row-span', '16');
+        const expandedAlign = await expandedBatchParent.evaluate((el) => getComputedStyle(el).alignSelf);
+        expect(expandedAlign).toBe('center');
         await captureShot(page, '1920-dispatch-expanded-batch-after.png');
         // Collapse back cleanly.
         await batchToggle.click();
@@ -726,10 +841,46 @@ test('G9: 2560×1440 minimumFontSize=20 极端大字号下派发图零溢出、�
       label: '2560x1440 minimumFontSize=20',
     });
     await assertZeroBareUlids(page, '2560 minimumFontSize=20');
-    await captureShot(page, '2560-dispatch-minfont20-after.png');
+    await graph.locator('[data-node-kind="owner"]').first().evaluate((el) => {
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+    });
+    await captureShot(page, '2560-dispatch-minfont20-centered.png');
     await context.close();
   } finally {
     await edge.close();
+  }
+});
+
+test('G10: 1920×1080 少任务短图画布纵向+横向居中与多级父子对称扇出', async ({ browser }) => {
+  const page = await browser.newPage({
+    storageState: signedIn,
+    viewport: { width: 1920, height: 1080 },
+    colorScheme: 'light',
+    reducedMotion: 'reduce',
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
+
+  try {
+    // Filter to the 2 multi-child cross-column review groups (1 owner + 2 parents + 6 subtasks + 2 reviews = 11 cards, 6 rows)
+    // so total graph height sits comfortably below the 1080px viewport and proves both vertical & horizontal canvas centering.
+    await page.goto(`${stage.url}/#/dispatch?view=graph&q=${encodeURIComponent('复核组')}`);
+    const graph = page.locator('[data-slot="dispatch-graph"]');
+    await expect(graph.locator('.graph-node').first()).toBeVisible();
+
+    await assertGraphGeometryG9G10(page, {
+      width: 1920,
+      expectColumns: true,
+      expectVerticalCanvasCenter: true,
+      minCardCount: 11,
+      label: '1920x1080 short-graph vcentered',
+    });
+    await assertZeroBareUlids(page, '1920 short-graph vcentered');
+    await captureShot(page, '1920-dispatch-short-vcentered.png');
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
   }
 });
 
