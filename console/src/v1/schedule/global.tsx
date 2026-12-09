@@ -73,7 +73,7 @@ export function GlobalSchedulePage() {
             return <li key={item.project.id+':'+item.id}>
               <Link to={'/agents/'+encodeURIComponent(item.project.id)+'/schedule?'+search} state={{scheduleSearch:location.search}}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-2 py-3 hover:bg-[var(--surface-subtle)] sm:grid-cols-[minmax(12rem,2fr)_minmax(7rem,1fr)_minmax(8rem,1fr)_auto]">
-                <span className="flex min-w-0 items-center gap-2"><CalendarClock className="size-4 shrink-0 text-[var(--fg-secondary)]" aria-hidden="true"/>
+                <span className="flex min-w-0 items-center gap-2"><CalendarClock className={item.at && item.status === 'active' ? 'size-4 shrink-0 text-[var(--state-review)]' : 'size-4 shrink-0 text-[var(--fg-secondary)]'} aria-hidden="true"/>
                   <span className="truncate text-sm font-semibold">{item.name}</span></span>
                 <span className="text-xs text-[var(--fg-secondary)] max-sm:row-start-2">{item.project.name} · {t('schedule.'+item.kind)}</span>
                 <span className="text-xs tabular-nums max-sm:col-span-2 max-sm:row-start-3">

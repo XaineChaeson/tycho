@@ -200,6 +200,8 @@
   "proj.graph.ganttAxisAria": "执行时间轴",
   "proj.graph.ganttNow": "NOW",
   "proj.graph.ganttColDuration": "耗时",
+  "proj.graph.traceRuntime": "累计运行",
+  "proj.graph.traceEnvelope": "整组跨度",
   "proj.graph.ganttWaitDuration": "排队等待：{duration}",
   "proj.graph.ganttZoomAria": "时间范围",
   "proj.graph.ganttZoomAuto": "自适应",

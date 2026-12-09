@@ -320,6 +320,7 @@ export function V1MessageItem({
           {item.text ? (
             <div
               data-quotable
+              data-message-id={item.messageId}
               data-quote-source={t('v1.chat.speakerOwner')}
               data-quote-source-key="owner"
               className="max-w-[82%] rounded-xl bg-[var(--surface-muted)] px-3.5 py-2.5 text-[14px] leading-[1.65] text-[var(--fg-primary)] wrap-anywhere whitespace-pre-wrap"
@@ -361,6 +362,7 @@ export function V1MessageItem({
           <AttachmentPreviewGroup projectId={agentId} files={item.attachments} cited={cited}>
             <div
               data-quotable
+              data-message-id={item.id}
               data-quote-source={speakerName}
               data-quote-source-key="router"
               className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"

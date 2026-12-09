@@ -5,7 +5,7 @@ import { applyTheme, readTheme } from './lib/theme.ts';
 import './index.css';
 
 // Lock v1 root attribute and apply the browser's colour scheme before the first paint
-// so the achromatic palette renders without a flash of the wrong scheme.
+// so the palette renders without a flash of the wrong scheme.
 document.documentElement.removeAttribute('data-skin');
 document.documentElement.setAttribute('data-ui', 'v1');
 applyTheme(readTheme());

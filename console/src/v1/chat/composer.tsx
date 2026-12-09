@@ -88,6 +88,7 @@ export interface V1ChatComposerProps {
   leadName: string | null;
   enabled: boolean;
   activity: ReactNode;
+  selectionActions?: ReactNode;
   focusSignal: number;
   segments: readonly Segment[];
   currentSegmentId: string | null;
@@ -132,6 +133,7 @@ export function V1ChatComposer({
   leadName,
   enabled,
   activity,
+  selectionActions,
   focusSignal,
   segments,
   currentSegmentId,
@@ -525,6 +527,7 @@ export function V1ChatComposer({
         ) : null}
 
         {/* Composer Card: rounded-xl + 1px --border-input + --shadow-composer */}
+        {selectionActions}
         <div
           data-slot="v1-composer-surface"
           onDragEnter={onDragEnter}

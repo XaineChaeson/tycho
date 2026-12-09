@@ -1,63 +1,58 @@
-/* Tycho Console v1.0 Sole Design Token Source — pure achromatic craft (dark #171717/#1B1B1B/#1D1D1D,
- * light #FFFFFF/#F7F7F7/#FCFCFC), anti-glare 4-tier neutral ink, inverted achromatic CTA, and 5 WCAG-AA
- * semantic status tones. Imported directly by `console/src/index.css`.
- */
-
+/* Shared console surfaces, interaction colors and execution status. */
 :root,
 :root[data-ui="v1"] {
   color-scheme: light dark;
 
-  /* 0. Site-wide shared horizontal baseline (48px). */
+  --surface-chrome: light-dark(oklch(0.972 0.006 256), oklch(0.178 0.012 258));
+  --surface-primary: light-dark(oklch(0.996 0.002 256), oklch(0.155 0.011 258));
+  --surface-subtle: light-dark(oklch(0.981 0.005 256), oklch(0.188 0.012 258));
+  --surface-muted: light-dark(oklch(0.951 0.009 256), oklch(0.238 0.015 258));
+  --surface-elevated: light-dark(white, oklch(0.198 0.013 258));
 
-  /* 1. Pure achromatic surfaces (C === 0, R === G === B): zero blue tint, zero dead black. */
-  --surface-chrome-light: #F7F7F7;
-  --surface-chrome-dark: #1B1B1B;
-  --surface-primary-light: #FFFFFF;
-  --surface-primary-dark: #171717;
-  --surface-subtle-light: #FCFCFC;
-  --surface-subtle-dark: #1D1D1D;
-  --surface-muted-light: #F0F0F0;
-  --surface-muted-dark: #232323;
-  --surface-elevated-light: #FFFFFF;
-  --surface-elevated-dark: #202020;
+  --bg-hover: light-dark(rgb(44 66 108 / 4%), rgb(188 205 249 / 6%));
+  --bg-active: var(--accent-soft);
+  --border-subtle: light-dark(rgb(46 68 101 / 10%), rgb(183 202 238 / 10%));
+  --border-section: light-dark(rgb(46 68 101 / 17%), rgb(183 202 238 / 17%));
+  --border-input: light-dark(#757e8e, #738093);
+  --border-strong: light-dark(rgb(46 68 101 / 35%), rgb(183 202 238 / 32%));
 
-  --surface-chrome: light-dark(var(--surface-chrome-light), var(--surface-chrome-dark));
-  --surface-primary: light-dark(var(--surface-primary-light), var(--surface-primary-dark));
-  --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
-  --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
-  --surface-elevated: light-dark(var(--surface-elevated-light), var(--surface-elevated-dark));
+  --fg-primary: light-dark(oklch(0.22 0.022 258), #e6eaf2);
+  --fg-secondary: light-dark(#394558, #c7cedb);
+  --fg-tertiary: light-dark(#475468, #b4c0d1);
+  --fg-faint: light-dark(#505b6c, #aab7c9);
 
-  /* 2. Translucent hover/active fills & single ultra-fine 7% hairlines (zero box-in-box noise). */
-  --bg-hover: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5.5%));
-  --bg-active: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 9.5%));
-  --border-subtle: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 7%));
-  --border-section: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 14%));
-  --border-input: light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 14%));
-  --border-strong: light-dark(rgb(0 0 0 / 22%), rgb(255 255 255 / 24%));
+  --accent: light-dark(oklch(0.47 0.188 266), oklch(0.73 0.145 266));
+  --accent-soft: light-dark(rgb(60 83 200 / 8%), rgb(114 137 238 / 13%));
+  --accent-border: color-mix(in srgb, var(--accent) 48%, transparent);
+  --accent-focus: var(--accent);
+  --cta-bg: light-dark(oklch(0.49 0.19 266), oklch(0.71 0.15 266));
+  --cta-hover: light-dark(oklch(0.44 0.19 266), oklch(0.76 0.135 266));
+  --cta-fg: light-dark(white, #0b1021);
 
-  /* 3. Four-tier anti-glare foreground scale (never #FFFFFF on dark or #000000 on light). */
-  --fg-primary: light-dark(#222222, #EAEAEA);
-  --fg-secondary: light-dark(#484848, #CDCDCD);
-  --fg-tertiary: light-dark(#505050, #C5C5C5);
-  --fg-faint: light-dark(#585858, #BFBFBF);
-
-  /* 4. Inverted achromatic ink CTA + separate keyboard focus ring (decoupled from status colors). */
-  --cta-bg: light-dark(#222222, #EAEAEA);
-  --cta-hover: light-dark(#383838, #D4D4D4);
-  --cta-fg: light-dark(#FFFFFF, #181818);
-  --accent-focus: light-dark(#3B82F6, #60A5FA);
-
-  /* 5. Five semantic status tones (WCAG AA >= 3:1, exclusively for status indicators/badges). */
-  --state-running: light-dark(#1A4093, #A2CCFF);
-  --state-running-soft: light-dark(rgb(37 99 235 / 10%), rgb(96 165 250 / 14%));
-  --state-waiting: light-dark(#6B3800, #FCCA49);
-  --state-waiting-soft: light-dark(rgb(194 109 10 / 11%), rgb(251 191 36 / 14%));
-  --state-failed: light-dark(#931717, #FFB4B4);
-  --state-failed-soft: light-dark(rgb(220 38 38 / 10%), rgb(248 113 113 / 14%));
-  --state-success: light-dark(#0D5026, #73E1B9);
-  --state-success-soft: light-dark(rgb(21 128 61 / 10%), rgb(52 211 153 / 14%));
-  --state-ended: light-dark(#40444D, #C3C7CE);
-  --state-ended-soft: light-dark(rgb(107 114 128 / 10%), rgb(142 149 160 / 14%));
+  --state-running: light-dark(#133e90, #85b9ff);
+  --state-running-mark: light-dark(#2569cb, #68a9ff);
+  --state-running-soft: color-mix(in srgb, var(--state-running) 9%, transparent);
+  --state-running-border: color-mix(in srgb, var(--state-running) 38%, transparent);
+  --state-waiting: light-dark(#693500, #ffca70);
+  --state-waiting-mark: light-dark(#a26108, #eab259);
+  --state-waiting-soft: color-mix(in srgb, var(--state-waiting) 9%, transparent);
+  --state-waiting-border: color-mix(in srgb, var(--state-waiting) 38%, transparent);
+  --state-success: light-dark(#004c37, #6edcb3);
+  --state-success-mark: light-dark(#088562, #4dcba0);
+  --state-success-soft: color-mix(in srgb, var(--state-success) 9%, transparent);
+  --state-success-border: color-mix(in srgb, var(--state-success) 38%, transparent);
+  --state-failed: light-dark(#921038, #ffa1b8);
+  --state-failed-mark: light-dark(#cb315c, #ed7895);
+  --state-failed-soft: color-mix(in srgb, var(--state-failed) 9%, transparent);
+  --state-failed-border: color-mix(in srgb, var(--state-failed) 38%, transparent);
+  --state-review: light-dark(#5a229e, #c7abff);
+  --state-review-mark: light-dark(#8856ca, #af8bed);
+  --state-review-soft: color-mix(in srgb, var(--state-review) 9%, transparent);
+  --state-review-border: color-mix(in srgb, var(--state-review) 38%, transparent);
+  --state-ended: light-dark(#364556, #b1becf);
+  --state-ended-mark: light-dark(#64768c, #99a8bc);
+  --state-ended-soft: color-mix(in srgb, var(--state-ended) 9%, transparent);
+  --state-ended-border: color-mix(in srgb, var(--state-ended) 38%, transparent);
 
   /* 6. Single radius knob + elevation strictly for popovers/dialogs/composers. */
   --radius: 8px;
@@ -89,11 +84,11 @@
   --series-5: light-dark(#6B7280, #9CA3AF);
 
   /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
-  --v1-scrollbar-thumb: light-dark(#8C8C8C, #5C5C5C);
+  --v1-scrollbar-thumb: var(--border-input);
   --v1-scrollbar-track: transparent;
 
   /* Semantic forwarding aliases so shared components (Markdown, Palette, NewProjectDialog,
-     SideAskDrawer) automatically resolve to the pure achromatic v1 palette. */
+     SideAskDrawer) automatically resolve to the console palette. */
   --canvas: var(--surface-chrome);
   --background: var(--surface-primary);
   --raised: var(--surface-elevated);
@@ -108,30 +103,30 @@
   --primary: var(--cta-bg);
   --primary-hover: var(--cta-hover);
   --primary-foreground: var(--cta-fg);
-  --brand-foreground: var(--fg-primary);
+  --brand-foreground: var(--accent);
   --brand-soft: var(--bg-active);
-  --brand-border: var(--border-strong);
+  --brand-border: var(--accent-border);
   --ring: var(--accent-focus);
-  --link: var(--fg-primary);
+  --link: var(--accent);
   --running: var(--state-running);
   --running-foreground: var(--state-running);
   --running-soft: var(--state-running-soft);
-  --running-border: light-dark(rgb(37 99 235 / 26%), rgb(96 165 250 / 28%));
+  --running-border: var(--state-running-border);
   --waiting: var(--state-waiting);
   --waiting-foreground: var(--state-waiting);
   --waiting-soft: var(--state-waiting-soft);
-  --waiting-border: light-dark(rgb(194 109 10 / 26%), rgb(251 191 36 / 28%));
+  --waiting-border: var(--state-waiting-border);
   --failed: var(--state-failed);
   --failed-foreground: var(--state-failed);
   --failed-soft: var(--state-failed-soft);
-  --failed-border: light-dark(rgb(220 38 38 / 26%), rgb(248 113 113 / 28%));
+  --failed-border: var(--state-failed-border);
   --success: var(--state-success);
   --success-foreground: var(--state-success);
   --success-soft: var(--state-success-soft);
-  --success-border: light-dark(rgb(21 128 61 / 26%), rgb(52 211 153 / 28%));
+  --success-border: var(--state-success-border);
   --ended: var(--state-ended);
-  --code: light-dark(#F4F4F4, #1E1E1E);
-  --bubble: light-dark(#F2F2F2, #222222);
+  --code: var(--surface-subtle);
+  --bubble: var(--surface-muted);
   --overlay: light-dark(rgb(0 0 0 / 32%), rgb(0 0 0 / 64%));
   --shadow-card: 0 0 0 1px var(--border-subtle);
   --shadow-panel: 0 0 0 1px var(--border-subtle);
@@ -230,7 +225,7 @@ dialog.v1-drawer-dialog::backdrop {
   content: "";
   position: absolute;
   inset: auto 0 0;
-  border-block-end: 1.5px solid var(--fg-primary);
+  border-block-end: 2px solid var(--accent);
 }
 
 /* Container queries for Dispatch center & task list rows so top-bar anomalies and list

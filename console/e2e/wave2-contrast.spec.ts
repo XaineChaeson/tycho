@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const tokens = readFileSync(new URL('../src/v1/tokens.css', import.meta.url), 'utf8');
-test.use({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', viewport: { width: 100, height: 2600 }, deviceScaleFactor: 1 });
+test.use({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', viewport: { width: 100, height: 3400 }, deviceScaleFactor: 1 });
 
 interface Pair {
   surface: string;
@@ -12,14 +12,16 @@ interface Pair {
   fill?: string;
   ink: string;
   opacity?: number;
+  minimum?: number;
 }
 
 const pairs: Pair[] = [];
 const inks = ['fg-primary', 'fg-secondary', 'fg-tertiary', 'fg-faint'];
-const states = ['running', 'waiting', 'failed', 'success', 'ended'];
+const states = ['running', 'waiting', 'failed', 'success', 'review', 'ended'];
 for (const surface of ['surface-primary', 'surface-chrome', 'surface-subtle', 'surface-muted', 'surface-elevated']) {
   for (const overlay of [undefined, 'bg-hover', 'bg-active']) {
     for (const ink of inks) pairs.push({ surface, overlay, ink });
+    for (const ink of [...states.map(state => `state-${state}-mark`), 'accent-focus', 'border-input']) pairs.push({surface, overlay, ink, minimum: 3});
     for (const state of states) {
       const ink = 'state-' + state;
       pairs.push({ surface, overlay, ink });
@@ -30,8 +32,11 @@ for (const surface of ['surface-primary', 'surface-chrome', 'surface-subtle', 's
     }
   }
 }
+for (const surface of ['surface-primary', 'surface-chrome', 'surface-elevated', 'accent-soft']) {
+  pairs.push({ surface, ink: 'accent' });
+}
 for (const surface of ['code', 'bubble']) for (const ink of inks) pairs.push({ surface, ink });
-for (const surface of ['cta-bg', 'cta-hover']) pairs.push({ surface, ink: 'cta-fg' }, { surface, ink: 'cta-fg', opacity: 0.85 });
+for (const surface of ['cta-bg', 'cta-hover', 'state-failed']) pairs.push({ surface, ink: 'cta-fg' }, { surface, ink: 'cta-fg', opacity: 0.85 });
 
 function luminance(rgb: readonly number[]): number {
   const [r, g, b] = rgb.map(byte => {
@@ -42,7 +47,7 @@ function luminance(rgb: readonly number[]): number {
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`small console text has 4.5:1 contrast in ${theme} mode`, async ({ page, browser }) => {
+  test(`console text and graphical marks meet AA contrast in ${theme} mode`, async ({ page, browser }) => {
     await page.setContent(`<html data-ui="v1" data-theme="${theme}"><meta name="color-scheme" content="${theme}"><body style="margin:0"></body></html>`);
     await page.addStyleTag({ content: tokens });
     // Edge resolves light-dark(), then composites each translucent surface in its normal paint pipeline.
@@ -81,6 +86,6 @@ for (const theme of ['light', 'dark'] as const) {
     }).sort((a, b) => a.ratio - b.ratio);
     const minimum = results[0]!;
     console.log(JSON.stringify({ browser: browser.version(), theme, pairs: pairs.length, minimum, byInk: Object.fromEntries([...new Set(results.map(item => item.ink))].map(ink => [ink, +results.find(item => item.ink === ink)!.ratio.toFixed(3)])) }));
-    expect(minimum.ratio, JSON.stringify(minimum)).toBeGreaterThanOrEqual(4.5);
+    for (const pair of results) expect(pair.ratio, JSON.stringify(pair)).toBeGreaterThanOrEqual(pair.minimum ?? 4.5);
   });
 }

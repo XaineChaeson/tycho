@@ -365,14 +365,6 @@ function AgentConversation() {
     return true;
   }, [writable, archived, live, agentId, activeLeadId, t]);
 
-  const handleSelectionQuote = useCallback((selection: SelectedExcerpt) => {
-    quoteToMain({
-      source: selection.source,
-      ...(selection.sourceKey ? { sourceKey: selection.sourceKey } : {}),
-      excerpt: selection.excerpt,
-    });
-  }, [quoteToMain]);
-
   const handleSelectionSideAsk = useCallback((selection: SelectedExcerpt) => {
     setSideAskQuote({ source: selection.source, excerpt: selection.excerpt });
     setSideAskOpen(true);
@@ -432,6 +424,8 @@ function AgentConversation() {
     selectedTaskId={selectedTaskId} onSelectTask={selectTask}
     onAttachFile={writable && !archived ? file => live.addAttachment(file, activeLeadId, shownSegment) : undefined}
     onClose={closeCompanion} />;
+  const selectionActions = <SelectionQuotePopover key={JSON.stringify([agentId, activeLeadId, shownSegment])}
+    rootRef={workspaceRef} onQuote={writable && focused && !archived ? quoteToMain : undefined} onSideAsk={handleSelectionSideAsk} />;
 
   return (
     <div
@@ -665,6 +659,7 @@ function AgentConversation() {
               enabled={writable && focused}
               activity={writable && activity ? <div className={inlineVisible ? 'max-[839px]:hidden' : undefined}><RouterActivity {...activity} compact /></div> : null}
               focusSignal={focusSignal}
+              selectionActions={selectionActions}
               legacyCount={meta.data?.legacy}
               segments={meta.data?.segments ?? []}
               currentSegmentId={shownSegment}
@@ -686,6 +681,7 @@ function AgentConversation() {
             </AttachmentPreviewGroup>
           </details>
         ) : null}
+        {(archived || meta.data?.writable === false) && selectionActions}
       </div>
 
       {/* On-Demand Task Inspector (when clicking a receipt card or companion workline) OR 340px Companion Rail */}
@@ -707,12 +703,6 @@ function AgentConversation() {
           </SheetContent>
         </Sheet>
       )) : null}
-
-      <SelectionQuotePopover
-        rootRef={workspaceRef}
-        onQuote={handleSelectionQuote}
-        onSideAsk={handleSelectionSideAsk}
-      />
 
       <SideAskDrawer
         projectId={agentId}

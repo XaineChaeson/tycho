@@ -125,6 +125,7 @@
   "project.deleteProject": "Delete project",
   "project.resumable": "Resumable",
   "quote.action": "Quote",
+  "quote.selection": "Quote selection",
   "quote.quoteMessage": "Quote this excerpt",
   "quote.remove": "Remove quote",
   "quote.trayLabel": "{count} quoted excerpt(s)",

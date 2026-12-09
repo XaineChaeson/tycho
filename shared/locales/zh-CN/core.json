@@ -125,6 +125,7 @@
   "project.deleteProject": "删除项目",
   "project.resumable": "可续接",
   "quote.action": "引用",
+  "quote.selection": "引用所选片段",
   "quote.quoteMessage": "引用这段内容",
   "quote.remove": "移除引用",
   "quote.trayLabel": "已引用 {count} 段内容",

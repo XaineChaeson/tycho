@@ -112,7 +112,7 @@ const BTN_VARIANT: Record<V1ButtonVariant, string> = {
   secondary: 'border-[var(--border-input)] bg-[var(--surface-subtle)] text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]',
   ghost: 'border-transparent bg-transparent text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
   danger: 'border-[var(--failed-border)] bg-[var(--state-failed-soft)] text-[var(--state-failed)] hover:opacity-90',
-  'danger-solid': 'border-transparent bg-[var(--state-failed)] text-white hover:opacity-90',
+  'danger-solid': 'border-transparent bg-[var(--state-failed)] text-[var(--cta-fg)] hover:opacity-90',
 };
 
 const BTN_SIZE: Record<V1ButtonSize, string> = {
@@ -457,7 +457,11 @@ export function formatElapsedCompact(startIso: string | null | undefined, endIso
   const start = Date.parse(startIso);
   if (!Number.isFinite(start)) return '—';
   const end = endIso ? Date.parse(endIso) : nowMs;
-  const diffSec = Math.max(0, Math.floor((end - start) / 1000));
+  return formatDurationCompact(end - start);
+}
+
+export function formatDurationCompact(ms: number): string {
+  const diffSec = Math.max(0, Math.floor(ms / 1000));
   if (diffSec < 60) return `${diffSec}s`;
   const mins = Math.floor(diffSec / 60);
   const secs = diffSec % 60;

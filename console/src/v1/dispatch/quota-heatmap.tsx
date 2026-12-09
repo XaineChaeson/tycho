@@ -30,9 +30,9 @@ function windowTone(remaining: number, reservePct: number | null) {
 }
 
 function barFillClass(tone: ReturnType<typeof windowTone>): string {
-  if (tone === 'failed') return 'bg-[var(--state-failed)]';
-  if (tone === 'waiting') return 'bg-[var(--state-waiting)]';
-  return 'bg-[var(--state-success)]';
+  if (tone === 'failed') return 'bg-[var(--state-failed-mark)]';
+  if (tone === 'waiting') return 'bg-[var(--state-waiting-mark)]';
+  return 'bg-[var(--state-success-mark)]';
 }
 
 function summarizeAccountQuota(

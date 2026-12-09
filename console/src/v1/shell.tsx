@@ -182,7 +182,7 @@ const NAV_ROW = [
   'group/v1nav flex h-7 min-w-0 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2.5 text-[13px] leading-5',
   'text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms]',
   'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-  'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
+  'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
 ].join(' ');
 
 const THEME_OPTIONS: readonly { value: ThemeChoice; icon: typeof Monitor; labelKey: string }[] = [
@@ -656,7 +656,7 @@ export function V1Shell() {
                         'flex h-[26px] min-w-0 items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-[12.5px] leading-5 no-underline transition-[background-color,color] duration-[75ms]',
                         dormant ? 'text-[var(--fg-tertiary)]' : 'text-[var(--fg-secondary)]',
                         'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
-                        'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
+                        'aria-[current=page]:bg-[var(--bg-active)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
                       )}
                     >
                       <span
@@ -717,7 +717,7 @@ export function V1Shell() {
                     className={cn(
                       'flex h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
                       isParentExactCurrent
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--fg-primary)]'
+                        ? 'bg-[var(--bg-active)] font-medium text-[var(--accent)]'
                         : isWithinAgent
                           ? 'text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]'
                           : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
@@ -870,7 +870,7 @@ export function V1Shell() {
                 className={cn(
                   'inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] transition-[background-color,color] duration-[75ms]',
                   active
-                    ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]'
+                    ? 'bg-[var(--bg-active)] text-[var(--accent)]'
                     : 'text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
                 )}
               >
