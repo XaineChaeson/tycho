@@ -81,9 +81,12 @@ export function PreviewWindow({ open, onOpenChange, onCloseAutoFocus, navigation
             const bounds = event.currentTarget.getBoundingClientRect();
             if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onOpenChange(false);
           }}
-          className={`fixed z-50 max-h-none max-w-none flex-col overflow-hidden border-0 bg-raised p-0 text-sm text-foreground shadow-dialog open:flex backdrop:bg-overlay ${slot === 'sheet'
-            ? 'inset-y-0 right-0 left-auto m-0 h-dvh w-[min(960px,95vw)]'
-            : 'inset-0 m-auto h-[92dvh] w-[94vw] rounded-2xl'}`}>
+          className={slot === 'image-lightbox'
+            ? 'fixed z-50 flex-col open:flex'
+            : `fixed z-50 max-h-none max-w-none flex-col overflow-hidden border-0 bg-raised p-0 text-sm text-foreground shadow-dialog open:flex backdrop:bg-overlay ${slot === 'sheet'
+              ? 'inset-y-0 right-0 left-auto m-0 h-dvh w-[min(960px,95vw)]'
+              : 'inset-0 m-auto h-[92dvh] w-[94vw] rounded-2xl'}`}
+        >
           <CloseReferencedPreview value={() => { referenced.current = true; onOpenChange(false); }}>{children}</CloseReferencedPreview>
         </dialog>
       </Dialog.Content>
@@ -91,20 +94,28 @@ export function PreviewWindow({ open, onOpenChange, onCloseAutoFocus, navigation
   </Dialog.Root>;
 }
 
-export function PreviewHeader({ title, navigation, closeLabel, status }: {
-  title: string; navigation?: PreviewNavigation; closeLabel?: string; status?: ReactNode;
+export function PreviewHeader({ title, navigation, closeLabel, status, variant = 'default' }: {
+  title: string; navigation?: PreviewNavigation; closeLabel?: string; status?: ReactNode; variant?: 'default' | 'lightbox';
 }) {
   const { t } = useI18n();
-  return <header className="flex flex-none flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-2">
-    <Dialog.Title className="min-w-0 max-w-full flex-1 truncate text-sm font-semibold" title={title}>{title}</Dialog.Title>
+  const isLightbox = variant === 'lightbox';
+  const btnClass = isLightbox ? 'v1-lightbox-btn !size-10 !min-h-10 !min-w-10 !rounded-full !border-0 !p-0' : undefined;
+  return <header className={isLightbox
+    ? 'v1-lightbox-header'
+    : 'flex flex-none flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-2'}>
+    <Dialog.Title className={isLightbox
+      ? 'min-w-0 max-w-full flex-1 truncate text-sm font-medium'
+      : 'min-w-0 max-w-full flex-1 truncate text-sm font-semibold'} title={title}>{title}</Dialog.Title>
     {navigation && <div className="inline-flex shrink-0 items-center gap-1">
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('proj.preview.previous')}
+      <Button type="button" variant="ghost" size="icon-sm" className={btnClass} aria-label={t('proj.preview.previous')}
         disabled={navigation.index === 0} onClick={() => stepPreview(navigation, -1)}><ChevronLeft aria-hidden="true"/></Button>
-      <span aria-live="polite" aria-atomic="true" className="whitespace-nowrap text-xs tabular-nums">{navigation.index + 1} / {navigation.count}</span>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('proj.preview.next')}
+      <span aria-live="polite" aria-atomic="true" className={isLightbox
+        ? 'whitespace-nowrap px-1 font-mono text-xs tabular-nums'
+        : 'whitespace-nowrap text-xs tabular-nums'}>{navigation.index + 1} / {navigation.count}</span>
+      <Button type="button" variant="ghost" size="icon-sm" className={btnClass} aria-label={t('proj.preview.next')}
         disabled={navigation.index + 1 >= navigation.count} onClick={() => stepPreview(navigation, 1)}><ChevronRight aria-hidden="true"/></Button>
     </div>}
     {status}
-    <Dialog.Close asChild><Button type="button" variant="ghost" size="icon-sm" aria-label={closeLabel ?? t('proj.preview.close')}><X aria-hidden="true"/></Button></Dialog.Close>
+    <Dialog.Close asChild><Button type="button" variant="ghost" size="icon-sm" className={btnClass} aria-label={closeLabel ?? t('proj.preview.close')}><X aria-hidden="true"/></Button></Dialog.Close>
   </header>;
 }

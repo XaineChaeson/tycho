@@ -2,14 +2,14 @@ import { FileReferenceAction, useFileReferenceTarget } from './file-reference-ac
 // Rich visual previews rendered inside Markdown and drawers: full-size image lightbox,
 // lazily loaded Mermaid diagrams with strict SVG sanitization, and sandboxed HTML/SVG
 // artifact frames with theme synchronization and auto-height messaging.
-import { AppWindow, Download, Maximize2, RefreshCw, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { AppWindow, Download, Maximize2, RefreshCw } from 'lucide-react';
+import { ImageZoomCanvas } from './image-zoom-canvas';
 import { PreviewWindow, PreviewHeader, type PreviewNavigation } from './preview-navigation';
-import { useCallback, useEffect, useId, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CopyButton } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 
 type ResolvedTheme = 'light' | 'dark';
 
@@ -53,135 +53,6 @@ function useResolvedTheme(): ResolvedTheme {
   return theme;
 }
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 5;
-const ZOOM_STEP = 0.25;
-
-function clampZoom(value: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
-}
-
-function PanZoomBody({ actions, children }: {
-  actions: ReactNode;
-  children: ReactNode;
-}) {
-  const { t } = useI18n();
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const dragStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
-
-  function resetView() {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
-  }
-
-  function handleWheel(event: WheelEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const delta = event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
-    setScale((prev) => clampZoom(prev + delta));
-  }
-
-  function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setDragging(true);
-    dragStart.current = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y };
-  }
-
-  function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
-    if (!dragging || !dragStart.current) return;
-    setOffset({
-      x: dragStart.current.ox + (event.clientX - dragStart.current.x),
-      y: dragStart.current.oy + (event.clientY - dragStart.current.y),
-    });
-  }
-
-  function handlePointerUp(event: PointerEvent<HTMLDivElement>) {
-    if (!dragging) return;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    setDragging(false);
-    dragStart.current = null;
-  }
-
-  function handleDoubleClick() {
-    if (scale === 1 && offset.x === 0 && offset.y === 0) {
-      setScale(2);
-    } else {
-      resetView();
-    }
-  }
-
-  return (
-    <>
-      <div className="flex flex-none flex-wrap items-center justify-end gap-1 border-b border-border px-3 py-1">
-        <div className="mr-1 inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 px-1 py-0.5 text-xs">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="size-6 min-h-0"
-            aria-label={t('proj.preview.zoomOut')}
-            title={t('proj.preview.zoomOut')}
-            onClick={() => setScale((prev) => clampZoom(prev - ZOOM_STEP))}
-          >
-            <ZoomOut className="size-3.5" aria-hidden="true" />
-          </Button>
-          <span className="min-w-[44px] text-center font-mono text-2xs tabular-nums text-muted-foreground">
-            {`${Math.round(scale * 100)}%`}
-          </span>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="size-6 min-h-0"
-            aria-label={t('proj.preview.zoomIn')}
-            title={t('proj.preview.zoomIn')}
-            onClick={() => setScale((prev) => clampZoom(prev + ZOOM_STEP))}
-          >
-            <ZoomIn className="size-3.5" aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 min-h-0 px-1.5 text-2xs"
-            aria-label={t('proj.preview.resetZoomAria')}
-            title={t('proj.preview.resetZoomTitle')}
-            onClick={resetView}
-          >
-            <RotateCcw className="size-3" aria-hidden="true" />
-            {t('proj.preview.reset')}
-          </Button>
-        </div>
-        {actions}
-      </div>
-      <div
-        onWheel={handleWheel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onDoubleClick={handleDoubleClick}
-        className={cn(
-          'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas/60 p-6 select-none',
-          dragging ? 'cursor-grabbing' : 'cursor-grab',
-        )}
-      >
-        <div
-          style={{
-            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-            transformOrigin: 'center center',
-          }}
-          className={cn(!dragging && 'transition-transform duration-100 ease-out')}
-        >
-          {children}
-        </div>
-        <span className="pointer-events-none absolute right-3 bottom-2.5 rounded-md border border-border/70 bg-raised/85 px-2 py-0.5 text-2xs text-muted-foreground">
-          {t('proj.preview.panZoomHint')}
-        </span>
-      </div>
-    </>
-  );
-}
-
 export interface ImageLightboxProps {
   src: string;
   alt?: string;
@@ -189,7 +60,7 @@ export interface ImageLightboxProps {
   onOpenChange: (open: boolean) => void;
   onImageError?: () => void;
   navigation?: PreviewNavigation;
-  status?: ReactNode;
+  status?: import('react').ReactNode;
   onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -197,33 +68,13 @@ export function ImageLightbox({ open, onOpenChange, onCloseAutoFocus, ...image }
   const { t } = useI18n();
   return <PreviewWindow open={open} slot="image-lightbox" onOpenChange={onOpenChange}
     onCloseAutoFocus={onCloseAutoFocus} navigation={image.navigation}>
-    <PreviewHeader title={image.alt?.trim() || t('proj.preview.imageFallbackTitle')} navigation={image.navigation} status={image.status}/>
+    <PreviewHeader variant="lightbox" title={image.alt?.trim() || t('proj.preview.imageFallbackTitle')} navigation={image.navigation} status={image.status}/>
     <ImagePreviewBody key={image.src} {...image}/>
   </PreviewWindow>;
 }
 
 export function ImagePreviewBody({ src, alt, onImageError }: Pick<ImageLightboxProps, 'src' | 'alt' | 'onImageError'>) {
-  const { t } = useI18n();
-  return (
-    <PanZoomBody
-      actions={(
-        <Button variant="ghost" size="sm" asChild>
-          <a href={src} download>
-            <Download className="size-3.5" aria-hidden="true" />
-            {t('proj.preview.downloadOriginal')}
-          </a>
-        </Button>
-      )}
-    >
-      <img
-        src={src}
-        alt={alt ?? ''}
-        draggable={false}
-        onError={onImageError}
-        className="max-h-[78vh] max-w-[86vw] object-contain"
-      />
-    </PanZoomBody>
-  );
+  return <ImageZoomCanvas src={src} alt={alt} onImageError={onImageError} />;
 }
 
 export function FilePlaceholder({ name, expired = true }: { name?: string; expired?: boolean }) {
@@ -435,20 +286,29 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
           />
           <PreviewWindow open={lightboxOpen} onOpenChange={setLightboxOpen} slot="mermaid-lightbox">
             <PreviewHeader title={t('proj.preview.mermaidTitle')}/>
-            <PanZoomBody
-            actions={(
-              <Button variant="ghost" size="sm" onClick={downloadSvg}>
-                <Download className="size-3.5" aria-hidden="true" />
-                {t('proj.preview.downloadSvg')}
-              </Button>
-            )}
-          >
-            <div
-              className="rounded-xl bg-raised p-6 shadow-card [&_svg]:h-auto [&_svg]:max-w-none"
-              // Safe: DOMPurify-sanitized SVG from mermaid securityLevel='strict'.
-              dangerouslySetInnerHTML={{ __html: svg }}
-            />
-          </PanZoomBody>
+            <ImageZoomCanvas
+              minZoom={0.25}
+              maxZoom={5}
+              doubleTapZoom={2}
+              extraActions={(
+                <button
+                  type="button"
+                  className="v1-lightbox-btn"
+                  aria-label={t('proj.preview.downloadSvg')}
+                  title={t('proj.preview.downloadSvg')}
+                  onClick={downloadSvg}
+                >
+                  <Download className="size-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t('proj.preview.downloadSvg')}</span>
+                </button>
+              )}
+            >
+              <div
+                className="rounded-xl bg-raised p-6 shadow-card [&_svg]:h-auto [&_svg]:max-w-none"
+                // Safe: DOMPurify-sanitized SVG from mermaid securityLevel='strict'.
+                dangerouslySetInnerHTML={{ __html: svg }}
+              />
+            </ImageZoomCanvas>
           </PreviewWindow>
         </>
       ) : (

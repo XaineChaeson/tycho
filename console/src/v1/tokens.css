@@ -192,6 +192,13 @@
   --code: var(--surface-subtle);
   --bubble: var(--surface-muted);
   --overlay: light-dark(rgb(0 0 0 / 32%), rgb(0 0 0 / 64%));
+  --lightbox-stage: oklch(0.125 0.012 258 / 96%);
+  --lightbox-chrome: oklch(0.175 0.014 258 / 84%);
+  --lightbox-chrome-border: oklch(1 0 0 / 14%);
+  --lightbox-fg: oklch(0.955 0.006 258);
+  --lightbox-fg-muted: oklch(0.79 0.014 258);
+  --lightbox-hover: oklch(1 0 0 / 12%);
+  --lightbox-active: oklch(1 0 0 / 18%);
   --shadow-card: 0 0 0 1px var(--border-subtle);
   --shadow-panel: 0 0 0 1px var(--border-subtle);
   --shadow-pop: var(--shadow-popover);

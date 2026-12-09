@@ -61,12 +61,14 @@ export function TaskBrief({
   runs = [],
   inputs = [],
   round,
+  hideQueued = false,
 }: {
   task: Task;
   run: Run | null;
   runs?: readonly Run[];
   inputs?: readonly TaskInput[];
   round: number;
+  hideQueued?: boolean;
 }) {
   const { t } = useI18n();
   const copy = useWorkCopy();
@@ -87,7 +89,7 @@ export function TaskBrief({
     const earlier: TaskInput[] = [];
     for (const input of inputs) {
       if (input.state === 'queued') {
-        primary.push(input);
+        if (!hideQueued) primary.push(input);
       } else if (input.state === 'void') {
         earlier.push(input);
       } else if (!run || input.run_id === run.id || input.run_id === null) {
@@ -97,7 +99,7 @@ export function TaskBrief({
       }
     }
     return { primaryInputs: primary, earlierInputs: earlier };
-  }, [inputs, run]);
+  }, [hideQueued, inputs, run]);
 
   return (
     <section data-slot="task-brief" className="grid min-w-0 flex-none gap-2 text-xs">
