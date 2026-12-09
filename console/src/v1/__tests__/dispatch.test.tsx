@@ -320,7 +320,7 @@ test('the list expands a parent in place to reveal its children', async () => {
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [makeTask('w-1', '主工作流', 'running')],
-        children: [makeTask('c-1', '子任务拆解', 'done', { parent_id: 'w-1' })],
+        children: [makeTask('c-1', '子任务拆解', 'queued', { parent_id: 'w-1' })],
       };
     }
     if (call.path === '/api/accounts') return { accounts: [], executors: [], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };

@@ -1,4 +1,5 @@
-// Prevent unconditional ended-history flooding on graph view, floating top-left Load More, and row jumping on pagination.
+// Prevent done/abandoned noise on default open-only dispatch, conflicting filter state across views/drawer,
+// zero-active blank canvases, floating top-left Load More, and row jumping on pagination.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { IDLE_STATE, open, shellStream } from '@/test/harness';
@@ -16,7 +17,7 @@ function makeTask(id: string, title: string, state: string, hoursAgo: number, ex
     revision: 1,
     created_at: iso,
     updated_at: iso,
-    summary: { dot: state, text: '', counts: {}, leaf: true, ...(state === 'done' ? { ended_at: iso } : {}) },
+    summary: { dot: state, text: '', counts: {}, leaf: true, ...(state === 'done' || state === 'abandoned' ? { ended_at: iso } : {}) },
     assignment: {
       tier: 'standard',
       login_name: '主力 Codex',
@@ -34,14 +35,15 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test('default dispatch graph keeps 48h window, skips /api/tasks/ended, and never renders a floating Load More button', async () => {
-  const { reads } = open('#/dispatch', (call) => {
+test('default dispatch opens in open-only mode across graph/swimlanes/list, stays synced with drawer, and skips /api/tasks/ended', async () => {
+  const { user, reads } = open('#/dispatch', (call) => {
     if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '核心平台', sources: [], logins: [], machines: [] }] };
     if (call.path === '/api/tasks?top=1') {
       return {
         tasks: [
           makeTask('t-live', '近两小时活跃任务', 'running', 2),
           makeTask('t-recent', '十二小时前完结任务', 'done', 12),
+          makeTask('t-abandoned', '六小时前放弃任务', 'abandoned', 6),
           makeTask('t-cold', '八天前冷历史任务', 'done', 8 * 24),
         ],
         children: [],
@@ -58,13 +60,98 @@ test('default dispatch graph keeps 48h window, skips /api/tasks/ended, and never
   });
 
   expect(await screen.findByText('近两小时活跃任务')).toBeInTheDocument();
-  expect(screen.getByText('十二小时前完结任务')).toBeInTheDocument();
-  // Cold ended history (>48h) is hidden on default graph open.
+  // Default open-only hides done/abandoned tasks (both recent 48h and cold >48h).
+  expect(screen.queryByText('十二小时前完结任务')).toBeNull();
+  expect(screen.queryByText('六小时前放弃任务')).toBeNull();
   expect(screen.queryByText('八天前冷历史任务')).toBeNull();
-  // Graph view does NOT unconditionally fetch /api/tasks/ended.
+  // Open-only does NOT fetch /api/tasks/ended and renders zero floating "加载更多".
   expect(reads.some(path => path.startsWith('/api/tasks/ended'))).toBe(false);
-  // Zero floating "加载更多" button on graph view.
   expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
+
+  const topScope = screen.getByRole('group', { name: '线程范围' });
+  expect(within(topScope).getByRole('button', { name: '未关闭' })).toHaveAttribute('aria-pressed', 'true');
+  expect(within(topScope).getByRole('button', { name: '最近 48h' })).toHaveAttribute('aria-pressed', 'false');
+  expect(within(topScope).getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'false');
+
+  // Switching to "最近 48h" reveals recent completed/abandoned tasks while keeping >48h cold tasks hidden.
+  await user.click(within(topScope).getByRole('button', { name: '最近 48h' }));
+  expect(await screen.findByText('十二小时前完结任务')).toBeInTheDocument();
+  expect(screen.getByText('六小时前放弃任务')).toBeInTheDocument();
+  expect(screen.queryByText('八天前冷历史任务')).toBeNull();
+  expect(reads.some(path => path.startsWith('/api/tasks/ended'))).toBe(false);
+
+  // Switching between Graph / Swimlanes / List preserves the selected 48h scope and keeps drawer in sync.
+  await user.click(screen.getByRole('tab', { name: '列表' }));
+  expect(await screen.findByText('十二小时前完结任务')).toBeInTheDocument();
+  expect(within(topScope).getByRole('button', { name: '最近 48h' })).toHaveAttribute('aria-pressed', 'true');
+
+  await user.click(screen.getByRole('button', { name: '展开或收起筛选栏' }));
+  const drawer = document.querySelector('[data-slot="v1-dispatch-filters"]') as HTMLElement;
+  expect(within(drawer).getByRole('button', { name: '最近 48h' })).toHaveAttribute('aria-pressed', 'true');
+  await user.click(within(drawer).getByRole('button', { name: '未关闭' }));
+  await user.keyboard('{Escape}');
+  expect(within(topScope).getByRole('button', { name: '未关闭' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByText('十二小时前完结任务')).toBeNull();
+});
+
+test('zero-active scope renders restrained empty state with 48h count and one-click switch to recent completed', async () => {
+  const { user } = open('#/dispatch', (call) => {
+    if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '核心平台', sources: [], logins: [], machines: [] }] };
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [
+          makeTask('done-1', '三小时前已完成任务一', 'done', 3),
+          makeTask('done-2', '十小时前已完成任务二', 'done', 10),
+          makeTask('cold-1', '六天前旧任务', 'done', 6 * 24),
+        ],
+        children: [],
+      };
+    }
+    if (call.path === '/api/accounts') return { accounts: [], executors: ['codex'], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
+    if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
+    if (call.path === '/api/quota') return { stale_ms: 60_000, logins: [] };
+    if (call.path === '/api/settings') return { settings: [], deployment: [], wecom: { secret_set: false }, router: IDLE_STATE.router };
+    return undefined;
+  });
+
+  expect(await screen.findByText('当前无未关闭线程')).toBeInTheDocument();
+  expect(screen.getByText('最近 48 小时已完成 2 项线程')).toBeInTheDocument();
+  expect(screen.queryByText('三小时前已完成任务一')).toBeNull();
+
+  // Clicking "查看最近已完成" immediately switches to `最近 48h` and reveals recent completions.
+  await user.click(screen.getByRole('button', { name: '查看最近已完成' }));
+  expect(await screen.findByText('三小时前已完成任务一')).toBeInTheDocument();
+  expect(screen.getByText('十小时前已完成任务二')).toBeInTheDocument();
+  expect(screen.queryByText('六天前旧任务')).toBeNull();
+  const topScope = screen.getByRole('group', { name: '线程范围' });
+  expect(within(topScope).getByRole('button', { name: '最近 48h' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('open child under a closed parent keeps clean causal link in dispatch graph without dragging in closed siblings', async () => {
+  open('#/dispatch?view=graph', (call) => {
+    if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '核心平台', sources: [], logins: [], machines: [] }] };
+    if (call.path === '/api/tasks?top=1') {
+      return {
+        tasks: [makeTask('p-closed', '已完结父任务', 'done', 4)],
+        children: [
+          makeTask('s-closed-1', '已完结历史兄弟一', 'done', 3.5, { parent_id: 'p-closed' }),
+          makeTask('s-closed-2', '已放弃历史兄弟二', 'abandoned', 3, { parent_id: 'p-closed' }),
+          makeTask('c-running', '仍在跑的子任务', 'running', 0.5, { parent_id: 'p-closed' }),
+        ],
+      };
+    }
+    if (call.path === '/api/accounts') return { accounts: [], executors: ['codex'], permission_modes: {}, tier_forms: {}, credential_executors: [], account_logins: {} };
+    if (call.path === '/api/machines') return { machines: [], invites: [], pools: [] };
+    if (call.path === '/api/quota') return { stale_ms: 60_000, logins: [] };
+    if (call.path === '/api/settings') return { settings: [], deployment: [], wecom: { secret_set: false }, router: IDLE_STATE.router };
+    return undefined;
+  });
+
+  expect(await screen.findByText('仍在跑的子任务')).toBeInTheDocument();
+  // Direct parent stays as causal anchor while closed siblings stay hidden.
+  expect(screen.getByText('已完结父任务')).toBeInTheDocument();
+  expect(screen.queryByText('已完结历史兄弟一')).toBeNull();
+  expect(screen.queryByText('已放弃历史兄弟二')).toBeNull();
 });
 
 test('list pagination renders Load More inside v1-list-footer, keeps rendered prefix order stable, and preserves pendingNewIds', async () => {
@@ -80,7 +167,7 @@ test('list pagination renders Load More inside v1-list-footer, keeps rendered pr
     makeTask('hist-4', '历史任务丁', 'done', 8 * 24),
   ];
 
-  const { user } = open('#/dispatch?view=list&history=1', (call) => {
+  const { user } = open('#/dispatch?view=list&window=all', (call) => {
     if (call.path === '/api/projects') return { projects: [{ id: 'p1', name: '核心平台', sources: [], logins: [], machines: [] }] };
     if (call.path === '/api/tasks?top=1') return { tasks: activeTasks, children: [] };
     if (call.path === '/api/tasks/ended?limit=50') return { works: page1, children: [], next: 'cursor-2', total: 4 };

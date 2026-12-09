@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+test.use({ channel: preferEdge ? 'msedge' : undefined });
 
 test('a second browser requests admission again after rejection and receives its own session', async ({browser}) => {
   const service = spawn(process.execPath, ['tests/console-stage.ts'], {
@@ -65,7 +66,7 @@ test('a second browser requests admission again after rejection and receives its
     await expect(owner.getByRole('dialog')).toBeVisible();
     await shot(owner,'w3b-compute-usage-and-pools-1440.png');
     await owner.keyboard.press('Escape');
-    await owner.goto(stage.url+'/#/dispatch?view=timeline&agent='+stage.waterfallProject);
+    await owner.goto(stage.url+'/#/dispatch?view=timeline&window=48h&agent='+stage.waterfallProject);
     await expect(owner.getByRole('button',{name:/实际运行 ·/}).first()).toBeVisible();
     await expect(owner.getByRole('button',{name:/复核 · 独立复核/})).toBeVisible();
     await expect(owner.getByRole('button',{name:/重试 · 检查桌面安装/})).toBeVisible();

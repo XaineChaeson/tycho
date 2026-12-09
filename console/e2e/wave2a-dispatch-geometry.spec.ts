@@ -1,11 +1,13 @@
-// Production-density geometric gates G9-G12 for Wave 2A Dispatch Graph, Classic Vertical Centering, 48h Window, Swimlanes, and List:
+// Production-density geometric gates G9-G12 for Wave 2A Dispatch Graph, Classic Vertical Centering, Default Open-Only Scope, 48h Window, Swimlanes, and List:
 // - G9: Zero card-card overlap, scrollHeight <= clientHeight + 1 (including minimumFontSize=20),
 //       2560px card width <= 320px & text blank ratio <= 0.35, 0 SVG edge samples crossing any non-endpoint card.
 // - G10: Root (`主智能体`) & every multi-child parent (including expanded 16-subtask batch) strictly vertically centered
 //        across their subtree span with bidirectional UP/DOWN fan-out, short-graph canvas centered on both axes,
 //        tall-graph zero top-card clipping, 1:1 parent-child zero drift, zero list row overlap.
-// - G11: Default dispatch open shows 0 cold history tasks older than 48h, zero floating Load More on graph/swimlanes,
-//        Load More lives inside scrollable list footer (`data-slot="v1-list-footer"`).
+// - G11: Default dispatch open shows strictly open (non-done/non-abandoned) tasks across graph/swimlanes/list,
+//        zero-active scopes render a centered empty state with recent 48h count + 1-click "查看最近已完成" switch,
+//        48h mode hides cold history tasks older than 48h, zero floating Load More on graph/swimlanes,
+//        and Load More lives inside scrollable list footer (`data-slot="v1-list-footer"`).
 // - G12: Clicking Load More appends page 2 without reordering already-rendered prefix rows or jumping.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -14,7 +16,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-const channel = process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined;
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+const channel = preferEdge ? 'msedge' : undefined;
 test.use({ channel });
 
 const shotsDir = process.env.TYCHO_WAVE2A_SHOTS;
@@ -50,6 +53,7 @@ const logins = [
 const ledgerInit = openLedger(join(dataDir, 'ledger.db'));
 let activeProjectId = '';
 let coldProjectId = '';
+let quietProjectId = '';
 let batchParentId = '';
 const taskClocks = [];
 const runClocks = [];
@@ -83,6 +87,7 @@ try {
 
   activeProjectId = ledgerInit.createProject({ name: 'tycho', category: '工程', logins: registeredLogins.map(l => l.id) }, USER);
   coldProjectId = ledgerInit.createProject({ name: '历史归档观察', category: '工程', logins: [registeredLogins[0].id] }, USER);
+  quietProjectId = ledgerInit.createProject({ name: '近期已收口观察', category: '工程', logins: [registeredLogins[0].id] }, USER);
 
   const settle = (taskId, revision, loginIdx, startMs, endMs, state, summary, reviewVerdict) => {
     const login = registeredLogins[loginIdx % registeredLogins.length];
@@ -327,6 +332,27 @@ try {
       settle(cold.id, cold.revision, loginIdx, startMs, endMs, 'done', '冷历史巡检完成');
       taskClocks.push({ id: cold.id, created: startMs - 60_000, closed: endMs });
     }
+
+    // 6. Quiet project with 0 open tasks and 4 completed tasks within the last 48h -> exercises zero-active empty state & 1-click switch.
+    const quietTitles = [
+      '完成夜间回归日志采样与指标核验',
+      '复核离线字体包完整性与 CSP 白名单',
+      '验证桌面端升级清单校验摘要一致性',
+      '整理本周发布候选验收记录与归档条目',
+    ];
+    for (let i = 0; i < quietTitles.length; i++) {
+      const startMs = now - (3 + i * 2.5) * HOUR;
+      const endMs = startMs + (12 + i * 3) * 60_000;
+      const qTask = ledgerInit.createTask({
+        projectId: quietProjectId,
+        title: quietTitles[i],
+        goal: quietTitles[i],
+        loginId: registeredLogins[0].id,
+      }, USER);
+      ledgerInit.queueTask(qTask.id, USER);
+      settle(qTask.id, qTask.revision, 0, startMs, endMs, 'done', quietTitles[i]);
+      taskClocks.push({ id: qTask.id, created: startMs - 60_000, closed: endMs });
+    }
   });
 } finally {
   ledgerInit.close();
@@ -361,6 +387,7 @@ try {
     login: '/login#' + host.auth.createLink().credential,
     activeProjectId,
     coldProjectId,
+    quietProjectId,
     batchParentId,
   }));
   for await (const _ of process.stdin) { /* keep stage alive until stdin closes */ }
@@ -375,6 +402,7 @@ interface StageInfo {
   login: string;
   activeProjectId: string;
   coldProjectId: string;
+  quietProjectId: string;
   batchParentId: string;
 }
 
@@ -696,6 +724,102 @@ test.afterAll(async () => {
   }
 });
 
+test('G11: 默认仅看未关闭（派发图/泳道/列表联动、短图纵横居中、零活跃空态一键切换与 390px 手机端三段切换）', async ({ browser }) => {
+  const desktop = await browser.newPage({
+    storageState: signedIn,
+    viewport: { width: 1920, height: 1080 },
+    colorScheme: 'light',
+    reducedMotion: 'reduce',
+  });
+  const errors: string[] = [];
+  desktop.on('pageerror', (err) => errors.push(err.message));
+  desktop.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
+
+  try {
+    // 1. Default `/#/dispatch?view=graph` opens in `未关闭`: only 7 running tasks + 1 owner hub, zero done/abandoned noise, short graph centered on both axes.
+    await desktop.goto(`${stage.url}/#/dispatch?view=graph`);
+    const topScope = desktop.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]');
+    await expect(topScope.getByRole('button', { name: '未关闭', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(topScope.getByRole('button', { name: '最近 48h', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await expect(topScope.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('aria-pressed', 'false');
+
+    const graph = desktop.locator('[data-slot="dispatch-graph"]');
+    await expect(graph.locator('.graph-node')).toHaveCount(7);
+    await expect(graph.locator('[data-tone="success"], [data-tone="ended"]')).toHaveCount(0);
+    await expect(desktop.getByText(/天前冷数据|复核组/)).toHaveCount(0);
+    await expect(desktop.getByRole('button', { name: '加载更多' })).toHaveCount(0);
+
+    await assertGraphGeometryG9G10(desktop, {
+      width: 1920,
+      expectColumns: true,
+      expectVerticalCanvasCenter: true,
+      minCardCount: 8,
+      label: '1920x1080 default open-only graph',
+    });
+    await assertZeroBareUlids(desktop, '1920 default open-only graph');
+    await captureShot(desktop, '1920-dispatch-default-open-only.png');
+
+    // 2. Switching to Swimlanes keeps `未关闭` active and renders strictly the 7 open lanes (zero done/abandoned noise).
+    await desktop.getByRole('tab', { name: '泳道时间线' }).click();
+    const timeline = desktop.locator('[data-slot="v1-timeline-panel"]');
+    await expect(timeline).toBeVisible();
+    await expect(topScope.getByRole('button', { name: '未关闭', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(timeline.locator('.execution-lane-row')).toHaveCount(7);
+    await expect(timeline.locator('.execution-lane-row[data-tone="success"], .execution-lane-row[data-tone="ended"]')).toHaveCount(0);
+    await assertZeroBareUlids(desktop, '1920 default open-only swimlanes');
+    await captureShot(desktop, '1920-swimlanes-default-open-only.png');
+
+    // 3. Zero-active scope renders restrained centered empty state with recent 48h completed count and 1-click switch to `最近 48h`.
+    await desktop.goto(`${stage.url}/#/dispatch?view=graph&agent=${encodeURIComponent(stage.quietProjectId)}`);
+    const empty = desktop.locator('[data-slot="v1-open-empty"]');
+    await expect(empty).toBeVisible();
+    await expect(empty).toContainText('当前无未关闭线程');
+    await expect(empty).toContainText('最近 48 小时已完成 4 项线程');
+    const viewRecentBtn = empty.getByRole('button', { name: '查看最近已完成', exact: true });
+    await expect(viewRecentBtn).toBeVisible();
+    await captureShot(desktop, '1920-dispatch-zero-open-empty-state.png');
+
+    await viewRecentBtn.click();
+    await expect(topScope.getByRole('button', { name: '最近 48h', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(graph.locator('.graph-node')).toHaveCount(4);
+    await expect(graph.getByText('完成夜间回归日志采样与指标核验')).toBeVisible();
+
+    expect(errors, '1920 default open-only console/page errors').toEqual([]);
+  } finally {
+    await desktop.close();
+  }
+
+  // 4. 390x844 Mobile default open-only: top-bar 3-way scope switch visible, zero horizontal overflow, zero done noise.
+  const mobile = await browser.newPage({
+    storageState: signedIn,
+    viewport: { width: 390, height: 844 },
+    colorScheme: 'light',
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: 'reduce',
+  });
+  const mobileErrors: string[] = [];
+  mobile.on('pageerror', (err) => mobileErrors.push(err.message));
+  mobile.on('console', (msg) => { if (msg.type() === 'error') mobileErrors.push(msg.text()); });
+
+  try {
+    await mobile.goto(`${stage.url}/#/dispatch?view=graph`);
+    const topScope = mobile.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]');
+    await expect(topScope.getByRole('button', { name: '未关闭', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(topScope.getByRole('button', { name: '最近 48h', exact: true })).toBeVisible();
+    await expect(topScope.getByRole('button', { name: '全部', exact: true })).toBeVisible();
+    const graph = mobile.locator('[data-slot="dispatch-graph"]');
+    await expect(graph.locator('.graph-node')).toHaveCount(7);
+    const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, '390px mobile default open horizontal overflow').toBeLessThanOrEqual(1);
+    await assertZeroBareUlids(mobile, '390 mobile default open');
+    await captureShot(mobile, '390-mobile-dispatch-default-open.png');
+    expect(mobileErrors, '390 mobile default open console/page errors').toEqual([]);
+  } finally {
+    await mobile.close();
+  }
+});
+
 test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发图纵向居中、48h 冷历史隔离与批次折叠展开', async ({ browser }) => {
   const cases: { width: number; height: number; scheme: 'light' | 'dark'; shot?: string; checkExpand?: boolean; swimlanesShot?: string }[] = [
     { width: 2560, height: 1440, scheme: 'light', shot: '2560-dispatch-classic-centered.png', swimlanesShot: '2560-swimlanes-classic-after.png' },
@@ -721,7 +845,7 @@ test('G9–G11: 2560×1440 / 1920×1080 / 1440×900 / 390×844 浅深色派发�
     page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
 
     try {
-      await page.goto(`${stage.url}/#/dispatch?view=graph`);
+      await page.goto(`${stage.url}/#/dispatch?view=graph&window=48h`);
       const graph = page.locator('[data-slot="dispatch-graph"]');
       await expect(graph.locator('.graph-node').first()).toBeVisible();
 
@@ -865,7 +989,7 @@ test('G9: 2560×1440 minimumFontSize=20 极端大字号下派发图零溢出、�
       reducedMotion: 'reduce',
     });
     const page = await context.newPage();
-    await page.goto(`${stage.url}/#/dispatch?view=graph`);
+    await page.goto(`${stage.url}/#/dispatch?view=graph&window=48h`);
     const graph = page.locator('[data-slot="dispatch-graph"]');
     await expect(graph.locator('.graph-node').first()).toBeVisible();
 
@@ -904,7 +1028,7 @@ test('G10: 1920×1080 少任务短图画布纵向+横向居中与多级父子对
   try {
     // Filter to the 2 multi-child cross-column review groups (1 owner + 2 parents + 6 subtasks + 2 reviews = 11 cards, 6 rows)
     // so total graph height sits comfortably below the 1080px viewport and proves both vertical & horizontal canvas centering.
-    await page.goto(`${stage.url}/#/dispatch?view=graph&q=${encodeURIComponent('复核组')}`);
+    await page.goto(`${stage.url}/#/dispatch?view=graph&window=48h&q=${encodeURIComponent('复核组')}`);
     const graph = page.locator('[data-slot="dispatch-graph"]');
     await expect(graph.locator('.graph-node').first()).toBeVisible();
 
@@ -938,12 +1062,17 @@ test('G10–G12: 1920×1080 列表虚拟化零行相交、底部插槽分页与�
     await page.goto(`${stage.url}/#/dispatch?view=list`);
     const list = page.locator('[data-slot="v1-dispatch-list"]');
     await expect(list).toBeVisible();
-    await expect(list.locator('[data-slot="v1-dispatch-row"]').first()).toBeVisible();
+    // Default open-only renders only the 4 top-level open works (parent rows collapse their 3 open children).
+    await expect(list.locator('[data-slot="v1-dispatch-row"]')).toHaveCount(4);
+    await expect(list.getByText(/已完成|已放弃/)).toHaveCount(0);
 
-    // Expand history from the list footer to trigger real 50/page pagination over 56+ cold history tasks.
+    // Switch top-bar scope to `全部` to trigger real 50/page pagination over 56+ cold history tasks inside `v1-list-footer`.
+    const topScope = page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]');
+    await topScope.getByRole('button', { name: '全部', exact: true }).click();
+    await expect(topScope.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
     const footer = list.locator('[data-slot="v1-list-footer"]');
     await expect(footer).toBeVisible();
-    await footer.getByRole('button', { name: /已结束的线程/ }).click();
 
     const loadMore = footer.getByRole('button', { name: '加载更多', exact: true });
     await expect(loadMore).toBeVisible();

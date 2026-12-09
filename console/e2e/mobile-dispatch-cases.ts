@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+test.use({ channel: preferEdge ? 'msedge' : undefined });
 const viewports = [{ width: 360, height: 800 }, { width: 390, height: 844 }];
 const testStage = test.extend<{ parent: 'release' | 'desktop'; dispatchURL: string }>({
   parent: ['release', { option: true }],
@@ -39,7 +40,7 @@ for (const [parent, title] of [['release', '核对本周发布候选'], ['deskto
   testStage.describe('compact review dispatched by ' + title, () => {
     testStage.use({ parent });
     testStage('names both upstream tasks on phones', async ({ page, dispatchURL }) => {
-      await page.goto(dispatchURL + '&view=graph');
+      await page.goto(dispatchURL + '&view=graph&window=48h');
       for (const viewport of viewports) {
         await page.setViewportSize(viewport);
         const graph = page.locator('[data-slot="dispatch-graph"]');

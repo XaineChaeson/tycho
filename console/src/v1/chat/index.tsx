@@ -453,7 +453,7 @@ function AgentConversation() {
       ref={workspaceRef}
       data-slot="v1-chat-page"
       data-topology={leads.length > 0 ? 'orchestrated' : 'direct'}
-      className="flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
+      className="@container/chat flex min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--surface-primary)]"
     >
       {headerActions && createPortal(
         <button type="button" ref={toggleRef} aria-expanded={companionOpen} aria-controls="chat-companion"
@@ -717,8 +717,8 @@ function AgentConversation() {
       ) : companionOpen ? (canFitCompanion ? (
         <>
           <V1ResizeHandle side="left" value={effectiveRailWidth} min={COMPANION_MIN} max={maxRailWidth}
-            label={t('v1.chat.railWidth')} onResize={saveRailWidth} onReset={() => saveRailWidth(null)} className="mx-0 touch-none" />
-          <div id="chat-companion" className="min-w-0 flex-none" style={{ width: effectiveRailWidth }}>{companion}</div>
+            label={t('v1.chat.railWidth')} onResize={saveRailWidth} onReset={() => saveRailWidth(null)} className="mx-0 touch-none @max-[748px]/chat:hidden" />
+          <div id="chat-companion" className="min-w-0 flex-none @max-[748px]/chat:hidden" style={{ width: effectiveRailWidth }}>{companion}</div>
         </>
       ) : (
         <Sheet open onOpenChange={open => { if (!open) closeCompanion(); }}>

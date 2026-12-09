@@ -24,18 +24,17 @@ export function useStableTasks(
   const [pendingNewIds, setPendingNewIds] = useState<string[]>([]);
   const lastFilterKeyRef = useRef(filterKey);
 
-  // Reset frozen order whenever the user explicitly changes filter/search/view scope.
-  useEffect(() => {
-    if (lastFilterKeyRef.current !== filterKey) {
-      lastFilterKeyRef.current = filterKey;
-      setOrderedIds(incoming.map((task) => task.id));
-      setPendingNewIds([]);
-    }
-  }, [filterKey, incoming]);
-
-  // Reconcile incoming SSE/poll refreshes and explicit pagination without jumping rows.
+  // Reconcile filter/scope resets, incoming SSE/poll refreshes, and explicit pagination in one pass
+  // so a filterKey change never races with stale `orderedIds` reconciliation.
   useEffect(() => {
     const incomingIds = incoming.map((task) => task.id);
+    if (lastFilterKeyRef.current !== filterKey) {
+      lastFilterKeyRef.current = filterKey;
+      setOrderedIds(incomingIds);
+      setPendingNewIds([]);
+      return;
+    }
+
     if (orderedIds === null) {
       if (incomingIds.length > 0) {
         setOrderedIds(incomingIds);
@@ -59,7 +58,9 @@ export function useStableTasks(
     if (!holdNewRows && brandNew.length > 0) {
       setOrderedIds((prev) => {
         const base = (prev ?? []).filter((id) => incomingSet.has(id) || id === selectedTaskId);
-        return [...brandNew, ...base];
+        const existing = new Set(base);
+        const fresh = incomingIds.filter((id) => !existing.has(id));
+        return [...fresh, ...base];
       });
       setPendingNewIds([]);
       return;
@@ -80,7 +81,7 @@ export function useStableTasks(
       }
       return toHold;
     });
-  }, [incoming, orderedIds, selectedTaskId, holdNewRows, appendedIds]);
+  }, [filterKey, incoming, orderedIds, selectedTaskId, holdNewRows, appendedIds]);
 
   const mergePendingNew = useCallback(() => {
     setOrderedIds((prev) => {
@@ -99,7 +100,10 @@ export function useStableTasks(
     const out: Task[] = [];
     for (const id of orderedIds) {
       const task = byId.get(id);
-      if (task) out.push(task);
+      if (task) {
+        out.push(task);
+        byId.delete(id);
+      }
     }
     return out;
   }, [incoming, orderedIds]);

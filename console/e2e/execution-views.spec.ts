@@ -9,7 +9,8 @@ import axe from 'axe-core';
 import './mobile-dispatch-cases';
 import './execution-model-cases';
 
-test.use({channel:process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined});
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+test.use({channel: preferEdge ? 'msedge' : undefined});
 
 async function checkAccessible(page: Page, selector: string) {
   await page.evaluate(axe.source);
@@ -56,6 +57,9 @@ test('real overlapping rounds, causal review, remembered view and readable time 
     await page.goto(stage.url+'/#/dispatch?agent='+project);
     const graph = page.locator('[data-slot="dispatch-graph"]');
     await expect(graph).toHaveAttribute('data-layout','columns');
+    // Default open-only hides completed review tasks until switching to Recent 48h.
+    await expect(graph.getByRole('button',{name:/独立复核构建回执/})).toHaveCount(0);
+    await page.locator('[data-slot="v1-topbar"] [data-slot="v1-work-scope-switch"]').getByRole('button',{name:'最近 48h',exact:true}).click();
     await expect(graph.getByRole('button',{name:/独立复核构建回执/})).toBeVisible();
     await expect(graph.locator('path[data-edge-kind="review"]')).toHaveCount(1);
     const live = graph.locator('path[data-running]');
@@ -99,10 +103,10 @@ test('real overlapping rounds, causal review, remembered view and readable time 
     await capture('02-swimlanes-1440-dark.png');
     for (const [width,height] of [[1920,1080],[1024,768],[390,844],[360,800]] as const) {
       await page.setViewportSize({width,height});
-      await page.goto(stage.url+'/#/dispatch?agent='+project);
+      await page.goto(stage.url+'/#/dispatch?agent='+project+'&window=48h');
       await expect(timeline).toBeVisible();
       await checkBounds(page);
-      await page.goto(stage.url+'/#/agents/'+project+'/work');
+      await page.goto(stage.url+'/#/agents/'+project+'/work?window=48h');
       await expect(timeline).toBeVisible();
       const label = timeline.getByRole('button',{name:/^核对本周发布候选/});
       await expect(label).not.toContainText('发布核验');

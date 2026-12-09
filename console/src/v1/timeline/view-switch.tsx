@@ -22,7 +22,7 @@ export function ViewSwitch({ value, onChange, compact }: {value: ExecutionView; 
       title={t(key)} onClick={() => { try { localStorage.setItem(preference,id); } catch { /* URL still carries the selection. */ } onChange(id); }}
       className="inline-flex min-h-7 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-v1-xs)] px-2 text-xs text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] aria-selected:bg-[var(--surface-primary)] aria-selected:font-semibold aria-selected:text-[var(--fg-primary)]">
       <Icon className={compact ? 'size-3.5 shrink-0 @max-[500px]/dispatch:hidden' : 'size-3.5 shrink-0'} aria-hidden="true" />
-      <span className={compact ? 'sr-only @max-[500px]/dispatch:not-sr-only @min-[640px]/dispatch:not-sr-only' : ''}>{t(key)}</span>
+      <span className={compact ? 'sr-only @max-[500px]/dispatch:not-sr-only @min-[780px]/dispatch:not-sr-only' : ''}>{t(key)}</span>
     </button>)}
   </div>;
 }

@@ -214,7 +214,7 @@ export function V1Empty({
     <div className={cn('flex flex-col items-center justify-center gap-2 px-6 py-12 text-center', className)}>
       {icon ? <div className="text-[var(--fg-tertiary)]" aria-hidden="true">{icon}</div> : null}
       <p className="text-sm font-medium text-[var(--fg-primary)]">{title}</p>
-      {description ? <p className="max-w-sm text-xs text-[var(--fg-secondary)]">{description}</p> : null}
+      {description ? <p className="max-w-sm text-xs text-[var(--fg-secondary)] tabular-nums">{description}</p> : null}
       {action ? <div className="mt-1">{action}</div> : null}
     </div>
   );

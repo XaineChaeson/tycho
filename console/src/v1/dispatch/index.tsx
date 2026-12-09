@@ -32,7 +32,19 @@ import { taskGroup, taskGroupOrder } from '../task-presentation';
 import { DispatchInlineMetrics, type DispatchStatusFilter, type LiveStripMetrics } from './live-strip.tsx';
 import { QuotaSlotHeatmap } from './quota-heatmap.tsx';
 import { DispatchTaskList } from './task-list.tsx';
-import { dateWindow, DateFields, inDateWindow } from '../work/date-window';
+import {
+  applyWorkScopeParams,
+  countRecentEnded48h,
+  dateWindow,
+  DateFields,
+  inWorkScope,
+  withOpenCausalAncestors,
+  WorkOpenEmptyState,
+  WorkRecentEmptyState,
+  WorkScopeSwitch,
+  type WorkScopePreset,
+} from '../work/date-window';
+import { useWorkCopy } from '../work/work-copy';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useStableTasks } from './use-stable-tasks.ts';
 
@@ -85,6 +97,7 @@ function writeQuotaMatrixOpen(open: boolean): void {
 
 export default function V1DispatchPage() {
   const { t } = useI18n();
+  const workCopy = useWorkCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -105,9 +118,21 @@ export default function V1DispatchPage() {
   const searchText = params.get('q') ?? '';
 
   const [windowAnchor] = useState(() => Date.now());
-  const { from, to, dateStart, dateEnd, explicitStart, explicitEnd, isDefaultWindow, allHistory, invalidDates } = dateWindow(params, windowAnchor);
-  const needsEndedForFilter = Boolean(from || to || allHistory || executorFilter || machineFilter || searchText.trim());
-  const historyOpen = params.get('history') === '1';
+  const win = useMemo(() => dateWindow(params, windowAnchor), [params, windowAnchor]);
+  const {
+    scope,
+    activePreset,
+    from,
+    to,
+    dateStart,
+    dateEnd,
+    explicitStart,
+    explicitEnd,
+    recentCutoffMs,
+    hasExplicitDates,
+    invalidDates,
+  } = win;
+  const hasSecondaryFilters = Boolean(statusFilter !== 'all' || executorFilter || machineFilter || searchText.trim());
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
   useEffect(() => {
     const el = workspaceRef.current;
@@ -160,17 +185,20 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
-  // Graph view stays strictly within the recent 48h window without unconditionally pulling cold ended history;
-  // timeline has its own zoom range and list loads ended pages on demand inside `v1-list-footer`.
-  const effectiveHistoryFrom = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
-  const effectiveHistoryTo = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  // Default `open` scope skips /api/tasks/ended entirely; `48h` graph reuses /api/tasks?top=1;
+  // `all` and explicit ranges load ended history on demand with list pagination inside `v1-list-footer`.
+  const endedEnabled = !invalidDates && statusFilter === 'all' && (
+    scope === 'all'
+    || scope === 'custom'
+    || (scope === '48h' && (viewMode !== 'graph' || Boolean(executorFilter || machineFilter || searchText.trim())))
+  );
   const history = useEndedTasks(
     agentFilter,
     '',
     searchText,
-    !invalidDates && statusFilter === 'all' && (historyOpen || needsEndedForFilter || viewMode === 'timeline'),
-    effectiveHistoryFrom,
-    effectiveHistoryTo,
+    endedEnabled,
+    scope === 'all' ? undefined : dateStart,
+    scope === 'custom' ? dateEnd : undefined,
   );
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
@@ -275,20 +303,24 @@ export default function V1DispatchPage() {
     return [...set].sort();
   }, [accountsPage?.machines, allTasks]);
 
-  // Apply shared filters across list, graph, and timeline views.
-  const applyDateStart = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
-  const applyDateEnd = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
-  const keepActiveInWindow = isDefaultWindow && !historyOpen;
+  // Apply one shared scope + filter source across graph, timeline, and list views.
+  const scopedPool = useMemo(
+    () => (agentFilter ? allTasks.filter((task) => task.project_id === agentFilter) : allTasks),
+    [allTasks, agentFilter],
+  );
+  const recentEnded48hCount = useMemo(
+    () => countRecentEnded48h(scopedPool, recentCutoffMs),
+    [scopedPool, recentCutoffMs],
+  );
   const filteredTasks = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
-    return allTasks.filter((task) => {
-      if (viewMode !== 'timeline' && !inDateWindow(task, applyDateStart, applyDateEnd, { keepActive: keepActiveInWindow })) return false;
+    return scopedPool.filter((task) => {
+      if (!inWorkScope(task, win)) return false;
       if (statusFilter === 'running' && task.state !== 'running') return false;
       if (statusFilter === 'queued' && task.state !== 'queued') return false;
       if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
       if (statusFilter === 'scheduled' && task.state !== 'waiting_timer') return false;
       if (statusFilter === 'verify' && task.state !== 'needs_verification') return false;
-      if (agentFilter && task.project_id !== agentFilter) return false;
       const ex = task.assignment?.executor ?? task.latest_run?.executor ?? '';
       if (executorFilter && ex !== executorFilter) return false;
       const mach = task.assignment?.machine_name ?? task.latest_run?.machine_id ?? task.latest_run?.host ?? '';
@@ -300,9 +332,9 @@ export default function V1DispatchPage() {
       }
       return true;
     });
-  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, applyDateStart, applyDateEnd, keepActiveInWindow, viewMode]);
+  }, [scopedPool, win, statusFilter, executorFilter, machineFilter, searchText, agentById]);
 
-  const filterKey = `${from}|${to}|${allHistory ? 'all' : 'default'}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
+  const filterKey = `${scope}|${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
   const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
     filteredTasks,
     filterKey,
@@ -310,13 +342,26 @@ export default function V1DispatchPage() {
     viewMode === 'list',
     history.appendedIds,
   );
+  const graphTasks = useMemo(
+    () => (scope === 'open' ? withOpenCausalAncestors(visibleTasks, scopedPool) : visibleTasks),
+    [scope, visibleTasks, scopedPool],
+  );
   const complete = !tasksError && !overviewError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
+
+  function selectScope(preset: WorkScopePreset): void {
+    const next = new URLSearchParams(params);
+    applyWorkScopeParams(next, preset);
+    setParams(next, { replace: true });
+  }
 
   function updateParam(key: string, value: string | null, replace = true): void {
     const next = new URLSearchParams(params);
     if (key === 'task') next.delete('run');
     if (key === 'agent') next.delete('project');
-    if (key === 'from' || key === 'to') next.delete('window');
+    if (key === 'from' || key === 'to') {
+      next.delete('window');
+      next.delete('history');
+    }
     if (!value || (key === 'status' && value === 'all')) next.delete(key);
     else next.set(key, value);
     setParams(next, { replace });
@@ -324,22 +369,23 @@ export default function V1DispatchPage() {
 
   const activeFilterCount =
     (statusFilter !== 'all' ? 1 : 0)
-    + (from || to || allHistory ? 1 : 0)
+    + (hasExplicitDates ? 1 : 0)
     + (agentFilter ? 1 : 0)
     + (executorFilter ? 1 : 0)
     + (machineFilter ? 1 : 0)
     + (searchText.trim() ? 1 : 0);
 
-  const historyCount = visibleTasks.filter(task => taskGroup(task) === 'history').length;
-  const showHistory = historyOpen || activeFilterCount > 0;
-  const listTasks = taskGroupOrder.flatMap(group =>
-    group === 'history' && !showHistory ? [] : visibleTasks.filter(task => taskGroup(task) === group));
+  const listTasks = useMemo(
+    () => taskGroupOrder.flatMap(group => visibleTasks.filter(task => taskGroup(task) === group)),
+    [visibleTasks],
+  );
 
   function clearFilters(): void {
     const next = new URLSearchParams(params);
     next.delete('from');
     next.delete('to');
     next.delete('window');
+    next.delete('history');
     next.delete('status');
     next.delete('agent');
     next.delete('project');
@@ -412,9 +458,15 @@ export default function V1DispatchPage() {
             />
           </div>
 
-          {/* Right cluster: List/Timeline segmented toggle + compact Filter trigger + Quota matrix trigger */}
-          <div className="ms-auto flex flex-none flex-wrap items-center justify-end gap-1.5 @max-[500px]/dispatch:w-full @max-[500px]/dispatch:[&_[role=tablist]]:me-auto">
+          {/* Right cluster: View switch + Scope switch + compact Filter trigger + Quota matrix trigger */}
+          <div className="ms-auto flex flex-none flex-wrap items-center justify-end gap-1.5 @max-[500px]/dispatch:w-full @max-[500px]/dispatch:gap-y-1 @max-[500px]/dispatch:[&_[role=tablist]]:me-auto">
             <ViewSwitch value={viewMode} compact onChange={view => updateParam('view', view)} />
+            <WorkScopeSwitch
+              value={activePreset}
+              compact
+              onChange={selectScope}
+              className="@max-[500px]/dispatch:order-last"
+            />
 
             <Sheet>
               <SheetTrigger asChild>
@@ -430,7 +482,7 @@ export default function V1DispatchPage() {
               )}
             >
               <SlidersHorizontal className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              <span className="hidden @min-[700px]/dispatch:inline">{t('v1.dispatch.filterToggle')}</span>
+              <span className="hidden @min-[780px]/dispatch:inline">{t('v1.dispatch.filterToggle')}</span>
               {activeFilterCount > 0 ? (
                 <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cta-bg)] px-1 font-mono text-[10px] leading-none text-[var(--cta-fg)] tabular-nums">
                   {activeFilterCount}
@@ -465,7 +517,7 @@ export default function V1DispatchPage() {
             </div>
 
             {viewMode === 'timeline' && <PhaseLegend />}
-            <DateFields from={from} to={to} isDefaultWindow={isDefaultWindow} allHistory={allHistory} change={updateParam} />
+            <DateFields from={from} to={to} activePreset={activePreset} onSelectScope={selectScope} change={updateParam} />
             <select
               aria-label={t('v1.dispatch.filterProjectAll')}
               value={agentFilter}
@@ -527,7 +579,7 @@ export default function V1DispatchPage() {
               )}
             >
               <Gauge className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              <span className="hidden @min-[1000px]/dispatch:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
+              <span className="hidden @min-[1120px]/dispatch:inline">{t('v1.dispatch.quotaSummaryTrigger')}</span>
             </button>
           </div>
         </header>
@@ -578,10 +630,20 @@ export default function V1DispatchPage() {
           </div>
         ) : null}
         {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
-          : !visibleTasks.length && complete && activeFilterCount > 0 ? (
-            <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
+          : !visibleTasks.length && complete && scope === 'open' && !hasSecondaryFilters ? (
+            <WorkOpenEmptyState recentEndedCount={recentEnded48hCount} onViewRecent={() => selectScope('48h')} />
+          ) : !visibleTasks.length && complete && scope === '48h' && !hasSecondaryFilters ? (
+            <WorkRecentEmptyState onViewAll={() => selectScope('all')} />
+          ) : !visibleTasks.length && complete && (activeFilterCount > 0 || hasSecondaryFilters) ? (
+            <div className="flex flex-wrap items-center gap-2 p-4 text-xs">
+              <p>{t('v1.w2.noMatches')}</p>
+              <V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button>
+              {scope === 'open' ? (
+                <V1Button size="xs" variant="ghost" onClick={() => selectScope('all')}>{workCopy('empty.viewAll')}</V1Button>
+              ) : null}
+            </div>
           ) : viewMode === 'graph' ? (
-            <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => updateParam('task', id)} />
+            <DispatchGraph tasks={graphTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => updateParam('task', id)} />
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel scope="global" complete={complete}
             fromMs={explicitStart}
@@ -603,21 +665,7 @@ export default function V1DispatchPage() {
             agentById={agentById}
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}
-            footer={(
-              <>
-                {!activeFilterCount ? (
-                  <button
-                    type="button"
-                    aria-expanded={showHistory}
-                    className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 text-xs font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                    onClick={() => updateParam('history', historyOpen ? null : '1')}
-                  >
-                    {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
-                  </button>
-                ) : <span />}
-                <EndedPageStatus history={history} />
-              </>
-            )}
+            footer={history.enabled ? <EndedPageStatus history={history} /> : undefined}
           />
         )}
       </div>
