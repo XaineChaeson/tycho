@@ -151,7 +151,7 @@ export function InboxOutboxDetail({
         </dd>
       </dl>
 
-      {!historical && <footer className="flex flex-wrap items-center gap-2">
+      {!historical && <footer data-slot="inspector-actions" className="inbox-sticky-actions">
         <V1Button
           variant="primary"
           size="sm"

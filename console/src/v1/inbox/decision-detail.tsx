@@ -449,7 +449,7 @@ export function InboxDecisionDetail({
 
       {/* Primary Action Bar */}
       {!terminal && <>
-      <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
+      {(isOpen || isAnswered || canRevokeLead) && <footer data-slot="inspector-actions" className="inbox-sticky-actions">
         {isOpen ? (
           <>
             <V1Button
@@ -530,7 +530,7 @@ export function InboxDecisionDetail({
             {t('v1b3.inbox.revokeLeadBtn')}
           </V1Button>
         ) : null}
-      </footer>
+      </footer>}
 
       <V1ConfirmDialog
         open={confirmCloseOpen}

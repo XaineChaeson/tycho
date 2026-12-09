@@ -150,8 +150,8 @@ export function WikiPatrolPane({
   const lint = lintQuery.data;
 
   return (
-    <div data-slot="v1-wiki-patrol" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="grid w-full min-w-0 items-start gap-6 px-4 py-6 shell:px-8 xl:grid-cols-2 xl:gap-x-10 [&>p]:col-span-full">
+    <div data-slot="v1-wiki-patrol" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
+      <div className="mx-auto grid w-full min-w-0 max-w-[var(--content-max)] items-start gap-6 px-4 py-6 shell:px-8 wide:grid-cols-2 wide:gap-x-10 [&>p]:col-span-full">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -232,8 +232,8 @@ export function WikiPatrolPane({
                 <AlertTriangle className="size-4 flex-none" aria-hidden="true" />
                 <span>{t((vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) ? 'v1b3.wiki.patrolRecoveryTitle' : 'w2.wiki.syncFailed')}</span>
               </div>
-              {vault.sync_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{vault.sync_error}</p> : null}
-              {vault.push_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{vault.push_error}</p> : null}
+              {vault.sync_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{humanizeDisplayPath(vault.sync_error)}</p> : null}
+              {vault.push_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{humanizeDisplayPath(vault.push_error)}</p> : null}
               {(vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) && <><p className="text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRecoveryDesc')}</p>
               <ol className="flex list-decimal flex-col gap-1 pl-4 text-[var(--fg-primary)]">
                 <li>{t('v1b3.wiki.patrolRecoveryStep1')}</li>
@@ -248,7 +248,7 @@ export function WikiPatrolPane({
           <V1SectionLabel>{t('v1b3.wiki.patrolLintTitle')}</V1SectionLabel>
           {lintQuery.isPending ? (
             <p className="text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
-          ) : lintQuery.error ? <p role="alert">{lintQuery.error.message}</p> : lint ? (
+          ) : lintQuery.error ? <p role="alert">{humanizeDisplayPath(lintQuery.error.message)}</p> : lint ? (
             lint.checked_pages === 0 ? <p role="status" className="text-xs text-[var(--fg-secondary)]">{t('w2.wiki.unchecked')}</p> : lint.issues.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-[var(--state-success)]">
                 <CheckCircle2 className="size-4 flex-none" aria-hidden="true" />

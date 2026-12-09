@@ -46,15 +46,15 @@ export function PermissionTree({ nodes, scope, base, effective, policy, onChange
     });
     return <li key={node.prefix}>
       <div className="permission-row" role="group" aria-label={path}>
-        <div className="permission-node" style={{paddingInlineStart: `min(${depth}rem, 12%)`}}>
+        <div className="permission-node" style={{paddingInlineStart: `min(${depth * 0.875}rem, 5.25rem)`}}>
           {directory ? <button type="button" className="permission-fold" aria-expanded={expanded}
             aria-label={copy(expanded ? 'at.collapse' : 'at.expand',{path})} onClick={toggle} disabled={Boolean(query)}>
             {expanded ? <ChevronDown /> : <ChevronRight />}
           </button> : <span className="permission-fold" aria-hidden="true" />}
           {directory ? <Folder className="permission-symbol" aria-hidden="true" /> : <FileText className="permission-symbol" aria-hidden="true" />}
-          <div className="min-w-0">
-            <div className="permission-title">{title}</div>
-            <div className="permission-meta">{directory ? copy('at.stats',{pages:node.total_pages,resident:node.resident_pages}) : path}</div>
+          <div className="min-w-0 flex-1">
+            <div className="permission-title" title={title}>{title}</div>
+            <div className="permission-meta" title={directory ? undefined : path}>{directory ? copy('at.stats',{pages:node.total_pages,resident:node.resident_pages}) : path}</div>
             {directory && node.sample_titles.length > 0 && <div className="permission-sample">{node.sample_titles.slice(0,2).map(humanizeDisplayPath).join(' · ')}</div>}
           </div>
         </div>
@@ -73,13 +73,13 @@ export function PermissionTree({ nodes, scope, base, effective, policy, onChange
       {directory && expanded && <ul>{node.children.map(child => renderNode(child,depth+1))}</ul>}
     </li>;
   }
-  return <div>
+  return <div className="permission-tree-wrap">
     <label className="permission-search"><Search aria-hidden="true" />
       <input type="search" name="directory-search" aria-label={copy('at.search')} placeholder={copy('at.searchPlaceholder')}
         autoComplete="off" value={search} onChange={e => setSearch(e.target.value)} />
     </label>
-    {visible.length ? <ul className="permission-tree">{visible.map(n => renderNode(n,0))}</ul> :
+    {visible.length ? <ul className="permission-tree" data-slot="wiki-access-tree">{visible.map(n => renderNode(n,0))}</ul> :
       <p className="permission-meta py-3">{copy(query ? 'at.noMatches' : 'at.emptyTree')}</p>}
-    {query && <V1Button size="xs" onClick={() => setSearch('')}>{copy('at.clearSearch')}</V1Button>}
+    {query && <V1Button size="xs" className="mt-2 self-start" onClick={() => setSearch('')}>{copy('at.clearSearch')}</V1Button>}
   </div>;
 }

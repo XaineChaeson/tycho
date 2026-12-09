@@ -9,13 +9,13 @@ Use the inbox badge to find work that needs a person. Review an AI decision sepa
 
 ## Answer a pending item
 
-Open Needs you and inspect the request. Reply to a blocking question, compare proposed changes, or review the evidence for a delivery. Assign unclaimed messages to a named agent. A closed task keeps its card for reference and rejects a late answer.
+Open Needs you and inspect the request. Reply to a blocking question, compare proposed changes, or review the evidence for a delivery—detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed task keeps its card for reference and rejects a late answer.
 
 <span id="step-batch"></span>
 
 ## Select and undo
 
-Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect. In AI handled, E marks the selection as read. Snooze defers a row on this browser; read status syncs. Use Undo within five seconds. For bulk receipt confirmation check the exact list in the dialog.
+Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect. The bulk selection toolbar stays inside the queue column so it never overlaps the detail actions, and only shows actions that apply to the active lane (E marks the selection as read in AI handled). Snooze defers a row on this browser; read status syncs. Use Undo within five seconds. For bulk receipt confirmation check the exact list in the dialog.
 
 <span id="step-history"></span>
 

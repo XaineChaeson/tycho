@@ -296,9 +296,17 @@ test('agent wiki room prioritizes an authorized private room and edits its loade
   await user.click(screen.getByRole('button', {name:'编辑私有页'}));
   const editor = await screen.findByRole('textbox', {name:'页面正文'});
   expect(editor).toHaveValue('# 私有房间备忘\n\n仅此智能体可写。');
-  await user.clear(editor);
-  await user.type(editor, '更新交接时间');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', {name:'保存'}));
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.querySelector('[data-slot="v1-wiki-private-preview"]')).not.toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: '预览' }));
+  expect(within(dialog).queryByRole('textbox', { name: '页面正文' })).toBeNull();
+  expect(within(dialog).getByText('仅此智能体可写。')).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: '并排预览' }));
+  const restoredEditor = await within(dialog).findByRole('textbox', { name: '页面正文' });
+  await user.clear(restoredEditor);
+  await user.type(restoredEditor, '更新交接时间');
+  expect(dialog).toHaveAttribute('data-dirty', 'true');
+  await user.click(within(dialog).getByRole('button', {name:'保存'}));
   await waitFor(() => expect(calls.find(c => c.method === 'POST' && c.path.endsWith('/pages'))?.body).toEqual({
     project_id:AGENT_ID, path:`projects/${AGENT_ID}/${filename}`, new_content:'---\nid: custom-page\n---\n更新交接时间',
     base_commit:pagesFixture[0]!.commit_sha, base_content_sha256:'sha1', base_mutation_version:2,

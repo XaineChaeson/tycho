@@ -116,49 +116,61 @@ function CommitLineDiffPanel({
             </div>
           </div>
 
-          <div className="overflow-x-auto font-mono text-[11.5px] leading-5">
-            {entry.diff.rows.map((row, rowIdx) => {
-              if (row.type === 'skip') {
+          <div data-slot="wiki-diff-scroll" className="[max-block-size:min(30rem,58dvh)] overflow-auto overscroll-contain [scrollbar-gutter:stable] font-mono text-[11.5px] leading-5">
+            <div className="min-w-full w-max">
+              {entry.diff.rows.map((row, rowIdx) => {
+                if (row.type === 'skip') {
+                  return (
+                    <div
+                      key={`skip-${rowIdx}`}
+                      className="min-w-full border-y border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-0.5 text-[10.5px] text-[var(--fg-tertiary)] select-none"
+                    >
+                      <span className="sticky left-3">⋯ {row.count}</span>
+                    </div>
+                  );
+                }
                 return (
                   <div
-                    key={`skip-${rowIdx}`}
-                    className="border-y border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-0.5 text-[10.5px] text-[var(--fg-tertiary)] select-none"
-                  >
-                    ⋯ {row.count}
-                  </div>
-                );
-              }
-              return (
-                <div
-                  key={`line-${rowIdx}`}
-                  data-diff-kind={row.kind}
-                  className={cn(
-                    'flex items-stretch whitespace-pre',
-                    row.kind === 'added' && 'bg-[var(--state-success-soft)] text-[var(--fg-primary)]',
-                    row.kind === 'removed' && 'bg-[var(--state-failed-soft)] text-[var(--fg-primary)]',
-                    row.kind === 'same' && 'text-[var(--fg-secondary)]',
-                  )}
-                >
-                  <span className="w-10 flex-none border-r border-[var(--border-subtle)] px-1.5 text-right text-[10.5px] text-[var(--fg-faint)] tabular-nums select-none">
-                    {row.oldLine ?? ''}
-                  </span>
-                  <span className="w-10 flex-none border-r border-[var(--border-subtle)] px-1.5 text-right text-[10.5px] text-[var(--fg-faint)] tabular-nums select-none">
-                    {row.newLine ?? ''}
-                  </span>
-                  <span
+                    key={`line-${rowIdx}`}
+                    data-diff-kind={row.kind}
                     className={cn(
-                      'w-5 flex-none text-center font-semibold select-none',
-                      row.kind === 'added' && 'text-[var(--state-success)]',
-                      row.kind === 'removed' && 'text-[var(--state-failed)]',
-                      row.kind === 'same' && 'text-[var(--fg-faint)]',
+                      'flex min-w-full items-stretch whitespace-pre',
+                      row.kind === 'added' && 'bg-[var(--state-success-soft)] text-[var(--fg-primary)]',
+                      row.kind === 'removed' && 'bg-[var(--state-failed-soft)] text-[var(--fg-primary)]',
+                      row.kind === 'same' && 'text-[var(--fg-secondary)]',
                     )}
                   >
-                    {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
-                  </span>
-                  <span className="min-w-0 flex-1 pr-3">{row.text || ' '}</span>
-                </div>
-              );
-            })}
+                    <span
+                      data-slot="diff-line-numbers"
+                      className={cn(
+                        'sticky left-0 z-10 flex flex-none border-r border-[var(--border-subtle)] text-[10.5px] text-[var(--fg-faint)] tabular-nums select-none',
+                        row.kind === 'added' && 'bg-[color-mix(in_srgb,var(--state-success)_9%,var(--surface-primary))]',
+                        row.kind === 'removed' && 'bg-[color-mix(in_srgb,var(--state-failed)_9%,var(--surface-primary))]',
+                        row.kind === 'same' && 'bg-[var(--surface-primary)]',
+                      )}
+                    >
+                      <span className="w-10 flex-none border-r border-[var(--border-subtle)] px-1.5 text-right">
+                        {row.oldLine ?? ''}
+                      </span>
+                      <span className="w-10 flex-none px-1.5 text-right">
+                        {row.newLine ?? ''}
+                      </span>
+                    </span>
+                    <span
+                      className={cn(
+                        'w-5 flex-none text-center font-semibold select-none',
+                        row.kind === 'added' && 'text-[var(--state-success)]',
+                        row.kind === 'removed' && 'text-[var(--state-failed)]',
+                        row.kind === 'same' && 'text-[var(--fg-faint)]',
+                      )}
+                    >
+                      {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ' '}
+                    </span>
+                    <span className="min-w-0 flex-1 pr-4">{row.text || ' '}</span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       ))}
@@ -249,8 +261,8 @@ export function WikiAuditFeedPane({
   }
 
   return (
-    <div data-slot="v1-wiki-audit" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="flex w-full min-w-0 flex-col gap-5 px-4 py-6 shell:px-8">
+    <div data-slot="v1-wiki-audit" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
+      <div className="mx-auto flex w-full min-w-0 max-w-[var(--content-max)] flex-col gap-5 px-4 py-6 shell:px-8">
         <header className="flex flex-col gap-1 border-b border-[var(--border-subtle)] pb-4">
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.auditTitle')}</h2>
           <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.wiki.auditDesc')}</p>

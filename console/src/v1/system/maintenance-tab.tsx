@@ -9,7 +9,7 @@ import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, hostUpdateQuery, overviewQuery, settingsQuery, stateQuery } from '@/lib/queries';
 import type { HostUpdateApplyResult } from '@/lib/types';
-import { humanizeDisplayPath, V1Badge, V1Button } from '../primitives';
+import { humanizeDisplayPath, isBareUlid, V1Badge, V1Button } from '../primitives';
 import { SettingEditor, type SettingDraft } from './setting-editor';
 import { HostUpgradeDialog, type MigrationStep2 } from './upgrade-dialog';
 
@@ -41,6 +41,12 @@ export function SystemMaintenanceTab() {
   const [upgradeDialogOpen, setUpgradeDialogOpen] = useState(false);
   const [step2, setStep2] = useState<MigrationStep2 | null>(null);
 
+  const machineLabel = (machine: { id: string; host?: string | null; note?: string | null }) => {
+    const id = machine.id.trim();
+    if (id && !isBareUlid(id)) return humanizeDisplayPath(id);
+    return humanizeDisplayPath(machine.host?.trim() || machine.note?.trim() || id);
+  };
+  const backupDirty = Boolean(backupSetting && backupDraft !== null && String(backupDraft) !== String(backupSetting.value ?? ''));
   const backup = overview?.backup;
   const restore = service ? service.restore : overview?.restore;
 
@@ -231,9 +237,16 @@ export function SystemMaintenanceTab() {
 
           {(stateError || overviewError) && <p role="alert">{messageOf(stateError || overviewError)}</p>}
           {settingsError && <p role="alert">{messageOf(settingsError)}</p>}
-          {backupSetting && <details key={params.get('setting')} open={params.get('setting') === 'backup.dir'} className="text-xs">
-            <summary className="cursor-pointer py-2 font-medium">{backupSetting.title}
-              <span className="ml-2 break-all font-normal text-muted-foreground">{String(backupSetting.value || t('systemSections.unset'))}</span>
+          {backupSetting && <details key={params.get('setting')} open={params.get('setting') === 'backup.dir'} data-dirty={backupDirty ? 'true' : undefined} className="text-xs">
+            <summary className="cursor-pointer py-2 font-medium">
+              <span className="inline-flex items-center gap-1.5">
+                {backupDirty && <span aria-hidden="true" title={t('set.dirtyDotTitle')} className="inline-block size-1.5 rounded-full bg-[var(--accent)]" />}
+                <span>{backupSetting.title}</span>
+                {backupDirty && <V1Badge tone="waiting">{t('proj.settings.unsavedBadge')}</V1Badge>}
+              </span>
+              <span className={backupDirty ? 'ml-2 break-all font-medium text-[var(--accent)]' : 'ml-2 break-all font-normal text-muted-foreground'}>
+                {humanizeDisplayPath(String((backupDirty ? backupDraft : backupSetting.value) || t('systemSections.unset')))}
+              </span>
             </summary>
             <SettingEditor setting={backupSetting} draft={backupDraft} onDraftChange={setBackupDraft} />
             {host?.node?.connected && <V1Button size="sm" variant="ghost" onClick={() => setPickDir(true)}>{t('w3b.system.pickDirectory')}</V1Button>}
@@ -270,18 +283,18 @@ export function SystemMaintenanceTab() {
             </div>
           ) : null}
         </section>
-        <details className="border-t border-border pt-4 text-sm"><summary className="cursor-pointer font-medium">{t('systemSections.versions')}</summary><div className="grid gap-3 py-4 text-xs">
+        <details open data-slot="v1-system-versions" className="border-t border-border pt-4 text-sm"><summary className="cursor-pointer font-medium">{t('systemSections.versions')}</summary><div className="grid gap-3 py-4 text-xs">
           <h2 className="text-sm font-semibold">{t('w3b.system.nodes')}</h2>
-          {machineError ? <p role="alert">{messageOf(machineError)}</p> : !devices?.machines?.length ? <p>{t('w3b.system.noReports')}</p> : devices.machines.map(machine =>
-            <div key={machine.uid} className="flex flex-wrap justify-between gap-2 border-b py-2">
-              <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(machine.uid)}>{humanizeDisplayPath(machine.id)}</Link>
-              <span>{machine.node?.release?.version ?? t('w3b.system.noReports')}{machine.node?.release?.upgrade && ' · ' + machine.node.release.upgrade.detail}</span>
+          {machineError ? <p role="alert">{humanizeDisplayPath(messageOf(machineError))}</p> : !devices?.machines?.length ? <p>{t('w3b.system.noReports')}</p> : devices.machines.map(machine =>
+            <div key={machine.uid} className="flex flex-wrap justify-between gap-2 border-b border-border py-2">
+              <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(machine.uid)}>{machineLabel(machine)}</Link>
+              <span className="font-mono text-muted-foreground tabular-nums">{machine.node?.release?.version ?? t('w3b.system.noReports')}{machine.node?.release?.upgrade && ' · ' + humanizeDisplayPath(machine.node.release.upgrade.detail)}</span>
             </div>)}
           <h2 className="mt-3 text-sm font-semibold">{t('w3b.system.executors')}</h2>
           {!devices?.machines?.some(m => m.node?.executors?.executors?.length) && <p>{t('w3b.system.noReports')}</p>}
-          {devices?.machines?.flatMap(m => (m.node?.executors?.executors ?? []).map(e => <div key={m.uid + e.executor} className="flex flex-wrap justify-between gap-2 border-b py-2">
-            <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(m.uid)}>{humanizeDisplayPath(m.id)} · {e.executor}</Link>
-            <span>{e.version ?? e.error ?? t('w3b.system.unverified')}</span>
+          {devices?.machines?.flatMap(m => (m.node?.executors?.executors ?? []).map(e => <div key={m.uid + e.executor} className="flex flex-wrap justify-between gap-2 border-b border-border py-2">
+            <Link to={'/compute?tab=machines&machine=' + encodeURIComponent(m.uid)}>{machineLabel(m)} · {e.executor}</Link>
+            <span className="font-mono text-muted-foreground tabular-nums">{humanizeDisplayPath(e.version ?? e.error ?? t('w3b.system.unverified'))}</span>
           </div>))}
         </div></details>
         <details className="border-t border-border pt-4 text-sm">

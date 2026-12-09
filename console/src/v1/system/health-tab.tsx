@@ -62,6 +62,9 @@ export function SystemHealthTab() {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-border py-4 text-sm">
       <h3 className="font-semibold">{t('systemSections.service')}</h3>
       <V1Badge tone={tone}>{serviceLabel ?? checkSummary}</V1Badge>
+      {service.data?.version ? (
+        <V1Badge tone="neutral" className="font-mono tabular-nums">v{service.data.version}</V1Badge>
+      ) : null}
       {doctor.dataUpdatedAt > 0 && <span className="text-xs text-muted-foreground tabular-nums">
         {t('systemSections.checked',{at:fullTime(doctor.dataUpdatedAt)})}
       </span>}

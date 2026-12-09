@@ -5,6 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import { loginChoices } from '@/lib/logins';
 import { accountsQuery, settingsQuery } from '@/lib/queries';
 import { settingOwner } from '@/lib/setting-destination';
+import { humanizeDisplayPath } from '../primitives';
 import { SettingList } from './setting-list';
 
 export function SystemSettingsTab({ query = '' }: { query?: string }) {
@@ -22,7 +23,7 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
     ...(accounts?.machines ?? []).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
   ].filter(id => id !== null));
   return <div className="grid min-w-0 gap-6" data-slot="v1-system-settings">
-    {error && <p role="alert">{messageOf(error)}</p>}
+    {error && <p role="alert">{humanizeDisplayPath(messageOf(error))}</p>}
     <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
       <label className="inline-flex items-center gap-2"><input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />{t('sys.modifiedOnly')}</label>
       <label className="inline-flex items-center gap-2"><input type="checkbox" checked={showKey} onChange={e => setShowKey(e.target.checked)} />{t('w3b.system.showKeys')}</label>

@@ -24,9 +24,20 @@ import type { InboxSelection } from './inbox-model.ts';
 import './detail.css';
 
 const widthKey = 'tycho.v1.inboxQueueWidth';
-function savedWidth() {
-  try { return Math.max(320, Math.min(560, Number(localStorage.getItem(widthKey)) || 384)); }
-  catch { return 384; }
+const MIN_QUEUE_WIDTH = 320;
+function savedWidth(): number | null {
+  try {
+    const raw = Number(localStorage.getItem(widthKey));
+    return Number.isFinite(raw) && raw >= MIN_QUEUE_WIDTH ? Math.round(raw) : null;
+  } catch { return null; }
+}
+function defaultQueueWidth(workspaceWidth: number): number {
+  if (workspaceWidth <= 0) return 384;
+  return Math.max(384, Math.min(720, Math.round(workspaceWidth * 0.3)));
+}
+function maxQueueWidthFor(workspaceWidth: number): number {
+  if (workspaceWidth <= 0) return 720;
+  return Math.max(560, Math.min(880, Math.round(workspaceWidth * 0.45)));
 }
 const tracks = ['pending', 'ai', 'history'] as const;
 const kinds = ['decision', 'delivery', 'outbox', 'proposal', 'join', 'device', 'incident'] as const;
@@ -45,16 +56,19 @@ export default function V1InboxPage() {
   const actionLock = useRef(false);
   const [busy, setBusy] = useState(false);
   const refreshReviews = () => invalidateDomains(client, ['approvals', 'overview']);
-  const [queueWidth, setQueueWidth] = useState(savedWidth);
+  const [customQueueWidth, setCustomQueueWidth] = useState<number | null>(savedWidth);
   const workspace = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
-  const [compact, setCompact] = useState(false);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
   useLayoutEffect(() => {
     if (!workspace.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setCompact(entry!.contentRect.width < 720));
+    const observer = new ResizeObserver(([entry]) => setWorkspaceWidth(Math.round(entry!.contentRect.width)));
     observer.observe(workspace.current);
     return () => observer.disconnect();
   }, []);
+  const compact = workspaceWidth > 0 && workspaceWidth < 720;
+  const maxQueueWidth = maxQueueWidthFor(workspaceWidth);
+  const queueWidth = Math.max(MIN_QUEUE_WIDTH, Math.min(maxQueueWidth, customQueueWidth ?? defaultQueueWidth(workspaceWidth)));
   const [search, setSearch] = useState('');
   const [edited, setEdited] = useState(false);
   const [checked, setChecked] = useState(new Set<string>());
@@ -93,7 +107,13 @@ export default function V1InboxPage() {
   const onlyFailures = selectedFailures.length > 0 && selectedFailures.length === chosen.length;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const scope = [track, agent, lead, kind, keyword].join('|');
-  useEffect(() => { setChecked(new Set()); anchor.current = null; setSnoozeOpen(false); }, [scope]);
+  useEffect(() => {
+    setChecked(new Set());
+    anchor.current = null;
+    setSnoozeOpen(false);
+    setBulkAgentId('');
+    setChosenByMsg({});
+  }, [scope]);
   useEffect(() => {
     if (!notices.length) return;
     const timer = window.setTimeout(() => setNotices(existing => existing.filter(n => n.expires > Date.now())),
@@ -239,8 +259,13 @@ export default function V1InboxPage() {
   const noMatch = !!(keyword || agent || lead || kind);
   const zero = !rows.length && track === 'pending' && !noMatch && !inbox.loading && !inbox.error && !selectedParam;
   function resize(width: number) {
-    setQueueWidth(width);
-    try { localStorage.setItem(widthKey, String(width)); } catch { /* Keep the session width. */ }
+    const bounded = Math.max(MIN_QUEUE_WIDTH, Math.min(maxQueueWidth, width));
+    setCustomQueueWidth(bounded);
+    try { localStorage.setItem(widthKey, String(bounded)); } catch { /* Keep the session width. */ }
+  }
+  function resetQueueWidth() {
+    setCustomQueueWidth(null);
+    try { localStorage.removeItem(widthKey); } catch { /* Keep the session width. */ }
   }
   return <div data-slot="v1-inbox-page" className="triage-page">
     <header data-slot="v1-topbar" className="triage-top">
@@ -272,44 +297,54 @@ export default function V1InboxPage() {
           {track === 'ai' && <V1Button size="sm" variant="ghost" disabled={busy || !matches.length} onClick={() => apply(matches)}>
             <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</V1Button>}
         </div>
-        <div className="triage-scroll">
-          {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
-            selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
-          {!rows.length && (inbox.loading ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !inbox.error && <V1Empty
-            className="my-auto" icon={track === 'pending' ? <CheckCheck className="size-8" strokeWidth={1.4} /> : <Inbox />}
-            title={t(noMatch ? 'w2.noMatch' : track === 'pending' ? 'inbox.triage.zero' : track === 'ai' ? 'inbox.triage.noAi' : track === 'history' ? 'inbox.triage.noHistory' : 'v1b3.inbox.emptyTitle')}
-            description={zero ? t('inbox.triage.zeroDetail') : undefined}
-            action={noMatch ? <V1Button onClick={() => { setSearch(''); setParams({ filter: track }); }}>{t('w2.clear')}</V1Button> : undefined} />)}
+        <div className="triage-body">
+          <div className="triage-scroll">
+            {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
+              selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
+            {!rows.length && (inbox.loading ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !inbox.error && <V1Empty
+              className="my-auto" icon={track === 'pending' ? <CheckCheck className="size-8" strokeWidth={1.4} /> : <Inbox />}
+              title={t(noMatch ? 'w2.noMatch' : track === 'pending' ? 'inbox.triage.zero' : track === 'ai' ? 'inbox.triage.noAi' : track === 'history' ? 'inbox.triage.noHistory' : 'v1b3.inbox.emptyTitle')}
+              description={zero ? t('inbox.triage.zeroDetail') : undefined}
+              action={noMatch ? <V1Button onClick={() => { setSearch(''); setParams({ filter: track }); }}>{t('w2.clear')}</V1Button> : undefined} />)}
+          </div>
+          {(notices.length > 0 || chosen.length > 0) && <div className="triage-actions">
+            {notices.map(n => <div role="status" className="triage-toast" key={n.id}>{n.text}{n.undo && <V1Button size="sm" variant="ghost" disabled={busy} onClick={() => undoNotice(n)}>{t('inbox.triage.undo')}</V1Button>}</div>)}
+            {chosen.length > 0 && <div role="toolbar" data-slot="triage-toolbar" aria-label={t('inbox.triage.selected', { count: chosen.length })} className="triage-toolbar">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <strong>{t('inbox.triage.selected', { count: chosen.length })}</strong>
+                {selectedFailures.length > 0 && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmation(selectedFailures)}>
+                  {t('v1b3.inbox.outboxConfirmAllBtn', { count: selectedFailures.length })}
+                </V1Button>}
+                {track === 'ai' && <V1Button size="sm" variant="secondary" disabled={busy} onClick={() => apply(chosen)}>
+                  <CheckCheck aria-hidden="true" />{t('inbox.triage.read')}
+                </V1Button>}
+                <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}><PopoverTrigger asChild>
+                  <V1Button size="sm" variant="secondary" disabled={busy}><AlarmClock aria-hidden="true" />{t('inbox.triage.snooze')}</V1Button>
+                </PopoverTrigger><PopoverContent align="center" className="grid w-fit gap-1">
+                  <V1Button variant="ghost" onClick={() => apply(chosen, Date.now() + 3_600_000)}>{t('inbox.triage.hour')}</V1Button>
+                  <V1Button variant="ghost" onClick={() => apply(chosen, wakeTomorrow())}>{t('inbox.triage.tomorrow')}</V1Button>
+                </PopoverContent></Popover>
+                <V1Button size="icon" variant="ghost" aria-label={t('inbox.triage.clearSelection')} onClick={() => setChecked(new Set())}><X aria-hidden="true" /></V1Button>
+              </div>
+              {track !== 'ai' && !onlyFailures && <p>{t('inbox.triage.guard')}</p>}
+            </div>}
+          </div>}
         </div>
         {track === 'pending' && inbox.unassigned.length > 0 && <V1Button variant="ghost" onClick={() => update('filter', 'unassigned')}>{t('inbox.triage.unassigned')} · {inbox.unassigned.length}</V1Button>}
         {!compact && !zero && <p className="triage-shortcuts">{t('inbox.triage.shortcuts')}</p>}
       </aside>
       {!compact && !zero && <>
-        <V1ResizeHandle side="right" min={320} max={560} value={queueWidth} label={t('v1b3.inbox.resizeQueue')} onResize={resize} onReset={() => resize(384)} />
-        <section tabIndex={-1} ref={inspector} data-slot="v1-inbox-detail" className="min-h-0 min-w-0 flex-1 overflow-auto">{detail}</section>
+        <V1ResizeHandle side="right" min={MIN_QUEUE_WIDTH} max={maxQueueWidth} value={queueWidth} label={t('v1b3.inbox.resizeQueue')} onResize={resize} onReset={resetQueueWidth} />
+        <section tabIndex={-1} ref={inspector} data-slot="v1-inbox-detail" className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain [scrollbar-gutter:stable]">{detail}</section>
       </>}
       {showSheet && <DetailSurface sheet title={t('v1b3.inbox.title')} taskId={selected?.kind === 'delivery' ? selected.id : undefined} onClose={() => update('item', null)}>
-        <div className="flex justify-end p-2"><V1Button onClick={() => update('item', null)}>{t('common.close')}</V1Button></div>{detail}
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex flex-none justify-end border-b border-[var(--border-subtle)] p-2"><V1Button onClick={() => update('item', null)}>{t('common.close')}</V1Button></div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{detail}</div>
+        </div>
       </DetailSurface>}
     </div>
     {confirmation && <ConfirmOutboxGroup items={confirmation} onClose={() => setConfirmation(null)}
       onSuccess={() => { setConfirmation(null); setChecked(new Set()); }} />}
-    <div className="triage-actions">
-      {notices.map(n => <div role="status" className="triage-toast" key={n.id}>{n.text}{n.undo && <V1Button size="sm" variant="ghost" disabled={busy} onClick={() => undoNotice(n)}>{t('inbox.triage.undo')}</V1Button>}</div>)}
-      {chosen.length > 0 && <div role="toolbar" aria-label={t('inbox.triage.selected', { count: chosen.length })} className="triage-toolbar">
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <strong>{t('inbox.triage.selected', { count: chosen.length })}</strong>
-          {onlyFailures ? <V1Button size="sm" variant="secondary" onClick={() => setConfirmation(selectedFailures)}>{t('v1b3.inbox.outboxConfirmAllBtn', {count: chosen.length})}</V1Button> : <V1Button size="sm" variant="secondary" disabled={busy || track !== 'ai'} onClick={() => apply(chosen)}><CheckCheck aria-hidden="true" />{t('inbox.triage.read')}</V1Button>}
-          <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}><PopoverTrigger asChild>
-            <V1Button size="sm" variant="secondary" disabled={busy}><AlarmClock aria-hidden="true" />{t('inbox.triage.snooze')}</V1Button>
-          </PopoverTrigger><PopoverContent align="center" className="grid w-fit gap-1">
-            <V1Button variant="ghost" onClick={() => apply(chosen, Date.now() + 3_600_000)}>{t('inbox.triage.hour')}</V1Button>
-            <V1Button variant="ghost" onClick={() => apply(chosen, wakeTomorrow())}>{t('inbox.triage.tomorrow')}</V1Button>
-          </PopoverContent></Popover>
-          <V1Button size="icon" variant="ghost" aria-label={t('inbox.triage.clearSelection')} onClick={() => setChecked(new Set())}><X aria-hidden="true" /></V1Button>
-        </div>
-        {track !== 'ai' && !onlyFailures && <p>{t('inbox.triage.guard')}</p>}
-      </div>}
-    </div>
   </div>;
 }

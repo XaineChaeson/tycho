@@ -45,8 +45,8 @@ export function ContextInspector({ agentId, leads, vaults }: {
       revisions.set(page.vault_id, commits);
     }
   }
-  return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--surface-primary)]">
-    <div className="space-y-5 px-4 py-5 shell:px-6 wide:px-8">
+  return <div data-slot="v1-wiki-context-inspector" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
+    <div className="mx-auto w-full max-w-[var(--content-max)] space-y-5 px-4 py-5 shell:px-6 wide:px-8">
       <div className="flex flex-wrap items-center gap-3">
         <div role="group" aria-label={copy('inspector.roleSelect')} className="inline-flex gap-0.5 rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-1">
           {roles.map(r => <button key={r} type="button" aria-pressed={effectiveRole === r} onClick={() => setRole(r)}

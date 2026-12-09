@@ -17,7 +17,7 @@ const exposureLabel = {
 const heading = 'mb-3 flex items-center gap-2 text-sm font-semibold';
 const intro = 'text-xs leading-relaxed text-[var(--fg-secondary)]';
 const section = 'min-w-0 border-t border-[var(--border-subtle)] py-5';
-const snippet = 'mt-2 max-h-96 overflow-auto rounded bg-[var(--surface-subtle)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere';
+const snippet = 'mt-2 overflow-x-auto overscroll-x-contain rounded bg-[var(--surface-subtle)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere';
 
 export function ContextLayers({preview, agentId, vaults}: {
   preview: AssembledContext; agentId: string; vaults: ProjectKnowledgeAccess['wiki_vaults'];
@@ -54,7 +54,7 @@ export function ContextLayers({preview, agentId, vaults}: {
               <h4 className="text-xs font-semibold">{copy(kind === 'resident' ? 'inspector.resident' : 'inspector.catalog')}</h4>
               <span className={intro}>{copy('inspector.pageCount', {n: rows.length})}</span>
             </div>
-            <ul className="max-h-96 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+            <ul className="divide-y divide-[var(--border-subtle)]">
               {rows.map(p => {
                 const vault = vaults.find(v => v.id === p.vault_id);
                 const size = pageSizes.get(JSON.stringify([p.vault_id, p.path]));
@@ -77,7 +77,7 @@ export function ContextLayers({preview, agentId, vaults}: {
       <section className={section}>
         <h3 className={heading}><Layers size={17} aria-hidden="true" />{copy('inspector.skillLayer')}</h3>
         {!skills.length && <p className={intro}>{copy('inspector.noSkill')}</p>}
-        <ul className="max-h-96 divide-y divide-[var(--border-subtle)] overflow-y-auto">
+        <ul className="divide-y divide-[var(--border-subtle)]">
           {skills.map(s => <li key={s.slug} className="space-y-1.5 py-2 first:pt-0">
             <div className="flex flex-wrap items-baseline justify-between gap-1.5">
               <strong className="text-sm font-medium wrap-anywhere">{humanizeDisplayPath(s.name)}</strong>
@@ -92,7 +92,7 @@ export function ContextLayers({preview, agentId, vaults}: {
       <section className={section}>
         <details><summary className="cursor-pointer text-sm font-semibold">{copy('inspector.tools')} · {runtime?.items.length ?? 0}</summary>
           {runtime?.preview_text && <pre className={snippet}>{humanizeDisplayPath(runtime.preview_text)}</pre>}
-          <ul className="mt-2 flex max-h-72 flex-wrap gap-2 overflow-y-auto">{runtime?.items.map((item, i) => <li key={i}
+          <ul className="mt-2 flex flex-wrap gap-2">{runtime?.items.map((item, i) => <li key={i}
             className="max-w-full rounded bg-[var(--surface-subtle)] px-2 py-1 text-xs wrap-anywhere">{humanizeDisplayPath(item.name ?? item.executor ?? '')}
             {item.instructions && <p>{item.instructions.reads}</p>}
             {item.memory && <p>{item.memory.why ?? item.memory.scope}</p>}
@@ -105,7 +105,7 @@ export function ContextLayers({preview, agentId, vaults}: {
       </section>}
       {diagnostics.length > 0 && <details className={section}><summary className="cursor-pointer text-sm font-semibold">
         {copy('inspector.fit')} · {diagnostics.length}</summary>
-        <ul className="mt-2 max-h-72 divide-y divide-[var(--border-subtle)] overflow-y-auto">{diagnostics.map(e =>
+        <ul className="mt-2 divide-y divide-[var(--border-subtle)]">{diagnostics.map(e =>
           <li key={e.kind + e.id} className="py-2 text-xs"><strong>{humanizeDisplayPath(e.title)}</strong> · {t(modes[e.effective_mode])}
             {e.reason && <p className={intro}>{humanizeDisplayPath(e.reason)}</p>}</li>)}</ul>
       </details>}

@@ -48,19 +48,21 @@ export function AccessEditor({vault,agent,tree,onMutated,edits,setEdits}: {
   };
   const ranges = (items:string[]) => items.length ? items.map(humanizeDisplayPath).join(' · ') : copy('at.noShared');
   return <>
-    <section aria-label={copy('at.matrix')} inert={save.isPending}>
-      <div className="permission-column-heading"><h3>{copy('at.matrix')}</h3>
+    <section className="permission-col" aria-label={copy('at.matrix')} inert={save.isPending}>
+      <div className="permission-column-heading flex-none"><h3>{copy('at.matrix')}</h3>
         <span className="permission-meta">{humanizeDisplayPath(agent.name)}</span></div>
-      <p className="permission-meta mb-3">{copy('at.matrixHint')}</p>
-      <AllShared all={parsed.scope?.all ?? draft.all}
-        onChange={all => update({all,read:parsed.scope?.all && !parsed.scope.read.length ? '' : draft.read})} />
+      <p className="permission-meta mb-3 flex-none">{copy('at.matrixHint')}</p>
+      <div className="flex-none">
+        <AllShared all={parsed.scope?.all ?? draft.all}
+          onChange={all => update({all,read:parsed.scope?.all && !parsed.scope.read.length ? '' : draft.read})} />
+      </div>
       {tree && parsed.scope && effective && <PermissionTree nodes={tree.shared_tree}
         scope={parsed.scope} base={base} effective={effective}
         onChange={(prefix,level) => {
           try {
             const next = changeLevel(parsed.scope,base,prefix,level);
             update({read:next.read.join(', '),write:next.write.join(', ')});
-          } catch (err) {setTreeError(messageOf(err));}
+          } catch (err) {setTreeError(humanizeDisplayPath(messageOf(err)));}
         }} />}
       <details className="permission-advanced">
         <summary>{copy('at.advanced')}</summary>
@@ -68,7 +70,7 @@ export function AccessEditor({vault,agent,tree,onMutated,edits,setEdits}: {
         <ScopeFields title={t('v1b3.wiki.accessReadPrefixes')} value={draft.read} onChange={read => update({read,all:false})} />
         <ScopeFields title={t('v1b3.wiki.accessWritePrefixes')} value={draft.write} onChange={write => update({write})} />
       </details>
-      {(treeError || parsed.error) && <p role="alert" className="permission-msg">{treeError || parsed.error}</p>}
+      {(treeError || parsed.error) && <p role="alert" className="permission-msg flex-none">{humanizeDisplayPath(treeError || parsed.error || '')}</p>}
     </section>
     <section className="permission-preview" aria-label={copy('at.preview')}>
       <h3>{copy('at.preview')}</h3>
