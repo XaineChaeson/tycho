@@ -1,8 +1,9 @@
+import { slotOf, moveSlot, writableSlots } from './inline-policy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
-import { deriveEffectiveTierSlots, type DispatchSlotName, type TierDispatchSlots } from '@shared/dispatch-slots.ts';
+import { Link, useBlocker, useLocation, useSearchParams } from 'react-router';
+import { deriveEffectiveTierSlots, type DispatchSlotName } from '@shared/dispatch-slots.ts';
 import { formatTime } from '@shared/time.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { api, messageOf, post, put } from '@/lib/api';
@@ -14,7 +15,7 @@ import type { AccountsAndMachines, ConfigProposalRecord, SettingsPage } from '@/
 import { settingDestination } from '@/lib/setting-destination';
 import { cn } from '@/lib/utils';
 import {
-  V1Badge,
+  humanizeDisplayPath, V1Badge,
   V1Button,
   V1ConfirmDialog,
 
@@ -75,10 +76,49 @@ function MemberCaps({ account, draft, onEdit, disabled }: {
   </details>;
 }
 
+function DraftGuard() {
+  const { t } = useI18n();
+  const blocker = useBlocker(true);
+  useEffect(() => {
+    const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', protect);
+    return () => window.removeEventListener('beforeunload', protect);
+  }, []);
+  return <V1ConfirmDialog open={blocker.state === 'blocked'} title={t('proj.settings.unsavedBarText')}
+    description="" confirmLabel={t('w3b.agent.discard')}
+    onConfirm={() => blocker.proceed?.()} onClose={() => blocker.reset?.()} />;
+}
+
+export function SlotMatrix({ accounts, page, changes, resets }: {
+  accounts: ResolvedLogicalAccount[]; page?: AccountsAndMachines;
+  changes?: Partial<Record<TierId, Record<string, DispatchSlotName>>>;
+  resets?: Partial<Record<TierId, boolean>>;
+}) {
+  const { t } = useI18n();
+  return <section data-slot="slot-matrix" className="compute-matrix">
+    <h2>{t('v1b3.compute.tabSlots')}</h2>
+    {(['standard', 'light'] as const).map(tier => {
+      const groups = resets?.[tier] ? deriveEffectiveTierSlots(accounts.map(a => a.slotKey), undefined) : effectiveSlots(accounts, page, tier);
+      for (const [key, slot] of Object.entries(changes?.[tier] ?? {})) moveSlot(groups, key, slot);
+      return <section key={tier}>
+        <h3>{t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')}</h3>
+        <div className="compute-lanes">{(['p1', 'p2', 'off'] as const).map(position =>
+          <div key={position}>
+            <h4>{position === 'off' ? t('v1.dispatch.slotOff') : position.toUpperCase()} <small>{groups[position].length}</small></h4>
+            <ol>{groups[position].map(key => {
+              const account = accounts.find(a => a.slotKey === key);
+              return <li key={key}>{humanizeDisplayPath(account?.name ?? key)}</li>;
+            })}</ol>
+          </div>)}</div>
+      </section>;
+    })}
+  </section>;
+}
+
 export function ComputeSlotsTab({
-  accountsPage, onBack,
+  accountsPage,
 }: {
-  onBack(): void;
+
   accountsPage: AccountsAndMachines | undefined;
 }) {
   const { t } = useI18n();
@@ -132,7 +172,7 @@ export function ComputeSlotsTab({
 
   const saved = effectiveSlots(logicalAccounts, accountsPage, activeTier);
   const effective = resets[activeTier] ? deriveEffectiveTierSlots(logicalAccounts.map(a => a.slotKey), undefined) : saved;
-  const slotOf = (slots: TierDispatchSlots, key: string) => slots.off.includes(key) ? 'off' : slots.p1.includes(key) ? 'p1' : 'p2';
+
   const members = logicalAccounts.flatMap(accountMembers);
   const capChanges = Object.entries(caps).filter(([id, cap]) => members.some(m => m.id === id && m.cap !== cap));
   const changeCount = Object.values(changes).reduce((n, value) => n + Object.keys(value).length, 0)
@@ -161,10 +201,9 @@ export function ComputeSlotsTab({
     try {
       for (const tier of ['standard', 'light'] as const) {
         if (!resets[tier] && !Object.keys(changes[tier] ?? {}).length) continue;
-        const groups = effectiveSlots(logicalAccounts, accountsPage, tier);
+        const groups = writableSlots(logicalAccounts, accountsPage, tier);
         for (const [key, slot] of Object.entries(changes[tier] ?? {})) {
-          for (const group of ['p1', 'p2', 'off'] as const) groups[group] = groups[group].filter(k => k !== key);
-          groups[slot].push(key);
+          moveSlot(groups, key, slot);
         }
         const result = await put<{ dispatch_config_version: string }>('/api/dispatch/slots',
           { tier, ...(resets[tier] ? { reset: true } : groups), config_version: version });
@@ -266,8 +305,8 @@ export function ComputeSlotsTab({
 
   return (
     <div data-slot="v1-compute-slots" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
-        <V1Button size="sm" variant="ghost" className="self-start" onClick={onBack}>{t('w3b.compute.back')}</V1Button>
+      <div className="mx-auto flex w-full max-w-[var(--content-max)] flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+        {changeCount > 0 && <DraftGuard />}
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
@@ -279,6 +318,7 @@ export function ComputeSlotsTab({
           </p>
         ) : null}
 
+        <div className="grid items-start gap-5 xwide:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
         {/* Section 1: Unified standard / light × P1 / P2 / off Slot Matrix */}
         <section className="flex flex-col gap-4 pb-7">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -324,11 +364,11 @@ export function ComputeSlotsTab({
               return (
                 <div key={acc.key} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
                   <div className="flex min-w-[200px] flex-1 items-center gap-2">
-                    <span className="font-medium text-[var(--fg-primary)]">{acc.slotTitle || acc.name}</span>
+                    <span className="font-medium text-[var(--fg-primary)]">{humanizeDisplayPath(acc.slotTitle || acc.name)}</span>
                     <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
                       {acc.providerLabel}
                     </span>
-                    <span className="text-[11px] text-[var(--fg-tertiary)]">{acc.slotScopeShort}</span>
+                    <span className="text-[11px] text-[var(--fg-tertiary)]">{humanizeDisplayPath(acc.slotScopeShort)}</span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -375,10 +415,12 @@ export function ComputeSlotsTab({
           {/* Threshold & per-machine cap strip */}
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs">
             <Link className="underline" to={settingDestination('quota.warnPercent')}>{t('w3b.compute.threshold', { pct: 100 - warnPercent })}</Link>
-            <Link className="underline" to={settingDestination('dispatch.maxRunsPerMachine')}>{t('v1b3.compute.slotsMachineCapLabel')} ? {maxRunsPerMachine || t('v1b3.compute.slotsUnlimitedCap')}</Link>
+            <Link className="underline" to={settingDestination('dispatch.maxRunsPerMachine')}>{t('v1b3.compute.slotsMachineCapLabel')} · {maxRunsPerMachine || t('v1b3.compute.slotsUnlimitedCap')}</Link>
           </div>
         </section>
 
+        <aside className="hidden min-w-0 xwide:block"><SlotMatrix accounts={logicalAccounts} page={accountsPage} changes={changes} resets={resets} /></aside>
+        </div>
         <div className="sticky bottom-0 z-10 flex justify-end border-y border-[var(--border-section)] bg-[var(--surface-primary)] py-3">
           <V1Button variant="primary" disabled={Boolean(busy) || changeCount === 0} onClick={() => void applyChanges()}>{t('w3b.compute.apply', { n: changeCount })}</V1Button>
         </div>

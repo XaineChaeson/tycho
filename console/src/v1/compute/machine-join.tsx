@@ -8,7 +8,7 @@ import { useI18n } from '@/lib/i18n';
 import { settingDestination } from '@/lib/setting-destination';
 import { nodeJoinsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
-import { V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
+import { humanizeDisplayPath, V1Empty, V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
 import { PoolManagement } from './pool-management';
 import type { MachineActions } from './machine-actions';
 
@@ -44,9 +44,9 @@ export function MachineJoin({ accountsPage, actions, unverified }: {
           {localOnly && <p>{t('w2b.compute.joinLoopback')}{' '}
             <Link className="underline" to={settingDestination('http.publicUrl')}>{t('w2b.compute.joinAddress')}</Link>
           </p>}
-          {!joins.length && <p role="status">{t('w3b.compute.admissions')}</p>}</div>}
+          {!joins.length && <V1Empty className="py-4" title={t('w3b.compute.admissions')} />}</div>}
         {accountsPage?.invites?.filter(invite => !invite.revoked_at && Date.parse(invite.expires_at) > Date.now()).map(invite =>
-          <div key={invite.id} className="flex flex-wrap gap-2 text-xs">{formatTime(invite.expires_at)} · {invite.machines.join(', ')}
+          <div key={invite.id} className="flex flex-wrap gap-2 text-xs">{formatTime(invite.expires_at)} · {invite.machines.map(humanizeDisplayPath).join(', ')}
             <V1Button size="xs" onClick={() => setRevokeInvite(invite.id)}>{t('w3b.compute.revokeInvite')}</V1Button></div>)}
       </div>
       <V1ConfirmDialog open={Boolean(revokeInvite)} title={t('w3b.compute.revokeInvite')} description={formatTime(accountsPage?.invites.find(i => i.id === revokeInvite)?.expires_at ?? null)}
@@ -70,9 +70,9 @@ export function MachineJoin({ accountsPage, actions, unverified }: {
                   <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono font-semibold text-[var(--fg-primary)] tabular-nums">
                     {join.code}
                   </span>
-                  <span className="font-medium text-[var(--fg-primary)]">{join.name}</span>
+                  <span className="font-medium text-[var(--fg-primary)]">{humanizeDisplayPath(join.name)}</span>
                   <span className="font-mono text-[11px] text-[var(--fg-tertiary)]">
-                    {join.hostname} · {join.platform}
+                    {humanizeDisplayPath(join.hostname)} · {join.platform}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">

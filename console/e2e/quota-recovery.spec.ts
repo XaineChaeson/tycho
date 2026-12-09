@@ -135,7 +135,7 @@ for (const width of [1920, 390]) {
       await page.keyboard.press('Escape');
       await expect(busy.getByRole('button', { name: /移除机器/ })).toBeFocused();
       await idle.getByText('机器管理').click();
-      await expect(idle.getByText(/输出有界/)).toBeVisible();
+      await expect(idle).not.toContainText(/输出有界|余\s*\d+\s*轮/, { useInnerText: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     } finally {
       await browser.close();

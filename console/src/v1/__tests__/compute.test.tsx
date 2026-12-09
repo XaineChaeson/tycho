@@ -255,9 +255,9 @@ test('account details restore the opener or the account filters when the row dis
   tabs[0]!.focus();
   await user.keyboard('{ArrowRight}');
   expect(tabs[1]).toHaveFocus();
-  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1]);
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1]);
   await user.keyboard('{End}');
-  expect(tabs[2]).toHaveFocus();
+  expect(tabs[3]).toHaveFocus();
   await user.keyboard('{Home}');
   expect(tabs[0]).toHaveFocus();
 
@@ -316,16 +316,17 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   // 1. Accounts & Quota tab assertions:
   expect(await screen.findByText('无限额 · 已用 $18.2', undefined, { timeout: 3000 })).toBeInTheDocument();
   const cooling = screen.getByRole('row', { name: /主力 Codex/ });
+  expect(within(cooling).getAllByRole('radio')).toHaveLength(6);
   expect(within(cooling).getByText(/歇到/)).toBeInTheDocument();
   expect(within(cooling).queryByText(/429/)).toBeNull();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
-  expect(screen.getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
+  expect(within(screen.getByRole('row', {name:/限流 Gemini/})).getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '机器与算力池', '历史用量与性能']);
-  await user.click(screen.getByRole('button', { name: '调整顺序' }));
+  expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual(['账号与调度', '调度槽位', '机器与算力池', '历史用量与性能']);
+  await user.click(screen.getByRole('tab', { name: '调度槽位' }));
   expect(await screen.findByText('派发预设')).toBeInTheDocument();
 
   await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
@@ -536,7 +537,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   await user.click(within(staleRow).getByText('机器管理'));
   await user.click(within(staleRow).getByRole('button', { name: '隔离信任' }));
 
-  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  const dialog = screen.getByRole('dialog');
   expect(dialog).not.toBeNull();
   expect(within(dialog!).getByText('信任待核验')).toBeVisible();
   expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
@@ -559,10 +560,12 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   const trustedRow = document.querySelector('[data-machine-id="iso-trusted"]') as HTMLElement;
   await user.click(within(trustedRow).getByText('机器管理'));
   await user.click(within(trustedRow).getByRole('button', { name: '隔离信任' }));
-  const revokeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  const revokeDialog = screen.getByRole('dialog');
   expect(revokeDialog).not.toBeNull();
   expect(within(revokeDialog!).getByText('隔离受信任 · Linux 命名空间')).toBeVisible();
-  await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
+  await user.click(within(revokeDialog).getByRole('button', { name: '撤销信任' }));
+  const confirmRevoke = within(revokeDialog).getByRole('dialog', { name: '撤销信任' });
+  await user.click(within(confirmRevoke).getByRole('button', { name: '撤销信任' }));
 
   await waitFor(() => expect(calls).toContainEqual({
     path: '/api/machines/iso-trusted',
@@ -821,7 +824,7 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
     }
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: '调整顺序' }));
+  await user.click(await screen.findByRole('tab', { name: '调度槽位' }));
   await user.click(await screen.findByRole('radio', { name: /首选/ }));
   await user.click(screen.getByText(/混合值.*7/));
   for (const i of indices) await user.click(screen.getByRole('checkbox', { name: 'h' + i }));
@@ -912,4 +915,32 @@ test('a reported zero list price stays distinct from missing pricing in the tota
   await user.click(metric);
   expect(screen.queryByText(/暂无法绘制费用柱状图/)).toBeNull();
   expect(screen.getAllByText('$0').length).toBeGreaterThan(1);
+});
+
+test('inline slots refresh a conflicting version, keep unrelated disabled accounts and retry from the confirmed policy', async () => {
+  const data = accountsFixture();
+  data.dispatch_slots.standard.off.push('offline-account');
+  const { user, calls } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return data;
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === '/api/dispatch/slots' && call.method === 'PUT') {
+      const body = call.body as { config_version: string; p1: string[]; p2: string[]; off: string[] };
+      if (body.config_version === 'v-1') {
+        data.dispatch_config_version = 'v-2';
+        throw refusal('配置已更新', 409);
+      }
+      data.dispatch_slots.standard = { p1: body.p1, p2: body.p2, off: body.off };
+      return { dispatch_config_version: 'v-3' };
+    }
+  });
+  const row = within(await screen.findByRole('row', {name:/主力 Codex/}));
+  const group = within(row.getAllByRole('radiogroup')[0]!);
+  await user.click(group.getByRole('radio', {name:'p2'}));
+  expect(await row.findByRole('alert')).toHaveTextContent('配置已更新');
+  await waitFor(() => expect(group.getByRole('radio', {name:'p1'})).toBeChecked());
+  await user.click(group.getByRole('radio', {name:'p2'}));
+  await waitFor(() => expect(group.getByRole('radio', {name:'p2'})).toBeEnabled());
+  expect(calls.filter(c => c.path === '/api/dispatch/slots').at(-1)?.body).toMatchObject({
+    config_version:'v-2', tier:'standard', off:[LOGIN_2,'offline-account'], p2:[LOGIN_3,LOGIN_1],
+  });
 });

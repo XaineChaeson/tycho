@@ -29,7 +29,7 @@ export function MachineExecutors({ machine, logins, manage = false, busy, onSign
         : reported?.unusable ?? executorLoginText(row);
       const canSignIn = reported?.installed && auth !== 'unusable' && logins?.[executor]?.some(o => o.way === 'machine');
       const quickSignIn = machine.node.connected && auth === 'signed_out' && !managed;
-      const showAction = canSignIn && (manage ? !quickSignIn : quickSignIn);
+      const showAction = canSignIn && (manage || quickSignIn);
       const action = auth === 'signed_in' ? t('mach.exec.reSignIn') : managed ? t('mach.managed.useLocal') : t('mach.pool.signInBtn');
       return <li key={executor} data-machine-exec={executor}
         className={manage ? 'flex flex-wrap items-center justify-between gap-2 py-2' : 'inline-flex min-h-6 items-center gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--surface-subtle)] px-2 text-[var(--fg-secondary)]'}>

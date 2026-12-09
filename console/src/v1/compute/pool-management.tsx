@@ -2,13 +2,13 @@ import { useQuery } from '@tanstack/react-query';
 import { poolIsEmpty } from '@shared/node-pools.ts';
 import { useState } from 'react';
 import { Field } from '@/components/bits';
-import { Dialog, DialogContent, DialogActions } from '@/components/ui/dialog';
+import { Sheet, SheetContent, DialogActions } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { projectsQuery } from '@/lib/queries';
 import type { NodePool } from '@/lib/types';
-import { V1Button } from '../primitives';
+import { V1ConfirmDialog, V1Button } from '../primitives';
 
 export function PoolManagement({ pool, refresh }: { pool?: NodePool; refresh(): Promise<void> }) {
   const { t } = useI18n();
@@ -56,15 +56,8 @@ export function PoolManagement({ pool, refresh }: { pool?: NodePool; refresh(): 
   }
   return <>
     <V1Button size="xs" variant="secondary" onClick={start}>{title}</V1Button>
-    <Dialog open={open} onOpenChange={v => { if (!busy) { setOpen(v); setToken(''); } }}>
-      {open && <DialogContent title={operation ? t('w3b.compute.' + operation) : title} description={pool?.name ?? ''}>
-        {operation ? <>
-          <p>{operation === 'deletePool' ? t('w3b.compute.deletePoolDesc') : t('w3b.compute.tokenImpact')}</p>
-          <DialogActions>
-            <V1Button disabled={busy} onClick={() => setOperation(null)}>{t('common.cancel')}</V1Button>
-            <V1Button variant="danger-solid" disabled={busy} onClick={() => void confirm()}>{t('w3b.compute.' + operation)}</V1Button>
-          </DialogActions>
-        </> : (
+    <Sheet open={open} onOpenChange={v => { if (!busy) { setOpen(v); setToken(''); } }}>
+      {open && <SheetContent title={title} description={pool?.name ?? ''}>
         <form className="grid gap-3" onSubmit={e => { e.preventDefault(); void save(); }}>
           {!pool && <label>{t('w3b.compute.poolId')}<Input required value={id} onChange={e => setId(e.target.value)} /></label>}
           <label>{t('w3b.compute.poolName')}<Input required value={name} onChange={e => setName(e.target.value)} /></label>
@@ -82,8 +75,11 @@ export function PoolManagement({ pool, refresh }: { pool?: NodePool; refresh(): 
           {error && <p role="alert">{error}</p>}
           <DialogActions><V1Button type="button" onClick={() => { setOpen(false); setToken(''); }}>{t('common.close')}</V1Button>
             <V1Button type="submit" variant="primary" disabled={busy || (!pool && Boolean(token)) || allowed?.length === 0}>{t('common.save')}</V1Button></DialogActions>
-        </form>)}
-      </DialogContent>}
-    </Dialog>
+        </form>
+        {operation && <V1ConfirmDialog open title={t('w3b.compute.' + operation)}
+          description={t(operation === 'deletePool' ? 'w3b.compute.deletePoolDesc' : 'w3b.compute.tokenImpact')}
+          destructive busy={busy} confirmLabel={t('w3b.compute.' + operation)} onConfirm={confirm} onClose={() => setOperation(null)} />}
+      </SheetContent>}
+    </Sheet>
   </>;
 }

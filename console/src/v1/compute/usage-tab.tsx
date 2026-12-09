@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { UsageReport, TaskUsage } from '@shared/usage.ts';
-import { Empty, Note, Problem, Rows, SectionTitle } from '@/components/bits';
+import { V1Empty, humanizeDisplayPath } from '../primitives';
+import { Note, Problem, Rows, SectionTitle } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { api, messageOf } from '@/lib/api';
@@ -56,7 +57,7 @@ export default function UsageTab() {
   const period = <Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)}
     options={RANGES.map(n => ({ value: String(n), label: t('acct.usage.daysOption', { days: n }) }))}
     onChange={v => setDays(Number(v) as Range)} />;
-  return <div data-slot="v1-compute-usage" className="@container/usage min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-8">
+  return <div data-slot="v1-compute-usage" className="@container/usage mx-auto w-full max-w-[var(--content-max)] min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-8">
     <Segmented label={t('w3b.compute.usage')} value={view} options={[
       { value: 'spend', label: t('acct.usage.tabSpend') }, { value: 'performance', label: t('acct.usage.tabPerformance') },
       { value: 'competence', label: t('acct.usage.tabCompetence') }]} onChange={setView} />
@@ -65,9 +66,9 @@ export default function UsageTab() {
       <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <label>{t('w3b.compute.agent')} <select value={project} onChange={e => setProject(e.target.value)}>
-          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}</select></label>
         <label>{t('acct.usage.dim.account')} <select value={JSON.stringify(selectedLogins)} onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}>
-          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{a.name}</option>)}</select></label>
+          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}</select></label>
       </div>
       {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
         <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
@@ -113,10 +114,11 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
     <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-5', fetching && 'opacity-70 transition-opacity')}>
       <Tiles summary={summary} priced={pricedGroups.size > 0} />
       {nothing ? (
-        <Empty title={t('acct.usage.emptySpendTitle')}>{t('acct.usage.emptySpendBody')}</Empty>
+        <V1Empty title={t('acct.usage.emptySpendTitle')} description={t('acct.usage.emptySpendBody')} />
       ) : (
         <>
-          <div className="rounded-xl bg-raised p-4 shadow-card">
+          <div className={cn('grid min-w-0 items-start gap-5', days.length === 7 && '@min-[90rem]/usage:grid-cols-[minmax(0,.95fr)_minmax(0,1.05fr)]')}>
+          <div className="min-w-0 rounded-xl bg-raised p-4 shadow-card">
             <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
               <Segmented label={t('acct.usage.groupByLabel')} value={dimension} options={DIMENSIONS} onChange={onDimension} />
               <Segmented label={t('acct.usage.metricLabel')} value={metric} options={metrics} onChange={onMetric} />
@@ -136,13 +138,14 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
               </>
             )}
           </div>
-          <div className={cn('grid min-w-0 items-start gap-5', topTasks.length > 0 && '@min-[76rem]/usage:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
+          <div className={cn('grid min-w-0 items-start gap-5', topTasks.length > 0 && days.length !== 7 && '@min-[76rem]/usage:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
             <div className="min-w-0 space-y-2">
               <GroupTable pricedGroups={pricedGroups} groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
               {summary.groups.some((group) => group.unpriced > 0 && pricedGroups.has(group.key)) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
               {totals.without_usage > 0 ? <Note className="text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
             </div>
             {topTasks.length > 0 && <TopTasks tasks={topTasks} names={report.names.projects} />}
+          </div>
           </div>
         </>
       )}
@@ -186,7 +189,7 @@ function Legend({ items, colorOf }: { items: { key: string; label: string }[]; c
       {items.map((item) => (
         <li key={item.key} className="flex min-w-0 items-center gap-1.5 text-xs text-foreground">
           <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', colorOf(item.key))} />
-          <span className="truncate">{item.label}</span>
+          <span className="truncate">{humanizeDisplayPath(item.label)}</span>
         </li>
       ))}
     </ul>
@@ -212,8 +215,8 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
   const every = days.length <= 7 ? 1 : days.length <= 31 ? 5 : 15;
   const shown = hovered !== null && hovered < days.length ? days[hovered] : undefined;
   return (
-    <figure className="m-0">
-      <div className="relative flex h-[200px] gap-2" role="img" aria-label={caption}>
+    <figure className="m-0 w-full" style={{ maxWidth: 56 + days.length * 100 }}>
+      <div className="relative flex h-[clamp(180px,24vh,320px)] gap-2" role="img" aria-label={caption}>
         <div aria-hidden="true" className="flex w-12 flex-none flex-col justify-between text-right text-2xs text-faint tabular-nums">
           <span className="-translate-y-1/2">{showMetric(top, metric)}</span>
           <span>{showMetric(top / 2, metric)}</span>
@@ -234,7 +237,7 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
                 onMouseEnter={() => setHovered(at)}
               >
                 {day.total > 0 ? (
-                  <div className="flex w-full max-w-12 flex-col-reverse overflow-hidden rounded-t-[4px]" style={{ height: `${(day.total / top) * 100}%`, minHeight: 2 }}>
+                  <div className="flex w-4/5 max-w-16 flex-col-reverse overflow-hidden rounded-t-[4px]" style={{ height: `${(day.total / top) * 100}%`, minHeight: 2 }}>
                     {day.values.map((value, index) => (
                       <span key={value.key} className={cn('block w-full flex-none', colorOf(value.key), index > 0 && 'border-b-2 border-raised')} style={{ height: `${(value.value / day.total) * 100}%` }} />
                     ))}
@@ -257,7 +260,7 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
                   {[...shown.values].reverse().map((value) => (
                     <li key={value.key} className="flex items-center gap-1.5">
                       <span aria-hidden="true" className={cn('size-2 flex-none rounded-[2px]', colorOf(value.key))} />
-                      <span className="min-w-0 truncate text-muted-foreground">{labelOf(value.key)}</span>
+                      <span className="min-w-0 truncate text-muted-foreground">{humanizeDisplayPath(labelOf(value.key))}</span>
                       <span className="ml-auto pl-3 tabular-nums">{showMetric(value.value, metric)}</span>
                     </li>
                   ))}
@@ -294,11 +297,11 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
   const cell = 'px-3 py-2 text-right tabular-nums whitespace-nowrap';
   return (
     <div tabIndex={0} className="overflow-x-auto rounded-xl bg-raised shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <table className="w-full min-w-[720px] border-collapse text-sm">
+      <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
         <caption className="sr-only">{t('acct.usage.tableCaption', { dimension: dimensionLabel })}</caption>
         <thead>
           <tr className="border-b border-border">
-            <th scope="col" className={cn(head, 'text-left')}>{dimensionLabel}</th>
+            <th scope="col" className={cn(head, 'w-28 text-left')}>{dimensionLabel}</th>
             <th scope="col" className={head} title={t('acct.usage.colUnitsHint')}>{t('acct.usage.colUnits')}</th>
             <th scope="col" className={head}>{t('acct.usage.colInput')}</th>
             <th scope="col" className={head}>{t('acct.usage.colOutput')}</th>
@@ -315,7 +318,7 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
               <th scope="row" className="max-w-[18rem] px-3 py-2 text-left font-normal">
                 <span className="flex min-w-0 items-center gap-2">
                   <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', drawn.includes(group.key) ? colorOf(group.key) : 'bg-transparent')} />
-                  <span className="truncate" title={group.label}>{group.label}</span>
+                  <span className="truncate" title={humanizeDisplayPath(group.label)}>{humanizeDisplayPath(group.label)}</span>
                 </span>
               </th>
               <td className={cell}>{group.units}</td>
@@ -343,7 +346,7 @@ function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, 
         {tasks.map((task) => (
           <Link key={task.task_id} to={`/task/${task.task_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 no-underline transition-colors duration-100 hover:bg-muted">
             <span className="min-w-0">
-              <span className="block truncate text-sm font-medium">{task.title}</span>
+              <span className="block truncate text-sm font-medium">{humanizeDisplayPath(task.title)}</span>
               <span className="block truncate text-xs text-faint">{`${task.project_id ? names[task.project_id] ?? t('acct.usage.deletedProject') : t('acct.usage.noProject')} · ${t('acct.telemetry.runsCount', { count: task.rounds })}`}</span>
             </span>
             <span className="text-right text-sm tabular-nums">

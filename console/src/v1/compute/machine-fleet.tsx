@@ -7,7 +7,7 @@ import { providerLabelOf } from '@/lib/logical-accounts';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines } from '@/lib/types';
-import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
+import { humanizeDisplayPath, V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import type { MachineActions } from './machine-actions';
 
 export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
@@ -96,7 +96,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
         </div>
 
         {fleetRows.length === 0 ? (
-          <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.fleetEmpty')}</p>
+          <V1Empty className="py-4" title={t('v1b3.compute.fleetEmpty')} />
         ) : (
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
             {fleetRows.map((item) => (
@@ -111,7 +111,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
                   </span>
                   {item.activeJobs.map((job) => (
                     <V1Badge key={job.id} tone={job.state === 'failed' ? 'failed' : job.state === 'succeeded' ? 'success' : 'running'}>
-                      {job.machine_id}: {job.state}
+                      {humanizeDisplayPath(job.machine_id)}: {job.state}
                     </V1Badge>
                   ))}
                 </div>

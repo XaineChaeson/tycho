@@ -71,7 +71,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
 
   return (
     <div data-slot="v1-compute-machines" className="@container/machines min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="flex w-full min-w-0 flex-col divide-y divide-[var(--border-subtle)] px-4 py-5 sm:px-6 wide:px-8">
+      <div className="mx-auto flex w-full max-w-[var(--content-max)] min-w-0 flex-col divide-y divide-[var(--border-subtle)] px-4 py-5 sm:px-6 wide:px-8">
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}

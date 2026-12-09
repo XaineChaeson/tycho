@@ -1,6 +1,3 @@
-// Compute & Models Workspace (`#/v1/compute`):
-// Canonical 48px (`h-12`) top bar with 3 crisp `border-block-end` 1.5px ink Tabs:
-// Accounts & Quota | Dispatch Slots (with presets & prefer_executor) | Machines & Pools.
 import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
@@ -10,22 +7,24 @@ import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { moveTabFocus } from '../primitives';
 import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
+import { useComputeCopy } from './copy';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
 
 const UsageTab = lazy(() => import('./usage-tab'));
-type ComputeTabId = 'accounts' | 'usage' | 'machines';
+type ComputeTabId = 'accounts' | 'slots' | 'usage' | 'machines';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const accounts = useQuery({ ...accountsQuery, retry: false });
   const accountsPage = accounts.data;
 
   const rawTab = params.get('tab');
-  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'usage' ? 'usage' : 'accounts';
+  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'slots' || rawTab === 'usage' ? rawTab : 'accounts';
 
   function selectTab(next: ComputeTabId): void {
     const copy = new URLSearchParams();
@@ -36,6 +35,7 @@ export default function V1ComputePage() {
 
   const tabs: readonly { id: ComputeTabId; label: string }[] = [
     { id: 'accounts', label: t('w3b.compute.accounts') },
+    { id: 'slots', label: t('v1b3.compute.tabSlots') },
     { id: 'machines', label: t('v1b3.compute.tabMachines') },
     { id: 'usage', label: t('w3b.compute.usage') },
   ];
@@ -75,7 +75,7 @@ export default function V1ComputePage() {
                 key={tab.id}
                 type="button"
                 role="tab"
-                aria-selected={active} tabIndex={active ? 0 : -1}
+                aria-label={tab.label} aria-selected={active} tabIndex={active ? 0 : -1}
                 onClick={() => selectTab(tab.id)}
                 className={cn(
                   'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
@@ -84,7 +84,8 @@ export default function V1ComputePage() {
                     : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                 )}
               >
-                {tab.label}
+                <span className="hidden sm:inline">{tab.label}</span>
+                <span className="sm:hidden">{copy(({accounts:'compute.workspace.accountTab',slots:'compute.workspace.slotTab',machines:'compute.workspace.machineTab',usage:'compute.workspace.usageTab'} as const)[tab.id])}</span>
               </button>
             );
           })}
@@ -92,8 +93,9 @@ export default function V1ComputePage() {
       </header>
 
       {activeTab === 'accounts' ? (
-        rawTab === 'slots' ? <ComputeSlotsTab accountsPage={accountsPage} onBack={() => selectTab('accounts')} />
-          : <ComputeAccountsTab accountsPage={accountsPage} onPolicy={() => setParams({ tab: 'slots' })} />
+        <ComputeAccountsTab accountsPage={accountsPage} />
+      ) : activeTab === 'slots' ? (
+        <ComputeSlotsTab accountsPage={accountsPage} />
       ) : activeTab === 'usage' ? (
         <Suspense><UsageTab /></Suspense>
       ) : (

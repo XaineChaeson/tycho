@@ -1,13 +1,13 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Cpu, PowerOff, Shield } from 'lucide-react';
 import { post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, NodePool } from '@/lib/types';
-import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
+import { humanizeDisplayPath, V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { PoolComputePanel } from './pool-compute-panel';
 import { PoolManagement } from './pool-management';
 import { MachineActionButton, MachineOutputNotice } from './machine-action-button';
-import { truncateExternalId } from './machine-status';
+import { machineLabel, truncateExternalId } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 function RetirePoolNodeDialog({
@@ -24,49 +24,17 @@ function RetirePoolNodeDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const titleId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
   const [keepExternal, setKeepExternal] = useState<boolean | null>(null);
 
   useEffect(() => {
     setKeepExternal(null);
   }, [machine?.id]);
 
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (machine) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') el.showModal();
-        else el.setAttribute('open', '');
-      }
-      cancelRef.current?.focus();
-    } else if (el.open || el.hasAttribute('open')) {
-      if (typeof el.close === 'function') el.close();
-      else el.removeAttribute('open');
-    }
-  }, [machine]);
-
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="v1-dialog"
-      onCancel={(event) => { if (busy) event.preventDefault(); else onClose(); }}
-      onClose={(event) => {
-        event.currentTarget.returnValue = '';
-        if (machine) onClose();
-      }}
-    >
-      <div className="flex flex-col gap-3.5 p-5">
-        <h2 id={titleId} className="text-sm font-semibold text-[var(--fg-primary)]">
-          {t('v1b3.compute.poolRetireTitle', { name: machine?.id ?? '' })}
-        </h2>
-        <p className="text-xs leading-5 text-[var(--fg-secondary)]">
-          {t('v1b3.compute.poolRetireDesc')}
-        </p>
-
+    <V1ConfirmDialog open={Boolean(machine)} destructive busy={busy} error={error}
+      title={t('v1b3.compute.poolRetireTitle', { name: machine ? machineLabel(machine) : '' })}
+      description={t('v1b3.compute.poolRetireDesc')} confirmLabel={t('v1b3.compute.poolRetireConfirm')}
+      confirmDisabled={keepExternal === null} onClose={onClose} onConfirm={() => { if (keepExternal !== null) return onConfirm(keepExternal); }}>
         <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--fg-primary)]">
           <input
             type="radio" name="retire-action"
@@ -79,22 +47,7 @@ function RetirePoolNodeDialog({
         </label>
         <label className="flex items-center gap-2 p-3 text-xs"><input type="radio" name="retire-action" checked={keepExternal === false} onChange={() => setKeepExternal(false)} disabled={busy} />{t('w3b.compute.dispose')}</label>
 
-        {error ? (
-          <p role="alert" className="rounded-[var(--radius-v1-xs)] bg-[var(--state-failed-soft)] px-2.5 py-1.5 text-xs text-[var(--state-failed)]">
-            {error}
-          </p>
-        ) : null}
-
-        <div className="mt-1 flex items-center justify-end gap-2">
-          <V1Button ref={cancelRef} size="sm" variant="secondary" autoFocus disabled={busy} onClick={onClose}>
-            {t('common.cancel')}
-          </V1Button>
-          <V1Button size="sm" variant="danger-solid" disabled={busy || keepExternal === null} onClick={() => keepExternal !== null && void onConfirm(keepExternal)}>
-            {busy ? t('common.sending') : t('v1b3.compute.poolRetireConfirm')}
-          </V1Button>
-        </div>
-      </div>
-    </dialog>
+    </V1ConfirmDialog>
   );
 }
 
@@ -155,7 +108,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
         <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.poolsTitle')}</h2>
 
         {pools.length === 0 ? (
-          <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.poolsEmpty')}</p>
+          <V1Empty className="py-4" title={t('v1b3.compute.poolsEmpty')} />
         ) : (
           <div className="flex flex-col gap-5">
             {pools.map((pool) => {
@@ -165,7 +118,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <Cpu className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-semibold text-[var(--fg-primary)]">{pool.name}</span>
+                      <span className="font-semibold text-[var(--fg-primary)]">{humanizeDisplayPath(pool.name)}</span>
                       <PoolManagement pool={pool} refresh={refreshAll} />
                       <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                         {pool.online_nodes}/{pool.total_nodes} {t('v1b3.compute.machineOnline')}
@@ -209,7 +162,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                         <div key={member.uid} data-pool-node={member.id} className="flex flex-col gap-2 py-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-[var(--fg-primary)]">{member.id}</span>
+                              <span className="font-medium text-[var(--fg-primary)]">{machineLabel(member)}</span>
 
                               {isRetained ? (
                                 <V1Badge tone="ended">{t('v1b3.compute.poolNodeRetained')}</V1Badge>
@@ -225,7 +178,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
 
                               {member.external_id ? (
                                 <span
-                                  title={member.external_id}
+                                  title={humanizeDisplayPath(member.external_id)}
                                   className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]"
                                 >
                                   {t('v1b3.compute.poolNodeExternalId')}: {truncateExternalId(member.external_id)}
@@ -308,7 +261,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
 
       <V1ConfirmDialog
         open={Boolean(destroyNode)}
-        title={t('v1b3.compute.poolMarkDestroyedTitle', { name: destroyNode?.id ?? '' })}
+        title={t('v1b3.compute.poolMarkDestroyedTitle', { name: destroyNode ? machineLabel(destroyNode) : '' })}
         description={t('v1b3.compute.poolMarkDestroyedDesc')}
         confirmLabel={t('v1b3.compute.poolMarkDestroyedConfirm')}
         destructive

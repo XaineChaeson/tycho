@@ -10,14 +10,16 @@ import { useI18n } from '@/lib/i18n';
 import type { ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { tasksQuery } from '@/lib/queries';
 import type { AccountsAndMachines, MachineLogin } from '@/lib/types';
+import { InlineCap, SEARCH_THRESHOLD } from './inline-policy';
+import { accountMembers } from '@/lib/logical-accounts';
+import { humanizeDisplayPath } from '../primitives';
 import { MemberOverrides } from './member-overrides';
 import { V1Button, V1ConfirmDialog } from '../primitives';
 
-export function AccountMembers({ account, page, refresh, onPolicy }: {
-  account: ResolvedLogicalAccount; page: AccountsAndMachines; refresh(): Promise<void>; onPolicy(): void;
+export function AccountMembers({ account, page, refresh }: {
+  account: ResolvedLogicalAccount; page: AccountsAndMachines; refresh(): Promise<void>;
 }) {
   const { t } = useI18n();
-  const [alias, setAlias] = useState(account.name);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -44,18 +46,12 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
   return <section className="grid gap-3">
     <details><summary className="cursor-pointer">{t('w3b.compute.tasks')} · {activeCount}</summary>
       {tasks.error && <p role="alert">{messageOf(tasks.error)}</p>}
-      {active.map(task => <Link key={task.id} className="block underline" to={'/task/' + encodeURIComponent(task.id)}>{task.title}</Link>)}
+      {active.map(task => <Link key={task.id} className="block underline" to={'/task/' + encodeURIComponent(task.id)}>{humanizeDisplayPath(task.title)}</Link>)}
     </details>
-    <label className="flex flex-wrap items-center gap-2">{t('w3b.compute.alias')}
-      <input value={alias} onChange={e => setAlias(e.target.value)} className="min-w-0 flex-1 rounded border px-2 py-1" />
-      <V1Button size="xs" disabled={busy || alias === account.name} onClick={() => void write(async () => {
-        await put('/api/logins/alias', { target: account.aliasTarget, name: alias.trim() || null });
-      })}>{t('common.save')}</V1Button>
-    </label>
     <MemberOverrides account={account} page={page}/>
     <h3 className="font-semibold">{t('w3b.compute.members')} · {account.memberLoginIds.length}</h3>
-    {account.memberLoginIds.length > 5 && <input type="search" className="rounded border px-2 py-1" aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} value={search} onChange={e => setSearch(e.target.value)} />}
-    {central && <details><summary>{t('w3b.compute.host')} · {central.name}</summary>
+    {account.memberLoginIds.length > SEARCH_THRESHOLD && <input type="search" className="rounded border px-2 py-1" aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} value={search} onChange={e => setSearch(e.target.value)} />}
+    {central && <details><summary>{t('w3b.compute.host')} · {humanizeDisplayPath(central.name)}</summary>
       <LoginTierRows login={central} editor={tierEditor} busy={busy}
         onReset={tier => void write(async () => { await put('/api/accounts/' + encodeURIComponent(central.id), loginTierReset(central, tier)); })} />
     </details>}
@@ -64,8 +60,8 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
       const online = Boolean(machine.node?.connected);
       const canLogin = page.account_logins?.[account.executor]?.some(offer => offer.way === 'machine') &&
         signInMachines(page, account.executor).some(m => m.uid === machine.uid);
-      return <details key={id} className="border-b border-[var(--border-subtle)] pb-2">
-        <summary className="cursor-pointer">{machine.note || machine.host || machine.id} · {t(online ? 'w3b.compute.online' : 'w3b.compute.offline')}</summary>
+      return <section key={id} className="border-b border-[var(--border-subtle)] pb-2">
+        <h4 className="font-semibold">{humanizeDisplayPath(machine.note || machine.host || machine.id)} · {t(online ? 'w3b.compute.online' : 'w3b.compute.offline')}</h4>
         <div className="grid gap-2 py-2">
           <Link className="underline" to={'/compute?machine=' + encodeURIComponent(machine.id)}>{t('w3b.compute.viewMachine', { name: machine.host })}</Link>
           <LoginTierRows login={login} editor={tierEditor} busy={busy}
@@ -79,7 +75,7 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
             <V1Button size="xs" onClick={() => setEditor({ login, form: formOf(login) })}>{t('common.edit')}</V1Button>
             <V1Button size="xs" disabled={busy} onClick={() => setRemove(login)}>{t('w3b.compute.unregister')}</V1Button>
           </div>
-          {check?.target === id && <div role="status"><p>{machine.host} · {formatTime(check.at)}</p><pre className="whitespace-pre-wrap wrap-anywhere">{check.text}</pre></div>}
+          {check?.target === id && <div role="status"><p>{machine.host} · {formatTime(check.at)}</p><pre className="whitespace-pre-wrap wrap-anywhere">{humanizeDisplayPath(check.text)}</pre></div>}
           {relogin === id && <MachineSignInSteps executor={account.executor} page={page} fixedMachine={machine} busy={busy} onBack={() => setRelogin(null)} onDone={() => { setRelogin(null); void refresh(); }} />}
           {editor?.login.id === id && <LoginEditor own={login} form={editor.form} page={page} problem={null} busy={busy} saving={busy}
             onEdit={(key, value) => setEditor({ login, form: { ...editor.form, [key]: value } })}
@@ -90,11 +86,12 @@ export function AccountMembers({ account, page, refresh, onPolicy }: {
               setEditor(null);
             })} />}
         </div>
-      </details>;
+      </section>;
     })}
     {account.pools.filter(p => p.pool_name.toLowerCase().includes(search.toLowerCase())).map(pool =>
-      <Link key={pool.id} className="underline" to={'/compute?pool=' + encodeURIComponent(pool.pool_id)}>{pool.pool_name} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
-    <V1Button size="sm" className="justify-self-start" onClick={onPolicy}>{t('w3b.compute.order')}</V1Button>
+      <Link key={pool.id} className="underline" to={'/compute?pool=' + encodeURIComponent(pool.pool_id)}>{humanizeDisplayPath(pool.pool_name)} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
+    {accountMembers(account).filter(member => member.kind !== 'central').map(member => <label key={member.id} className="flex items-center justify-between gap-2">
+      {humanizeDisplayPath(member.name)} · {t('w3b.compute.cap')}<InlineCap member={member} page={page} /></label>)}
     {error && <p role="alert">{error}</p>}
     <V1ConfirmDialog open={Boolean(remove)} title={t('w3b.compute.unregister')} description={remove?.name ?? ''}
       confirmLabel={t('w3b.compute.unregister')} destructive busy={busy} onClose={() => setRemove(null)}

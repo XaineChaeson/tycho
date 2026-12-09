@@ -7,7 +7,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, test } from 'vitest';
 import { collectQuotaLogins } from '@/components/account-quota-popover';
 import { ComputeSlotsTab } from '@/v1/compute/slots-tab';
@@ -284,7 +284,7 @@ function renderWithQuery(ui: React.ReactElement, handler: Handler) {
   const user = userEvent.setup();
   const view = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{ui}</MemoryRouter>
+      <RouterProvider router={createMemoryRouter([{path:'*', element:ui}])} />
     </QueryClientProvider>,
   );
   return { ...service, client, user, ...view };
@@ -392,7 +392,7 @@ test('Fail-closed separation: distinct pool subscription, mixed-identity pool, a
 test('Saving scheduling policy scrubs legacy absorbed pool:* keys when saving canonical account priority', async () => {
   const page = buildRealisticMultiPoolFixture(0);
   const saved: { tier: string; p1: string[]; p2: string[]; off: string[] }[] = [];
-  const { user } = renderWithQuery(<ComputeSlotsTab accountsPage={page} onBack={() => undefined} />, call => {
+  const { user } = renderWithQuery(<ComputeSlotsTab accountsPage={page} />, call => {
     if (call.path === '/api/dispatch/slots' && call.method === 'PUT') { saved.push(call.body as typeof saved[number]); return {}; }
     if (call.path === '/api/accounts') return page;
     if (call.path === '/api/machines') return { machines: page.machines, pools: page.pools, invites: [] };

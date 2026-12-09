@@ -1,4 +1,9 @@
+import { humanizeDisplayPath, isBareUlid } from '../primitives';
 import type { Machine } from '@/lib/types';
+
+export function machineLabel(machine: Machine): string {
+  return humanizeDisplayPath(machine.note || (isBareUlid(machine.id) ? machine.host || machine.id : machine.id));
+}
 
 export function truncateExternalId(raw: string): string {
   const clean = raw.trim();

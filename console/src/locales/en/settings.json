@@ -1,0 +1,12 @@
+{
+  "compute.workspace.accountTab": "Accounts",
+  "compute.workspace.slotTab": "Slots",
+  "compute.workspace.machineTab": "Machines",
+  "compute.workspace.usageTab": "Usage",
+  "compute.workspace.limit": "Run limit",
+  "compute.workspace.accounts": "{n} accounts",
+  "compute.workspace.relogin": "{n} need sign-in",
+  "compute.workspace.minQuota": "Lowest 5h balance",
+  "compute.workspace.capacity": "This machine cannot take work. Check its disk space and pending output.",
+  "compute.workspace.unmanaged": "Instance management is unconfigured. Machines can join with a pool token."
+}

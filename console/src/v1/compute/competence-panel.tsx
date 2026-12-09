@@ -12,7 +12,8 @@ import {
 } from '@shared/competence.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { Empty, Mono, Note, Problem, SectionTitle } from '@/components/bits';
+import { humanizeDisplayPath, V1Empty } from '../primitives';
+import { Mono, Note, Problem, SectionTitle } from '@/components/bits';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -96,9 +97,7 @@ export function CompetencePanel({ days, className, action }: { days: Range; clas
       ) : null}
 
       {!loading && error === null && report !== null && report.rows.length === 0 ? (
-        <Empty title={t('acct.comp.emptyTitle')}>
-          {t('acct.comp.emptyBody')}
-        </Empty>
+        <V1Empty title={t('acct.comp.emptyTitle')} description={t('acct.comp.emptyBody')} />
       ) : null}
 
       {report !== null && report.rows.length > 0 ? (
@@ -175,7 +174,7 @@ function CompetenceTable({ rows }: { rows: readonly CompetenceRow[] }) {
             return (
               <tr key={rowKey} className="hover:bg-hover/60">
                 <th scope="row" className="max-w-[16rem] px-3 py-2.5 text-left align-top font-normal">
-                  <div className="font-medium wrap-anywhere">{row.login_name}</div>
+                  <div className="font-medium wrap-anywhere">{humanizeDisplayPath(row.login_name)}</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
                     <Mono className="text-muted-foreground">{row.executor}</Mono>
                     <span aria-hidden="true">·</span>

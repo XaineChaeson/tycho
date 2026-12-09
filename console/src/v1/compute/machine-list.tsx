@@ -8,10 +8,10 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { del, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
-import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
+import { V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { MachineActionButton } from './machine-action-button';
 import { MachineManagement } from './machine-management';
-import { blockingReasonsForMachine } from './machine-status';
+import { blockingReasonsForMachine, machineLabel } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 export function MachineList({ accountsPage, fleet, actions, unverified, onIsolation }: {
@@ -59,7 +59,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
         </div>
 
         {permanentMachines.length === 0 ? (
-          <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.machinesEmpty')}</p>
+          <V1Empty className="py-4" title={t('v1b3.compute.machinesEmpty')} />
         ) : (
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
             {permanentMachines.map((machine) => {
@@ -70,7 +70,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                 <div key={machine.uid} data-machine-id={machine.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 py-3 text-xs">
                   <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
                       <Server className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-medium text-[var(--fg-primary)] wrap-anywhere">{machine.id}</span>
+                      <span className="font-medium text-[var(--fg-primary)] wrap-anywhere">{machineLabel(machine)}</span>
                       <V1Badge tone={machine.node.connected ? 'success' : 'ended'}>
                         {machine.node.connected
                           ? t('v1b3.compute.machineOnline')
@@ -82,8 +82,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                         {t('v1b3.compute.machineConcurrency', { active: blockingReasonsForMachine(machine).active })}
                       </span>
                   </div>
-                  <div className="col-span-full row-start-2 empty:hidden"><MachineExecutors {...executorProps} /></div>
-                  <MachineManagement machine={machine} fleet={fleet} refresh={refreshAll}>
+                  <MachineManagement executors={expanded => <MachineExecutors {...executorProps} manage={expanded} />} machine={machine} fleet={fleet} refresh={refreshAll}>
                     <div className="flex flex-wrap items-center gap-2">
                       <V1Button
                         size="xs"
@@ -109,7 +108,6 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                       </MachineActionButton>
                     </div>
                     {checks[machine.id] && <p role="status">{formatTime(checks[machine.id]!.at)} · {checks[machine.id]!.text}</p>}
-                    <MachineExecutors {...executorProps} manage />
                   </MachineManagement>
                 </div>
               );
@@ -121,7 +119,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
       <V1ConfirmDialog
         open={Boolean(removeMachine)}
         confirmDisabled={!canRemove}
-        title={t('v1b3.compute.machineRemoveTitle', { name: removeMachine?.id ?? '' })}
+        title={t('v1b3.compute.machineRemoveTitle', { name: removeMachine ? machineLabel(removeMachine) : '' })}
         description={t('v1b3.compute.machineRemoveDesc')}
         confirmLabel={t('v1b3.compute.machineRemoveConfirm')}
         destructive
@@ -132,7 +130,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
       <Dialog open={signInTarget !== null} onOpenChange={(open) => { if (!open) setSignInTarget(null); }}>
         {signInTarget ? (
           <DialogContent
-            title={t('mach.signIn.dialogTitle', { machine: signInTarget.machine.id, executor: signInTarget.executor })}
+            title={t('mach.signIn.dialogTitle', { machine: machineLabel(signInTarget.machine), executor: signInTarget.executor })}
           >
             <MachineSignInSteps
               executor={signInTarget.executor}

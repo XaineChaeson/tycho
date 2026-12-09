@@ -1,18 +1,17 @@
-// Accounts & Quota tab inside Compute & Models (`#/v1/compute`).
-// Reuses `lib/logical-accounts.ts`, renders 5h/7d REMAINING % (`未读到` when absent),
-// `gateway_unlimited` badges, 401 re-login, 429 with vs without retry window, and OAuth/Add flows.
+import type { LoginView } from '@shared/claude-login.ts';
+import type { CodexLoginView } from '@shared/codex-login.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Infinity as InfinityIcon,
   KeyRound,
-  Pencil,
+  ChevronRight,
   Plus,
   RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
 import type { ProviderDraft } from '@shared/provider-form.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
@@ -20,23 +19,25 @@ import type { QuotaLogin } from '@shared/usage.ts';
 import { formatResetCountdown } from '@/components/account-quota-popover';
 import { AddAccountWindow } from '@/components/add-account';
 import { Field, Problem } from '@/components/bits';
-import { ReloginWindow, type LoginTarget } from '@/components/claude-login';
-import { CodexReloginWindow } from '@/components/codex-login';
+import { ClaudeLoginSteps, type LoginTarget } from '@/components/claude-login';
+import { CodexLoginSteps } from '@/components/codex-login';
 import { LoginEditor } from '@/components/login-form';
 import { LineFields, sendableLine } from '@/components/provider-steps';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogActions, DialogContent, Sheet, SheetContent } from '@/components/ui/dialog';
+import { Inspector } from '../inspector';
+import { MemberLimits, InlineSlot, SEARCH_THRESHOLD } from './inline-policy';
+import { SlotMatrix } from './slots-tab';
+import { useComputeCopy } from './copy';
 import { Input } from '@/components/ui/input';
 import { accountBody, formOf, tierEditorOf, tierRefusal, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
-  V1Badge,
+  humanizeDisplayPath, V1Badge,
   V1Button,
   V1ConfirmDialog,
   V1Empty,
@@ -94,11 +95,11 @@ function QuotaCell({
   const rem = remainingPercent(figure.used);
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-2">
-        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-muted)]" aria-hidden="true">
+      <div className="flex items-center gap-1.5">
+        <div className="h-1.5 min-w-0 w-16 overflow-hidden rounded-full bg-[var(--surface-muted)]" aria-hidden="true">
           <div className="h-full rounded-full bg-[var(--fg-primary)]" style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
         </div>
-        <span className="font-mono text-xs font-medium text-[var(--fg-primary)] tabular-nums">
+        <span className="shrink-0 whitespace-nowrap font-mono text-xs font-medium text-[var(--fg-primary)] tabular-nums">
           {rem}%
         </span>
       </div>
@@ -112,27 +113,36 @@ function QuotaCell({
 }
 
 export function ComputeAccountsTab({
-  accountsPage, onPolicy,
+  accountsPage,
 }: {
-  onPolicy(): void;
+
   accountsPage: AccountsAndMachines | undefined;
 }) {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const client = useQueryClient();
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
 
+  const editorPanel = useRef<HTMLDivElement>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   function openDetail(key: string, trigger: HTMLButtonElement) {
     detailTrigger.current = trigger;
+    const central = logicalAccounts.find(a => a.key === key)?.centralAccount;
+    setEditingAccount(central ? { account: central, form: formOf(central), line: central.provider ?? undefined, error: null, tierProblem: null } : null);
+    setAliasDraft(null);
     setDetailKey(key);
     setCheckResult(null);
   }
+  const [aliasDraft, setAliasDraft] = useState<string | null>(null);
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [checkResult, setCheckResult] = useState<{ target: string; at: string; output: string } | null>(null);
   const [executorFilter, setExecutorFilter] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [confirmRelogin, setConfirmRelogin] = useState(false);
+  const claudeSession = useRef<LoginView | undefined>(undefined);
+  const codexSession = useRef<CodexLoginView | undefined>(undefined);
   const [reloginPageTarget, setReloginPageTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
   const [reloginDeviceTarget, setReloginDeviceTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
   const [editingAccount, setEditingAccount] = useState<{ account: Account; form: AccountForm; line?: ProviderDraft; error: string | null; tierProblem: TierProblem | null } | null>(null);
@@ -250,7 +260,19 @@ export function ComputeAccountsTab({
   }
 
   async function handleSaveEditAccount(): Promise<void> {
-    if (!editingAccount || !accountsPage || busyKey) return;
+    if (!accountsPage || busyKey || !detail) return;
+    if (!editingAccount) {
+      if (aliasDraft === null) return;
+      setBusyKey('alias');
+      setError(null);
+      try {
+        await put('/api/logins/alias', { target: detail.aliasTarget, name: aliasDraft.trim() || null });
+        await refreshCaches();
+        setAliasDraft(null);
+      } catch (err) { setError(messageOf(err)); }
+      finally { setBusyKey(null); }
+      return;
+    }
     const { account, form, line } = editingAccount;
     const providerForm = accountsPage.provider_forms?.[account.executor];
     const providerDraft = line && providerForm ? sendableLine(line, providerForm) : undefined;
@@ -274,8 +296,9 @@ export function ComputeAccountsTab({
         `/api/accounts/${encodeURIComponent(account.id)}`,
         { ...accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft), config_version: account.config_version },
       );
-      setEditingAccount(null);
       await refreshCaches();
+      const fresh = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey)?.accounts.find(a => a.id === account.id);
+      if (fresh) setEditingAccount({ account: fresh, form: formOf(fresh), line: fresh.provider ?? undefined, error: null, tierProblem: null });
     } catch (err) {
       setEditingAccount((prev) => (prev ? { ...prev, error: messageOf(err) } : null));
     } finally {
@@ -328,7 +351,6 @@ export function ComputeAccountsTab({
 
   function openRelogin(acc: ResolvedLogicalAccount): void {
     if (!acc.centralAccount || !accountsPage) return;
-    setDetailKey(null);
     const offers = accountsPage.account_logins?.[acc.executor] ?? [];
     const target: Extract<LoginTarget, { mode: 'relogin' }> = {
       mode: 'relogin',
@@ -351,12 +373,42 @@ export function ComputeAccountsTab({
     return t('v1b3.compute.scopeMachine', { count: Math.max(1, acc.machines.length) });
   }
 
+  function closeDetail() {
+    setDetailKey(null);
+    setTokenAccount(null);
+    setRemoveTarget(null);
+    setEditingAccount(null);
+    setReloginDeviceTarget(null);
+    setReloginPageTarget(null);
+    setConfirmRelogin(false);
+    requestAnimationFrame(() => (detailTrigger.current?.isConnected ? detailTrigger.current : filterButton.current)?.focus());
+  }
+  useEffect(() => { if (detailKey && !detail) closeDetail(); }, [detailKey, detail]);
+  const editDirty = (aliasDraft !== null && aliasDraft !== detail?.name) || Boolean(editingAccount && (
+    JSON.stringify(editingAccount.form) !== JSON.stringify(formOf(editingAccount.account)) ||
+    JSON.stringify(editingAccount.line) !== JSON.stringify(editingAccount.account.provider ?? undefined)));
+  function discardEdit() {
+    setAliasDraft(null);
+    const central = detail?.centralAccount;
+    if (central) setEditingAccount({ account: central, form: formOf(central), line: central.provider ?? undefined, error: null, tierProblem: null });
+  }
+  const remaining = logicalAccounts.flatMap(a => {
+    const figure = findWindow(a.usage, '5h');
+    return figure && Number.isFinite(figure.used) ? [remainingPercent(figure.used)] : [];
+  });
   const anyReading = Boolean(quotaPage?.logins.some((l) => l.read?.reading));
 
   return (
     <div data-slot="v1-compute-accounts" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="flex w-full min-w-0 flex-col gap-5 px-4 py-4 sm:px-6 wide:px-8">
-        {/* Compact toolbar */}
+      <div className="mx-auto w-full min-w-0 max-w-[var(--content-max)] px-3 pb-5 sm:px-5 xwide:max-w-none">
+        <div className="compute-summary">
+          <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length })}</strong>
+          <span>{copy('compute.workspace.relogin', { n: logicalAccounts.filter(a => a.needsRelogin).length })}</span>
+          <span>{copy('compute.workspace.minQuota')} <b>{remaining.length ? Math.min(...remaining) + '%' : '—'}</b></span>
+          <span>{t('w3b.compute.online')} <b>{accountsPage?.machines.filter(m => m.node.connected).length ?? '—'}/{accountsPage?.machines.length ?? '—'}</b></span>
+        </div>
+        <div className="grid items-start gap-5 xwide:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <section className="grid min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <V1Button
@@ -389,7 +441,6 @@ export function ComputeAccountsTab({
               <RefreshCw className={cn('size-3.5', (busyKey === 'refresh:all' || anyReading) && 'motion-safe:animate-spin')} aria-hidden="true" />
               <span>{busyKey === 'refresh:all' || anyReading ? t('v1b3.compute.refreshing') : t('v1b3.compute.refreshAllBtn')}</span>
             </V1Button>
-            <V1Button size="sm" variant="secondary" onClick={onPolicy}>{t('w3b.compute.order')}</V1Button>
             {accountsPage ? (
               <V1Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
                 <Plus className="size-3.5" aria-hidden="true" />
@@ -405,7 +456,7 @@ export function ComputeAccountsTab({
           </p>
         ) : null}
 
-        {logicalAccounts.length > 5 && <Input aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} type="search" value={search} onChange={e => setSearch(e.target.value)} />}
+        {logicalAccounts.length > SEARCH_THRESHOLD && <Input aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} type="search" value={search} onChange={e => setSearch(e.target.value)} />}
         {visibleAccounts.length === 0 ? (
           <V1Empty
             icon={<KeyRound className="size-6" strokeWidth={1.4} />}
@@ -423,9 +474,9 @@ export function ComputeAccountsTab({
             tabIndex={0}
             role="region"
             aria-label={t('v1b3.compute.tabAccounts')}
-            className="compute-account-table overflow-x-auto border-y border-[var(--border-subtle)]"
+            className="compute-account-table overflow-auto border-y border-[var(--border-subtle)]"
           >
-            <table className="w-full border-collapse text-left text-xs" onKeyDown={event => {
+            <table className="w-full table-fixed border-collapse text-left text-xs" onKeyDown={event => {
               if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
               const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('th[scope="row"] button'));
               const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -434,12 +485,15 @@ export function ComputeAccountsTab({
               const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : at + (event.key === 'ArrowUp' ? -1 : 1);
               buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();
             }}>
+              <colgroup>{[18, 11, 9, 9, 15, 15, 7, 11, 5].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
               <thead className="sticky top-0 bg-[var(--surface-primary)]">
                 <tr className="border-b border-[var(--border-section)] text-[11px] font-medium text-[var(--fg-tertiary)]">
                   <th scope="col" className="py-2.5 pr-4 pl-2 font-medium">{t('v1b3.compute.colAccount')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colScope')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colRemain5h')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colRemain7d')}</th>
+                  <th scope="col">{t('v1.dispatch.tierStandard')}</th><th scope="col">{t('v1.dispatch.tierLight')}</th>
+                  <th scope="col">{copy('compute.workspace.limit')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colStatus')}</th>
                   <th scope="col" className="py-2.5 pr-2 pl-3 text-right font-medium">{t('v1b3.compute.colActions')}</th>
                 </tr>
@@ -459,11 +513,15 @@ export function ComputeAccountsTab({
                   const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance):/.test(w.window));
 
                   return (
-                    <tr key={acc.key} data-account-key={acc.key} className="transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]">
+                    <tr onClick={e => {
+                      if ((e.target as Element).closest('a,button,input,label,select,summary')) return;
+                      const trigger = e.currentTarget.querySelector<HTMLButtonElement>('th button');
+                      if (trigger) openDetail(acc.key, trigger);
+                    }} key={acc.key} data-account-key={acc.key} className="transition-[background-color] duration-[75ms] hover:bg-[var(--bg-hover)]">
                       <th scope="row" className="py-3 pr-4 pl-2 align-top font-normal">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-2">
-                            <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>{acc.name}</button>
+                            <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>{humanizeDisplayPath(acc.name)}</button>
                             <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
                               {acc.providerLabel}
                             </span>
@@ -503,15 +561,18 @@ export function ComputeAccountsTab({
                         </td>
                       ) : (
                         <>
-                          <td className="px-3 py-3 align-top">
+                          <td data-label="5h" className="px-3 py-3 align-top">
                             <QuotaCell figure={win5h} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                           </td>
-                          <td className="px-3 py-3 align-top">
+                          <td data-label="7d" className="px-3 py-3 align-top">
                             <QuotaCell figure={win7d} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                           </td>
                         </>
                       )}
 
+                      {(['standard', 'light'] as const).map(tier => <td key={tier} data-label={t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')}>
+                        <InlineSlot tier={tier} account={acc} accounts={logicalAccounts} page={accountsPage!} /></td>)}
+                      <td data-label={copy('compute.workspace.limit')}><MemberLimits account={acc} page={accountsPage!} /></td>
                       <td className="px-3 py-3 align-top">
                         <div className="flex flex-col items-start gap-1">
                           {offline ? <span>{t('w3b.compute.offline')} {acc.machines[0] && <a href={'#/compute?machine=' + encodeURIComponent(acc.machines[0].machine.id)}>{t('w3b.compute.viewMachine', { name: acc.machines[0].machine.host })}</a>}</span> : is401 ? (
@@ -538,7 +599,7 @@ export function ComputeAccountsTab({
                           )}
                           {readInfo?.failure ? (
                             <span className="max-w-[220px] text-[11px] text-[var(--state-failed)] wrap-anywhere">
-                              {readInfo.failure}
+                              {humanizeDisplayPath(readInfo.failure)}
                             </span>
                           ) : null}
                         </div>
@@ -546,7 +607,7 @@ export function ComputeAccountsTab({
 
                       <td className="py-3 pr-2 pl-3 align-top text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                          <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={event => openDetail(acc.key, event.currentTarget)}>{t('w3b.compute.details')}</V1Button>
+                          <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={event => openDetail(acc.key, event.currentTarget)}><ChevronRight className="size-4" aria-hidden="true" /></V1Button>
                         </div>
                       </td>
                     </tr>
@@ -556,28 +617,65 @@ export function ComputeAccountsTab({
             </table>
           </div>
         )}
+        </section>
+        <aside className="hidden min-w-0 xwide:block"><SlotMatrix accounts={logicalAccounts} page={accountsPage} /></aside>
+        </div>
       </div>
 
       {accountsPage ? (
         <>
-          <Sheet open={Boolean(detail)} onOpenChange={open => { if (!open) setDetailKey(null); }}>
-            {detail && <SheetContent title={detail.name} onCloseAutoFocus={event => {
-              event.preventDefault();
-              setDetailKey(current => current === detail.key ? null : current);
-              (detailTrigger.current?.isConnected ? detailTrigger.current : filterButton.current)?.focus();
-            }} className="sm:max-w-[38rem]">
-              <div className="grid min-w-0 gap-4 text-sm">
+          {detail && <Inspector open title={humanizeDisplayPath(detail.name)} dirty={editDirty} busy={Boolean(busyKey)}
+            onClose={closeDetail} onDiscard={discardEdit} onSave={() => { if (editorPanel.current?.querySelector('form')?.reportValidity() !== false) void handleSaveEditAccount(); }} error={editingAccount?.error}>
+              <div>
+              {reloginPageTarget || reloginDeviceTarget ? <section className="grid gap-4">
+                <h3 className="font-semibold">{t('acct.oauth.reloginTitle', { name: detail.name })}</h3>
+                {reloginPageTarget && <ClaudeLoginSteps target={reloginPageTarget} page={accountsPage} seen={claudeSession} onDone={() => setReloginPageTarget(null)} />}
+                {reloginDeviceTarget && <CodexLoginSteps target={reloginDeviceTarget} page={accountsPage} seen={codexSession} onDone={() => setReloginDeviceTarget(null)} />}
+                <V1Button onClick={() => { setReloginDeviceTarget(null); setReloginPageTarget(null); }}>{t('common.cancel')}</V1Button>
+              </section> : <div className="grid min-w-0 gap-4 text-sm">
                 <p>{[detail.providerLabel, scopeText(detail), detail.planLabel].filter(Boolean).join(' · ')}</p>
                 <div className="flex flex-wrap gap-5">
                   {(['5h', '7d'] as const).map(w => <div key={w}><span>{w}</span><QuotaCell figure={findWindow(detail.usage, w)} unlimited={null} t={t} /></div>)}
                   {detail.usage.map(w => { const label = formatSpecialQuotaWindow(w.window, w.used); return label ? <span key={w.window}>{label}</span> : null; })}
                 </div>
-                <p>{(['standard', 'light'] as const).map(tier => {
-                  const slots = effectiveSlots(logicalAccounts, accountsPage, tier);
-                  return t(tier === 'light' ? 'v1.dispatch.tierLight' : 'v1.dispatch.tierStandard') + ' · ' +
-                    t(slots.off.includes(detail.slotKey) ? 'v1.dispatch.slotOff' : slots.p1.includes(detail.slotKey) ? 'w3b.compute.p1' : 'w3b.compute.p2');
-                }).join('　')}</p>
-                <AccountMembers key={detail.key} account={detail} page={accountsPage} onPolicy={onPolicy} refresh={refreshCaches} />
+                <div className="flex flex-wrap items-end gap-4">
+                  {(['standard','light'] as const).map(tier => <div key={tier}><p className="mb-1 text-xs">{t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')}</p>
+                    <InlineSlot tier={tier} account={detail} accounts={logicalAccounts} page={accountsPage} /></div>)}
+                </div>
+                {!editingAccount && <label className="grid gap-1 text-xs font-medium">{t('w3b.compute.alias')}
+                  <Input value={aliasDraft ?? detail.name} onChange={e => setAliasDraft(e.target.value)} /></label>}
+                {editingAccount && <div ref={editorPanel} className="compute-account-form">
+                <LoginEditor
+                  account={editingAccount.account}
+                  form={editingAccount.form}
+                  saving={busyKey === `edit:${editingAccount.account.id}`}
+                  busy={Boolean(busyKey)}
+                  page={accountsPage}
+                  problem={editingAccount.tierProblem}
+                  {...(editingAccount.line && accountsPage.provider_forms?.[editingAccount.account.executor] ? {
+                    hidden: ['provider'] as const,
+                    before: (
+                      <LineFields
+                        form={accountsPage.provider_forms[editingAccount.account.executor]!}
+                        draft={editingAccount.line}
+                        disabled={Boolean(busyKey)}
+                        onChange={(next) => setEditingAccount((prev) => (prev ? { ...prev, line: next } : null))}
+                      />
+                    ),
+                  } : {})}
+                  onEdit={(name, value) => setEditingAccount((prev) => {
+                    if (!prev) return null;
+                    return {
+                      ...prev,
+                      form: { ...prev.form, [name]: value as string & TierRow[] },
+                      ...(name === 'tiers' ? { tierProblem: null } : {}),
+                    };
+                  })}
+                  onSave={() => void handleSaveEditAccount()}
+                  onCancel={discardEdit}
+                />
+                </div>}
+                <AccountMembers key={detail.key} account={detail} page={accountsPage} refresh={refreshCaches} />
                 <div className="flex flex-wrap gap-2">
                   {(() => { const acc = detail; return <>
                           {(() => {
@@ -604,7 +702,7 @@ export function ComputeAccountsTab({
                                     variant={acc.needsRelogin ? 'primary' : 'ghost'}
                                     disabled={Boolean(busyKey) || !signInOffer.available}
                                     title={signInOffer.available ? undefined : signInOffer.why}
-                                    onClick={() => openRelogin(acc)}
+                                    onClick={() => setConfirmRelogin(true)}
                                   >
                                     {t('acct.action.relogin')}
                                   </V1Button>
@@ -656,23 +754,6 @@ export function ComputeAccountsTab({
                           ) : null}
                           {acc.centralAccount ? (
                             <V1Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={Boolean(busyKey)}
-                              onClick={() => setEditingAccount({
-                                account: acc.centralAccount!,
-                                form: formOf(acc.centralAccount!),
-                                line: acc.centralAccount!.provider ?? undefined,
-                                error: null,
-                                tierProblem: null,
-                              })}
-                            >
-                              <Pencil className="size-3" aria-hidden="true" />
-                              <span>{t('common.edit')}</span>
-                            </V1Button>
-                          ) : null}
-                          {acc.centralAccount ? (
-                            <V1Button
                               size="icon"
                               variant="ghost"
                               className="size-6 text-[var(--fg-tertiary)] hover:text-[var(--state-failed)]"
@@ -685,89 +766,16 @@ export function ComputeAccountsTab({
 
                   </>; })()}
                 </div>
-                {checkResult?.target === detail.centralAccount?.id && checkResult && <div role="status"><p>{t('w3b.compute.probe')} · {detail.name} · {formatTime(checkResult.at)}</p><pre className="whitespace-pre-wrap wrap-anywhere">{checkResult.output}</pre></div>}
+                {checkResult?.target === detail.centralAccount?.id && checkResult && <div role="status"><p>{t('w3b.compute.probe')} · {detail.name} · {formatTime(checkResult.at)}</p><pre className="whitespace-pre-wrap wrap-anywhere">{humanizeDisplayPath(checkResult.output)}</pre></div>}
                 {error && <Problem role="alert">{error}</Problem>}
-              </div>
-            </SheetContent>}
-          </Sheet>
-          <AddAccountWindow
-            open={addOpen}
-            page={accountsPage}
-            busy={busyKey === 'create'}
-            onCreate={handleCreateAccount}
-            onClose={() => setAddOpen(false)}
-          />
-          <ReloginWindow
-            target={reloginPageTarget}
-            page={accountsPage}
-            onClose={() => {
-              setReloginPageTarget(null);
-              void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
-            }}
-          />
-          <CodexReloginWindow
-            target={reloginDeviceTarget}
-            page={accountsPage}
-            onClose={() => {
-              setReloginDeviceTarget(null);
-              void client.invalidateQueries({ queryKey: accountsQuery.queryKey });
-            }}
-          />
-          <Sheet
-            open={editingAccount !== null}
-            onOpenChange={(open) => { if (!open && !busyKey) setEditingAccount(null); }}
-          >
-            {editingAccount ? (
-              <SheetContent title={t('acct.sheet.editTitle', { name: editingAccount.account.name })}>
-                <LoginEditor
-                  account={editingAccount.account}
-                  form={editingAccount.form}
-                  saving={busyKey === `edit:${editingAccount.account.id}`}
-                  busy={Boolean(busyKey)}
-                  page={accountsPage}
-                  problem={editingAccount.tierProblem}
-                  {...(editingAccount.line && accountsPage.provider_forms?.[editingAccount.account.executor] ? {
-                    hidden: ['provider'] as const,
-                    before: (
-                      <LineFields
-                        form={accountsPage.provider_forms[editingAccount.account.executor]!}
-                        draft={editingAccount.line}
-                        disabled={Boolean(busyKey)}
-                        onChange={(next) => setEditingAccount((prev) => (prev ? { ...prev, line: next } : null))}
-                      />
-                    ),
-                  } : {})}
-                  onEdit={(name, value) => setEditingAccount((prev) => {
-                    if (!prev) return null;
-                    return {
-                      ...prev,
-                      form: { ...prev.form, [name]: value as string & TierRow[] },
-                      ...(name === 'tiers' ? { tierProblem: null } : {}),
-                    };
-                  })}
-                  onSave={() => void handleSaveEditAccount()}
-                  onCancel={() => setEditingAccount(null)}
-                />
-                {editingAccount.error ? <Problem role="alert" className="mt-3">{editingAccount.error}</Problem> : null}
-              </SheetContent>
-            ) : null}
-          </Sheet>
-          <Dialog
-            open={tokenAccount !== null}
-            onOpenChange={(open) => { if (!open && !busyKey) setTokenAccount(null); }}
-          >
-            {tokenAccount ? (
-              <DialogContent
-                title={t('acct.dialog.replaceCredTitle', { name: tokenAccount.account.name, label: t('sh.labels.cred.typed.label') })}
-                description={t('acct.dialog.replaceCredDesc')}
-              >
-                <form
-                  className="grid gap-4"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void handleSaveCredential();
-                  }}
-                >
+              </div>}
+              {confirmRelogin && <V1ConfirmDialog open title={t('acct.oauth.reloginTitle', { name: detail.name })}
+                description={t('acct.oauth.reloginDesc')} confirmLabel={t('acct.action.relogin')}
+                onClose={() => setConfirmRelogin(false)} onConfirm={() => { setConfirmRelogin(false); openRelogin(detail); }} />}
+          {tokenAccount && <V1ConfirmDialog open
+            title={t('acct.dialog.replaceCredTitle', { name: tokenAccount.account.name, label: t('sh.labels.cred.typed.label') })}
+            description={t('acct.dialog.replaceCredDesc')} confirmLabel={t('common.save')} busy={Boolean(busyKey)}
+            confirmDisabled={!tokenAccount.value.trim()} onClose={() => setTokenAccount(null)} onConfirm={handleSaveCredential}>
                   <Field label={t('sh.labels.cred.typed.label')} htmlFor="v1-replace-cred-input">
                     <Input
                       id="v1-replace-cred-input"
@@ -780,23 +788,8 @@ export function ComputeAccountsTab({
                     />
                   </Field>
                   {tokenAccount.error ? <Problem role="alert">{tokenAccount.error}</Problem> : null}
-                  <DialogActions>
-                    <Button type="button" variant="ghost" disabled={Boolean(busyKey)} onClick={() => setTokenAccount(null)}>
-                      {t('common.cancel')}
-                    </Button>
-                    <Button type="submit" variant="primary" disabled={Boolean(busyKey) || tokenAccount.value.trim() === ''}>
-                      {t('common.save')}
-                    </Button>
-                  </DialogActions>
-                </form>
-              </DialogContent>
-            ) : null}
-          </Dialog>
-        </>
-      ) : null}
-
-      <V1ConfirmDialog
-        open={Boolean(removeTarget)}
+          </V1ConfirmDialog>}
+      {removeTarget && <V1ConfirmDialog open
         title={t('v1b3.compute.removeAccountTitle', { name: removeTarget?.name ?? '' })}
         description={
           removeTarget?.forceInfo
@@ -811,7 +804,21 @@ export function ComputeAccountsTab({
         busy={busyKey?.startsWith('remove:') ?? false}
         onConfirm={handleConfirmRemove}
         onClose={() => setRemoveTarget(null)}
-      />
+      />}
+              </div>
+          </Inspector>}
+          <AddAccountWindow
+            open={addOpen}
+            page={accountsPage}
+            busy={busyKey === 'create'}
+            onCreate={handleCreateAccount}
+            onClose={() => setAddOpen(false)}
+          />
+
+        </>
+      ) : null}
+
+
     </div>
   );
 }

@@ -1,10 +1,36 @@
-.compute-account-table { container-type: inline-size; }
-@container (width < 44rem) {
-  .compute-account-table table, .compute-account-table tbody { display: block; }
-  .compute-account-table thead { display: none; }
-  .compute-account-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: .65rem; }
-  .compute-account-table tr > :is(th, td) { min-width: 0; padding: .25rem .5rem; text-align: start; overflow-wrap: anywhere; }
-  .compute-account-table tr > th, .compute-account-table tr > td:nth-child(2) { grid-column: 1 / -1; }
-  .compute-account-table tr > td:nth-child(3):not([colspan])::before { content: '5h'; display: block; font-weight: 500; margin-block-end: .125rem; }
-  .compute-account-table tr > td:nth-child(4):not(:last-child):nth-last-child(3)::before { content: '7d'; display: block; font-weight: 500; margin-block-end: .125rem; }
+.compute-summary { display:flex; min-height:56px; align-items:center; flex-wrap:wrap; gap:4px 18px; margin-bottom:14px; padding-block:8px; border-bottom:1px solid var(--border-section); font-size:.78rem; color:var(--fg-secondary); font-variant-numeric:tabular-nums; }
+.compute-summary strong {color:var(--fg-primary); font-size:.9rem}
+.compute-summary b {color:var(--fg-primary);font-weight:550}
+.compute-matrix { padding:16px; background:var(--surface-subtle); border:1px solid var(--border-subtle); border-radius:var(--radius-v1-md) }
+.compute-matrix h2 { font-size:.92rem; font-weight:650 }
+.compute-matrix h3 {font-size:.78rem; font-weight:600; margin-block:18px 8px}
+.compute-lanes {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px}
+.compute-lanes > div {background:var(--surface-primary); border:1px solid var(--border-subtle); border-radius:var(--radius-v1-sm); padding:8px; min-width:0}
+.compute-lanes h4 {display:flex; justify-content:space-between; align-items:center; color:var(--fg-secondary); font:600 .72rem var(--font-mono); border-bottom:1px solid var(--border-subtle); padding-bottom:6px}
+.compute-lanes li {font-size:.75rem; padding-block:5px; overflow-wrap:anywhere}
+.compute-account-table { container-type:inline-size; max-height:calc(100dvh - 14rem); }
+.compute-account-table :is(th,td) {padding:5px min(.5cqi,var(--table-cell-px)); vertical-align:middle; overflow-wrap:anywhere}
+.compute-account-table th[scope=col]{height:var(--table-head-h);font-size:.68rem;font-weight:500}
+.compute-account-table tbody tr{height:var(--table-row-h);cursor:pointer}
+.compute-account-table th[scope=row] > div > div {flex-wrap:wrap;gap:2px 5px}
+.compute-account-table thead{z-index:1}
+.compute-cap{width:3.2rem;max-width:100%;padding:3px 4px;border-radius:var(--radius-v1-xs);border:1px solid var(--border-input);background:var(--surface-primary);font-variant-numeric:tabular-nums}
+.compute-position {display:inline-flex;align-items:center;padding:2px;border:1px solid var(--border-subtle);border-radius:var(--radius-v1-sm);background:var(--surface-muted);max-width:100%}
+.compute-position label {position:relative;cursor:pointer}
+.compute-position input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.compute-position span {display:block;white-space:nowrap;padding:3px clamp(2px,.25vw,6px);font:500 .68rem/1.4 var(--font-sans);color:var(--fg-secondary);border-radius:var(--radius-v1-xs)}
+.compute-position input:checked + span {background:var(--cta-bg);color:var(--cta-fg)}
+.compute-position input:focus-visible + span {outline:2px solid var(--ring);outline-offset:1px}
+.compute-account-form > form > div:last-child {display:none}
+@container (width < 46rem) {
+  .compute-account-table table,.compute-account-table tbody {display:block}
+  .compute-account-table thead,.compute-account-table colgroup {display:none}
+  .compute-account-table tbody tr {display:grid;height:auto;grid-template-columns:repeat(2,minmax(0,1fr));padding-block:.65rem}
+  .compute-account-table tr > :is(th,td) {min-width:0;padding:.25rem .5rem;text-align:start}
+  .compute-account-table tr > th,.compute-account-table td[colspan] {grid-column:1/-1}
+  .compute-account-table td[data-label]::before {content:attr(data-label);display:block;font-size:.68rem;color:var(--fg-secondary);margin-bottom:.2rem}
+  .compute-account-table td:nth-child(2) {grid-column:1/-1}
+  .compute-account-table tr > th {grid-row:1;grid-column:1/-1;padding-right:2.25rem}
+  .compute-account-table tr > td:last-child {grid-row:1;grid-column:2;justify-self:end;align-self:start}
 }
+@media(max-width:640px){.compute-account-table{max-height:none}.compute-summary{gap:4px 12px}.compute-position span{padding:5px 8px}}

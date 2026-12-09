@@ -1,0 +1,12 @@
+{
+  "compute.workspace.accountTab": "账号",
+  "compute.workspace.slotTab": "槽位",
+  "compute.workspace.machineTab": "机器与池",
+  "compute.workspace.usageTab": "用量",
+  "compute.workspace.limit": "并发上限",
+  "compute.workspace.accounts": "{n} 个账号",
+  "compute.workspace.relogin": "{n} 待重登",
+  "compute.workspace.minQuota": "5h 最低余量",
+  "compute.workspace.capacity": "这台机器暂时无法接单。请检查节点磁盘空间和待传输出。",
+  "compute.workspace.unmanaged": "尚未配置实例托管，机器可通过加入令牌接入。"
+}
