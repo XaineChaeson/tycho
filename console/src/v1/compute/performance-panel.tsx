@@ -107,10 +107,13 @@ function PerformanceReport({ report }: { report: PerfV1 }) {
         <Note>{t('acct.perf.phaseNote')}</Note>
         {total > 0 ? (
           <>
-            <div aria-hidden="true" className="my-3 flex h-3 overflow-hidden rounded bg-muted">
+            <div aria-hidden="true" className="mt-3 flex h-3 overflow-hidden rounded bg-muted">
               {phases.map(({ phase, task_ms }) => (
-                <span key={phase} className={PHASE_COLORS[phase]} style={{ width: `${100 * task_ms / total}%` }} />
+                <span key={phase} title={phaseLabel(phase) + ' · ' + duration(task_ms)} className={PHASE_COLORS[phase]} style={{ width: `${100 * task_ms / total}%` }} />
               ))}
+            </div>
+            <div aria-hidden="true" className="mb-3 flex justify-between text-[10px] text-muted-foreground tabular-nums">
+              {[0, .25, .5, .75, 1].map(fraction => <span key={fraction}>{duration(total * fraction)}</span>)}
             </div>
             <MetricTable title={t('acct.perf.phases')} headers={[t('acct.perf.phaseLabel'), t('acct.perf.duration')]}
               rows={phases.map(({ phase, task_ms }) => [

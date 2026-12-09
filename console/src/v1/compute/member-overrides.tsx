@@ -8,7 +8,7 @@ import { useI18n } from '@/lib/i18n';
 import { accountsQuery } from '@/lib/queries';
 import { accountMembers, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import type { Account, AccountsAndMachines, MachineLogin } from '@/lib/types';
-import { V1Button } from '../primitives';
+import { humanizeDisplayPath, V1Button } from '../primitives';
 
 type Action = 'model' | 'effort' | 'reset' | 'permission' | 'timeout';
 type Login = Account | MachineLogin;
@@ -98,7 +98,7 @@ export function MemberOverrides({ account, page }: { account: ResolvedLogicalAcc
         {members.map(m => <label key={m.id} className="inline-flex items-center gap-1">
           <input type="checkbox" checked={selected.includes(m.id)} onChange={e =>
             setSelected(e.target.checked ? [...selected, m.id] : selected.filter(id => id !== m.id))}/>
-          {m.name}
+          {humanizeDisplayPath(m.name)}
         </label>)}
       </fieldset>
       <div className="grid gap-2 sm:grid-cols-2">
@@ -134,6 +134,6 @@ export function MemberOverrides({ account, page }: { account: ResolvedLogicalAcc
         {busy ? t('w3b.member.verify') : t('w3b.member.apply', { count: targets.length })}
       </V1Button>
     </fieldset>
-    <div role="status" className="mt-1">{result.map((line, i) => <p key={i}>{line}</p>)}</div>
+    <div role="status" className="mt-1">{result.map((line, i) => <p key={i}>{humanizeDisplayPath(line)}</p>)}</div>
   </details>;
 }

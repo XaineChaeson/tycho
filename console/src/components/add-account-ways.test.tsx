@@ -371,11 +371,10 @@ test('一个线路账号：卡片上说是哪条线路；修改抽屉里能改�
   const card = await screen.findByRole('row', { name: /gw/ });
   expect(card).toHaveTextContent('自定义线路 · http://10.0.0.8:53000/v1');
   await p.user.click(within(card).getByRole('button', { name: /账号详情/ }));
-  await p.user.click(within(dialog()).getByRole('button', { name: '修改' }));
-  const drawer = await screen.findByRole('dialog', { name: '修改 gw' });
+  const drawer = await screen.findByRole('dialog', { name: 'gw' });
   expect(within(drawer).getByRole('textbox', { name: '地址' })).toHaveValue('http://10.0.0.8:53000/v1');
   await p.user.click(within(drawer).getByRole('radio', { name: /DeepSeek 官方/ }));
-  await p.user.click(within(drawer).getByRole('button', { name: '保存' }));
+  await p.user.click(within(drawer.querySelector('footer')!).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(saved).toHaveLength(1));
   const body = saved[0]!.body as { provider: unknown; tiers: Record<string, { text: string }>; credential?: string };
   expect(body.provider).toEqual({ line: 'official' });

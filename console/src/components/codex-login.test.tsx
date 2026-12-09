@@ -147,6 +147,7 @@ test('Codex 设备码授权排在第一并标推荐，完成后填档位建全�
   const oauthCardAgain = await screen.findByRole('row', { name: /codex-sub/ });
   await p.user.click(within(oauthCardAgain).getByRole('button', { name: /账号详情/ }));
   await p.user.click(within(dialog()).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
   await within(dialog()).findByText(/新令牌已经换上/);
   expect(state.relogins).toEqual([{ account: 'cx-oauth', mode: 'relogin' }]);
   await p.user.click(within(dialog()).getByRole('button', { name: '完成' }));

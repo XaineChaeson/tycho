@@ -1,12 +1,12 @@
 import type { Tone } from '@/components/bits';
 import { useEffect, useId, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Sheet, SheetContent } from '@/components/ui/dialog';
 import type { NodeIsolationMechanism, ParsedNodeTrustRecord } from '@shared/node-protocol.ts';
 import { formatTime } from '@shared/time.ts';
 import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
-import { V1Badge, V1Button, V1SectionLabel } from '../primitives';
-import { truncateExternalId } from './machine-status';
+import { humanizeDisplayPath, V1Badge, V1Button, V1SectionLabel } from '../primitives';
+import { machineLabel, truncateExternalId } from './machine-status';
 
 type RealIsolationMechanism = Exclude<NodeIsolationMechanism, 'none'>;
 
@@ -98,10 +98,8 @@ export function IsolationTrustDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const titleId = useId();
   const bootInputId = useId();
   const ageInputId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
 
   const node = machine?.node;
@@ -136,21 +134,6 @@ export function IsolationTrustDialog({
         : '',
     );
     setValidationError(null);
-  }, [machine]);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (machine) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') el.showModal();
-        else el.setAttribute('open', '');
-      }
-      cancelRef.current?.focus();
-    } else if (el.open || el.hasAttribute('open')) {
-      if (typeof el.close === 'function') el.close();
-      else el.removeAttribute('open');
-    }
   }, [machine]);
 
   function toggleMechanism(mech: RealIsolationMechanism): void {
@@ -190,26 +173,9 @@ export function IsolationTrustDialog({
   );
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
-      className="v1-dialog"
-      onCancel={(event) => { if (busy) event.preventDefault(); else onClose(); }}
-      onClose={(event) => {
-        event.currentTarget.returnValue = '';
-        if (machine) onClose();
-      }}
-    >
-      <div className="flex flex-col gap-4 p-5 text-xs">
-        <div className="flex items-center justify-between gap-2">
-          <h2 id={titleId} className="text-sm font-semibold text-[var(--fg-primary)]">
-            {t('v1.compute.isolationDialogTitle', { name: machine?.id ?? '' })}
-          </h2>
-          <V1Button size="icon" variant="ghost" className="size-6" aria-label={t('common.close')} disabled={busy} onClick={onClose}>
-            <X className="size-3.5" aria-hidden="true" />
-          </V1Button>
-        </div>
-
+    <Sheet open={Boolean(machine)} onOpenChange={next => { if (!next && !busy) onClose(); }}>
+      {machine && <SheetContent title={t('v1.compute.isolationDialogTitle', { name: machineLabel(machine) })}>
+      <div className="flex flex-col gap-4 text-xs">
         {/* Read-only Node v7 Isolation Self-Report */}
         <section className="flex flex-col gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
           <V1SectionLabel>{t('v1.compute.isolationReportHeading')}</V1SectionLabel>
@@ -289,7 +255,7 @@ export function IsolationTrustDialog({
                 {t('v1.compute.isolationExpectedBootId')}
               </label>
             </div>
-            <output id={bootInputId} className="text-xs">{expectedBootId || t('w3b.compute.probeMissing')}</output>
+            <output id={bootInputId} className="text-xs">{humanizeDisplayPath(expectedBootId) || t('w3b.compute.probeMissing')}</output>
             {bootMismatch ? (
               <p className="text-[11px] text-[var(--state-waiting)]">{t('v1.compute.isolationBootMismatch')}</p>
             ) : null}
@@ -339,6 +305,7 @@ export function IsolationTrustDialog({
           </div>
         </div>
       </div>
-    </dialog>
+      </SheetContent>}
+    </Sheet>
   );
 }

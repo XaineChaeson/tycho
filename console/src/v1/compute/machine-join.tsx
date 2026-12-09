@@ -8,7 +8,7 @@ import { useI18n } from '@/lib/i18n';
 import { settingDestination } from '@/lib/setting-destination';
 import { nodeJoinsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
-import { V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
+import { V1Empty, V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
 import { PoolManagement } from './pool-management';
 import type { MachineActions } from './machine-actions';
 
@@ -44,7 +44,7 @@ export function MachineJoin({ accountsPage, actions, unverified }: {
           {localOnly && <p>{t('w2b.compute.joinLoopback')}{' '}
             <Link className="underline" to={settingDestination('http.publicUrl')}>{t('w2b.compute.joinAddress')}</Link>
           </p>}
-          {!joins.length && <p role="status">{t('w3b.compute.admissions')}</p>}</div>}
+          {!joins.length && <V1Empty className="py-4" title={t('w3b.compute.admissions')} />}</div>}
         {accountsPage?.invites?.filter(invite => !invite.revoked_at && Date.parse(invite.expires_at) > Date.now()).map(invite =>
           <div key={invite.id} className="flex flex-wrap gap-2 text-xs">{formatTime(invite.expires_at)} · {invite.machines.join(', ')}
             <V1Button size="xs" onClick={() => setRevokeInvite(invite.id)}>{t('w3b.compute.revokeInvite')}</V1Button></div>)}

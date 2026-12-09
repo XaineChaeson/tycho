@@ -1,3 +1,4 @@
+import { useComputeCopy } from './copy';
 import { AlertTriangle, LockKeyhole } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Link } from 'react-router';
@@ -36,13 +37,18 @@ export function MachineOutputNotice({ machine, onInspect, expanded, panelId }: {
 }) {
   const { t } = useI18n();
   const count = machine.node.output?.unknown_sources ?? 0;
-  if (count <= 0) return null;
+  const copy = useComputeCopy();
+  const capacity = machine.node.output?.capacity;
+  const warning = (capacity?.issue || capacity?.available_runs === 0) ? <p role="status" className="col-span-full text-xs text-[var(--state-waiting)]">
+    {copy('capacity')} {capacity.issue && humanizeDisplayPath(capacity.issue)}
+  </p> : null;
+  if (count <= 0) return warning;
   const label = <><AlertTriangle className="size-3.5 text-[var(--state-waiting)]" aria-hidden="true" />
     {t('mach.output.unverified', { count })}</>;
-  return onInspect
+  return <>{warning}{onInspect
     ? <V1Button size="xs" variant="ghost" className="col-span-full w-fit" aria-expanded={expanded} aria-controls={panelId}
         onClick={onInspect}>{label}</V1Button>
-    : <details><summary className="cursor-pointer text-xs">{label}</summary><MachineOutputDetails machine={machine} /></details>;
+    : <details><summary className="cursor-pointer text-xs">{label}</summary><MachineOutputDetails machine={machine} /></details>}</>;
 }
 
 export function MachineActionButton({ machine, unverified, label, children, onClick, disabled, ...props }: V1ButtonProps & {

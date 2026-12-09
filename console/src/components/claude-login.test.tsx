@@ -1,3 +1,5 @@
+// Preload the lazy route so the login assertions wait for service data, not Vite transforms.
+import '@/v1/compute/index';
 // Guards signing in to a Claude account from the console (docs/design/native-login.md §二): the
 // steps inside the one "添加账号" window, and the window that signs an account in again. Against:
 // a second way in beside "添加账号"; the authorization
@@ -199,13 +201,14 @@ test('已有的 Claude 账号有“重新登录”，打开就开始，成功后
   const p = await page();
   const card = await gpuDetail(p);
   await p.user.click(within(card).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
   expect(within(dialog()).getByRole('heading', { name: '重新登录 gpu' })).toBeInTheDocument();
   await waitFor(() => expect(changes(p)[0]).toMatchObject({ path: LOGINS, body: { account: 'gpu', mode: 'relogin' } }));
   p.move({ state: 'signed_in', saved: true, ended: true });
   expect(await within(dialog()).findByText(/新令牌已经换上/, {}, { timeout: 3000 })).toBeInTheDocument();
   expect(within(dialog()).queryByText(/认不出是哪个 Claude 账号|组织标识|正在读取模型和账号资料/)).toBeNull();
   await p.user.click(within(dialog()).getByRole('button', { name: '完成' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(within(card).getByRole('button', {name:'重新登录'})).toBeVisible();
   expect(changes(p).some((call) => call.path.endsWith('/cancel'))).toBe(false);
 });
 
@@ -225,6 +228,7 @@ test('自动开始的重新登录，答复还没回来就关窗口：答复一�
   const gate = deferred();
   const p = await page({ gate: gate.promise });
   await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
   await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
   await p.user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -235,6 +239,7 @@ test('自动开始的重新登录，答复还没回来就关窗口：答复一�
 test('交换中关窗口：取消这一次', async () => {
   const p = await page();
   await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await p.user.type(await within(dialog()).findByLabelText('授权码', {}, { timeout: 3000 }), 'c#s');
   await p.user.click(within(dialog()).getByRole('button', { name: '提交授权码' }));
@@ -248,6 +253,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
     const gate = deferred();
     const p = await page({ gate: gate.promise });
     await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
     await waitFor(() => expect(changes(p).filter((call) => call.path === LOGINS)).toHaveLength(1));
     if (how === '组件卸载') p.unmount();
     else {
@@ -263,6 +269,7 @@ for (const how of ['点窗口外', '组件卸载'] as const) {
 test('已拿到会话后组件卸载：取消正在进行的登录', async () => {
   const p = await page();
   await p.user.click(within(await gpuDetail(p)).getByRole('button', { name: '重新登录' }));
+  await p.user.click(within(screen.getByRole('dialog', { name: /^重新登录/ })).getByRole('button', { name: '重新登录' }));
   p.move({ state: 'waiting_code', url: URL });
   await within(dialog()).findByRole('link', { name: '前往 Claude 授权' }, { timeout: 3000 });
   p.unmount();

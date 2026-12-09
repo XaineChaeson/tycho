@@ -1,3 +1,4 @@
+import { useComputeCopy } from './copy';
 // Wave 3B Compute-Pool Sleep / Wake / Reconcile Control Panel (`#/compute?tab=machines`).
 // Consumes `GET /api/pools/:id/compute?include_park_eligibility=1` and
 // `POST /api/pools/:id/compute/{park,wake,reconcile}`:
@@ -20,7 +21,7 @@ import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { Machine, NodePool } from '@/lib/types';
 import {
-  humanizeDisplayPath,
+  V1Empty, humanizeDisplayPath,
   isBareUlid,
   V1Badge,
   V1Button,
@@ -220,6 +221,7 @@ export function PoolComputePanel({
   const { t } = useI18n();
   const client = useQueryClient();
 
+  const copy = useComputeCopy();
   const summary = pool.compute;
   const shouldLoad = Boolean(
     (pool.provider && pool.provider.status !== 'unconfigured')
@@ -364,7 +366,7 @@ export function PoolComputePanel({
     };
   }, [intent, t]);
 
-  if (!shouldLoad) return null;
+  if (!shouldLoad) return <p className="text-xs text-[var(--fg-secondary)]">{copy('unmanaged')}</p>;
 
   return (
     <div
@@ -450,7 +452,7 @@ export function PoolComputePanel({
 
       {/* Tracked compute instances */}
       {instances.length === 0 ? (
-        <p className="text-[11.5px] text-[var(--fg-tertiary)]">{t('v1.compute.pool3b.instancesEmpty')}</p>
+        <V1Empty className="py-4" title={t('v1.compute.pool3b.instancesEmpty')} />
       ) : (
         <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
           {instances.map((inst, index) => {

@@ -255,9 +255,9 @@ test('account details restore the opener or the account filters when the row dis
   tabs[0]!.focus();
   await user.keyboard('{ArrowRight}');
   expect(tabs[1]).toHaveFocus();
-  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1]);
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1]);
   await user.keyboard('{End}');
-  expect(tabs[2]).toHaveFocus();
+  expect(tabs[3]).toHaveFocus();
   await user.keyboard('{Home}');
   expect(tabs[0]).toHaveFocus();
 
@@ -316,16 +316,17 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   // 1. Accounts & Quota tab assertions:
   expect(await screen.findByText('无限额 · 已用 $18.2', undefined, { timeout: 3000 })).toBeInTheDocument();
   const cooling = screen.getByRole('row', { name: /主力 Codex/ });
+  expect(within(cooling).getAllByRole('radio')).toHaveLength(6);
   expect(within(cooling).getByText(/歇到/)).toBeInTheDocument();
   expect(within(cooling).queryByText(/429/)).toBeNull();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
-  expect(screen.getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
+  expect(within(screen.getByRole('row', {name:/限流 Gemini/})).getByText('65%')).toBeInTheDocument(); // 100 - 35 = 65% remaining!
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '机器与算力池', '历史用量与性能']);
-  await user.click(screen.getByRole('button', { name: '调整顺序' }));
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '调度槽位', '机器与算力池', '历史用量与性能']);
+  await user.click(screen.getByRole('tab', { name: '调度槽位' }));
   expect(await screen.findByText('派发预设')).toBeInTheDocument();
 
   await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
@@ -536,7 +537,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   await user.click(within(staleRow).getByText('机器管理'));
   await user.click(within(staleRow).getByRole('button', { name: '隔离信任' }));
 
-  const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  const dialog = screen.getByRole('dialog');
   expect(dialog).not.toBeNull();
   expect(within(dialog!).getByText('信任待核验')).toBeVisible();
   expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
@@ -559,7 +560,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   const trustedRow = document.querySelector('[data-machine-id="iso-trusted"]') as HTMLElement;
   await user.click(within(trustedRow).getByText('机器管理'));
   await user.click(within(trustedRow).getByRole('button', { name: '隔离信任' }));
-  const revokeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
+  const revokeDialog = screen.getByRole('dialog');
   expect(revokeDialog).not.toBeNull();
   expect(within(revokeDialog!).getByText('隔离受信任 · Linux 命名空间')).toBeVisible();
   await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
@@ -821,7 +822,7 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
     }
     return undefined;
   });
-  await user.click(await screen.findByRole('button', { name: '调整顺序' }));
+  await user.click(await screen.findByRole('tab', { name: '调度槽位' }));
   await user.click(await screen.findByRole('radio', { name: /首选/ }));
   await user.click(screen.getByText(/混合值.*7/));
   for (const i of indices) await user.click(screen.getByRole('checkbox', { name: 'h' + i }));

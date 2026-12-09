@@ -1,6 +1,3 @@
-// Compute & Models Workspace (`#/v1/compute`):
-// Canonical 48px (`h-12`) top bar with 3 crisp `border-block-end` 1.5px ink Tabs:
-// Accounts & Quota | Dispatch Slots (with presets & prefer_executor) | Machines & Pools.
 import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu as MenuIcon } from 'lucide-react';
@@ -15,7 +12,7 @@ import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
 
 const UsageTab = lazy(() => import('./usage-tab'));
-type ComputeTabId = 'accounts' | 'usage' | 'machines';
+type ComputeTabId = 'accounts' | 'slots' | 'usage' | 'machines';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
@@ -25,7 +22,7 @@ export default function V1ComputePage() {
   const accountsPage = accounts.data;
 
   const rawTab = params.get('tab');
-  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'usage' ? 'usage' : 'accounts';
+  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'slots' || rawTab === 'usage' ? rawTab : 'accounts';
 
   function selectTab(next: ComputeTabId): void {
     const copy = new URLSearchParams();
@@ -36,6 +33,7 @@ export default function V1ComputePage() {
 
   const tabs: readonly { id: ComputeTabId; label: string }[] = [
     { id: 'accounts', label: t('w3b.compute.accounts') },
+    { id: 'slots', label: t('v1b3.compute.tabSlots') },
     { id: 'machines', label: t('v1b3.compute.tabMachines') },
     { id: 'usage', label: t('w3b.compute.usage') },
   ];
@@ -92,8 +90,9 @@ export default function V1ComputePage() {
       </header>
 
       {activeTab === 'accounts' ? (
-        rawTab === 'slots' ? <ComputeSlotsTab accountsPage={accountsPage} onBack={() => selectTab('accounts')} />
-          : <ComputeAccountsTab accountsPage={accountsPage} onPolicy={() => setParams({ tab: 'slots' })} />
+        <ComputeAccountsTab accountsPage={accountsPage} />
+      ) : activeTab === 'slots' ? (
+        <ComputeSlotsTab accountsPage={accountsPage} />
       ) : activeTab === 'usage' ? (
         <Suspense><UsageTab /></Suspense>
       ) : (

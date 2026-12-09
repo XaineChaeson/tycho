@@ -12,7 +12,8 @@ import {
 } from '@shared/competence.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { tierDisplayLabel } from '@shared/labels.ts';
-import { Empty, Mono, Note, Problem, SectionTitle } from '@/components/bits';
+import { V1Empty } from '../primitives';
+import { Mono, Note, Problem, SectionTitle } from '@/components/bits';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -96,9 +97,7 @@ export function CompetencePanel({ days, className, action }: { days: Range; clas
       ) : null}
 
       {!loading && error === null && report !== null && report.rows.length === 0 ? (
-        <Empty title={t('acct.comp.emptyTitle')}>
-          {t('acct.comp.emptyBody')}
-        </Empty>
+        <V1Empty title={t('acct.comp.emptyTitle')} description={t('acct.comp.emptyBody')} />
       ) : null}
 
       {report !== null && report.rows.length > 0 ? (
