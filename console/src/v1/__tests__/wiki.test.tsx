@@ -8,6 +8,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { open, refusal } from '@/test/harness';
+// Finish cold route transforms before the first DOM query starts its timeout.
+import '../wiki/index.tsx';
 
 const VAULT_ID = '01M99VAULT1111111111111111';
 const AGENT_ID = '01M99AGENT2222222222222222';

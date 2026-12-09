@@ -7,6 +7,8 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { IDLE_STATE, open, refusal, shellStream } from '@/test/harness';
+// Finish cold route transforms before the first DOM query starts its timeout.
+import '../work/index.tsx';
 
 const NOW_ISO = new Date(Date.now() - 15 * 60_000).toISOString();
 
