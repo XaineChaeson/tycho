@@ -21,6 +21,11 @@ export function MachineManagement({ machine, fleet, refresh }: { machine: Machin
   return <details className="text-xs">
     <summary className="cursor-pointer">{t('w3b.compute.machineOps')}</summary>
     <div className="grid gap-3 py-3">
+      <p className="text-[var(--fg-secondary)]">{machine.node.bounded_output === 1
+        ? machine.node.output?.capacity
+          ? t('v1b3.compute.machineBoundedOk', { runs: machine.node.output.capacity.available_runs })
+          : t('mach.output.waitingReport')
+        : t('v1b3.compute.machineBoundedLegacy')}</p>
       <form className="flex flex-wrap items-center gap-2" onSubmit={e => {
         e.preventDefault(); void run(async () => {
           await put('/api/machines/' + encodeURIComponent(machine.id), { note: note?.trim() || null });

@@ -331,7 +331,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
 });
 
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
-  const { calls } = open('#/v1/compute?tab=machines', (call) => {
+  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return machinesFixture();
     if (call.path === '/api/node/joins') return { joins: [] };
@@ -346,10 +346,14 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   expect(await screen.findByText('部分已知')).toBeInTheDocument();
   expect(screen.getByText(/已禁用一切破坏性写入操作/)).toBeInTheDocument();
 
-  // Blocked machine row disables Remove and links directly to the blocking task.
-  const blockedRow = document.querySelector('[data-machine-id="gpu-blocked"]') as HTMLElement;
-  expect(within(blockedRow).getByRole('button', { name: '移除机器' })).toBeDisabled();
-  expect(within(blockedRow).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
+  const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
+  expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
+  expect(blockedRow.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=gpu-blocked');
+  expect(blockedRow.queryByRole('link', { name: /长程训练任务/ })).toBeNull();
+  await user.click(blockedRow.getByRole('button', { name: /移除机器/ }));
+  const reason = screen.getByRole('dialog', { name: /移除机器/ });
+  expect(within(reason).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
+  expect(within(reason).queryByRole('button', { name: '确认移除' })).toBeNull();
 
   // Pool nodes distinguish `已退池 · 外部实例已保留` vs `已销毁` and truncate long `external_id`.
   expect(screen.getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
@@ -375,7 +379,7 @@ test('pool node retire dialog passes keep_external=true when recovery is confirm
   });
 
   expect(await screen.findByText('pool-node-live')).toBeInTheDocument();
-  expect(screen.getByText('已确认')).toBeInTheDocument();
+  expect(screen.queryByText('恢复待核实状态')).toBeNull();
   const liveNode = document.querySelector('[data-pool-node="pool-node-live"]') as HTMLElement;
   await user.click(within(liveNode).getByRole('button', { name: '退池' }));
 
@@ -511,8 +515,8 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
     return undefined;
   });
 
-  expect(await screen.findByText('隔离受信任 · Linux 命名空间')).toBeInTheDocument();
-  expect(screen.getByText('信任待核验')).toBeInTheDocument();
+  await screen.findByText('iso-stale');
+  expect(screen.queryByText('信任待核验')).toBeNull();
 
   // Open isolation config dialog on stale machine, adopt current boot ID, and save.
   const staleRow = document.querySelector('[data-machine-id="iso-stale"]') as HTMLElement;
@@ -520,6 +524,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
 
   const dialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(dialog).not.toBeNull();
+  expect(within(dialog!).getByText('信任待核验')).toBeVisible();
   expect(within(dialog!).getByText(/与主机授信记录不一致/)).toBeInTheDocument();
   await user.click(within(dialog!).getByRole('button', { name: '保存信任配置' }));
 
@@ -541,6 +546,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
   await user.click(within(trustedRow).getByRole('button', { name: '隔离信任' }));
   const revokeDialog = document.querySelector('dialog.v1-dialog[open]') as HTMLDialogElement | null;
   expect(revokeDialog).not.toBeNull();
+  expect(within(revokeDialog!).getByText('隔离受信任 · Linux 命名空间')).toBeVisible();
   await user.click(within(revokeDialog!).getByRole('button', { name: '撤销信任' }));
 
   await waitFor(() => expect(calls).toContainEqual({

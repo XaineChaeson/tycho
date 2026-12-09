@@ -31,7 +31,7 @@ function mechanismLabel(
   return mechanism;
 }
 
-export function isolationSummaryOf(
+function isolationSummaryOf(
   machine: Machine,
   t: (key: string, params?: Record<string, string | number>) => string,
 ): { label: string; tone: Tone | 'neutral'; detail: string } | null {
@@ -183,6 +183,7 @@ export function IsolationTrustDialog({
     });
   }
 
+  const summary = machine && isolationSummaryOf(machine, t);
   const bootMismatch = Boolean(
     report?.startupProbe.bootId
     && existingTrust && report.startupProbe.bootId !== existingTrust.expectedBootId,
@@ -212,6 +213,7 @@ export function IsolationTrustDialog({
         {/* Read-only Node v7 Isolation Self-Report */}
         <section className="flex flex-col gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
           <V1SectionLabel>{t('v1.compute.isolationReportHeading')}</V1SectionLabel>
+          {summary && <V1Badge tone={summary.tone} title={summary.detail}>{summary.label}</V1Badge>}
           {!report ? (
             <p className="text-[var(--fg-tertiary)]">{t('v1.compute.isolationReportNone')}</p>
           ) : (

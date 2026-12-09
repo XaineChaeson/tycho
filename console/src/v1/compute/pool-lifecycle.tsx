@@ -1,14 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Cpu, PowerOff, Shield, ShieldCheck } from 'lucide-react';
-import { Link } from 'react-router';
+import { Cpu, PowerOff, Shield } from 'lucide-react';
 import { post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { Machine, NodePool } from '@/lib/types';
-import { humanizeDisplayPath, middleTruncateFilename, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
+import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { PoolComputePanel } from './pool-compute-panel';
 import { PoolManagement } from './pool-management';
-import { isolationSummaryOf } from './machine-isolation';
-import { blockingReasonsForMachine, truncateExternalId } from './machine-status';
+import { MachineActionButton, MachineOutputNotice } from './machine-action-button';
+import { truncateExternalId } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 function RetirePoolNodeDialog({
@@ -204,10 +203,6 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                       const isRetained = Boolean(ends?.retained_at);
                       const isDestroyed = Boolean(ends?.destroyed_at);
                       const isRetired = member.lifecycle === 'retired' || member.lifecycle === 'draining' || Boolean(ends?.left_at) || Boolean(ends?.drain_at);
-                      const { boundedBlocked, unknownSources, unverifiedRuns, unfinishedTasks } = blockingReasonsForMachine(member);
-                      const destructiveDisabled = unverified || boundedBlocked || unverifiedRuns > 0 || unfinishedTasks.length > 0;
-                      const memberIsolation = isolationSummaryOf(member, t);
-
                       return (
                         <div key={member.uid} data-pool-node={member.id} className="flex flex-col gap-2 py-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -225,17 +220,6 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                   {member.node.connected ? t('v1b3.compute.machineOnline') : t('v1b3.compute.machineOfflineNever')}
                                 </V1Badge>
                               )}
-
-                              {memberIsolation ? (
-                                <V1Badge tone={memberIsolation.tone} title={memberIsolation.detail}>
-                                  {memberIsolation.tone === 'success' ? (
-                                    <ShieldCheck className="size-3" aria-hidden="true" />
-                                  ) : (
-                                    <Shield className="size-3" aria-hidden="true" />
-                                  )}
-                                  <span>{memberIsolation.label}</span>
-                                </V1Badge>
-                              ) : null}
 
                               {member.external_id ? (
                                 <span
@@ -259,15 +243,15 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                     <Shield className="size-3" aria-hidden="true" />
                                     <span>{t('v1.compute.isolationBtn')}</span>
                                   </V1Button>
-                                  <V1Button
+                                  <MachineActionButton
                                     size="xs"
                                     variant="danger"
-                                    disabled={Boolean(busyKey) || destructiveDisabled}
+                                    machine={member} unverified={unverified} disabled={Boolean(busyKey)}
+                                    label={t('v1b3.compute.poolRetireBtn')}
                                     onClick={() => { clearError(); setRetireNode(member); }}
                                   >
                                     <PowerOff className="size-3" aria-hidden="true" />
-                                    <span>{t('v1b3.compute.poolRetireBtn')}</span>
-                                  </V1Button>
+                                  </MachineActionButton>
                                 </>
                               ) : null}
 
@@ -281,44 +265,19 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                   >
                                     {t('v1b3.compute.poolConfirmRetainedBtn')}
                                   </V1Button>
-                                  <V1Button
+                                  <MachineActionButton
                                     size="xs"
                                     variant="ghost"
-                                    disabled={Boolean(busyKey) || destructiveDisabled}
+                                    machine={member} unverified={unverified} disabled={Boolean(busyKey)}
+                                    label={t('v1b3.compute.poolMarkDestroyedBtn')}
                                     onClick={() => setDestroyNode(member)}
-                                  >
-                                    {t('v1b3.compute.poolMarkDestroyedBtn')}
-                                  </V1Button>
+                                  />
                                 </>
                               ) : null}
                             </div>
                           </div>
 
-                          {(boundedBlocked || unverifiedRuns > 0 || unfinishedTasks.length > 0) ? (
-                            <div className="flex flex-col gap-1 rounded-[var(--radius-v1-xs)] bg-[var(--state-waiting-soft)] px-2.5 py-2 text-[11.5px] text-[var(--state-waiting)]">
-                              {boundedBlocked ? (
-                                <span>{t('v1b3.compute.machineBoundedBlocked', { count: unknownSources })}</span>
-                              ) : null}
-                              {unverifiedRuns > 0 ? (
-                                <span>{t('v1b3.compute.machineUnverifiedBlocked', { count: unverifiedRuns })}</span>
-                              ) : null}
-                              {unfinishedTasks.length > 0 ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span>{t('v1b3.compute.machineBlockingTasks')}</span>
-                                  {unfinishedTasks.map((task) => (
-                                    <Link
-                                      key={task.task_id}
-                                      to={`/dispatch?task=${encodeURIComponent(task.task_id)}`}
-                                      className="inline-flex items-center gap-0.5 underline"
-                                    >
-                                      <span>{middleTruncateFilename(humanizeDisplayPath(task.title), 32)}</span>
-                                      <ArrowUpRight className="size-3" aria-hidden="true" />
-                                    </Link>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
+                          <MachineOutputNotice machine={member} />
                         </div>
                       );
                     })}

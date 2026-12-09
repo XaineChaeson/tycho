@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { CheckCircle2, Lock, ShieldAlert } from 'lucide-react';
+import { Lock, ShieldAlert } from 'lucide-react';
 import type { ParsedNodeTrustRecord } from '@shared/node-protocol.ts';
 import { put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -45,7 +45,6 @@ function recoveryOf(state: Read<ServiceState>, accounts: Read<AccountsAndMachine
 const recoveryBadge = {
   loading: ['neutral', 'w2b.compute.recoveryLoading'],
   error: ['failed', 'w2b.compute.recoveryError'],
-  confirmed: ['success', 'v1b3.compute.recoveryConfirmed'],
   partial: ['waiting', 'v1b3.compute.recoveryPartial'],
   unknown: ['failed', 'v1b3.compute.recoveryUnknown'],
 } as const;
@@ -59,7 +58,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
   const [isolationMachine, setIsolationMachine] = useState<Machine | null>(null);
   const recoveryState = recoveryOf(state, accounts);
   const unverified = recoveryState.kind !== 'confirmed';
-  const [tone, label] = recoveryBadge[recoveryState.kind];
+  const badge = unverified && recoveryBadge[recoveryState.kind];
 
   async function handleSaveIsolationTrust(trust: ParsedNodeTrustRecord | null) {
     if (!isolationMachine || unverified) return;
@@ -79,16 +78,12 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
           </p>
         ) : null}
 
-        <section data-slot="v1-recovery-state" data-recovery={recoveryState.kind} className="flex flex-col gap-2.5 pb-6">
+        {badge && <section data-slot="v1-recovery-state" data-recovery={recoveryState.kind} className="flex flex-col gap-2.5 pb-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              {unverified ? (
-                <ShieldAlert className="size-4 text-[var(--state-waiting)]" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="size-4 text-[var(--state-success)]" aria-hidden="true" />
-              )}
+              <ShieldAlert className="size-4 text-[var(--state-waiting)]" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.recoveryTitle')}</h2>
-              <span role="status"><V1Badge tone={tone}>{t(label)}</V1Badge></span>
+              <span role="status"><V1Badge tone={badge[0]}>{t(badge[1])}</V1Badge></span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
@@ -112,7 +107,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: Read<AccountsAndMac
               <span>{t('v1b3.compute.recoveryLockedNote')}</span>
             </div>
           ) : null}
-        </section>
+        </section>}
         <MachineJoin accountsPage={accounts.data} actions={actions} unverified={unverified} />
         {accounts.data && <div className="grid min-w-0 items-start gap-x-8 @min-[70rem]/machines:grid-cols-2">
           <MachineList accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} onIsolation={setIsolationMachine} />
