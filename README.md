@@ -38,7 +38,8 @@ The host records incoming work, its instructions and results in SQLite. A projec
 | Ask about part of a reply | Select the passage in chat. Choose **Quote** beside the selection to add it to your draft, or **Side Ask** to ask a separate question about it. |
 | Scan recent dispatches | Open Dispatch to inspect active work and the last 48 hours in a vertically centered causal tree (short trees center in the canvas). Expand batches of 8 or more subtasks in place, or switch to List to page older ended threads from the footer. |
 | Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and customize each agent’s icon, emoji, or monogram across 8 OKLCH badge colors synced through the host. |
-| Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. |
+| Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. Multi-round streams separate each turn (`Initial dispatch`, `Follow-up`, `Decision reply`, `Review rework`) with expandable prompt previews, on-demand historical steps, and a queued handoff block at the tail. |
+| Zoom screenshots & artifacts | Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
 
 ## Documentation
 

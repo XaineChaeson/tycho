@@ -380,7 +380,7 @@ export function ProjectFilePreview({
 
   return <PreviewWindow open onOpenChange={onOpenChange} onCloseAutoFocus={onCloseAutoFocus}
     navigation={navigation} slot={kind === 'image' ? 'image-lightbox' : 'sheet'}>
-    <PreviewHeader title={fileTitle(file)} navigation={navigation}
+    <PreviewHeader variant={kind === 'image' ? 'lightbox' : 'default'} title={fileTitle(file)} navigation={navigation}
       status={kind === 'image' && <FileReferenceAction image source={file} />} closeLabel={kind === 'image' ? undefined : t('common.close')}/>
     {kind === 'image' ? <ImagePreviewBody key={file.id} src={projectFileRawUrl(projectId, file.id)} alt={file.name}/>
       : kind === 'artifact' ? <ArtifactFrame key={file.id} projectId={projectId} fileId={file.id} title={file.name}
