@@ -10,7 +10,7 @@
 //     owner to delete a file by hand before the machine could work again);
 //   - `tycho node status` taking the lock away from the client that is running: a question
 //     is not an act.
-import './guard.ts';
+import { nodeTestPath } from './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -25,6 +25,7 @@ import type { TestContext } from 'node:test';
 import { CLIENT_LOCK, readClientHolder, writeOrigin } from '../node/cli.ts';
 import { identityOf, writeToken } from '../node/client.ts';
 import { isAlive } from '../service/lock.ts';
+import type { NodePollRequest } from '../shared/node-protocol.ts';
 import { NODE_HOLD_HEADER, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 
 const CLI = join(import.meta.dirname, '..', 'cli', 'main.ts');
@@ -48,7 +49,7 @@ async function until<T>(read: () => T | undefined | false | null, what: string, 
 // it re-execute itself (cli/main.ts), putting a second process in front of the one a test
 // kills, and nothing here reaches outside 127.0.0.1.
 const clientEnv = (dataDir: string): NodeJS.ProcessEnv => {
-  const env: NodeJS.ProcessEnv = { ...process.env, TYCHO_DATA: dataDir };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: nodeTestPath(), HOME: dataDir, USERPROFILE: dataDir, TYCHO_DATA: dataDir };
   for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy']) env[name] = '';
   return env;
 };
@@ -61,6 +62,7 @@ interface Bench {
   lock(): { pid?: number } | undefined;
   // How many polls have arrived, and the most that were ever in flight at once.
   polls(): number;
+  installed(): string[] | undefined;
   most(): number;
   // With `holdForever`: settles once a held poll's connection is closed, which only the
   // client does (the host never answers it).
@@ -75,6 +77,7 @@ interface Bench {
 async function bench(t: TestContext, { holdForever = false } = {}): Promise<Bench> {
   const dataDir = mkdtempSync(join(tmpdir(), 'tycho-one-client-'));
   let polls = 0;
+  let installed: string[] | undefined;
   let inFlight = 0;
   let most = 0;
   const cut = Promise.withResolvers<void>();
@@ -84,6 +87,12 @@ async function bench(t: TestContext, { holdForever = false } = {}): Promise<Benc
       response.end(JSON.stringify(body));
     };
     if (request.url === '/api/node/poll') {
+      const body: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => body.push(chunk));
+      request.on('end', () => {
+        const poll = JSON.parse(Buffer.concat(body).toString()) as NodePollRequest;
+        if (poll.executors) installed = poll.executors.executors.filter(each => each.installed).map(each => each.executor);
+      });
       polls += 1;
       inFlight += 1;
       most = Math.max(most, inFlight);
@@ -150,6 +159,7 @@ async function bench(t: TestContext, { holdForever = false } = {}): Promise<Benc
     },
     lock: () => readClientHolder(identity),
     polls: () => polls,
+    installed: () => installed,
     most: () => most,
     pollCut: cut.promise,
   };
@@ -163,6 +173,7 @@ test('同一台机器、同一个身份只能有一个客户端在跑：第二�
   const first = b.start();
   await until(() => b.polls() > 0, '第一个客户端开始取命令');
 
+  assert.deepEqual(await until(() => b.installed(), '第一个客户端上报执行器'), []);
   const second = b.start();
   assert.equal(await exited(second), 1, '第二个客户端不该装作没事');
   assert.match(b.log(2), new RegExp(`已经有一个客户端在跑.*进程 ${first.pid}`));

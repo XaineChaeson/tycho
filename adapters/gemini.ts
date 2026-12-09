@@ -649,20 +649,6 @@ export const geminiAdapter: Adapter = {
     read: readGeminiSignIn,
   },
   probe: { command: 'agy', version: ['--version'] },
-  identityTalk: {
-    argv: ['agy', 'acp'],
-    steps: () => [
-      {
-        say: [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } })],
-        answers: (line) => parseJsonObject(line)?.id === 1,
-      },
-      {
-        say: [JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'authenticate', params: { methodId: 'oauth-personal' } })],
-        answers: (line) => parseJsonObject(line)?.id === 2,
-      },
-    ],
-    parse: parseGeminiAcpIdentity,
-  },
   localIdentity: readGeminiLocalIdentity,
   installs: INSTALL_PLACES,
   resumable: true,
@@ -717,9 +703,11 @@ export const geminiAdapter: Adapter = {
         parse: parseGeminiModelsListing,
       }
     : { kind: 'command', argv: ['agy', 'models'], extraArgv: ['agy', '--help'], parse: parseModels },
+  // Print mode can launch OAuth when the stored login is unusable. The standalone
+  // quota subcommand exits with an error instead (agy 1.5.22+).
   machineQuota: {
     kind: 'command',
-    argv: ['agy', '-p', '/usage', '--output-format', 'json'],
+    argv: ['agy', 'usage', '--json'],
     parse: parseGeminiUsage,
   },
   launch: (turn) => command(turn),

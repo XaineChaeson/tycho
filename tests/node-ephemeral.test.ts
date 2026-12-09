@@ -8,13 +8,13 @@
 // material read from argv instead of a descriptor, the client never told to go, a leave
 // that does not end the process or the registration), a spawned machine that never gets
 // work, and the material landing in the new machine's log or data directory.
-import './guard.ts';
+import { nodeTestPath } from './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { Ctx } from '../service/ledger.ts';
@@ -43,15 +43,11 @@ function filesUnder(dir: string): string[] {
 function installExecutorProbe(bin: string, env: NodeJS.ProcessEnv): void {
   mkdirSync(bin);
   const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
-  env[pathKey] = [bin, env[pathKey]].filter(Boolean).join(delimiter);
+  env[pathKey] = nodeTestPath(bin);
   if (process.platform === 'win32') {
     writeFileSync(join(bin, 'claude.cmd'), '@echo off\r\nif "%~1"=="--version" (\r\n  echo 2.1.312\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n');
   } else {
     writeFileSync(join(bin, 'claude'), '#!/bin/sh\nif [ "$1" = --version ]; then printf "%s\\n" 2.1.312; exit 0; fi\nexit 1\n', { mode: 0o700 });
-    // The probe reads its PATH from a login shell. Supply an isolated shell that runs
-    // the same environment reader without loading machine profiles that can reset PATH.
-    const shell = process.platform === 'darwin' ? 'zsh' : 'bash';
-    writeFileSync(join(bin, shell), '#!/bin/sh\nexec "$4" -e "$5"\n', { mode: 0o700 });
   }
 }
 
@@ -90,7 +86,7 @@ test('从签发到临时机器加入、跑一轮、离开：真的 tycho node jo
   // the join's standard input: the material is on no command line.
   const injected = join(scratch, 'material');
   writeFileSync(injected, `${material}\n`);
-  const env: NodeJS.ProcessEnv = { ...process.env, TYCHO_DATA: ephDir, TYCHO_NODE_SUPERVISED: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: scratch, USERPROFILE: scratch, TYCHO_DATA: ephDir, TYCHO_NODE_SUPERVISED: '1' };
   installExecutorProbe(join(scratch, 'bin'), env);
   // A proxy in the environment would have the client start itself again (cli/main.ts):
   // this machine only reaches 127.0.0.1.
@@ -128,6 +124,7 @@ test('从签发到临时机器加入、跑一轮、离开：真的 tycho node jo
       .some((executor) => executor.executor === b.account.executor && executor.installed),
     () => `临时机器上报已安装的执行器\n${said()}`,
   );
+  assert.deepEqual(b.host.nodes.reportedExecutors(machine.id)!.executors.filter(each => each.installed).map(each => each.executor), ['claude']);
   const next = b.host.ledger.createTask({ projectId: b.projectId, title: '在新机器上干', goal: '跑通', acceptance: '回执', loginId: 't1' }, USER);
   b.host.ledger.queueTask(next.id, USER);
   const run = await until(() => b.host.ledger.listRuns(next.id).find((each) => each.state === 'ended'), () => `新机器上的一轮跑完\n${said()}`, 90_000);

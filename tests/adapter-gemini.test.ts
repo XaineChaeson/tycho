@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { geminiAdapter, geminiUsageCounts, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
+import { probeExecutors, questionsFrom, readQuota, type CommandRun } from '../node/executors.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 
@@ -351,6 +352,49 @@ test('custom Gemini gateway line injects GOOGLE_GEMINI_BASE_URL and discovers mo
   // Rejects credentials embedded in URL.
   const badUrl = geminiAdapter.provider!.check({ line: 'custom', baseURL: 'https://user:pass@proxy.example.com' });
   assert.ok('problem' in badUrl);
+});
+
+test('后台额度只用独立查询命令，身份只在本地读取，授权由显式登录发起', () => {
+  assert.equal(geminiAdapter.identityTalk, undefined);
+  const quota = geminiAdapter.machineQuota;
+  assert.ok(quota?.kind === 'command');
+  assert.deepEqual(quota.argv, ['agy', 'usage', '--json']);
+  assert.deepEqual(geminiAdapter.signIn?.argv, ['agy', 'acp', '--login']);
+});
+
+test('后台只运行只读命令，原生账号可用时上报额度，缺失或失效时不进入登录流程', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'tycho-agy-probes-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, USERPROFILE: home };
+  const questions = questionsFrom({ gemini: geminiAdapter });
+  for (const state of ['valid', 'missing', 'expired'] as const) {
+    const commands: string[] = [];
+    const run: CommandRun = async argv => {
+      const cmd = argv.join(' ');
+      commands.push(cmd);
+      const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
+      if (cmd === 'agy --version') return ok('1.5.27');
+      if (cmd === 'agy mcp list') return ok('No MCP servers configured.');
+      if (cmd === 'agy plugin list --json') return ok('[]');
+      if (cmd === 'agy --help') return ok('');
+      if (cmd !== 'agy models' && cmd !== 'agy usage --json') throw new Error(cmd);
+      if (state !== 'valid') return { code: 1, stdout: '', stderr: state === 'missing' ? 'Please sign in' : '401 UNAUTHENTICATED' };
+      return ok(cmd === 'agy models' ? 'fixture\tTest model' : 'Gemini\t5h\t75%\nGemini\tWeekly\t50%');
+    };
+    const [status] = (await probeExecutors({ questions, run, env })).executors;
+    const quota = await readQuota(geminiAdapter.machineQuota, { version: '1', timeoutMs: 1000, env, run });
+    assert.equal(status?.identity, undefined);
+    if (state === 'valid') {
+      assert.deepEqual(quota.windows.map(w => [w.window, w.used]), [['five_hour', 0.25], ['seven_day', 0.5]]);
+      assert.deepEqual(status.models?.list, [{ id: 'fixture', name: 'Test model' }]);
+    } else {
+      assert.deepEqual(quota.windows, []);
+      assert.ok(quota.error);
+      assert.deepEqual(status.models?.list, []);
+      assert.ok(status.models?.error);
+    }
+    assert.ok(commands.every(cmd => ['agy --version', 'agy models', 'agy --help', 'agy mcp list', 'agy plugin list --json', 'agy usage --json'].includes(cmd)));
+  }
 });
 
 test('readGeminiSignIn extracts Google OAuth URL only after paste prompt appears and strips ANSI sequences', () => {

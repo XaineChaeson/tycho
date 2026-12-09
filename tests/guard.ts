@@ -4,7 +4,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 type ProcessFunctions = Record<string, (...args: unknown[]) => unknown>;
@@ -47,8 +47,11 @@ const EXECUTOR_MARK = 'TYCHO_TEST_EXECUTOR_HOMES';
 const OWNER_DIRS_MARK = 'TYCHO_TEST_OWNER_EXECUTOR_DIRS';
 if (!process.env[EXECUTOR_MARK]) {
   const owners = EXECUTOR_HOME_VARIABLES.flatMap((variable) => (process.env[variable] ? [process.env[variable]!] : []));
-  const root = mkdtempSync(join(tmpdir(), 'tycho-test-executors-'));
+  const root = mkdtempSync(join(tmpdir(), 'tx-'));
   process.env[EXECUTOR_MARK] = root;
+  // Executor fixtures created via tmpdir() now have one private root, including in a test
+  // that deliberately retains the machine PATH for Node, tar and other ordinary tools.
+  process.env[process.platform === 'win32' ? 'TEMP' : 'TMPDIR'] = root;
   process.env[OWNER_DIRS_MARK] = JSON.stringify([...(JSON.parse(process.env[OWNER_DIRS_MARK] || '[]') as string[]), ...owners]);
   for (const variable of EXECUTOR_HOME_VARIABLES) process.env[variable] = join(root, variable.toLowerCase());
   // Only the process that made them takes them away; its children were handed them. On Windows a
@@ -84,7 +87,7 @@ const guardedEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   // back: a child given none (the Router's own environment drops CLAUDE_CONFIG_DIR) falls to the
   // default places, which service/home-paths.ts refuses in a test.
   return {
-    ...env, ...(localAppData ? { LOCALAPPDATA: localAppData } : {}), [MARK]: '1', [HOME_MARK]: ownerHome,
+    ...env, ...(localAppData ? { LOCALAPPDATA: localAppData } : {}), TYCHO_TEST: '1', [MARK]: '1', [HOME_MARK]: ownerHome,
     [EXECUTOR_MARK]: process.env[EXECUTOR_MARK]!, [OWNER_DIRS_MARK]: process.env[OWNER_DIRS_MARK]!, [CACHE_MARK]: process.env[CACHE_MARK]!,
     NODE_OPTIONS: options.split(/\s+/).includes(PRELOAD) ? options : (options + ' ' + PRELOAD).trim(),
   };
@@ -95,6 +98,7 @@ function keepTestIdentityInChildren(): void {
   if (installed) return;
   installed = true;
   const inherited = guardedEnv(process.env);
+  process.env.TYCHO_TEST = '1';
   process.env[MARK] = inherited[MARK];
   process.env[HOME_MARK] = inherited[HOME_MARK];
   process.env.NODE_OPTIONS = inherited.NODE_OPTIONS;
@@ -123,3 +127,12 @@ function keepTestIdentityInChildren(): void {
 }
 
 keepTestIdentityInChildren();
+
+// The real node fixtures only need standard OS utilities on PATH. Node itself is started
+// by its absolute path, including after a version swap.
+export function nodeTestPath(bin?: string): string {
+  const system = process.platform === 'win32'
+    ? [join(process.env.SystemRoot!, 'System32'), process.env.SystemRoot!, join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0')]
+    : ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+  return [...(bin ? [bin] : []), ...system].join(delimiter);
+}

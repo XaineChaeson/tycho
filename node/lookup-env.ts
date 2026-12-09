@@ -14,7 +14,7 @@
 import { spawn } from 'node:child_process';
 import { stopProbeTree } from './hostprocess.ts';
 import type { HostProcesses } from './hostprocess.ts';
-import { envOf, regOnDisk, VALUE_LINE } from './locate.ts';
+import { envOf, regOnDisk, testLookup, VALUE_LINE } from './locate.ts';
 import type { RegistryQuery } from './locate.ts';
 
 export const LOOKUP_ENV_TIMEOUT_MS = 6_000;
@@ -102,6 +102,7 @@ export function parseLookupEnv(stdout: string): NodeJS.ProcessEnv | undefined {
 export function readLookupEnv(options: LookupEnvOptions = {}): Promise<LookupEnv> {
   const platform = options.platform ?? process.platform;
   const inherited = options.inherited ?? process.env;
+  if (testLookup && !(platform === 'win32' ? options.registry : options.spawn)) return Promise.resolve({ env: inherited });
   if (platform === 'win32') return Promise.resolve({ env: mergeWindowsPath(inherited, options.registry ?? regOnDisk) });
   const timeoutMs = options.timeoutMs ?? LOOKUP_ENV_TIMEOUT_MS;
   const fallback = (why: string): LookupEnv => ({ env: inherited, problem: `读不到登录 shell 的环境（${why}），按客户端自己的环境找执行器` });

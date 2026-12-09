@@ -18,7 +18,7 @@
 // client holds (node/lookup-env.ts), never the environment a host sends with a round.
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, readdirSync, realpathSync, statSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { isAbsolute, relative, posix, sep, win32 } from 'node:path';
 import { ADAPTERS } from '../adapters/all.ts';
 import type { InstallPlace } from '../adapters/types.ts';
 import { compareVersions, versionOf } from '../adapters/version.ts';
@@ -303,12 +303,42 @@ export function managedCliBinDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platfo
   return platform === 'win32' ? prefix : posix.join(prefix, 'bin');
 }
 
+// Capture the process identity independently of the smaller environments supplied to lookup.
+export const testLookup = Boolean(process.env.TYCHO_TEST || process.env.TYCHO_TEST_GUARD || process.env.NODE_TEST_CONTEXT
+  || /\.test\.[cm]?[jt]s$/.test(process.argv[1] ?? ''));
+const testRoot = process.env.TYCHO_TEST_EXECUTOR_HOMES;
+function inTestRoot(file: string): boolean {
+  if (!testRoot || !isAbsolute(file)) return false;
+  const inside = (root: string, path: string): boolean => {
+    const rest = relative(root, path);
+    return rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
+  };
+  try {
+    const root = realpathSync.native(testRoot);
+    return (inside(testRoot, file) || inside(root, file)) && inside(root, realpathSync.native(file));
+  } catch {
+    return false;
+  }
+}
+
 // Where the command is, or every place that was looked in. Never throws.
 export function locate(name: string, options: LocateOptions): Lookup {
   const platform = options.platform ?? process.platform;
   const windows = platform === 'win32';
   const env = options.env;
   const searched: string[] = [];
+  if (testLookup) {
+    const command = windows ? win32.basename(name).replace(/\.(exe|cmd|bat|com)$/i, '').toLowerCase() : posix.basename(name).toLowerCase();
+    if (Object.values(ADAPTERS).some(adapter => adapter.probe?.command === command)) {
+      const regular = windows ? isFileOnDisk : isExecutableOnDisk;
+      options = {
+        ...options,
+        isFile: options.isFile ?? (file => inTestRoot(file) && regular(file)),
+        listDirs: options.listDirs ?? (dir => inTestRoot(dir) ? dirsOnDisk(dir) : []),
+        registry: options.registry ?? (() => undefined),
+      };
+    }
+  }
   const finder = windows ? windowsFinder(env, options) : undefined;
   const isFile = options.isFile ?? (windows ? isFileOnDisk : isExecutableOnDisk);
   const outsidePosix = windows ? undefined : posixOutside(options);
