@@ -136,6 +136,14 @@ async function checkDemo() {
   assert.deepEqual(escaped, []);
   await page.locator('[data-slot="dispatch-graph"][data-layout="columns"] svg path').first().waitFor({ state: 'attached' });
   if (shots) await page.screenshot({ path: join(shots, 'demo-dispatch-1440.png') });
+  for (const lang of ['en', 'zh']) {
+    await page.goto(base + lang + '/');
+    await page.locator('a[href*="/demo/"]').first().click();
+    await page.locator('[data-slot="dispatch-graph"]').waitFor();
+    assert.equal(await page.locator('html').getAttribute('lang'), lang === 'en' ? 'en' : 'zh-CN', 'Demo locale');
+    assert.equal(await page.locator('#tycho-demo-reset').innerText(), lang === 'en' ? 'Reset' : '重置');
+  }
+  assert.deepEqual(escaped, []);
   console.log('Explicit Demo: real dispatch graph and timeline; 3 denied probes; zero host/API network requests');
 }
 

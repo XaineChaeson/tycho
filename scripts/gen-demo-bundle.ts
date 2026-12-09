@@ -1199,7 +1199,15 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
   const demoBase = new URL('./', document.baseURI);
   const locale = new URLSearchParams(location.search).get('lang');
   if (preview && (locale === 'en' || locale === 'zh')) {
-    try { localStorage.setItem('tycho.locale', locale === 'zh' ? 'zh-CN' : 'en'); } catch {}
+    // Console reads the locale directory at bootstrap and the host state on subscription.
+    const selected = locale === 'zh' ? 'zh-CN' : 'en';
+    INITIAL.seedMap['/api/locales'].active = selected;
+    INITIAL.seedMap['/api/state'].locale = selected;
+    try {
+      const theme = localStorage.getItem('starlight-theme');
+      if (theme === 'light' || theme === 'dark') localStorage.setItem('tycho.theme', theme);
+      else localStorage.removeItem('tycho.theme');
+    } catch {}
   }
   function unsupported() {
     return jsonRes({ error: 'This action is unavailable in the offline demo', code: 'demo_unsupported' }, 501);
@@ -1463,6 +1471,14 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
     let body = {};
     if (init && typeof init.body === 'string') {
       try { body = JSON.parse(init.body); } catch {}
+    }
+
+    if (preview && method === 'PUT' && parsed.pathname === '/api/settings/ui.locale') {
+      if (body.value !== 'en' && body.value !== 'zh-CN') return unsupported();
+      db['/api/locales'].active = body.value;
+      db['/api/state'].locale = body.value;
+      emitSSE('changed', { at: Date.now() });
+      return jsonRes({ ok: true });
     }
 
     // Handle live interactive mutations
@@ -1848,7 +1864,7 @@ function buildDemoEngineSource(projectId: string, workId: string, seedMap: Recor
       bar.innerHTML = '<span style="color:#EAEAEA;font-weight:600">● 交互式模拟工作台</span><a href="../index.html" style="color:#ADADAD;text-decoration:none;border-left:1px solid rgba(255,255,255,0.14);padding-left:8px">返回官网</a><button id="tycho-demo-reset" style="cursor:pointer;background:rgba(255,255,255,0.1);color:#EAEAEA;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 9px;font-size:11px">重置</button>';
       if (preview) {
         const english = locale === 'en';
-        bar.querySelector('span').textContent = english ? 'Offline demo · sample data' : '离线演示 · 示例数据';
+        bar.querySelector('span').textContent = english ? 'Offline demo · Chinese sample project' : '离线演示 · 示例数据';
         const back = bar.querySelector('a');
         back.textContent = english ? 'Back to Tycho' : '返回官网';
         back.href = english ? '../en/' : '../zh/';
