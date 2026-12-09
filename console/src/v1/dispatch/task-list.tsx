@@ -18,8 +18,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { tierDisplayLabel } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
+import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
+import { useWorkCopy } from '../work/work-copy';
 import { ProjectMark } from '@/components/bits';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
@@ -103,6 +105,15 @@ function InlineRunStream({ task }: { task: Task }) {
   );
 }
 
+const DISPATCH_MICRO_TONE: Record<CockpitTone, string> = {
+  running: 'text-[var(--state-running)]',
+  waiting: 'text-[var(--state-waiting)]',
+  failed: 'text-[var(--state-failed)]',
+  success: 'text-[var(--fg-tertiary)]',
+  review: 'text-[var(--state-review)]',
+  ended: 'text-[var(--fg-tertiary)]',
+};
+
 export function DispatchTaskList({
   tasks: inputTasks,
   allTasks,
@@ -118,7 +129,8 @@ export function DispatchTaskList({
   onSelectTask: (taskId: string) => void;
   footer?: ReactNode;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
+  const copy = useWorkCopy();
   const hierarchy = useTaskHierarchy(inputTasks, allTasks);
   const tasks = hierarchy.rows;
   const client = useQueryClient();
@@ -240,6 +252,7 @@ export function DispatchTaskList({
     const failover = isFailoverPlaced(task);
     const pr = pullRequestReading(task.latest_run?.receipt);
     const elapsed = taskElapsed(task, nowMs);
+    const micro = deriveTaskMicroProjection(task, copy);
     const { isRunning, canResume, canAccept } = taskControls(task);
 
     return (
@@ -386,12 +399,15 @@ export function DispatchTaskList({
             ) : null}
           </div>
 
-          {/* State label + tabular-nums duration */}
-          <div className="flex w-36 flex-none items-center justify-end gap-2">
-            <span className="truncate text-right text-[11.5px] text-[var(--fg-tertiary)]">
-              {taskStateLabel(task.state, locale)}
+          {/* Micro-projection (stage · ball owner) + tabular-nums duration */}
+          <div data-slot="v1-micro-projection" className="flex w-40 flex-none items-center justify-end gap-2">
+            <span
+              className={cn('truncate text-right text-[11.5px]', DISPATCH_MICRO_TONE[micro.tone])}
+              title={micro.owner ? `${micro.stage} · ${micro.owner}` : micro.stage}
+            >
+              {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
             </span>
-            <span className="w-16 flex-none text-right font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
+            <span className="w-14 flex-none text-right font-mono text-[11.5px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
               {elapsed}
             </span>
           </div>
@@ -452,7 +468,7 @@ export function DispatchTaskList({
           <span data-dispatch-col="agent" className="w-28 flex-none text-right">{t('v1.dispatch.colAgent')}</span>
           <span data-dispatch-col="executor" className="w-40 flex-none text-right">{t('v1.dispatch.colExecutor')}</span>
           <span data-dispatch-col="machine" className="w-28 flex-none text-right">{t('v1.dispatch.colMachine')}</span>
-          <span className="w-36 flex-none text-right">{t('v1.dispatch.colStatusDuration')}</span>
+          <span className="w-40 flex-none text-right">{t('v1.dispatch.colStatusDuration')}</span>
           <span className="w-14 flex-none" />
         </div>
 

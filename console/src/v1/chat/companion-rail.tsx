@@ -27,6 +27,17 @@ import { moveTabFocus, V1Button, V1SectionLabel, V1StatusGlyph } from '../primit
 import { projectFileCatalogQuery } from '../queries.ts';
 import { EndedPageStatus, useEndedTasks } from '../work/use-ended-tasks';
 import { useSnoozedTasks } from '../work/snooze.ts';
+import { deriveTaskMicroProjection, type CockpitTone } from '../work/thread-lifecycle';
+import { useWorkCopy } from '../work/work-copy';
+
+const COMPANION_TONE: Record<CockpitTone, string> = {
+  running: 'text-[var(--state-running)]',
+  waiting: 'text-[var(--state-waiting)]',
+  failed: 'text-[var(--state-failed)]',
+  success: 'text-[var(--fg-tertiary)]',
+  review: 'text-[var(--state-review)]',
+  ended: 'text-[var(--fg-tertiary)]',
+};
 
 type CompanionTab = 'work' | 'files';
 
@@ -79,6 +90,7 @@ export function V1ChatCompanionRail({
 }) {
   const fileDesk = useFileDeskUrl(agentId);
   const { t } = useI18n();
+  const copy = useWorkCopy();
   const [tab, setTab] = useState<CompanionTab>('work');
   const [snoozedOpen, setSnoozedOpen] = useState(false);
 
@@ -111,6 +123,7 @@ export function V1ChatCompanionRail({
     const selected = selectedTaskId === task.id;
     const identity = taskExecutionLabel(task);
     const elapsed = taskElapsed(task, Date.now());
+    const micro = deriveTaskMicroProjection(task, copy);
     return (
       <div
         key={task.id}
@@ -137,7 +150,12 @@ export function V1ChatCompanionRail({
                 {elapsed}
               </span>
             </span>
-            {identity && <span className="block break-words text-[11px] text-[var(--fg-secondary)]">{identity}</span>}
+            <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
+              <span className={cn('flex-none font-medium', COMPANION_TONE[micro.tone])}>
+                {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
+              </span>
+              {identity ? <span className="min-w-0 truncate text-[var(--fg-tertiary)]" title={identity}>· {identity}</span> : null}
+            </span>
             {task.state === 'running' ? (
               <SingleLineLiveStep task={task} />
             ) : null}

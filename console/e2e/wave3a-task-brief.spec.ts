@@ -63,12 +63,12 @@ test('a compact task brief separates the current revision from both frozen runs 
       await expect(section).toContainText('https://example.test/release.git');
       expect(snapshots).toHaveLength(before);
 
-      const runs = page.getByRole('combobox', { name: '切换执行轮次' });
-      const ids = await runs.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
+      const rounds = page.locator('[data-slot="v1-cockpit-rounds"] button[data-round-id]');
+      const ids = await rounds.evaluateAll(buttons => buttons.map(button => (button as HTMLElement).dataset.roundId!));
       expect(ids).toHaveLength(2);
       await section.getByRole('button', { name: /发给执行器的本轮冻结输入/ }).click();
       await expect(section.getByText('交付复核修订 2', { exact: true })).toBeVisible();
-      await runs.selectOption(ids[0]!);
+      await rounds.first().click();
       await expect(section.getByText('交付复核修订 1', { exact: true })).toBeVisible();
       await expect(section.getByText('交付复核修订 2', { exact: true })).toHaveCount(0);
       await expect(section).toContainText('交接前的记录 1');

@@ -21,7 +21,7 @@ Switch to the swimlane timeline. Parent and child tasks nest hierarchically in c
 
 ## Verify and share the selected run
 
-Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
+Use the compact thread header to scan the explicit lifecycle rail, who currently holds the baton, and—while running—the latest action with heartbeat age. Blocked states (waiting for a decision, held, or abandoned) anchor directly beneath the affected stage with a direct unblock action instead of hiding the track. Switch between attempts and independent review verdicts from the round capsule strip, jump straight to PR, commit diff, or report anchors, and review structured approval answers rendered as Markdown under **Brief & round inputs**. Open the run’s frozen input, formal report and registered artifacts. Verify the revision and reviewer verdict before acceptance. Copy the run link for a colleague with access. To find a future wake-up open Schedule in the same agent.
 
 [Understand review evidence](/tycho/en/explain/evidence/) · [Find the next wake-up](/tycho/en/how/schedule/)
 

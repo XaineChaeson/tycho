@@ -26,8 +26,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { taskStateLabel, tierDisplayLabel } from '@shared/labels.ts';
+import { tierDisplayLabel } from '@shared/labels.ts';
 import { taskRecencyMs } from '@shared/task-semantics.ts';
+import { deriveTaskMicroProjection, type CockpitTone } from './thread-lifecycle';
+import { useWorkCopy } from './work-copy';
 import { SiteRows } from '@/components/run-site';
 import { useRunStreams } from '@/hooks/use-run-streams';
 import { messageOf, post } from '@/lib/api';
@@ -134,9 +136,19 @@ function WorkInlineStream({ task }: { task: Task }) {
   );
 }
 
+const MICRO_TONE_CLASS: Record<CockpitTone, string> = {
+  running: 'text-[var(--state-running)]',
+  waiting: 'text-[var(--state-waiting)]',
+  failed: 'text-[var(--state-failed)]',
+  success: 'text-[var(--fg-tertiary)]',
+  review: 'text-[var(--state-review)]',
+  ended: 'text-[var(--fg-tertiary)]',
+};
+
 export default function V1AgentWorkPage() {
   const { agentId, leads: briefLeads, hasSubLeads: workspaceHasLeads } = useV1Agent();
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
+  const copy = useWorkCopy();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -413,6 +425,7 @@ export default function V1AgentWorkPage() {
     const loginLabel = rawLogin && !isBareUlid(rawLogin) ? rawLogin : null;
     const tier = task.assignment?.tier ?? task.tier ?? null;
     const elapsed = taskElapsed(task, nowMs);
+    const micro = deriveTaskMicroProjection(task, copy);
     const { isRunning, canResume, canAccept } = taskControls(task);
 
     return (
@@ -475,9 +488,11 @@ export default function V1AgentWorkPage() {
             </div>
           ) : null}
 
-          <div className="flex w-20 flex-none items-center justify-end gap-1.5">
-            <span className="truncate text-[11px] text-[var(--fg-tertiary)]">{taskStateLabel(task.state, locale)}</span>
-            <span className="w-8 flex-none text-right font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
+          <div data-slot="v1-micro-projection" className="flex max-w-[196px] flex-none items-center justify-end gap-2">
+            <span className={cn('truncate text-[11px]', MICRO_TONE_CLASS[micro.tone])} title={micro.owner ? `${micro.stage} · ${micro.owner}` : micro.stage}>
+              {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
+            </span>
+            <span className="w-14 flex-none text-right font-mono text-[11px] whitespace-nowrap text-[var(--fg-secondary)] tabular-nums">
               {elapsed}
             </span>
           </div>
