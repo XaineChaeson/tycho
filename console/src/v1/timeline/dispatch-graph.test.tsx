@@ -1,10 +1,11 @@
-// Prevent parent-child vertical drift, uncollapsed dense batches, card-crossing SVG paths, and lying timeline aria-pressed states.
+// Prevent parent-child vertical drift, top-pinned root/parent regressions, uncollapsed dense batches, card-crossing SVG paths, and lying timeline aria-pressed states.
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { I18nProvider } from '@/lib/i18n';
-import type { Task } from '@/lib/types';
+import type { Project, Task } from '@/lib/types';
 import { BATCH_COLLAPSE_THRESHOLD, dispatchForest, routeOrthogonalEdge, type NodeBox } from './dispatch-forest';
+import { DispatchGraph } from './dispatch-graph';
 import { V1TimelinePanel } from './index';
 import zh from './zh-CN.json';
 import en from './en.json';
@@ -119,6 +120,90 @@ describe('routeOrthogonalEdge zero-crossing routing', () => {
       }
     }
   });
+
+  it('fans adjacent edges symmetrically upward and downward with rounded curves inside the column corridor', () => {
+    const colBounds = new Map<number, { left: number; right: number }>([
+      [0, { left: 24, right: 224 }],
+      [1, { left: 284, right: 564 }],
+    ]);
+    const owner: NodeBox = { id: 'owner', depth: 0, left: 24, right: 224, top: 150, bottom: 220, cy: 185 };
+    const upper: NodeBox = { id: 'up', depth: 1, left: 284, right: 564, top: 24, bottom: 94, cy: 59 };
+    const middle: NodeBox = { id: 'mid', depth: 1, left: 284, right: 564, top: 150, bottom: 220, cy: 185 };
+    const lower: NodeBox = { id: 'down', depth: 1, left: 284, right: 564, top: 276, bottom: 346, cy: 311 };
+    const all = [owner, upper, middle, lower];
+
+    const upRoute = routeOrthogonalEdge(owner, upper, all, colBounds);
+    const midRoute = routeOrthogonalEdge(owner, middle, all, colBounds);
+    const downRoute = routeOrthogonalEdge(owner, lower, all, colBounds);
+
+    expect(upRoute.d).toContain('Q');
+    expect(downRoute.d).toContain('Q');
+    expect(midRoute.d).not.toContain('Q');
+    // Upward branch travels strictly above owner.cy; downward branch strictly below; both use the shared midX spine.
+    expect(upRoute.points[1]![0]).toBe(254);
+    expect(downRoute.points[1]![0]).toBe(254);
+    expect(upRoute.points.at(-1)![1]).toBeLessThan(owner.cy);
+    expect(downRoute.points.at(-1)![1]).toBeGreaterThan(owner.cy);
+  });
+});
+
+describe('DispatchGraph classic vertical centering and causal highlight', () => {
+  it('centers root owner and multi-child parents including expanded 16-subtask batches via alignSelf center', async () => {
+    const user = userEvent.setup();
+    const batchParent = task('batch-parent', '批量合入总单', { state: 'running' });
+    const batchChildren = Array.from({ length: 16 }, (_, i) =>
+      task(`sub-${i + 1}`, `合入：子项 ${i + 1}`, { parent_id: 'batch-parent', state: i === 0 ? 'running' : 'done' }),
+    );
+    const peerParent = task('peer-parent', '多子分支任务');
+    const peerKids = [
+      task('peer-a', '分支子项 A', { parent_id: 'peer-parent' }),
+      task('peer-b', '分支子项 B', { parent_id: 'peer-parent' }),
+      task('peer-c', '分支子项 C', { parent_id: 'peer-parent' }),
+    ];
+    const agents = new Map<string, Project>([
+      ['p1', { id: 'p1', name: 'tycho', sources: [], logins: [], machines: [] } as unknown as Project],
+    ]);
+
+    const { container } = render(
+      <I18nProvider initialLocale="zh-CN">
+        <DispatchGraph
+          tasks={[batchParent, ...batchChildren, peerParent, ...peerKids]}
+          agentById={agents}
+          scope="global"
+          selectedTaskId={null}
+          onSelectTask={() => {}}
+          complete
+        />
+      </I18nProvider>,
+    );
+
+    const ownerEl = container.querySelector<HTMLElement>('[data-node-kind="owner"]');
+    expect(ownerEl).not.toBeNull();
+    expect(ownerEl!.style.alignSelf).toBe('center');
+    expect(ownerEl!.textContent).toContain('tycho · 主智能体');
+    expect(ownerEl!.textContent).toContain('21 项任务');
+
+    const peerEl = container.querySelector<HTMLElement>('[data-node-id="peer-parent"]');
+    expect(peerEl!.style.alignSelf).toBe('center');
+    expect(peerEl!.dataset.rowSpan).toBe('3');
+
+    // Expand the 16-item batch and verify BOTH the expanded parent (rowSpan=16) and root owner stay strictly centered.
+    const batchBtn = container.querySelector<HTMLElement>('[data-batch-toggle="batch-parent"]')!;
+    await user.click(batchBtn);
+    const expandedParent = container.querySelector<HTMLElement>('[data-node-id="batch-parent"]')!;
+    expect(expandedParent.dataset.rowSpan).toBe('16');
+    expect(expandedParent.style.alignSelf).toBe('center');
+    expect(ownerEl!.style.alignSelf).toBe('center');
+
+    // Hovering peer-a highlights its causal lineage (owner -> peer-parent -> peer-a) and dims unrelated siblings.
+    const peerA = container.querySelector<HTMLElement>('[data-node-id="peer-a"]')!;
+    const peerB = container.querySelector<HTMLElement>('[data-node-id="peer-b"]')!;
+    await user.hover(peerA);
+    expect(peerA.dataset.related).toBe('true');
+    expect(peerEl!.dataset.related).toBe('true');
+    expect(ownerEl!.dataset.related).toBe('true');
+    expect(peerB.dataset.muted).toBe('true');
+  });
 });
 
 describe('timeline local copy parity', () => {
@@ -193,5 +278,56 @@ describe('V1TimelinePanel aria-pressed honesty', () => {
     // Clicking the already-pressed button keeps the exact same task visible (idempotent).
     await user.click(screen.getByRole('button', { name: '近 6h' }));
     expect(screen.getByText('三小时前执行的任务')).toBeInTheDocument();
+  });
+
+  it('renders classic hierarchical swimlanes with tree indentation, causality lead-in, shared gridlines and hover lineage highlight', async () => {
+    const user = userEvent.setup();
+    const now = Date.now();
+    const at = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString();
+    const parent = task('parent-lane', '主构建任务', {
+      state: 'done',
+      run_spans: [{ id: 'rp', created_at: at(40), started_at: at(39), ended_at: at(25), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+    const child = task('child-lane', '子验收任务', {
+      parent_id: 'parent-lane',
+      state: 'done',
+      run_spans: [{ id: 'rc', created_at: at(24), started_at: at(23), ended_at: at(12), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+    const unrelated = task('other-lane', '无关巡检任务', {
+      state: 'done',
+      run_spans: [{ id: 'ro', created_at: at(30), started_at: at(29), ended_at: at(20), state: 'ended', exit_kind: 'completed', host: 'h1', login_name: null }],
+    });
+
+    const { container } = render(
+      <I18nProvider initialLocale="zh-CN">
+        <V1TimelinePanel
+          tasks={[parent, unrelated, child]}
+          agentById={new Map()}
+          scope="agent"
+          selectedTaskId={null}
+          onSelectTask={() => {}}
+          complete
+        />
+      </I18nProvider>,
+    );
+
+    // Child is grouped directly below parent with depth=1, tree branch glyph, and causality lead-in.
+    const rows = [...container.querySelectorAll<HTMLElement>('.execution-lane-row')];
+    expect(rows.map(r => [r.dataset.laneId, r.dataset.depth])).toEqual([
+      ['parent-lane', '0'],
+      ['child-lane', '1'],
+      ['other-lane', '0'],
+    ]);
+    expect(container.querySelector('[data-lane-lead="child-lane"]')).not.toBeNull();
+    expect(container.querySelectorAll('.lane-gridline').length).toBeGreaterThanOrEqual(2);
+    // Accessible button name still starts with the task title despite visual prefix badges.
+    expect(screen.getByRole('button', { name: /^主构建任务/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^子验收任务/ })).toBeInTheDocument();
+
+    // Hovering child highlights its parent + self and dims unrelated lane.
+    await user.hover(rows[1]!);
+    expect(rows[0]!.dataset.related).toBe('true');
+    expect(rows[1]!.dataset.related).toBe('true');
+    expect(rows[2]!.dataset.muted).toBe('true');
   });
 });

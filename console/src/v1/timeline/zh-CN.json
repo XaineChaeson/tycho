@@ -7,5 +7,6 @@
   "graph.batchExpandHint": "点击展开全部 {count} 项",
   "graph.batchRunning": "{count} 运行中",
   "graph.batchDone": "{count} 已完成",
-  "graph.batchOther": "{count} 其他"
+  "graph.batchOther": "{count} 其他",
+  "graph.ownerTasks": "{count} 项任务"
 }

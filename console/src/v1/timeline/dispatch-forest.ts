@@ -384,7 +384,7 @@ export function routeOrthogonalEdge(
     const gapLeft = colBounds.get(fromBox.depth)?.right ?? x1;
     const gapRight = colBounds.get(toBox.depth)?.left ?? x2;
     const midX = (gapLeft + gapRight) / 2;
-    const radius = Math.max(0, Math.min(8, (gapRight - gapLeft) / 4));
+    const radius = Math.max(0, Math.min(12, (gapRight - gapLeft) / 3));
     if (Math.abs(y2 - y1) < 0.5) {
       return roundedOrthogonalPath([[x1, y1], [x2, y2]], radius);
     }
@@ -397,7 +397,7 @@ export function routeOrthogonalEdge(
   const gap2Left = colBounds.get(toBox.depth - 1)?.right ?? (x2 - 48);
   const gap2Right = colBounds.get(toBox.depth)?.left ?? x2;
   const gap2X = (gap2Left + gap2Right) / 2;
-  const radius = Math.max(0, Math.min(8, (gap1Right - gap1Left) / 4, (gap2Right - gap2Left) / 4));
+  const radius = Math.max(0, Math.min(12, (gap1Right - gap1Left) / 3, (gap2Right - gap2Left) / 3));
 
   const obstacles = allBoxes.filter(
     box => box.id !== fromBox.id && box.id !== toBox.id && box.depth > fromBox.depth && box.depth < toBox.depth,

@@ -36,7 +36,7 @@ The host records incoming work, its instructions and results in SQLite. A projec
 | Read a verified finding later | Inspect a recipient’s startup context in Memory, follow its citation to a Git Wiki revision, or edit a private room page with live Markdown preview. |
 | Triage pending decisions | Open Inbox or chat to answer blocking questions with unified tactile decision cards and sticky detail actions, inspect settled items as compact read-only summaries, snooze or batch-confirm receipts from the queue bar, and audit AI-handled items separately. |
 | Ask about part of a reply | Select the passage in chat. Choose **Quote** beside the selection to add it to your draft, or **Side Ask** to ask a separate question about it. |
-| Scan recent dispatches | Open Dispatch to inspect active work and the last 48 hours first. Expand batches of 8 or more subtasks in place, or switch to List to page older ended threads from the footer. |
+| Scan recent dispatches | Open Dispatch to inspect active work and the last 48 hours in a vertically centered causal tree (short trees center in the canvas). Expand batches of 8 or more subtasks in place, or switch to List to page older ended threads from the footer. |
 | Organize agents & badges | Create collapsible sidebar groups, reorder agents and groups via drag-and-drop or the row menu (dissolving a group keeps every agent), and customize each agent’s icon, emoji, or monogram across 8 OKLCH badge colors synced through the host. |
 
 ## Documentation

@@ -1,7 +1,7 @@
-// Prevent retry gaps from inflating runtime, clipped rounds from changing order and child runs from disappearing under idle parents.
+// Prevent retry gaps from inflating runtime, clipped rounds from changing order, flattened parent-child swimlanes, and broken causal lineage.
 import { expect, test } from 'vitest';
 import type { Task, TaskRunSpan } from '@/lib/types';
-import { traceLanes } from './trace-lanes';
+import { orderTraceLanes, traceLanes, traceLineage } from './trace-lanes';
 
 const at = (minute: number) => new Date(minute * 60_000).toISOString();
 function run(id: string, queue: number, start: number, end: number, exit_kind: string): TaskRunSpan {
@@ -33,4 +33,32 @@ test('a review has its own hue and preserves the retry marker; interrupted, exha
   expect(normal!.spans.filter(s => s.phase !== 'queue').map(s => s.tone)).toEqual(['failed','waiting','success']);
   expect(review!.spans.at(-1)).toMatchObject({phase:'review',tone:'review',retry:true});
   expect(normal!.bracket).toBeNull();
+});
+
+test('orderTraceLanes nests children directly under their parent in chronological waterfall order and traceLineage covers parent + review chains', () => {
+  const lanes = traceLanes([
+    task('p1', null, [run('r1', 0, 1, 10, 'completed')]),
+    task('p2', null, [run('r2', 4, 5, 12, 'completed')]),
+    task('c1a', 'p1', [run('r3', 6, 7, 14, 'completed')]),
+    task('c1b', 'p1', [run('r4', 2, 3, 8, 'completed')]),
+    task('rev', 'p1', [run('r5', 14, 15, 20, 'completed')], { review_of_json: '{"task_id":"c1b"}' }),
+  ], 22 * 60_000);
+
+  // Even though p2 started before c1a, c1b/c1a/rev stay nested beneath p1 in chronological order.
+  const ordered = orderTraceLanes(lanes);
+  expect(ordered.map(l => [l.task.id, l.displayDepth])).toEqual([
+    ['p1', 0],
+    ['c1b', 1],
+    ['c1a', 1],
+    ['rev', 1],
+    ['p2', 0],
+  ]);
+  expect(ordered.find(l => l.task.id === 'c1a')?.parentStartMs).toBe(0);
+
+  // When a parent is outside the visible window, its visible child promotes cleanly to depth 0.
+  const clipped = orderTraceLanes(lanes.filter(l => l.task.id !== 'p1'));
+  expect(clipped.find(l => l.task.id === 'c1b')?.displayDepth).toBe(0);
+
+  // Hovering c1b illuminates parent p1, self c1b, and downstream reviewer rev, while excluding unrelated p2 and sibling c1a.
+  expect(traceLineage(ordered, 'c1b')).toEqual(new Set(['p1', 'c1b', 'rev']));
 });

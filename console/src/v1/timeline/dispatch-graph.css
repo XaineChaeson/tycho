@@ -5,34 +5,49 @@
 }
 
 .execution-graph[data-layout="columns"] {
-  background-image: radial-gradient(circle, var(--border-subtle) .8px, transparent .9px);
-  background-size: 18px 18px;
+  display: flex;
+  flex-direction: column;
+  background-image: radial-gradient(circle, var(--border-subtle) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
 .execution-graph .graph-canvas {
   position: relative;
   display: grid;
+  flex: none;
   grid-auto-rows: minmax(var(--graph-card-min-h), auto);
+  --graph-col-gap-eff: var(--graph-col-gap);
+  --graph-pad-x: 24px;
   row-gap: var(--graph-row-gap);
-  column-gap: var(--graph-col-gap);
-  padding: 20px 24px;
+  column-gap: var(--graph-col-gap-eff);
+  padding: 24px var(--graph-pad-x);
   width: max-content;
-  margin-inline: auto;
+  /* Auto margins in the flex column center short graphs on both axes without clipping tall ones. */
+  margin: auto;
   align-items: center;
   --graph-track-max: clamp(
     var(--graph-card-w-min),
-    calc((100cqi - 48px - var(--graph-owner-w, 0px) - var(--graph-gaps, 0) * var(--graph-col-gap)) / max(1, var(--graph-task-cols, 1))),
+    calc((100cqi - var(--graph-pad-x) * 2 - var(--graph-owner-w, 0px) - var(--graph-gaps, 0) * var(--graph-col-gap-eff)) / max(1, var(--graph-task-cols, 1))),
     var(--graph-card-w-max)
   );
   grid-template-columns: repeat(var(--graph-task-cols, 1), minmax(var(--graph-card-w-min), var(--graph-track-max)));
 }
 
+@container dispatch-graph (inline-size >= 1280px) {
+  .execution-graph .graph-canvas {
+    --graph-col-gap-eff: 60px;
+    --graph-pad-x: 32px;
+    padding: 28px var(--graph-pad-x);
+    row-gap: 14px;
+  }
+}
+
 .execution-graph .graph-canvas[data-has-owner="true"] {
-  grid-template-columns: minmax(148px, 164px) repeat(var(--graph-task-cols, 1), minmax(var(--graph-card-w-min), var(--graph-track-max)));
+  grid-template-columns: minmax(176px, var(--graph-owner-w, 200px)) repeat(var(--graph-task-cols, 1), minmax(var(--graph-card-w-min), var(--graph-track-max)));
 }
 
 .execution-graph .graph-canvas[data-has-owner="true"][data-task-cols="0"] {
-  grid-template-columns: minmax(148px, 164px);
+  grid-template-columns: minmax(176px, var(--graph-owner-w, 200px));
 }
 
 .execution-graph .graph-edges {
@@ -53,26 +68,63 @@
   color: var(--fg-primary);
   background-color: var(--surface-elevated);
   border: 1px solid var(--graph-border, var(--border-section));
+  border-inline-start: 3px solid var(--graph-mark, var(--accent));
   border-radius: var(--radius-v1-md);
+  box-shadow: 0 1px 2px var(--shadow), 0 3px 8px -4px var(--shadow);
   line-height: 1.35;
   overflow: clip;
   contain: layout paint;
   touch-action: manipulation;
-  transition: opacity var(--dur-fast), border-color var(--dur-fast);
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.execution-graph .graph-node[data-tone="running"] {
+  background-color: color-mix(in srgb, var(--state-running-soft) 55%, var(--surface-elevated));
 }
 
 .execution-graph .graph-owner {
-  background-color: var(--surface-muted);
+  background-color: color-mix(in srgb, var(--accent-soft) 60%, var(--surface-elevated));
+  border-color: var(--graph-border, var(--accent-border));
+  border-inline-start: 3px solid var(--graph-mark, var(--accent));
+  box-shadow: 0 2px 5px -2px var(--shadow), 0 6px 14px -8px var(--shadow-strong);
+}
+
+.execution-graph .graph-owner-head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-secondary);
+}
+
+.execution-graph .graph-owner-title {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--fg-primary);
 }
 
 .execution-graph .graph-batch {
   border-style: dashed;
   border-color: var(--border-strong);
+  border-inline-start: 3px solid var(--graph-mark, var(--border-strong));
   background-color: var(--surface-subtle);
 }
 
 .execution-graph .graph-batch:hover {
   border-color: var(--accent-border);
+  border-inline-start-color: var(--graph-mark, var(--accent));
   background-color: var(--surface-elevated);
 }
 
@@ -114,13 +166,19 @@
 
 .execution-graph :is(.graph-node, .graph-owner):hover {
   border-color: var(--accent-border);
+  border-inline-start-color: var(--graph-mark, var(--accent));
+  box-shadow: 0 2px 6px -1px var(--shadow), 0 8px 16px -8px var(--shadow-strong);
+}
+
+.execution-graph :is(.graph-node, .graph-owner)[data-related] {
+  border-color: var(--graph-mark, var(--accent-border));
 }
 
 .execution-graph :is(.graph-node, .graph-owner):is([data-active], [aria-current="true"], [aria-pressed="true"]) {
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-elevated);
   border-color: var(--accent);
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+  border-inline-start-color: var(--graph-mark, var(--accent));
+  box-shadow: 0 0 0 1px var(--accent), 0 4px 12px -4px var(--shadow-strong);
 }
 
 .execution-graph :is(.graph-node, .graph-owner):focus-visible {
@@ -129,24 +187,58 @@
 }
 
 .execution-graph path[data-edge-kind],
-.execution-graph svg g {
-  transition: opacity var(--dur-fast);
+.execution-graph .graph-edge-pins {
+  opacity: .94;
+  transition: opacity var(--dur-fast) ease, stroke-width var(--dur-fast) ease;
 }
 
-.execution-graph [data-muted] {
-  opacity: .18;
+.execution-graph path[data-settled],
+.execution-graph .graph-edge-pins[data-settled] {
+  opacity: .56;
+}
+
+.execution-graph path[data-related],
+.execution-graph .graph-edge-pins[data-related] {
+  opacity: 1;
+}
+
+.execution-graph path[data-related] {
+  stroke-width: 2;
+}
+
+.execution-graph :is(.graph-node, .graph-owner)[data-muted] {
+  opacity: .24;
+}
+
+.execution-graph path[data-muted],
+.execution-graph .graph-edge-pins[data-muted] {
+  opacity: .14;
 }
 
 .execution-graph path[data-running] {
   stroke-width: 2;
-  stroke-dasharray: 7 4;
+  stroke-dasharray: 7 5;
+}
+
+.execution-graph path[data-running][data-related] {
+  stroke-width: 2.25;
 }
 
 .execution-graph path[data-edge-kind="review"] {
-  stroke-dasharray: 3 4;
+  stroke-dasharray: 5 4;
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .execution-graph :is(.graph-node, .graph-owner) {
+    transition:
+      opacity var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease,
+      translate var(--dur-fast) var(--ease-out-expo);
+  }
+  .execution-graph :is(.graph-node, .graph-owner):hover {
+    translate: 0 -1px;
+  }
   .execution-graph path[data-running] {
     animation: graph-flow 1.1s linear 4;
   }
@@ -156,5 +248,5 @@
 }
 
 @keyframes graph-flow {
-  to { stroke-dashoffset: -22; }
+  to { stroke-dashoffset: -24; }
 }

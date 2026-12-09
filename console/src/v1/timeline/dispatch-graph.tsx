@@ -28,6 +28,15 @@ interface MeasuredEdge {
   y2: number;
   tone: string;
   running: boolean;
+  settled: boolean;
+}
+
+function edgeLayerOrder(item: MeasuredEdge, isRelated: boolean, muted: boolean): number {
+  if (muted) return 0;
+  let score = item.settled ? 1 : item.tone === 'running' ? 4 : item.tone === 'failed' ? 3 : 2;
+  if (item.running) score = Math.max(score, 4);
+  if (isRelated) score += 10;
+  return score;
 }
 
 function graphTone(task: Task, review: boolean) {
@@ -85,8 +94,52 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
 
   const hasOwner = graph.nodes.some(node => !node.task && !node.batch);
   const taskCols = hasOwner ? Math.max(0, graph.columns - 1) : graph.columns;
-  const minNeededWidth = 48 + (hasOwner ? 164 : 0) + taskCols * 220 + Math.max(0, graph.columns - 1) * 48;
+  const minNeededWidth = 48 + (hasOwner ? 200 : 0) + taskCols * 220 + Math.max(0, graph.columns - 1) * 48;
   const compact = width > 0 && (width < 560 || (width < 1000 && minNeededWidth > width));
+
+  const ownerStats = useMemo(() => {
+    const outgoing = new Map<string, string[]>();
+    for (const edge of graph.edges) {
+      const targets = outgoing.get(edge.from);
+      if (targets) targets.push(edge.to);
+      else outgoing.set(edge.from, [edge.to]);
+    }
+    const stats = new Map<string, { count: number; tone: string }>();
+    for (const node of graph.nodes) {
+      if (node.task || node.batch) continue;
+      const visited = new Set<string>([node.id]);
+      const stack = [...(outgoing.get(node.id) ?? [])];
+      const taskIds = new Set<string>();
+      let hasRunning = false;
+      let hasFailed = false;
+      let hasWaiting = false;
+      while (stack.length > 0) {
+        const curId = stack.pop()!;
+        if (visited.has(curId)) continue;
+        visited.add(curId);
+        const cur = graph.byId.get(curId);
+        if (cur?.task) {
+          taskIds.add(cur.task.id);
+          const tTone = graphTone(cur.task, !!cur.task.review_of_json);
+          if (cur.task.state === 'running' || cur.task.state === 'stopping') hasRunning = true;
+          else if (tTone === 'failed') hasFailed = true;
+          else if (tTone === 'waiting') hasWaiting = true;
+        } else if (cur?.batch) {
+          for (const bt of cur.batch.tasks) {
+            taskIds.add(bt.id);
+            const bTone = graphTone(bt, !!bt.review_of_json);
+            if (bt.state === 'running' || bt.state === 'stopping') hasRunning = true;
+            else if (bTone === 'failed') hasFailed = true;
+            else if (bTone === 'waiting') hasWaiting = true;
+          }
+        }
+        for (const nextId of outgoing.get(curId) ?? []) stack.push(nextId);
+      }
+      const tone = hasRunning ? 'running' : hasFailed ? 'failed' : hasWaiting ? 'waiting' : 'accent';
+      stats.set(node.id, { count: taskIds.size, tone });
+    }
+    return stats;
+  }, [graph]);
 
   const setNodeRef = useCallback((id: string) => (el: HTMLButtonElement | null) => {
     if (el) nodeElsRef.current.set(id, el);
@@ -146,6 +199,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
           : 'ended';
       const running = targetNode?.task?.state === 'running'
         || Boolean(targetNode?.batch?.tasks.some(item => item.state === 'running'));
+      const settled = !running && !edge.review && (tone === 'success' || tone === 'ended');
       const path = routeOrthogonalEdge(fromBox, toBox, allBoxes, colBounds);
       routed.push({
         edge,
@@ -156,6 +210,7 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
         y2: toBox.cy,
         tone,
         running,
+        settled,
       });
     }
     const nextWidth = Math.max(canvas.scrollWidth, Math.ceil(canvasRect.width));
@@ -209,19 +264,29 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
     if (compact) {
       return { marginInlineStart: Math.min(node.depth, 5) * 10 };
     }
-    const alignSelf = (!node.task && !node.batch) || node.rowSpan > 6 ? 'start' : 'center';
     return {
       gridColumn: node.depth + 1,
       gridRow: `${node.rowStart} / span ${node.rowSpan}`,
-      alignSelf,
+      alignSelf: 'center',
     };
   }
+
+  const orderedEdges = useMemo(() => {
+    if (measured.edges.length === 0) return [];
+    return measured.edges
+      .map((item, idx) => {
+        const isRelated = Boolean(related && related.has(item.edge.from) && related.has(item.edge.to));
+        const muted = Boolean(related && !isRelated);
+        return { item, idx, isRelated, muted, order: edgeLayerOrder(item, isRelated, muted) };
+      })
+      .sort((a, b) => (a.order - b.order) || (a.idx - b.idx));
+  }, [measured.edges, related]);
 
   const canvasStyle: CSSProperties | undefined = compact
     ? undefined
     : ({
       '--graph-task-cols': String(Math.max(1, taskCols)),
-      '--graph-owner-w': hasOwner ? '164px' : '0px',
+      '--graph-owner-w': hasOwner ? '200px' : '0px',
       '--graph-gaps': String(Math.max(0, graph.columns - 1)),
     } as CSSProperties);
 
@@ -232,24 +297,27 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
       data-layout={compact ? 'tree' : 'columns'}
       className="execution-graph min-h-0 min-w-0 flex-1 overflow-auto"
     >
-      {!tasks.length && complete ? <V1Empty title={t('v1.work.emptyTitle')} /> : null}
+      {!tasks.length && complete ? <V1Empty title={t('v1.work.emptyTitle')} className="m-auto" /> : null}
       {graph.nodes.length > 0 ? (
         <div
           ref={canvasRef}
           data-has-owner={hasOwner ? 'true' : 'false'}
           data-task-cols={taskCols}
+          onPointerLeave={() => setHover(null)}
           className={compact ? 'grid gap-2 px-3 py-2.5' : 'graph-canvas'}
           style={canvasStyle}
         >
-          {!compact && measured.edges.length > 0 && (
+          {!compact && orderedEdges.length > 0 && (
             <svg
               aria-hidden="true"
               width={measured.width}
               height={measured.height}
               className="graph-edges"
             >
-              {measured.edges.map(({ edge, d, x1, y1, x2, y2, tone, running }) => {
-                const muted = related && !(related.has(edge.from) && related.has(edge.to)) || undefined;
+              {orderedEdges.map(({ item: { edge, d, x1, y1, x2, y2, tone, running, settled }, isRelated, muted }) => {
+                const mutedAttr = muted || undefined;
+                const relatedAttr = isRelated || undefined;
+                const settledAttr = (settled && !isRelated) || undefined;
                 return (
                   <g key={`${edge.from}:${edge.to}`} style={{ color: `var(--state-${tone}-mark)` }}>
                     <path
@@ -263,11 +331,13 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                       data-edge-from={edge.from}
                       data-edge-to={edge.to}
                       data-running={running || undefined}
-                      data-muted={muted}
+                      data-settled={settledAttr}
+                      data-related={relatedAttr}
+                      data-muted={mutedAttr}
                     />
-                    <g data-muted={muted}>
-                      <circle cx={x1 + 2.5} cy={y1} r="2.5" fill="var(--surface-elevated)" stroke="currentColor" strokeWidth="1.5" />
-                      <circle cx={x2 - 2.5} cy={y2} r="2.5" fill="currentColor" />
+                    <g className="graph-edge-pins" data-settled={settledAttr} data-related={relatedAttr} data-muted={mutedAttr}>
+                      <circle cx={x1 + 1.5} cy={y1} r="3" fill="var(--surface-elevated)" stroke="currentColor" strokeWidth="1.6" />
+                      <circle cx={x2 - 1.5} cy={y2} r="3" fill="currentColor" />
                     </g>
                   </g>
                 );
@@ -278,9 +348,11 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
             const chainId = node.batch?.expanded ? node.batch.parentId : node.id;
             const interaction = {
               'data-node-id': node.id,
+              'data-node-kind': node.batch ? 'batch' : node.task ? 'task' : 'owner',
               'data-depth': node.depth,
               'data-row-start': node.rowStart,
               'data-row-span': node.rowSpan,
+              'data-related': related && related.has(chainId) || undefined,
               'data-muted': related && !related.has(chainId) || undefined,
               'data-active': active === chainId && !node.batch?.expanded || undefined,
               onPointerEnter: () => setHover(chainId),
@@ -335,19 +407,33 @@ export function DispatchGraph({ tasks, agentById, scope, selectedTaskId, onSelec
                 scope === 'global' ? agentById.get(node.project ?? '')?.name : null,
                 node.lead || t('v1.work.memberMain'),
               ].filter(Boolean).join(' · ');
+              const stat = ownerStats.get(node.id);
+              const ownerTone = stat?.tone ?? 'accent';
+              const ownerMark = ownerTone === 'accent' ? 'var(--accent)' : `var(--state-${ownerTone}-mark)`;
+              const ownerBorder = ownerTone === 'accent' ? 'var(--accent-border)' : cardBorderToken(ownerTone);
               return (
                 <button
                   ref={setNodeRef(node.id)}
                   type="button"
                   key={node.id}
-                  style={placement}
+                  data-tone={ownerTone}
+                  style={{
+                    ...placement,
+                    '--graph-mark': ownerMark,
+                    '--graph-border': ownerBorder,
+                  } as CSSProperties}
                   {...interaction}
                   aria-pressed={ownerSelection === node.id}
                   onClick={() => setOwnerSelection(ownerSelection === node.id ? null : node.id)}
-                  className="graph-owner flex items-center gap-2 px-3 py-2 text-left text-xs font-semibold"
+                  className="graph-owner flex flex-col justify-center gap-1 px-3 py-2 text-left"
                 >
-                  <Network className="size-4 shrink-0 text-[var(--fg-secondary)]" aria-hidden="true" />
-                  <span className="min-w-0 wrap-anywhere">{ownerName}</span>
+                  <span className="graph-owner-head">
+                    <Network className="size-3.5 shrink-0 text-[var(--graph-mark)]" aria-hidden="true" />
+                    {stat && stat.count > 0 && (
+                      <span className="truncate">{copy('graph.ownerTasks', { count: stat.count })}</span>
+                    )}
+                  </span>
+                  <span className="graph-owner-title">{ownerName}</span>
                 </button>
               );
             }
