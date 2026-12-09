@@ -9,7 +9,7 @@
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
-- 派发只用 light/standard 的 P1/P2/停用矩阵，预设和执行器偏好不越级。消息按整批 external > owner > internal 授权；直接 message_project 的回执与原结算同事务。核验 pause_epoch、双硬熔断、Host 单次结算；远程瞬态与通知按投递证据处理。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 派发只用 light/standard 的 P1/P2/停用矩阵，执行器偏好在本档 P1、P2 中依次匹配可用且低于额度阈值的登录，未匹配时按原顺序派发。策略回读保留完整停用清单。消息按整批 external > owner > internal 授权；直接 message_project 的回执与原结算同事务。核验 pause_epoch、双硬熔断、Host 单次结算；远程瞬态与通知按投递证据处理。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
@@ -73,7 +73,7 @@
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
-- 额度页只合并已确认属于同一订阅和线路的登录。机器汇报的官网钱包与网关读数按当前线路取用，无法归属的读数不参与派发。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。Gemini 后台使用只读模型与额度查询；只有明确鉴权错误才触发登录提示与额度退避。详见 [usage.md](docs/design/usage.md)。
+- 额度页只合并已确认属于同一订阅和线路的登录。组内优先由可读的主机托管账号刷新并报告状态，机器读取错误带节点名。机器汇报的官网钱包与网关读数按当前线路取用，无法归属的读数不参与派发。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。Gemini 后台使用只读模型与额度查询；只有明确鉴权错误才触发登录提示与额度退避。详见 [usage.md](docs/design/usage.md)。
 
 - 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。
 - 测试默认目录只有 `service/home-paths.ts` 一个出口，依据首次捕获的当前进程测试身份防护，不信任调用者可裁剪的 env。所有根测试入口先导入 `tests/guard.ts`，它在测试运行时的子进程创建出口保留身份，`env: {}` 也不能丢失；生产不替换进程 API。安装脚本是尚无 Node 时的 bootstrap，不能调用 TS 出口，必须在计算默认程序目录之前识别相同测试身份并拒绝。

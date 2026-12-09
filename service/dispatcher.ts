@@ -845,7 +845,7 @@ export function createDispatcher(options: DispatcherOptions) {
   });
 
   // The executor a Task asks to try first, as it stored it (docs/design/roles-and-tiers.md):
-  // a soft preference the pick drops in silence when nothing in the winning slot matches.
+  // a soft preference the pick drops in silence when no eligible login matches.
   const preferredExecutorOf = (task: Pick<TaskRow, 'prefer_json'>): string | undefined =>
     parseTaskPrefer(task.prefer_json)?.executor;
 

@@ -95,8 +95,7 @@ interface PickOptions {
   lead: number;
   // A login whose usage has reached this share is used only when no other can be.
   warnAt: number;
-  // The executor a Task asks to try first (roles-and-tiers.md): a soft preference that only
-  // narrows the group that already won, and is dropped in silence when nothing in it matches.
+  // Among eligible logins below the quota threshold, try this executor first.
   preferExecutor?: string;
 }
 
@@ -149,7 +148,7 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt,
     };
   }
   // Priority-slot mode: Least-Active -> Burn-Rate Pressure load balancing within each slot,
-  // strict failover from P1 to P2 when P1 has no fresh (or usable) candidates.
+  // with P1 before P2 among the eligible matches.
   if (candidates.some((candidate) => candidate.slot !== undefined)) {
     const scoreOf = (candidate: Candidate): number =>
       candidate.pressure ?? (candidate.usage !== undefined ? candidate.usage : 0.65);
@@ -166,15 +165,10 @@ export function pickLogin(candidates: readonly Candidate[], { now, lead, warnAt,
       }
       return best;
     };
-    const isFresh = (candidate: Candidate): boolean => !nearQuotaLimit(candidate, warnAt);
-    // The slot that wins is decided first and unchanged: the preference only picks inside it,
-    // so a Task that asks for an executor which has fallen to P2 still waits for P1's turn.
+    const fresh = open.filter(candidate => !nearQuotaLimit(candidate, warnAt));
+    const pool = fresh.length > 0 ? preferred(fresh, preferExecutor) : open;
     for (const targetSlot of [1, 2, undefined] as const) {
-      const inSlot = preferred(open.filter((candidate) => candidate.slot === targetSlot && isFresh(candidate)), preferExecutor);
-      if (inSlot.length > 0) return { pick: pickBest(inSlot).id };
-    }
-    for (const targetSlot of [1, 2, undefined] as const) {
-      const inSlot = preferred(open.filter((candidate) => candidate.slot === targetSlot), preferExecutor);
+      const inSlot = pool.filter(candidate => candidate.slot === targetSlot);
       if (inSlot.length > 0) return { pick: pickBest(inSlot).id };
     }
   }

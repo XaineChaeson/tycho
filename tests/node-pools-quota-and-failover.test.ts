@@ -2,6 +2,7 @@
 // aggregation, cross-login quotaOwner headroom failover, pool sign-in isolation, static-config
 // rejection guards across HTTP/Ledger/Leads, deletePool deep cleanup, and ExecutorUpdates filtering.
 import './guard.ts';
+import { NEEDS_LOGIN_TEXT } from '../shared/labels.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -620,7 +621,7 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   const signedPoll = {
     at: new Date().toISOString(),
     executors: [
-      { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.3, resets_at: future7d }] } },
+      { executor: 'codex', installed: true, version: '0.170.0', logged_in: true, identity: { accountLabel: 'user@g***.com', planLabel: 'promax', quotaOwner: codexOwner }, quota: { at: new Date().toISOString(), windows: [], error: '旧节点未确认退出' } },
       { executor: 'gemini', installed: true, version: '1.5.21', logged_in: null, identity: { accountLabel: 'user@g***.com', planLabel: 'Google AI Ultra', quotaOwner: gemOwner }, quota: { at: new Date().toISOString(), windows: [{ window: 'seven_day', used: 0.2, resets_at: future7d }] } },
       { executor: 'dsh', installed: true, version: '1.0.0', logged_in: null, identity: { routeLabel: 'lan-gw' } },
     ],
@@ -636,7 +637,15 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
   const p2 = await reportFromNode(nodes, podProd.id, signedPoll, abort.signal);
   const p3 = await reportFromNode(nodes, podEmpty.id, unsignedPoll, abort.signal);
 
-  const app = await consoleApp(t, { f, nodes });
+  const reads: string[] = [];
+  let hostNeedsLogin = false;
+  const hostReadAt = new Date().toISOString();
+  const app = await consoleApp(t, { f, nodes, quota: {
+    refusal: account => account.id === codexAccId ? (hostNeedsLogin ? NEEDS_LOGIN_TEXT : undefined) : '没有读取端',
+    read: async account => { reads.push(account.id); return { ok: true }; },
+    readStale() {},
+    state: () => ({ reading: false, tried_at: hostReadAt, failure: null, limited: null, retry_at: null }),
+  } });
 
   // /api/accounts login_groups must collapse ALL 3 Codex, ALL 3 Gemini, and ALL 3 DSH lan-gw logins!
   const acctRes = await app.send('GET', '/api/accounts');
@@ -682,7 +691,17 @@ test('Backend Account ⊥ Machine/Pool decoupling: /api/quota deduplicates acros
     + f.ledger.listMachineLogins().filter((l) => ![mlGem.id, mlDshLan.id, mlDshOff.id].includes(l.id)).length;
   const quotaRes = await app.send('GET', '/api/quota');
   assert.equal(quotaRes.status, 200);
-  const quotaBody = await quotaRes.json() as { logins: { login_id: string; executor: string }[] };
+  const quotaBody = await quotaRes.json() as { logins: { login_id: string; read: { failure: string | null; tried_at: string } }[] };
+  assert.equal(quotaBody.logins.find(row => row.login_id === codexAccId)?.read.failure, null);
+  assert.equal(quotaBody.logins.find(row => row.login_id === codexAccId)?.read.tried_at, hostReadAt);
+  assert.equal((await app.post('/api/quota/refresh', { login_id: poolLoginId('cluster', 'codex') })).status, 200);
+  assert.equal((await app.post('/api/quota/refresh', { all: true })).status, 200);
+  assert.deepEqual(reads, [codexAccId, codexAccId]);
+  hostNeedsLogin = true;
+  const blocked = await (await app.get('/api/quota')).json();
+  const central = blocked.logins.find((row: { login_id: string }) => row.login_id === codexAccId);
+  assert.deepEqual([central.read.available, central.read.why, central.read.failure], [false, NEEDS_LOGIN_TEXT, null]);
+  assert.equal((await app.post('/api/quota/refresh', { login_id: poolLoginId('cluster', 'codex') })).status, 400);
   assert.equal(quotaBody.logins.some((l) => l.login_id.startsWith('pool:')), false, 'No shared or unsigned pool:* login should duplicate as a standalone /api/quota row');
   assert.equal(
     quotaBody.logins.length,

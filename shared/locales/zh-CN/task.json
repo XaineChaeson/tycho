@@ -483,7 +483,7 @@
   "tsk.details.reasonLine": "理由：{reason}",
   "tsk.details.preferList": "优先名单",
   "tsk.details.preferListSep": "、",
-  "tsk.details.preferExecutorHelp": "胜出的派发槽位会先尝试这个执行器，可能优先于同槽按剩余额度排序的账号。",
+  "tsk.details.preferExecutorHelp": "先在 P1、P2 依次寻找可用且低于额度阈值的这个执行器。找不到时按常规槽位顺序派发。",
   "tsk.details.preferExecutor": "偏好执行器",
   "tsk.details.currentGoalAndAcceptance": "现在的目标与验收标准",
   "tsk.details.techTitle": "技术细节",

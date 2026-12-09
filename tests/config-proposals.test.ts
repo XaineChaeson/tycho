@@ -293,3 +293,27 @@ test('removing the final machine discloses unrestricted dispatch, and a replacem
   assert.throws(() => proposals.approve(adding.id,{actor:'console'}));
   assert.deepEqual(ledger.projectMachines(projectA).machines, []);
 });
+
+test('global and project slot proposals preserve disabled keys without a visible login', async t => {
+  const { ledger, projectA, tools, proposals } = setup(t);
+  const ctx = { actor: 'owner' };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const res = await tools.call(name, args, { actor: 'router' }, { projectId: projectA });
+    assert.equal(res.isError, undefined, res.content[0]!.text);
+    return JSON.parse(res.content[0]!.text);
+  };
+  for (const scope of ['global', 'project']) {
+    const slots = { p1: [], p2: ['acc-codex'], off: ['executor:dsh:deepseek-official', 'retired-' + scope] };
+    if (scope === 'global') ledger.setTierDispatchSlots('standard', slots);
+    else ledger.setProjectDispatchSlots(projectA, { standard: slots }, ctx);
+    const view = (await call('get_dispatch_policy', {}))[scope + '_slots'].standard;
+    assert.deepEqual(view, slots);
+    const adjusted = { ...view, p1: view.p2, p2: [] };
+    const proposal = await call('propose_config_change', {
+      kind: scope + '_dispatch_slots', tier: 'standard', slots: adjusted, reason: '调整启用顺序',
+    });
+    proposals.approve(proposal.id, ctx);
+    assert.deepEqual((scope === 'global' ? ledger.dispatchSlots() : ledger.projectDispatchSlots(projectA))?.standard,
+      { ...slots, p1: slots.p2, p2: [] });
+  }
+});

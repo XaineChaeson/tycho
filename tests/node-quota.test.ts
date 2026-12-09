@@ -188,6 +188,19 @@ for (const platform of ['linux', 'darwin'] as const) {
   });
 }
 
+test('a Linux quota probe accepts a fully observed dead group after the reap deadline', async () => {
+  const fake = talkChild();
+  const scans: number[] = [];
+  fake.processes.groupAlive = () => true;
+  fake.processes.groupTerminated = async root => { scans.push(root); return true; };
+  const result = shellTalk(['er', 'server'], [{ say: ['one'], answers: () => true }], 5_000, 'linux', {
+    spawn: fake.spawn, processes: fake.processes, launch: WRAPPED,
+  });
+  fake.stdout.write('quota\n');
+  assert.deepEqual(await result, { answer: 'quota' });
+  assert.deepEqual(scans, [700]);
+});
+
 test('quota talk keeps cleanup owed when the leader closes and its group survives', async () => {
   const fake = talkChild();
   fake.processes.groupAlive = () => true;

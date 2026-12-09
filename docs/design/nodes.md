@@ -540,3 +540,5 @@ GitHub 文档没说；Buildkite 标记 lost、不续跑；VS Code 隧道认领�
 [^ts-eph]: https://tailscale.com/docs/features/ephemeral-nodes
 [^cc-rc]: https://code.claude.com/docs/en/remote-control
 [^cc-cli]: https://code.claude.com/docs/en/cli-reference
+
+Linux 节点停止额度探针后先等待进程组消失。两秒后组号仍存在时，节点只在同一 PID 命名空间的完整 procfs 中核实剩余成员全部为僵尸或已终止。遇到活成员、受限挂载或读取失败时继续保留待核实状态。
