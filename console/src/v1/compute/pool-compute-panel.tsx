@@ -366,7 +366,7 @@ export function PoolComputePanel({
     };
   }, [intent, t]);
 
-  if (!shouldLoad) return <p className="text-xs text-[var(--fg-secondary)]">{copy('unmanaged')}</p>;
+  if (!shouldLoad) return <p className="text-xs text-[var(--fg-secondary)]">{copy('compute.workspace.unmanaged')}</p>;
 
   return (
     <div

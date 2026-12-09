@@ -24,14 +24,14 @@ import { CodexLoginSteps } from '@/components/codex-login';
 import { LoginEditor } from '@/components/login-form';
 import { LineFields, sendableLine } from '@/components/provider-steps';
 import { Inspector } from '../inspector';
-import { InlineCap, InlineSlot, SEARCH_THRESHOLD } from './inline-policy';
+import { MemberLimits, InlineSlot, SEARCH_THRESHOLD } from './inline-policy';
 import { SlotMatrix } from './slots-tab';
 import { useComputeCopy } from './copy';
 import { Input } from '@/components/ui/input';
 import { accountBody, formOf, tierEditorOf, tierRefusal, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountMembers, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines } from '@/lib/types';
@@ -123,6 +123,7 @@ export function ComputeAccountsTab({
   const client = useQueryClient();
   const { data: quotaPage } = useQuery({ ...quotaQuery, retry: false });
 
+  const editorPanel = useRef<HTMLDivElement>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   function openDetail(key: string, trigger: HTMLButtonElement) {
@@ -399,9 +400,9 @@ export function ComputeAccountsTab({
     <div data-slot="v1-compute-accounts" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
       <div className="mx-auto w-full min-w-0 max-w-[var(--content-max)] px-3 pb-5 sm:px-5 xwide:max-w-none">
         <div className="compute-summary">
-          <strong>{copy('accounts', { n: logicalAccounts.length })}</strong>
-          <span>{copy('relogin', { n: logicalAccounts.filter(a => a.needsRelogin).length })}</span>
-          <span>{copy('minQuota')} <b>{remaining.length ? Math.min(...remaining) + '%' : '—'}</b></span>
+          <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length })}</strong>
+          <span>{copy('compute.workspace.relogin', { n: logicalAccounts.filter(a => a.needsRelogin).length })}</span>
+          <span>{copy('compute.workspace.minQuota')} <b>{remaining.length ? Math.min(...remaining) + '%' : '—'}</b></span>
           <span>{t('w3b.compute.online')} <b>{accountsPage?.machines.filter(m => m.node.connected).length ?? '—'}/{accountsPage?.machines.length ?? '—'}</b></span>
         </div>
         <div className="grid items-start gap-5 xwide:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
@@ -490,7 +491,7 @@ export function ComputeAccountsTab({
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colRemain5h')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colRemain7d')}</th>
                   <th scope="col">{t('v1.dispatch.tierStandard')}</th><th scope="col">{t('v1.dispatch.tierLight')}</th>
-                  <th scope="col">{copy('limit')}</th>
+                  <th scope="col">{copy('compute.workspace.limit')}</th>
                   <th scope="col" className="px-3 py-2.5 font-medium">{t('v1b3.compute.colStatus')}</th>
                   <th scope="col" className="py-2.5 pr-2 pl-3 text-right font-medium">{t('v1b3.compute.colActions')}</th>
                 </tr>
@@ -509,7 +510,6 @@ export function ComputeAccountsTab({
                   const offline = !acc.onlineMachines.length && !acc.centralAccount;
                   const balance = acc.usage.filter(w => /^(balance|bonus_balance|api_balance):/.test(w.window));
 
-                  const members = accountMembers(acc);
                   return (
                     <tr onClick={e => {
                       if ((e.target as Element).closest('a,button,input,label,select,summary')) return;
@@ -570,10 +570,7 @@ export function ComputeAccountsTab({
 
                       {(['standard', 'light'] as const).map(tier => <td key={tier} data-label={t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')}>
                         <InlineSlot tier={tier} account={acc} accounts={logicalAccounts} page={accountsPage!} /></td>)}
-                      <td data-label={t('w3b.compute.cap')}>{members.length === 1 ? <InlineCap member={members[0]!} page={accountsPage!} />
-                        : <details><summary className="cursor-pointer">{t('w3b.compute.members')} · {members.length}</summary>
-                          {members.map(member => <label key={member.id} className="grid gap-1 py-1">{humanizeDisplayPath(member.name)}
-                            <InlineCap member={member} page={accountsPage!} /></label>)}</details>}</td>
+                      <td data-label={copy('compute.workspace.limit')}><MemberLimits account={acc} page={accountsPage!} /></td>
                       <td className="px-3 py-3 align-top">
                         <div className="flex flex-col items-start gap-1">
                           {offline ? <span>{t('w3b.compute.offline')} {acc.machines[0] && <a href={'#/compute?machine=' + encodeURIComponent(acc.machines[0].machine.id)}>{t('w3b.compute.viewMachine', { name: acc.machines[0].machine.host })}</a>}</span> : is401 ? (
@@ -626,8 +623,8 @@ export function ComputeAccountsTab({
       {accountsPage ? (
         <>
           {detail && <Inspector open title={humanizeDisplayPath(detail.name)} dirty={editDirty} busy={Boolean(busyKey)}
-            onClose={closeDetail} onDiscard={discardEdit} onSave={() => void handleSaveEditAccount()} error={editingAccount?.error}>
-              <div data-slot="inspector">
+            onClose={closeDetail} onDiscard={discardEdit} onSave={() => { if (editorPanel.current?.querySelector('form')?.reportValidity() !== false) void handleSaveEditAccount(); }} error={editingAccount?.error}>
+              <div>
               {reloginPageTarget || reloginDeviceTarget ? <section className="grid gap-4">
                 <h3 className="font-semibold">{t('acct.oauth.reloginTitle', { name: detail.name })}</h3>
                 {reloginPageTarget && <ClaudeLoginSteps target={reloginPageTarget} page={accountsPage} seen={claudeSession} onDone={() => setReloginPageTarget(null)} />}
@@ -645,7 +642,7 @@ export function ComputeAccountsTab({
                 </div>
                 {!editingAccount && <label className="grid gap-1 text-xs font-medium">{t('w3b.compute.alias')}
                   <Input value={aliasDraft ?? detail.name} onChange={e => setAliasDraft(e.target.value)} /></label>}
-                {editingAccount && <div className="compute-account-form">
+                {editingAccount && <div ref={editorPanel} className="compute-account-form">
                 <LoginEditor
                   account={editingAccount.account}
                   form={editingAccount.form}

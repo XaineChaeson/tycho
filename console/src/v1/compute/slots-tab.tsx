@@ -1,4 +1,4 @@
-import { slotOf, moveSlot } from './inline-policy';
+import { slotOf, moveSlot, writableSlots } from './inline-policy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -201,7 +201,7 @@ export function ComputeSlotsTab({
     try {
       for (const tier of ['standard', 'light'] as const) {
         if (!resets[tier] && !Object.keys(changes[tier] ?? {}).length) continue;
-        const groups = effectiveSlots(logicalAccounts, accountsPage, tier);
+        const groups = writableSlots(logicalAccounts, accountsPage, tier);
         for (const [key, slot] of Object.entries(changes[tier] ?? {})) {
           moveSlot(groups, key, slot);
         }

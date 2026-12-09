@@ -7,6 +7,7 @@ import { accountsQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { moveTabFocus } from '../primitives';
 import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
+import { useComputeCopy } from './copy';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
@@ -16,6 +17,7 @@ type ComputeTabId = 'accounts' | 'slots' | 'usage' | 'machines';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const accounts = useQuery({ ...accountsQuery, retry: false });
@@ -73,7 +75,7 @@ export default function V1ComputePage() {
                 key={tab.id}
                 type="button"
                 role="tab"
-                aria-selected={active} tabIndex={active ? 0 : -1}
+                aria-label={tab.label} aria-selected={active} tabIndex={active ? 0 : -1}
                 onClick={() => selectTab(tab.id)}
                 className={cn(
                   'relative inline-flex h-full flex-none cursor-pointer items-center px-2.5 text-[12.5px] whitespace-nowrap transition-[color] duration-[75ms]',
@@ -82,7 +84,8 @@ export default function V1ComputePage() {
                     : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
                 )}
               >
-                {tab.label}
+                <span className="hidden sm:inline">{tab.label}</span>
+                <span className="sm:hidden">{copy(({accounts:'compute.workspace.accountTab',slots:'compute.workspace.slotTab',machines:'compute.workspace.machineTab',usage:'compute.workspace.usageTab'} as const)[tab.id])}</span>
               </button>
             );
           })}

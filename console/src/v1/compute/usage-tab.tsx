@@ -66,9 +66,9 @@ export default function UsageTab() {
       <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <label>{t('w3b.compute.agent')} <select value={project} onChange={e => setProject(e.target.value)}>
-          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}</select></label>
         <label>{t('acct.usage.dim.account')} <select value={JSON.stringify(selectedLogins)} onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}>
-          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{a.name}</option>)}</select></label>
+          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}</select></label>
       </div>
       {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
         <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
@@ -189,7 +189,7 @@ function Legend({ items, colorOf }: { items: { key: string; label: string }[]; c
       {items.map((item) => (
         <li key={item.key} className="flex min-w-0 items-center gap-1.5 text-xs text-foreground">
           <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', colorOf(item.key))} />
-          <span className="truncate">{item.label}</span>
+          <span className="truncate">{humanizeDisplayPath(item.label)}</span>
         </li>
       ))}
     </ul>
@@ -260,7 +260,7 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
                   {[...shown.values].reverse().map((value) => (
                     <li key={value.key} className="flex items-center gap-1.5">
                       <span aria-hidden="true" className={cn('size-2 flex-none rounded-[2px]', colorOf(value.key))} />
-                      <span className="min-w-0 truncate text-muted-foreground">{labelOf(value.key)}</span>
+                      <span className="min-w-0 truncate text-muted-foreground">{humanizeDisplayPath(labelOf(value.key))}</span>
                       <span className="ml-auto pl-3 tabular-nums">{showMetric(value.value, metric)}</span>
                     </li>
                   ))}
@@ -318,7 +318,7 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
               <th scope="row" className="max-w-[18rem] px-3 py-2 text-left font-normal">
                 <span className="flex min-w-0 items-center gap-2">
                   <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', drawn.includes(group.key) ? colorOf(group.key) : 'bg-transparent')} />
-                  <span className="truncate" title={group.label}>{humanizeDisplayPath(group.label)}</span>
+                  <span className="truncate" title={humanizeDisplayPath(group.label)}>{humanizeDisplayPath(group.label)}</span>
                 </span>
               </th>
               <td className={cell}>{group.units}</td>
@@ -346,7 +346,7 @@ function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, 
         {tasks.map((task) => (
           <Link key={task.task_id} to={`/task/${task.task_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 no-underline transition-colors duration-100 hover:bg-muted">
             <span className="min-w-0">
-              <span className="block truncate text-sm font-medium">{task.title}</span>
+              <span className="block truncate text-sm font-medium">{humanizeDisplayPath(task.title)}</span>
               <span className="block truncate text-xs text-faint">{`${task.project_id ? names[task.project_id] ?? t('acct.usage.deletedProject') : t('acct.usage.noProject')} · ${t('acct.telemetry.runsCount', { count: task.rounds })}`}</span>
             </span>
             <span className="text-right text-sm tabular-nums">

@@ -30,5 +30,7 @@
   .compute-account-table tr > th,.compute-account-table td[colspan] {grid-column:1/-1}
   .compute-account-table td[data-label]::before {content:attr(data-label);display:block;font-size:.68rem;color:var(--fg-secondary);margin-bottom:.2rem}
   .compute-account-table td:nth-child(2) {grid-column:1/-1}
+  .compute-account-table tr > th {grid-row:1;grid-column:1/-1;padding-right:2.25rem}
+  .compute-account-table tr > td:last-child {grid-row:1;grid-column:2;justify-self:end;align-self:start}
 }
 @media(max-width:640px){.compute-account-table{max-height:none}.compute-summary{gap:4px 12px}.compute-position span{padding:5px 8px}}

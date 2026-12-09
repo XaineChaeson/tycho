@@ -72,7 +72,7 @@ for (const [width,height] of widths) for (const theme of ['light','dark'] as con
       await page.goto(new URL(stage.login,stage.url).href);
       await page.locator('#enter button').click();
       await page.waitForURL('**/#/dispatch');
-      await page.goto(stage.url+'/#/compute');
+      await page.goto(stage.url+'/#/compute', {waitUntil:'domcontentloaded'});
       const rows = page.locator('tr[data-account-key]');
       await expect(rows).toHaveCount(11);
       const tabs = page.getByRole('tab');
@@ -111,8 +111,10 @@ for (const [width,height] of widths) for (const theme of ['light','dark'] as con
       await expect(first.getByRole('alert')).toBeVisible();
       await expect(group.getByRole('radio',{name:initialName!,exact:true})).toBeChecked();
 
+      // Reopen from a clean visit, after the failed edit has been observed in the row.
+      await page.reload({waitUntil:'domcontentloaded'});
       await first.getByRole('button',{name:'平台工程',exact:true}).click();
-      const inspector = page.locator('[data-slot=inspector]');
+      const inspector = page.locator('[data-slot=sheet][role=dialog]');
       await expect(inspector).toBeVisible();
       await expect(page.locator('[role=dialog]:visible')).toHaveCount(1);
       await inspector.getByLabel('名字',{exact:true}).fill('平台工程 · 调整');

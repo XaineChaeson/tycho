@@ -325,7 +325,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['账号与调度', '调度槽位', '机器与算力池', '历史用量与性能']);
+  expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual(['账号与调度', '调度槽位', '机器与算力池', '历史用量与性能']);
   await user.click(screen.getByRole('tab', { name: '调度槽位' }));
   expect(await screen.findByText('派发预设')).toBeInTheDocument();
 
@@ -913,4 +913,32 @@ test('a reported zero list price stays distinct from missing pricing in the tota
   await user.click(metric);
   expect(screen.queryByText(/暂无法绘制费用柱状图/)).toBeNull();
   expect(screen.getAllByText('$0').length).toBeGreaterThan(1);
+});
+
+test('inline slots refresh a conflicting version, keep unrelated disabled accounts and retry from the confirmed policy', async () => {
+  const data = accountsFixture();
+  data.dispatch_slots.standard.off.push('offline-account');
+  const { user, calls } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return data;
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === '/api/dispatch/slots' && call.method === 'PUT') {
+      const body = call.body as { config_version: string; p1: string[]; p2: string[]; off: string[] };
+      if (body.config_version === 'v-1') {
+        data.dispatch_config_version = 'v-2';
+        throw refusal('配置已更新', 409);
+      }
+      data.dispatch_slots.standard = { p1: body.p1, p2: body.p2, off: body.off };
+      return { dispatch_config_version: 'v-3' };
+    }
+  });
+  const row = within(await screen.findByRole('row', {name:/主力 Codex/}));
+  const group = within(row.getAllByRole('radiogroup')[0]!);
+  await user.click(group.getByRole('radio', {name:'p2'}));
+  expect(await row.findByRole('alert')).toHaveTextContent('配置已更新');
+  await waitFor(() => expect(group.getByRole('radio', {name:'p1'})).toBeChecked());
+  await user.click(group.getByRole('radio', {name:'p2'}));
+  await waitFor(() => expect(group.getByRole('radio', {name:'p2'})).toBeEnabled());
+  expect(calls.filter(c => c.path === '/api/dispatch/slots').at(-1)?.body).toMatchObject({
+    config_version:'v-2', tier:'standard', off:[LOGIN_2,'offline-account'], p2:[LOGIN_3,LOGIN_1],
+  });
 });

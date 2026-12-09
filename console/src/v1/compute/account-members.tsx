@@ -46,12 +46,12 @@ export function AccountMembers({ account, page, refresh }: {
   return <section className="grid gap-3">
     <details><summary className="cursor-pointer">{t('w3b.compute.tasks')} · {activeCount}</summary>
       {tasks.error && <p role="alert">{messageOf(tasks.error)}</p>}
-      {active.map(task => <Link key={task.id} className="block underline" to={'/task/' + encodeURIComponent(task.id)}>{task.title}</Link>)}
+      {active.map(task => <Link key={task.id} className="block underline" to={'/task/' + encodeURIComponent(task.id)}>{humanizeDisplayPath(task.title)}</Link>)}
     </details>
     <MemberOverrides account={account} page={page}/>
     <h3 className="font-semibold">{t('w3b.compute.members')} · {account.memberLoginIds.length}</h3>
     {account.memberLoginIds.length > SEARCH_THRESHOLD && <input type="search" className="rounded border px-2 py-1" aria-label={t('w3b.compute.find')} placeholder={t('w3b.compute.find')} value={search} onChange={e => setSearch(e.target.value)} />}
-    {central && <details><summary>{t('w3b.compute.host')} · {central.name}</summary>
+    {central && <details><summary>{t('w3b.compute.host')} · {humanizeDisplayPath(central.name)}</summary>
       <LoginTierRows login={central} editor={tierEditor} busy={busy}
         onReset={tier => void write(async () => { await put('/api/accounts/' + encodeURIComponent(central.id), loginTierReset(central, tier)); })} />
     </details>}
@@ -89,7 +89,7 @@ export function AccountMembers({ account, page, refresh }: {
       </section>;
     })}
     {account.pools.filter(p => p.pool_name.toLowerCase().includes(search.toLowerCase())).map(pool =>
-      <Link key={pool.id} className="underline" to={'/compute?pool=' + encodeURIComponent(pool.pool_id)}>{pool.pool_name} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
+      <Link key={pool.id} className="underline" to={'/compute?pool=' + encodeURIComponent(pool.pool_id)}>{humanizeDisplayPath(pool.pool_name)} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
     {accountMembers(account).filter(member => member.kind !== 'central').map(member => <label key={member.id} className="flex items-center justify-between gap-2">
       {humanizeDisplayPath(member.name)} · {t('w3b.compute.cap')}<InlineCap member={member} page={page} /></label>)}
     {error && <p role="alert">{error}</p>}

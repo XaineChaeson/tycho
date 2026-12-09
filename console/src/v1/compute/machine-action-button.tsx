@@ -40,7 +40,7 @@ export function MachineOutputNotice({ machine, onInspect, expanded, panelId }: {
   const copy = useComputeCopy();
   const capacity = machine.node.output?.capacity;
   const warning = (capacity?.issue || capacity?.available_runs === 0) ? <p role="status" className="col-span-full text-xs text-[var(--state-waiting)]">
-    {copy('capacity')} {capacity.issue && humanizeDisplayPath(capacity.issue)}
+    {copy('compute.workspace.capacity')} {capacity.issue && humanizeDisplayPath(capacity.issue)}
   </p> : null;
   if (count <= 0) return warning;
   const label = <><AlertTriangle className="size-3.5 text-[var(--state-waiting)]" aria-hidden="true" />
