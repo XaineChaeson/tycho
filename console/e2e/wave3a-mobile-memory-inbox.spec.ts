@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import type { ProjectKnowledgeAccess } from '../../shared/collaboration.ts';
+import './wiki-context-cases';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -49,11 +50,6 @@ test('mobile Wiki dedicates the reading surface to the page and keeps directory 
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: join(process.env.TYCHO_WAVE3A_SHOTS,'w3a-wiki-reader-390.png') });
     }
-    const budget = memory.getByRole('button',{name:/上下文预算/});
-    await budget.click();
-    await expect(page.getByRole('dialog').getByRole('button',{name:'Worker'})).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(budget).toBeFocused();
     // A short landscape window makes this real seeded directory overflow.
     await page.setViewportSize({width:390,height:230});
     await directory.click();

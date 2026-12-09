@@ -41,8 +41,8 @@ Each agent has Chat, Threads, Schedule, Files, Memory and Settings. The dispatch
 | When you need to… | What happens |
 | --- | --- |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. Set the model and effort per executor in **Settings → Executor defaults**. Managed, machine-local and pool logins inherit each tier unless you override it. |
-| Check project access | Open **Context** to see the project's effective Wiki, its skills and what one round would actually be handed: per-block bytes against the budget, a per-entry fitting report and the real injected text. Manage access on the global Wiki and Skills pages. |
-| Browse the Wiki | Open **Wiki** and expand a project by name to find pages by title. Page details show who maintains each page and where it applies. |
+| Inspect an agent’s context | Open the agent’s **Memory** tab and select its lead, a domain lead, or a Worker on a specific machine. Inspect resident Wiki text, on-demand entries, skill delivery and the assembled prompt. |
+| Change shared Wiki access | In **Wiki → Access**, select an agent and set read or write access in the directory tree. Check the page counts before saving. |
 | Choose how to dispatch tasks from a message | Open **Dispatch Intent** in the agent chat composer, choose a preset or preferred executor, then send. Ordinary tasks created for that batch use the choices recorded at send time. The executor preference applies within the eligible slot. |
 | Give a Worker context | In project chat, type `/` for skills or `@` for authorized Wiki pages, files, tasks, machines and pools. |
 | Reuse a Worker for recurring work | A lead can set `pin_thread: true` on `create_task` or `update_task`. The thread stays visible in recovery and `continue_task` can reuse its native session when available. |

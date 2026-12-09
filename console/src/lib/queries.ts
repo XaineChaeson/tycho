@@ -6,7 +6,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from './api.ts';
 import type { ComposerReferenceCatalogue } from '@shared/composer-references.ts';
-import type { ContextPreview } from '@shared/collaboration.ts';
+import type { AssembledContext } from './context-preview';
 import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import type { AccountsAndMachines, Approval, ConfigProposalsPage, Conversation, DoctorCheck, HostUpdateStatus, ImGroupsPage, InboundPage, Overview, PendingJoin, Project, ProjectCollaborationPage, ProjectFileSummary, ProjectGroupsPage, ProjectLead, ProjectRootRuntime, ServiceState, SettingsPage, SkillSource, SkillsPage, Task, TaskPage, TriggersPage, WikiConsolePage } from './types.ts';
 
@@ -263,11 +263,8 @@ export const projectContextPreviewQuery = (
   }
   return {
     queryKey: [PAGE, 'project-context-preview', projectId, params.role, params.leadId ?? '', params.machineId ?? '', params.executor ?? ''],
-    queryFn: () => api<ContextPreview>(`/api/projects/${encodeURIComponent(projectId)}/context-preview?${search.toString()}`),
-    enabled:
-      params.role === 'router'
-      || (params.role === 'lead' && Boolean(params.leadId))
-      || (params.role === 'worker' && Boolean(params.machineId)),
+    queryFn: () => api<AssembledContext>(`/api/projects/${encodeURIComponent(projectId)}/context-preview?${search.toString()}`),
+    enabled: Boolean(projectId),
   };
 };
 

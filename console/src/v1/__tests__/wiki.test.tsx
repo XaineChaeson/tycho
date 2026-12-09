@@ -206,9 +206,9 @@ test('wiki docs folds deprecated pages at bottom, shows overdue/deprecated banne
   expect(wikiRoot.textContent).not.toContain('项目');
 });
 
-test('agent wiki room reads context-preview byte budget and prioritizes agent private room', async () => {
+test('agent wiki room prioritizes an authorized private room and edits its loaded revision', async () => {
   const filename = '01M8X2HPR83N9RZW8BZAJ74EZ6.md';
-  const { reads, user } = open(`#/v1/agents/${AGENT_ID}/wiki`, (call) => {
+  const { reads, user, calls } = open(`#/v1/agents/${AGENT_ID}/wiki?vault=${VAULT_ID}&page=notes&commit=bbbbbbb`, (call) => {
     if (call.path === '/api/projects') {
       return {
         projects: [{
@@ -227,6 +227,7 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
     }
     if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [{ id: AGENT_ID, name: '研发助手' }] };
     if (call.path === `/api/wiki/vaults/${VAULT_ID}/pages`) {
+      if (call.method === 'POST') return {commit:'cdf1234567'};
       return {
         pages: [
           ...pagesFixture, { ...pagesFixture[0], title: '他人私有笔记', path: 'projects/other/secret.md' },
@@ -248,7 +249,7 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
         path: `projects/${AGENT_ID}/${filename}`,
         title: '私有房间备忘',
         body: '# 私有房间备忘\n\n仅此智能体可写。',
-        backlinks: [],
+        raw_frontmatter:'id: custom-page\n', backlinks: [],
         vault_name: '团队记忆库',
       };
     }
@@ -275,25 +276,14 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
         local_skills: [],
       };
     }
-    if (call.path.startsWith(`/api/projects/${AGENT_ID}/context-preview`)) {
-      return {
-        role: 'router',
-        project_id: AGENT_ID,
-        lead_id: null,
-        machine_id: null,
-        limit_bytes: 32768,
-        limit_label: 'router.materialKb',
-        blocks: [{ id: 'wiki_resident', label: '常驻知识', bytes: 4096, tokens: 1366 }],
-        total: { bytes: 4096, tokens: 1366, over_limit: false },
-        diagnostics: [{entries:[{id:'fit-1',kind:'page',title:'发布核验清单',effective_mode:'dropped',reason:'超过本轮材料预算'}]}],
-        native_sync: [],
-        text: '',
-      };
-    }
     return undefined;
   });
 
   await screen.findByRole('heading', {name: '私有房间备忘'});
+  expect(screen.queryByRole('button', {name:'编辑私有页'})).toBeNull();
+  const current = screen.getByRole('link', {name:'打开当前授权版本'});
+  expect(current.getAttribute('href')).not.toContain('commit=');
+  await user.click(current);
   for (const name of ['变更审计','访问与授权','巡检与远端']) expect(screen.queryByRole('tab', {name})).toBeNull();
   expect(screen.getByRole('link', {name:/到全局记忆库维护/})).toHaveAttribute('href', '#/wiki');
   expect(document.body.textContent).not.toContain(filename);
@@ -303,18 +293,16 @@ test('agent wiki room reads context-preview byte budget and prioritizes agent pr
   await waitFor(() => expect(reads.some(p => p.startsWith('/api/wiki/search?') && p.includes('project_id=' + AGENT_ID))).toBe(true));
   expect(reads.some(p => p.endsWith('/pages'))).toBe(false);
   expect(reads.some(p => p.includes('/page?') && p.includes('project_id=' + AGENT_ID))).toBe(true);
-  expect(await screen.findByText(/4\.0 KiB \/ 32\.0 KiB/)).toBeInTheDocument();
-  expect(screen.getByText('私有房间可写')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', {name:'分管'}));
-  await user.selectOptions(screen.getByRole('combobox', {name:'分管'}), 'lead-2');
-  await waitFor(() => expect(reads.some(p => p.includes('role=lead&lead_id=lead-2'))).toBe(true));
-  await user.click(screen.getByRole('button', {name:'Worker'}));
-  await user.selectOptions(screen.getByRole('combobox', {name:'目标机器'}), 'm2');
-  await waitFor(() => expect(reads.some(p => p.includes('role=worker&machine_id=m2'))).toBe(true));
-  await user.click(screen.getByRole('button', {name:'展开拟合明细'}));
-  expect(await screen.findByText('超过本轮材料预算')).toBeInTheDocument();
-  expect(screen.getByText('已丢弃')).toBeInTheDocument();
-  expect(reads.some((r) => r.startsWith(`/api/projects/${AGENT_ID}/context-preview`))).toBe(true);
+  await user.click(screen.getByRole('button', {name:'编辑私有页'}));
+  const editor = await screen.findByRole('textbox', {name:'页面正文'});
+  expect(editor).toHaveValue('# 私有房间备忘\n\n仅此智能体可写。');
+  await user.clear(editor);
+  await user.type(editor, '更新交接时间');
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', {name:'保存'}));
+  await waitFor(() => expect(calls.find(c => c.method === 'POST' && c.path.endsWith('/pages'))?.body).toEqual({
+    project_id:AGENT_ID, path:`projects/${AGENT_ID}/${filename}`, new_content:'---\nid: custom-page\n---\n更新交接时间',
+    base_commit:pagesFixture[0]!.commit_sha, base_content_sha256:'sha1', base_mutation_version:2,
+  }));
 });
 
 test('pinned paths and outgoing links resolve against the historical commit after HEAD replaced or removed the pages', async () => {
@@ -351,7 +339,7 @@ test('a pinned citation reads the requested revision even when the current index
   expect(reads).toContain('/api/wiki/vaults/' + VAULT_ID + '/page?page_id=retired-page&commit=abcdef0');
 });
 
-test('switching the recipient of a grant reloads its saved prefixes and drops unsaved edits', async () => {
+test('each recipient keeps a separate draft when switching agents or editing the vault default', async () => {
   const roomId = '01M8X2HPR83N9RZW8BZAJ74EZ6';
   const agents = [{ id: AGENT_ID, name: '研发助手' }, { id: 'second', name: '审阅助手' }, { id: roomId, name: '值班智能体' }];
   const template = baseVault();
@@ -362,20 +350,20 @@ test('switching the recipient of a grant reloads its saved prefixes and drops un
     if (call.path.endsWith('/pages')) return { pages: pagesFixture };
     return undefined;
   });
-  const select = await screen.findByRole('combobox', { name: '智能体' });
-  const prefixes = () => screen.getByLabelText('可读共享前缀');
+  const editor = await screen.findByRole('region', {name:'共享目录授权'});
+  await user.click(within(editor).getByText('高级选项'));
+  const prefixes = () => within(editor).getByLabelText('可读共享前缀');
   expect(prefixes()).toHaveValue('env/');
   expect(document.querySelector('[data-slot="v1-wiki-access"]')).not.toHaveTextContent(roomId);
   await user.clear(prefixes());
   await user.type(prefixes(), 'unsubmitted/');
   await user.click(screen.getByRole('radio',{name:'全部智能体默认只读共享区'}));
-  const policy = screen.getByLabelText('默认共享可读前缀');
-  await user.type(policy, 'draft/');
-  await user.selectOptions(select, 'second');
-  expect(screen.getByLabelText('默认共享可读前缀')).toHaveValue('draft/');
-  expect(prefixes()).toHaveValue('');
-  await user.selectOptions(screen.getByRole('combobox', { name: '智能体' }), AGENT_ID);
-  expect(prefixes()).toHaveValue('env/');
+  await user.click(screen.getByRole('button', {name: /^审阅助手/}));
+  expect(screen.getByRole('radio', {name:'全部智能体默认只读共享区'})).toBeChecked();
+  await user.click(screen.getByRole('button', {name: /^研发助手/}));
+  const restored = screen.getByRole('region', {name:'共享目录授权'});
+  await user.click(within(restored).getByText('高级选项'));
+  expect(within(restored).getByLabelText('可读共享前缀')).toHaveValue('unsubmitted/');
 });
 
 test('audit read failures stay unknown until retry establishes the historical page contents', async () => {

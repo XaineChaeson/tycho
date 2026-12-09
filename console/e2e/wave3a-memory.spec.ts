@@ -37,14 +37,7 @@ test('agent memory, global library and synced skill retain their own scopes', as
     await expect(memory.getByRole('heading', { name: note.title })).toBeVisible();
     await expect(memory).not.toContainText('01M8X2HPR83N9RZW8BZAJ74EZ6.md');
     await expect(memory).not.toContainText('别处的私人笔记');
-    await expect(memory.getByRole('tab')).toHaveCount(0);
-    await memory.getByRole('button', { name: 'Worker' }).click();
-    const machine = access.machines[1]!;
-    await Promise.all([
-      page.waitForResponse(r => r.url().includes('role=worker&machine_id=' + encodeURIComponent(machine.id)) && r.ok()),
-      memory.getByRole('combobox', { name: '目标机器' }).selectOption(machine.id),
-    ]);
-    await expect(memory).toContainText(/tokens/);
+    await expect(memory.getByRole('tab', { name: '私有记忆页' })).toHaveAttribute('aria-selected', 'true');
     await page.evaluate(() => document.fonts.ready);
     if (output) await page.screenshot({ path: join(output, 'w3a-agent-memory-clean-1440.png') });
 

@@ -101,21 +101,6 @@ export function groupWikiPages(
     });
 }
 
-export function parsePrefixInput(raw: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of raw.split(/[\n,]+/)) {
-    const trimmed = part.trim().replace(/^\/+/, '');
-    if (!trimmed) continue;
-    const normalized = trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      out.push(normalized);
-    }
-  }
-  return out;
-}
-
 export function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
