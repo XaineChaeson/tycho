@@ -1,4 +1,4 @@
-﻿import { MessageCircleQuestion, Quote, X } from 'lucide-react';
+import { MessageCircleQuestion, Quote, X } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { trimQuoteExcerpt, type QuoteSourceKey } from '@/lib/quotes';
