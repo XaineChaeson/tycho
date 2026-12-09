@@ -262,13 +262,17 @@ export function ConversationImage({ src, alt, fileName, ariaLabel, imageClass, p
   if (failure) return <FilePlaceholder name={fileName || alt} expired={failure === 'expired'} />;
   return (
     <>
-      <span className="group/image relative inline-flex max-w-full flex-col items-start">
-      <button type="button" aria-label={ariaLabel} onClick={event => { if (onPreview) onPreview(event.currentTarget); else { event.currentTarget.focus(); setOpen(true); } }}
-        className="inline-block cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        <img src={src} alt={alt ?? ''} onError={onError} className={imageClass} />
-      </button>
-      {caption && <span className="max-w-44 truncate py-0.5 text-xs text-muted-foreground">{caption}</span>}
-      {target && <FileReferenceAction image source={source} overlay />}
+      <span className="group/image relative inline-flex min-w-0 max-w-full flex-col items-start [[data-slot=v1-msg-owner]_&]:items-end">
+        <button type="button" aria-label={ariaLabel} onClick={event => { if (onPreview) onPreview(event.currentTarget); else { event.currentTarget.focus(); setOpen(true); } }}
+          className="inline-block max-w-full cursor-zoom-in rounded-lg border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <img src={src} alt={alt ?? ''} onError={onError} className={imageClass} />
+        </button>
+        {caption ? (
+          <span className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground pointer-coarse:[&_button]:min-h-hit pointer-coarse:[&_button]:min-w-hit">
+            <span className="min-w-0 wrap-anywhere">{caption}</span>
+            {target && <FileReferenceAction image source={source} />}
+          </span>
+        ) : target && <FileReferenceAction image source={source} overlay />}
       </span>
       <ImageLightbox src={src} alt={alt} open={open} onOpenChange={setOpen} onImageError={onError}
         status={<FileReferenceAction image source={source} />} />

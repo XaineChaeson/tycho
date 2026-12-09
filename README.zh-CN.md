@@ -33,6 +33,7 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 | 选择预算 | 任务默认 `standard`，例行工作可选 `light`。 |
 | 核实验收 | 跨执行器独立复核默认关闭。需要独立结论时，为对应修订或产物开启复核。 |
 | 回读已验证的经验 | 在「记忆」查看接收者的启动上下文，或沿引用读 Git Wiki 的对应修订。 |
+| 追问回复中的一段话 | 在对话中选中那段文字。点选区旁的「引用」即可带入草稿，点「临时追问」可单独提问。 |
 
 ## 使用文档
 

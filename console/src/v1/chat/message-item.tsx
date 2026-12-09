@@ -90,10 +90,21 @@ function MessageStamp({ at }: { at?: string }) {
     <time
       dateTime={at}
       title={fullTime(at)}
-      className="text-[11px] text-[var(--fg-faint)] tabular-nums opacity-0 transition-opacity duration-[75ms] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100"
+      className="text-[11px] text-[var(--fg-faint)] tabular-nums opacity-0 transition-opacity duration-[75ms] group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100 group-focus-within/msg:opacity-100"
     >
       {formatTime(at)}
     </time>
+  );
+}
+
+function QuoteMessage({ onClick }: { onClick: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button type="button" onClick={onClick}
+      className="inline-flex min-h-hit-sm cursor-pointer items-center gap-1 self-start rounded-[var(--radius-v1-xs)] px-1.5 text-[11px] text-[var(--fg-tertiary)] opacity-0 transition-opacity duration-[75ms] group-hover/msg:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] focus-visible:opacity-100 pointer-coarse:min-h-hit pointer-coarse:min-w-hit [@media(hover:none)]:opacity-100">
+      <Quote className="size-3" aria-hidden="true" />
+      {t('quote.action')}
+    </button>
   );
 }
 
@@ -197,7 +208,7 @@ function ReplyAttachmentsBlock({
         <div className="flex flex-wrap gap-2">
           {images.map((file) => (
             <ChatAttachment key={file.id} projectId={agentId} file={file}
-              imageClass="h-28 max-w-[220px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
+              imageClass="h-28 max-w-[220px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-contain"
             />
           ))}
         </div>
@@ -309,7 +320,7 @@ export function V1MessageItem({
                     <EmbeddedArtifactCard key={file.id} agentId={agentId} file={file} />
                   ) : imageThumbnail(file) ? (
                     <ChatAttachment key={file.id} projectId={agentId} file={file}
-                      imageClass="h-16 max-w-[160px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-cover"
+                      imageClass="h-16 max-w-[160px] rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] object-contain"
                     />
                   ) : (
                     <ChatAttachment key={file.id} projectId={agentId} file={file} />
@@ -333,14 +344,7 @@ export function V1MessageItem({
 
           <div className="flex items-center gap-2">
             {onQuote && item.text.trim() ? (
-              <button
-                type="button"
-                onClick={() => onQuote({ source: t('v1.chat.speakerOwner'), sourceKey: 'owner', excerpt: item.text })}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1 text-[11px] text-[var(--fg-faint)] opacity-0 transition-opacity duration-[75ms] group-hover/msg:opacity-100 hover:text-[var(--fg-primary)] focus-visible:opacity-100"
-              >
-                <Quote className="size-3" aria-hidden="true" />
-                <span>{t('quote.action')}</span>
-              </button>
+              <QuoteMessage onClick={() => onQuote({ source: t('v1.chat.speakerOwner'), sourceKey: 'owner', excerpt: item.text })} />
             ) : null}
             <MessageStamp at={item.at} />
           </div>
@@ -366,7 +370,7 @@ export function V1MessageItem({
               data-message-id={item.id}
               data-quote-source={speakerName}
               data-quote-source-key="router"
-              className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"
+              className="min-w-0 max-w-full text-[14px] leading-[1.7] text-[var(--fg-primary)] wrap-anywhere [&_p]:max-w-[760px] [&_ul]:max-w-[760px] [&_ol]:max-w-[760px]"
             >
               <Markdown text={item.text} projectId={agentId} files={item.attachments} />
             </div>
@@ -387,16 +391,7 @@ export function V1MessageItem({
           ) : null}
 
           {onQuote && item.text.trim() ? (
-            <div className="flex items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/msg:opacity-100 focus-within:opacity-100">
-              <button
-                type="button"
-                onClick={() => onQuote({ source: speakerName, sourceKey: 'router', excerpt: item.text })}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 py-0.5 text-[11px] text-[var(--fg-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-              >
-                <Quote className="size-3" aria-hidden="true" />
-                <span>{t('quote.action')}</span>
-              </button>
-            </div>
+            <QuoteMessage onClick={() => onQuote({ source: speakerName, sourceKey: 'router', excerpt: item.text })} />
           ) : null}
         </article>
       );

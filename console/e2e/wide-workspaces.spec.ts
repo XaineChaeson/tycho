@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { denseWorkspaceGates } from './dense-workspace-gates';
 import type { ProjectKnowledgeAccess } from '../../shared/collaboration.ts';
 
 test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+test.describe('密集工作区', denseWorkspaceGates);
 const slot = (name: string) => `[data-slot="${name}"]`;
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -40,7 +42,7 @@ async function checkSkills(page: Page, width: number) {
   await expect(detail.getByRole('switch', {name:'参与 Tycho 派发注入'})).toBeVisible();
   await expect(detail.getByText('先核对工作线，再登记接班回执。')).toBeVisible();
   await captureSkillsView(page, width, 'directory', detail);
-  await page.getByRole('link', {name:'Git 技能源',exact:true}).click();
+  await page.getByRole('tab', {name:'Git 技能源',exact:true}).click();
   const source = page.getByRole('listitem', {name:'交付与值班手册'});
   await expect(source.getByRole('link', {name:'handover'})).toBeVisible();
   await expect(source.getByRole('button', {name:'立即同步'})).toBeEnabled();

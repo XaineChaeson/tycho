@@ -1,4 +1,4 @@
-// A direct skill link must open its binding editor, and source failures must remain visible.
+// A direct skill link must survive tab switches, and source failures must remain visible.
 import { screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import type { SkillSource } from '@/lib/types';
@@ -48,8 +48,16 @@ test('opens the named skill and shows the Git sources available to maintain it',
   await waitFor(() => expect(calls).toContainEqual({method:'PUT',path:'/api/skills/registry/reading',body:{
     enabled:false, loading:'resident', project_ids:['agent-1'], machine_ids:['m1'],
   }}));
-  await user.click(screen.getByRole('link', {name:'Git 技能源'}));
+  expect(screen.getByRole('heading', {level:1, name:'技能目录'})).toBeVisible();
+  const tabs = screen.getByRole('tablist', {name:'技能目录'});
+  const historyLength = window.history.length;
+  await user.click(within(tabs).getByRole('tab', {name:'Git 技能源'}));
   expect(await screen.findByRole('button', {name:/添加.*源/})).toBeInTheDocument();
+  expect(window.location.hash).toContain('skill=reading');
+  await user.keyboard('{Home}');
+  expect(await within(tabs).findByRole('tab', {name:'技能与范围', selected:true})).toHaveFocus();
+  expect(await within(screen.getByRole('tabpanel')).findByText('reading instructions')).toBeVisible();
+  expect(window.history.length).toBe(historyLength);
 });
 
 const AT = '2026-12-01T08:00:00Z';

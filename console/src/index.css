@@ -353,10 +353,15 @@
 
   /* Markdown prose rendered by `components/markdown.tsx` (replies, docs, reports, inspector). */
   .prose {
+    min-width: 0;
     overflow-wrap: anywhere;
     font-size: 13.5px;
     line-height: 1.65;
     color: var(--fg-primary);
+  }
+
+  .prose > * {
+    min-width: 0;
   }
 
   .prose p,
@@ -437,13 +442,15 @@
     max-width: 100%;
     margin: 0 0 10px;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     border-top: 1px solid var(--border-subtle);
     border-bottom: 1px solid var(--border-subtle);
     background: transparent;
   }
 
   .prose-table table {
-    width: 100%;
+    min-width: 100%;
+    width: max-content;
     border-collapse: collapse;
     font-size: 13px;
     line-height: 20px;
@@ -451,12 +458,13 @@
 
   .prose-table th,
   .prose-table td {
-    padding: 6px 11px;
+    padding: 6px var(--table-cell-px);
     border-bottom: 1px solid var(--border-subtle);
     text-align: left;
     vertical-align: top;
     overflow-wrap: normal;
     min-width: 5em;
+    max-width: min(40ch, 80vw);
   }
 
   .prose-table tr:last-child td {
@@ -473,13 +481,8 @@
     text-wrap: balance;
   }
 
-  .prose-table td code {
-    overflow-wrap: break-word;
-    word-break: normal;
-  }
-
-  .prose-table td:first-child code {
-    white-space: nowrap;
+  .prose-table td {
+    overflow-wrap: anywhere;
   }
 
   .prose code {
@@ -499,6 +502,7 @@
     border-radius: var(--radius-v1-md);
     background: var(--surface-subtle);
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     font-size: 12px;
     line-height: 1.65;
   }

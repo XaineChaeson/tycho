@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Menu } from 'lucide-react';
+import { Tabs } from 'radix-ui';
 import { useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, projectsQuery, skillsQuery, SKILLS } from '@/lib/queries';
 import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
-import { KnowledgeNav } from './knowledge-nav.tsx';
 import { SkillDirectoryPanel } from './skill-directory-panel.tsx';
 import { SkillSourcesPanel } from './skill-sources-panel.tsx';
 
@@ -30,21 +30,32 @@ function SkillDirectory({ slug }: {slug: string | null}) {
 export function V1SkillsPage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
-  const [params] = useSearchParams();
-  const sources = params.get('tab') === 'sources';
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-primary)]">
-    <header className="flex h-12 flex-none items-center gap-3 border-b border-[var(--border-subtle)] px-4">
-      <button type="button" onClick={mobileNav.openDrawer} aria-label={t('v1.shell.openNav')} className="shell:hidden"><Menu className="size-4" /></button>
-        <MobileQuotaButton />
-      <h1 className="text-sm font-semibold">{t('v1b3.wiki.title')}</h1>
-      <KnowledgeNav />
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'sources' ? 'sources' : 'directory';
+  function selectTab(value: string) {
+    const next = new URLSearchParams(params);
+    if (value === 'sources') next.set('tab', value);
+    else next.delete('tab');
+    setParams(next, { replace: true });
+  }
+  return <Tabs.Root value={tab} onValueChange={selectTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
+    <header className="flex h-12 min-w-0 flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-3 shell:gap-4 shell:px-4">
+      <button type="button" onClick={mobileNav.openDrawer} aria-label={t('v1.shell.openNav')} className="inline-flex size-8 flex-none items-center justify-center rounded hover:bg-hover shell:hidden"><Menu className="size-4" aria-hidden="true" /></button>
+      <MobileQuotaButton />
+      <h1 className="flex-none text-sm font-semibold">{t('know.memory.skills')}</h1>
+      <Tabs.List aria-label={t('know.memory.skills')} className="flex h-full min-w-0 items-stretch gap-1 overflow-x-auto [scrollbar-width:none]">
+        {([['directory', 'know.memory.bindings'], ['sources', 'know.memory.sources']] as const).map(([id, label]) =>
+          <Tabs.Trigger key={id} value={id}
+            className="flex-none cursor-pointer border-b-2 border-transparent px-2 text-xs whitespace-nowrap text-muted-foreground hover:text-foreground data-[state=active]:border-[var(--accent)] data-[state=active]:font-medium data-[state=active]:text-foreground">
+            {t(label)}
+          </Tabs.Trigger>)}
+      </Tabs.List>
     </header>
-    <div className="flex h-10 flex-none items-stretch gap-4 border-b border-[var(--border-subtle)] px-4 text-xs">
-      {([['/skills', 'know.memory.bindings', !sources], ['/skills?tab=sources', 'know.memory.sources', sources]] as const).map(([to, label, active]) =>
-        <Link key={to} to={to} aria-current={active ? 'page' : undefined} className="inline-flex items-center hover:underline aria-[current=page]:border-b-2">{t(label)}</Link>)}
-    </div>
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      {sources ? <div className="p-4"><SkillSourcesPanel /></div> : <SkillDirectory slug={params.get('skill')?.replace(/^host:/, '') ?? null} />}
-    </div>
-  </div>;
+    <Tabs.Content value="directory" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip data-[state=inactive]:hidden">
+      <SkillDirectory slug={params.get('skill')?.replace(/^host:/, '') ?? null} />
+    </Tabs.Content>
+    <Tabs.Content value="sources" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 [scrollbar-gutter:stable]">
+      <SkillSourcesPanel />
+    </Tabs.Content>
+  </Tabs.Root>;
 }

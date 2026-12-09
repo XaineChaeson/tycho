@@ -44,18 +44,19 @@ export function RouterActivity({ messageId, steps, count, since, compact }: Prop
     </>
   );
   const row = 'flex min-w-0 items-center gap-2 text-left text-xs text-[var(--fg-secondary)]';
+  const action = 'min-h-hit-sm cursor-pointer rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] pointer-coarse:min-h-hit';
   return (
     <div data-slot="router-activity" className="min-w-0 max-w-full">
       {compact || total === 0 ? <div className={row}>{line}</div> : (
         <>
-          <button type="button" aria-expanded={open} className={row} onClick={() => setOpen(!open)}>
-            {line}<ChevronRight size={13} className={open ? 'rotate-90' : ''} />
+          <button type="button" aria-expanded={open} className={row + ' ' + action} onClick={() => setOpen(!open)}>
+            {line}<ChevronRight aria-hidden="true" size={14} className={open ? 'rotate-90' : ''} />
           </button>
           {open && <div className="mt-2">
             {trace.error && <p role="alert" className="text-xs">{trace.error.message}</p>}
             {trace.isPending && !tools.length && <p role="status">{t('proj.traj.loading')}</p>}
             <SiteRows site={expandedSite} id={messageId} />
-            {trace.hasNextPage && <button type="button" disabled={trace.isFetchingNextPage} onClick={() => void trace.fetchNextPage()} className="text-xs underline">{t('proj.traj.moreCalls')}</button>}
+            {trace.hasNextPage && <button type="button" disabled={trace.isFetchingNextPage} onClick={() => void trace.fetchNextPage()} className={action + ' px-1 text-xs underline'}>{t('proj.traj.moreCalls')}</button>}
           </div>}
         </>
       )}

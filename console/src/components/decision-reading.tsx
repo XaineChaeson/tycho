@@ -81,47 +81,14 @@ export function presentQuestion(question: Question): PresentedQuestion {
   };
 }
 
-function shouldCollapseDetail(detail: string): boolean {
-  return detail.length > 900 || detail.split('\n').length > 16;
-}
-
-function QuestionDetail({ detail, projectId }: { detail: string; projectId?: string }) {
-  const { t } = useI18n();
-  const collapsible = shouldCollapseDetail(detail);
-  const [expanded, setExpanded] = useState(false);
-
-  return (
-    <div className="mt-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-sm text-foreground">
-      <div className={cn('relative', collapsible && !expanded && 'max-h-72 overflow-hidden')}>
-        <Markdown
-          text={detail}
-          projectId={projectId}
-          className="text-sm leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_li]:my-1 [&_ol]:my-1.5 [&_ol]:pl-5 [&_p]:my-1.5 [&_ul]:my-1 [&_ul]:pl-5"
-        />
-        {collapsible && !expanded ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-muted/95 to-transparent" aria-hidden="true" />
-        ) : null}
-      </div>
-      {collapsible ? (
-        <button
-          type="button"
-          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <ChevronUp className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
-          {expanded ? t('tsk.approval.collapseDetail') : t('tsk.approval.expandAll')}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
 export function DecisionQuestion({ question, projectId }: { question: Question; projectId?: string }) {
   const presented = presentQuestion(question);
   return <div>
     <Markdown text={presented.title} projectId={projectId} className="font-semibold leading-snug" />
-    {presented.detail && <QuestionDetail detail={presented.detail} projectId={projectId} />}
+    {presented.detail && <div className="mt-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-sm text-foreground">
+      <DecisionPreview key={presented.detail} text={presented.detail} projectId={projectId}
+        expandLabel="tsk.approval.expandAll" collapseLabel="tsk.approval.collapseDetail" />
+    </div>}
     {presented.hint && <Markdown text={presented.hint} projectId={projectId} className="mt-1.5 text-xs text-muted-foreground" />}
   </div>;
 }
@@ -142,10 +109,12 @@ const PREVIEW_LINES = 6;
 
 export function DecisionConclusion({ answer, projectId }: { answer: unknown; projectId?: string }) {
   const text = answerDisplayText(answer);
-  return <ConclusionPreview key={text} text={text} projectId={projectId} />;
+  return <DecisionPreview key={text} text={text} projectId={projectId} expandLabel="tsk.approval.expandConclusion" collapseLabel="common.collapse" />;
 }
 
-function ConclusionPreview({ text, projectId }: { text: string; projectId?: string }) {
+function DecisionPreview({ text, projectId, expandLabel, collapseLabel }: {
+  text: string; projectId?: string; expandLabel: MessageKey; collapseLabel: MessageKey;
+}) {
   const { t } = useI18n();
   const bodyId = useId();
   const body = useRef<HTMLDivElement>(null);
@@ -178,7 +147,7 @@ function ConclusionPreview({ text, projectId }: { text: string; projectId?: stri
       className="mt-1 inline-flex min-h-hit cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
       onClick={() => setExpanded(!expanded)}>
       {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-      {t(expanded ? 'common.collapse' : 'tsk.approval.expandConclusion')}
+      {t(expanded ? collapseLabel : expandLabel)}
     </button>}
   </div>;
 }

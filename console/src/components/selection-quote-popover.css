@@ -1,58 +1,62 @@
 .selection-toolbar {
+  position: fixed;
+  z-index: 50;
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 4px;
-  margin-bottom: 6px;
-  padding: 5px 6px 5px 12px;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-v1-md);
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--pop-pad));
+  min-height: var(--pop-h);
+  gap: var(--pop-gap);
+  padding: calc(var(--pop-pad) - var(--pop-sep)) var(--pop-pad);
+  border: var(--pop-sep) solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  box-shadow: var(--pop-shadow);
   background: var(--surface-elevated);
   color: var(--fg-secondary);
+  font-size: var(--pop-font);
+  font-weight: 500;
+  user-select: none;
 }
 
 .selection-toolbar button {
+  position: relative;
   display: inline-flex;
-  flex: none;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  min-width: 36px;
-  min-height: 40px;
-  border-radius: var(--radius-v1-sm);
+  gap: var(--pop-pad);
+  min-height: var(--pop-btn-h);
+  padding-inline: var(--pop-btn-pad-x);
+  border-radius: var(--pop-btn-radius);
   cursor: pointer;
   touch-action: manipulation;
-  font-size: 12px;
-  font-weight: 500;
 }
-.selection-toolbar button:hover { background: var(--bg-hover); }
-.selection-toolbar .selection-apply {
-  padding-inline: 11px;
-  background: var(--cta-bg);
-  color: var(--cta-fg);
+.selection-toolbar svg {
+  width: var(--pop-icon);
+  height: var(--pop-icon);
+  flex: none;
 }
-.selection-toolbar .selection-apply:hover { background: var(--cta-hover); }
-.selection-side-label { display: none; }
-
-@media (width >= 768px) and (pointer: fine) {
-  .selection-toolbar {
-    position: fixed;
-    z-index: 50;
-    transform: translateX(-50%);
-    margin: 0;
-    padding: 3px;
-    gap: 2px;
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-pop);
-  }
-  .selection-toolbar button { min-height: 30px; padding-inline: 8px; }
-  .selection-toolbar .selection-dismiss, .selection-preview { display: none; }
-  .selection-side-label { display: inline; }
+.selection-toolbar button:is(:hover, :focus-visible) { background: var(--bg-hover); }
+.selection-toolbar .selection-apply { color: var(--pop-emphasis-fg); }
+.selection-toolbar .selection-apply:is(:hover, :focus-visible) { background: var(--pop-emphasis-bg); }
+.selection-divider {
+  width: var(--pop-sep);
+  height: var(--pop-icon);
+  background: var(--border-section);
+}
+.selection-toolbar .selection-dismiss {
+  display: none;
+  padding-inline: var(--pop-btn-pad-x-icon);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .selection-toolbar {
-    transition: opacity 150ms ease-out, translate 150ms ease-out;
-    @starting-style { opacity: 0; translate: 0 4px; }
+@media (pointer: coarse) {
+  .selection-toolbar .selection-dismiss { display: inline-flex; }
+  .selection-toolbar button { min-width: var(--pop-tap); }
+  .selection-toolbar button::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: max(100%, var(--pop-tap));
+    transform: translateY(-50%);
   }
 }

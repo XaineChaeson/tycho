@@ -1,5 +1,6 @@
 import { MessageCircleQuestion, Quote, X } from 'lucide-react';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { useI18n } from '@/lib/i18n';
 import { trimQuoteExcerpt, type QuoteSourceKey } from '@/lib/quotes';
 import './selection-quote-popover.css';
@@ -12,8 +13,7 @@ export interface SelectedExcerpt {
 }
 
 interface SelectionAction {
-  top: number;
-  left: number;
+  rect: DOMRect;
   selection: SelectedExcerpt;
 }
 
@@ -35,11 +35,13 @@ function readSelection(root: HTMLElement | null): SelectionAction | null {
   if (!excerpt) return null;
   const rect = sel.getRangeAt(0).getBoundingClientRect();
   if (!rect.width && !rect.height) return null;
-  const viewport = body.closest('[data-scroll]')?.getBoundingClientRect();
-  if (rect.bottom < (viewport?.top ?? 0) || rect.top > (viewport?.bottom ?? window.innerHeight)) return null;
+  const scrollBox = body.closest('[data-scroll]')?.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const top = Math.max(scrollBox?.top ?? 0, viewport?.offsetTop ?? 0);
+  const bottom = Math.min(scrollBox?.bottom ?? Infinity, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight));
+  if (rect.bottom <= top || rect.top >= bottom) return null;
   return {
-    top: rect.top >= 52 ? rect.top - 44 : Math.min(rect.bottom + 6, window.innerHeight - 44),
-    left: Math.min(Math.max(105, rect.left + rect.width / 2), window.innerWidth - 105),
+    rect,
     selection: { messageId: body.dataset.messageId, source, sourceKey, excerpt },
   };
 }
@@ -51,63 +53,96 @@ export function SelectionQuotePopover({ rootRef, onQuote, onSideAsk }: {
 }) {
   const { t } = useI18n();
   const [action, setAction] = useState<SelectionAction | null>(null);
-  const cached = useRef<SelectedExcerpt | null>(null);
   const toolbar = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const capture = () => {
       const next = readSelection(rootRef.current);
       if (!next && toolbar.current?.contains(document.activeElement)) return;
-      cached.current = next?.selection ?? null;
       setAction(next);
     };
-    const hide = () => {
-      cached.current = null;
-      setAction(null);
-    };
+    const hide = () => setAction(null);
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') hide(); };
     const reposition = () => {
-      if (!toolbar.current || getComputedStyle(toolbar.current).position !== 'fixed') return;
+      if (!toolbar.current) return;
       capture();
     };
     document.addEventListener('selectionchange', capture);
     document.addEventListener('keydown', onKey);
     window.addEventListener('scroll', reposition, true);
     window.addEventListener('resize', reposition);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener('resize', reposition);
+    viewport?.addEventListener('scroll', reposition);
     return () => {
       document.removeEventListener('selectionchange', capture);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', reposition, true);
       window.removeEventListener('resize', reposition);
+      viewport?.removeEventListener('resize', reposition);
+      viewport?.removeEventListener('scroll', reposition);
     };
   }, [rootRef]);
 
+  useLayoutEffect(() => {
+    const bar = toolbar.current;
+    if (!bar || !action) return;
+    const place = () => {
+      const { rect } = action;
+      const viewport = window.visualViewport;
+      const x = viewport?.offsetLeft ?? 0;
+      const y = viewport?.offsetTop ?? 0;
+      const edge = Number.parseFloat(getComputedStyle(bar).paddingLeft) || 0;
+      const width = bar.offsetWidth;
+      const height = bar.offsetHeight;
+      const right = x + (viewport?.width ?? document.documentElement.clientWidth);
+      const bottom = y + (viewport?.height ?? window.innerHeight);
+      const above = rect.top - height - edge;
+      const top = above >= y + edge ? above : rect.bottom + edge;
+      bar.style.top = Math.max(y + edge, Math.min(top, bottom - height - edge)) + 'px';
+      bar.style.left = Math.max(x + edge, Math.min(rect.left + (rect.width - width) / 2, right - width - edge)) + 'px';
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [action]);
+
   if (!action) return null;
+  const selection = action.selection;
   function clear() {
-    cached.current = null;
     setAction(null);
     window.getSelection()?.removeAllRanges();
   }
 
-  return (
+  return createPortal(
     <div ref={toolbar} data-quote-popover role="toolbar" aria-label={t('quote.selection')}
-      className="selection-toolbar" style={{ top: action.top, left: action.left }}
-      onPointerDown={event => event.preventDefault()}>
-      <div className="selection-preview min-w-0 flex-1">
-        <span className="block text-xs font-medium text-[var(--fg-primary)]">{t('quote.selection')}</span>
-        <span className="block truncate text-xs text-[var(--fg-secondary)]">{action.selection.excerpt}</span>
-      </div>
-      {onQuote && <button type="button" className="selection-apply"
-        onClick={() => { if (cached.current && onQuote(cached.current)) clear(); }}>
-        <Quote size={14} aria-hidden="true" />{t('quote.action')}
-      </button>}
-      <button type="button" aria-label={t('sideAsk.action')} title={t('sideAsk.action')}
-        onClick={() => { if (cached.current) onSideAsk(cached.current); clear(); }}>
-        <MessageCircleQuestion size={15} aria-hidden="true" /><span className="selection-side-label">{t('sideAsk.action')}</span>
+      className="selection-toolbar"
+      onPointerDown={event => event.preventDefault()}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        const buttons = Array.from(event.currentTarget.querySelectorAll('button')).filter(button => button.offsetWidth);
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        if (index < 0) return;
+        event.preventDefault();
+        const step = event.key === 'ArrowRight' ? 1 : -1;
+        buttons[(index + step + buttons.length) % buttons.length]?.focus();
+      }}>
+      {onQuote && <>
+        <button type="button" className="selection-apply"
+          onClick={() => { if (onQuote(selection)) clear(); }}>
+          <Quote aria-hidden="true" />{t('quote.action')}
+        </button>
+        <span className="selection-divider" aria-hidden="true" />
+      </>}
+      <button type="button" tabIndex={onQuote ? -1 : 0}
+        onClick={() => { onSideAsk(selection); clear(); }}>
+        <MessageCircleQuestion aria-hidden="true" />{t('sideAsk.action')}
       </button>
-      <button type="button" className="selection-dismiss" aria-label={t('common.close')} onClick={clear}>
-        <X size={16} aria-hidden="true" />
+      <button type="button" tabIndex={-1} className="selection-dismiss" aria-label={t('common.close')} onClick={clear}>
+        <X aria-hidden="true" />
       </button>
-    </div>
+    </div>,
+    document.body,
   );
 }

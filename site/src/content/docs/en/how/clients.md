@@ -15,7 +15,13 @@ Open the v1.3.0 release assets, select the Windows, macOS or Linux installer for
 
 ## Read and quote a live reply
 
-Open the HTTPS console and approve this browser. On iOS use Safari’s Share → Add to Home Screen. On Android use the browser’s install action. Scroll up while text arrives to keep reading history. Select a passage, then use the quote control above the composer. Enter inserts a newline; tap Send to submit.
+Open the HTTPS console and approve this browser. On iOS use Safari’s Share → Add to Home Screen. On Android use the browser’s install action.
+
+Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
+
+## Read a long skill
+
+Open **Skills** and select a skill. Scroll its text while keeping your place in the directory. Scroll sideways inside a wide table to see the remaining columns. If you switch to **Git sources** and back, the skill you selected stays open.
 
 <span id="step-files"></span>
 

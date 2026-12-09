@@ -433,7 +433,7 @@ export function V1Shell() {
           <span translate="no" className="text-[13.5px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)]">
             tycho
           </span>
-          <span
+          <span role="img"
             title={connected ? t('v1.shell.liveConnected') : t('v1.shell.liveReconnecting')}
             aria-label={connected ? t('v1.shell.liveConnected') : t('v1.shell.liveReconnecting')}
             className="inline-flex items-center gap-1 text-[10.5px] leading-none text-[var(--fg-tertiary)]"

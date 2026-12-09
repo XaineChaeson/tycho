@@ -227,7 +227,6 @@ export function QuotaSlotHeatmap({
             type="button"
             onClick={() => setTier((prev) => (prev === 'standard' ? 'light' : 'standard'))}
             title={t('v1.dispatch.tierSwitchAria')}
-            aria-label={t('v1.dispatch.tierSwitchAria')}
             className="inline-flex h-5 flex-none cursor-pointer items-center rounded-[var(--radius-v1-xs)] px-1.5 font-mono text-[11px] font-medium text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
             {tier === 'standard' ? t('v1.dispatch.tierStandard') : t('v1.dispatch.tierLight')}

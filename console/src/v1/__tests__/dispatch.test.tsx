@@ -119,6 +119,10 @@ test('quota matrix starts collapsed as a single-row ribbon, inspector starts clo
   // Quota slot matrix starts collapsed (`data-open="false"`), showing inline unlimited summary.
   const quotaSection = document.querySelector('[data-slot="v1-quota-heatmap"]');
   expect(quotaSection).toHaveAttribute('data-open', 'false');
+  const tierButton = within(quotaSection as HTMLElement).getByRole('button', { name: '标准档' });
+  await user.click(tierButton);
+  expect(tierButton).toHaveAccessibleName('轻量档');
+  await user.click(tierButton);
   expect(document.querySelector('[data-slot="v1-quota-matrix"]')).toBeNull();
   expect(await screen.findByText('无限')).toBeInTheDocument();
 

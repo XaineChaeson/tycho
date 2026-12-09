@@ -1,5 +1,5 @@
 // Enter must preserve touch drafts and submit desktop messages without losing line breaks.
-// Touch selection can change without a pointerup. Its action must stay at the composer
+// Touch selection can change without a pointerup. Its actions must stay near the excerpt
 // and preserve the selected excerpt through a tap, draft recovery, and submission.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -55,7 +55,7 @@ test.afterAll(async () => {
   }
 });
 
-test('touch selection docks above the input, restores the quote and draft, and sends them together', async () => {
+test('touch selection floats beside its excerpt, restores the quote and draft, and sends them together', async () => {
   const page = await browser.newPage({ baseURL: stage.url, storageState, viewport: { width: 390, height: 844 },
     isMobile: true, hasTouch: true, colorScheme: 'light', reducedMotion: 'reduce' });
   await page.goto('/#/agents/' + stage.wave2.chatId + '/chat');
@@ -71,16 +71,18 @@ test('touch selection docks above the input, restores the quote and draft, and s
   // actual selection without firing any synthetic mouse or selection events.
   await selectExcerpt(message, '复核线程');
   const bar = page.getByRole('toolbar', { name: '引用所选片段' });
-  await expect(bar).toContainText('复核线程');
+  await expect(bar).toBeVisible();
   // Updating the range like a native selection handle must not need another tap.
   await selectExcerpt(message, excerpt);
-  await expect(bar).toContainText(excerpt);
-  const selectionBottom = await page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().bottom);
-  const barBox = (await bar.boundingBox())!;
-  const inputBox = (await composer.locator('[data-slot="v1-composer-surface"]').boundingBox())!;
-  expect(barBox.y).toBeGreaterThanOrEqual(selectionBottom);
-  expect(inputBox.y - barBox.y - barBox.height).toBeGreaterThanOrEqual(-1);
-  expect(inputBox.y - barBox.y - barBox.height).toBeLessThanOrEqual(12);
+  await expect(bar).toHaveCSS('position', 'fixed');
+  await expect.poll(async () => {
+    const gap = await bar.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const selected = getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return Math.max(selected.top - rect.bottom, rect.top - selected.bottom);
+    });
+    return gap >= 0 && gap <= 16;
+  }).toBe(true);
   const shots = process.env.TYCHO_V121_SHOTS;
   if (shots) await page.screenshot({ path: join(shots, 'v121-06-mobile-quote-390.png'), animations: 'disabled' });
   await bar.getByRole('button', { name: '引用', exact: true }).tap();
