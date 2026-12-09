@@ -714,6 +714,7 @@ export interface ServiceState {
 }
 
 export interface OutboxFailure {
+  channel_disabled?: 0 | 1;
   task_state?: string | null;
   project_id?: string | null;
   id: string;

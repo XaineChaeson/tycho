@@ -74,7 +74,7 @@ export function projectInbox(data: InboxSources, marks: Marks, now: number) {
     const taskId = parseOutboxPayload(failure, '').taskId;
     const task = taskId ? tasks.get(taskId) : null;
     const taskState = task?.state ?? failure.task_state;
-    const pending = active.has(failure.id) && !(taskState && isTerminalTaskState(taskState));
+    const pending = active.has(failure.id) && !failure.channel_disabled && !(taskState && isTerminalTaskState(taskState));
     add({ kind: 'outbox', id: failure.id, failure }, pending ? 'pending' : 'history', failure.project_id ?? task?.project_id,
       failure.first_failed_at ?? failure.created_at);
   }

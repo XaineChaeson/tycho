@@ -21,12 +21,14 @@ test('an answer stops blocking immediately and leaves spot checks exactly 72 hou
 test('history distinguishes confirmed, retried and never-failed notifications', t => {
   const f = fixture(t);
   const add = () => f.ledger.outbox.enqueue('wecom', 'note', {});
-  const confirmed = add(), retried = add(), ordinary = add();
+  const confirmed = add(), retried = add(), ordinary = add(), disabled = add();
+  f.force("UPDATE outbox SET state = 'given_up', error = '通道未启用' WHERE id = ?", disabled.id);
   for (const row of [confirmed, retried]) f.force("UPDATE outbox SET state = 'given_up', first_failed_at = created_at, error = 'offline' WHERE id = ?", row.id);
   f.ledger.outbox.confirmReceivedBatch([confirmed.id], { actor: 'console' });
   f.ledger.outbox.retry(retried.id, { actor: 'console' });
   f.ledger.outbox.markSent(retried.id);
   f.ledger.outbox.markSent(ordinary.id);
+  assert.equal(f.ledger.outbox.listInboxFailures(false).find(row => row.id === disabled.id)?.channel_disabled, 1);
   assert.deepEqual(new Set(f.ledger.outbox.listInboxFailures(true).map(row => row.id)), new Set([confirmed.id, retried.id]));
 });
 

@@ -309,7 +309,7 @@ export function V1Shell() {
     return allTasks.filter(task => task.state === 'running' && (task.project_id == null || !archivedIds.has(task.project_id))).length;
   }, [allTasks, archivedIds]);
 
-  const inboxCount = useInbox(archivedIds).pending.length;
+  const inboxCount = useInbox({ sidebarArchived: archivedIds }).pending.length;
 
   const bannerList = useMemo<BannerNote[]>(() => [
     ...(!connected && lastUpdate ? [{ text: t('nav.disconnected', { at: formatTime(lastUpdate) }) }] : []),

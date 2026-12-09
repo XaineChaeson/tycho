@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import type { OutboxFailure } from '@/lib/types';
 import { post } from '@/lib/api';
 import { invalidateDomains } from '@/lib/query-bus';
 import { Link, useSearchParams } from 'react-router';
@@ -14,7 +15,7 @@ import { humanizeDisplayPath, moveTabFocus, V1Button, V1Empty, V1ResizeHandle } 
 import { InboxDecisionDetail } from './decision-detail.tsx';
 import { InboxDeliveryDetail } from './delivery-detail.tsx';
 import { InboxOperationDetail } from './operation-detail.tsx';
-import { InboxOutboxDetail } from './outbox-detail.tsx';
+import { ConfirmOutboxGroup, InboxOutboxDetail } from './outbox-detail.tsx';
 import { InboxUnassignedDetail } from './unassigned-detail.tsx';
 import { useInbox } from './use-inbox.ts';
 import { markInbox } from './triage-state.ts';
@@ -37,7 +38,9 @@ export default function V1InboxPage() {
   const { t } = useI18n();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
-  const inbox = useInbox();
+  const includeHistory = params.get('filter') === 'history'
+    || (!params.has('filter') && /^(incident|outbox):/.test(params.get('item') ?? ''));
+  const inbox = useInbox({ includeHistory });
   const client = useQueryClient();
   const actionLock = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -58,6 +61,7 @@ export default function V1InboxPage() {
   const anchor = useRef<string | null>(null);
   const [chosenByMsg, setChosenByMsg] = useState<Record<string, string>>({});
   const [bulkAgentId, setBulkAgentId] = useState('');
+  const [confirmation, setConfirmation] = useState<readonly OutboxFailure[] | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const sequence = useRef(0);
   const [error, setError] = useState('');
@@ -85,6 +89,8 @@ export default function V1InboxPage() {
   const selected = selectedParam ? rows.find(item => rowKey(item) === selectedParam) : edited ? undefined : rows[0];
   const selectedKey = selected ? rowKey(selected) : null;
   const chosen = rows.filter(i => checked.has(rowKey(i)));
+  const selectedFailures = chosen.flatMap(i => i.kind === 'outbox' ? [i.failure] : []);
+  const onlyFailures = selectedFailures.length > 0 && selectedFailures.length === chosen.length;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const scope = [track, agent, lead, kind, keyword].join('|');
   useEffect(() => { setChecked(new Set()); anchor.current = null; setSnoozeOpen(false); }, [scope]);
@@ -212,7 +218,7 @@ export default function V1InboxPage() {
   const readOnly = track === 'history';
   const detail = selected?.kind === 'decision' ? <InboxDecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
     : selected?.kind === 'delivery' ? <InboxDeliveryDetail key={selectedKey} task={selected.task} agentById={projects} historical={readOnly} />
-    : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
+    : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} onConfirmGroup={setConfirmation} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
     : selected?.kind === 'join' || selected?.kind === 'proposal' ? <InboxOperationDetail key={selectedKey} item={selected} historical={readOnly} onDecided={() => update('item', null)} />
     : selected?.kind === 'unassigned' ? <InboxUnassignedDetail key={selectedKey} message={selected.message}
       allUnassigned={rows.flatMap(i => i.kind === 'unassigned' ? [i.message] : [])} agents={inbox.projects.filter(p => !p.archived_at)}
@@ -286,12 +292,14 @@ export default function V1InboxPage() {
         <div className="flex justify-end p-2"><V1Button onClick={() => update('item', null)}>{t('common.close')}</V1Button></div>{detail}
       </DetailSurface>}
     </div>
+    {confirmation && <ConfirmOutboxGroup items={confirmation} onClose={() => setConfirmation(null)}
+      onSuccess={() => { setConfirmation(null); setChecked(new Set()); }} />}
     <div className="triage-actions">
       {notices.map(n => <div role="status" className="triage-toast" key={n.id}>{n.text}{n.undo && <V1Button size="sm" variant="ghost" disabled={busy} onClick={() => undoNotice(n)}>{t('inbox.triage.undo')}</V1Button>}</div>)}
       {chosen.length > 0 && <div role="toolbar" aria-label={t('inbox.triage.selected', { count: chosen.length })} className="triage-toolbar">
         <div className="flex flex-wrap items-center justify-center gap-2">
           <strong>{t('inbox.triage.selected', { count: chosen.length })}</strong>
-          <V1Button size="sm" variant="secondary" disabled={busy || track !== 'ai'} onClick={() => apply(chosen)}><CheckCheck aria-hidden="true" />{t('inbox.triage.read')}</V1Button>
+          {onlyFailures ? <V1Button size="sm" variant="secondary" onClick={() => setConfirmation(selectedFailures)}>{t('v1b3.inbox.outboxConfirmAllBtn', {count: chosen.length})}</V1Button> : <V1Button size="sm" variant="secondary" disabled={busy || track !== 'ai'} onClick={() => apply(chosen)}><CheckCheck aria-hidden="true" />{t('inbox.triage.read')}</V1Button>}
           <Popover open={snoozeOpen} onOpenChange={setSnoozeOpen}><PopoverTrigger asChild>
             <V1Button size="sm" variant="secondary" disabled={busy}><AlarmClock aria-hidden="true" />{t('inbox.triage.snooze')}</V1Button>
           </PopoverTrigger><PopoverContent align="center" className="grid w-fit gap-1">
@@ -300,7 +308,7 @@ export default function V1InboxPage() {
           </PopoverContent></Popover>
           <V1Button size="icon" variant="ghost" aria-label={t('inbox.triage.clearSelection')} onClick={() => setChecked(new Set())}><X aria-hidden="true" /></V1Button>
         </div>
-        {track !== 'ai' && <p>{t('inbox.triage.guard')}</p>}
+        {track !== 'ai' && !onlyFailures && <p>{t('inbox.triage.guard')}</p>}
       </div>}
     </div>
   </div>;

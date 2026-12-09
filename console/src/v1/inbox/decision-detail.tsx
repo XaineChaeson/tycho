@@ -112,7 +112,7 @@ export function InboxDecisionDetail({
     ?? t('v1b3.inbox.agentFallback');
 
   const projectId = card.project_id ?? undefined;
-  const canRevokeLead = !historical && card.action?.kind === 'emergent_lead_created'
+  const canRevokeLead = card.action?.kind === 'emergent_lead_created'
     && Boolean(card.action.lead_id)
     && Boolean(card.action.project_id ?? card.project_id)
     && !revokedDone;

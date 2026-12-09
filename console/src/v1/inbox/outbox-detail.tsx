@@ -21,9 +21,11 @@ export function InboxOutboxDetail({
   failure,
   failures,
   historical = false,
+  onConfirmGroup,
 }: {
   failure: OutboxFailure;
   historical?: boolean;
+  onConfirmGroup: (items: readonly OutboxFailure[]) => void;
   failures: readonly OutboxFailure[];
 }) {
   const { t } = useI18n();
@@ -31,7 +33,6 @@ export function InboxOutboxDetail({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmResendOpen, setConfirmResendOpen] = useState(false);
-  const [confirmation, setConfirmation] = useState<readonly OutboxFailure[] | null>(null);
 
   const uncertain = isUncertainDelivery(failure.error);
   const parsed = parseOutboxPayload(failure, t('v1b3.inbox.outboxFailedBadge'));
@@ -47,7 +48,6 @@ export function InboxOutboxDetail({
     try {
       await post(url, body);
       setConfirmResendOpen(false);
-      setConfirmation(null);
       await refresh();
     } catch (err) {
       setError(messageOf(err));
@@ -189,9 +189,9 @@ export function InboxOutboxDetail({
             variant="ghost"
             size="sm"
             disabled={busy}
-            onClick={() => setConfirmation(failures)}
+            onClick={() => onConfirmGroup(failures)}
           >
-            {t('v1b3.inbox.outboxConfirmAllBtn', { count: (confirmation ?? failures).length })}
+            {t('v1b3.inbox.outboxConfirmAllBtn', { count: failures.length })}
           </V1Button>
         ) : null}
       </footer>}
@@ -207,22 +207,43 @@ export function InboxOutboxDetail({
         onClose={() => setConfirmResendOpen(false)}
       />
 
+
+    </div>
+  );
+}
+
+export function ConfirmOutboxGroup({ items, onClose, onSuccess }: {
+  items: readonly OutboxFailure[]; onClose: () => void; onSuccess: () => void;
+}) {
+  const { t } = useI18n();
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function confirm() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await post('/api/outbox/confirm-all', {ids: items.map(item => item.id)});
+      await invalidateDomains(client, ['overview', 'state']);
+      onSuccess();
+    } catch (err) { setError(messageOf(err)); }
+    finally { setBusy(false); }
+  }
+  return (
       <V1ConfirmDialog
-        open={confirmation !== null}
-        title={t('v1b3.inbox.outboxConfirmAllTitle', { count: confirmation?.length ?? 0 })}
+        open
+        title={t('v1b3.inbox.outboxConfirmAllTitle', { count: items.length })}
         description={t('v1b3.inbox.outboxConfirmAllDesc')}
         confirmLabel={t('v1b3.inbox.outboxConfirmAllConfirm')}
         busy={busy}
         error={error}
-        onConfirm={() => {
-          if (confirmation) return runAction('/api/outbox/confirm-all', { ids: confirmation.map(item => item.id) });
-        }}
-        onClose={() => setConfirmation(null)}
+        onConfirm={confirm}
+        onClose={onClose}
       >
         <ul className="max-h-52 overflow-auto text-sm">
-          {confirmation?.map(item => <li key={item.id}>{parseOutboxPayload(item, t('v1b3.inbox.outboxFailedBadge')).label}</li>)}
+          {items.map(item => <li key={item.id}>{parseOutboxPayload(item, t('v1b3.inbox.outboxFailedBadge')).label}</li>)}
         </ul>
       </V1ConfirmDialog>
-    </div>
   );
 }

@@ -9,6 +9,20 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { open } from '@/test/harness';
 
+test('opening the pending queue does not load historical audit records', async () => {
+  let historicalReads = 0;
+  const { user } = open('#/inbox', call => {
+    if (call.path === '/api/inbox/history') {
+      historicalReads++;
+      return { incidents: [], outbox: [] };
+    }
+  });
+  await screen.findByText('待办已清空');
+  expect(historicalReads).toBe(0);
+  await user.click(screen.getByRole('tab', { name: '已处理 / 历史' }));
+  await waitFor(() => expect(historicalReads).toBeGreaterThan(0));
+});
+
 const ULID_AGENT = '01M99AGENT1111111111111111';
 const ULID_TASK = '01M99TASK11111111111111111';
 const ULID_RUN = '01M99RUN111111111111111111';
@@ -489,5 +503,25 @@ test('a rejected review batch keeps the selected decisions available for another
   expect(await screen.findByRole('alert')).toHaveTextContent('结论已经变更');
   expect(box).toBeChecked();
   expect(screen.queryByRole('button', {name:'撤销'})).toBeNull();
+});
+
+test('confirming selected notifications freezes the checked subset and leaves other failures alone', async () => {
+  const failures = ['午报','晚报','周报'].map((title, i) => ({
+    id:'notice-' + i, task_title:title, payload_json:'{}', created_at:'2026-01-01', error:'unknown',
+  }));
+  const { user, calls } = open('#/inbox', call => {
+    if (call.path === '/api/overview') return {counts:{}, outbox:{failures}};
+    if (call.path === '/api/outbox/confirm-all') return {};
+  });
+  await user.click(await screen.findByRole('checkbox', {name:'选择 午报'}));
+  await user.click(screen.getByRole('checkbox', {name:'选择 周报'}));
+  const bar = within(screen.getByRole('toolbar'));
+  await user.click(bar.getByRole('button', {name:'确认这 2 条'}));
+  const confirmation = within(screen.getByRole('dialog'));
+  expect(confirmation.getByText('午报')).toBeVisible();
+  expect(confirmation.getByText('周报')).toBeVisible();
+  expect(confirmation.queryByText('晚报')).toBeNull();
+  await user.click(confirmation.getByRole('button', {name:'确认收到'}));
+  expect(calls).toContainEqual({method:'POST',path:'/api/outbox/confirm-all',body:{ids:['notice-0','notice-2']}});
 });
 

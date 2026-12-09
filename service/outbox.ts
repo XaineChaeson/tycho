@@ -168,8 +168,8 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
             WHERE action IN ('outbox.retry', 'outbox.force_resend')
           ))`
         : "o.state = 'given_up'";
-      return db.all<OutboxRow & { task_state: string | null; task_title: string | null; project_id: string | null }>(
-        `SELECT o.*, t.title AS task_title, t.state AS task_state,
+      return db.all<OutboxRow & { channel_disabled: 0 | 1; task_state: string | null; task_title: string | null; project_id: string | null }>(
+        `SELECT o.*, t.title AS task_title, t.state AS task_state, o.error IS '通道未启用' AS channel_disabled,
                 COALESCE(t.project_id, json_extract(CASE WHEN json_valid(o.payload_json) THEN o.payload_json END, '$.project_id')) AS project_id
          FROM outbox o LEFT JOIN task t ON t.id = json_extract(CASE WHEN json_valid(o.payload_json) THEN o.payload_json END, '$.task_id')
          WHERE ${condition} ORDER BY o.rowid DESC`,

@@ -14,13 +14,13 @@ test('only outstanding owner actions count and snoozed work returns at the bound
       { id: 'auto', state: 'ready', attention_owner: 'lead' }] as Task[],
     proposals: [{ id: 'configuration', status: 'pending' }] as ConfigProposalRecord[],
     joins: [{ code: 'joining' }] as PendingJoin[],
-    failures: [{ id: 'stale-notice', created_at: '', payload_json: '{"task_id":"ended"}' }],
+    failures: [{ id: 'disabled', channel_disabled: 1 as const, created_at: '', payload_json: '{}' }, { id: 'stale-notice', created_at: '', payload_json: '{"task_id":"ended"}' }],
     resolved: [], devices: [], incidents: [], archived: new Set<string>(),
   };
   const marks = { 'decision:open': { until: now + 500 } };
   const projection = projectInbox(data, marks, now);
   expect(projection.pending.map(item => item.id).sort()).toEqual(['configuration', 'joining', 'ready']);
   expect(projection.ai.map(item => item.id)).toEqual(['answered']);
-  expect(projection.history.map(item => item.id)).toEqual(expect.arrayContaining(['stale-notice', 'zombie']));
+  expect(projection.history.map(item => item.id)).toEqual(expect.arrayContaining(['stale-notice', 'zombie', 'disabled']));
   expect(projectInbox(data, marks, now + 500).pending.map(item => item.id)).toContain('open');
 });

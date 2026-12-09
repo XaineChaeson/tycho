@@ -17,7 +17,7 @@ const historyQuery = {
   queryFn: ({ signal }: { signal: AbortSignal }) => api<{ outbox: OutboxFailure[]; incidents: InboxIncident[] }>('/api/inbox/history', { signal }),
 };
 
-export function useInbox(sidebarArchived?: Set<string>) {
+export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarArchived?: Set<string>; includeHistory?: boolean } = {}) {
   const page = !sidebarArchived;
   const cards = useQuery(approvalsQuery);
   const overview = useQuery(overviewQuery);
@@ -26,7 +26,7 @@ export function useInbox(sidebarArchived?: Set<string>) {
   const joins = useQuery(nodeJoinsQuery);
   const proposals = useQuery(configProposalsQuery);
   const messages = useQuery({ ...unassignedQuery, enabled: page, retry: false });
-  const history = useQuery({ ...historyQuery, enabled: page, retry: false });
+  const history = useQuery({ ...historyQuery, enabled: includeHistory, retry: false });
   const marks = useInboxMarks();
   const [tick, advance] = useReducer((n: number) => n + 1, 0);
 
@@ -57,7 +57,7 @@ export function useInbox(sidebarArchived?: Set<string>) {
 
   const unassigned = useMemo<InboxSelection[]>(() =>
     (messages.data ?? []).map(message => ({ kind: 'unassigned', id: message.id, message })), [messages.data]);
-  const queries = [cards, overview, listing, joins, proposals, ...(page ? [messages, history, projects] : [])];
+  const queries = [cards, overview, listing, joins, proposals, ...(page ? [messages, projects] : []), ...(includeHistory ? [history] : [])];
   return { ...lanes, projects: projects.data ?? [], unassigned, loading: queries.some(q => q.isPending),
     error: queries.find(q => q.error)?.error ?? null, refetch: () => Promise.all(queries.map(q => q.refetch())) };
 }
