@@ -11,7 +11,7 @@ on:
       benchmark:
         type: boolean
         default: false
-        description: Measure a cold install and a warm rebuild on three independent runners
+        description: Measure cold and warm publications on three independent runners
 
 permissions:
   contents: read
@@ -29,35 +29,9 @@ jobs:
           cache-dependency-path: |
             site/package-lock.json
             console/package-lock.json
-      - name: Install publishing dependencies
-        run: |
-          npm ci --prefix site
-          npm ci --prefix console
-      - name: Check current documentation contracts
-        run: npm run docs:check
-      - name: Build the publication and isolated Console
-        run: npm run docs:site
-      - name: Install browser for publication checks
-        working-directory: site
-        run: npx --no-install playwright install --with-deps chromium
-      - name: Verify this static output under /tycho/
-        run: npm --prefix site run check
-      - name: Measure the verified output
-        run: |
-          for directory in site/dist site/dist/demo site/dist/pagefind; do
-            du -sb "$directory" >> "$GITHUB_STEP_SUMMARY"
-          done
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.for_pages }}
+      - uses: ./.github/actions/publish-docs
         with:
-          name: tycho-docs-preview
-          path: site/dist/
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/upload-pages-artifact@v3
-        if: ${{ inputs.for_pages }}
-        with:
-          path: site/dist/
+          for_pages: ${{ inputs.for_pages || false }}
 
   benchmark:
     if: github.event_name == 'workflow_dispatch' && inputs.benchmark
@@ -70,16 +44,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Cold install and build, then warm rebuild
+      - name: Cold publication
+        uses: ./.github/actions/publish-docs
         env:
           npm_config_cache: ${{ runner.temp }}/publication-npm
-        shell: bash
-        run: |
-          for package in site console; do
-            /usr/bin/time -f "install $package %e" -a -o "$GITHUB_STEP_SUMMARY" npm ci --prefix "$package"
-          done
-          for mode in cold warm; do
-            /usr/bin/time -f "$mode build %e" -a -o "$GITHUB_STEP_SUMMARY" npm run docs:site | tee "$RUNNER_TEMP/$mode-build.log"
-            grep '^\[preview\]' "$RUNNER_TEMP/$mode-build.log" >> "$GITHUB_STEP_SUMMARY"
-          done
-          du -sb site/dist >> "$GITHUB_STEP_SUMMARY"
+        with:
+          preview_name: benchmark-${{ matrix.sample }}-cold
+      - name: Warm publication
+        uses: ./.github/actions/publish-docs
+        env:
+          npm_config_cache: ${{ runner.temp }}/publication-npm
+        with:
+          preview_name: benchmark-${{ matrix.sample }}-warm

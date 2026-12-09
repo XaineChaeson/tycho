@@ -9,14 +9,18 @@ const consoleRoot = resolve(import.meta.dirname, '../console');
 export async function buildInteractiveDemo(output: string): Promise<void> {
   const directory = resolve(output);
   mkdirSync(directory, { recursive: true });
+  console.time('[preview] Console bundle');
   execFileSync(process.execPath, [join(consoleRoot, 'node_modules/vite/bin/vite.js'), 'build', '--base=./',
     `--outDir=${directory}`, '--emptyOutDir'], {
     cwd: consoleRoot, stdio: 'inherit',
     env: { ...process.env, TYCHO_CONSOLE_BASE: './', TYCHO_RELEASE_VERSION: RELEASE_VERSION },
   });
+  console.timeEnd('[preview] Console bundle');
   for (const lang of ['zh', 'en'] as const) {
+    console.time(`[preview] ${lang} seed`);
     const scene = await collectSeed(lang);
     writeFileSync(join(directory, `scene-${lang}.json`), JSON.stringify(scene));
+    console.timeEnd(`[preview] ${lang} seed`);
   }
   const index = join(directory, 'index.html');
   const html = readFileSync(index, 'utf8');

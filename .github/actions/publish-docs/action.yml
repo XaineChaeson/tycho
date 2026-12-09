@@ -1,0 +1,52 @@
+name: Publish checked documentation
+description: Install, build, verify and upload the bilingual static site.
+inputs:
+  for_pages:
+    description: Upload a deployable Pages artifact.
+    default: 'false'
+  preview_name:
+    description: Name of the downloadable preview.
+    default: tycho-docs-preview
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      run: echo "seconds=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - name: Install publishing dependencies
+      shell: bash
+      run: |
+        /usr/bin/time -f '[publication] site install %e s' npm ci --prefix site
+        /usr/bin/time -f '[publication] console install %e s' npm ci --prefix console
+    - name: Check current documentation contracts
+      shell: bash
+      run: npm run docs:check
+    - name: Build the publication and isolated Console
+      shell: bash
+      run: /usr/bin/time -f '[publication] build %e s' npm run docs:site
+    - name: Install browser for publication checks
+      shell: bash
+      working-directory: site
+      run: /usr/bin/time -f '[publication] browser install %e s' npx --no-install playwright install --with-deps chromium
+    - name: Verify this static output under /tycho/
+      shell: bash
+      run: /usr/bin/time -f '[publication] browser gates %e s' npm --prefix site run check
+    - name: Measure the verified output
+      shell: bash
+      run: du -sb site/dist site/dist/demo site/dist/pagefind | tee -a "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v4
+      if: inputs.for_pages != 'true'
+      with:
+        name: ${{ inputs.preview_name }}
+        path: site/dist/
+        retention-days: 7
+        if-no-files-found: error
+    - uses: actions/upload-pages-artifact@v3
+      if: inputs.for_pages == 'true'
+      with:
+        path: site/dist/
+    - name: Record elapsed publication time
+      shell: bash
+      env:
+        START_SECONDS: ${{ steps.start.outputs.seconds }}
+      run: echo "[publication] install through upload $(( $(date +%s) - START_SECONDS )) s" | tee -a "$GITHUB_STEP_SUMMARY"
