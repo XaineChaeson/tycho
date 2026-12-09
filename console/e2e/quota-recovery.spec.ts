@@ -60,7 +60,7 @@ for (const width of [1920, 390]) {
         const response = await route.fetch();
         const data = await response.json();
         const base = data.machines[0];
-        const machines = ['xaineubuntu', 'XaineMBPM5.local', 'kr', 'office-linux'].map((id, i) => ({
+        const machines = ['studio-linux', 'studio-mac', 'render-node', 'office-linux'].map((id, i) => ({
           ...base, id, uid: id, pool_id: null, managed_routes: {}, active_runs: i === 1 ? 1 : 0, unfinished_tasks: i === 1 ? [task] : [],
           node: { ...base.node, connected: i !== 3, reported_runs: i === 1 ? 1 : 0, reported_unknown: 0, bounded_output: 1,
             output: { capacity: { limit_bytes: 1024, reserved_bytes: 128, used_bytes: 64, external_bytes: 0, free_bytes: 832, available_runs: 6 }, unknown_sources: i === 2 ? 2 : 0 },
@@ -81,9 +81,9 @@ for (const width of [1920, 390]) {
       await page.locator('#enter button').click();
       await page.waitForURL('**/#/dispatch');
       await page.goto('/#/compute?tab=machines');
-      const idle = page.locator('[data-machine-id="xaineubuntu"]');
-      const busy = page.locator('[data-machine-id="XaineMBPM5.local"]');
-      const unknown = page.locator('[data-machine-id="kr"]');
+      const idle = page.locator('[data-machine-id="studio-linux"]');
+      const busy = page.locator('[data-machine-id="studio-mac"]');
+      const unknown = page.locator('[data-machine-id="render-node"]');
       await expect(unknown).toBeVisible();
       const capture = async (name: string) => {
         if (!process.env.TYCHO_MACHINE_SHOTS) return;
@@ -98,7 +98,7 @@ for (const width of [1920, 390]) {
         await expect(row.getByText(/输出有界/)).not.toBeVisible();
       }
       await expect(unknown.getByText('待传输出有 2 个未知来源')).toBeVisible();
-      await expect(unknown.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=kr');
+      await expect(unknown.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=render-node');
       for (const version of ['Codex 0.172.0', 'Claude 2.1.332', 'Gemini 1.5.27', 'DSH 0.2.2-rc.5']) {
         await expect(idle.getByText(version, { exact: true })).toBeVisible();
       }
