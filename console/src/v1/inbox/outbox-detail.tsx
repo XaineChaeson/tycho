@@ -20,8 +20,10 @@ import { isUncertainDelivery, parseOutboxPayload } from './inbox-model.ts';
 export function InboxOutboxDetail({
   failure,
   failures,
+  historical = false,
 }: {
   failure: OutboxFailure;
+  historical?: boolean;
   failures: readonly OutboxFailure[];
 }) {
   const { t } = useI18n();
@@ -58,10 +60,10 @@ export function InboxOutboxDetail({
     <div data-slot="v1-inbox-outbox-detail" className="wide-reading inbox-detail-body flex flex-col gap-6">
       <header className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] pb-5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <V1Badge tone={uncertain ? 'waiting' : 'failed'}>
-            {uncertain ? t('v1b3.inbox.outboxUncertainBadge') : t('v1b3.inbox.outboxFailedBadge')}
+          <V1Badge tone={historical ? 'neutral' : uncertain ? 'waiting' : 'failed'}>
+            {historical ? t('inbox.triage.readOnly') : uncertain ? t('v1b3.inbox.outboxUncertainBadge') : t('v1b3.inbox.outboxFailedBadge')}
           </V1Badge>
-          {uncertain ? (
+          {uncertain && !historical ? (
             <V1Badge tone="waiting">{t('v1.inbox.outboxUnknownGuardBadge')}</V1Badge>
           ) : null}
           {parsed.isBreakerAlert ? (
@@ -149,7 +151,7 @@ export function InboxOutboxDetail({
         </dd>
       </dl>
 
-      <footer className="flex flex-wrap items-center gap-2">
+      {!historical && <footer className="flex flex-wrap items-center gap-2">
         <V1Button
           variant="primary"
           size="sm"
@@ -192,7 +194,7 @@ export function InboxOutboxDetail({
             {t('v1b3.inbox.outboxConfirmAllBtn', { count: (confirmation ?? failures).length })}
           </V1Button>
         ) : null}
-      </footer>
+      </footer>}
 
       <V1ConfirmDialog
         open={confirmResendOpen}

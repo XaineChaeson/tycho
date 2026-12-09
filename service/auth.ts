@@ -198,6 +198,13 @@ export function createAuth({ ledger, dataDir, linkTtlMs, sessionDays, temporaryS
       return { ...describe(request), credential: secret, remaining_ms: request.expires_at - now() };
     },
 
+    pendingDeviceLogins() {
+      expireDevices();
+      // The owner still obtains the six-digit locator from the requesting device.
+      return [...devices].filter(([, request]) => request.state === 'pending')
+        .map(([secret, { entry, device, created_at, expires_at }]) => ({ id: sessionId(secret), entry, device, created_at, expires_at }));
+    },
+
     lookupDeviceLogin(code: unknown): DeviceLoginRequest | undefined {
       const request = findDevice(code);
       return request && describe(request);

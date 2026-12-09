@@ -31,8 +31,9 @@ afterEach(() => {
 });
 
 test('decision cards render countdown, attribution, run-lock write gate, and native <dialog> close', async () => {
+  let reviewedAt: string | null = null;
   const futureIso = new Date(Date.now() + 18 * 60_000).toISOString();
-  const { user, calls } = open('#/v1/inbox', (call) => {
+  const { user, calls } = open('#/v1/inbox?item=decision:ap-open-timeout', (call) => {
     if (call.path === '/api/projects') return { projects: [makeAgent(ULID_AGENT, '研究总控')] };
     if (call.path === '/api/approvals') {
       return {
@@ -77,8 +78,8 @@ test('decision cards render countdown, attribution, run-lock write gate, and nat
             answers: ['7 天'],
             answered_by: 'auto',
             answered_via: 'timeout',
-            reviewed_at: null,
-            decided_at: '2026-12-08T00:40:00Z',
+            reviewed_at: reviewedAt,
+            decided_at: new Date().toISOString(),
           },
         ],
       };
@@ -97,7 +98,14 @@ test('decision cards render countdown, attribution, run-lock write gate, and nat
       };
     }
     if (call.path === '/api/approvals/ap-open-timeout/close' && call.method === 'POST') return { status: 'closed' };
-    if (call.path === '/api/approvals/ap-ai-unreviewed/review' && call.method === 'POST') return { status: 'reviewed' };
+    if (call.path === '/api/inbox/review') {
+      reviewedAt = new Date().toISOString();
+      return { token: 'this-review' };
+    }
+    if (call.path === '/api/inbox/undo-review' && (call.body as {token:string}).token === 'this-review') {
+      reviewedAt = null;
+      return { restored: 1 };
+    }
     return undefined;
   });
 
@@ -132,15 +140,15 @@ test('decision cards render countdown, attribution, run-lock write gate, and nat
   expect(await screen.findByText(/写操作已锁定/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '提交决定' })).toBeDisabled();
 
-  // Selecting the timeout-answered decision shows `超时自动推进` attribution and supports Confirm Reviewed.
+  await user.click(screen.getByRole('tab', { name: /AI 已代办/ }));
   await user.click(screen.getByRole('button', { name: /已自动代答的超时决策/ }));
-  expect(await screen.findByText('待复核')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: '确认无误' }));
-  await waitFor(() => expect(calls).toContainEqual({
-    path: '/api/approvals/ap-ai-unreviewed/review',
-    method: 'POST',
-    body: {},
-  }));
+  expect(screen.getByRole('button', { name: '修改结论' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '确认无误' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: '全部标为已阅' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /已自动代答的超时决策/ })).toBeNull());
+  expect(calls).toContainEqual({method:'POST',path:'/api/inbox/review',body:{ids:['ap-ai-unreviewed']}});
+  await user.click(screen.getByRole('button', { name: '撤销' }));
+  expect(await screen.findByRole('button', { name: /已自动代答的超时决策/ })).toBeVisible();
 });
 
 test('unassigned triage preserves selected agent on failure and disappears when emptied; outbox gates uncertain resend', async () => {
@@ -203,6 +211,7 @@ test('unassigned triage preserves selected agent on failure and disappears when 
   }));
 
   // Switch to Unassigned message, pick second agent (`研究总控`), fail once, assert selection is preserved!
+  await user.click(screen.getByRole('button', { name: /待指派来件/ }));
   expect(document.querySelector('[data-inbox-group="unassigned"]')).not.toBeNull();
   await user.click(screen.getByRole('button', { name: /请帮我核对日报指标/ }));
   const select = await screen.findByRole('combobox', { name: '指派给智能体' });
@@ -233,6 +242,7 @@ test('delivery detail exposes artifact preview link and supports rework with opt
           state: 'ready',
           revision: 3,
           attention_owner: 'owner',
+          owner_accept_required: 1,
           updated_at: '2026-12-08T01:00:00Z',
         }],
         children: [],
@@ -336,8 +346,9 @@ test('outbox unknown indeterminate state displays anti-duplicate-send guard, bre
     return undefined;
   });
 
-  expect(await screen.findAllByText('未确认 · 防重发')).toHaveLength(2);
-  expect(screen.getAllByText('熔断告警').length).toBeGreaterThanOrEqual(2);
+  expect(await screen.findByRole('button', {name:/集群告警熔断触发.*未确认 · 防重发.*熔断告警/})).toBeVisible();
+  expect(screen.getByText('未确认 · 防重发')).toBeVisible();
+  expect(screen.getByText('熔断告警')).toBeVisible();
   expect(document.querySelector('[data-slot="v1-outbox-unknown-guard"]')).not.toBeNull();
   expect(screen.getByText('wecom')).toBeInTheDocument();
   expect(screen.getByText('即时中断')).toBeInTheDocument();
@@ -385,8 +396,8 @@ test('infrastructure triage displays and decides only the selected join or propo
   const joins = ['甲','乙'].map((name,i) => ({code: String(153442+i), name: name+'号测试机', hostname: 'host-'+i, platform:'linux'}));
   const proposals = ['甲','乙'].map((name,i) => ({id:'prop-'+i,status:'pending',summary:name+'组并发调整',reason:'等待时间增加',before_text:'1',after_text:'2',scope:'global'}));
   const { user, calls } = open('#/inbox?item=proposal%3Aprop-1', call => {
-    if (call.path === '/api/config-proposals') return {proposals};
-    if (call.path === '/api/node/joins') return {joins};
+    if (call.path === '/api/config-proposals') return {proposals:[...proposals]};
+    if (call.path === '/api/node/joins') return {joins:[...joins]};
     if (call.path === '/api/accounts') return {logical_accounts:[],logins:[]};
     if (call.path === '/api/machines') return {machines:[]};
     if (call.path === '/api/admissions/approve') { joins.splice(1, 1); return {}; }
@@ -443,7 +454,7 @@ test('unassigned recipients require an explicit choice and bulk assignment uses 
   await user.type(screen.getByRole('searchbox'),'周报');
   await user.click(screen.getByRole('button',{name:/周报甲/}));
   await user.selectOptions(screen.getByRole('combobox',{name:'批量指派目标'}),'b');
-  expect(screen.getByText('2 待办')).toBeVisible();
+  expect(screen.getByRole('button',{name:/2.*乙组/})).toBeEnabled();
   await user.click(screen.getByRole('button',{name:/2.*乙组/}));
   const confirmation = within(screen.getByRole('dialog'));
   expect(confirmation.getByText('周报甲')).toBeVisible();
@@ -461,5 +472,22 @@ test('a bookmarked resolved card opens in the history queue that contains it', a
     }] };
   });
   expect(await screen.findByRole('heading',{name:'昨日拍板'})).toBeVisible();
-  expect(screen.getByRole('tab',{name:/近期决策/})).toHaveAttribute('aria-selected','true');
+  expect(screen.getByRole('tab',{name:/已处理 \/ 历史/})).toHaveAttribute('aria-selected','true');
 });
+
+test('a rejected review batch keeps the selected decisions available for another attempt', async () => {
+  const { user } = open('#/inbox?filter=ai', call => {
+    if (call.path === '/api/approvals') return {approvals:[{
+      id:'decision', task_title:'确认采样范围', state:'answered', answered_via:'router', questions:[],
+      answers:['抽查近两轮'], decided_at:new Date().toISOString(),
+    }]};
+    if (call.path === '/api/inbox/review') throw new Error('结论已经变更');
+  });
+  const box = await screen.findByRole('checkbox', {name:/选择 确认采样范围/});
+  await user.click(box);
+  await user.click(screen.getByRole('button', {name:'标为已阅'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('结论已经变更');
+  expect(box).toBeChecked();
+  expect(screen.queryByRole('button', {name:'撤销'})).toBeNull();
+});
+

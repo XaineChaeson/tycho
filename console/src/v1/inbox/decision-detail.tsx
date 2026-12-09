@@ -42,8 +42,10 @@ function initialDraftFor(card: Approval): string[] {
 export function InboxDecisionDetail({
   card,
   agentById,
+  historical = false,
 }: {
   card: Approval;
+  historical?: boolean;
   agentById: ReadonlyMap<string, Project>;
 }) {
   const { t } = useI18n();
@@ -94,9 +96,9 @@ export function InboxDecisionDetail({
     ),
   );
 
-  const isOpen = card.state === 'open';
+  const isOpen = !historical && card.state === 'open';
   const isAnswered = card.state === 'answered';
-  const isClosed = card.state === 'closed';
+  const isClosed = card.state === 'closed' || historical && card.state === 'open';
   const attr = isAnswered ? decisionAttribution(card) : null;
   const attrBadge = attr ? attributionBadgeOf(attr, t) : null;
   const unreviewed = isUnreviewedAiDecision(card);
@@ -110,7 +112,7 @@ export function InboxDecisionDetail({
     ?? t('v1b3.inbox.agentFallback');
 
   const projectId = card.project_id ?? undefined;
-  const canRevokeLead = card.action?.kind === 'emergent_lead_created'
+  const canRevokeLead = !historical && card.action?.kind === 'emergent_lead_created'
     && Boolean(card.action.lead_id)
     && Boolean(card.action.project_id ?? card.project_id)
     && !revokedDone;
@@ -156,11 +158,6 @@ export function InboxDecisionDetail({
     });
   }
 
-  async function handleConfirmReviewed(): Promise<void> {
-    await runGuarded(async () => {
-      await post(`/api/approvals/${encodeURIComponent(card.id)}/review`, {});
-    });
-  }
 
   async function handleCloseDecision(): Promise<void> {
     await runGuarded(async () => {
@@ -219,10 +216,10 @@ export function InboxDecisionDetail({
                   ? t('v1b3.inbox.modeAdvisory')
                   : t('v1b3.inbox.modeBlocking'))
               : isClosed
-                ? t('v1b3.inbox.closedBadge')
+                ? t(card.state === 'closed' ? 'v1b3.inbox.closedBadge' : 'inbox.triage.readOnly')
                 : (attrBadge?.label ?? '')}
           </V1Badge>
-          {unreviewed ? <V1Badge tone="waiting">{t('v1b3.inbox.unreviewedBadge')}</V1Badge> : null}
+          {unreviewed && !historical ? <V1Badge tone="neutral">{t('inbox.triage.review')}</V1Badge> : null}
           {isAnswered && card.reviewed_at ? <V1Badge tone="neutral">{t('v1b3.inbox.reviewedBadge')}</V1Badge> : null}
           {countdown ? (
             <V1Badge tone="waiting" title={card.auto_proceed_at ? fullTime(card.auto_proceed_at) : undefined}>
@@ -478,17 +475,6 @@ export function InboxDecisionDetail({
         ) : null}
 
         {isAnswered && !overriding ? (
-          <>
-            {unreviewed ? (
-              <V1Button
-                variant="primary"
-                size="sm"
-                disabled={writeDisabled}
-                onClick={() => void handleConfirmReviewed()}
-              >
-                {t('v1b3.inbox.confirmReviewedBtn')}
-              </V1Button>
-            ) : null}
             <V1Button
               variant="secondary"
               size="sm"
@@ -499,9 +485,8 @@ export function InboxDecisionDetail({
               }}
             >
               <RotateCcw className="size-3.5" aria-hidden="true" />
-              <span>{t('v1b3.inbox.overrideBtn')}</span>
+              <span>{t('inbox.triage.override')}</span>
             </V1Button>
-          </>
         ) : null}
 
         {isAnswered && overriding ? (
