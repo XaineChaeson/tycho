@@ -7,6 +7,23 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Console
+
+- **Dispatch and threads.** The Console uses slate surfaces and indigo controls. Trace upstream and downstream tasks in the classic dispatch graph. In the swimlane view, colored brackets show the full span of a branch, solid bars mark individual runs, and the row total shows time spent running.
+- **Chat and files.** On phones, select message text to quote it from the bar above the composer. Enter inserts a new line and the send button sends the message. Streamed replies and tool activity share the same left edge. Reference an original image directly from chat or pick a recent project file with `@`. The Files gallery shows thumbnails and lets you step through the filtered images.
+- **Decisions and inbox.** Decision cards render Markdown and let you expand long answers in place. The inbox separates items waiting for you, decisions the AI handled, and searchable history. On desktop, J/K moves between items and X selects them. Snooze a selection or mark AI decisions as read, with five seconds to undo. Bulk receipt confirmation applies to the notifications listed in the confirmation dialog. Closed tasks keep their cards for reference and return HTTP 409 to late answers.
+- **Agent memory and Wiki access.** Inspect the startup context for the project lead, a domain lead or a Worker on a chosen machine. See resident text, on-demand material, skill delivery and the assembled prompt. In the shared Wiki directory tree, choose among three grant levels, inspect inherited access and preview the affected page counts before saving.
+- **System and personal assistants.** Search settings across six sections. In Notifications, set quiet hours, the time-zone offset and whether urgent events may interrupt. Create a direct personal assistant with a name and optional instructions. Edit its standing responsibilities and preferences later in the agent’s settings.
+- **Machines, pools and skills.** Machine and pool views highlight conditions that need attention and keep routine status quiet. Quota and cost displays use reported readings. The Skills page restores the 1.2 directory and inline detail layout, with Git sources listed separately.
+
+### Reliability and documentation
+
+- Background Antigravity model and quota checks use noninteractive commands, avoiding OAuth pop-ups on macOS. Rejected credentials trigger backoff. Managed Codex quota checks verify that the probe process group has exited and surface an unconfirmed cleanup to the caller.
+- The lead’s operating instructions and maintenance guides now agree on which work the lead can do directly and which changes need a task receipt. Console CI tests wait for lazy-loaded routes to be ready before checking their contents.
+- A separately built bilingual Astro/Starlight documentation preview includes search, redirects for existing bookmarks and an offline Console demo that preserves the language chosen on entry. Pull requests build and check this preview alongside the existing Pages site.
+
 ## [1.2.0] - 2026-12-09
 
 ### Console
