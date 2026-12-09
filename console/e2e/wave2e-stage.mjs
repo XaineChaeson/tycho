@@ -33,6 +33,8 @@ try {
   let machineProposalId = '';
   let scalarProposalId = '';
   let appliedProposalId = '';
+  let manualRejectedProposalId = '';
+  let systemExpiredProposalId = '';
 
   try {
     // Allow console actor before seeding messages and console-answered approvals.
@@ -209,6 +211,47 @@ try {
       connected: () => true,
     });
 
+    // Seed settled history proposals first so approving `run.timeoutMs` naturally supersedes
+    // `expiredProp` (status='rejected', decided_by='system') without invalidating the fresh
+    // pending dispatch-slot proposal created afterwards.
+    const expiredProp = proposals.propose({
+      projectId: primaryAgentId,
+      actor: 'router',
+      reason: '建议将单轮默认超时调整至 50 分钟以容纳超长批处理。',
+      change: {
+        kind: 'global_setting',
+        key: 'run.timeoutMs',
+        value: 3_000_000,
+      },
+    });
+    systemExpiredProposalId = expiredProp.proposal.id;
+
+    const histProp = proposals.propose({
+      projectId: primaryAgentId,
+      actor: 'router',
+      reason: '放宽单轮默认超时至 40 分钟，避免大型端到端回归被误中断。',
+      change: {
+        kind: 'global_setting',
+        key: 'run.timeoutMs',
+        value: 2_400_000,
+      },
+    });
+    appliedProposalId = histProp.proposal.id;
+    proposals.approve(appliedProposalId, actor, '已在预发布验证耗时曲线，批准生效');
+
+    const rejectedProp = proposals.propose({
+      projectId: opsAgentId,
+      actor: 'router',
+      reason: '建议将额度预警阈值调高至 90% 以减少晚间低峰期提醒频率。',
+      change: {
+        kind: 'global_setting',
+        key: 'quota.warnPercent',
+        value: 90,
+      },
+    });
+    manualRejectedProposalId = rejectedProp.proposal.id;
+    proposals.reject(manualRejectedProposalId, actor, '当前发布窗口需保持提前预警，暂不调高阈值');
+
     const slotsProp = proposals.propose({
       projectId: primaryAgentId,
       actor: 'router',
@@ -250,19 +293,6 @@ try {
     });
     scalarProposalId = scalarProp.proposal.id;
 
-    const histProp = proposals.propose({
-      projectId: primaryAgentId,
-      actor: 'router',
-      reason: '放宽单轮默认超时至 40 分钟，避免大型端到端回归被误中断。',
-      change: {
-        kind: 'global_setting',
-        key: 'run.timeoutMs',
-        value: 2_400_000,
-      },
-    });
-    appliedProposalId = histProp.proposal.id;
-    proposals.approve(appliedProposalId, actor, '已在预发布验证耗时曲线，批准生效');
-
     // Mark terminal task states directly so terminal approval cards exercise strict read-only rendering.
     const db = new DatabaseSync(dbPath);
     try {
@@ -298,6 +328,8 @@ try {
       machineProposalId,
       scalarProposalId,
       appliedProposalId,
+      manualRejectedProposalId,
+      systemExpiredProposalId,
     }));
     for await (const _ of process.stdin) {
       // Hold process open until the E2E test closes stdin.

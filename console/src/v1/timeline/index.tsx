@@ -334,13 +334,13 @@ export function V1TimelinePanel({
                     >
                       {/* Keep task title first in DOM so accessible button names always start with the title. */}
                       <span className="lane-text min-w-0 flex-1">
-                        <span className="block truncate text-xs font-semibold text-[var(--fg-primary)]" title={task.title}>
+                        <span className="lane-title block truncate text-xs font-semibold text-[var(--fg-primary)]" title={task.title}>
                           {task.title}
                         </span>
-                        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-[var(--fg-secondary)]">
+                        <span className="lane-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-[var(--fg-secondary)]">
                           {metadata && <span className="min-w-0 truncate" title={metadata}>{metadata}</span>}
                           {metadata && <span aria-hidden="true" className="flex-none text-[var(--fg-faint)]">·</span>}
-                          <span className="flex-none font-medium" style={{ color: 'var(--lane-ink)' }}>
+                          <span className="lane-state-label flex-none font-medium">
                             {taskStateLabel(task.state, locale)}
                           </span>
                           {rounds.length > 1 && (
@@ -385,10 +385,7 @@ export function V1TimelinePanel({
                           role="img"
                           aria-label={[t('proj.graph.traceEnvelope'), time.format(bracket.start), time.format(bracket.end)].join(' · ')}
                           className="trace-bracket absolute top-0.5 h-[6px] rounded-t-[2px]"
-                          style={{
-                            ...position(bracket),
-                            borderColor: 'var(--lane-mark)',
-                          }}
+                          style={position(bracket)}
                         />
                       )}
                       {rounds.map(roundSpans => {
@@ -467,8 +464,8 @@ export function V1TimelinePanel({
                     </div>
 
                     <span
+                      data-empty={elapsedMs === null || undefined}
                       className="lane-duration pr-3 text-right font-mono text-xs font-medium whitespace-nowrap tabular-nums"
-                      style={{ color: elapsedMs === null ? 'var(--fg-tertiary)' : 'var(--lane-ink)' }}
                     >
                       {elapsedMs === null ? '—' : formatDurationCompact(elapsedMs)}
                     </span>

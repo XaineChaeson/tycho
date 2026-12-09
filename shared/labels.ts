@@ -2,6 +2,7 @@
 // lines built from them. One copy, so a notification and a page never disagree.
 import { getActiveLocale, localeMap, onLocaleChange, t, type Locale } from './i18n.ts';
 import { formatTime } from './time.ts';
+import { sanitizeRouterBannerError } from './router-tools.ts';
 import { loginName, loginPage, parseLoginName } from './logins.ts';
 import {
   assertNever,
@@ -731,6 +732,7 @@ export interface ProjectRouterState {
   lead_id?: string | null;
   alive: boolean;
   error: string | null;
+  error_detail?: string | null;
   offline_reason?: string | null;
   remote_notice?: RemoteLeadNotice | null;
   remote_status_unknown?: boolean;
@@ -744,6 +746,7 @@ export interface ProjectRouterState {
 export interface RouterState {
   alive: boolean;
   error: string | null;
+  error_detail?: string | null;
   host_error?: string | null;
   restarting: boolean;
   turn: string | null;
@@ -767,18 +770,17 @@ const restartLine = ({ turn, waiting }: RouterState): string => (waiting && REST
 // A restart comes before why the Router is stopped: that reason is about to be tried again.
 export function routerLine(router: RouterState): string {
   if (router.restarting) return restartLine(router);
-  if (router.error) return t('sh.labels.router.stopped', { error: router.error });
+  if (router.error) return t('sh.labels.router.stopped', { error: sanitizeRouterBannerError(router.error, router.error_detail).text });
   const failed = projectRouterErrors(router);
   if (failed.length > 0) {
-    return failed.length === 1
-      ? t('sh.labels.router.projectStoppedOne', { error: failed[0]!.error })
-      : t('sh.labels.router.projectStoppedMany', { count: failed.length, error: failed[0]!.error });
+    const clean = sanitizeRouterBannerError(failed[0]!.error!, failed[0]!.error_detail).text;
+    return failed.length === 1 ? t('sh.labels.router.projectStoppedOne', { error: clean }) : t('sh.labels.router.projectStoppedMany', { count: failed.length, error: clean });
   }
   return router.alive ? t('sh.labels.router.alive') : t('sh.labels.router.idle');
 }
 
 // A note with `href` ends in a link named `label`: where the owner puts that one right.
-export interface BannerNote { text: string; href?: string; label?: string }
+export interface BannerNote { text: string; href?: string; label?: string; detail?: string }
 
 // The top banner, in the order shown. The restart button is beside the Router's settings.
 export function bannerNotes({ dispatch, router, channels }: {
@@ -791,14 +793,15 @@ export function bannerNotes({ dispatch, router, channels }: {
   if (dispatch.recovering) notes.push({ text: t('sh.labels.banner.recovering') });
   if (dispatch.paused) notes.push({ text: t('sh.labels.banner.paused') });
   if (router.error) {
-    notes.push({ text: t('sh.labels.router.stopped', { error: router.error }), href: '#/settings/router.cli', label: t('sh.labels.goSettings') });
+    const clean = sanitizeRouterBannerError(router.error, router.error_detail);
+    notes.push({ text: t('sh.labels.router.stopped', { error: clean.text }), ...(clean.detail ? { detail: clean.detail } : {}), href: '#/settings/router.cli', label: t('sh.labels.goSettings') });
   } else {
     const failed = projectRouterErrors(router);
     if (failed.length > 0) {
+      const clean = sanitizeRouterBannerError(failed[0]!.error!, failed[0]!.error_detail);
       notes.push({
-        text: failed.length === 1
-          ? t('sh.labels.router.projectStoppedOne', { error: failed[0]!.error })
-          : t('sh.labels.router.projectStoppedMany', { count: failed.length, error: failed[0]!.error }),
+        text: failed.length === 1 ? t('sh.labels.router.projectStoppedOne', { error: clean.text }) : t('sh.labels.router.projectStoppedMany', { count: failed.length, error: clean.text }),
+        ...(clean.detail ? { detail: clean.detail } : {}),
         href: `#/projects/${encodeURIComponent(failed[0]!.project_id)}/settings`,
         label: t('sh.labels.goCheck'),
       });

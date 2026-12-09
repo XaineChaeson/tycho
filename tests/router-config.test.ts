@@ -83,7 +83,7 @@ async function client(service: Service) {
   // page cannot hand in a login tycho obtains by a session on this host
   // (docs/design/native-login.md §5).
   const createAccount = (name: string, body: AccountInput) => service.accounts.put({ ...body, name }, USER);
-  const router = async () => (await json(await signed.get('/api/state'))).router as { alive: boolean; pid: number | null; turn: string | null; error: string | null; restarting: boolean };
+  const router = async () => (await json(await signed.get('/api/state'))).router as { alive: boolean; pid: number | null; turn: string | null; error: string | null; error_detail?: string | null; restarting: boolean };
   const check = async (id: string) => ((await json(await signed.get('/api/doctor'))).checks as { id: string; level: string; text: string; fix: { href: string } | null }[]).find((each) => each.id === id)!;
   const restart = () => signed.post('/api/router/restart');
   // The read-only facts beside the settings, by title.
@@ -391,13 +391,50 @@ test('a Router stopped for any other reason is cleared the same way: there is on
   const c = await client(service);
   const lost = say(service, '触发工具核对');
   await until(() => service.session.status().error !== null, '工具列表不符而停摆');
-  assert.match((await c.router()).error!, /负责人工具列表不符/);
+  const routerAfterMismatch = await c.router();
+  assert.match(routerAfterMismatch.error!, /负责人工具列表不符/);
+  assert.match(routerAfterMismatch.error!, /Bash/);
+  assert.doesNotMatch(routerAfterMismatch.error!, /\["Bash"\]/, '横幅与停摆原因不得拼出原始 JSON 数组');
+  assert.match(routerAfterMismatch.error_detail ?? '', /\["Bash"\]/, '原始工具清单保留在诊断详情中');
+  const [mismatchBanner] = bannerNotes(await json(await c.get('/api/state')));
+  assert.ok(mismatchBanner);
+  assert.doesNotMatch(mismatchBanner!.text, /\["Bash"\]/);
+  assert.equal(mismatchBanner!.href, '#/settings/router.cli');
+  assert.equal(mismatchBanner!.label, '去设置');
   await until(() => service.ledger.getMessage(lost).state === 'unverified', '那条消息待核实');
   process.env.FAKE_CLAUDE_TOOLS = tools;
   const next = say(service, '恢复之后');
   await c.restart();
   await until(() => service.ledger.getMessage(next).state === 'processed', '重启负责人后恢复');
   assert.equal((await c.router()).error, null);
+  assert.equal((await c.router()).error_detail, null);
+});
+
+test('empty router tools array reports human-readable missing tools without raw JSON []', options, async (t) => {
+  const { start, say } = stage(t, {});
+  const tools = process.env.FAKE_CLAUDE_TOOLS!;
+  process.env.FAKE_CLAUDE_TOOLS = '[]';
+  try {
+    const service = await start();
+    const c = await client(service);
+    say(service, '触发空工具列表核对');
+    await until(() => service.session.status().error !== null, '空工具列表触发停摆');
+    const router = await c.router();
+    assert.match(router.error!, /执行器未提供所需工具/);
+    assert.doesNotMatch(router.error!, /\[\s*\]/);
+    assert.match(router.error_detail ?? '', /\[\]/);
+    const [note] = bannerNotes(await json(await c.get('/api/state')));
+    assert.ok(note);
+    assert.match(note!.text, /执行器未提供所需工具/);
+    assert.doesNotMatch(note!.text, /\[\s*\]/);
+    assert.equal(note!.href, '#/settings/router.cli');
+    assert.equal(note!.label, '去设置');
+    const doctor = await c.check('router');
+    assert.equal(doctor.level, 'fail');
+    assert.match(doctor.text, /\[\]/, '自检诊断详情保留原始工具清单');
+  } finally {
+    process.env.FAKE_CLAUDE_TOOLS = tools;
+  }
 });
 
 // --- restarting it ---

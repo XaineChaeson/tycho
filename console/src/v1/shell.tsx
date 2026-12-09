@@ -148,10 +148,10 @@ function V1Banner({
       title={title}
       className="flex flex-none flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-1 text-xs text-[var(--fg-primary)]"
     >
-      {notes.map(({ text, href, label }, index) => (
+      {notes.map(({ text, href, label, detail }, index) => (
         <Fragment key={text}>
           {index > 0 ? <span aria-hidden="true">·</span> : null}
-          <span>
+          <span title={detail || undefined} data-diagnostic-detail={detail || undefined}>
             {text}
             {href ? <HashLink href={href} className="ml-1.5 underline">{label}</HashLink> : null}
           </span>

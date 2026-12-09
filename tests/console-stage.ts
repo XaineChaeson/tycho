@@ -172,6 +172,50 @@ try {
     return run && remote.called('start.sh', run.id) > 0 && ledger.getRun(run.id).state === 'running' && run;
   }, `任务 ${taskId} 启动`);
 
+  const drainLeadInbox = (targetProjectId: string, targetLeadId: string | null): void => {
+    ledger.transaction(() => {
+      while (true) {
+        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
+        if (!taken) break;
+        ledger.finishMessage(taken.message.id, 'processed');
+        for (const attached of taken.attached) ledger.finishMessage(attached.id, 'processed');
+      }
+    });
+  };
+
+  const seedSettledChat = (
+    targetProjectId: string,
+    targetLeadId: string | null,
+    externalId: string,
+    ownerText: string,
+    replyText: string,
+  ): void => {
+    ledger.transaction(() => {
+      const received = ledger.receiveMessage({
+        channel: 'console',
+        externalId,
+        actor: 'console',
+        text: ownerText,
+        projectId: targetProjectId,
+        ...(targetLeadId ? { leadId: targetLeadId } : {}),
+      });
+      let replied = false;
+      while (true) {
+        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
+        if (!taken) break;
+        if (taken.message.id === received.id) {
+          ledger.writeOutbound({ channel: 'console', text: replyText, final: true, replyTo: taken.message.id });
+          replied = true;
+        }
+        ledger.finishMessage(taken.message.id, 'processed');
+        for (const attached of taken.attached) ledger.finishMessage(attached.id, 'processed');
+      }
+      if (!replied) {
+        throw new Error(`seedSettledChat(${targetProjectId}, ${externalId}) could not take turn while another turn is processing`);
+      }
+    });
+  };
+
   // Bulk evidence belongs to its own workspace so ordinary smoke tests keep their original fixtures.
   const wave2 = process.env.TYCHO_WAVE2_STAGE === '1' ? ledger.transaction(() => {
     const archived = ledger.createProject({ name: '上季联调', category: '工程' }, USER);
@@ -251,6 +295,23 @@ try {
         text: '本次发布的交接记录已整理好。\n\n1. 回退包已归档，值班同事可以从文件台打开手册。\n2. 还需查看切换后的延迟分布，指标名是 `request_duration_seconds_by_deployment_window`。\n\n剩余核验已经登记在下面的工作线。' });
     }
     ledger.finishMessage(turn.id, 'processed');
+    // Drain any task-settlement internal notification from `settle()` and seed mobile-scroll
+    // turns atomically before commit so the live SessionHost poll cannot take a turn first
+    // and silently block `seedSettledChat`.
+    drainLeadInbox(chatId, null);
+    if (process.env.TYCHO_MOBILE_SCROLL_STAGE === '1') {
+      const checks = [
+        ['流量切换前的基线', '已对齐旧版本的分位延迟、错误率和采样时段。'],
+        ['首批请求的结果', '第一批请求已经完成，成功率和切换前一致。'],
+        ['回退包的版本', '已核对回退包的校验值，和交接清单登记的版本相符。'],
+        ['当前的延迟分布', '最近一小时有两段并发高峰，检查时请保留各自的时间窗。'],
+        ['还在执行的复核', '两个复核线程仍在等待最后一批观测。可以打开实时线程查看执行位置。'],
+        ['本班交接记录', '采样窗口、版本和待查事项均已登记。下一个值班窗口继续跟踪异常请求。'],
+      ];
+      for (const [index, [subject, answer]] of checks.entries()) {
+        seedSettledChat(chatId, null, `mobile-shift-${index}`, `请核对${subject}。`, answer!);
+      }
+    }
     return { historyId, chatId, reportId, olderFile, cardId: card.id };
   }) : null;
 
@@ -349,57 +410,6 @@ try {
 
   // Phase B1 single-level vs two-level showcase seed (100% additive: preserves all existing
   // `试跑` / `甲项目` smoke assertions and keeps `overview.counts.waiting === 1`).
-  const drainLeadInbox = (targetProjectId: string, targetLeadId: string | null): void => {
-    ledger.transaction(() => {
-      while (true) {
-        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
-        if (!taken) break;
-        ledger.finishMessage(taken.message.id, 'processed');
-      }
-    });
-  };
-
-  const seedSettledChat = (
-    targetProjectId: string,
-    targetLeadId: string | null,
-    externalId: string,
-    ownerText: string,
-    replyText: string,
-  ): void => {
-    ledger.transaction(() => {
-      const received = ledger.receiveMessage({
-        channel: 'console',
-        externalId,
-        actor: 'console',
-        text: ownerText,
-        projectId: targetProjectId,
-        ...(targetLeadId ? { leadId: targetLeadId } : {}),
-      });
-      while (true) {
-        const taken = ledger.takeNextTurn(targetProjectId, undefined, targetLeadId);
-        if (!taken) break;
-        if (taken.message.id === received.id) {
-          ledger.writeOutbound({ channel: 'console', text: replyText, final: true, replyTo: taken.message.id });
-        }
-        ledger.finishMessage(taken.message.id, 'processed');
-      }
-    });
-  };
-
-  if (wave2 && process.env.TYCHO_MOBILE_SCROLL_STAGE === '1') {
-    const checks = [
-      ['流量切换前的基线', '已对齐旧版本的分位延迟、错误率和采样时段。'],
-      ['首批请求的结果', '第一批请求已经完成，成功率和切换前一致。'],
-      ['回退包的版本', '已核对回退包的校验值，和交接清单登记的版本相符。'],
-      ['当前的延迟分布', '最近一小时有两段并发高峰，检查时请保留各自的时间窗。'],
-      ['还在执行的复核', '两个复核线程仍在等待最后一批观测。可以打开实时线程查看执行位置。'],
-      ['本班交接记录', '采样窗口、版本和待查事项均已登记。下一个值班窗口继续跟踪异常请求。'],
-    ];
-    for (const [index, [subject, answer]] of checks.entries()) {
-      seedSettledChat(wave2.chatId, null, `mobile-shift-${index}`, `请核对${subject}。`, answer!);
-    }
-  }
-
   // Two-level orchestrated team #2: `cluster` (2 active sub-leads + 1 dormant sub-lead).
   const clusterAgentId = ledger.createProject({ name: 'cluster', logins: [ownLogin.id, otherLogin.id] }, USER);
   const clusterOfflineLead = ledger.createLead(clusterAgentId, {

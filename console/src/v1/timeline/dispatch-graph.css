@@ -77,7 +77,6 @@
   touch-action: manipulation;
   cursor: pointer;
   transition:
-    opacity var(--dur-fast) ease,
     border-color var(--dur-fast) ease,
     box-shadow var(--dur-fast) ease;
 }
@@ -171,14 +170,23 @@
 }
 
 .execution-graph :is(.graph-node, .graph-owner)[data-related] {
-  border-color: var(--graph-mark, var(--accent-border));
+  background-color: var(--surface-elevated);
+  border-color: var(--graph-mark, var(--accent));
+  border-inline-start-color: var(--graph-mark, var(--accent));
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--graph-mark, var(--accent)) 34%, transparent),
+    0 4px 12px -4px var(--shadow-strong);
+}
+
+.execution-graph .graph-node[data-tone="running"][data-related] {
+  background-color: color-mix(in oklab, var(--state-running-soft) 65%, var(--surface-elevated));
 }
 
 .execution-graph :is(.graph-node, .graph-owner):is([data-active], [aria-current="true"], [aria-pressed="true"]) {
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-elevated);
   border-color: var(--accent);
   border-inline-start-color: var(--graph-mark, var(--accent));
-  box-shadow: 0 0 0 1px var(--accent), 0 4px 12px -4px var(--shadow-strong);
+  box-shadow: 0 0 0 1.5px var(--accent), 0 6px 16px -4px var(--shadow-strong);
 }
 
 .execution-graph :is(.graph-node, .graph-owner):focus-visible {
@@ -203,16 +211,29 @@
 }
 
 .execution-graph path[data-related] {
-  stroke-width: 2;
+  stroke-width: 2.5;
 }
 
+/* Keep non-related cards calm without applying low whole-card opacity that violates WCAG AA. */
 .execution-graph :is(.graph-node, .graph-owner)[data-muted] {
-  opacity: .24;
+  background-color: var(--surface-subtle);
+  border-color: var(--border-subtle);
+  border-inline-start-color: var(--border-input);
+  box-shadow: none;
+  color: var(--fg-secondary);
+}
+
+.execution-graph :is(.graph-node, .graph-owner)[data-muted] :is(.graph-node-title, .graph-owner-title) {
+  color: var(--fg-secondary);
+}
+
+.execution-graph :is(.graph-node, .graph-owner)[data-muted] :is(.graph-node-status, .graph-node-status svg, .graph-node-meta, .graph-owner-head, .graph-owner-head svg) {
+  color: var(--fg-tertiary);
 }
 
 .execution-graph path[data-muted],
 .execution-graph .graph-edge-pins[data-muted] {
-  opacity: .14;
+  opacity: .26;
 }
 
 .execution-graph path[data-running] {
@@ -221,7 +242,7 @@
 }
 
 .execution-graph path[data-running][data-related] {
-  stroke-width: 2.25;
+  stroke-width: 2.75;
 }
 
 .execution-graph path[data-edge-kind="review"] {
@@ -231,7 +252,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .execution-graph :is(.graph-node, .graph-owner) {
     transition:
-      opacity var(--dur-fast) ease,
       border-color var(--dur-fast) ease,
       box-shadow var(--dur-fast) ease,
       translate var(--dur-fast) var(--ease-out-expo);

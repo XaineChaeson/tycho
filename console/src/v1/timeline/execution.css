@@ -32,15 +32,57 @@
 
 .execution-lane-row {
   min-height: max(var(--lane-h), 52px);
-  transition: opacity var(--dur-fast) ease;
 }
 
 .execution-lane-row:hover {
   background: var(--bg-hover);
 }
 
-.execution-lane-row[data-muted] {
-  opacity: .34;
+/* Keep non-related lanes visually calm without reducing whole-row opacity below WCAG AA. */
+.execution-lane-row[data-muted],
+.execution-lane-row[data-muted] .lane-label {
+  background-color: var(--surface-subtle);
+}
+
+.execution-lane-row[data-muted] .lane-title {
+  color: var(--fg-secondary);
+}
+
+.execution-lane-row[data-muted] .lane-meta,
+.execution-lane-row[data-muted] .lane-state-label,
+.execution-lane-row[data-muted] .lane-duration,
+.execution-lane-row[data-muted] .lane-glyph,
+.execution-lane-row[data-muted] .trace-order {
+  color: var(--fg-tertiary);
+}
+
+.execution-lane-row[data-muted] .execution-span {
+  border-color: var(--border-input);
+  border-inline-start-color: var(--fg-tertiary);
+  background-color: var(--surface-muted);
+  box-shadow: none;
+}
+
+.execution-lane-row[data-muted] .execution-span[data-phase="queue"] {
+  background-color: var(--surface-primary);
+  border-color: var(--border-input);
+}
+
+.execution-lane-row[data-muted] .execution-span-label {
+  color: var(--fg-secondary);
+}
+
+.execution-lane-row[data-muted] .lane-parent-lead {
+  opacity: .35;
+}
+
+.execution-lane-row[data-muted] .lane-lifecycle-rail {
+  opacity: .2;
+}
+
+.execution-lane-row[data-muted] .trace-bracket {
+  border-color: var(--border-input);
+  opacity: .65;
 }
 
 .execution-lane .lane-label {
@@ -50,9 +92,18 @@
   min-height: max(var(--lane-h), 52px);
   padding-inline-start: calc(12px + var(--lane-indent, 0px));
   background-color: var(--surface-primary);
-  border-inline-start: 2.5px solid transparent;
+  border-inline-start: 3px solid transparent;
   border-inline-end: 1px solid var(--border-subtle);
   transition: border-color var(--dur-fast) ease;
+}
+
+.lane-state-label,
+.lane-duration {
+  color: var(--lane-ink);
+}
+
+.lane-duration[data-empty] {
+  color: var(--fg-tertiary);
 }
 
 .execution-ruler .lane-label-head {
@@ -69,17 +120,36 @@
   background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--surface-primary);
 }
 
+.execution-lane-row[data-related] {
+  background: color-mix(in oklab, var(--lane-mark) 7%, var(--surface-primary));
+}
+
 .execution-lane-row[data-related] .lane-label {
   border-inline-start-color: var(--lane-mark);
+  background: color-mix(in oklab, var(--lane-mark) 7%, var(--surface-primary));
+}
+
+.execution-lane-row[data-related] .lane-parent-lead {
+  border-top-color: var(--lane-mark);
+  opacity: 1;
+}
+
+.execution-lane-row[data-related] .lane-parent-lead::before {
+  background: var(--lane-mark);
+}
+
+.execution-lane-row[data-related] .execution-span {
+  background-color: color-mix(in oklab, var(--span-color) 24%, var(--surface-elevated));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--span-color) 42%, transparent), 0 2px 6px -2px var(--shadow-strong);
 }
 
 .execution-lane-row[data-highlighted] {
-  background: var(--bg-hover);
+  background: color-mix(in oklab, var(--accent-soft) 85%, var(--surface-primary));
 }
 
 .execution-lane-row[data-highlighted] .lane-label {
   border-inline-start-color: var(--lane-mark);
-  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--surface-primary);
+  background: color-mix(in oklab, var(--accent-soft) 85%, var(--surface-primary));
 }
 
 .execution-lane[data-selected],
@@ -179,10 +249,10 @@
 
 /* Colored parent subtree envelope bracket */
 .trace-bracket {
-  border: solid var(--fg-secondary);
+  border: solid var(--lane-mark, var(--fg-secondary));
   border-width: 1.5px 1.5px 0;
   opacity: .84;
-  transition: opacity var(--dur-fast) ease;
+  transition: opacity var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .execution-lane-row:is([data-related], [data-highlighted], [data-selected]) .trace-bracket {

@@ -13,9 +13,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatTime } from '@shared/time.ts';
-import { WIKI_FORK_CONFLICT_MARK, type WikiLintReport } from '@shared/wiki.ts';
+import { WIKI_FORK_CONFLICT_MARK, type WikiLintIssue, type WikiLintReport } from '@shared/wiki.ts';
 import { api, del, messageOf, patch, post } from '@/lib/api';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type MessageKey } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 import type { WikiVaultSummary } from '@/lib/types';
 import {
@@ -25,6 +25,15 @@ import {
   V1ConfirmDialog,
   V1SectionLabel,
 } from '../primitives.tsx';
+
+const WIKI_LINT_CODE_KEY: Record<WikiLintIssue['code'], MessageKey> = {
+  broken_link: 'v1b3.wiki.lintCode.broken_link',
+  missing_frontmatter: 'v1b3.wiki.lintCode.missing_frontmatter',
+  disputed_page: 'v1b3.wiki.lintCode.disputed_page',
+  guardrail_reconcile: 'v1b3.wiki.lintCode.guardrail_reconcile',
+  stale_page: 'v1b3.wiki.lintCode.stale_page',
+  deprecated_without_replacement: 'v1b3.wiki.lintCode.deprecated_without_replacement',
+};
 
 export function WikiPatrolPane({
   vault,
@@ -264,8 +273,12 @@ export function WikiPatrolPane({
                     <div key={`${issue.page_id}-${issue.code}-${idx}`} className="flex items-start justify-between gap-3 py-2.5 text-xs">
                       <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex items-center gap-2">
-                          <V1Badge tone={issue.severity === 'error' ? 'failed' : 'waiting'}>
-                            {issue.code}
+                          <V1Badge
+                            tone={issue.severity === 'error' ? 'failed' : 'waiting'}
+                            title={issue.code}
+                            data-lint-code={issue.code}
+                          >
+                            {WIKI_LINT_CODE_KEY[issue.code] ? t(WIKI_LINT_CODE_KEY[issue.code]) : issue.code}
                           </V1Badge>
                           <span className="truncate font-mono text-[11.5px] text-[var(--fg-primary)]">
                             {humanizeDisplayPath(issue.path)}

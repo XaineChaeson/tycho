@@ -19,6 +19,7 @@ import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
 import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
+import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
 import type { Ledger } from './ledger.ts';
 import type { ActionKind, PauseEpochToken } from './execution-policy.ts';
@@ -391,6 +392,7 @@ interface Driver {
   leadId: string | null;
   binding?: string | null;
   error?: string;
+  errorDetail?: string;
   remoteNotice?: RemoteLeadNotice;
   retryTimer?: NodeJS.Timeout;
   remoteActive?: boolean;
@@ -694,12 +696,6 @@ function renderSteeredBatch(rows: readonly MessageRow[]): string {
 // An internal event or a trigger has no reader of its own; the reply goes where the owner looks.
 const replyChannel = (message: MessageRow): string => (fromOwner(message.channel) ? message.channel : 'console');
 
-function hasTychoTools(actual: unknown, expected: string[]): boolean {
-  if (!Array.isArray(actual) || actual.some((name) => typeof name !== 'string')) return false;
-  const reported = new Set<unknown>(actual);
-  return expected.every((name) => reported.has(name));
-}
-
 // Whether a turn ended as a resume the CLI itself refused: the process was resumed, no init was
 // ever seen, no tool was admitted, nobody interrupted it, and it ended on its own — by exiting,
 // or by a failed result line of its own. Only that is put back. A line that broke or a CLI that
@@ -775,7 +771,7 @@ export function createSessionHost(options: SessionHostOptions) {
   // Set when driving on would break a floor of §10 or §11, or when the Router cannot be
   // started safely. The service-wide halt is reserved for an unknown execution state.
   let halted: string | undefined;
-  let defaultError: string | undefined;
+  let defaultError: string | undefined, defaultErrorDetail: string | undefined;
   let restarting: Promise<void> | undefined;
   // The barrier an accepted restart is waiting out, while it is.
   let waitingFor: Barrier | undefined;
@@ -819,18 +815,18 @@ export function createSessionHost(options: SessionHostOptions) {
     log(reason);
   }
 
-  function bindingUnavailable(reason: string, driver?: Driver): void {
+  function bindingUnavailable(reason: string, driver?: Driver, detail?: string): void {
     if (driver && (driver.binding != null || driver.leadId !== null)) {
       if (!driver.error && driver.leadId === null) quietly('发送停摆通知', () => options.onHalt?.(reason));
-      driver.error ??= reason;
+      driver.error ??= reason; if (detail) driver.errorDetail ??= detail;
       driver.acceptingTools = false;
     } else {
       if (!defaultError) quietly('发送停摆通知', () => options.onHalt?.(reason));
-      defaultError ??= reason;
+      defaultError ??= reason; if (detail) defaultErrorDetail ??= detail;
       for (const each of everyDriver()) if (each.binding == null && each.leadId === null) each.acceptingTools = false;
     }
     publish('changed', {});
-    log(reason);
+    log(detail ? `${reason}（${detail}）` : reason);
   }
 
   const bindingOf = (driver: Driver): string | null => options.projectBinding?.(driver.projectId, driver.leadId) ?? null;
@@ -1196,8 +1192,9 @@ export function createSessionHost(options: SessionHostOptions) {
     if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
       current.executorVersion = event.executor_version.trim();
     }
-    if (!hasTychoTools(event.tools, tychoToolsOf(d))) {
-      bindingUnavailable('负责人工具列表不符，已停止：' + JSON.stringify(event.tools), d);
+    const expectedTools = tychoToolsOf(d);
+    if (!hasTychoTools(event.tools, expectedTools)) {
+      bindingUnavailable(formatRouterToolsMismatch(event.tools, expectedTools), d, `actual=${JSON.stringify(event.tools)}`);
       // Now, not after the turn unwinds: this one is already on its way to the model.
       void reap(current);
       endExchange(d, { kind: 'wrong_tools' });
@@ -2440,7 +2437,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const binding = bindingOf(d);
       if (binding !== d.binding) {
         d.binding = binding;
-        d.error = undefined;
+        d.error = d.errorDetail = undefined;
         if (d.proc) {
           d.acceptingTools = false;
           await reap(d.proc);
@@ -3392,11 +3389,11 @@ export function createSessionHost(options: SessionHostOptions) {
         await Promise.all(everyDriver().filter(d => !d.remoteActive).map(({ draining }) => draining));
         await Promise.all(everyDriver().map(({ reaping }) => reaping));
         halted = undefined;
-        defaultError = undefined;
+        defaultError = defaultErrorDetail = undefined;
         // A restart is the owner's way to have every directory looked at again.
         for (const each of everyDriver()) {
           each.unusableDir = undefined;
-          each.error = undefined;
+          each.error = each.errorDetail = undefined;
           clearRemoteNotice(each);
         }
         await Promise.all(procs().map(reap));
@@ -3516,6 +3513,7 @@ export function createSessionHost(options: SessionHostOptions) {
         turn_started_at: d.turn?.startedAt ?? d.remoteTurn?.startedAt ?? null,
         context_id: d.proc?.context.id ?? d.remoteTurn?.contextId ?? null,
         error: scopeError(d),
+        error_detail: d.error ? (d.errorDetail ?? null) : (d.binding == null && !halted ? (defaultErrorDetail ?? null) : null),
         remote_notice: d.remoteNotice ?? null,
         offline_reason: d.remoteNotice?.kind === 'offline' ? d.remoteNotice.message : null,
         remote_status_unknown: d.remoteTurn?.statusUnknown === true,
@@ -3538,6 +3536,7 @@ export function createSessionHost(options: SessionHostOptions) {
         turn: turn ?? null,
         turns,
         error: halted ?? defaultError ?? null,
+        error_detail: halted ? null : (defaultErrorDetail ?? null),
         host_error: halted ?? null,
         resting_until,
         restarting: restarting !== undefined,
