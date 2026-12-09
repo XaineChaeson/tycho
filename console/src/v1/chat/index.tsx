@@ -204,7 +204,11 @@ function AgentConversation() {
   );
   const pending = projectApprovals.filter(card => card.state === 'open' && !isTerminalTaskState(card.task_state ?? ''));
   const openApprovals = writable ? pending.filter(card => (card.lead_id ?? null) === activeLeadId) : [];
-  const rootOpenDecisions = pending.filter(card => (card.lead_id ?? null) === null).length;
+  const pendingByLead = new Map<string | null, number>();
+  for (const card of pending) {
+    const lead = card.lead_id ?? null;
+    pendingByLead.set(lead, (pendingByLead.get(lead) ?? 0) + 1);
+  }
 
   const { draft, references, attachments, quotes, messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;
@@ -471,7 +475,7 @@ function AgentConversation() {
           root={rootRuntime}
           activeLeadId={activeLeadId}
           rootBusy={activeLeadId === null && busy}
-          rootOpenDecisions={rootOpenDecisions}
+          pendingByLead={pendingByLead}
           onSelectLead={selectLead}
         />
 
