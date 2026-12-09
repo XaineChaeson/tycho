@@ -1,0 +1,56 @@
+// A graph card, run report or scheduled wake that looks clickable must open its recorded detail.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { serve } from '../scripts/serve.mjs';
+
+test('The browser opens the independent review, original run report and scheduled wake in both languages', async () => {
+  const { url, close } = await serve(resolve(process.env.TYCHO_DOCS_CHECK_DIST ?? fileURLToPath(new URL('../dist', import.meta.url))));
+  const browser = await chromium.launch({ channel: process.env.TYCHO_DOCS_BROWSER || (process.platform === 'darwin' ? 'msedge' : undefined) });
+  try {
+    for (const lang of ['en', 'zh']) {
+      const page = await browser.newPage({viewport:{width:1440,height:900}});
+      const en = lang === 'en';
+      const demo = url + 'demo/?lang=' + lang + '#';
+      const escaped = [];
+      page.on('request', request => {
+        const target = new URL(request.url());
+        if (target.origin !== new URL(url).origin || target.pathname.startsWith('/api/')) escaped.push(target.pathname);
+      });
+      await page.goto(demo + '/dispatch');
+      const graph = page.locator('[data-slot="dispatch-graph"]');
+      const review = en ? 'Review retry compatibility' : '跨模型独立审阅 retry.ts 与向后兼容性';
+      await graph.getByRole('button').filter({hasText:review}).click();
+      const panel = page.locator('[data-slot="v1-dispatch-inspector"]');
+      await panel.getByText(review, {exact:true}).first().waitFor();
+      await page.goto(demo + '/dispatch');
+      const benchmark = en ? 'Benchmark 10k concurrent webhooks' : '补充 10k 并发 Webhook 压测基线';
+      await graph.getByRole('button').filter({hasText:benchmark}).click();
+      const report = panel.getByRole('button', {name:en ? /View report/ : /查看报告/});
+      await report.first().click();
+      await panel.getByText(/P99.{0,16}42\s?ms/i).first().waitFor();
+      await page.goto(demo + '/schedule?kind=wakes');
+      const wake = en ? 'Recheck retries after the canary' : '复查灰度部署的重试率';
+      await page.getByRole('link').filter({hasText:wake}).click();
+      await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
+      await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      const rejected = await page.evaluate(async () => {
+        const requests = [
+          ['/api/state?uncaptured=1','GET'],
+          ['/api/unlisted','POST'],
+          ['/api/wiki/vaults/missing/revert','POST'],
+          ['https://example.invalid/api/state','GET'],
+        ];
+        return Promise.all(requests.map(async ([path, method]) => (await fetch(path,{method})).ok));
+      });
+      assert.deepEqual(rejected, [false, false, false, false]);
+      assert.equal(escaped.length, 0);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+    await close();
+  }
+});

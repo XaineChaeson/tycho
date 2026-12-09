@@ -214,7 +214,7 @@ v65 账本第一次被打开时，`service/db.ts` 的 `MIGRATIONS[65]` 在同一
 
 ## 7. 演示数据
 
-在线演示（`scripts/gen-demo-bundle.ts` 生成到 `docs-site/demo/`）用的是真实账本加真实 HTTP。种子在建库时登记一份真实的 Git Wiki 库：`createDemoWikiRepo` 建出 `global/`、`domains/`、`raw/` 等页面，`createVault` 登记成「Acme Domain Wiki」并给演示项目授权（读前缀加 `write_path_prefixes`），再用 `submitUpdate` 直接写几页（每页各成一次真实提交），跑一次 `patrolAll`，并快照一份变更记录。技能目录也种两份 `<dataDir>/skills/<slug>/SKILL.md`，一份全局、一份绑到演示项目，绑定就是 `PUT /api/skills/registry/:slug` 写下的那一行。
+在线演示（`scripts/gen-demo-bundle.ts` 生成到 `site/dist/demo/`）用的是真实账本加真实 HTTP。种子在建库时登记一份真实的 Git Wiki 库：`createDemoWikiRepo` 建出 `global/`、`domains/`、`raw/` 等页面，`createVault` 登记成「Acme Domain Wiki」并给演示项目授权（读前缀加 `write_path_prefixes`），再用 `submitUpdate` 直接写几页（每页各成一次真实提交），跑一次 `patrolAll`，并快照一份变更记录。技能目录也种两份 `<dataDir>/skills/<slug>/SKILL.md`，一份全局、一份绑到演示项目，绑定就是 `PUT /api/skills/registry/:slug` 写下的那一行。
 
 演示里的知识只有这一份 Wiki：页面正文、常驻/按需标记、变更记录与逐条一键 `revert`、lint 与巡检都在 `#/wiki` 上真做。
 

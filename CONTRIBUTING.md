@@ -72,15 +72,17 @@ cd desktop/src-tauri && cargo test
 
 ## Keep the website and README in sync
 
-Update **both root READMEs** and the affected Pages source in the same PR as a change to a user-facing contract. Use the same names and defaults in English and Chinese. The table names the reader entry points checked in PR CI.
+Update both root READMEs and the matching English and Chinese articles in `site/src/content/docs/` in the same PR as a user-facing change.
 
 | Code change | Pages sources to update |
 | --- | --- |
-| Console navigation, screens, components, theme selection or visual tokens | Update the affected architecture, operations, quickstart or accounts guide, the clients page, or the homepage in `scripts/build-docs-site.ts`. Update `docs/design/console.md` when routes or navigation change. Refresh screenshots that show the old interface. |
-| Dispatch, ledger, review, executor models, grants, settings or MCP tools | Update the affected `docs/guide/` page or generated settings/CLI reference. Document changed defaults in the README budget or review row. Update the Knowledge MCP tool/grant table when its contract changes. |
-| Installer, CLI entry point, release, upgrade or autostart | Update quickstart, remote access, operations or the CLI reference. Update `docs/deploy.md` when the deployment entry instructions change. |
+| Console UI | Update the affected tutorial, explanation, how-to or bilingual homepage. Update `docs/design/console.md` for routes and navigation. Capture changed illustrations in the isolated release Console. |
+| Dispatch, ledger, executors, review or MCP | Update the corresponding how-to, explanation or reference in both languages, or the shared reference generator. Keep defaults and grants aligned with their registrations. |
+| Install, deployment or upgrade | Update the first-run tutorial, remote access, operations or CLI reference. Keep `docs/deploy.md` aligned with entry-point changes. |
 
-Run `npm run docs:check` for terminology, source contracts and generated references. PR CI also checks the changed files against the base commit and runs `npm run docs:site`, which starts the demo seed against a temporary ledger. To reproduce the file check locally, set `DOCS_PR_BASE` to the base commit SHA before running `npm run docs:check`. Add dated historical evidence inside paired, standalone HTML comments spelled `<!-- historical -->` and `<!-- /historical -->`. Only the named Role retrospective with its historical front matter is exempt as a whole.
+Install the locked `console/` and `site/` dependencies. Run `DOCS_PR_BASE=origin/main npm run docs:check`, `npm run docs:site` and `npm --prefix site run check`. The shared publication workflow uploads the verified `site/dist/` for PR previews or Pages. The release archive has its own allowlist. See [local preview and publication](site/preview.md).
+
+Add dated historical evidence inside paired, standalone HTML comments spelled `<!-- historical -->` and `<!-- /historical -->`. Only the named Role retrospective with its historical front matter is exempt as a whole.
 
 ## Guidelines
 

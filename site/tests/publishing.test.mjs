@@ -1,10 +1,11 @@
 // A missing translation, substituted grant, broken bookmark or simulated successful write must stop publication.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkTranslations, checkWikiFacts, checkTarget, checkUnsupported } from '../scripts/contracts.mjs';
+import { articles, checkTranslations, checkWikiFacts, checkTarget, checkUnsupported } from '../scripts/contracts.mjs';
 
 test('English content cannot fall back to the default locale', () => {
-  assert.throws(() => checkTranslations(['zh/tutorial/first-run']), /en\/tutorial\/first-run/);
+  const keys = articles.flatMap(key => ['en/' + key, 'zh/' + key]);
+  assert.throws(() => checkTranslations(keys.filter(key => key !== 'en/tutorial/first-run')), /en\/tutorial\/first-run/);
 });
 test('a write tool cannot be published with a read grant', () => {
   const source = [{ name: 'write_wiki', grant: 'write' }];

@@ -17,9 +17,13 @@ const description = zh
   : 'Tycho is a self-hosted, always-on agent that writes files and sets reminders in chat, delegates background work to native executors across your machines, and records their results for you to review.';
 const sections = zh ? [
   ['跑通你的第一轮', '从一份对话笔记开始，再委派一次机器检查。', 'tutorial/first-run/'],
+  ['建立个人助手', '用两次回答建立个人助手，让它记住你的偏好。', 'tutorial/personal-assistant/'],
+  ['追踪一次派发', '沿泳道找到执行轮次、独立复核和最后的回执。', 'how/trace-run/'],
   ['查 Wiki 工具与权限', '核对工具名、读写权限和实际登记的输入。', 'reference/wiki/'],
 ] : [
   ['Run your first thread', 'Start with a note in chat, then delegate a machine check.', 'tutorial/first-run/'],
+  ['Create a personal assistant', 'Create a personal assistant in two answers and give it a standing preference.', 'tutorial/personal-assistant/'],
+  ['Trace a dispatch', 'Follow the lanes from execution to independent review and the final receipt.', 'how/trace-run/'],
   ['Look up Wiki tools', 'Find the registered tool names, inputs and access grants.', 'reference/wiki/'],
 ];
 ---
@@ -47,7 +51,7 @@ const sections = zh ? [
       <nav class="wrap mast-inner" aria-label={zh ? '主导航' : 'Main navigation'}>
         <a class="brand" href={page('')} aria-label={zh ? 'Tycho 首页' : 'Tycho home'}><img src={logo} width="33" height="33" alt="" />Tycho</a>
         <div class="nav-items">
-          <a href={page('tutorial/first-run/')}>{zh ? '文档' : 'Docs'}</a>
+          <a href={page('docs/')}>{zh ? '文档' : 'Docs'}</a>
           <a href={alternate} lang={zh ? 'en' : 'zh-CN'} hreflang={zh ? 'en' : 'zh-CN'}>{zh ? 'English' : '中文'}</a>
           <a href="https://github.com/XaineChaeson/tycho">GitHub<span aria-hidden="true"> ↗</span></a>
           <label class="theme" hidden>
@@ -71,6 +75,23 @@ const sections = zh ? [
             <a class="secondary" href={page('tutorial/first-run/')}>{zh ? '在本机运行' : 'Run it locally'}<span aria-hidden="true">↗</span></a>
           </div>
         </div>
+      </section>
+      <section class="product-tour" aria-labelledby="console-title">
+        <div class="product-heading">
+          <h2 id="console-title">{zh ? '看看控制台里的现场' : 'Inside the Console'}</h2>
+          <a href={page('how/trace-run/')}>{zh ? '读懂派发图' : 'Read the dispatch graph'} <span aria-hidden="true">→</span></a>
+        </div>
+        <figure class="product-shot">
+          <picture>
+            <source media="(max-width: 42rem)" width="390" height="844" srcset={`${base}/screens/v1.3/${lang}/mobile-chat.webp`}/>
+            <img width="1440" height="900" src={`${base}/screens/v1.3/${lang}/dispatch.webp`} alt={zh ? 'Tycho 控制台实拍' : 'Tycho Console screenshot'} />
+          </picture>
+          <figcaption>
+            <span class="desktop-caption">{zh ? '派发图把同一项工作的执行线程、子任务和独立复核连在一起。' : 'The dispatch graph connects each thread with its subtasks and independent review.'}</span>
+            <span class="mobile-caption">{zh ? '在手机上打开智能体对话，继续上次的交办。' : 'Open your agent’s chat on a phone to pick up the conversation.'}</span>
+            <span>Tycho v1.3.0</span>
+          </figcaption>
+        </figure>
       </section>
       <Mechanism lang={lang} />
       <section class="reading" aria-label={zh ? '阅读文档' : 'Read the docs'}>

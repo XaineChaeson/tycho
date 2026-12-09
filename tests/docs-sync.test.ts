@@ -7,7 +7,7 @@ import { checkAgentInstructions, checkChangedSurfaces, checkContracts, checkGuid
 test('all current reader entry points, nested READMEs and Pages templates are checked', () => {
   for (const file of ['README.zh-CN.md', 'desktop/README.md', 'tests/fixtures/x/README.md',
     'docs/design/console.md', 'docs/deploy.md', 'docs/notes/next.md', 'CHANGELOG.md',
-    'CONTRIBUTING.md', 'docs/guide/architecture.md', 'scripts/gen-demo-bundle.ts', 'scripts/build-docs-site.ts']) {
+    'CONTRIBUTING.md', 'docs/guide/architecture.md', 'scripts/gen-demo-bundle.ts', 'site/src/pages/[lang]/index.astro']) {
     assert.ok(isUserDoc(file), file);
   }
   assert.equal(isUserDoc('service/ledger.ts'), false);
@@ -44,7 +44,7 @@ test('the retired Wiki approval track fails in an active doc and in a source-of-
   ];
   for (const line of active) {
     assert.ok(checkTerms('README.zh-CN.md', 'Title\n' + line).length, line);
-    assert.ok(checkTerms('scripts/build-docs-site.ts', 'Title\n' + line).length, line);
+    assert.ok(checkTerms('site/src/pages/[lang]/index.astro', 'Title\n' + line).length, line);
   }
   const history = '<!-- historical -->\n' + active.join('\n') + '\n<!-- /historical -->';
   assert.deepEqual(checkTerms('docs/guide/operations.md', history), []);
@@ -80,12 +80,13 @@ test('Console URLs match implemented routes and agent tabs, including required p
 
 test('each public change surface requires both READMEs and an applicable live Pages source', () => {
   const roots = ['README.md', 'README.zh-CN.md'];
-  for (const [code, doc] of [['console/src/v1/shell.tsx', 'docs/clients.md'],
-    ['service/library.ts', 'docs/guide/knowledge-and-skills.md'], ['install/install.sh', 'docs/guide/quickstart.md']]) {
-    assert.ok(checkChangedSurfaces([code!, ...roots]).length);
-    assert.ok(checkChangedSurfaces([code!, roots[0]!, doc!]).length);
-    assert.deepEqual(checkChangedSurfaces([code!, ...roots, doc!]), []);
-    assert.ok(checkChangedSurfaces([code!, ...roots, doc!], [...roots]).length);
+  for (const [code, key] of [['console/src/v1/shell.tsx', 'how/clients'],
+    ['service/library.ts', 'explain/memory'], ['install/install.sh', 'tutorial/first-run']]) {
+    const docs = ['en', 'zh'].map(lang => 'site/src/content/docs/' + lang + '/' + key + '.md');
+    assert.ok(checkChangedSurfaces([code!, ...roots, docs[0]!]).length);
+    assert.ok(checkChangedSurfaces([code!, roots[0]!, ...docs]).length);
+    assert.deepEqual(checkChangedSurfaces([code!, ...roots, ...docs]), []);
+    assert.ok(checkChangedSurfaces([code!, ...roots, ...docs], [...roots]).length);
   }
   assert.deepEqual(checkChangedSurfaces(['console/src/v1/__tests__/shell.test.tsx', 'tests/ledger.test.ts']), []);
   assert.ok(checkChangedSurfaces(['service/library.ts', 'install/install.sh', ...roots, 'docs/guide/knowledge-and-skills.md']).length);

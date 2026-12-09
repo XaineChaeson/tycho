@@ -13,10 +13,10 @@ const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding:
 // The evolution column is where a retired idea is still allowed to be quoted. A file there
 // declares itself historical in its frontmatter; nothing else may opt out of the scan.
 const evolutionNote = /^docs\/notes\/[^/]+\.md$/;
-const siteTemplates = ['scripts/build-docs-site.ts', 'scripts/gen-demo-bundle.ts'];
+const siteSource = /^(?:site\/src\/(?:content\/docs\/.+\.md|(?:pages|components)\/.+\.astro)|scripts\/(?:gen-demo-bundle|demo-engine|demo-seed|demo-snapshots|demo-wiki)\.ts)$/;
 
 export function isUserDoc(file: string): boolean {
-  return /(?:^|\/)README[^/]*\.md$/i.test(file) || siteTemplates.includes(file)
+  return /(?:^|\/)README[^/]*\.md$/i.test(file) || siteSource.test(file)
     || /^docs\/(?:[^/]+|(?:design|guide|reference|notes)\/.+)\.md$/.test(file)
     || ['CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md'].includes(file);
 }
@@ -129,14 +129,14 @@ function pathMatches(route: string, target: string): boolean {
 
 // Bare Unix paths are also used as CLI/OS examples. Only these technical namespaces
 // are ignored in inline code; a hash route or a navigation-table entry is always a Console URL.
-const technicalPath = /^\/(?:api|home|feishu\/events|v1\/messages|etc|var|tmp|usr|opt|proc|dev|bin|End|Run|login|models|tools|integrate|merge|sw\.js|index\.html)(?:[/?#]|$)/;
+const technicalPath = /^\/(?:api|inbound|home|feishu\/events|v1\/messages|etc|var|tmp|usr|opt|proc|dev|bin|End|Run|login|models|tools|integrate|merge|sw\.js|index\.html)(?:[/?#]|$)/;
 
 export function checkRoutes(file: string, source: string, routes: string[], tabs: string[]): string[] {
   const errors: string[] = [];
   const legacyProjectTabs = new Set([...tabs, 'collaboration', 'triggers']);
   source.split('\n').forEach((line, i) => {
     // The demo constructs links such as '#/agents/' + DEFAULT_PROJECT + '/chat'.
-    const links = file === 'scripts/gen-demo-bundle.ts'
+    const links = file === 'scripts/demo-engine.ts' || file === 'scripts/gen-demo-bundle.ts'
       ? line.replace(/(['"])\s*\+\s*DEFAULT_PROJECT(?:\s*\+\s*\1)?/g, ':id')
       : line;
     for (const match of links.matchAll(/#(\/[a-zA-Z][\w/:?=.&%~-]*)|`(\/[a-zA-Z][\w/:?<>=.&%~-]*)`/g)) {
@@ -231,11 +231,11 @@ export function checkContracts(): string[] {
 // The same path categories and required reader entry points are published in CONTRIBUTING.md.
 const surfaces = [
   { name: 'Console UI', code: /^console\/src\/(?:app\.tsx|index\.css|lib\/theme\.ts|(?:pages|components|themes|v1)\/)/,
-    docs: /^docs\/(?:guide\/(?:architecture|operations|quickstart|accounts-and-nodes)|clients)\.md$|^scripts\/build-docs-site\.ts$/ },
+    docs: /^(?:docs|tutorial|how|explain)\b/ },
   { name: 'control plane', code: /^(?:adapters\/|shared\/(?:tiers?|review|grants|logins)\.ts$|service\/(?:ledger|dispatcher|dispatch-loop|accept|review|library|tools|settings|http)\.ts$)/,
-    docs: /^docs\/(?:guide\/[^/]+|reference\/(?:settings|cli))\.md$/ },
+    docs: /^(?:how|explain|reference)\// },
   { name: 'installation and deployment', code: /^(?:install\/|cli\/(?:install|main|upgrade|autostart|release|launcher)\.ts$|\.github\/workflows\/server-release\.yml$)/,
-    docs: /^docs\/(?:guide\/(?:quickstart|remote-access|operations)|reference\/cli)\.md$/ },
+    docs: /^(?:tutorial\/first-run|how\/(?:operate-host|remote-access)|reference\/cli)\.md$/ },
 ];
 
 export function checkChangedSurfaces(changed: string[], present = changed): string[] {
@@ -243,7 +243,12 @@ export function checkChangedSurfaces(changed: string[], present = changed): stri
   for (const surface of surfaces) {
     if (!changed.some(file => !/\.(?:test|spec)\.[tj]sx?$/.test(file) && surface.code.test(file))) continue;
     const missing = ['README.md', 'README.zh-CN.md'].filter(file => !present.includes(file));
-    if (!present.some(file => surface.docs.test(file))) missing.push('a corresponding Pages source (see CONTRIBUTING.md)');
+    const prefix = 'site/src/content/docs/';
+    const pair = present.some(file => file.startsWith(prefix + 'en/') && surface.docs.test(file.slice(prefix.length + 3))
+      && present.includes(file.replace(prefix + 'en/', prefix + 'zh/')));
+    const translatedHome = surface.name === 'Console UI' && present.includes('site/src/pages/[lang]/index.astro');
+    const generated = surface.name !== 'Console UI' && present.some(file => ['site/scripts/reference.mjs', 'site/scripts/settings-reference.mjs'].includes(file));
+    if (!pair && !translatedHome && !generated) missing.push('the corresponding bilingual Pages source (see CONTRIBUTING.md)');
     if (missing.length) errors.push(surface.name + ' changed; update ' + missing.join(', ') + ' in this PR');
   }
   return errors;

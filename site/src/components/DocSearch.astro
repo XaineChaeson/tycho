@@ -1,0 +1,13 @@
+---
+import Search from '@astrojs/starlight/components/Search.astro';
+---
+<Search {...Astro.props} />
+<script>
+  // Starlight populates the keyboard hint from the platform. Keep it in the button's spoken name.
+  const button = document.querySelector<HTMLButtonElement>('site-search [data-open-modal]');
+  if (button) {
+    const label = button.getAttribute('aria-label');
+    const hint = button.querySelector('kbd');
+    if (label && hint?.textContent) button.setAttribute('aria-label', label + ' ' + hint.textContent.trim());
+  }
+</script>

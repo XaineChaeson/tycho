@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 
-export const articles = ['tutorial/first-run', 'reference/wiki', 'reference/cli', 'reference/settings',
-  'about/security', 'about/contributing', 'notes/releases'];
+import { sections } from './catalog.mjs';
+
+export const articles = sections.flatMap(([, , slugs]) => slugs);
 
 export function checkTranslations(keys) {
   const content = new Set(keys);
-  for (const slug of articles) {
+  for (const slug of new Set([...articles, ...keys.map(key => key.slice(key.indexOf('/') + 1))])) {
     for (const lang of ['en', 'zh']) assert.ok(content.has(lang + '/' + slug), 'Missing ' + lang + '/' + slug);
   }
 }

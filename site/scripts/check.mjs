@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { globSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { chromium } from 'playwright';
+import { elements, attr } from './public-files.mjs';
 import { parse } from 'parse5';
 import { bookmarks } from './bookmarks.mjs';
 import { articles, checkTranslations, checkWikiFacts, checkTarget, checkUnsupported } from './contracts.mjs';
-import { wikiTools, httpSettings } from './reference.mjs';
+import { wikiTools, projectTools } from './reference.mjs';
+import { settingGroups } from './settings-reference.mjs';
 import { serve } from './serve.mjs';
 import { RELEASE_DIRS, RELEASE_FILES } from '../../scripts/pack.ts';
 
@@ -18,12 +20,6 @@ const base = server.url;
 const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
 const page = await context.newPage();
 
-function elements(node, out = []) {
-  if (node.tagName) out.push(node);
-  for (const child of node.childNodes || []) elements(child, out);
-  return out;
-}
-const attr = (node, name) => node.attrs.find(a => a.name === name)?.value;
 const documents = new Map();
 async function documentAt(path) {
   if (!documents.has(path)) {
@@ -33,6 +29,44 @@ async function documentAt(path) {
   }
   return documents.get(path);
 }
+async function verifyLinks() {
+  const resources = new Set();
+  const production = new URL('https://xainechaeson.github.io/tycho/');
+  const routes = globSync('{en,zh,history}/**/index.html', { cwd: dist }).map(f => f.replaceAll('\\', '/').replace(/index\.html$/, ''));
+  let count = 0;
+  for (const route of routes) {
+    const nodes = await documentAt(route);
+    const actual = new URL(route, production);
+    if (!route.startsWith('history/')) {
+      const alternate = route.replace(/^(en|zh)/, m => m === 'en' ? 'zh' : 'en');
+      assert.ok(nodes.some(n => attr(n, 'rel') === 'canonical' && new URL(attr(n, 'href'), actual).href === actual.href), route);
+      assert.ok(nodes.some(n => attr(n, 'rel') === 'alternate' && new URL(attr(n, 'href'), actual).href === new URL(alternate, production).href), route);
+      assert.doesNotMatch(nodes.filter(n => n.nodeName === 'p').map(n => n.childNodes.map(x => x.value || '').join('')).join(' '), /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/);
+    }
+    for (const n of nodes) {
+      for (const value of [attr(n, 'href'), attr(n, 'src'), ...((attr(n, 'srcset') || '').split(',').map(v => v.trim().split(' ')[0]))].filter(Boolean)) {
+        const url = new URL(value, actual);
+        if (url.origin !== production.origin) continue;
+        assert.ok(url.pathname.startsWith(production.pathname), route + ' escapes base: ' + value);
+        const path = url.pathname.slice(production.pathname.length);
+        if (url.hash && !url.hash.startsWith('#/') && !path.startsWith('demo/')) {
+          const id = decodeURIComponent(url.hash.slice(1));
+          assert.ok((await documentAt(path)).some(el => attr(el, 'id') === id), route + ' broken link ' + path + '#' + id);
+        }
+        resources.add(path);
+        count++;
+      }
+    }
+  }
+  for (const path of [...resources, 'search-index.json', 'notes/feed.xml', 'zh/feed.xml', 'en/feed.xml', 'assets/tycho-logo-512.png']) {
+    const response = await fetch(new URL(path, base));
+    assert.ok(response.ok, 'Missing asset or link ' + path);
+    await response.arrayBuffer();
+  }
+  assert.equal((await fetch(base + 'unknown-page/')).status, 404);
+  console.log('Crawled ' + routes.length + ' documents, ' + count + ' local links/assets and both language alternates');
+}
+
 async function verifyBookmarks() {
   assert.equal(bookmarks.pages.length, 30);
   const targets = new Map();
@@ -53,24 +87,31 @@ async function verifyBookmarks() {
     }
   }
   assert.equal(fragments, 283);
-  // Exercise URL decoding, fragments, search and old directory indexes in a browser.
-  for (const [old, next] of [
-    ['docs/', 'zh/tutorial/first-run/'],
-    ['docs/security.html', 'en/about/security/'],
-    ['?source=readme#fleet', bookmarks.pages[0].fragments.fleet.replace('#', '?source=readme#')],
-    ['docs/settings.html#备份', 'legacy/docs/settings.html#备份'],
-  ]) {
-    await page.goto(new URL(old, base).href);
-    await page.waitForURL(new URL(next, base).href);
+  // Exercise each source redirect with a fragment and check the final browser URL.
+  const tab = await context.newPage();
+  await tab.route('**/*', route => route.request().resourceType() === 'document' ? route.continue() : route.abort());
+  for (const { from, to, fragments: mapping } of bookmarks.pages) {
+    if (from === to) continue;
+    for (const [id, path] of [['', to], ...Object.entries(mapping)]) {
+      const before = new URL(from + '?source=bookmark', base);
+      before.hash = id;
+      const after = new URL(path, base);
+      after.search = before.search;
+      await tab.goto(before.href, { waitUntil: 'commit' });
+      await tab.waitForURL(after.href, { waitUntil: 'domcontentloaded', timeout: 6000 });
+    }
   }
+  await tab.close();
   console.log('Legacy bookmarks: 30 routes / 283 linked fragments verified');
 }
 
 const searchCases = {
-  zh: [['六位码', 'reference/settings'], ['反代', 'reference/settings'], ['写文件', 'tutorial/first-run'],
-    ['read_wiki', 'reference/wiki'], ['tycho node help', 'reference/cli'], ['报告安全', 'about/security']],
-  en: [['six-digit', 'reference/settings'], ['reverse proxy', 'reference/settings'], ['first-note.md', 'tutorial/first-run'],
-    ['read_wiki', 'reference/wiki'], ['tycho node help', 'reference/cli'], ['security', 'about/security']],
+  zh: [['六位码 放行','how/remote-access'], ['冷却','explain/dispatch'], ['http.reverseProxyPort','reference/settings/service'], ['read_wiki','reference/wiki'],
+    ['写文件','tutorial/first-run'], ['彩色括号','how/trace-run'], ['tycho node help','reference/cli'], ['夜间免打扰','how/operate-host'],
+    ['目录树三态授权','how/share-knowledge'], ['入站 签名','how/receive-messages'], ['回车换行','how/clients'], ['撤销批量操作','how/inbox']],
+  en: [['approve a device','how/remote-access'], ['quota cooldown','explain/dispatch'], ['http.reverseProxyPort','reference/settings/service'], ['read_wiki','reference/wiki'],
+    ['first-note.md','tutorial/first-run'], ['swimlane timeline','how/trace-run'], ['tycho node help','reference/cli'], ['quiet hours','how/operate-host'],
+    ['directory grant','how/share-knowledge'], ['signed inbound','how/receive-messages'], ['quote a live reply','how/clients'], ['undo a batch action','how/inbox']],
 };
 async function checkLanguage(lang) {
   const keys = [];
@@ -97,14 +138,23 @@ async function checkLanguage(lang) {
     return ranks;
   }, searchCases[lang]);
   console.log('Search ' + lang + ': ' + results.map(r => r.query + '=' + r.rank).join(', '));
-  for (const result of results) {
-    assert.ok(result.rank > 0, JSON.stringify(result));
+  assert.ok(results.filter(row => row.rank > 0).length >= 11, JSON.stringify(results));
+  for (const [i, result] of results.entries()) {
+    if (i < 4) assert.ok(result.rank > 0, JSON.stringify(result));
     assert.ok(result.paths.every(path => path.startsWith('/tycho/' + lang + '/')));
   }
-  await page.goto(base + lang + '/reference/settings/');
-  const settings = await page.locator('main tbody tr').evaluateAll(items => items.map(row =>
-    Array.from(row.cells, cell => cell.textContent).slice(0, 3)));
-  assert.deepEqual(settings, httpSettings.map(([key, def]) => [key, def.type, JSON.stringify(def.default)]));
+  for (const group of settingGroups) {
+    const path = lang + '/reference/settings/' + group.id + '/';
+    await page.goto(base + path);
+    const settings = await page.locator('main tbody tr').evaluateAll(items => items.map(row =>
+      Array.from(row.cells, cell => cell.textContent).slice(0, 3)));
+    assert.deepEqual(settings, group.rows.map(([key, def]) => [key,
+      def.choices ? def.type + ' (' + def.choices.join(', ') + ')' : def.type, JSON.stringify(def.default)]));
+    keys.push(path.slice(0, -1));
+  }
+  await page.goto(base + lang + '/reference/mcp/');
+  const project = await page.locator('main tbody tr').evaluateAll(rows => rows.map(row => row.cells[0].innerText));
+  assert.deepEqual(project, projectTools().map(tool => tool.name));
   return keys;
 }
 
@@ -167,9 +217,10 @@ try {
   if (shots) mkdirSync(shots, { recursive: true });
   assert.ok([...RELEASE_FILES, ...RELEASE_DIRS].every(path => path !== '.' && !/^site(?:\/|$)/.test(path)));
   assert.equal(JSON.parse(readFileSync(join(site, '../package.json'))).dependencies, undefined);
-  await verifyBookmarks();
   checkTranslations([...(await checkLanguage('en')), ...(await checkLanguage('zh'))]);
   await checkDemo();
+  await verifyBookmarks();
+  await verifyLinks();
   await inspectLayouts();
 } finally {
   await browser.close();

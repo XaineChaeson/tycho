@@ -1,0 +1,28 @@
+---
+title: "Grant a Wiki directory and save a finding"
+description: "Start with one page and one agent. Check which pages will enter its context before saving a shared directory grant."
+---
+
+Start with one page and one agent. Check which pages will enter its context before saving a shared directory grant.
+
+<span id="step-tree"></span>
+
+## Set one directory’s access
+
+Open Library → Access and grants. Select the agent, then a shared directory. Choose No access, Read only or Read and write. Inspect inherited access, default vault scope and the live count of covered pages. A child inherits its parent’s access. Save and reopen the same path to verify the effective grant.
+
+<span id="step-commit"></span>
+
+## Read back the committed result
+
+Ask the lead to save a verified finding with its evidence. Writes check ownership, credential scanning, locked human sections and the external-origin read-only rule. Open the change feed and read the commit. To correct a bad change, revert that commit and check the resulting page.
+
+<span id="step-skill"></span>
+
+## Deliver a procedure as a skill
+
+In Skills open the directory entry or registered Git source. Enable it, select project and machine scope, then inspect Memory for the chosen Worker. Check the received copy and native discovery status before relying on it in another run.
+
+[Trace startup context](/tycho/en/explain/memory/) · [Look up read_wiki and write_wiki](/tycho/en/reference/wiki/)
+
+![Shared directory grants and their coverage.](/tycho/screens/v1.3/en/wiki-access.webp)
