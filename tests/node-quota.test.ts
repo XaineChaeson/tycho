@@ -294,6 +294,7 @@ function deferred<T>() {
 
 function machineClient(t: TestContext, options: {
   questions: ExecutorQuestion[];
+  env?: NodeJS.ProcessEnv;
   run?: CommandRun;
   talk?: TalkRun;
   lookEveryMs?: number;
@@ -319,7 +320,7 @@ function machineClient(t: TestContext, options: {
     procs: options.procs ?? processes, log: options.log ?? (() => {}),
     version: options.version ?? '1.0.0',
     // Every executor command here is a fake; do not consult a real login shell.
-    lookupEnv: async () => ({ env: {} }),
+    lookupEnv: async () => ({ env: options.env ?? {} }),
     executors: {
       questions: options.questions,
       ...(options.run === undefined ? {} : { run: options.run }),
@@ -356,6 +357,43 @@ function machineClient(t: TestContext, options: {
     },
   };
 }
+
+test('Gemini 后台遇到未登录或授权已失效时停读额度，登录恢复后再报五小时和七天窗口', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'tycho-agy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let state: 'missing' | 'expired' | 'valid' = 'missing';
+  const commands: string[] = [];
+  const m = machineClient(t, {
+    env: { HOME: home, USERPROFILE: home }, questions: questionsFrom({ gemini: ADAPTERS.gemini! }),
+    run: async argv => {
+      const cmd = argv.join(' ');
+      commands.push(cmd);
+      switch (cmd) {
+        case 'agy --version': return ok('1.5.27');
+        case 'agy models': return state === 'valid' ? ok('test-model\tTest model') : {
+          code: 1, stdout: '', stderr: state === 'missing' ? 'Please sign in to view available models.' : '401 UNAUTHENTICATED',
+        };
+        case 'agy mcp list': return ok('No MCP servers configured.');
+        case 'agy plugin list --json': return ok('[]');
+        case 'agy --help': return ok('');
+        case 'agy usage --json': return ok('Gemini\t5h\t75%\nGemini\tWeekly\t50%');
+        default: return failure('未知命令');
+      }
+    },
+  });
+  await m.until(() => m.polls.some(p => p.executors[0]?.logged_in === false), '节点报告需要登录');
+  state = 'expired';
+  assert.equal((await m.client.look()).executors[0]?.logged_in, false);
+  assert.equal(commands.includes('agy usage --json'), false);
+  state = 'valid';
+  await m.client.look();
+  await m.until(() => m.polls.some(p => p.executors[0]?.quota?.windows.length === 2), '授权恢复后的额度');
+  const status = m.polls.at(-1)!.executors[0]!;
+  assert.deepEqual(status.quota!.windows.map(w => [w.window, w.used]), [['five_hour', 0.25], ['seven_day', 0.5]]);
+  assert.deepEqual(status.models?.list, [{ id: 'test-model', name: 'Test model' }]);
+  assert.ok(commands.every(cmd => !/ acp| -p /.test(cmd)));
+  await m.finish();
+});
 
 test('额度慢不挡报告：报告先走，读数读完再随下一份报告带上；这条读用的是主机下发的时限', { timeout: 10_000 }, async (t) => {
   const held = deferred<CommandAnswer>();

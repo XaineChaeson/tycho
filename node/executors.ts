@@ -53,6 +53,13 @@ export function executorCheckTimeoutMs(modelsTimeoutMs: number): number {
 // A version line is one line of what a CLI prints; anything longer is not one.
 const VERSION_CHARS = 200;
 
+const LOGIN_REQUIRED = '需要登录';
+const QUOTA_AUTH_BACKOFF_MS = 30 * 60_000;
+
+// Each client's questions own their cooldown. Replacing the slot on an identity change
+// also keeps an outstanding read from applying a late rejection to the next login.
+type LocalQuota = MachineQuota & { authBackoff?: { owner?: string; failure?: NodeQuotaStatus } };
+
 // One question to one executor, as its adapter declares it: the command, the arguments that
 // make it print its version, and — when the adapter declares one — the arguments that make it
 // say whether it is signed in.
@@ -81,7 +88,7 @@ export interface ExecutorQuestion {
   // because that is where the login is (Adapter.machineQuota). Read beside the report and never
   // in front of it: the client starts this when a look ends, and the answer rides a later
   // report (docs/design/usage.md §3).
-  quota?: MachineQuota;
+  quota?: LocalQuota;
 }
 
 // What an adapter declares, in this shape. An adapter with no `probe` has no command of its
@@ -93,6 +100,9 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
     // Asked as the machine's own login would: with no token. A query over HTTP is the
     // service's to make, not this machine's.
     const models = adapter.listModels?.({});
+    const quota = adapter.machineQuota;
+    const localQuota: LocalQuota | undefined = quota?.kind === 'command' && quota.requiresLogin
+      ? { ...quota, authBackoff: {} } : quota;
     const credential = adapter.credentialCheck === undefined || adapter.credential === undefined
       ? undefined
       : { ...adapter.credentialCheck, variable: adapter.credential({}).variable };
@@ -107,7 +117,7 @@ export function questionsFrom(adapters: Record<string, Adapter>): ExecutorQuesti
       ...(adapter.minVersion === undefined ? {} : { minVersion: adapter.minVersion }),
       ...(credential === undefined ? {} : { credential }),
       ...(models?.kind === 'command' ? { models } : {}),
-      ...(adapter.machineQuota === undefined ? {} : { quota: adapter.machineQuota }),
+      ...(localQuota === undefined ? {} : { quota: localQuota }),
     }];
   });
 }
@@ -479,7 +489,7 @@ async function applyQuotaPlugin(
     : { at: at(), windows: [], absent: true };
 }
 
-export async function readQuota(way: MachineQuota | undefined, options: QuotaReadOptions): Promise<NodeQuotaStatus> {
+export async function readQuota(way: LocalQuota | undefined, options: QuotaReadOptions): Promise<NodeQuotaStatus> {
   const now = options.now ?? Date.now;
   const at = (): string => new Date(now()).toISOString();
   const failed = (problem: string): NodeQuotaStatus => ({ at: at(), windows: [], error: problem });
@@ -523,6 +533,11 @@ export async function readQuota(way: MachineQuota | undefined, options: QuotaRea
     return applyQuotaPlugin(learned(() => reading), options, at);
   }
   if (way.kind === 'command') {
+    const backoff = way.authBackoff;
+    const previous = backoff?.failure;
+    if (previous && now() < Date.parse(previous.at) + QUOTA_AUTH_BACKOFF_MS) {
+      return applyQuotaPlugin(previous, options, at);
+    }
     const run = options.run ?? ((argv: string[], timeoutMs: number, _env?: Record<string, string>, signal?: AbortSignal) => shellRun(argv, timeoutMs, platform, {
       ...(options.env === undefined ? {} : { env: options.env }),
       ...(options.exclude === undefined ? {} : { exclude: options.exclude }),
@@ -533,7 +548,13 @@ export async function readQuota(way: MachineQuota | undefined, options: QuotaRea
     if (answer.failure !== undefined || answer.code === null) return applyQuotaPlugin(failed(answer.failure ?? `运行不了 ${way.argv.join(' ')}`), options, at);
     // A command that ended otherwise did not answer the question: its output is not read as
     // figures, as for the models and configuration questions.
-    if (answer.code !== 0) return applyQuotaPlugin(failed(`${way.argv.join(' ')} 退出码 ${answer.code}`), options, at);
+    if (answer.code !== 0) {
+      const needsLogin = way.requiresLogin?.(answer.stdout, answer.stderr);
+      const status = failed(needsLogin ? LOGIN_REQUIRED : `${way.argv.join(' ')} 退出码 ${answer.code}`);
+      if (needsLogin && backoff) backoff.failure = status;
+      return applyQuotaPlugin(status, options, at);
+    }
+    if (backoff) delete backoff.failure;
     return applyQuotaPlugin(learned(() => way.parse(answer.stdout)), options, at);
   }
   const talk = options.talk ?? ((argv: string[], steps: readonly QuotaStep[], timeoutMs: number, signal?: AbortSignal) => shellTalk(argv, steps, timeoutMs, platform, {
@@ -661,6 +682,12 @@ async function askOne(
     }
   }
   const extra = mergeExecutorIdentities(talkedIdentity, localId, modelAnswer?.identity);
+  const quota = question.quota;
+  const owner = extra?.quotaOwner ?? undefined;
+  if (quota?.authBackoff && (quota.authBackoff.owner !== owner || modelAnswer?.logged_in === false)) {
+    quota.authBackoff = { owner };
+  }
+  if (!login && modelAnswer?.logged_in === false) return { ...status, logged_in: false };
   if (login === undefined) return { ...status, ...(extra === undefined ? {} : { identity: extra }) };
   if (login.failure !== undefined || login.code === null) {
     return { ...status, error: login.failure ?? `运行不了 ${[question.command, ...question.login!].join(' ')}` };
@@ -721,12 +748,15 @@ async function readTalkIdentity(probe: NonNullable<ExecutorQuestion['identityTal
 }
 
 // A configuration dump can carry secrets. Keep only what the adapter reads.
-async function listModels(query: NonNullable<ExecutorQuestion['models']>, run: CommandRun, timeoutMs: number): Promise<Pick<NodeExecutorStatus, 'models' | 'identity'>> {
+async function listModels(query: NonNullable<ExecutorQuestion['models']>, run: CommandRun, timeoutMs: number): Promise<Pick<NodeExecutorStatus, 'models' | 'identity'> & { logged_in?: false }> {
   const asked = query.argv.join(' ');
   const answer = await runQuietly(run, query.argv, timeoutMs);
   const none = (error: string) => ({ models: { list: [], error } });
   if (answer.failure !== undefined || answer.code === null) return none(answer.failure ?? `运行不了 ${asked}`);
-  if (answer.code !== 0) return none(`${asked} 退出码 ${answer.code}`);
+  if (answer.code !== 0) {
+    if (query.requiresLogin?.(answer.stdout, answer.stderr)) return { ...none(LOGIN_REQUIRED), logged_in: false };
+    return none(`${asked} 退出码 ${answer.code}`);
+  }
   let extraStdout: string | undefined;
   if (query.extraArgv && query.extraArgv.length > 0) {
     const extra = await runQuietly(run, query.extraArgv, timeoutMs);

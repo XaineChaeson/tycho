@@ -15,6 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { geminiAdapter, geminiUsageCounts, readGeminiLocalIdentity, readGeminiSignIn } from '../adapters/gemini.ts';
+import { ownLoginHere, reportedAuthState } from '../service/executor-status.ts';
+import { probeExecutors, questionsFrom, readQuota, type CommandRun } from '../node/executors.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 import { expectedExitOne, toolOutcome } from '../shared/tool-outcome.ts';
 
@@ -351,6 +353,103 @@ test('custom Gemini gateway line injects GOOGLE_GEMINI_BASE_URL and discovers mo
   // Rejects credentials embedded in URL.
   const badUrl = geminiAdapter.provider!.check({ line: 'custom', baseURL: 'https://user:pass@proxy.example.com' });
   assert.ok('problem' in badUrl);
+});
+
+test('后台额度只用独立查询命令，身份只在本地读取，授权由显式登录发起', () => {
+  assert.equal(geminiAdapter.identityTalk, undefined);
+  const quota = geminiAdapter.machineQuota;
+  assert.ok(quota?.kind === 'command');
+  assert.deepEqual(quota.argv, ['agy', 'usage', '--json']);
+  assert.deepEqual(geminiAdapter.signIn?.argv, ['agy', 'acp', '--login']);
+});
+
+test('后台只运行只读命令，原生账号可用时上报额度，缺失或失效时不进入登录流程', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'tycho-agy-probes-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, USERPROFILE: home };
+  const questions = questionsFrom({ gemini: geminiAdapter });
+  for (const state of ['valid', 'missing', 'expired', 'network', 'forbidden'] as const) {
+    const commands: string[] = [];
+    const run: CommandRun = async argv => {
+      const cmd = argv.join(' ');
+      commands.push(cmd);
+      const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
+      if (cmd === 'agy --version') return ok('1.5.27');
+      if (cmd === 'agy mcp list') return ok('No MCP servers configured.');
+      if (cmd === 'agy plugin list --json') return ok('[]');
+      if (cmd === 'agy --help') return ok('');
+      if (cmd !== 'agy models' && cmd !== 'agy usage --json') throw new Error(cmd);
+      if (state !== 'valid') {
+        const errors = {
+          missing: 'Please sign in to view available models.', expired: '401 UNAUTHENTICATED',
+          network: 'dial tcp 127.0.0.1:401: connection refused', forbidden: '403 PERMISSION_DENIED',
+        };
+        return { code: 1, stdout: '', stderr: errors[state] + ' PRIVATE_DETAIL' };
+      }
+      return ok(cmd === 'agy models' ? 'fixture\tTest model' : 'Gemini\t5h\t75%\nGemini\tWeekly\t50%');
+    };
+    const [status] = (await probeExecutors({ questions, run, env })).executors;
+    const quota = await readQuota(geminiAdapter.machineQuota, { version: '1', timeoutMs: 1000, env, run });
+    assert.ok(status);
+    const signedOut = state === 'missing' || state === 'expired';
+    assert.equal(status.logged_in, signedOut ? false : null);
+    assert.equal(ownLoginHere(status), !signedOut);
+    assert.equal(reportedAuthState(status), signedOut ? 'signed_out' : state === 'valid' ? 'signed_in' : 'unverified');
+    assert.equal(status.identity, undefined);
+    assert.doesNotMatch(JSON.stringify([status, quota]), /PRIVATE_DETAIL/);
+    if (state === 'valid') {
+      assert.deepEqual(quota.windows.map(w => [w.window, w.used]), [['five_hour', 0.25], ['seven_day', 0.5]]);
+      assert.deepEqual(status.models?.list, [{ id: 'fixture', name: 'Test model' }]);
+    } else {
+      assert.deepEqual(quota.windows, []);
+      assert.ok(quota.error);
+      assert.deepEqual(status.models?.list, []);
+      assert.match(status.models?.error ?? '', signedOut ? /需要登录/ : /退出码 1/);
+      assert.match(quota.error!, signedOut ? /需要登录/ : /退出码 1/);
+    }
+    assert.ok(commands.every(cmd => ['agy --version', 'agy models', 'agy --help', 'agy mcp list', 'agy plugin list --json', 'agy usage --json'].includes(cmd)));
+  }
+});
+
+test('只有额度查询明确拒绝凭据时，同一客户端暂缓重查，保留失败时间，到期再取数', async () => {
+  const [question] = questionsFrom({ gemini: geminiAdapter });
+  let time = Date.UTC(2026, 11, 9);
+  let calls = 0;
+  let rejected = true;
+  const options = { now: () => time, version: '1', timeoutMs: 1000, run: async () => {
+    calls++;
+    return rejected ? { code: 1, stdout: '', stderr: 'invalid_grant: token revoked' }
+      : { code: 0, stdout: 'Gemini\tWeekly\t50%', stderr: '' };
+  } };
+  const first = await readQuota(question!.quota, options);
+  assert.match(first.error ?? '', /需要登录/);
+  time += 10 * 60_000;
+  rejected = false;
+  assert.deepEqual(await readQuota(question!.quota, options), first);
+  assert.equal(calls, 1);
+  const [other] = questionsFrom({ gemini: geminiAdapter });
+  assert.equal((await readQuota(other!.quota, options)).windows.length, 1);
+  time += 20 * 60_000;
+  assert.equal((await readQuota(question!.quota, options)).windows.length, 1);
+  assert.equal(calls, 3);
+});
+
+test('换号前发出的额度查询晚到的鉴权失败，只归旧登录', async () => {
+  let owner = 'first';
+  const questions = questionsFrom({ gemini: { ...geminiAdapter, localIdentity: () => ({ quotaOwner: owner }) } });
+  const look = () => probeExecutors({ questions, env: {}, run: async argv => ({
+    code: 0, stdout: argv[1] === 'models' ? 'fixture' : '', stderr: '',
+  }) });
+  const pending = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
+  const options = { version: '1', timeoutMs: 1000 };
+  await look();
+  const old = readQuota(questions[0]!.quota, { ...options, run: () => pending.promise });
+  owner = 'second';
+  await look();
+  pending.resolve({ code: 1, stdout: '', stderr: 'Please sign in' });
+  assert.match((await old).error ?? '', /需要登录/);
+  const fresh = await readQuota(questions[0]!.quota, { ...options, run: async () => ({ code: 0, stdout: 'Gemini\t5h\t50%', stderr: '' }) });
+  assert.equal(fresh.windows[0]?.used, 0.5);
 });
 
 test('readGeminiSignIn extracts Google OAuth URL only after paste prompt appears and strips ANSI sequences', () => {

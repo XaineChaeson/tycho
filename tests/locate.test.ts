@@ -28,9 +28,9 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -85,6 +85,29 @@ function registryWith(entries: { key: string; name: string; location?: string; k
 
 const UNINSTALL = 'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
 const DESKTOP = (version: string, hash: string, install = 'claude_a'): string => `C:\\app\\Claude-Data\\${install}\\claude-code\\${version}\\${hash}\\claude.exe`;
+
+// A real disk outside the test file's private root stands in for the machine's installers.
+test('测试节点忽略宿主 PATH、原生安装目录、绝对路径和指向外面的链接', (t) => {
+  const elsewhere = mkdtempSync(join(dirname(tmpdir()), 'tycho-outside-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const file = fakeClaude(join(elsewhere, '.local', 'bin', name));
+  const env = { PATH: dirname(file), HOME: elsewhere, USERPROFILE: elsewhere };
+  assert.equal(locate('agy', { env }).path, undefined);
+  assert.equal(locate(file, { env: {} }).path, undefined);
+  if (process.platform !== 'win32') {
+    const bin = dir(t);
+    symlinkSync(file, join(bin, name));
+    assert.equal(locate('agy', { env: { PATH: bin } }).path, undefined);
+  }
+});
+
+test('测试模式默认不读登录 shell 或注册表，删减的环境也不解除保护', async () => {
+  const inherited = { PATH: '/test/system-tools' };
+  for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    assert.deepEqual(await readLookupEnv({ platform, inherited }), { env: inherited });
+  }
+});
 
 // --- the rules, on a fake disk ---
 
@@ -363,7 +386,7 @@ test('查找用的环境：结束不了或确认不了登录 shell 时，原因�
 });
 
 test('查找用的环境：真的登录 shell 读得出来，带着它自己的 PATH', { skip: process.platform === 'win32' ? '只在有登录 shell 的系统上' : false }, async () => {
-  const read = await readLookupEnv({ inherited: { ...process.env, TYCHO_LOOKUP_PROBE: 'kept' } });
+  const read = await readLookupEnv({ spawn, inherited: { ...process.env, TYCHO_LOOKUP_PROBE: 'kept' } });
   assert.equal(read.problem, undefined);
   assert.equal(read.env['TYCHO_LOOKUP_PROBE'], 'kept');
   assert.ok((read.env['PATH'] ?? '').length > 0);

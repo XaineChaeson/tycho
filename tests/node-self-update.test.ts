@@ -8,7 +8,7 @@
 //   - a download installed without the host's digest, or one that leaves the package behind,
 //   - a swap that stops the supervisor or changes its pid,
 //   - a client.json still naming A after the machine has moved to B.
-import './guard.ts';
+import { nodeTestPath } from './guard.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,6 +24,7 @@ import { realSystem } from '../cli/system.ts';
 import { createNodeReleases } from '../service/node-release.ts';
 import { identityOf, writeToken } from '../node/client.ts';
 import { requestClientStop } from '../node/client.ts';
+import type { NodePollRequest } from '../shared/node-protocol.ts';
 import { NODE_RELEASE_PACKAGE_PATH, NODE_RELEASE_PATH } from '../shared/node-protocol.ts';
 import { endChild, exited, ownProcess, realApp, releaseRoot, tempDir, until } from './cli-helpers.ts';
 
@@ -46,7 +47,7 @@ function environment(dir: string, prefix: string, dataDir: string): NodeJS.Proce
   const home = join(dir, 'home');
   mkdirSync(home, { recursive: true });
   return {
-    ...process.env,
+    ...process.env, PATH: nodeTestPath(),
     HOME: home,
     USERPROFILE: home,
     ...(process.platform === 'win32' ? { APPDATA: join(home, 'AppData', 'Roaming') } : {}),
@@ -64,6 +65,7 @@ interface Report { version: string; upgrade: { state: string; target: string; de
 interface Host {
   origin: string;
   reports: Report[];
+  inventories: Map<string, string[]>;
   polls: number;
   close(): Promise<void>;
 }
@@ -71,7 +73,7 @@ interface Host {
 async function hostWithPackage(t: TestContext, pkg: Buffer): Promise<Host> {
   const sha = createHash('sha256').update(pkg).digest('hex');
   const host: Host = {
-    origin: '', reports: [], polls: 0,
+    origin: '', reports: [], inventories: new Map(), polls: 0,
     close: async () => {},
   };
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -93,6 +95,12 @@ async function hostWithPackage(t: TestContext, pkg: Buffer): Promise<Host> {
       }
       if (url.endsWith(NODE_RELEASE_PATH)) {
         host.reports.push(JSON.parse(Buffer.concat(body).toString('utf8') || '{}') as Report);
+        // Offer the update once A's inventory has reached the host, so the A/B assertion
+        // does not depend on which of the two startup requests finishes first.
+        if (!host.inventories.has(A)) {
+          send(200, 'application/json', JSON.stringify({ version: A, package: null, why: null, check_every_ms: 200 }));
+          return;
+        }
         send(200, 'application/json', JSON.stringify({
           version: B, package: { sha256: sha, bytes: pkg.length }, why: null, check_every_ms: 200,
         }));
@@ -100,6 +108,10 @@ async function hostWithPackage(t: TestContext, pkg: Buffer): Promise<Host> {
       }
       if (url.endsWith('/api/node/poll')) {
         host.polls += 1;
+        const poll = JSON.parse(Buffer.concat(body).toString('utf8')) as NodePollRequest;
+        if (poll.executors && poll.facts.tycho_version) {
+          host.inventories.set(poll.facts.tycho_version, poll.executors.executors.filter(each => each.installed).map(each => each.executor));
+        }
         // Held a moment, so the client is not spun in a loop while this test runs.
         setTimeout(() => send(200, 'application/json', JSON.stringify({ protocol: 5, command: null, look_every_ms: 600_000, sign_ins: [] })), 20);
         return;
@@ -189,6 +201,8 @@ test('安装 A 的机器经看守跑着，连上给 B 的主机：自己装 B、
   // The host heard A first, then B on the host's version.
   await until('B 报到主机', () => host.reports.some((report) => report.version === B && report.upgrade === null), 60_000);
   assert.ok(host.reports.some((report) => report.version === A), 'A 报过自己的版本');
+  await until('A、B 都报过执行器', () => host.inventories.has(A) && host.inventories.has(B), 30_000);
+  assert.deepEqual([host.inventories.get(A), host.inventories.get(B)], [[], []]);
   assert.ok(host.polls > 0, '客户端一直在问活');
 
   // B is the client now, and it lives under the same data directory and token.
