@@ -45,6 +45,8 @@ import { ChatAttachment } from './attachment.tsx';
 import { useNavigate } from 'react-router';
 import { QuoteTray } from '@/components/quote-tray';
 import { messageOf, post, uploadProjectFile } from '@/lib/api';
+import { useConsoleCopy } from '@/lib/console-copy';
+import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { accountsQuery, projectFilesQuery, settingsQuery } from '@/lib/queries';
@@ -148,6 +150,8 @@ export function V1ChatComposer({
   onToggleSideAsk,
 }: V1ChatComposerProps) {
   const { t } = useI18n();
+  const coarse = useCoarsePointer();
+  const copy = useConsoleCopy();
   const live = useLive();
   const client = useQueryClient();
   const liveState = useLiveState();
@@ -340,8 +344,8 @@ export function V1ChatComposer({
       setBrowseFiles(false);
       return;
     }
-    if (triggerController.current.handleKeyDown(event)) return;
-    if (event.key === 'Enter' && event.shiftKey) return;
+    // Touch Enter belongs to the textarea even when reference suggestions are visible.
+    if ((event.key !== 'Enter' || !coarse) && triggerController.current.handleKeyDown(event)) return;
     if (
       event.key === 'Backspace'
       && draft === ''
@@ -353,7 +357,7 @@ export function V1ChatComposer({
       live.removeReference(references[references.length - 1]!);
       return;
     }
-    if (event.key !== 'Enter') return;
+    if (!sendsOnEnter(event, coarse)) return;
     event.preventDefault();
     if (!uploading) void handleSend();
   }
@@ -630,6 +634,7 @@ export function V1ChatComposer({
               className="flex min-w-0 flex-1 items-end"
             >
               <DraftTextarea
+                enterKeyHint={coarse ? 'enter' : 'send'}
                 inputRef={inputRef}
                 value={draft}
                 disabled={!enabled}
@@ -761,8 +766,8 @@ export function V1ChatComposer({
           </div>
         </div>
 
-        <p className="mt-1.5 hidden text-center text-[11px] text-[var(--fg-faint)] shell:block">
-          {t('v1.chat.composerHint')}
+        <p className={cn("mt-1.5 text-center text-[11px] text-[var(--fg-faint)]", !coarse && "hidden shell:block")}>
+          {coarse ? copy('chat.touchEnterHint') : t('v1.chat.composerHint')}
         </p>
       </div>
     </form>

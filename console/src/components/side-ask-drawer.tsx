@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { Tooltip } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
+import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n } from '@/lib/i18n';
 import { trimQuoteExcerpt, type QuoteSourceKey } from '@/lib/quotes';
 import { cn } from '@/lib/utils';
@@ -53,6 +54,7 @@ export function SideAskDrawer({
   onPromoteToMain: (payload: { source: string; sourceKey?: QuoteSourceKey; excerpt: string }) => boolean | void;
 }) {
   const { locale, t } = useI18n();
+  const coarse = useCoarsePointer();
   const [quote, setQuote] = useState<SideAskQuote | null>(initialQuote);
   const [entries, setEntries] = useState<SideAskEntry[]>([]);
   const [draft, setDraft] = useState('');
@@ -151,7 +153,7 @@ export function SideAskDrawer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!sendsOnEnter(event, coarse)) return;
     event.preventDefault();
     void submit();
   }
@@ -283,11 +285,12 @@ export function SideAskDrawer({
         }}
       >
         <Textarea
+          enterKeyHint={coarse ? 'enter' : 'send'}
           ref={inputRef}
           rows={1}
           value={draft}
           readOnly={busy}
-          placeholder={t('sideAsk.placeholder')}
+          placeholder={t(coarse ? 'sideAsk.title' : 'sideAsk.placeholder')}
           aria-label={t('sideAsk.title')}
           className="max-h-28 min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-1.5 py-1.5 text-sm shadow-none focus:outline-0"
           onChange={(event) => setDraft(event.target.value)}

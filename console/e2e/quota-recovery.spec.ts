@@ -98,7 +98,10 @@ for (const width of [1920, 390]) {
         await expect(row.getByText(/输出有界/)).not.toBeVisible();
       }
       await expect(unknown.getByText('待传输出有 2 个未知来源')).toBeVisible();
-      await expect(unknown.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=render-node');
+      await unknown.getByRole('button', { name: /待传输出有 2 个未知来源/ }).click();
+      await expect(unknown.getByText(/核对.*节点/)).toBeVisible();
+      await expect(unknown.getByRole('link', { name: '查看任务' })).toHaveCount(0);
+      await unknown.getByRole('button', { name: '机器管理', exact: true }).click();
       for (const version of ['Codex 0.172.0', 'Claude 2.1.332', 'Gemini 1.5.27', 'DSH 0.2.2-rc.5']) {
         await expect(idle.getByText(version, { exact: true })).toBeVisible();
       }

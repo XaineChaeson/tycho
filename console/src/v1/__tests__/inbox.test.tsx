@@ -525,3 +525,18 @@ test('confirming selected notifications freezes the checked subset and leaves ot
   expect(calls).toContainEqual({method:'POST',path:'/api/outbox/confirm-all',body:{ids:['notice-0','notice-2']}});
 });
 
+
+test.each(['done', 'abandoned'])('a stale open decision on a %s task opens as history without an answer form', async task_state => {
+  open('#/inbox?item=decision:stale', call => {
+    if (call.path === '/api/approvals') return { approvals: [{
+      id: 'stale', task_id: 'finished', task_state, task_title: '交接完成', state: 'open',
+      questions: [{ question: '需要改期吗？' }], created_at: '2026-01-01',
+    }] };
+  });
+  expect(await screen.findByRole('heading', { name: '交接完成' })).toBeVisible();
+  expect(screen.getByRole('tab', { name: /已处理 \/ 历史/ })).toHaveAttribute('aria-selected', 'true');
+  const detail = within(document.querySelector<HTMLElement>('[data-slot="v1-inbox-decision-detail"]')!);
+  expect(detail.getByText('需要改期吗？')).toBeVisible();
+  expect(detail.queryByRole('textbox')).toBeNull();
+  expect(detail.queryByRole('button', {name: /提交/})).toBeNull();
+});

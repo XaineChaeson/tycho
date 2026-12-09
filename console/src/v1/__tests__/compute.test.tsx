@@ -88,7 +88,7 @@ function machinesFixture() {
         uid: 'm-blocked',
         host: 'gpu-blocked',
         note: null,
-        active_runs: 1,
+        active_runs: 0,
         unfinished_tasks: [{ task_id: BLOCKING_TASK, title: '长程训练任务', state: 'running' }],
         node: {
           node_id: 'n-b',
@@ -358,9 +358,11 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
 
   const blockedRow = within(document.querySelector<HTMLElement>('[data-machine-id="gpu-blocked"]')!);
   expect(blockedRow.getByText('待传输出有 2 个未知来源')).toBeVisible();
-  expect(blockedRow.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '#/dispatch?machine=gpu-blocked');
+  expect(blockedRow.getByText('1 运行')).toBeVisible();
+  expect(blockedRow.queryByRole('link', { name: '查看任务' })).toBeNull();
   expect(blockedRow.queryByRole('link', { name: /长程训练任务/ })).toBeNull();
-  await user.click(blockedRow.getByText('机器管理'));
+  await user.click(blockedRow.getByRole('button', { name: /待传输出有 2 个未知来源/ }));
+  expect(blockedRow.getByText(/核对.*节点/)).toBeVisible();
   await user.click(blockedRow.getByRole('button', { name: /移除机器/ }));
   const reason = screen.getByRole('dialog', { name: /移除机器/ });
   expect(within(reason).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);

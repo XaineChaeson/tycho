@@ -24,6 +24,8 @@ Create a personal assistant with a name and optional standing instructions. Edit
 ---
 
 
+On a touch phone, press Enter for a new line and tap **Send** when the message is ready. An external keyboard can send with Ctrl+Enter or ⌘+Enter. On desktop, Enter sends and Shift+Enter adds a line.
+
 In an agent conversation, follow the current tool and elapsed time above the composer. Open a completed reply’s step count to inspect its trajectory. The sidebar keeps Dispatch, Inbox and Schedule at the top, groups agents by category, and puts archived agents at the end of the list.
 
 Check account quota from the sidebar or phone header. A cooling account without a quota reading shows its cooldown status. A measured zero stays visible as 0%. Preview documents directly in chat. Each agent’s Memory shows its private and authorized shared pages. Use Library for vaults and Skills for the skill directory. The Inbox badge counts items that need your attention. Review agent decisions separately, snooze selected items, or search past decisions in History. Open **Dispatch brief and run input** in a task to compare its current instructions with the inputs saved for a particular run.

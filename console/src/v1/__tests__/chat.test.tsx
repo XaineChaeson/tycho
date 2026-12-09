@@ -561,3 +561,31 @@ test('a legacy segment opens the read-only record for its agent and the response
   expect(await screen.findByRole('heading', { name: '旧全局记录' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();
 });
+
+test('closed tasks keep their decision records while only the active task accepts an answer', async () => {
+  const approvals = ['done', 'abandoned', 'waiting_person'].map(state => ({
+    id: state, task_id: state, project_id: 'reader', task_state: state, task_title: state,
+    state: 'open', questions: [{ question: '是否继续？' }], answers: null,
+  }));
+  const lead = { id: 'helper', name: '分管', state: 'active', open_decisions: 1, pending_messages: 0 };
+  open('#/agents/reader/chat', baseMocks({ id: 'reader', name: '读者' }, [lead], [], call => {
+    if (call.path === '/api/approvals') return { approvals: [
+      ...approvals, { ...approvals[0], id: 'old-lead-card', lead_id: 'helper' },
+    ] };
+    if (call.path === '/api/projects/reader/leads') return {
+      leads: [lead], root: { open_decisions: 3, pending_messages: 0 },
+    };
+  }));
+  expect(await screen.findByText('1 项待拍板')).toBeVisible();
+  const tabs = within(screen.getByRole('tablist', {name: '智能体分管频道'}));
+  expect(within(tabs.getByRole('tab', {name: /主智能体/})).getByText('1')).toBeVisible();
+  expect(within(tabs.getByRole('tab', {name: /分管/})).queryByText('1')).toBeNull();
+  for (const {task_state} of approvals) {
+    const record = within(screen.getByRole('region', {name: task_state === 'waiting_person' ? '等你决定 · ' + task_state : task_state}));
+    if (task_state === 'waiting_person') expect(record.getByRole('button', {name:'提交答复'})).toBeEnabled();
+    else {
+      expect(record.getByText('是否继续？')).toBeVisible();
+      expect(record.queryByRole('button')).toBeNull();
+    }
+  }
+});

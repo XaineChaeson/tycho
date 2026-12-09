@@ -22,7 +22,12 @@ export default function V1SystemPage() {
   const location = useLocation();
   const marked = new URLSearchParams(location.search).get('setting');
   const { tab } = useParams();
-  const path = tab === 'inbound' ? '/system/channels' : location.pathname.replace(/\/$/, '');
+  if (tab === 'inbound' && !marked) {
+    const params = new URLSearchParams(location.search);
+    params.set('connection', 'inbound');
+    return <Navigate replace to={'/system/channels?' + params}/>;
+  }
+  const path = location.pathname.replace(/\/$/, '');
   const target = marked ? settingDestination(marked, location.search) : (Object.hasOwn(sections,path) ? path : '/system') + location.search;
   if (location.pathname + location.search !== target) return <Navigate replace to={target}/>;
   return <SystemWorkspace key={path} path={path as keyof typeof sections}/>;

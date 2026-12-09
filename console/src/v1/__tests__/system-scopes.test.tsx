@@ -2,10 +2,12 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { open } from '@/test/harness';
+// Finish the route's cold transform before timing DOM interactions.
+import '../system/index';
 
 test('single destination is explicit and changes follow the last selected agent', async () => {
   const agents = [{ id: 'alpha', name: '晨会' }, { id: 'beta', name: '风控' }];
-  const { user, calls } = open('#/system/channels', call => {
+  const { user, calls } = open('#/settings/inbound', call => {
     if (call.path === '/api/inbound' && call.method === 'GET') return {
       sources: [], projects: agents, recent: [], kinds: [{ kind: 'tycho-v1', label: 'Tycho' }, { kind: 'standard-webhooks', label: 'Standard Webhooks' }],
       reach: { public_url: null },
@@ -13,7 +15,7 @@ test('single destination is explicit and changes follow the last selected agent'
     if (call.path === '/api/projects') return { projects: agents };
     return undefined;
   });
-  await user.click(await screen.findByRole('link', { name: /签名来源/ }));
+  expect(await screen.findByRole('heading', { name: '签名来源' })).toBeVisible();
   await user.click(await screen.findByRole('button', { name: '新建入站来源' }));
   const dialog = within(await screen.findByRole('dialog'));
   await user.type(dialog.getByLabelText('名字'), '报告');

@@ -15,13 +15,13 @@ import { moveTabFocus, V1Button } from '../primitives.tsx';
 
 type CapsulePresence = 'error' | 'offline' | 'paused' | 'thinking' | 'running' | 'attention' | 'idle';
 
-function classifyLead(lead: ProjectLead): CapsulePresence {
+function classifyLead(lead: ProjectLead, pending: number): CapsulePresence {
   if (lead.error) return 'error';
   if (lead.offline_reason) return 'offline';
   if (lead.paused_at != null) return 'paused';
   if (lead.busy || lead.pending_messages > 0) return 'thinking';
   if ((lead.running_tasks ?? 0) > 0 || (lead.queued_tasks ?? 0) > 0) return 'running';
-  if (lead.open_decisions > 0 || (lead.waiting_tasks ?? 0) > 0 || (lead.ready_tasks ?? 0) > 0 || (lead.held_tasks ?? 0) > 0) {
+  if (pending > 0 || (lead.waiting_tasks ?? 0) > 0 || (lead.ready_tasks ?? 0) > 0 || (lead.held_tasks ?? 0) > 0) {
     return 'attention';
   }
   return 'idle';
@@ -31,7 +31,7 @@ function classifyRoot(root: ProjectRootRuntime | null | undefined, rootBusy: boo
   if (root?.error) return 'error';
   if (root?.busy || rootBusy || (root?.pending_messages ?? 0) > 0) return 'thinking';
   if ((root?.running_tasks ?? 0) > 0 || (root?.queued_tasks ?? 0) > 0) return 'running';
-  if (Math.max(rootOpenDecisions, root?.open_decisions ?? 0) > 0 || (root?.waiting_tasks ?? 0) > 0 || (root?.ready_tasks ?? 0) > 0) {
+  if (rootOpenDecisions > 0 || (root?.waiting_tasks ?? 0) > 0 || (root?.ready_tasks ?? 0) > 0) {
     return 'attention';
   }
   return 'idle';
@@ -208,7 +208,7 @@ export function V1LeadCapsuleBar({
   root,
   activeLeadId,
   rootBusy,
-  rootOpenDecisions,
+  pendingByLead,
   onSelectLead,
 }: {
   agentId: string;
@@ -216,7 +216,7 @@ export function V1LeadCapsuleBar({
   root: ProjectRootRuntime | null | undefined;
   activeLeadId: string | null;
   rootBusy: boolean;
-  rootOpenDecisions: number;
+  pendingByLead: ReadonlyMap<string | null, number>;
   onSelectLead: (leadId: string | null) => void;
 }) {
   const { t } = useI18n();
@@ -228,8 +228,9 @@ export function V1LeadCapsuleBar({
 
   const activeLeads = leads.filter((l) => l.state === 'active');
   const dormantLeads = leads.filter((l) => l.state === 'dormant');
+  const rootOpenDecisions = pendingByLead.get(null) ?? 0;
   const rootKind = classifyRoot(root, rootBusy, rootOpenDecisions);
-  const rootUnread = Math.max(rootOpenDecisions, root?.open_decisions ?? 0) + (root?.pending_messages ?? 0);
+  const rootUnread = rootOpenDecisions + (root?.pending_messages ?? 0);
   const rootRunning = root?.running_tasks ?? 0;
 
   return (
@@ -270,8 +271,9 @@ export function V1LeadCapsuleBar({
         {/* Active Sub-Lead Capsules */}
         {activeLeads.map((lead) => {
           const selected = activeLeadId === lead.id;
-          const kind = classifyLead(lead);
-          const unread = lead.open_decisions + lead.pending_messages;
+          const pending = pendingByLead.get(lead.id) ?? 0;
+          const kind = classifyLead(lead, pending);
+          const unread = pending + lead.pending_messages;
           const running = lead.running_tasks ?? 0;
           return (
             <button

@@ -1,0 +1,4 @@
+{
+  "chat.touchEnterHint": "回车换行，点发送按钮发送",
+  "machine.checkOutputSource": "核对这台节点的运行记录和输出保留目录，确认来源后再移除机器。"
+}
