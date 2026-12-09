@@ -179,7 +179,7 @@ console.log(JSON.stringify({
 
 - **Codex**：CLI 的会话层写死 `service_tier="default"` 与 `features.fast_mode/ultrafast_mode=false`，排在档位自己的 `-c` 之前（0.172.0 实录）；桌面端配置里的 `service_tier = "ultrafast"` 被压过，而你在档位里显式写的值仍然后写胜出。托管登录的隔离 `config.toml` 还会把这三个键（顶层与 `[features]` 小节）一并去掉。
 - **Claude**：静默改写模型、推理强度、思考预算与计费档的变量（`ANTHROPIC_MODEL`、`MAX_THINKING_TOKENS`、`CLAUDE_CODE_*_EFFORT` 等）按大小写不敏感剥离；机器自己的登录与线路变量（`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`）保留。`--bare`/`--restricted` 刻意不用：它们会把 OAuth 或一轮真正要用的工具一起拿走。
-- **Gemini**：托管负责人的配置目录用 `--gemini-dir` 隔离；这个 CLI 没有速度或计费档参数（它的 `--effort` 是档位里的推理强度），档位也不许自己写 `modelProvider`。 后台用 `agy models` 读取模型，额度查询使用 1.5.22 起提供的 `agy usage --json`。需要授权时，在机器登录页发起登录。
+- **Gemini**：托管负责人的配置目录用 `--gemini-dir` 隔离；这个 CLI 没有速度或计费档参数（它的 `--effort` 是档位里的推理强度），档位也不许自己写 `modelProvider`。 后台用 `agy models` 读取模型，额度查询使用 1.5.22 起提供的 `agy usage --json`。模型查询明确要求登录时暂停读取额度；仅额度查询遭遇鉴权失败时退避 30 分钟。需要授权时，在机器登录页发起登录。
 - **dsh**：钉不住什么就如实说明，不假装——为它强设 `DSH_HOME` 会把机器自己的 profile 和登录一起丢掉。两条线路的 patch 现在都写 `disabled: false`：机器 profile 禁用的线路，只写 `config:` 的 patch 打不开（0.2.2-rc.5 实测）。
 
 `npm run check:arch` 的 `require-adapter-ambient-policy` 门禁要求每个适配器都表态，`tests/executor-ambient-policy.test.ts` 把各个入口钉在这份声明上。见[核心架构与安全边界](docs/guide/architecture.md)。

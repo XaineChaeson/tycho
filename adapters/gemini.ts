@@ -315,6 +315,14 @@ export function parseGeminiUsage(stdout: string): QuotaReading {
   return { problem: 'agy /usage 没有返回可识别的额度窗口' };
 }
 
+// A generic 403 may be a plan restriction, and a bare number may be a port.
+function probeRequiresLogin(stdout: string, stderr: string): boolean {
+  const text = stderr + '\n' + stdout;
+  return /\b(?:please (?:sign|log) in|not (?:logged|signed) in|not authenticated|login required|unauthenticated|invalid_grant|invalid_token|auth_required)\b/i.test(text)
+    || /\b(?:http(?:\/\d(?:\.\d)?)?|status(?: code)?|error)[:= ]+401\b|\b401\s+unauthorized\b/i.test(text)
+    || /\b(?:access token|refresh token|credentials?) (?:has |have |is |are )?(?:expired|revoked)\b/i.test(text);
+}
+
 // Auth and quota are decided first, in this file's own order; a transient network wording is
 // read last, so a 401/429 beside it is never taken as something worth retrying.
 function classifyError(message: string): ReadingError['kind'] {
@@ -702,12 +710,13 @@ export const geminiAdapter: Adapter = {
         headers: { 'x-goog-api-key': token },
         parse: parseGeminiModelsListing,
       }
-    : { kind: 'command', argv: ['agy', 'models'], extraArgv: ['agy', '--help'], parse: parseModels },
+    : { kind: 'command', argv: ['agy', 'models'], extraArgv: ['agy', '--help'], requiresLogin: probeRequiresLogin, parse: parseModels },
   // Print mode can launch OAuth when the stored login is unusable. The standalone
   // quota subcommand exits with an error instead (agy 1.5.22+).
   machineQuota: {
     kind: 'command',
     argv: ['agy', 'usage', '--json'],
+    requiresLogin: probeRequiresLogin,
     parse: parseGeminiUsage,
   },
   launch: (turn) => command(turn),
