@@ -1,7 +1,56 @@
-.execution-lanes { container-type: inline-size; }
-.execution-lane { display: grid; grid-template-columns: minmax(9rem,24%) minmax(0,1fr) 4.75rem; align-items: center; }
-.execution-lane[data-selected] { background: var(--accent-soft); }
-.execution-lanes .track { margin-inline: .75rem; }
+.execution-lanes {
+  container-type: inline-size;
+}
+
+.execution-lanes-scroll {
+  overscroll-behavior: contain;
+}
+
+.execution-lanes-body {
+  width: 100%;
+  min-width: 41rem;
+}
+
+.execution-lane {
+  display: grid;
+  grid-template-columns: var(--lane-label-w) minmax(0, 1fr) 4.75rem;
+  align-items: center;
+}
+
+.execution-lane-row {
+  min-height: var(--lane-h);
+}
+
+.execution-lane .lane-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-height: var(--lane-h);
+  background: var(--surface-primary);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+
+.execution-ruler .lane-label-head {
+  z-index: 3;
+  min-height: var(--table-head-h);
+  display: flex;
+  align-items: center;
+  background: var(--surface-subtle);
+}
+
+.execution-lane-row:hover .lane-label {
+  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--surface-primary);
+}
+
+.execution-lane[data-selected],
+.execution-lane[data-selected] .lane-label {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-primary);
+}
+
+.execution-lanes .track {
+  margin-inline: .75rem;
+}
+
 .trace-order {
   flex: none;
   min-width: 2.2em;
@@ -13,15 +62,31 @@
   background: var(--surface-muted);
   border-radius: var(--radius-v1-sm);
 }
-.execution-lane[data-selected] .trace-order { color: var(--accent); background: var(--surface-elevated); }
+
+.execution-lane[data-selected] .trace-order {
+  color: var(--accent);
+  background: var(--surface-elevated);
+}
+
 .lane-track::before {
   content: "";
   position: absolute;
   inset: 50% 0 auto;
   border-top: 1px solid var(--border-subtle);
 }
-.trace-bracket { border: solid var(--fg-secondary); border-width: 1.5px 1.5px 0; opacity: .75; }
-.execution-span { position: relative; overflow: hidden; background: var(--span-color); }
+
+.trace-bracket {
+  border: solid var(--fg-secondary);
+  border-width: 1.5px 1.5px 0;
+  opacity: .75;
+}
+
+.execution-span {
+  position: relative;
+  overflow: hidden;
+  background: var(--span-color);
+}
+
 .execution-span[data-tone="running"] { --span-color: var(--state-running-mark); }
 .execution-span[data-tone="waiting"] { --span-color: var(--state-waiting-mark); }
 .execution-span[data-tone="success"] { --span-color: var(--state-success-mark); }
@@ -29,6 +94,7 @@
 .execution-span[data-tone="review"] { --span-color: var(--state-review-mark); }
 .execution-span[data-tone="ended"] { --span-color: var(--state-ended-mark); }
 .execution-span[data-phase="queue"] { background: var(--state-waiting-soft); border: 1px dashed var(--span-color); }
+
 .execution-span[data-retry]::after {
   content: "";
   position: absolute;
@@ -37,6 +103,7 @@
   border-inline: 1px solid var(--surface-elevated);
   transform: skewX(-18deg);
 }
+
 @media (prefers-reduced-motion: no-preference) {
   .execution-span[data-live]::before {
     content: "";
@@ -47,16 +114,42 @@
     animation: trace-breathe 2s ease-in-out 2;
   }
 }
-@keyframes trace-breathe { 50% { opacity: .25; } }
+
+@keyframes trace-breathe {
+  50% { opacity: .25; }
+}
+
 @container (max-width: 39rem) {
-  .execution-lane { grid-template-columns: minmax(0,1fr) 4.25rem; }
-  .execution-lane .lane-label { grid-column: 1 / -1; padding-top: .4rem; padding-bottom: .25rem; }
-  .execution-lane .track { margin-bottom: .25rem; }
-  .execution-ruler .lane-label { display: none; }
+  .execution-lanes-body {
+    width: 100%;
+    min-width: 0;
+  }
+  .execution-lane {
+    grid-template-columns: minmax(0, 1fr) 4.25rem;
+  }
+  .execution-lane .lane-label {
+    position: static;
+    grid-column: 1 / -1;
+    min-height: 0;
+    background: transparent;
+    border-inline-end: 0;
+    padding-top: .4rem;
+    padding-bottom: .25rem;
+  }
+  .execution-lane .track {
+    margin-bottom: .25rem;
+  }
+  .execution-ruler .lane-label {
+    display: none;
+  }
 }
 
 .execution-lanes .axis-break {
-  position: absolute; bottom: 0; width: .55rem; height: .33rem;
+  position: absolute;
+  bottom: 0;
+  width: .55rem;
+  height: .33rem;
   transform: translateX(-50%) skewX(-28deg);
-  border-inline: 2px solid var(--fg-secondary); background: var(--surface-subtle);
+  border-inline: 2px solid var(--fg-secondary);
+  background: var(--surface-subtle);
 }

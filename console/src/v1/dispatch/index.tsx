@@ -41,9 +41,9 @@ const TaskDetailPane = lazy(async () => ({ default: (await import('../task-detai
 
 const INSPECTOR_WIDTH_KEY = 'tycho.v1.dispatchInspectorWidth';
 const QUOTA_MATRIX_OPEN_KEY = 'tycho.v1.quotaMatrixOpen';
-const DEFAULT_INSPECTOR_WIDTH = 440;
+const DEFAULT_INSPECTOR_WIDTH = 560;
 const MIN_INSPECTOR_WIDTH = 340;
-const MAX_INSPECTOR_WIDTH = 580;
+const MAX_INSPECTOR_WIDTH = 720;
 const MAXIMIZED_INSPECTOR_WIDTH = 840;
 const MIN_CENTER_WIDTH = 420;
 
@@ -104,8 +104,9 @@ export default function V1DispatchPage() {
   const machineFilter = params.get('machine') ?? '';
   const searchText = params.get('q') ?? '';
 
-  const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
-  const hasFilterQuery = Boolean(from || to || agentFilter || executorFilter || machineFilter || searchText.trim());
+  const [windowAnchor] = useState(() => Date.now());
+  const { from, to, dateStart, dateEnd, explicitStart, explicitEnd, isDefaultWindow, allHistory, invalidDates } = dateWindow(params, windowAnchor);
+  const needsEndedForFilter = Boolean(from || to || allHistory || executorFilter || machineFilter || searchText.trim());
   const historyOpen = params.get('history') === '1';
   // Track workspace container width so right inspector NEVER compresses center pane below 420px.
   useEffect(() => {
@@ -159,7 +160,18 @@ export default function V1DispatchPage() {
   );
 
   // Combine top-level and child tasks into one deduplicated canonical list (excluding archived agents).
-  const history = useEndedTasks(agentFilter, '', searchText, !invalidDates && statusFilter === 'all' && (historyOpen || hasFilterQuery || viewMode !== 'list'), dateStart, dateEnd);
+  // Graph view stays strictly within the recent 48h window without unconditionally pulling cold ended history;
+  // timeline has its own zoom range and list loads ended pages on demand inside `v1-list-footer`.
+  const effectiveHistoryFrom = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
+  const effectiveHistoryTo = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  const history = useEndedTasks(
+    agentFilter,
+    '',
+    searchText,
+    !invalidDates && statusFilter === 'all' && (historyOpen || needsEndedForFilter || viewMode === 'timeline'),
+    effectiveHistoryFrom,
+    effectiveHistoryTo,
+  );
   const allTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...(overview?.moving ?? []), ...(overview?.recent ?? []), ...history.tasks]) {
@@ -263,11 +275,14 @@ export default function V1DispatchPage() {
     return [...set].sort();
   }, [accountsPage?.machines, allTasks]);
 
-  // Apply shared filters across both list and timeline views.
+  // Apply shared filters across list, graph, and timeline views.
+  const applyDateStart = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
+  const applyDateEnd = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  const keepActiveInWindow = isDefaultWindow && !historyOpen;
   const filteredTasks = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     return allTasks.filter((task) => {
-      if (viewMode !== 'timeline' && !inDateWindow(task,dateStart,dateEnd)) return false;
+      if (viewMode !== 'timeline' && !inDateWindow(task, applyDateStart, applyDateEnd, { keepActive: keepActiveInWindow })) return false;
       if (statusFilter === 'running' && task.state !== 'running') return false;
       if (statusFilter === 'queued' && task.state !== 'queued') return false;
       if (statusFilter === 'attention' && !taskNeedsOwnerAttention(task)) return false;
@@ -285,16 +300,23 @@ export default function V1DispatchPage() {
       }
       return true;
     });
-  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, dateStart, dateEnd, viewMode]);
+  }, [allTasks, statusFilter, agentFilter, executorFilter, machineFilter, searchText, agentById, applyDateStart, applyDateEnd, keepActiveInWindow, viewMode]);
 
-  const filterKey = `${from}|${to}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}|${history.tasks.length}`;
-  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, viewMode === 'list');
+  const filterKey = `${from}|${to}|${allHistory ? 'all' : 'default'}|${statusFilter}|${agentFilter}|${executorFilter}|${machineFilter}|${searchText.trim().toLowerCase()}`;
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
+    filteredTasks,
+    filterKey,
+    selectedTaskId,
+    viewMode === 'list',
+    history.appendedIds,
+  );
   const complete = !tasksError && !overviewError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
 
   function updateParam(key: string, value: string | null, replace = true): void {
     const next = new URLSearchParams(params);
     if (key === 'task') next.delete('run');
     if (key === 'agent') next.delete('project');
+    if (key === 'from' || key === 'to') next.delete('window');
     if (!value || (key === 'status' && value === 'all')) next.delete(key);
     else next.set(key, value);
     setParams(next, { replace });
@@ -302,7 +324,7 @@ export default function V1DispatchPage() {
 
   const activeFilterCount =
     (statusFilter !== 'all' ? 1 : 0)
-    + (from || to ? 1 : 0)
+    + (from || to || allHistory ? 1 : 0)
     + (agentFilter ? 1 : 0)
     + (executorFilter ? 1 : 0)
     + (machineFilter ? 1 : 0)
@@ -317,6 +339,7 @@ export default function V1DispatchPage() {
     const next = new URLSearchParams(params);
     next.delete('from');
     next.delete('to');
+    next.delete('window');
     next.delete('status');
     next.delete('agent');
     next.delete('project');
@@ -442,7 +465,7 @@ export default function V1DispatchPage() {
             </div>
 
             {viewMode === 'timeline' && <PhaseLegend />}
-            <DateFields from={from} to={to} change={updateParam} />
+            <DateFields from={from} to={to} isDefaultWindow={isDefaultWindow} allHistory={allHistory} change={updateParam} />
             <select
               aria-label={t('v1.dispatch.filterProjectAll')}
               value={agentFilter}
@@ -546,7 +569,14 @@ export default function V1DispatchPage() {
         ) : null}
 
         {/* Live Task Stream (occupies 85%+ of viewport height at 1440x900) */}
-        <EndedPageStatus history={history} />
+        {viewMode !== 'list' && history.enabled && history.query.error ? (
+          <div
+            role="alert"
+            className="flex flex-none items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--state-failed-soft)] px-4 py-2 text-xs text-[var(--state-failed)]"
+          >
+            <span>{messageOf(history.query.error)}</span>
+          </div>
+        ) : null}
         {invalidDates ? <p role="alert" className="p-4 text-xs">{t('w3.invalidDates')}</p> : tasksPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && complete && activeFilterCount > 0 ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p><V1Button size="xs" onClick={clearFilters}>{t('v1.dispatch.filterClear')}</V1Button></div>
@@ -554,8 +584,8 @@ export default function V1DispatchPage() {
             <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="global" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => updateParam('task', id)} />
           ) : viewMode === 'timeline' ? (
           <V1TimelinePanel scope="global" complete={complete}
-            fromMs={dateStart}
-            toMs={dateEnd}
+            fromMs={explicitStart}
+            toMs={explicitEnd}
             tasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
@@ -567,18 +597,28 @@ export default function V1DispatchPage() {
             }}
           />
         ) : (
-          <>
-          {listTasks.length > 0 || historyCount === 0 && complete ? <DispatchTaskList
+          <DispatchTaskList
             tasks={listTasks}
             allTasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
             onSelectTask={(id) => updateParam('task', id)}
-          /> : null}
-          {!activeFilterCount && <button type="button" aria-expanded={showHistory} className="flex-none border-t border-[var(--border-subtle)] px-4 py-2 text-left text-xs" onClick={() => updateParam('history', historyOpen ? null : '1')}>
-            {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
-          </button>}
-          </>
+            footer={(
+              <>
+                {!activeFilterCount ? (
+                  <button
+                    type="button"
+                    aria-expanded={showHistory}
+                    className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 text-xs font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                    onClick={() => updateParam('history', historyOpen ? null : '1')}
+                  >
+                    {t('v1.w2.history')} {historyCount > 0 && `(${historyCount})`} {showHistory ? '▾' : '▸'}
+                  </button>
+                ) : <span />}
+                <EndedPageStatus history={history} />
+              </>
+            )}
+          />
         )}
       </div>
 

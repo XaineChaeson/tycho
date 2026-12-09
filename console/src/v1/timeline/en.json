@@ -1,0 +1,11 @@
+{
+  "graph.mergePrefix": "Merge:",
+  "graph.batchMergeTitle": "{count} merge subtasks",
+  "graph.batchTitle": "{count} subtasks",
+  "graph.batchCollapseMerge": "Collapse {count} merge subtasks",
+  "graph.batchCollapse": "Collapse {count} subtasks",
+  "graph.batchExpandHint": "Click to expand all {count}",
+  "graph.batchRunning": "{count} running",
+  "graph.batchDone": "{count} done",
+  "graph.batchOther": "{count} other"
+}

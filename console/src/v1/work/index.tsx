@@ -65,7 +65,7 @@ import { useSnoozedTasks } from './snooze.ts';
 type QuickActionKind = 'interrupt' | 'resume' | 'accept' | 'archive';
 
 const WORK_INSPECTOR_WIDTH_KEY = 'tycho.v1.workInspectorWidth';
-const DEFAULT_INSPECTOR_FLOOR = 480;
+const DEFAULT_INSPECTOR_FLOOR = 560;
 const DIFF_PREFERRED_WIDTH = 760;
 const MIN_INSPECTOR_WIDTH = 360;
 const MAX_INSPECTOR_WIDTH = 780;
@@ -205,8 +205,18 @@ export default function V1AgentWorkPage() {
     return briefLeads;
   }, [teamData?.leads, briefLeads]);
 
-  const { from, to, dateStart, dateEnd, invalidDates } = dateWindow(params);
-  const history = useEndedTasks(agentId, memberFilter === 'all' ? '' : memberFilter, search, !invalidDates && (historyOpen || viewMode !== 'list' || Boolean(from || to || search.trim()) || memberFilter !== 'all'), dateStart, dateEnd);
+  const [windowAnchor] = useState(() => Date.now());
+  const { from, to, dateStart, dateEnd, explicitStart, explicitEnd, isDefaultWindow, allHistory, invalidDates } = dateWindow(params, windowAnchor);
+  const effectiveHistoryFrom = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
+  const effectiveHistoryTo = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  const history = useEndedTasks(
+    agentId,
+    memberFilter === 'all' ? '' : memberFilter,
+    search,
+    !invalidDates && (historyOpen || viewMode === 'timeline' || Boolean(from || to || allHistory || search.trim()) || memberFilter !== 'all'),
+    effectiveHistoryFrom,
+    effectiveHistoryTo,
+  );
   const agentTasks = useMemo(() => {
     const map = new Map<string, Task>();
     for (const item of [...(listing?.tasks ?? []), ...(listing?.children ?? []), ...history.tasks]) {
@@ -230,10 +240,13 @@ export default function V1AgentWorkPage() {
     return () => window.clearInterval(timer);
   }, [hasRunning]);
 
+  const applyDateStart = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateStart;
+  const applyDateEnd = isDefaultWindow && (historyOpen || viewMode === 'timeline') ? undefined : dateEnd;
+  const keepActiveInWindow = isDefaultWindow && !historyOpen;
   const filteredTasks = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return agentTasks.filter((task) => {
-      if (viewMode !== 'timeline' && !inDateWindow(task, dateStart, dateEnd)) return false;
+      if (viewMode !== 'timeline' && !inDateWindow(task, applyDateStart, applyDateEnd, { keepActive: keepActiveInWindow })) return false;
       if (hasSubLeads && memberFilter !== 'all') {
         if (memberFilter === 'root' && task.lead_id) return false;
         if (memberFilter !== 'root' && task.lead_id !== memberFilter) return false;
@@ -246,10 +259,16 @@ export default function V1AgentWorkPage() {
       }
       return true;
     });
-  }, [agentTasks, hasSubLeads, memberFilter, search, dateStart, dateEnd, viewMode]);
+  }, [agentTasks, hasSubLeads, memberFilter, search, applyDateStart, applyDateEnd, keepActiveInWindow, viewMode]);
 
-  const filterKey = `${agentId}|${memberFilter}|${search.trim().toLowerCase()}|${history.tasks.length}`;
-  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(filteredTasks, filterKey, selectedTaskId, viewMode === 'list');
+  const filterKey = `${agentId}|${from}|${to}|${allHistory ? 'all' : 'default'}|${memberFilter}|${search.trim().toLowerCase()}`;
+  const { visibleTasks, pendingNewCount, mergePendingNew } = useStableTasks(
+    filteredTasks,
+    filterKey,
+    selectedTaskId,
+    viewMode === 'list',
+    history.appendedIds,
+  );
   const complete = !listingError && (!history.enabled || history.query.isSuccess && !history.query.isFetching);
 
   const snoozedTasks = visibleTasks.filter(task => isSnoozed(task.id));
@@ -274,6 +293,7 @@ export default function V1AgentWorkPage() {
       next.delete('thread');
       next.delete('tab');
     }
+    if (key === 'from' || key === 'to') next.delete('window');
     if (clearSearch) next.delete('q');
     if (!value || (key === 'lead' && value === 'all')) {
       next.delete(key);
@@ -484,7 +504,7 @@ export default function V1AgentWorkPage() {
             </MenuContent>
           </Menu>
           {showRowHoverActions ? (
-            <div className="flex flex-none items-center gap-1 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+            <div className="flex flex-none items-center gap-1 opacity-0 transition-opacity duration-[75ms] group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100">
               {isRunning ? (
                 <V1Button size="xs" variant="danger" onClick={() => { setActionError(null); setConfirmAction({ task, action: 'interrupt' }); }}>
                   <Square className="size-2.5" aria-hidden="true" />
@@ -623,7 +643,7 @@ export default function V1AgentWorkPage() {
                 <ExternalLink className="size-3" aria-hidden="true" />
               </Link>
             ) : null}
-              <DateFields from={from} to={to} change={updateParam} />
+              <DateFields from={from} to={to} isDefaultWindow={isDefaultWindow} allHistory={allHistory} change={updateParam} />
               {viewMode === 'timeline' && <PhaseLegend />}
               <details className="text-xs"><summary className="cursor-pointer">{t('proj.work.historyEvidenceTitle')}</summary><HistoryEvidence key={agentId} projectId={agentId} /></details>
               </div>
@@ -647,7 +667,9 @@ export default function V1AgentWorkPage() {
 
         {/* Active View Body */}
         {listingError && <p role="alert" className="p-3 text-xs">{listing ? t('v1.w2.stale', { reason: messageOf(listingError) }) : messageOf(listingError)}</p>}
-        <EndedPageStatus history={history} />
+        {viewMode !== 'list' && history.enabled && history.query.error ? (
+          <p role="alert" className="p-3 text-xs text-[var(--state-failed)]">{messageOf(history.query.error)}</p>
+        ) : null}
         {invalidDates ? <p role="alert">{t('w3.invalidDates')}</p> : listingPending ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !listing ? null
           : !visibleTasks.length && complete && (search.trim() || memberFilter !== 'all') ? (
             <div className="p-4 text-xs"><p>{t('v1.w2.noMatches')}</p>
@@ -656,7 +678,7 @@ export default function V1AgentWorkPage() {
           ) : viewMode === 'graph' ? (
             <DispatchGraph tasks={visibleTasks} agentById={agentById} scope="agent" complete={complete} selectedTaskId={selectedTaskId} onSelectTask={id => selectTask(id)} />
           ) : viewMode === 'timeline' ? (
-          <V1TimelinePanel scope="agent" complete={complete} fromMs={dateStart} toMs={dateEnd}
+          <V1TimelinePanel scope="agent" complete={complete} fromMs={explicitStart} toMs={explicitEnd}
             tasks={visibleTasks}
             agentById={agentById}
             selectedTaskId={selectedTaskId}
@@ -687,6 +709,14 @@ export default function V1AgentWorkPage() {
                 {open && <div className="divide-y divide-[var(--border-subtle)]">{items.map(task => renderWorkRow(task, false))}</div>}
               </section>;
             })}
+            {history.enabled ? (
+              <div
+                data-slot="v1-list-footer"
+                className="flex items-center justify-center px-[var(--table-cell-px)] py-2.5"
+              >
+                <EndedPageStatus history={history} />
+              </div>
+            ) : null}
             {/* 4. Snoozed (collapsible) */}
             {showSnoozed && groups.snoozedList.length > 0 ? (
               <section data-slot="v1-work-snoozed">
