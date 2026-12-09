@@ -1,0 +1,4 @@
+{
+  "chat.touchEnterHint": "Enter adds a line. Tap Send to send.",
+  "machine.checkOutputSource": "Check the run records and retained output on this node. Identify the source before removing the machine."
+}

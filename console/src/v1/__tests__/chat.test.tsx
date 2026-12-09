@@ -561,3 +561,21 @@ test('a legacy segment opens the read-only record for its agent and the response
   expect(await screen.findByRole('heading', { name: '旧全局记录' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();
 });
+
+test('closed tasks keep their decision records while only the active task accepts an answer', async () => {
+  const approvals = ['done', 'abandoned', 'waiting_person'].map(state => ({
+    id: state, task_id: state, project_id: 'reader', task_state: state, task_title: state,
+    state: 'open', questions: [{ question: '是否继续？' }], answers: null,
+  }));
+  open('#/agents/reader/chat', baseMocks({ id: 'reader', name: '读者' }, [], [], call =>
+    call.path === '/api/approvals' ? { approvals } : undefined));
+  expect(await screen.findByText('1 项待拍板')).toBeVisible();
+  for (const {task_state} of approvals) {
+    const record = within(screen.getByRole('region', {name: task_state === 'waiting_person' ? '等你决定 · ' + task_state : task_state}));
+    if (task_state === 'waiting_person') expect(record.getByRole('button', {name:'提交答复'})).toBeEnabled();
+    else {
+      expect(record.getByText('是否继续？')).toBeVisible();
+      expect(record.queryByRole('button')).toBeNull();
+    }
+  }
+});

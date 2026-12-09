@@ -9,7 +9,7 @@ import { del, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
 import { V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
-import { MachineActionButton, MachineOutputNotice } from './machine-action-button';
+import { MachineActionButton } from './machine-action-button';
 import { MachineManagement } from './machine-management';
 import { blockingReasonsForMachine } from './machine-status';
 import type { MachineActions } from './machine-actions';
@@ -79,7 +79,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                             : t('v1b3.compute.machineOfflineNever')}
                       </V1Badge>
                       <span className="font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
-                        {t('v1b3.compute.machineConcurrency', { active: machine.active_runs ?? machine.node.reported_runs ?? 0 })}
+                        {t('v1b3.compute.machineConcurrency', { active: blockingReasonsForMachine(machine).active })}
                       </span>
                   </div>
                   <div className="col-span-full row-start-2 empty:hidden"><MachineExecutors {...executorProps} /></div>
@@ -111,7 +111,6 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
                     {checks[machine.id] && <p role="status">{formatTime(checks[machine.id]!.at)} · {checks[machine.id]!.text}</p>}
                     <MachineExecutors {...executorProps} manage />
                   </MachineManagement>
-                  <div className="col-span-full empty:hidden"><MachineOutputNotice machine={machine} /></div>
                 </div>
               );
             })}

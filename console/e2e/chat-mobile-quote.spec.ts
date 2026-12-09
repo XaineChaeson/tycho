@@ -1,3 +1,4 @@
+// Enter must preserve touch drafts and submit desktop messages without losing line breaks.
 // Touch selection can change without a pointerup. Its action must stay at the composer
 // and preserve the selected excerpt through a tap, draft recovery, and submission.
 import { spawn } from 'node:child_process';
@@ -89,6 +90,12 @@ test('touch selection docks above the input, restores the quote and draft, and s
   await page.reload();
   await expect(input).toHaveValue(draft);
   await expect(card).toContainText(excerpt);
+  const reply = card.getByRole('textbox');
+  await expect(reply).toHaveAttribute('enterkeyhint', 'enter');
+  await reply.fill('采样完成。');
+  await reply.press('Enter');
+  await page.keyboard.insertText('请复核。');
+  await expect(reply).toHaveValue('采样完成。\n请复核。');
   await composer.getByRole('button', { name: '发送', exact: true }).tap();
   const sent = page.getByRole('log').locator('[data-slot="v1-msg-owner"]').filter({ hasText: draft });
   await expect(sent.locator('[data-sent-quote]')).toContainText(excerpt);
@@ -121,3 +128,57 @@ test('fine-pointer selection floats near the range, rejects crossing messages, a
   await expect(bar).toHaveCount(0);
   await page.close();
 });
+
+for (const hasTouch of [true, false]) {
+  test((hasTouch ? 'touch Enter' : 'desktop Shift+Enter') + ' keeps a multiline draft until sent', async () => {
+    const viewport = hasTouch ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+    const page = await browser.newPage({ baseURL: stage.url, storageState, viewport, hasTouch, isMobile: hasTouch });
+    await page.goto('/#/agents/' + stage.wave2.chatId + '/chat');
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(hasTouch);
+    const composer = page.locator('[data-slot="v1-chat-composer"]');
+    const input = composer.getByRole('textbox');
+    await expect(input).toBeEditable();
+    const posts: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages') posts.push(request.postDataJSON().text);
+    });
+    const first = hasTouch ? '今天的交接有两件事。' : '请核对两项交接记录。';
+    const second = '请先确认采样窗口，再更新值班记录。';
+    const draft = first + '\n' + second;
+    await input.fill(first);
+    await input.press(hasTouch ? 'Enter' : 'Shift+Enter');
+    await page.keyboard.insertText(second);
+    await expect(input).toHaveValue(draft);
+    expect(posts).toEqual([]);
+    if (hasTouch) await expect(input).toHaveAttribute('enterkeyhint', 'enter');
+    const shots = process.env.TYCHO_ENTER_SHOTS;
+    if (shots) {
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: join(shots, 'multiline-' + viewport.width + '.png'), animations: 'disabled' });
+      if (!hasTouch) {
+        await page.setViewportSize({ width: 1920, height: 1080 });
+        await expect(input).toBeInViewport();
+        await page.screenshot({ path: join(shots, 'multiline-1920.png'), animations: 'disabled' });
+        await page.setViewportSize(viewport);
+      }
+    }
+    if (hasTouch) await composer.getByRole('button', { name: '发送', exact: true }).tap();
+    else await input.press('Enter');
+    await expect(input).toHaveValue('');
+    expect(posts).toEqual([draft]);
+
+    await page.route('**/side-ask', route => route.fulfill({ json: { answer: '交接记录已核对。', executor: 'test', duration_ms: 10 } }));
+    await composer.getByRole('button', { name: '旁问' }).click();
+    const question = page.getByRole('textbox', { name: '临时追问' });
+    await question.fill('采样有几轮？');
+    await question.press(hasTouch ? 'Enter' : 'Shift+Enter');
+    await page.keyboard.insertText('最后一轮何时结束？');
+    const questionText = '采样有几轮？\n最后一轮何时结束？';
+    await expect(question).toHaveValue(questionText);
+    const asked = page.waitForRequest(request => request.url().endsWith('/side-ask') && request.method() === 'POST');
+    await question.press(hasTouch ? 'Control+Enter' : 'Enter');
+    expect((await asked).postDataJSON().question).toBe(questionText);
+    await expect(page.getByText('交接记录已核对。')).toBeVisible();
+    await page.close();
+  });
+}

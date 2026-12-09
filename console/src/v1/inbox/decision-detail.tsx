@@ -5,11 +5,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, Clock, Lock, RotateCcw, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { decisionAttribution, isUnreviewedAiDecision } from '@shared/task-semantics.ts';
+import { decisionAttribution, isTerminalTaskState, isUnreviewedAiDecision } from '@shared/task-semantics.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApiError, messageOf, post } from '@/lib/api';
 import { answerDisplayText, DecisionQuestion, DecisionConclusion } from '@/components/decision-reading';
 import { Markdown } from '@/components/markdown';
+import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n } from '@/lib/i18n';
 import { invalidateDomains } from '@/lib/query-bus';
 import { taskQuery } from '@/lib/queries';
@@ -50,6 +51,7 @@ export function InboxDecisionDetail({
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const coarse = useCoarsePointer();
   const submitting = useCardSubmitting(card.id);
 
   const [drafts, setDrafts] = useState<string[]>(() => initialDraftFor(card));
@@ -96,9 +98,10 @@ export function InboxDecisionDetail({
     ),
   );
 
-  const isOpen = !historical && card.state === 'open';
+  const terminal = isTerminalTaskState(linkedTask.data?.task.state ?? card.task_state ?? '');
+  const isOpen = !terminal && !historical && card.state === 'open';
   const isAnswered = card.state === 'answered';
-  const isClosed = card.state === 'closed' || historical && card.state === 'open';
+  const isClosed = card.state === 'closed' || !isOpen && card.state === 'open';
   const attr = isAnswered ? decisionAttribution(card) : null;
   const attrBadge = attr ? attributionBadgeOf(attr, t) : null;
   const unreviewed = isUnreviewedAiDecision(card);
@@ -125,7 +128,7 @@ export function InboxDecisionDetail({
   }
 
   async function runGuarded(action: () => Promise<void>): Promise<void> {
-    if (activeRunLocked) return;
+    if (terminal || activeRunLocked) return;
     if (!beginCardSubmit(card.id)) return;
     setError(null);
     setNotice(null);
@@ -200,7 +203,7 @@ export function InboxDecisionDetail({
     });
   }
 
-  const editingForm = isOpen || overriding;
+  const editingForm = isOpen || (!terminal && overriding);
   const writeDisabled = submitting || activeRunLocked;
 
   return (
@@ -369,8 +372,14 @@ export function InboxDecisionDetail({
                       })}
                     </div>
                   ) : null}
-                  <input
-                    type="text"
+                  <textarea
+                    rows={1}
+                    enterKeyHint={coarse ? 'enter' : 'send'}
+                    onKeyDown={event => {
+                      if (!sendsOnEnter(event, coarse)) return;
+                      event.preventDefault();
+                      if (!writeDisabled && drafts.every(answer => answer.trim())) void submitAnswers(drafts, overriding ? 'override' : 'answer');
+                    }}
                     value={currentDraft}
                     disabled={writeDisabled}
                     onChange={(event) => {
@@ -380,7 +389,7 @@ export function InboxDecisionDetail({
                     placeholder={t('v1b3.inbox.customAnswerPlaceholder')}
                     aria-label={q.question}
                     autoComplete="off"
-                    className="h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] disabled:opacity-50"
+                    className="min-h-8 max-h-32 field-sizing-content w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] disabled:opacity-50"
                   />
                 </div>
               ) : (
@@ -415,7 +424,7 @@ export function InboxDecisionDetail({
             onChange={(event) => setDirectBasis(event.target.value)}
             placeholder={t('v1b3.inbox.deliveryBasisPlaceholder')}
             autoComplete="off"
-            className="h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
+            className="min-h-8 max-h-32 field-sizing-content w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
           />
           <div className="flex flex-wrap items-center gap-2">
             <V1Button
@@ -439,6 +448,7 @@ export function InboxDecisionDetail({
       ) : null}
 
       {/* Primary Action Bar */}
+      {!terminal && <>
       <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
         {isOpen ? (
           <>
@@ -569,6 +579,7 @@ export function InboxDecisionDetail({
         </label>
         <p className="text-xs text-[var(--fg-secondary)]">{t('w2.inbox.record', {reason: abandonReason.trim() || t('w2.inbox.noReason')})}</p>
       </V1ConfirmDialog>
+      </>}
     </div>
   );
 }

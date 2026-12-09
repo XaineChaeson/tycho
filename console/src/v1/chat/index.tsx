@@ -12,6 +12,7 @@ import { messageOf, post } from '@/lib/api';
 import { conversationItems, isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
+import { isTerminalTaskState } from '@shared/task-semantics.ts';
 import { accountsOnlyQuery, settingsQuery, accountsQuery, approvalsQuery, conversationMetaQuery, PAGE, projectTeamQuery, stateQuery, tasksQuery } from '@/lib/queries';
 import { MAX_COMPOSER_QUOTES, type QuoteSourceKey } from '@/lib/quotes';
 import { FileReferenceTarget } from '@/components/file-reference-action';
@@ -189,19 +190,21 @@ function AgentConversation() {
     return map;
   }, [listing?.tasks, listing?.children]);
 
+  const projectApprovals = useMemo(() => (approvals ?? [])
+    .filter(card => card.project_id === undefined || card.project_id === agentId)
+    .map(card => {
+      const task = card.task_id && liveTasks.get(card.task_id);
+      return task && task.state !== card.task_state ? { ...card, task_state: task.state } : card;
+    }), [approvals, agentId, liveTasks]);
   const scopedApprovals = useMemo(
     () => (writable
-      ? (approvals ?? []).filter((card) =>
-        (card.project_id === undefined || card.project_id === agentId)
-        && (activeLeadId === null ? (card.lead_id ?? null) === null : card.lead_id === activeLeadId))
+      ? projectApprovals.filter(card => (card.lead_id ?? null) === activeLeadId)
       : []),
-    [approvals, writable, agentId, activeLeadId],
+    [projectApprovals, writable, activeLeadId],
   );
-  const openApprovals = useMemo(() => scopedApprovals.filter((c) => c.state === 'open'), [scopedApprovals]);
-  const rootOpenDecisions = useMemo(
-    () => (approvals ?? []).filter((c) => c.state === 'open' && (c.project_id === undefined || c.project_id === agentId) && (c.lead_id ?? null) === null).length,
-    [approvals, agentId],
-  );
+  const pending = projectApprovals.filter(card => card.state === 'open' && !isTerminalTaskState(card.task_state ?? ''));
+  const openApprovals = writable ? pending.filter(card => (card.lead_id ?? null) === activeLeadId) : [];
+  const rootOpenDecisions = pending.filter(card => (card.lead_id ?? null) === null).length;
 
   const { draft, references, attachments, quotes, messages, changes, routerSteps, sending, sendingAttachments, sendingReferences, summary, loaded, focus } = useLiveState();
   const focused = focus?.project === agentId && (focus.lead ?? null) === activeLeadId && focus.segment === shownSegment;

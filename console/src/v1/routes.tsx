@@ -214,7 +214,7 @@ function LegacySettingsRedirect() {
   if (!raw) return <Navigate replace to={`/system/settings${location.search}`} />;
   if (raw === 'dispatch') return <Navigate replace to={`/compute${mergeSearch(location.search, { tab: 'slots' })}`} />;
   if (raw === 'inbound' || raw === 'channels' || raw === 'wecom' || raw === 'weixin') {
-    return <Navigate replace to={`/system/channels${location.search}`} />;
+    return <PreserveSearchRedirect to="/system/channels" extraParams={raw === 'channels' ? undefined : { connection: raw }} />;
   }
   if (raw === 'upgrade' || raw === 'backup') return <Navigate replace to={`/system/maintenance${location.search}`} />;
   if (raw === 'health' || raw === 'doctor') {
@@ -236,8 +236,7 @@ function LegacyV1PrefixRedirect() {
     return <Navigate replace to={mapLegacyProjectTarget(second, rest.join('/'), location.search)} />;
   }
   if (head === 'system') {
-    const tab = second === 'inbound' ? 'channels' : second;
-    return <Navigate replace to={tab ? `/system/${tab}${location.search}` : `/system${location.search}`} />;
+    return <Navigate replace to={second ? `/system/${second}${location.search}` : `/system${location.search}`} />;
   }
   if (head && VALID_GLOBAL_TOP.has(head)) {
     return <Navigate replace to={`/${head}${location.search}`} />;
@@ -328,7 +327,7 @@ export default function V1Routes() {
         <Route path="machines" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'machines' }} />} />
         <Route path="accounts" element={<LegacyAccountRedirect />} />
         <Route path="usage" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'usage' }} />} />
-        <Route path="inbound" element={<PreserveSearchRedirect to="/system/channels" />} />
+        <Route path="inbound" element={<PreserveSearchRedirect to="/system/channels" extraParams={{ connection: 'inbound' }} />} />
         <Route path="skills" element={<LazySlot><SkillsPage /></LazySlot>} />
         <Route path="roles" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'slots' }} />} />
         <Route path="settings/:place?" element={<LegacySettingsRedirect />} />

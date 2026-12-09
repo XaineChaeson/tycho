@@ -5,6 +5,7 @@ import { formatTime } from '@shared/time.ts';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { Machine } from '@/lib/types';
+import { MachineOutputDetails, MachineOutputNotice } from './machine-action-button';
 import { V1Button } from '../primitives';
 
 export function MachineManagement({ machine, fleet, refresh, children }: { children: ReactNode; machine: Machine; fleet: ExecutorFleetStatus | undefined; refresh(): Promise<void> }) {
@@ -26,7 +27,9 @@ export function MachineManagement({ machine, fleet, refresh, children }: { child
       onClick={() => setExpanded(!expanded)}>
       {t('w3b.compute.machineOps')}<ChevronDown aria-hidden="true" className={expanded ? 'size-3 rotate-180' : 'size-3'} />
     </V1Button>
-    <div id={panelId} hidden={!expanded} className="col-span-full row-start-3 grid gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] p-3 text-xs">
+    <MachineOutputNotice machine={machine} expanded={expanded} panelId={panelId} onInspect={() => setExpanded(!expanded)} />
+    <div id={panelId} hidden={!expanded} className="col-span-full grid gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] p-3 text-xs">
+      <MachineOutputDetails machine={machine} />
       {children}
       <p className="text-[var(--fg-secondary)]">{machine.node.bounded_output === 1
         ? machine.node.output?.capacity

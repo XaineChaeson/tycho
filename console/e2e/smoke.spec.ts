@@ -140,7 +140,7 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     ['/#/machines', /#\/compute\?tab=machines$/],
     ['/#/accounts', /#\/compute$/],
     ['/#/usage', /#\/compute\?tab=usage$/],
-    ['/#/inbound', /#\/system\/channels$/],
+    ['/#/inbound', /#\/system\/channels\?connection=inbound$/],
     ['/#/skills', /#\/skills$/],
     ['/#/roles', /#\/compute\?tab=slots$/],
     ['/#/settings/dispatch', /#\/compute\?tab=slots$/],

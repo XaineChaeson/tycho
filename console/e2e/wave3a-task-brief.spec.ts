@@ -46,10 +46,11 @@ test('a compact task brief separates the current revision from both frozen runs 
       const section = page.locator('[data-slot="task-brief"]');
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       if (width >= 1728) {
-        const pane = page.locator('[data-slot="v1-work-inspector"]');
         const workspace = page.locator('[data-slot="v1-work-page"]');
-        const available = (await workspace.boundingBox())!.width;
-        expect((await pane.boundingBox())!.width).toBeGreaterThan(available * 0.38);
+        await expect.poll(() => workspace.evaluate(view => {
+          const pane = view.querySelector('[data-slot="v1-work-inspector"]');
+          return (pane?.getBoundingClientRect().width ?? 0) / view.getBoundingClientRect().width;
+        })).toBeGreaterThan(0.38);
       }
       const rect = await toggle.boundingBox();
       expect(rect!.height).toBeLessThanOrEqual(32);

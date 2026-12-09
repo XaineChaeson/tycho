@@ -6,7 +6,7 @@ import { ArrowRight, Bot, Check, CheckCheck, CircleHelp, Clock, Pencil, RotateCc
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import { ACCEPT_WITHOUT_REVIEW_LABEL } from '@shared/review.ts';
-import { decisionAttribution, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
+import { decisionAttribution, isTerminalTaskState, isUnreviewedAiDecision, type DecisionAttribution } from '@shared/task-semantics.ts';
 import { Time } from '@/components/bits';
 import { attributionMeta, DecisionQuestion, RecordedQuestion } from './decision-reading';
 import { Markdown } from '@/components/markdown';
@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { ApiError, isAbortError, messageOf, post } from '@/lib/api';
+import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { LiveContext } from '@/lib/live-context';
 import { approvalsQuery, overviewQuery, taskQuery } from '@/lib/queries';
@@ -139,6 +140,7 @@ function QuestionView({
   index,
   editing,
   draftKey,
+  onSubmit,
   onChange,
 }: {
   card: Approval;
@@ -146,9 +148,11 @@ function QuestionView({
   index: number;
   editing: boolean;
   draftKey: string;
+  onSubmit: () => void;
   onChange: () => void;
 }) {
   const { t } = useI18n();
+  const coarse = useCoarsePointer();
   const options = question.options ?? [];
   const other = useRef<HTMLTextAreaElement>(null);
   // Read draft without mutating the module map during render; create an entry only when edited.
@@ -200,6 +204,12 @@ function QuestionView({
       ) : null}
       <Textarea
         ref={other}
+        enterKeyHint={coarse ? 'enter' : 'send'}
+        onKeyDown={event => {
+          if (!sendsOnEnter(event, coarse)) return;
+          event.preventDefault();
+          onSubmit();
+        }}
         rows={2}
         hidden={!draft.otherOpen}
         aria-label={t('tsk.approval.otherAria')}
@@ -233,10 +243,12 @@ export function ApprovalCard({
   const sending = useSubmitting(card.id);
   const [directAction, setDirectAction] = useState<DirectAction>(null);
   const [directNote, setDirectNote] = useState('');
-  const [overriding, setOverriding] = useState(false);
+  const [overrideRequested, setOverriding] = useState(false);
   const [revokedNotice, setRevokedNotice] = useState(false);
   const [, redraw] = useState(0);
-  const open = card.state === 'open';
+  const terminal = isTerminalTaskState(card.task_state ?? '');
+  const overriding = overrideRequested && !terminal;
+  const open = !terminal && card.state === 'open';
   const answered = card.state === 'answered';
   const isProjectLevel = card.task_id == null;
   const isReviewEscalation = Boolean(card.review_task_id && card.task_id);
@@ -466,7 +478,7 @@ export function ApprovalCard({
   return (
     <section
       id={`approval-${card.id}`}
-      aria-label={t('tsk.approval.cardAria', { title: headerTitle })}
+      aria-label={terminal ? headerTitle : t('tsk.approval.cardAria', { title: headerTitle })}
       data-state={card.state}
       data-attribution={attribution ?? undefined}
       className={cn(
@@ -539,6 +551,7 @@ export function ApprovalCard({
             question={question}
             index={index}
             editing={open || overriding}
+            onSubmit={() => void (overriding ? submitOverride() : submit())}
             draftKey={overriding ? `override:${card.id}:${index}` : `${card.id}:${index}`}
             onChange={() => redraw((n) => n + 1)}
           />
@@ -665,7 +678,7 @@ export function ApprovalCard({
                 ) : null}
                 {card.decided_at ? <Time at={card.decided_at} /> : null}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              {!terminal && <div className="flex flex-wrap items-center gap-1.5">
                 {canRevokeEmergentLead ? (
                   <Button
                     variant="danger"
@@ -694,7 +707,7 @@ export function ApprovalCard({
                   <Pencil className="size-3 flex-none" aria-hidden="true" />
                   {t('tsk.approval.overrideBtn')}
                 </Button>
-              </div>
+              </div>}
               {revokedNotice ? (
                 <p className="w-full text-xs text-success-foreground">{t('tsk.approval.revokeMergeLeadDone')}</p>
               ) : null}

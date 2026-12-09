@@ -719,7 +719,7 @@ function Detail({
               ) : null}
 
               {task && <TaskBrief task={task} run={activeRun} round={activeRun ? runs.indexOf(activeRun) + 1 : 0} />}
-              {taskDetail.data && <TaskDecisions decisions={taskDetail.data.approvals} />}
+              {taskDetail.data && <TaskDecisions taskState={taskDetail.data.task.state} decisions={taskDetail.data.approvals} />}
               {taskDetail.data && !isTerminalTaskState(taskDetail.data.task.state) &&
                 <details className="text-xs">
                   <summary className="cursor-pointer">{t('tsk.dispatch.title')}</summary>

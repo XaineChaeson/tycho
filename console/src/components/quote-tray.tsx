@@ -2,6 +2,7 @@
 // for visually rendering paired quote-and-reply blocks inside sent owner bubbles.
 import { Quote, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n } from '@/lib/i18n';
 import {
   parseQuotedSegments,
@@ -28,6 +29,7 @@ export function QuoteTray({
   onSubmit?: () => void;
 }) {
   const { t } = useI18n();
+  const coarse = useCoarsePointer();
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const replyRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const prevCount = useRef(quotes.length);
@@ -58,7 +60,7 @@ export function QuoteTray({
   }
 
   function handleReplyKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!sendsOnEnter(event, coarse)) return;
     event.preventDefault();
     if (disabled || submitDisabled) return;
     onSubmit?.();
@@ -144,6 +146,7 @@ export function QuoteTray({
               {onUpdateReply ? (
                 <div className="border-t border-border/60 bg-background/90 px-2.5 py-1">
                   <textarea
+                    enterKeyHint={coarse ? 'enter' : 'send'}
                     ref={(el) => {
                       if (el) replyRefs.current.set(quote.id, el);
                       else replyRefs.current.delete(quote.id);
@@ -152,7 +155,7 @@ export function QuoteTray({
                     value={quote.reply ?? ''}
                     disabled={disabled}
                     aria-label={t('quote.replyLabel', { index: index + 1 })}
-                    placeholder={isMulti ? t('quote.replyPlaceholder') : t('quote.replyPlaceholderSingle')}
+                    placeholder={isMulti && !coarse ? t('quote.replyPlaceholder') : t('quote.replyPlaceholderSingle')}
                     onChange={(event) => onUpdateReply(quote.id, event.target.value)}
                     onKeyDown={handleReplyKeyDown}
                     className="block max-h-24 w-full resize-none border-0 bg-transparent py-0.5 text-xs leading-relaxed text-foreground placeholder:text-faint focus:outline-0 disabled:opacity-60"

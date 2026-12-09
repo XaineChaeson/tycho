@@ -443,3 +443,17 @@ test('held work explains that sending a note resumes it', async () => {
   await user.click(screen.getByRole('button',{name:'附说明并续跑'}));
   await waitFor(() => expect(calls).toContainEqual({method:'POST',path:'/api/tasks/held/continue',body:{note:'先查部署记录'}}));
 });
+
+test('a task that has ended labels a stale open decision as closed in its detail pane', async () => {
+  const task = makeWorkTask('finished', '交接完成', 'done');
+  const { user } = open('#/agents/p1/work?task=finished', ({ path }) => {
+    if (path === '/api/projects') return { projects: [{ id: 'p1', name: '试跑', sources: [] }] };
+    if (path === '/api/tasks?top=1') return { tasks: [task], children: [] };
+    if (path === '/api/tasks/finished') return { task, runs: [], children: [], inputs: [], approvals: [{
+      id: 'stale', state: 'open', questions: [{ question: '需要改期吗？' }],
+    }] };
+  });
+  await user.click(await screen.findByText(/任务决策.*1/));
+  expect(screen.getByRole('link', { name: '问题已关闭' })).toHaveAttribute('href', '#/inbox?item=decision:stale');
+  expect(screen.getByText('需要改期吗？')).toBeVisible();
+});
