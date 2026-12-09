@@ -38,7 +38,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   const project = ledger.getProject(projectId);
   const role = query.get('role') ?? 'lead';
   if (role !== 'router' && role !== 'lead' && role !== 'worker') throw new HttpError(400, '角色只能选总控、分管或执行者');
-  const leadId = query.get('lead_id');
+  const leadId = role === 'worker' ? null : query.get('lead_id');
   const requestedMachine = query.get('machine_id');
   const requestedExecutor = query.get('executor');
   if (requestedExecutor !== null && !Object.hasOwn(ADAPTERS, requestedExecutor)) throw new HttpError(400, '没有这个执行器');
@@ -58,7 +58,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   });
   const placement = role !== 'worker' && lead ? options.remoteLeadTurns?.shouldHandle?.(projectId, lead.id) : undefined;
   const machine = requestedMachine !== null ? machines.find(m => m.id === requestedMachine)
-    : role === 'worker' ? ordered.find(m => m.id === lead?.default_machine_id || m.uid === lead?.default_machine_id) ?? ordered[0]
+    : role === 'worker' ? ordered[0]
     : placement?.mode === 'machine' ? machines.find(m => m.uid === placement.machineUid) : undefined;
   if (requestedMachine !== null && !machine) throw new HttpError(404, '项目未授权这台机器');
   const statuses = machine ? nodes.reportedExecutors(machine.id)?.executors : undefined;
@@ -159,7 +159,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
       { file: 'AGENTS.md', reason: '执行器按实际工作目录发现仓库指令。' });
     if (machine) {
       const { wiki, skills, entries, report, nativeSlugs } = await workerMaterial(ledger, {
-        projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: lead?.wiki_prefixes ?? [],
+        projectId, projectName: project.name, machineId: machine.id, executor, pathPrefixes: [],
         managed: query.get('machine_login') !== 'true', preview: true,
       }, limits, () => nodes.reportedSkills?.(machine.id));
       if (!wiki || !ledger.composerMachines(projectId).some(m => m.uid === machine.uid)) throw new HttpError(404, '项目未授权这台机器');

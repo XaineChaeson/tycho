@@ -12,7 +12,7 @@
 
 ### 从控制台会话读取上下文和授权目录
 
-登录后请求 `GET /api/projects/:id/context-preview` 可读取负责人的系统提示和新会话启动材料。`role=lead` 是默认视角，指定 `lead_id` 可查看分管的职责和工具。选择 `role=worker` 可附带 `machine_id` 和 `executor`。响应的 `perspective` 列出项目授权机器、选中的机器和执行器；执行器安装状态为空表示机器尚未上报。Worker 默认按项目机器范围选择，优先在线机器。
+登录后请求 `GET /api/projects/:id/context-preview` 可读取负责人的系统提示和新会话启动材料。`role=lead` 是默认视角，该视角可用 `lead_id` 查看分管的职责和工具。选择 `role=worker` 可附带 `machine_id` 和 `executor`。响应的 `perspective` 列出项目授权机器、选中的机器和执行器；执行器安装状态为空表示机器尚未上报。Worker 默认按项目机器范围选择，优先在线机器。
 
 - `assembled_prompt_preview` 展示脱敏后的负责人提示和启动材料，或 Worker 的新轮次启动指令和已知的 Wiki、技能说明。`layers` 按职责、常驻 Wiki、按需目录、技能、运行条件分组。任务目标、附件和工作目录中的 `AGENTS.md` 要到派发时才能确定。
 - 查看技能的 `exposure` 可区分原生发现、随轮次交付和负责人收到的目录摘要。项目技能随本轮范围拟合。全局技能要有该执行器的节点上报才能确认为原生发现；机器自有的同名技能优先。随轮次的文件字节单列在 `snapshot_bytes`。

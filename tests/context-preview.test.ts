@@ -106,6 +106,9 @@ test('the preview refuses a role, a lead or a machine that does not belong to th
   assert.equal((await preview(app, `role=lead&lead_id=${app.foreignLead.id}`)).status, 404, '别的项目的分管不给看');
   assert.equal((await preview(app, `role=lead&lead_id=${app.lead.id}&machine_id=lab-1`)).status, 200);
   assert.equal((await preview(app, 'role=worker')).status, 200);
+  const ignored = await preview(app, 'role=worker&lead_id=' + app.foreignLead.id);
+  assert.equal(ignored.status, 200);
+  assert.equal((await ignored.json() as ContextPreview).lead_id, null);
   assert.equal((await preview(app, 'role=worker&machine_id=nope')).status, 404);
   // A machine this project may not dispatch to is not a machine its round runs on.
   holdMachine(app.f.ledger, testMachine('lab-2'));
@@ -117,7 +120,7 @@ test('the worker preview fits the Wiki and the skills the way a round does, and 
   const response = await preview(app, `role=worker&machine_id=lab-1&lead_id=${app.lead.id}&executor=claude`);
   assert.equal(response.status, 200);
   const view = await response.json() as ContextPreview;
-  assert.deepEqual([view.role, view.machine_id, view.lead_id], ['worker', 'lab-1', app.lead.id]);
+  assert.deepEqual([view.role, view.machine_id, view.lead_id], ['worker', 'lab-1', null]);
   assert.equal(view.limit_label, 'wiki.briefLimitKb');
   assert.equal(view.limit_bytes, app.settings.get('wiki.briefLimitKb') * 1024);
   assert.equal(view.total.bytes, Buffer.byteLength(view.text, 'utf8'), '预览正文就是它自己量过的字节');
