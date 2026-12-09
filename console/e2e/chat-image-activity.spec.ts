@@ -65,7 +65,12 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   await expect(activity).toContainText('等待模型输出');
   await expect(activity).toContainText('已 0 步');
   await expect(log().getByText('开始做', { exact: true })).toHaveCount(0);
-  expect(await left(activity)).toBeCloseTo(await left(baseline), 0);
+  const widths = [1440, 1920, 390];
+  const resize = (width: number) => page.setViewportSize({ width, height: width === 390 ? 844 : width === 1920 ? 1080 : 900 });
+  for (const width of widths) {
+    await resize(width);
+    expect(await left(activity)).toBeCloseTo(await left(baseline), 0);
+  }
   host.stdin.write('first-delta\n');
   const draft = log().getByText('开始做', { exact: true });
   await expect(draft).toBeVisible();
@@ -73,8 +78,8 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   await activity.getByRole('button', { name: /已 1 步/ }).click();
   const tool = activity.locator('summary').filter({ hasText: 'list_tasks' });
   await expect(tool).toBeVisible();
-  for (const width of [1440, 1920, 390]) {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : width === 1920 ? 1080 : 900 });
+  for (const width of widths) {
+    await resize(width);
     await page.emulateMedia({ colorScheme: width === 390 ? 'dark' : 'light' });
     const x = await left(baseline);
     for (const child of [draft, activity.getByRole('button', { name: /已 1 步/ }), tool]) expect(await left(child)).toBeCloseTo(x, 0);
@@ -85,7 +90,10 @@ test('waiting, tool steps, draft and final text share the assistant edge', async
   host.stdin.write('finish-chat\n');
   const final = log().getByText('采样图已核对，交接记录已更新。', { exact: true });
   await expect(final).toBeVisible();
-  expect(await left(final)).toBeCloseTo(await left(baseline), 0);
+  for (const width of widths) {
+    await resize(width);
+    expect(await left(final)).toBeCloseTo(await left(baseline), 0);
+  }
   await expect(activity).toHaveCount(0);
 });
 

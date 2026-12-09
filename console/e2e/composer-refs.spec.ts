@@ -312,8 +312,9 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.setViewportSize(PHONE);
   await page.goto(`/#/projects/${stage.project}`);
+  await expect(page).toHaveURL(new RegExp('/agents/' + stage.project + '/chat$'));
   const narrow = composer();
-  await expect(narrow).toBeVisible();
+  await expect(narrow).toBeEditable();
   await narrow.click();
   await narrow.type('/');
   await expect(page.getByRole('listbox', { name: 'References' })).toBeVisible();
