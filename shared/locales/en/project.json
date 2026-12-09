@@ -200,6 +200,8 @@
   "proj.graph.ganttAxisAria": "Gantt time axis",
   "proj.graph.ganttNow": "NOW",
   "proj.graph.ganttColDuration": "SPAN",
+  "proj.graph.traceRuntime": "Run time",
+  "proj.graph.traceEnvelope": "Subtree span",
   "proj.graph.ganttWaitDuration": "Queued wait: {duration}",
   "proj.graph.ganttZoomAria": "Gantt time range",
   "proj.graph.ganttZoomAuto": "Fit",

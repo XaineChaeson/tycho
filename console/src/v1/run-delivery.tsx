@@ -52,7 +52,7 @@ export function RunDelivery({ data, run }: { data: TaskPage; run: Run }) {
   }
   if (!reading && !registered.length && !packages.length && !retry && !fetch?.failed) return null;
   const title = t(confirm?.kind === 'install' ? 'tsk.release.title' : 'tsk.land.title');
-  return <section className="grid gap-2 text-xs">
+  return <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 text-xs wrap-anywhere">
     <V1SectionLabel>{t('tsk.deliverables.title')}</V1SectionLabel>
     {registered.map(name => <a className="underline" key={name} href={`/api/runs/${encodeURIComponent(run.id)}/artifact?name=${encodeURIComponent(name)}`} download>{humanizeDisplayPath(name)}</a>)}
     {fetch?.failed && <p role="status">{t(fetch.registered ? 'tsk.deliverables.fetchFailedHasPrev' : 'tsk.deliverables.fetchFailedNoPrev', { problem: fetch.failed.problem })}</p>}

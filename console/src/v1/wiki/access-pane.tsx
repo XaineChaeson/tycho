@@ -28,9 +28,9 @@ export function WikiAccessPane(props: AccessProps) {
   const [selected, setSelected] = useState(props.defaultAgentId ?? props.agents[0]?.id ?? '');
   return (
     <div data-slot="v1-wiki-access" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col divide-y divide-[var(--border-subtle)] px-6 py-7">
-        <DefaultAccessPolicy vault={props.vault} onMutated={props.onMutated} />
-        <VaultAccessEditor key={selected} {...props} targetAgentId={selected} setTargetAgentId={setSelected} />
+      <div className="grid w-full min-w-0 items-start gap-6 px-4 py-6 shell:px-8 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] xl:gap-10">
+        <div className="min-w-0"><DefaultAccessPolicy vault={props.vault} onMutated={props.onMutated} /></div>
+        <div className="min-w-0"><VaultAccessEditor key={selected} {...props} targetAgentId={selected} setTargetAgentId={setSelected} /></div>
       </div>
     </div>
   );
@@ -207,7 +207,7 @@ function VaultAccessEditor({vault, agents, agentNames, pages, onMutated, targetA
         ) : null}
 
         {/* Section 2: Agent Read & Write Grants */}
-        <section className="flex flex-col gap-5 pt-6">
+        <section className="flex min-w-0 flex-col gap-5 wrap-anywhere">
           <div className="flex flex-col gap-1">
             <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.accessGrantsTitle')}</h2>
             <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.wiki.accessGrantsDesc')}</p>

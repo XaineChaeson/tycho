@@ -25,7 +25,7 @@ export function GlobalSchedulePage() {
   const items=schedules.flatMap((query,i)=>query.isError || !query.data ? [] :
     scheduleItems(query.data).map(item=>({...item,project:visibleAgents[i]!})))
     .filter(item=>(kind==='all' || kind===item.kind) && (status==='all' || status===item.status)).sort(byNext);
-  const select='rounded border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 py-1.5 text-xs text-[var(--fg-primary)]';
+  const select='min-w-0 max-w-full rounded border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 py-1.5 text-xs text-[var(--fg-primary)]';
   function filter(key:string,value:string) {
     const next=new URLSearchParams(params);
     next.set(key,value);
@@ -40,9 +40,9 @@ export function GlobalSchedulePage() {
         <Plus aria-hidden="true" className="size-3.5"/>{t('schedule.create')}</V1Button>
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-[100rem] p-3 sm:p-5">
+      <div className="w-full p-3 sm:p-5">
         {choose && <div className="mb-4 flex flex-wrap items-center gap-3 border-b border-[var(--border-subtle)] pb-3">
-          <label className="flex items-center gap-2 text-xs">{t('schedule.chooseAgent')}
+          <label className="flex min-w-0 max-w-full items-center gap-2 text-xs">{t('schedule.chooseAgent')}
             <select name="agent" value={agent} onChange={e=>setAgent(e.target.value)} className={select}>
               <option value="">{t('schedule.chooseAgent')}</option>{visibleAgents.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
             </select></label>
@@ -73,9 +73,9 @@ export function GlobalSchedulePage() {
             return <li key={item.project.id+':'+item.id}>
               <Link to={'/agents/'+encodeURIComponent(item.project.id)+'/schedule?'+search} state={{scheduleSearch:location.search}}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-2 py-3 hover:bg-[var(--surface-subtle)] sm:grid-cols-[minmax(12rem,2fr)_minmax(7rem,1fr)_minmax(8rem,1fr)_auto]">
-                <span className="flex min-w-0 items-center gap-2"><CalendarClock className="size-4 shrink-0 text-[var(--fg-secondary)]" aria-hidden="true"/>
+                <span className="flex min-w-0 items-center gap-2"><CalendarClock className={item.at && item.status === 'active' ? 'size-4 shrink-0 text-[var(--state-review)]' : 'size-4 shrink-0 text-[var(--fg-secondary)]'} aria-hidden="true"/>
                   <span className="truncate text-sm font-semibold">{item.name}</span></span>
-                <span className="text-xs text-[var(--fg-secondary)] max-sm:row-start-2">{item.project.name} · {t('schedule.'+item.kind)}</span>
+                <span className="min-w-0 text-xs wrap-anywhere text-[var(--fg-secondary)] max-sm:row-start-2">{item.project.name} · {t('schedule.'+item.kind)}</span>
                 <span className="text-xs tabular-nums max-sm:col-span-2 max-sm:row-start-3">
                   {item.at?localTime(item.at,locale):t(item.kind==='event'?'schedule.noMoment':'schedule.missingTime')}</span>
                 <span className="flex items-center gap-1 max-sm:col-start-2 max-sm:row-start-1">

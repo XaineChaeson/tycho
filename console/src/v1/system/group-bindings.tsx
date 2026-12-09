@@ -270,7 +270,7 @@ function DiscoveredGroupsSection({
         {t('set.im.discoveredNote', { action: resolvedActionLabel })}
         {hiddenCount > 0 ? t('set.im.discoveredTruncatedSuffix', { shown: unbound.length, total: displayTotal }) : null}
       </Note>
-      <div className="grid gap-3 wide:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,24rem),1fr))] items-start gap-3">
         {unbound.map((group) => (
           <div
             key={`${group.channel}:${group.chat_id}`}

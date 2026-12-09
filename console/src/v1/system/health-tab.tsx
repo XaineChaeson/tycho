@@ -265,15 +265,15 @@ export function SystemHealthTab() {
 
   return (
     <div data-slot="v1-system-health" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full flex-col gap-8 px-4 py-6 wide:grid wide:grid-cols-2 wide:items-start wide:gap-x-10 wide:px-8">
+      <div className="grid min-w-0 items-start gap-8 px-4 py-6 wide:grid-cols-2 wide:px-8">
         {error ? (
-          <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+          <p role="alert" className="col-span-full rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
           </p>
         ) : null}
 
         {/* Section 1: /api/doctor Diagnostics */}
-        <section data-slot="v1-system-doctor" className="flex flex-col gap-3 pb-6">
+        <section data-slot="v1-system-doctor" className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.doctorTitle')}</h2>
@@ -328,7 +328,8 @@ export function SystemHealthTab() {
         </section>
 
         {/* Section 2: Two-Step Host Upgrade Precheck */}
-        <section data-slot="v1-system-upgrade" className="flex flex-col gap-3 py-6">
+        <div className="min-w-0 space-y-8">
+        <section data-slot="v1-system-upgrade" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-1">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.upgradeTitle')}</h2>
@@ -430,7 +431,7 @@ export function SystemHealthTab() {
           <V1Button size="xs" className="justify-self-start" disabled={desktop.isFetching} onClick={() => void desktop.refetch()}>{t('w3b.system.desktopLookup')}</V1Button>
         </section>
         {/* Section 3: Online Backup & Restore */}
-        <section data-slot="v1-system-backup" className="flex flex-col gap-3 pt-6">
+        <section data-slot="v1-system-backup" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-1">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.backupTitle')}</h2>
@@ -487,6 +488,7 @@ export function SystemHealthTab() {
             </div>
           ) : null}
         </section>
+        </div>
       </div>
 
       {updateStatus ? (

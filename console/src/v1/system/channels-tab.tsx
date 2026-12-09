@@ -383,15 +383,15 @@ export function SystemChannelsTab() {
 
   return (
     <div data-slot="v1-system-channels" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full flex-col gap-6 px-4 py-6 wide:grid wide:grid-cols-2 wide:items-start wide:gap-8 wide:px-8">
+      <div className="grid min-w-0 items-start gap-6 px-4 py-6 wide:grid-cols-2 wide:gap-x-8 wide:px-8">
         {error ? (
-          <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+          <p role="alert" className="col-span-full rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
           </p>
         ) : null}
 
         {/* Section 1: Connectivity & Disconnect Status */}
-        <section data-slot="v1-system-links" className="flex flex-col gap-3 pb-6">
+        <section data-slot="v1-system-links" className="flex min-w-0 flex-col gap-3">
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.linkStatusTitle')}</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {linkRows.map((row) => (
@@ -413,7 +413,7 @@ export function SystemChannelsTab() {
         </section>
 
         {/* Section 2: Inbound Webhooks (one-time secret display!) */}
-        <section data-slot="v1-system-inbound" className="flex flex-col gap-4 py-6">
+        <section data-slot="v1-system-inbound" className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex flex-col gap-1">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.system.inboundTitle')}</h2>

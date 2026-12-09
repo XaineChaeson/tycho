@@ -250,7 +250,7 @@ export function WikiAuditFeedPane({
 
   return (
     <div data-slot="v1-wiki-audit" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-5 px-6 py-7">
+      <div className="flex w-full min-w-0 flex-col gap-5 px-4 py-6 shell:px-8">
         <header className="flex flex-col gap-1 border-b border-[var(--border-subtle)] pb-4">
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.auditTitle')}</h2>
           <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.wiki.auditDesc')}</p>

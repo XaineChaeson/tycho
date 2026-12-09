@@ -237,18 +237,18 @@ export function SkillDirectoryPanel({
       : skills.filter((skill) => `${skill.name} ${skill.slug} ${skill.description}`.toLowerCase().includes(word))),
     [skills, word],
   );
-  const selected = selectedSlug ? skills.find(skill => skill.slug === selectedSlug) ?? null : shown[0] ?? null;
+  const selected = selectedSlug ? skills.find(skill => skill.slug === selectedSlug) ?? null : null;
 
   if (skills.length === 0) {
     return <Empty title={t('know.skills.dirEmptyTitle')}>{t('know.skills.dirEmptyBody')}</Empty>;
   }
 
   return (
-    <div className="overflow-hidden border-y border-[var(--border-subtle)] bg-[var(--surface-primary)]">
-      <div className="grid grid-cols-1 shell:grid-cols-[300px_minmax(0,1fr)]">
-        <aside className="flex flex-col border-b border-border bg-[var(--surface-subtle)] shell:border-r shell:border-b-0">
+    <div data-slot="v1-skills-directory" className="min-w-0 bg-[var(--surface-primary)]">
+      <div className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)]', selectedSlug && 'shell:grid-cols-[clamp(17rem,21%,24rem)_minmax(0,1fr)]')}>
+        <aside className={cn('min-w-0 flex-col', selectedSlug ? 'hidden border-r border-border bg-[var(--surface-subtle)] shell:flex' : 'flex px-1 wide:px-4')}>
           <div className="flex items-center gap-1.5 border-b border-border/70 p-3">
-            <div className="relative min-w-0 flex-1">
+            <div className="relative min-w-0 max-w-md flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
               <Input
                 type="search"
@@ -261,25 +261,27 @@ export function SkillDirectoryPanel({
             </div>
             <span className="text-xs text-faint tabular-nums">{shown.length}</span>
           </div>
-          <nav aria-label={t('know.skills.dirTitle')} className="max-h-[64vh] flex-1 overflow-y-auto p-2.5">
+          <nav aria-label={t('know.skills.dirTitle')} className={cn('p-3', selectedSlug && 'max-h-[70dvh] overflow-y-auto')}>
             {shown.length === 0 ? (
               <Note className="px-2 py-3 text-xs">{t('know.skills.noMatch')}</Note>
             ) : (
-              <ul className="grid gap-0.5">
+              <ul className={cn('grid', selectedSlug ? 'gap-0.5' : 'grid-cols-[repeat(auto-fill,minmax(min(100%,21rem),1fr))] gap-3')}>
                 {shown.map((skill) => {
                   const active = selected?.slug === skill.slug;
                   return (
-                    <li key={skill.slug}>
+                    <li key={skill.slug} className="min-w-0">
                       <Link
                         to={`/skills?skill=${encodeURIComponent(skill.slug)}`}
                         aria-current={active ? 'true' : undefined}
                         className={cn(
-                          'flex w-full flex-col gap-0.5 rounded-md no-underline px-2 py-1.5 text-left transition-colors',
-                          active ? 'bg-[var(--bg-active)] text-[var(--fg-primary)]' : 'hover:bg-hover/65',
+                          'flex h-full w-full flex-col rounded-md text-left no-underline transition-colors hover:bg-hover',
+                          selectedSlug ? 'gap-0.5 px-2 py-1.5' : 'gap-2 border border-border bg-raised p-4 hover:border-[var(--accent-border)]',
+                          active && 'bg-[var(--accent-soft)] text-[var(--accent)]',
                         )}
                       >
-                        <span className={cn('line-clamp-2 text-[13px] leading-snug text-foreground', active && 'font-medium')}>{skill.name}</span>
-                        <span className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-faint">
+                        <span className={cn('line-clamp-2 wrap-anywhere text-[13px] leading-snug text-foreground', (!selectedSlug || active) && 'font-semibold')}>{skill.name}</span>
+                        {!selectedSlug && skill.description && <span className="line-clamp-3 wrap-anywhere text-xs leading-relaxed text-muted-foreground">{skill.description}</span>}
+                        <span className="mt-auto flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-faint">
                           <span className="truncate">host:{skill.slug}</span>
                           {!skill.binding.enabled ? (
                             <span className="flex-none rounded bg-muted px-1 text-[10px] text-muted-foreground">{t('common.disabled')}</span>
@@ -296,23 +298,26 @@ export function SkillDirectoryPanel({
             )}
           </nav>
           <div className="border-t border-border/70 px-3 py-2 text-[11px] text-faint">
-            <Mono className="break-all">{dir}</Mono>
+            <details>
+              <summary className="cursor-pointer">{t('proj.collab.directorySource')}</summary>
+              <Mono className="mt-1 block break-all">{dir}</Mono>
+            </details>
             {ignored.length > 0 ? (
               <p className="mt-1 text-waiting-foreground">{t('know.catalog.ignoredTitle', { count: ignored.length })}</p>
             ) : null}
           </div>
         </aside>
 
-        <article className="min-w-0">
+        {selectedSlug && <article className="min-w-0">
           {selected === null ? (
-            <div className="py-12 text-center"><Note className="text-xs">{t(selectedSlug ? 'w2.missing' : 'know.skills.selectHint')}</Note></div>
+            <div className="px-5 py-8"><Note className="text-xs">{t('w2.missing')}</Note></div>
           ) : (
             <>
               <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-3.5">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-base font-semibold wrap-anywhere">{selected.name}</h3>
-                    <Badge tone="plain">{`host:${selected.slug}`}</Badge>
+                    <Badge tone="plain" className="max-w-full whitespace-normal break-all">{`host:${selected.slug}`}</Badge>
                     {!selected.binding.enabled ? <Badge tone="ended">{t('common.disabled')}</Badge> : null}
                   </div>
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
@@ -329,21 +334,21 @@ export function SkillDirectoryPanel({
                 machines={machines}
                 onSaved={(notice) => { onNotice(notice); onChanged(); }}
               />
-              <div className="grid gap-4 px-5 py-5">
+              <div className="grid min-w-0 gap-4 px-5 py-5">
                 {selected.description ? (
                   <div className="rounded-lg border border-border bg-muted/45 px-3.5 py-2.5">
                     <p className="text-xs font-medium text-muted-foreground">{t('know.catalog.triggerSection')}</p>
                     <p className="mt-1 text-sm leading-relaxed wrap-anywhere">{selected.description}</p>
                   </div>
                 ) : null}
-                <div>
+                <div className="min-w-0">
                   <p className="mb-2 text-xs font-medium text-muted-foreground">{t('know.field.body')}</p>
                   <Markdown text={selected.body} />
                 </div>
               </div>
             </>
           )}
-        </article>
+        </article>}
       </div>
     </div>
   );

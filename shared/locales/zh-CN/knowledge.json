@@ -187,6 +187,8 @@
   "know.wiki.deprecatedReplacedBy": "替代页：{title}",
   "know.wiki.wikiLinkDeprecatedHint": "该页已废弃；替代页：{title}",
   "know.wiki.wikiLinkDeprecatedNoReplacement": "该页已废弃，尚未指定替代页",
+  "know.wiki.pageDetails": "页面信息",
+  "know.wiki.pageVault": "记忆库",
   "know.wiki.tocTitle": "本页目录",
   "know.wiki.tocAria": "页面大纲目录",
   "know.wiki.copyCite": "复制引用",

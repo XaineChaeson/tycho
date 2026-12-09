@@ -187,6 +187,8 @@
   "know.wiki.deprecatedReplacedBy": "Replaced by {title}",
   "know.wiki.wikiLinkDeprecatedHint": "Deprecated page; replaced by {title}",
   "know.wiki.wikiLinkDeprecatedNoReplacement": "Deprecated page; no replacement named",
+  "know.wiki.pageDetails": "Page details",
+  "know.wiki.pageVault": "Vault",
   "know.wiki.tocTitle": "On this page",
   "know.wiki.tocAria": "Page table of contents",
   "know.wiki.copyCite": "Copy URI",

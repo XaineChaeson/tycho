@@ -56,7 +56,7 @@ export default function UsageTab() {
   const period = <Segmented label={t('acct.usage.timeRangeLabel')} value={String(days)}
     options={RANGES.map(n => ({ value: String(n), label: t('acct.usage.daysOption', { days: n }) }))}
     onChange={v => setDays(Number(v) as Range)} />;
-  return <div className="min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-10">
+  return <div data-slot="v1-compute-usage" className="@container/usage min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 wide:px-8">
     <Segmented label={t('w3b.compute.usage')} value={view} options={[
       { value: 'spend', label: t('acct.usage.tabSpend') }, { value: 'performance', label: t('acct.usage.tabPerformance') },
       { value: 'competence', label: t('acct.usage.tabCompetence') }]} onChange={setView} />
@@ -104,6 +104,7 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
   const { totals } = summary;
   const nothing = totals.units === 0;
   const noPricedData = metric === 'cost' && totals.list_cost_usd === 0;
+  const topTasks = report.top_tasks.filter(task => tokensOf(task) > 0);
   const dimensionLabel = DIMENSIONS.find((each) => each.value === dimension)!.label;
   return (
     <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-5', fetching && 'opacity-70 transition-opacity')}>
@@ -132,10 +133,14 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
               </>
             )}
           </div>
-          <GroupTable groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
-          {summary.groups.some((group) => group.unpriced > 0 && group.list_cost_usd > 0) ? <Note className="-mt-2 text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
-          {totals.without_usage > 0 ? <Note className="-mt-2 text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
-          <TopTasks tasks={report.top_tasks} names={report.names.projects} />
+          <div className={cn('grid min-w-0 items-start gap-5', topTasks.length > 0 && '@min-[76rem]/usage:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
+            <div className="min-w-0 space-y-2">
+              <GroupTable groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
+              {summary.groups.some((group) => group.unpriced > 0 && group.list_cost_usd > 0) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
+              {totals.without_usage > 0 ? <Note className="text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
+            </div>
+            {topTasks.length > 0 && <TopTasks tasks={topTasks} names={report.names.projects} />}
+          </div>
         </>
       )}
     </div>
@@ -329,13 +334,11 @@ function GroupTable({ groups, dimension, dimensionLabel, colorOf, drawn }: { gro
 
 function TopTasks({ tasks, names }: { tasks: TaskUsage[]; names: Record<string, string> }) {
   const { t } = useI18n();
-  const used = tasks.filter((task) => tokensOf(task) > 0);
-  if (used.length === 0) return null;
   return (
     <section aria-labelledby="top-tasks">
       <SectionTitle id="top-tasks">{t('acct.usage.topTasksHeading')}</SectionTitle>
       <Rows>
-        {used.map((task) => (
+        {tasks.map((task) => (
           <Link key={task.task_id} to={`/task/${task.task_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5 no-underline transition-colors duration-100 hover:bg-muted">
             <span className="min-w-0">
               <span className="block truncate text-sm font-medium">{task.title}</span>

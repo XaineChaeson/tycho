@@ -157,7 +157,7 @@ export function V1AgentWorkspace() {
               className={cn(
                 'v1-workspace-tab inline-flex h-full flex-none items-center gap-1 px-1 text-xs sm:px-2.5 sm:text-[13px] whitespace-nowrap no-underline',
                 'text-[var(--fg-secondary)] transition-[color] duration-[75ms] hover:text-[var(--fg-primary)]',
-                'aria-[current=page]:font-medium aria-[current=page]:text-[var(--fg-primary)]',
+                'aria-[current=page]:font-medium aria-[current=page]:text-[var(--accent)]',
               )}
             >
               <span>{tab.label}</span>

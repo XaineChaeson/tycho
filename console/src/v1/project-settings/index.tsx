@@ -211,7 +211,7 @@ function AgentSettings({agent}: {agent: Project}) {
       data-agent-mode={isDirectPersonalAgent ? 'direct' : 'orchestrated'}
       className="flex min-h-0 flex-1 flex-col bg-[var(--surface-primary)]"
     >
-      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"><div className="mx-auto grid w-full max-w-[1600px] gap-x-12 px-4 py-5 sm:px-8 wide:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xwide:gap-x-20">
+      <div className="@container/agent-settings min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"><div className="grid min-w-0 gap-x-8 gap-y-8 px-4 py-5 sm:px-6 @min-[64rem]/agent-settings:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] wide:px-8">
         {error && !changeCount ? (
           <p role="alert" className="col-span-full mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}

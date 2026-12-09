@@ -1,4 +1,4 @@
-// Colour scheme preference (`system` | `light` | `dark`) for the unified achromatic v1 Console.
+// Colour scheme preference (`system` | `light` | `dark`) for the unified v1 Console.
 // Keeps `:root[data-theme]` and `<meta name="color-scheme">` strictly in sync (modern-web-guidance:
 // `dark-mode-toggle`) so `light-dark()` tokens and native controls adapt without FOUC.
 import { t } from '@shared/i18n.ts';

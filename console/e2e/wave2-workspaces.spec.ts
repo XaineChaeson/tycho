@@ -116,7 +116,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/#/inbox?filter=delivery');
-    const delivery = page.locator('[data-inbox-group="delivery"]').getByRole('button', { name: /48px/ });
+    const delivery = page.locator('[data-inbox-group="delivery"]').getByRole('button', { name: /核对浅色与深色主题的对比度/ });
     await delivery.click();
     const inboxSheet = page.locator('dialog[data-slot="task-detail-sheet"]');
     await expect(inboxSheet.getByRole('button', { name: '放弃任务' })).toBeVisible();

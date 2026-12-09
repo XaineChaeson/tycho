@@ -923,7 +923,7 @@ status: draft
     }
     ledger.writeOutbound({
       channel: 'console', final: true, replyTo: reqMsg.id,
-      text: '退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。你可以打开任务查看交付，也可以去决策看板处理等待确认的事项。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。',
+      text: '退避修复的报告和测试结果已就绪，压测任务已完成。独立复核正在核对边界条件与兼容性。在派发图上选中复核任务可以追踪上游，切到泳道时间线可以查看各轮耗时。此前的[压测截图](tycho-file://expired-load-test)已超过保留期。',
     });
     ledger.finishMessage(reqMsg.id, 'processed');
 

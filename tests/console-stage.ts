@@ -23,7 +23,7 @@ import { fakeRemote } from './fake-remote.ts';
 import { seedWave3aKnowledge } from './wave3a-knowledge-stage.ts';
 import { seedComposerFixture } from './composer-seed.ts';
 import { executionModelProject } from './execution-model-stage.ts';
-import { machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
+import { claudeTier, machineLogin, memoryLogins, noAccept, OUTPUT_AVAILABLE, seed, signedInEverywhere, testMachine } from './helpers.ts';
 import { LOGIN, MACHINE, until } from './stage.ts';
 
 const FAKE = join(import.meta.dirname, 'fake-claude.mjs');
@@ -100,7 +100,8 @@ computeProviderRegistry.register({
   }),
 }, { replace: true });
 const otherLogin = machineLogin('h2', 'claude', { tiers: LOGIN.tiers });
-const ownLogin = { ...LOGIN };
+const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
+const ownLogin = executionStage ? { ...LOGIN, tiers: { standard: claudeTier('sonnet') } } : LOGIN;
 const initial = openLedger(join(dataDir, 'ledger.db'));
 try {
   initial.joinMachine({
@@ -110,7 +111,6 @@ try {
 } finally {
   initial.close();
 }
-const executionStage = process.env.TYCHO_EXECUTION_STAGE === '1';
 const capacityMachines = executionStage || process.env.TYCHO_WAVE3B_STAGE === '1'
   ? Array.from({ length: 7 }, (_, i) => testMachine('worker-' + String(i + 1).padStart(2, '0')))
   : [];
@@ -442,13 +442,13 @@ try {
     tyFrontendLead.id,
     'demo-ty-frontend-1',
     '把 Console v1 的自适应 1–2 层侧栏树落下来：单层助手不要箭头和多余缩进，双层团队展开后直接展示活跃分管并 1 键直达。',
-    '已按 `twenty × orca` 纯无彩色工艺收敛并开始推进：\n\n1. **单层直连助手（0 分管）**：保持 `28px` 清爽单行，零折叠箭头、零缩进占位；\n2. **双层团队智能体（≥1 分管）**：行首 `12px` 轻箭头，展开后用 `7%` 细竖线列出活跃分管（`26px` 行高 + 运行/待拍板计数），休眠分管折叠在尾部轻计数；\n3. **1 键直达与坐标高亮**：点击分管直接进入对应 `chat` 或 `work` 并携带 `?lead=`，侧栏精准高亮当前分管行。\n\n右侧实时工作线已同步挂载两项子任务进度，待验收项完成后即可合并。',
+    '已核对侧栏里的三种操作：\n\n1. **单层直连助手（0 分管）**：保持 `28px` 清爽单行，零折叠箭头、零缩进占位；\n2. **双层团队智能体（≥1 分管）**：行首 `12px` 轻箭头，展开后用 `7%` 细竖线列出活跃分管（`26px` 行高 + 运行/待拍板计数），休眠分管折叠在尾部轻计数；\n3. **1 键直达与坐标高亮**：点击分管直接进入对应 `chat` 或 `work` 并携带 `?lead=`，侧栏精准高亮当前分管行。\n\n右侧实时工作线已同步挂载两项子任务进度，待验收项完成后即可合并。',
   );
 
   const tyReadyTask = ledger.createTask({
     projectId: tyAgentId,
     leadId: tyFrontendLead.id,
-    title: '校对暗浅纯无彩色对比度与 48px 基准线',
+    title: '核对浅色与深色主题的对比度',
     goal: '核验 Console v1 暗浅主题在 1440×900 下的对比度与顶栏 48px 对齐。',
     acceptance: 'WCAG AA 达标且零横向溢出',
     loginId: ownLogin.id,
@@ -457,7 +457,7 @@ try {
   const tyReadyRun = await launched(tyReadyTask.id);
   const tyReadyReceipt = {
     status: 'done',
-    summary: '已完成暗浅两套无彩色阶梯与 `48px` 全站顶栏基准线核对，所有细线保持 `7%` 透明度。',
+    summary: '已核对两套主题的正文、状态标签和输入框边界，顶栏对齐到同一条基准线。',
     artifacts: [{ kind: 'commit', ref: 'f1a9c02' }],
   };
   Object.assign(remote.runOf(tyReadyRun.id), {
@@ -580,7 +580,7 @@ try {
     const times: { id: string; queued: number; start: number; end: number }[] = [];
     ledger.transaction(() => {
       function complete(title: string, queued: number, start: number, end: number, parentId?: string,
-        reviewOf?: {taskId:string;runId:string;revision:number;registration:string}, retry = false) {
+        reviewOf?: {taskId:string;runId:string;revision:number;registration:string}, attempt?: 'retry' | 'failed') {
         const login = reviewOf ? reviewer : ownLogin;
         const task = ledger.createTask({projectId: project, title, goal:title, parentId, reviewOf, leadId:parentId && !reviewOf ? lead.id : undefined, loginId:login.id}, USER);
         ledger.queueTask(task.id, USER);
@@ -590,22 +590,23 @@ try {
           ledger.markRunRunning(run.id);
           return run;
         }
-        if (retry) {
+        if (attempt === 'retry') {
           const failed = beginRun();
           ledger.settleRun(failed.id, 1, null, {reason:'校验命令提前退出'});
           times.push({id:failed.id, queued:queued-6, start:queued-5, end:queued-1});
           ledger.resumeTask(task.id, USER);
         }
         const run = beginRun();
-        ledger.settleRun(run.id, 0, {status:'done',summary:title,artifacts:[],
-          ...(reviewOf ? {verdict:{result:'pass',summary:'已核对登记摘要'}} : {})});
+        if (attempt === 'failed') ledger.settleRun(run.id, 1, null, { reason:'报告中的摘要与提交清单不一致' });
+        else ledger.settleRun(run.id, 0, {status:'done',summary:title,artifacts:[],
+          ...(reviewOf ? {verdict:{result:'pass',summary:'已核对登记摘要'}} : {})}, { usage:[{ model:reviewOf ? 'codex' : 'sonnet', inputTokens:2400, outputTokens:130, cacheReadTokens:0, cacheWriteTokens:0 }] });
         times.push({id:run.id,queued,start,end});
         return { taskId:task.id, runId:run.id, revision:task.revision };
       }
       const release = complete('核对本周发布候选', 0, 2, 36);
       releaseId = release.taskId;
       const build = complete('构建候选包并登记校验值', 2, 5, 17, release.taskId);
-      const desktop = complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, true);
+      const desktop = complete('检查桌面安装与升级', 12, 14, 25, release.taskId, undefined, 'retry');
       complete('验证节点兼容性', 6, 8, 30, release.taskId);
       const report = Buffer.from('候选包校验值已核对');
       const reg = ledger.registerArtifacts(build.runId,[{name:'核验摘要.txt',bytes:report.length,sha256:createHash('sha256').update(report).digest('hex')}]);
@@ -617,8 +618,9 @@ try {
       if (executionStage) {
         complete('冻结上周审阅基线', -4*1440, -4*1440+1, -4*1440+10);
         complete('归档昨日演练结果', -1440, -1438, -1432);
-        complete('核对控制台中文与英文词包', 3, 6, 12, release.taskId);
-        complete('比较运行报告与提交清单', 11, 12, 23, build.taskId);
+        const translations = complete('核对控制台中文与英文词包', 3, 6, 12, release.taskId);
+        ledger.acceptTask(translations.taskId, '中英文词包核验通过', USER);
+        complete('比较运行报告与提交清单', 11, 12, 23, build.taskId, undefined, 'failed');
       }
     });
     const liveRounds: string[] = [];

@@ -33,7 +33,7 @@ export function InboxOperationDetail({ item, onDecided }: { item: OperationSelec
     },
   });
 
-  return <article className="mx-auto grid w-full max-w-[74ch] gap-4 p-5 text-sm">
+  return <article className="inbox-detail-body grid grid-cols-[minmax(0,1fr)] gap-4 text-sm">
     <header>
       <p className="text-xs text-[var(--fg-secondary)]">{t(join ? 'w3.join' : 'w3.proposal')}</p>
       <h2 className="mt-2 text-lg font-semibold">{operationTitle(item)}</h2>

@@ -1,0 +1,131 @@
+// A full-width shell can hide a centered, narrow document. Measure the content inside each workspace.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { ProjectKnowledgeAccess } from '../../shared/collaboration.ts';
+
+test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+const slot = (name: string) => `[data-slot="${name}"]`;
+const root = fileURLToPath(new URL('../..', import.meta.url));
+
+async function measure(page: Page, name: string, content: Locator, bounds: Locator, width: number) {
+  await expect(content).toBeVisible();
+  const area = (await bounds.boundingBox())!;
+  const box = (await content.boundingBox())!;
+  const left = Math.round(box.x - area.x);
+  const right = Math.round(area.x + area.width - box.x - box.width);
+  const used = Math.round(100 * box.width / area.width);
+  console.log(`${width} ${name} — ${used}% (${Math.round(box.width)}/${Math.round(area.width)}px), margins ${left}/${right}px`);
+  expect(Math.min(left, right), name + ' centered margins').toBeLessThanOrEqual(48);
+  expect(box.x, name).toBeGreaterThanOrEqual(-1);
+  expect(box.x + box.width, name).toBeLessThanOrEqual(width + 1);
+  if (width >= 1440) expect(used, name + ' workspace utilization').toBeGreaterThanOrEqual(82);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
+}
+
+test('library, administration and agent workspaces use their available columns', async ({ browser }) => {
+  test.setTimeout(240_000);
+  const service = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: root, stdio: ['pipe','pipe','inherit'],
+    env: { ...process.env, TYCHO_WAVE2_STAGE:'1', TYCHO_WAVE3A_STAGE:'1', TYCHO_WAVE3B_STAGE:'1', TYCHO_SCHEDULE_STAGE:'1', TYCHO_WIDE_STAGE:'1' } });
+  try {
+    let stage: { url:string; login:string; demo:{tyAgentId:string}; waterfallProject:string; wave2:{chatId:string;olderFile:string;historyId:string;reportId:string} } | undefined;
+    for await (const line of createInterface({ input: service.stdout })) {
+      if (line.startsWith('{')) { stage = JSON.parse(line); break; }
+    }
+    if (!stage) throw new Error('隔离服务未就绪');
+    const page = await browser.newPage({ baseURL: stage.url, colorScheme:'light', reducedMotion:'reduce' });
+    await page.goto(stage.login);
+    await page.locator('#enter button').click();
+    await page.waitForURL('**/#/dispatch');
+    const agent = stage.demo.tyAgentId;
+    const { chatId, olderFile, historyId, reportId } = stage.wave2;
+    const knowledge: ProjectKnowledgeAccess = await (await page.request.get('/api/projects/' + agent + '/collaboration')).json();
+    const vault = knowledge.wiki_vaults.find(v => v.resident.some(n => n.title === '值班交接约定'))!;
+    const note = vault.resident.find(n => n.title === '值班交接约定')!;
+    const wiki = '?' + new URLSearchParams({vault:vault.id, page:note.page_id});
+    const shots = process.env.TYCHO_V121_SHOTS;
+    const work = '/agents/' + agent;
+    const routes: readonly [string, string][] = [
+      ['/wiki?tab=audit', slot('v1-wiki-audit') + ' > div:first-child'],
+      ['/wiki?tab=access', slot('v1-wiki-access') + ' > div:first-child'],
+      ['/wiki?tab=patrol', slot('v1-wiki-patrol') + ' > div:first-child'],
+      ['/schedule', 'ul[aria-label="定时安排"]'],
+      ['/agents/' + stage.waterfallProject + '/schedule', 'section[aria-label="定时"] header'],
+      ['/skills', slot('v1-skills-directory') + ' nav ul'],
+      ['/skills?tab=sources', 'section[aria-label="Git 技能源列表"] ul'],
+      ['/compute', slot('v1-compute-accounts') + ' > div'],
+      ['/compute?tab=machines', slot('v1-compute-machines') + ' > div'],
+      ['/compute?tab=usage', slot('v1-compute-usage') + ' > .grid'],
+      ['/system', slot('v1-system-health') + ' > div'],
+      ['/system/channels', slot('v1-system-channels') + ' > div'],
+      ['/system/security', slot('v1-system-settings') + ' > div'],
+      ['/system/settings', slot('v1-system-settings') + ' details'],
+      [work + '/settings', slot('v1-agent-settings') + ' > div > .grid'],
+    ];
+    for (const width of [1920, 1728, 1440, 1024, 390, 360]) {
+      await page.setViewportSize({width, height:width >= 1440 ? 1080 : 844});
+      const main = page.getByRole('main');
+      for (const [route, selector] of routes) {
+        await page.goto('/#' + route);
+        const content = page.locator(selector).first();
+        await measure(page, route, content, main, width);
+        if (route === '/skills' && width === 1920) {
+          const cards = await content.locator('li').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
+          expect(new Set(cards).size).toBeGreaterThanOrEqual(3);
+          if (shots) await page.screenshot({path: join(shots, 'v121-08-settings-skills-wide-1920.png')});
+        }
+      }
+      for (const route of ['/wiki', work + '/wiki']) {
+        await page.goto('/#' + route + wiki);
+        const reader = page.locator(slot('v1-wiki-reader'));
+        const article = page.locator(slot('wiki-article'));
+        await expect(article.getByRole('heading', { name: note.title }).first()).toBeVisible();
+        if (width >= 1440) {
+          const articleBounds = (await article.boundingBox())!;
+          const readerBounds = (await reader.boundingBox())!;
+          expect(articleBounds.x - readerBounds.x).toBeLessThanOrEqual(40);
+          const indexWidth = (await page.locator(slot('v1-wiki-tree')).boundingBox())!.width;
+          expect(indexWidth).toBeGreaterThanOrEqual(300);
+          expect(indexWidth).toBeLessThanOrEqual(361);
+          const rail = page.locator(slot('wiki-reading-rail'));
+          await expect(rail).toBeVisible();
+          const railWidth = (await rail.boundingBox())!.width;
+          expect(railWidth).toBeGreaterThanOrEqual(210);
+          expect(railWidth).toBeLessThanOrEqual(265);
+          expect(await rail.evaluate(n => getComputedStyle(n).position)).toBe('sticky');
+          await expect(rail.getByRole('link', {name:'交接清单'})).toBeVisible();
+        }
+        const body = article.locator('.prose').first();
+        await measure(page, route + ' article', body, article, width);
+        const para = await body.locator('p').first().boundingBox();
+        expect(para!.width).toBeLessThanOrEqual(980);
+        expect(Math.abs(para!.x - (await body.boundingBox())!.x)).toBeLessThanOrEqual(2);
+        if (width === 1920 && route === '/wiki') {
+          expect(para!.width).toBeGreaterThanOrEqual(920);
+          expect((await body.locator('table').boundingBox())!.width).toBeGreaterThan(para!.width);
+          if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({path: join(shots, 'v121-07-wiki-wide-1920.png')}); }
+        }
+        await expect(reader).toBeVisible();
+      }
+      await page.goto('/#/inbox?filter=delivery');
+      const delivery = page.locator('[data-inbox-group="delivery"] button').first();
+      await delivery.click();
+      const detail = width < 768 ? page.locator('dialog[open]') : page.locator(slot('v1-inbox-detail'));
+      await measure(page, 'inbox detail', detail.locator('[data-slot="v1-inbox-delivery-detail"]'), detail, width);
+      if (width < 768) await page.keyboard.press('Escape');
+      await page.goto('/#/agents/' + chatId + '/files?file=' + olderFile);
+      const preview = page.locator(slot('v1-files-preview'));
+      await measure(page, 'file preview', preview.locator('article'), preview, width);
+      await page.goto('/#/agents/' + historyId + '/work?view=list&task=' + reportId);
+      const inspector = page.locator(slot('v1-work-inspector') + ':visible, dialog[open]:visible').last();
+      await inspector.getByRole('button', {name:/查看报告/}).click();
+      await measure(page, 'task report', inspector.locator('section.wide-reading').filter({has:page.getByRole('heading', {name:'核验记录'})}), inspector, width);
+    }
+    await page.close();
+  } finally {
+    if (service.exitCode === null) { const done = once(service, 'exit'); service.stdin.end(); await done; }
+  }
+});

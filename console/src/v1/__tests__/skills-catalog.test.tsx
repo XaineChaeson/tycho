@@ -4,6 +4,21 @@ import { expect, test } from 'vitest';
 import type { SkillSource } from '@/lib/types';
 import { open, type Call, type Handler } from '@/test/harness';
 
+test('catalog entries show their purpose before opening a skill, and the address takes the reader to its body', async () => {
+  const { user } = open('#/skills', call => {
+    if (call.path === '/api/skills') return {dir:'/skills', ignored:[], registry:{}, skills:['release','review'].map(slug => ({
+      id:slug,slug,name:slug,body:slug+' body',description:slug+' description',rel_path:slug+'/SKILL.md',bytes:20,
+      binding:{enabled:true,loading:'resident',project_ids:null,machine_ids:null},
+    }))};
+    return undefined;
+  });
+  const release = await screen.findByRole('link',{name:/release description/});
+  expect(screen.getByRole('link',{name:/review description/})).toBeVisible();
+  await user.click(release);
+  expect(await screen.findByText('release body')).toBeVisible();
+  expect(window.location.hash).toBe('#/skills?skill=release');
+});
+
 test('opens the named skill and shows the Git sources available to maintain it', async () => {
   const { user, calls } = open('#/skills?skill=reading', call => {
     if (call.path === '/api/projects') return {projects: [{ id:'agent-1', name:'交接助手', leads:[] }]};

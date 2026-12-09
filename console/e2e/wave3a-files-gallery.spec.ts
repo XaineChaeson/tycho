@@ -1,4 +1,5 @@
-// Verify native focus, arrow navigation and the comparison range's browser default action on a phone viewport.
+// Image controls must preserve keyboard focus. A wide data table must fill the preview
+// on desktop and scroll within the document on phones.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -55,6 +56,25 @@ test('the file lightbox returns focus after keyboard navigation and the comparis
     await range.press('ArrowLeft');
     await expect(range).toHaveValue('50');
     await expect(range).toBeFocused();
+
+    const readings = Array.from({ length: 12 }, (_, i) => 'request_window_' + i);
+    const markdown = ['# 核验数据', '', '采样区间的测量记录。', '', '| ' + readings.join(' | ') + ' |',
+      '| ' + readings.map(() => '---').join(' | ') + ' |', '| ' + readings.map(() => '1').join(' | ') + ' |'].join('\n');
+    await files.locator('input[type=file]').setInputFiles({ name: '核验数据.md', mimeType: 'text/markdown', buffer: Buffer.from(markdown) });
+    await files.getByRole('button', { name: /核验数据.md/ }).click();
+    const tableRegion = stageImage.getByRole('region').filter({ has: page.getByRole('table') });
+    await expect(tableRegion).toBeVisible();
+    for (const width of [1920, 1728, 1024, 390, 360]) {
+      await page.setViewportSize({ width, height: 1080 });
+      const preview = (await stageImage.boundingBox())!;
+      const table = (await tableRegion.boundingBox())!;
+      expect(table.x - preview.x).toBeLessThanOrEqual(48);
+      expect(preview.width - table.width).toBeLessThanOrEqual(110);
+      expect(table.x + table.width).toBeLessThanOrEqual(width);
+      if (width <= 390) {
+        await expect.poll(() => tableRegion.evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+      }
+    }
   } finally {
     await browser.close();
     if (child.exitCode === null) {

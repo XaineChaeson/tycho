@@ -1,8 +1,22 @@
 ﻿import type { Run, Task, TaskRunSpan } from '@/lib/types';
 
 export type Phase = 'queue' | 'run' | 'review' | 'retry';
-type Interval = { start: number; end: number };
-type Segment = Interval & { phase: Phase; run: TaskRunSpan | Run; round: number };
+export type Interval = { start: number; end: number };
+type Tone = 'running' | 'waiting' | 'failed' | 'success' | 'review' | 'ended';
+export type Segment = Interval & { phase: Phase; tone: Tone; retry?: boolean; run: TaskRunSpan | Run; round: number };
+
+function executionTone(run: TaskRunSpan | Run): Tone {
+  if (run.state === 'running' || run.state === 'stopping') return 'running';
+  switch (run.exit_kind) {
+    case 'completed': return 'success';
+    case 'interrupted':
+    case 'quota': return 'waiting';
+    case 'lost':
+    case 'failed':
+    case 'auth': return 'failed';
+    default: return 'ended';
+  }
+}
 
 export function runSegments(task: Task, now: number): Segment[] {
   const result: Segment[] = [];
@@ -12,10 +26,12 @@ export function runSegments(task: Task, now: number): Segment[] {
     const started = Date.parse(run.started_at ?? '');
     const end = run.ended_at ? Date.parse(run.ended_at) : run.state !== 'ended' ? now : NaN;
     const waitEnd = Number.isFinite(started) ? started : end;
-    if (waitEnd > created) result.push({ phase:'queue', start:created, end:waitEnd, run, round:i+1 });
+    if (waitEnd > created) result.push({ phase:'queue', tone:'waiting', start:created, end:waitEnd, run, round:i+1 });
     if (end >= started) {
-      const retry = i > 0 && runs[i-1]?.exit_kind && runs[i-1]?.exit_kind !== 'completed';
-      result.push({ phase:task.review_of_json ? 'review' : retry ? 'retry' : 'run', start:started, end, run, round:i+1 });
+      const previous = runs[i-1]?.exit_kind;
+      const retry = Boolean(previous && previous !== 'completed');
+      const phase = task.review_of_json ? 'review' : retry ? 'retry' : 'run';
+      result.push({ phase, tone:phase === 'review' ? 'review' : executionTone(run), retry, start:started, end, run, round:i+1 });
     }
   });
   return result;

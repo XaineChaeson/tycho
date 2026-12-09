@@ -1,0 +1,8 @@
+.inbox-detail-body {
+  min-inline-size: 0;
+  inline-size: 100%;
+  padding: 1.5rem clamp(1rem, 3%, 2rem);
+  overflow-wrap: anywhere;
+}
+
+.inbox-detail-body p { max-inline-size: 60rem; }
