@@ -361,7 +361,7 @@ export interface HttpOptions {
   github?: GitHubService;
   runKnowledgeAuth?: RunKnowledgeAuth;
   leadTurnAuth?: LeadTurnAuth;
-  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'>;
+  remoteLeadTurns?: Pick<RemoteLeadTurns, 'credentialForTurn'> & Partial<Pick<RemoteLeadTurns, 'shouldHandle'>>;
   replay?: ReplayConsole;
   ledger: Ledger;
   tools: Pick<Tools, 'names' | 'list' | 'call'> & Partial<Pick<Tools, 'namesFor'>>;

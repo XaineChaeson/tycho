@@ -24,7 +24,7 @@ const labels = {
 type Kind = keyof typeof labels;
 type Item = Record<string, unknown>;
 type Piece = { kind: Kind; text: string };
-type PreviewOptions = Pick<HttpOptions, 'ledger' | 'settings' | 'nodes' | 'tools' | 'session' | 'loginToken' | 'shutdownToken'>;
+type PreviewOptions = Pick<HttpOptions, 'ledger' | 'settings' | 'remoteLeadTurns' | 'nodes' | 'tools' | 'session' | 'loginToken' | 'shutdownToken'>;
 const chars = (text: string) => Array.from(text).length;
 
 export function vaultTreePreview(wiki: HttpOptions['ledger']['wiki'], id: string) {
@@ -56,17 +56,21 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     };
     return Number(nodes.connected(b.id)) - Number(nodes.connected(a.id)) || rank(a.uid) - rank(b.uid);
   });
+  const placement = role !== 'worker' && lead ? options.remoteLeadTurns?.shouldHandle?.(projectId, lead.id) : undefined;
   const machine = requestedMachine !== null ? machines.find(m => m.id === requestedMachine)
     : role === 'worker' ? ordered.find(m => m.id === lead?.default_machine_id || m.uid === lead?.default_machine_id) ?? ordered[0]
-    : ordered.find(m => lead?.placement_mode === 'machine' && [m.id, m.uid].some(id => lead.placement_machines.includes(id))
-      && nodes.connected(m.id) && nodes.supportsLeadTurns?.(m.id));
+    : placement?.mode === 'machine' ? machines.find(m => m.uid === placement.machineUid) : undefined;
   if (requestedMachine !== null && !machine) throw new HttpError(404, '项目未授权这台机器');
   const statuses = machine ? nodes.reportedExecutors(machine.id)?.executors : undefined;
   const login = lead?.router_account ?? project.router_account ?? settings.get('router.account');
   const routerExecutor = role === 'worker' ? null : login ? ledger.getAccount(login)?.executor ?? ledger.getMachineLoginById(login)?.executor : 'claude';
   if (role !== 'worker' && requestedExecutor && !ADAPTERS[requestedExecutor]!.canRoute) throw new HttpError(400, '这个执行器不能担任负责人');
   if (requestedExecutor && machine?.scope?.executors && !machine.scope.executors.includes(requestedExecutor)) throw new HttpError(400, '机器授权不含这个执行器');
-  const executor = requestedExecutor ?? routerExecutor ?? statuses?.find(s => s.installed)?.executor ?? null;
+  // Selecting a remote lead login at launch can resolve credentials. The inspector only reports
+  // an explicitly selected executor or the host binding; a remote launch choice stays unknown.
+  const executor = requestedExecutor ?? (role === 'worker' ? statuses?.find(s => s.installed &&
+    (!machine?.scope?.executors || machine.scope.executors.includes(s.executor)))?.executor
+    : placement?.mode === 'machine' || placement?.mode === 'queue' ? null : routerExecutor) ?? null;
   const hideKnown = hider([options.loginToken, options.shutdownToken, ...options.session.toolTokens()]);
   const clean = (text: string) => {
     const masked = redactWorkerDiagnosticText(text, hideKnown)
@@ -220,6 +224,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   return { role, project_id: projectId, lead_id: lead?.id ?? null, machine_id: machine?.id ?? null,
     project: { id: projectId, name: clean(project.name), lead_id: lead?.id ?? null, lead_name: lead ? clean(lead.name) : null },
     perspective: { role: role === 'router' ? 'lead' : role, machine_id: machine?.id ?? null, machine_label: machine ? clean(machine.note || machine.host) : null,
+      placement: requestedMachine !== null ? 'requested' : role === 'worker' ? (machine ? 'machine' : 'unavailable') : placement?.mode ?? 'host',
       executor, available_machines: cleanMetadata(available), available_executors: EXECUTOR_IDS.filter(id => (role === 'worker' || ADAPTERS[id]!.canRoute) && (!machine?.scope?.executors || machine.scope.executors.includes(id))).map(id => ({ id, installed: statuses?.find(s => s.executor === id)?.installed ?? null })) },
     budget, summary: budget, layers, assembled_prompt_preview: assembled, sections,
     limit_bytes: limit, limit_label: role === 'worker' ? 'wiki.briefLimitKb' : 'router.materialKb', blocks, diagnostics: cleanMetadata(diagnostics), native_sync: cleanMetadata(native_sync), text,

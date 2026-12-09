@@ -235,3 +235,24 @@ test('pasted credentials in resident text, skill summaries and legacy fields are
     assert.equal(view.budget.total_bytes, view.layers.reduce((n, layer) => n + layer.bytes, 0));
   }
 });
+
+test('remote lead inspection follows the placement decision without requesting launch credentials', async t => {
+  const f = fixture(t);
+  holdMachine(f.ledger, testMachine('remote'));
+  const machine = f.ledger.getMachine('remote')!;
+  const lead = f.ledger.createLead(f.projectId, { name: '远程分管', charter: '排查', placement_mode: 'machine',
+    placement_machines: [machine.uid] }, USER);
+  let queued = false;
+  const app = await consoleApp(t, { f, remoteLeadTurns: {
+    shouldHandle: () => queued ? { mode: 'queue', reason: '离线' } : { mode: 'machine', machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly' },
+    credentialForTurn: () => { throw new Error('预览调用了启动凭据入口'); },
+  } });
+  for (const mode of ['machine', 'queue']) {
+    const response = await preview(app, 'role=lead&lead_id=' + lead.id);
+    assert.equal(response.status, 200);
+    const { perspective } = await response.json() as Awaited<ReturnType<typeof contextPreview>>;
+    assert.equal(perspective.placement, mode);
+    assert.equal(perspective.machine_id, queued ? null : machine.id);
+    queued = true;
+  }
+});
