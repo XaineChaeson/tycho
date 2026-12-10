@@ -379,14 +379,15 @@ function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone
 
 function barColorClass(remaining: number): string {
   const tone = quotaSeverityTone(remaining);
-  if (tone === 'failed') return 'bg-failed';
-  if (tone === 'waiting') return 'bg-waiting';
-  return 'bg-success';
+  if (tone === 'failed') return 'bg-[var(--state-danger)]';
+  if (tone === 'waiting') return 'bg-[var(--state-warn)]';
+  return 'bg-[var(--state-ok)]';
 }
 
 function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
   const { t } = useI18n();
   const rem = remainingPercent(figure.used);
+  const tone = quotaSeverityTone(rem);
   const countdown = formatResetCountdown(figure.resets_at);
   const exactReset = figure.resets_at ? t('acct.quota.resetsAt', { time: formatTime(figure.resets_at) }) : undefined;
   return (
@@ -394,7 +395,7 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
       <div className="flex items-center justify-between gap-2 text-2xs leading-4">
         <span className="font-mono text-muted-foreground">{label}</span>
         <span className="flex items-center gap-1.5 tabular-nums">
-          <span className={cn('font-medium', quotaSeverityTone(rem) === 'failed' ? 'text-destructive' : quotaSeverityTone(rem) === 'waiting' ? 'text-waiting-foreground' : 'text-foreground')}>
+          <span className={cn('font-medium', tone === 'failed' ? 'text-[var(--state-failed)]' : tone === 'waiting' ? 'text-[var(--state-waiting)]' : 'text-[var(--state-success)]')}>
             {t('acct.quota.remainingPct', { pct: rem })}
           </span>
           {countdown ? (
@@ -404,7 +405,7 @@ function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
           ) : null}
         </span>
       </div>
-      <span aria-hidden="true" className="block h-1 overflow-hidden rounded-full bg-muted">
+      <span aria-hidden="true" className="block h-1.5 overflow-hidden rounded-full bg-[var(--surface-muted)]">
         <span
           className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(rem))}
           style={{ width: `${rem}%` }}
@@ -651,7 +652,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
           data-slot="account-quota-trigger"
           aria-label={t('acct.quota.triggerAria', { summary: triggerText })}
           className={cn(
-            'flex min-h-7 w-full grayscale items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors duration-100 focus-visible:-outline-offset-2',
+            'flex min-h-7 w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors duration-100 focus-visible:-outline-offset-2',
             summary.hasCritical
               ? 'border-failed-border/80 bg-failed-soft/65 text-foreground hover:bg-failed-soft'
               : summary.hasLow
@@ -677,7 +678,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         align="start"
         sideOffset={8}
         aria-label={t('acct.quota.popoverTitle')}
-        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0 grayscale"
+        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0"
       >
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <span className="text-xs font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>

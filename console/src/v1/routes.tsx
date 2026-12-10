@@ -119,10 +119,13 @@ function PreserveSearchRedirect({ to, extraParams }: { to: string; extraParams?:
 function ComputeRoute() {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
-  const tab = params.get('tab') ?? (params.has('machine') || params.has('pool') ? 'machines' : 'accounts');
+  const rawTab = params.get('tab');
+  const tab = rawTab === 'pools' || params.has('pool')
+    ? 'pools'
+    : rawTab ?? (params.has('machine') ? 'machines' : 'accounts');
   const account = tab === 'accounts' ? params.get('account') : null;
-  const machine = tab === 'machines' ? params.get('machine') : null;
-  const pool = tab === 'machines' ? params.get('pool') : null;
+  const machine = tab === 'machines' || tab === 'pools' ? params.get('machine') : null;
+  const pool = tab === 'pools' ? params.get('pool') : null;
   const { data } = useQuery({ ...accountsQuery, enabled: Boolean(account), refetchInterval: false });
   const accountKey = account && data && resolveLogicalAccounts(data).find(row => row.key === account || row.memberLoginIds.includes(account))?.key;
   const target = accountKey || machine || pool;
@@ -155,6 +158,26 @@ function ComputeRoute() {
   return <div ref={root} className="contents [&_[data-link-target]]:outline [&_[data-link-target]]:outline-1 [&_[data-link-target]]:-outline-offset-1 [&_[data-link-target]]:outline-[var(--fg-secondary)]">
     <V1ComputePage key={account || machine || pool || ''} />
   </div>;
+}
+
+const COMPUTE_SUBTABS = new Set(['accounts', 'slots', 'machines', 'pools', 'usage']);
+
+// Compatibility bookmarks `#/compute/{accounts,slots,machines,pools,usage}` -> `#/compute?tab=...`
+function LegacyComputeSubtabRedirect() {
+  const { subtab = '' } = useParams();
+  const location = useLocation();
+  const normalized = subtab.trim().toLowerCase();
+  if (!COMPUTE_SUBTABS.has(normalized) || normalized === 'accounts') {
+    return <Navigate replace to={`/compute${location.search}`} />;
+  }
+  return <Navigate replace to={`/compute${mergeSearch(location.search, { tab: normalized })}`} />;
+}
+
+function LegacyMachinesRedirect() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const tab = params.has('pool') ? 'pools' : 'machines';
+  return <Navigate replace to={`/compute${mergeSearch(location.search, { tab })}`} />;
 }
 
 function LegacyAccountRedirect() {
@@ -235,6 +258,9 @@ function LegacyV1PrefixRedirect() {
   if ((head === 'agents' || head === 'projects') && second) {
     return <Navigate replace to={mapLegacyProjectTarget(second, rest.join('/'), location.search)} />;
   }
+  if (head === 'compute') {
+    return <Navigate replace to={second ? `/compute/${second}${location.search}` : `/compute${location.search}`} />;
+  }
   if (head === 'system') {
     return <Navigate replace to={second ? `/system/${second}${location.search}` : `/system${location.search}`} />;
   }
@@ -305,6 +331,7 @@ export const consoleRoutes = createRoutesFromElements(
         <Route path="inbox" element={<LazySlot><V1InboxPage /></LazySlot>} />
         <Route path="wiki" element={<GlobalWikiRoute />} />
         <Route path="compute" element={<LazySlot><ComputeRoute /></LazySlot>} />
+        <Route path="compute/:subtab" element={<LegacyComputeSubtabRedirect />} />
         <Route path="system/:tab?" element={<LazySlot><V1SystemPage /></LazySlot>} />
 
         {/* Canonical v1.0 Personal Agent workspace routes */}
@@ -331,7 +358,7 @@ export const consoleRoutes = createRoutesFromElements(
         <Route path="work" element={<LegacyListRedirect area="work" />} />
         <Route path="work/:id" element={<LegacyTaskRedirect />} />
         <Route path="decisions" element={<LegacyListRedirect area="decisions" />} />
-        <Route path="machines" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'machines' }} />} />
+        <Route path="machines" element={<LegacyMachinesRedirect />} />
         <Route path="accounts" element={<LegacyAccountRedirect />} />
         <Route path="usage" element={<PreserveSearchRedirect to="/compute" extraParams={{ tab: 'usage' }} />} />
         <Route path="inbound" element={<PreserveSearchRedirect to="/system/channels" extraParams={{ connection: 'inbound' }} />} />

@@ -9,7 +9,7 @@ Start on the computer that will do the work. It needs a route to the host and an
 
 ## Join from the machine
 
-Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In Accounts & Nodes → Machines & Pools verify the machine is online and reports its executors.
+Run `tycho node join --to https://your-tycho-host` as the ordinary user who owns the executor. For a host on the same machine use `http://127.0.0.1:8787`. Enter the node’s six-digit code in the signed-in console. In **Accounts & Nodes → Machine Nodes** verify the machine is online and reports its executors.
 
 <span id="step-login"></span>
 
@@ -21,8 +21,8 @@ Choose the machine and open its executor row to sign in locally, or select a man
 
 ## Park or wake a pool
 
-Open the pool detail and inspect instance state, pending operations and the redacted provider binding. If a state is unknown, reconcile it first. Parking requires idle work, cleared dependencies and outputs, and no imminent scheduled need. An idle compatible node can stay quiet. Retiring a node and confirming an external instance was destroyed are separate records.
+In **Accounts & Nodes → Compute Pools**, inspect active or retiring instances, pending operations and the redacted provider binding; destroyed historical tombstones stay collapsed at the bottom of each pool. If a state is unknown, reconcile it first. Parking requires idle work, cleared dependencies and outputs, and no imminent scheduled need. An idle compatible node can stay quiet. Retiring a node and confirming an external instance was destroyed are separate records.
 
 [How dispatch chooses](/tycho/en/explain/dispatch/) · [Read a stalled run](/tycho/en/how/diagnose/)
 
-In Accounts and Scheduling, change either tier’s slot or a single login’s concurrency limit directly in its row. Open the account to edit its name, route, or member settings. Wide screens also show how accounts are distributed across slots. For a batch of changes, open Dispatch Slots and select Apply. Cancel the leave prompt to keep editing your draft.
+In **Accounts & Quota**, scan color-coded 5h and 7d quota health bars, compact slot capsules, and concurrency caps across a full-width table. Expand **Members & machines** to inspect every machine in a full-width grid sub-row and adjust per-machine limits, or open the account drawer to edit its name, route, or slots. To orchestrate standard and light P1/P2/off priorities together, open **Dispatch Slots** and select **Apply**. Cancel the leave prompt to keep editing your draft.

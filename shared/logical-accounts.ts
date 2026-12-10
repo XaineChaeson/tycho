@@ -4,7 +4,7 @@
 // Guarantees:
 //   1. Single primary quota window selection: remaining percentage and reset countdown ALWAYS
 //      come from the EXACT SAME tightest quota window (never 7d % paired with 5h reset).
-//   2. Single quota severity threshold across all UI meters (<= 10% failed, <= 20% waiting, else success).
+//   2. Single quota severity threshold across all UI meters (< 20% failed, 20%-40% waiting, > 40% success).
 //   3. Single wire contract (`LogicalAccountSummary`) emitted by `/api/accounts` and consumed by
 //      Accounts, Dispatch Slots, Quota Popover, Overview Fleet Panel, Usage, and Competence views.
 import { remainingPercent, type LoginStatus } from './labels.ts';
@@ -13,12 +13,13 @@ export type QuotaWindowFigure = LoginStatus['usage'][number];
 
 export type QuotaSeverityTone = 'failed' | 'waiting' | 'success';
 
-export const QUOTA_CRITICAL_PCT = 10;
+export const QUOTA_CRITICAL_PCT = 20;
 export const QUOTA_LOW_PCT = 20;
+export const QUOTA_WARN_PCT = 40;
 
 export function quotaSeverityTone(remainingPct: number): QuotaSeverityTone {
-  if (remainingPct <= QUOTA_CRITICAL_PCT) return 'failed';
-  if (remainingPct <= QUOTA_LOW_PCT) return 'waiting';
+  if (remainingPct < QUOTA_CRITICAL_PCT) return 'failed';
+  if (remainingPct <= QUOTA_WARN_PCT) return 'waiting';
   return 'success';
 }
 

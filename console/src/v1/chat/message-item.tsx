@@ -80,7 +80,7 @@ function v1ReferencePath(ref: ComposerReference, agentId: string): string | null
     case 'machine':
       return `/compute?tab=machines&machine=${encodeURIComponent(ref.id)}`;
     case 'pool':
-      return `/compute?tab=machines&pool=${encodeURIComponent(ref.id)}`;
+      return `/compute?tab=pools&pool=${encodeURIComponent(ref.id)}`;
   }
 }
 

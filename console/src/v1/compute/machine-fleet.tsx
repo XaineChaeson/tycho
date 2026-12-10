@@ -98,9 +98,9 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
         {fleetRows.length === 0 ? (
           <V1Empty className="py-4" title={t('v1b3.compute.fleetEmpty')} />
         ) : (
-          <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+          <div className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] divide-y divide-[var(--border-subtle)]">
             {fleetRows.map((item) => (
-              <div key={item.executor} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+              <div key={item.executor} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-medium text-[var(--fg-primary)]">{providerLabelOf(item.executor)}</span>
                   {item.latestVersion ? (
