@@ -16,7 +16,8 @@ import { assertNoSecretMaterial, createConfigRegistry } from '../service/config-
 import { Db, SCHEMA_VERSION, verifySnapshot } from '../service/db.ts';
 import { openLedger } from '../service/ledger.ts';
 import { applyV69Migration, V68_SCHEMA_VERSION, V69_NEW_TABLES, V69_SCHEMA_VERSION } from '../service/migrate-v69.ts';
-import { applyV70Migration, V70_SCHEMA_VERSION } from '../service/migrate-v70.ts';
+import { applyV71Migration } from '../service/migrate-v71.ts';
+import { V70_SCHEMA_VERSION } from '../service/migrate-v70.ts';
 import { createProjectHome } from '../service/project-home.ts';
 import { createSettings } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
@@ -51,15 +52,15 @@ function seedV68Db(seed?: (conn: DatabaseSync) => void): { dir: string; path: st
   return { dir, path };
 }
 
-test('v68 -> v69 -> v70 migration is isomorphic to fresh v70 Db, losslessly backfills all 6 legacy kinds, deletes old key, and rolls back cleanly on crash', (t) => {
-  assert.equal(SCHEMA_VERSION, 70);
+test('v68 -> v69 -> v70 -> v71 migration is isomorphic to a fresh latest Db, losslessly backfills all 6 legacy kinds, deletes old key, and rolls back cleanly on crash', (t) => {
+  assert.equal(SCHEMA_VERSION, 71);
   assert.equal(V68_SCHEMA_VERSION, 68);
   assert.equal(V69_SCHEMA_VERSION, 69);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string; tycho: { ledger: number; basis: string } };
   assert.equal(pkg.version, '1.3');
-  assert.equal(pkg.tycho.ledger, 70);
-  assert.ok(pkg.tycho.basis.includes('69 → 70'));
+  assert.equal(pkg.tycho.ledger, 71);
+  assert.ok(pkg.tycho.basis.includes('70 → 71'));
 
   const P1 = '01M9PROJ000000000000000001';
   const legacyItems = [
@@ -77,7 +78,7 @@ test('v68 -> v69 -> v70 migration is isomorphic to fresh v70 Db, losslessly back
   });
 
   // Read-only open refuses the old ledger without mutating it.
-  assert.throws(() => new Db(path, true), /比程序的 70 旧/);
+  assert.throws(() => new Db(path, true), /比程序的 71 旧/);
   assert.equal(existsSync(join(dir, 'ledger.before-v69.db')), false);
 
   // Crash right before the v68 -> v69 commit rolls back that step's DDL, backfill, key deletion
@@ -93,12 +94,12 @@ test('v68 -> v69 -> v70 migration is isomorphic to fresh v70 Db, losslessly back
     assert.ok(afterCrash.prepare("SELECT value_json FROM setting WHERE key = 'config_proposals_v1'").get());
   }
 
-  // Subsequent open completes v68 -> v69 -> v70 atomically.
+  // Subsequent open completes v68 -> v69 -> v70 -> v71 atomically.
   const upgraded = new Db(path, false, {}, { log: () => {} });
   upgraded.close();
-  assert.equal(verifySnapshot(path).get('schema_version'), '70');
+  assert.equal(verifySnapshot(path).get('schema_version'), '71');
 
-  const freshPath = join(dir, 'fresh-v70.db');
+  const freshPath = join(dir, 'fresh-v71.db');
   const fresh = new Db(freshPath, false, {}, { log: () => {} });
   fresh.close();
 
@@ -127,11 +128,11 @@ test('v68 -> v69 -> v70 migration is isomorphic to fresh v70 Db, losslessly back
   assert.equal(migrated[4]!.reverted_by, 'console');
 
   // Direct idempotency & version guards. v69's own step refuses a ledger it did not come from, so
-  // the v70 step is the one asked here; the v70 contract is covered in full by
+  // the v71 step is the one asked here; the v70 contract is covered in full by
   // `tests/agent-placement-controller.test.ts`.
   {
     using rw = new DatabaseSync(path);
-    assert.deepEqual(applyV70Migration(rw), { applied: false, fromVersion: 70, toVersion: 70, addedColumns: [] });
+    assert.deepEqual(applyV71Migration(rw), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
     assert.throws(() => applyV69Migration(rw), /仅支持从 68 升级/);
   }
   const home = createProjectHome(join(dir, 'home'));

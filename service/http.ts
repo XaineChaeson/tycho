@@ -116,9 +116,9 @@ import type {
   ComputeInstanceView,
   ComputeOpHandle,
   ComputeOperationRecord,
-  ParkEligibility,
   PoolWakeItem,
 } from './compute-pool.ts';
+import { presentComputeInstance, presentComputeOperation, presentProviderDiagnostic } from './compute-pool-present.ts';
 import { inspectPoolProvider, type PoolProviderDiagnostic } from './compute-provider-factory.ts';
 import { parsePoolLoginId, poolIsEmpty, poolMemberVersion, poolVersionCounts, type UnfinishedTaskRef } from '../shared/node-pools.ts';
 import { classifyMachine, decisionInboxLane, type AttentionOwner } from '../shared/task-semantics.ts';
@@ -3865,58 +3865,6 @@ export function createHttp(options: HttpOptions) {
     }, options.releases.version);
   }
 
-  const presentProviderDiagnostic = (diag: PoolProviderDiagnostic) => ({
-    status: diag.status,
-    configured: diag.configured,
-    supported: diag.supported,
-    kind: diag.summary.kind,
-    has_secret: diag.summary.hasSecret,
-    config_keys: [...diag.summary.configKeys],
-    capabilities: diag.capabilities,
-    reason: diag.reason,
-  });
-
-  const presentComputeOperation = (op: ComputeOperationRecord) => ({
-    id: op.id,
-    pool_id: op.poolId,
-    resource_uid: op.resourceUid,
-    expected_revision: op.expectedRevision,
-    action: op.action,
-    state: op.state,
-    intent_hash: op.intentHash,
-    provider_op_ref: op.providerOpRef ?? null,
-    reason: op.reason ?? null,
-    next_at: op.nextAt ?? null,
-    created_at: op.createdAt,
-    updated_at: op.updatedAt,
-  });
-
-  const presentComputeInstance = (view: ComputeInstanceView, parkEligibility?: ParkEligibility | null) => ({
-    pool_id: view.instance.poolId,
-    resource_uid: view.instance.resourceUid,
-    machine_uid: view.instance.machineUid,
-    state: view.instance.state,
-    revision: view.instance.revision,
-    last_idle_at: view.instance.lastIdleAt,
-    observed_at: view.instance.observedAt,
-    needs_verification: view.instance.needsVerification,
-    verification_reason: view.instance.verificationReason ?? null,
-    provider_configured: view.providerConfigured,
-    open_operation: view.openOperation ? presentComputeOperation(view.openOperation) : null,
-    ...(parkEligibility === undefined
-      ? {}
-      : {
-          park_eligibility: parkEligibility === null
-            ? null
-            : {
-                eligible: parkEligibility.eligible,
-                blocks: [...parkEligibility.blocks],
-                idle_ms: parkEligibility.idleMs,
-                required_idle_ms: parkEligibility.requiredIdleMs,
-              },
-        }),
-  });
-
   // What a park or a wake answers with, whatever the pool's own shape is: the operation it
   // recorded, the instance as it now stands (the stored view, or the one the handle carries when
   // the pool has not listed it yet), and whether this call was a replay or merged into an open one.
@@ -4068,6 +4016,11 @@ export function createHttp(options: HttpOptions) {
       lifecycle,
       labels: machine.labels ?? [],
       external_id: machine.externalId ?? null,
+      // What the pool provider last confirmed about this machine's remote instance from the
+      // outside (v1.4.0 Wave B5): the moment of its last definite answer and what it was. Null
+      // until a reconciliation pass has asked. Never a report from the machine itself.
+      last_remote_confirmed_at: machine.lastRemoteConfirmedAt ?? null,
+      last_remote_state: machine.lastRemoteState ?? null,
       transport: machine.transport ?? 'direct',
       bridge_host: machine.bridgeHost ?? null,
       active_runs: rounds.active,

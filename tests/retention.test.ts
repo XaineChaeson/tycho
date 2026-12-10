@@ -452,6 +452,7 @@ function retentionBench(
       dropDueReleases: (now) => f.ledger.dropDueReleases(now),
       retentionDue: (now) => f.ledger.retentionDue(now),
       getMachine: (machineId) => f.ledger.getMachine(machineId),
+      dropPoolMachineHistory: (now) => f.ledger.dropPoolMachineHistory(now),
       noteTaskCodeDropped: (taskId, machineId, nodeId) => {
         // The ledger closing under the pass, as it does while the service stops: the
         // machine's answer stands, the mark does not.

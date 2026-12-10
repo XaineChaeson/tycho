@@ -9,6 +9,7 @@ import { getActiveLocale } from '../shared/i18n.ts';
 import { DEFAULT_GRANTS } from '../shared/grants.ts';
 import { PENDING_MACHINE_UID, type Source } from '../shared/sources.ts';
 import { machineRemote } from '../shared/remote.ts';
+import { oldFolderRemote, redactedRemote } from './migrate-source-remote.ts';
 import { ulid } from './ids.ts';
 import { migrateTo60 } from './migrate-v60.ts';
 import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
@@ -17,11 +18,18 @@ import { V67_APPROVAL_COLUMNS_DDL, V67_MACHINE_COLUMNS_DDL, V67_NEW_TABLES, V67_
 import { V68_NEW_TABLES, V68_NODE_POOL_COLUMNS_DDL, V68_TABLES_AND_INDEXES_DDL, applyV68Migration } from './migrate-compute-pool.ts';
 import { V69_NEW_TABLES, V69_TABLES_AND_INDEXES_DDL, applyV69Migration } from './migrate-v69.ts';
 import { V70_PROJECT_COLUMNS_DDL, applyV70Migration } from './migrate-v70.ts';
+import { V71_MACHINE_COLUMNS_DDL, V71_MACHINE_INDEXES_DDL, V71_NEW_TABLES, applyV71Migration } from './migrate-v71.ts';
 import { RUN_VIEW_INDEXES, runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 70;
+export const SCHEMA_VERSION = 71;
+// 70 adds the four Wave B4 placement columns to `project` (one placement model for the Project
+// Router and a lead) and no table.
+// 71 adds Wave B5's stable remote-instance identity: two `machine` columns recording what the
+// pool provider last confirmed from the outside (`last_remote_confirmed_at`, `last_remote_state`)
+// and the partial unique index that keeps at most one live registration per
+// `(pool_id, external_id)`, with the rows already duplicated converged in the same transaction.
 // 69 adds v1.4.0 Wave A `config_proposal` & `action_card` indexed STRICT tables, backfilling
 // legacy `setting.config_proposals_v1` losslessly in the same transaction and deleting the old key.
 // 68 adds Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation` with the
@@ -730,13 +738,14 @@ CREATE TABLE IF NOT EXISTS machine (
   external_id TEXT,
   transport TEXT CHECK (transport IS NULL OR transport IN ('direct', 'ssh_bridge')),
   bridge_host TEXT,
-${V67_MACHINE_COLUMNS_DDL}
+${V67_MACHINE_COLUMNS_DDL}${V71_MACHINE_COLUMNS_DDL}
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_uid ON machine(uid);
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_node ON machine(node_id);
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_token ON machine(token_hash) WHERE token_hash IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS machine_one_claim ON machine(claim_hash) WHERE claim_hash IS NOT NULL;
+${V71_MACHINE_INDEXES_DDL}
 
 CREATE TABLE IF NOT EXISTS machine_invite (
   id TEXT PRIMARY KEY,
@@ -1082,47 +1091,8 @@ const staleTierReason = (name: string): string => `旧档位名 ${name} 系统�
 // and checks itself that no reference broke. Every other step keeps them on.
 type Migration = ((conn: DatabaseSync, env: CutoverEnv) => void) & { rebuilds?: true };
 
-// A project's old code directory as its `origin` names it, when the machine may be handed that
-// address: read from git, and null for a directory that is not a repository, has no origin, or
-// cannot be asked (no git, no such directory). The migration degrades to a folder source alone.
-function oldFolderRemote(dir: string): string | null {
-  let scratch: string | undefined;
-  try {
-    // The answer goes to a file rather than a pipe: a confined process may not open one,
-    // and a migration must degrade instead of failing there (tests/git-repo.ts does the same).
-    scratch = mkdtempSync(join(tmpdir(), 'tycho-origin-'));
-    const out = join(scratch, 'out');
-    const fd = openSync(out, 'w');
-    try {
-      execFileSync('git', ['-C', dir, 'config', '--get', 'remote.origin.url'], { stdio: ['ignore', fd, 'ignore'], timeout: 5000, windowsHide: true });
-    } finally {
-      closeSync(fd);
-    }
-    return machineRemote(readFileSync(out, 'utf8').trim());
-  } catch {
-    return null;
-  } finally {
-    if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-  }
-}
-
-// A project's old remote as the migration may write it down when a machine cannot be handed it
-// at all: the same parts machineRemote would drop are dropped here too, so the audit names what
-// was thrown away without repeating a login, a password or a query string. Anything still not
-// parseable as a URL is cut at its first `?` or `#` for the same reason.
-function redactedRemote(value: string): string {
-  const trimmed = value.trim();
-  try {
-    const parsed = new URL(trimmed);
-    parsed.username = '';
-    parsed.password = '';
-    parsed.search = '';
-    parsed.hash = '';
-    return parsed.href;
-  } catch {
-    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1').split(/[?#]/)[0]!;
-  }
-}
+// A project's old code directory's address and the redacted form the audit carries live in
+// `service/migrate-source-remote.ts`.
 
 const V58_ROLE_TEXT = {
   "zh-CN": {
@@ -3319,6 +3289,9 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   68: (conn) => { applyV69Migration(conn, nowIso()); },
   // To 70: v1.4.0 Wave B4 unified single-agent placement, in `service/migrate-v70.ts`.
   69: (conn) => { applyV70Migration(conn, nowIso()); },
+  // To 71: v1.4.0 Wave B5 stable remote-instance identity for elastic pools, in
+  // `service/migrate-v71.ts`.
+  70: (conn) => { applyV71Migration(conn, nowIso()); },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3511,6 +3484,9 @@ LEDGER_TABLES[69] = [...LEDGER_TABLES[68]!, ...V69_NEW_TABLES];
 // v70 adds four placement columns to `project` and no table: the same ledger is whole with the
 // same list.
 LEDGER_TABLES[70] = LEDGER_TABLES[69]!;
+
+// v71 adds two `machine` columns and no table: again the same list.
+LEDGER_TABLES[71] = [...LEDGER_TABLES[70]!, ...V71_NEW_TABLES];
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.

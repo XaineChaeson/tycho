@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { homePathOf } from './home-paths.ts';
 import { LOOPBACK, WILDCARD } from './settings.ts';
 
+const MAX_PORT = 65_535;
+
 // The same rule on every system, and the one place it is written: TYCHO_DATA is the one
 // thing set outside the console. Always absolute, a relative TYCHO_DATA resolved where the
 // caller stands: a service manager starts the service somewhere else, where the same
@@ -13,6 +15,19 @@ import { LOOPBACK, WILDCARD } from './settings.ts';
 export const dataDirOf = (env: NodeJS.ProcessEnv, home: string): string => resolve(homePathOf(env, home, 'TYCHO_DATA'));
 
 export const dataDirFromEnv = (): string => dataDirOf(process.env, homedir());
+
+// The port this start was asked for from outside (`TYCHO_PORT`), or undefined. Zero means "let the
+// system pick a free one": only the process that binds can know a port is free, so a starter that
+// needs any port asks for 0 and reads the one taken from service.json.
+export function portFromEnv(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const given = env.TYCHO_PORT;
+  if (!given) return undefined;
+  const port = Number(given);
+  if (!Number.isInteger(port) || port < 0 || port > MAX_PORT) {
+    throw new Error(`TYCHO_PORT 应为 0 到 ${MAX_PORT} 的整数（0 表示这一次由系统挑一个空闲端口）：${given}`);
+  }
+  return port;
+}
 
 // Makes the directory if it is not there.
 export function prepareDataDir(dataDir: string): string {

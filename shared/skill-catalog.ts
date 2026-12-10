@@ -30,6 +30,26 @@ export const directorySkillId = (slug: string): string => `dir-${slug}`;
 
 export const isDirectorySkillId = (id: string): boolean => id.startsWith('dir-');
 
+// The same registry without one machine's name in any binding: a registration that goes takes its
+// own bindings with it, so a machine of the same name joining later is not silently handed them.
+// `null` when nothing named it, so a caller writes only when there is something to write.
+export function dropMachineBinding(registry: SkillRegistryMap, machineId: string): SkillRegistryMap | null {
+  let changed = false;
+  const next: SkillRegistryMap = {};
+  for (const [slug, binding] of Object.entries(registry)) {
+    if (binding.machine_ids === null || !binding.machine_ids.includes(machineId)) {
+      next[slug] = binding;
+      continue;
+    }
+    changed = true;
+    const remaining = binding.machine_ids.filter((each) => each !== machineId);
+    next[slug] = remaining.length > 0
+      ? { ...binding, machine_ids: remaining }
+      : { ...binding, enabled: false, machine_ids: null };
+  }
+  return changed ? next : null;
+}
+
 // One standard <slug>/SKILL.md discovered under Tycho's native skills/ directory.
 export interface DirectorySkill {
   slug: string;

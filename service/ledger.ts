@@ -7,7 +7,8 @@ import { createProjectOrganization, projectCategoryOf } from './project-organiza
 import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
 import { createInboxReview } from './inbox-review.ts';
 import { createInboxAudit } from './inbox-incidents.ts';
-import { MACHINE_EXTERNAL_RETAINED_ACTION, MACHINE_EXTERNAL_SUPERSEDED_ACTION, readRetainedMachines, readSupersededMachines, type MachineRetainedFact, type MachineSupersededFact } from './machine-endings.ts';
+import { MACHINE_EXTERNAL_RETAINED_ACTION, readRetainedMachines, readSupersededMachines, type MachineRetainedFact, type MachineSupersededFact } from './machine-endings.ts';
+import { createPoolLifecycleStore } from './pool-lifecycle-store.ts';
 export { machineEnds, materialEnd } from './machine-endings.ts';
 export type { MachineRetainedFact, MachineSupersededFact } from './machine-endings.ts';
 
@@ -26,7 +27,7 @@ import { codeCheckAdopted, type CodeCheck } from '../shared/historical-run.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { createNodePools, poolAllowedForProject, verifyPoolTokenHash } from './node-pools.ts';
-import { DEFAULT_IDLE_PARK_MS } from '../shared/compute-provider.ts';
+import { DEFAULT_IDLE_PARK_MS, isRemoteInstanceState } from '../shared/compute-provider.ts';
 import {
   createComputePool,
   type ComputePool,
@@ -92,7 +93,7 @@ import {
   type WikiConsolidationTestHooks,
 } from './wiki-consolidation.ts';
 import type { LedgerDistiller } from './ledger-consolidation-store.ts';
-import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
+import { SKILL_REGISTRY_SETTING_KEY, TASK_TIMEOUTS_SETTING_KEY, dropMachineBinding, type DirectorySkill, type SkillDirectoryScan, type SkillRegistryBinding, type SkillRegistryMap } from '../shared/skill-catalog.ts';
 import { applicableDirectorySkills, isUnsafeSlug, parseSkillRegistry, scanSkillDirectory, validateSkillBinding } from './skill-catalog.ts';
 import { DISPATCH_SLOTS_SETTING_KEY, effectiveRouteOfLogin, matchDispatchSlot, normalizeDispatchSlotsConfig, normalizeRouteKey, normalizeTierSlots, parseDispatchSlots, parseExecutorSlotKey, parseProjectDispatchConfig, slotForLogin, type DispatchSlotsConfig, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, parseExecutorAutoUpdatePolicy, type ExecutorAutoUpdatePolicy } from '../shared/executor-updates.ts';
@@ -504,6 +505,7 @@ interface MachineRow {
   pool_id: string | null; labels_json: string | null; external_id: string | null;
   transport: string | null; bridge_host: string | null;
   external_isolation_trust_json: string | null;
+  last_remote_confirmed_at: string | null; last_remote_state: string | null;
   // From the quota the machine came in under (a join): what it is allowed to take.
   scope_project_id: string | null; scope_executors_json: string | null;
 }
@@ -564,6 +566,8 @@ function machineOf(row: MachineRow): MachineRecord {
     ...(row.transport !== null && isNodeTransport(row.transport) ? { transport: row.transport } : {}),
     ...(row.bridge_host === null ? {} : { bridgeHost: row.bridge_host }),
     ...(externalIsolationTrust === undefined ? {} : { externalIsolationTrust }),
+    ...(row.last_remote_confirmed_at === null ? {} : { lastRemoteConfirmedAt: row.last_remote_confirmed_at }),
+    ...(isRemoteInstanceState(row.last_remote_state) ? { lastRemoteState: row.last_remote_state } : {}),
     created_at: row.created_at, updated_at: row.updated_at,
   };
 }
@@ -1701,8 +1705,29 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     providerFor: computeProviderResolver.providerFor,
     describeProvider: computeProviderResolver.inspect,
     parkGuardFacts: computeGuardFacts,
+    reconcileInstances: ({ poolId, signal }) => poolLifecycle.reconcilePoolInstances({ poolId, ...(signal ? { signal } : {}) }),
     now: options.clock ?? Date.now,
     idleParkMs: options.computeIdleParkMs ?? DEFAULT_IDLE_PARK_MS,
+  });
+
+  // --- instance-level reconciliation and pool-history cleanup (v1.4.0 Wave B5) ---------------
+  //
+  // The engine asks the provider and the judgment table lives in `service/pool-lifecycle-reconcile.ts`;
+  // this side hands that module the reads and writes it needs, and keeps the SQL of the pool's own
+  // bookkeeping in `service/pool-lifecycle-store.ts`. `reconcilePool` runs it beside the
+  // open-operation pass, so one reconcile over a pool answers for both the operations this host
+  // issued and the instances the pool's machines name.
+  const poolLifecycle = createPoolLifecycleStore(db, {
+    write,
+    clock: options.clock ?? Date.now,
+    poolHistoryDays: () => tuned('retention.poolHistoryDays'),
+    currentMachine,
+    endRegistration,
+    forgetMachineInProjects,
+    pruneMachineSkillBindings,
+    unfinishedTasksOnMachine: (machineId) => nodePools.unfinishedTasksOnMachine(machineId),
+    providerFor: (poolId) => computeProviderResolver.providerFor(poolId),
+    supersededByUid: () => readSupersededMachines(db),
   });
 
   function describePoolProvider(poolId: string): PoolProviderDiagnostic {
@@ -2498,6 +2523,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     }
   }
+  // The skill bindings that name this machine: a registration that goes takes its own bindings
+  // with it (`shared/skill-catalog.ts` says what that means), so a machine of the same name joining
+  // later is not silently handed them.
+  function pruneMachineSkillBindings(machineId: string): void {
+    const dropped = dropMachineBinding(readSkillRegistry(), machineId);
+    if (dropped) writeSetting(SKILL_REGISTRY_SETTING_KEY, dropped);
+  }
+
   // The projects a login is allowed by, and what each would allow without it. Read for the
   // owner's confirmation and again to write, so the preview and the write cannot come to
   // different lists (docs/design/native-login.md §2).
@@ -4250,6 +4283,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   const api = {
+    // The pool lifecycle this ledger applies (v1.4.0 Wave B5): the registration a remote instance
+    // already has, what the provider last confirmed about each pool machine, the reconcile pass
+    // over them, and the cleanup of registrations whose history has run out
+    // (`service/pool-lifecycle-store.ts`).
+    ...poolLifecycle,
     runReport,
     reportsOfRuns(runs: readonly Pick<RunRow, 'id' | 'task_id'>[]): Map<string, RunReport> {
       const result = new Map<string, RunReport>();
@@ -9459,6 +9497,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // Pool enrollment (docs/design/node-pools.md): atomically validates the pool's rotatable token,
     // enforces optional `max_nodes` (null = unlimited), supports idempotent claim-secret retries,
     // and registers the node into the pool with zero 6-digit approval storm.
+    //
+    // A pool node that names the remote instance it runs on (`external_id`) is one instance, so the
+    // same instance enrolling again renews the registration it already has instead of adding
+    // another row named after it (`worker@2`, `worker@3` … for one container that keeps restarting).
+    // The row keeps its readable name and gains a fresh `uid`, node identity and token: the older
+    // client's token dies with this write, so one instance never has two live clients. Rounds the
+    // row already carries stay readable — they ran on this instance.
     redeemPoolJoin(
       fields: {
         poolId: string;
@@ -9495,19 +9540,40 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!verifyPoolTokenHash(fields.poolToken, expectedHash)) {
           throw new InputError(`算力池 ${pool.id} 的接入凭据不对`);
         }
-        if (pool.maxNodes !== null && nodePools.activePoolNodeCount(pool.id) >= pool.maxNodes) {
+        // Whether this enrollment is the same remote instance coming back, and so renews the one
+        // registration that already names it instead of adding a second row for it. A machine with
+        // no `external_id` claims no instance: every enrollment of it is a registration of its own.
+        const externalId = normalizeExternalId(fields.externalId);
+        const held = externalId === null ? undefined : poolLifecycle.registrationOfInstance(pool.id, externalId);
+        const renewing = held !== undefined && held.id === fields.machineId;
+        if (pool.maxNodes !== null && nodePools.activePoolNodeCount(pool.id) >= pool.maxNodes && !renewing) {
           throw new InputError(`算力池 ${pool.id} 已达在线节点上限（${pool.maxNodes} 台）`);
         }
-        const same = db.get<{ id: string }>('SELECT id FROM machine WHERE node_id = ?', fields.facts.node_id);
-        if (same) throw new InputError(`这台机器已经加入过了（${same.id}）：在控制台删掉它，或者用它原来的身份重新连回来`);
-        if (currentMachine(fields.machineId)) throw new InputError(`机器 ${fields.machineId} 已经有一台了：换一个名字再加入`);
         const at = nowIso();
         const host = fields.facts.hostname || fields.facts.name;
         const uid = ulid();
         const labels = normalizeLabels(fields.labels ?? []);
-        const externalId = normalizeExternalId(fields.externalId);
         const transport: NodeTransport = fields.transport ?? 'direct';
         const bridgeHost = fields.bridgeHost?.trim() ? fields.bridgeHost.trim().slice(0, 120) : null;
+
+        // The same remote instance enrolling again renews the registration that already names it
+        // (`service/pool-lifecycle-store.ts` owns both endings of that rule, and the machine that
+        // is being folded first).
+        if (renewing) {
+          poolLifecycle.renewRegistration({
+            poolId: pool.id, externalId, machineId: fields.machineId, host, uid,
+            nodeId: fields.facts.node_id, tokenHash: fields.tokenHash, platform: fields.facts.platform,
+            ephemeral: fields.ephemeral, labels, transport, bridgeHost, at,
+          }, ctx);
+          return currentMachine(fields.machineId)!;
+        }
+
+        const same = db.get<{ id: string }>('SELECT id FROM machine WHERE node_id = ?', fields.facts.node_id);
+        if (same) throw new InputError(`这台机器已经加入过了（${same.id}）：在控制台删掉它，或者用它原来的身份重新连回来`);
+        if (currentMachine(fields.machineId)) throw new InputError(`机器 ${fields.machineId} 已经有一台了：换一个名字再加入`);
+        if (externalId !== null) {
+          poolLifecycle.foldOtherRegistrationsOfInstance({ poolId: pool.id, externalId, machineId: fields.machineId, at }, ctx);
+        }
         db.run(
           `INSERT INTO machine (id, uid, created_at, updated_at, host, note, node_id, token_hash, platform, joined_at, last_seen_at, source, ephemeral, invite_id, claim_hash, pool_id, labels_json, external_id, transport, bridge_host)
            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)`,
@@ -9539,34 +9605,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(externalId ? { external_id: externalId } : {}),
           transport,
         });
-        // The same external instance coming back: the registrations it left behind are this one
-        // enrolling anew, not siblings still worth a look. They are recorded as superseded, in
-        // this same transaction, so the machines page can fold them without either calling a
-        // ghost live or confusing it with one that was destroyed or deliberately kept. Only rows
-        // that already left and have no round still running are touched: one with an active round
-        // is not a ghost, and folding it would hide that round's output. Non-pool machines have no
-        // pool_id and can never match, so their safety rules are untouched.
-        if (externalId !== null) {
-          const stale = db.all<{ id: string; uid: string }>(
-            `SELECT machine.id, machine.uid FROM machine
-             WHERE machine.pool_id = ? AND machine.external_id = ? AND machine.left_at IS NOT NULL
-               AND machine.id != ?
-               AND NOT EXISTS (SELECT 1 FROM run WHERE run.machine_id = machine.id AND run.state != 'ended')`,
-            pool.id,
-            externalId,
-            fields.machineId,
-          );
-          const already = readSupersededMachines(db);
-          for (const row of stale) {
-            if (already.has(row.uid)) continue;
-            writeChange(db, MACHINE_EXTERNAL_SUPERSEDED_ACTION, ctx, {}, {
-              machine_id: row.id,
-              machine_uid: row.uid,
-              at,
-              by: fields.machineId,
-            });
-          }
-        }
         return currentMachine(fields.machineId)!;
       });
     },
@@ -9712,25 +9750,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         if (!machine) throw new InputError('机器不存在：' + id);
         const active = db.get<{ n: number }>("SELECT count(*) AS n FROM run WHERE machine_id = ? AND state != 'ended'", id)!.n;
         if (active && !options.confirmed) throw new ConfirmationRequired('机器 ' + id + ' 上还有 ' + active + ' 个没结束的执行。删掉后按“机器被移除”判定为不在。确认要删就再点一次', { active_runs: active });
-        const pruneMachineBindings = (machineId: string): void => {
-          const registry = readSkillRegistry();
-          let registryChanged = false;
-          const nextRegistry: SkillRegistryMap = {};
-          for (const [slug, binding] of Object.entries(registry)) {
-            if (binding.machine_ids !== null && binding.machine_ids.includes(machineId)) {
-              registryChanged = true;
-              const remaining = binding.machine_ids.filter((each) => each !== machineId);
-              nextRegistry[slug] = remaining.length > 0
-                ? { ...binding, machine_ids: remaining }
-                : { ...binding, enabled: false, machine_ids: null };
-            } else {
-              nextRegistry[slug] = binding;
-            }
-          }
-          if (registryChanged) writeSetting(SKILL_REGISTRY_SETTING_KEY, nextRegistry);
-        };
         if (machine.ephemeral && machine.leftAt === undefined) {
-          pruneMachineBindings(id);
+          pruneMachineSkillBindings(id);
           endRegistration(machine, 'revoked', ctx, { active_runs: active });
           return;
         }
@@ -9746,7 +9767,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         db.run('DELETE FROM machine_login WHERE machine_id = ?', id);
         // A refusal was about this registration; the machine joined again is another one.
         db.run('DELETE FROM machine_login_refusal WHERE machine_uid = ?', uid);
-        pruneMachineBindings(id);
+        pruneMachineSkillBindings(id);
         writeChange(db, 'machine.delete', ctx, {}, { machine_id: id, machine: machineConfig(machine), active_runs: active });
       });
     },

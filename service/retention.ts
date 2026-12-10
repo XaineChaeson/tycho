@@ -36,7 +36,7 @@
 import type { Ledger } from './ledger.ts';
 
 export interface RetentionOptions {
-  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine'>
+  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine' | 'dropPoolMachineHistory'>
     & Partial<Pick<Ledger, 'listActiveRunsMeta'>>;
   // What this host knows of the machines: whether a client is here now, and whether it said
   // it can drop a Task's code copy (service/nodes.ts).
@@ -75,6 +75,14 @@ export function createRetention(options: RetentionOptions): Retention {
     const marked = ledger.dropDueReleases(at);
     if (marked.length > 0) options.log(`保留期到了：账本记下清理 ${marked.length} 份主机上的登记产物`);
     options.sweep();
+  }
+
+  // The registrations of pool nodes that ended long ago (node-pools.md §7): the ledger holds the
+  // period in force and the four guards, and this pass only asks it to run. It runs in the
+  // ledger's own transaction, so a pass that is cut short leaves the rows it did not reach.
+  function dropPoolHistory(at: Date): void {
+    const removed = ledger.dropPoolMachineHistory(at);
+    if (removed.length > 0) options.log(`历史算力池节点：账本清掉了 ${removed.length} 条已经结束很久的登记行`);
   }
 
   // One code copy / managed thread worktree set per (Task, machine): every due round of a Task
@@ -134,6 +142,12 @@ export function createRetention(options: RetentionOptions): Retention {
       dropHostCopies(at);
     } catch (err) {
       options.log(`按保留期清理主机上的产物这一遍没有做完：${(err as Error).message}`);
+    }
+    if (blocked()) return;
+    try {
+      dropPoolHistory(at);
+    } catch (err) {
+      options.log(`按保留期清理历史算力池节点这一遍没有做完：${(err as Error).message}`);
     }
     if (blocked()) return;
     try {

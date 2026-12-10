@@ -26,6 +26,18 @@ export const wecomSecretFile = (dataDir: string): string => join(dataDir, 'secre
 export const githubSecretFile = (dataDir: string): string => join(dataDir, 'secrets', 'github');
 export const passphraseSecretFile = (dataDir: string): string => join(dataDir, 'secrets', 'passphrase');
 
+// A compute pool's provider credential, named by the pool binding's `secretRef` (v1.4.0 Wave B5):
+// one file per name under `<data>/secrets/pools`. The name is validated as a bare file name, so a
+// `secretRef` can never walk out of that directory, and a pool that names none reads nothing.
+const poolSecretDir = (dataDir: string): string => join(dataDir, 'secrets', 'pools');
+
+export function poolSecretFile(dataDir: string, ref: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(ref)) {
+    throw new InputError('算力池凭据引用只能是字母、数字、点、下划线和连字符');
+  }
+  return join(poolSecretDir(dataDir), ref);
+}
+
 // Windows keeps no mode bits: access is the file's ACL, inherited from wherever the data
 // directory was put. So inheritance is cut and the one entry left is this user's.
 function restrictToUser(path: string, descendants = false): void {

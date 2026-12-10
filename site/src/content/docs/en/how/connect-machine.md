@@ -21,7 +21,7 @@ Choose the machine and open its executor row to sign in locally, or select a man
 
 ## Park or wake a pool
 
-In **Accounts & Nodes → Compute Pools**, inspect active or retiring instances, pending operations and the redacted provider binding; retained, superseded, and destroyed historical instances stay collapsed under **Historical instances (N)** at the bottom of each pool. If a state is unknown, reconcile it first. Parking requires idle work, cleared dependencies and outputs, and no imminent scheduled need. An idle compatible node can stay quiet. Retiring a node and confirming an external instance was destroyed are separate records.
+In **Accounts & Nodes → Compute Pools**, inspect active or retiring instances, pending operations and the redacted provider binding; retained, superseded, and destroyed historical instances stay collapsed under **Historical instances (N)** at the bottom of each pool. One remote instance (`--external-id`) has one live registration, so a container that restarts keeps its readable name instead of piling up ghosts. Reconciling asks the provider about every instance of the pool and shows what it last confirmed; an instance is recorded as destroyed only when the provider says it is gone and nothing on that node is still open — a provider that cannot be reached or does not answer is left as unknown, never as destroyed. If a state is unknown, reconcile it first. Parking requires idle work, cleared dependencies and outputs, and no imminent scheduled need. An idle compatible node can stay quiet. Retiring a node and confirming an external instance was destroyed are separate records.
 
 [How dispatch chooses](/tycho/en/explain/dispatch/) · [Read a stalled run](/tycho/en/how/diagnose/)
 

@@ -757,14 +757,19 @@ test('Host crash during sleep, HTTP wake after inventory, replay and dispatcher 
 
   provider.statusOutcome = { state: 'unknown', observedAt: iso(Date.now()) };
   const second = await host.start({ computeProviders: registry });
-  assert.deepEqual(provider.statusCalls, [resourceUid]);
+  // The unresolved operation is read once, and the machine that names this very instance is read
+  // once too: instance-level reconciliation asks about the pool's machines (Wave B5). The two are
+  // told apart by counting the reads of the operation's own resource.
+  const opReads = (): number => provider.statusCalls.filter((uid) => uid === resourceUid).length;
+  assert.deepEqual(provider.statusCalls, [resourceUid, resourceUid]);
+  assert.equal(opReads(), 2);
   assert.deepEqual(provider.calls.map(op => op.action), ['sleep']);
   assert.equal(second.computePool.getOperation('sleep')!.state, 'unknown');
   const client = await signIn(second);
   const probe = deferred();
   const finishProbe = deferred();
   provider.onStatus = async () => {
-    if (provider.statusCalls.length === 2) {
+    if (opReads() === 3) {
       probe.release();
       await finishProbe.promise;
     }
@@ -780,7 +785,7 @@ test('Host crash during sleep, HTTP wake after inventory, replay and dispatcher 
     const handle = await response.json() as { operation: { state: string }; instance: { revision: number } };
     assert.equal(handle.operation.state, 'confirmed');
     assert.equal(handle.instance.revision, 3);
-    assert.deepEqual(provider.statusCalls, [resourceUid, resourceUid, resourceUid]);
+    assert.deepEqual(provider.statusCalls, [resourceUid, resourceUid, resourceUid, resourceUid]);
   } finally {
     // A later failure from an older probe cannot undo the newer confirmed observation.
     provider.statusOutcome = new Error('old status read failed');
