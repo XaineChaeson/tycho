@@ -288,7 +288,7 @@ export function ComputeAccountsTab({
               className="compute-account-table"
             >
               <table
-                className="w-full table-fixed border-collapse text-left text-xs"
+                className="w-full border-collapse text-left text-xs"
                 onKeyDown={event => {
                   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
                   const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('th[scope="row"] button'));
@@ -299,7 +299,7 @@ export function ComputeAccountsTab({
                   buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();
                 }}
               >
-                <colgroup>{[24, 13, 13, 13, 12, 11, 10, 4].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
+                <colgroup>{[22, 12, 13, 13, 12, 13, 11, 4].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
                 <thead className="sticky top-0 bg-[var(--surface-subtle)]">
                   <tr className="border-b border-[var(--border-section)]">
                     <th scope="col" className="text-left">{t('v1b3.compute.colAccount')}</th>
@@ -344,7 +344,7 @@ export function ComputeAccountsTab({
                           data-account-key={acc.key}
                           className="hover:bg-[var(--bg-hover)]"
                         >
-                          <th scope="row" className="font-normal">
+                          <th scope="row" data-cell="account" className="font-normal">
                             <div className="flex flex-col gap-0.5">
                               <div className="flex items-center gap-2">
                                 <button type="button" className="cursor-pointer text-left font-medium text-[var(--fg-primary)] hover:underline" onClick={event => openDetail(acc.key, event.currentTarget)}>
@@ -368,7 +368,7 @@ export function ComputeAccountsTab({
                             </div>
                           </th>
 
-                          <td className="text-[var(--fg-secondary)]">
+                          <td data-cell="scope" data-label={t('v1b3.compute.colScope')} className="text-[var(--fg-secondary)]">
                             <div className="flex flex-col gap-0.5">
                               <span>{scopeText(acc)}</span>
                               {acc.route ? (
@@ -388,21 +388,21 @@ export function ComputeAccountsTab({
                           </td>
 
                           {unlimited ? (
-                            <td colSpan={2}>
+                            <td colSpan={2} data-cell="quota-unlimited">
                               <QuotaCell figure={null} unlimited={unlimited} t={t} />
                             </td>
                           ) : (
                             <>
-                              <td data-label="5h">
+                              <td data-cell="quota-5h" data-label="5h">
                                 <QuotaCell figure={win5h} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                               </td>
-                              <td data-label="7d">
+                              <td data-cell="quota-7d" data-label="7d">
                                 <QuotaCell figure={win7d} knownAbsent={acc.usage.length > 0 && !readInfo?.failure} unlimited={null} t={t} />
                               </td>
                             </>
                           )}
 
-                          <td data-label={t('v1b3.compute.colSlots')}>
+                          <td data-cell="slots" data-label={t('v1b3.compute.colSlots')}>
                             <Link
                               to="/compute?tab=slots"
                               data-slot-capsule={acc.key}
@@ -417,7 +417,7 @@ export function ComputeAccountsTab({
                             </Link>
                           </td>
 
-                          <td data-label={copy('compute.workspace.limit')}>
+                          <td data-cell="limit" data-label={copy('compute.workspace.limit')}>
                             {isMultiMember ? (
                               <button
                                 type="button"
@@ -426,7 +426,7 @@ export function ComputeAccountsTab({
                                 aria-label={t('v1b3.compute.membersToggleAria', { name: humanizeDisplayPath(acc.name), count: members.length })}
                                 onClick={() => toggleMembers(acc.key)}
                                 className={cn(
-                                  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] border px-2 text-xs font-medium whitespace-nowrap transition-colors duration-[75ms]',
+                                  'compute-members-toggle inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-v1-xs)] border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors duration-[75ms]',
                                   isExpanded
                                     ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                     : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--fg-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]',
@@ -440,7 +440,7 @@ export function ComputeAccountsTab({
                             ) : null}
                           </td>
 
-                          <td data-label={t('v1b3.compute.colStatus')}>
+                          <td data-cell="status" data-label={t('v1b3.compute.colStatus')}>
                             <div className="flex flex-col items-start gap-1">
                               {offline ? (
                                 <span className="text-xs text-[var(--fg-secondary)]">
@@ -452,26 +452,26 @@ export function ComputeAccountsTab({
                                   ) : null}
                                 </span>
                               ) : is401 ? (
-                                <V1Badge tone="failed">
-                                  <AlertTriangle className="size-3" aria-hidden="true" />
+                                <V1Badge tone="failed" className="h-auto min-h-5 py-0.5 leading-normal">
+                                  <AlertTriangle className="size-3 flex-none" aria-hidden="true" />
                                   <span>{t('v1b3.compute.statusRelogin')}</span>
                                 </V1Badge>
                               ) : isMissingCred ? (
-                                <V1Badge tone="waiting">{t('v1b3.compute.statusMissingCred')}</V1Badge>
+                                <V1Badge tone="waiting" className="h-auto min-h-5 py-0.5 leading-normal">{t('v1b3.compute.statusMissingCred')}</V1Badge>
                               ) : retryTime ? (
-                                <V1Badge tone="waiting" className="tabular-nums" title={fullTime(retryTime)}>
+                                <V1Badge tone="waiting" className="h-auto min-h-5 py-0.5 leading-normal tabular-nums" title={fullTime(retryTime)}>
                                   {t('v1b3.compute.status429Window', { time: formatTime(retryTime) })}
                                 </V1Badge>
                               ) : readInfo?.limited ? (
-                                <V1Badge tone="neutral">
+                                <V1Badge tone="neutral" className="h-auto min-h-5 py-0.5 leading-normal">
                                   {t('v1b3.compute.status429NoWindow')}
                                 </V1Badge>
                               ) : acc.resting ? (
-                                <V1Badge tone="waiting">{acc.restUntil
+                                <V1Badge tone="waiting" className="h-auto min-h-5 py-0.5 leading-normal">{acc.restUntil
                                   ? t('acct.usage.restingUntil', { time: formatTime(acc.restUntil) })
                                   : t('acct.status.resting')}</V1Badge>
                               ) : (
-                                <V1Badge tone="success">{t('v1b3.compute.statusReady')}</V1Badge>
+                                <V1Badge tone="success" className="h-auto min-h-5 py-0.5 leading-normal">{t('v1b3.compute.statusReady')}</V1Badge>
                               )}
                               {readInfo?.failure ? (
                                 <span className="max-w-[220px] text-[11px] text-[var(--state-failed)] wrap-anywhere">
@@ -481,9 +481,9 @@ export function ComputeAccountsTab({
                             </div>
                           </td>
 
-                          <td className="text-right">
+                          <td data-cell="actions" className="text-right">
                             <div className="inline-flex items-center justify-end gap-1">
-                              <V1Button size="xs" variant="ghost" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={event => openDetail(acc.key, event.currentTarget)}>
+                              <V1Button size="xs" variant="ghost" className="compute-detail-trigger" aria-label={t('w3b.compute.details') + ' · ' + acc.name} onClick={event => openDetail(acc.key, event.currentTarget)}>
                                 <ChevronRight className="size-4" aria-hidden="true" />
                               </V1Button>
                             </div>

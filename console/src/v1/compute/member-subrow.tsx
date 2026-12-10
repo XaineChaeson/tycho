@@ -4,6 +4,7 @@ import { accountMembers, type ResolvedLogicalAccount } from '@/lib/logical-accou
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { humanizeDisplayPath } from '../primitives';
+import { useComputeCopy } from './copy';
 import { InlineCap } from './inline-policy';
 
 interface MemberDisplay {
@@ -22,6 +23,7 @@ export function AccountMembersSubRow({
   page: AccountsAndMachines;
 }) {
   const { t } = useI18n();
+  const copy = useComputeCopy();
   const rawMembers = accountMembers(account);
 
   const items: MemberDisplay[] = rawMembers.map((member) => {
@@ -80,7 +82,7 @@ export function AccountMembersSubRow({
           const Icon = member.kind === 'pool' ? Layers : member.kind === 'central' ? Cpu : Server;
           return (
             <div key={member.id} data-member-card={member.id} className="compute-member-card">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className="compute-member-identity">
                 <span
                   aria-hidden="true"
                   className={cn(
@@ -89,20 +91,23 @@ export function AccountMembersSubRow({
                   )}
                 />
                 <Icon className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div
                     data-member-name
                     title={displayName}
-                    className="truncate whitespace-nowrap text-xs font-medium text-[var(--fg-primary)]"
+                    className="truncate whitespace-nowrap text-xs leading-snug font-medium text-[var(--fg-primary)]"
                   >
                     {displayName}
                   </div>
-                  <div className="truncate whitespace-nowrap font-mono text-[10.5px] text-[var(--fg-tertiary)] tabular-nums">
+                  <div className="compute-member-meta truncate whitespace-nowrap font-mono text-[10.5px] leading-snug text-[var(--fg-tertiary)] tabular-nums">
                     {meta}
                   </div>
                 </div>
               </div>
-              <div className="flex-none">
+              <div className="compute-member-cap">
+                <span className="compute-member-cap-label" aria-hidden="true">
+                  {copy('compute.workspace.limit')}
+                </span>
                 <InlineCap member={member} page={page} />
               </div>
             </div>

@@ -32,8 +32,8 @@ export function QuotaCell({
 }) {
   if (unlimited) {
     return (
-      <V1Badge tone="success">
-        <InfinityIcon className="size-3" aria-hidden="true" />
+      <V1Badge tone="success" className="h-auto min-h-5 max-w-full whitespace-normal py-0.5 leading-normal">
+        <InfinityIcon className="size-3 flex-none" aria-hidden="true" />
         <span>
           {unlimited.spent
             ? t('v1b3.compute.quotaUnlimitedSpent', { spent: unlimited.spent })
@@ -52,10 +52,10 @@ export function QuotaCell({
   const rem = Math.max(0, Math.min(100, remainingPercent(figure.used)));
   const tone = quotaSeverityTone(rem);
   return (
-    <div className="flex flex-col gap-1" data-quota-meter data-quota-tone={tone} data-quota-remaining={rem}>
-      <div className="flex items-center gap-2">
+    <div className="flex min-w-0 flex-col gap-1" data-quota-meter data-quota-tone={tone} data-quota-remaining={rem}>
+      <div className="compute-quota-row flex min-w-0 items-center gap-2">
         <div
-          className="h-2 w-20 min-w-12 flex-none overflow-hidden rounded-full bg-[var(--surface-muted)] ring-1 ring-inset ring-[var(--border-subtle)]"
+          className="compute-quota-track h-2 overflow-hidden rounded-full bg-[var(--surface-muted)] ring-1 ring-inset ring-[var(--border-subtle)]"
           aria-hidden="true"
         >
           <div
