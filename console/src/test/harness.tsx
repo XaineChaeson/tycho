@@ -97,6 +97,7 @@ const IDLE: Record<string, () => unknown> = {
   'GET /api/projects/p1/conversation?meta_only=1': () => P1_CONVERSATION,
   'GET /api/messages?segment=s1&limit=50': () => ({ messages: [] }),
   'GET /api/node/joins': () => ({ joins: [] }),
+  'GET /api/action-cards': () => ({cards: []}),
   'GET /api/config-proposals': () => ({ proposals: [], agent_auto_apply: false }),
   'GET /api/messages/unassigned': () => ({ messages: [] }),
   'GET /api/state': () => IDLE_STATE,
@@ -127,6 +128,7 @@ export function serve(handler: Handler = () => undefined) {
       if (answer === undefined) {
         // A turn nothing is said about committed nothing.
         const idle = IDLE[`${call.method} ${path}`]
+          ?? (/^\/api\/(action-cards|config-proposals)\?/.test(path) ? IDLE[`${call.method} ${path.split('?')[0]}`] : undefined)
           ?? (call.method === 'GET' && TURN_CHANGES.test(path) ? () => ({ changes: [], tasks: [] }) : undefined)
           ?? (call.method === 'GET' && TRIGGERS.test(path) ? () => NO_TRIGGERS : undefined)
           ?? (call.method === 'GET' && LEADS.test(path) ? () => ({ leads: [] }) : undefined);

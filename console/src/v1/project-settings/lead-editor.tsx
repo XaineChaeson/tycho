@@ -4,40 +4,20 @@ import { post, put, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery } from '@/lib/queries';
-import type { Project, ProjectLead } from '@/lib/types';
+import type { Project, ProjectLead, Placement } from '@/lib/types';
 import { Inspector } from '../inspector';
-import { humanizeDisplayPath, isBareUlid } from '../primitives';
+import { PlacementFields, machineDisplayLabel, SelectField } from './placement-fields';
+export { machineDisplayLabel } from './placement-fields';
+import { humanizeDisplayPath } from '../primitives';
 
-export function machineDisplayLabel(machine: { id: string; host?: string | null; note?: string | null }): string {
-  const id = machine.id.trim();
-  if (id && !isBareUlid(id)) return humanizeDisplayPath(id);
-  const host = machine.host?.trim();
-  if (host && !isBareUlid(host)) return humanizeDisplayPath(host);
-  const note = machine.note?.trim();
-  if (note && !isBareUlid(note)) return humanizeDisplayPath(note);
-  return humanizeDisplayPath(id || host || note || '');
-}
-
-type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' |
+type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access' |
   'wiki_prefixes' | 'grants_override' | 'default_source_id' | 'default_machine_id' | 'default_pool_id' |
   'router_account' | 'router_tier' | 'dormant_after_days' | 'pinned'>;
-const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue',
+const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue', local_access:'readonly',
   wiki_prefixes:[], grants_override:null, default_source_id:null, default_machine_id:null, default_pool_id:null,
   router_account:null, router_tier:null, dormant_after_days:null, pinned:false };
 const inputClass = 'h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
 const textareaClass = 'w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-2 text-xs leading-5 text-[var(--fg-primary)]';
-type Choice = {id:string; name:string};
-function SelectField({label, value, options, onChange}: {label:string; value:string | null | undefined; options:Choice[]; onChange:(value:string)=>void}) {
-  const {t} = useI18n();
-  return <label className="grid gap-1.5 text-xs text-[var(--fg-secondary)]">
-    <span>{label}</span>
-    <select className={inputClass} value={value ?? ''} onChange={e=>onChange(e.target.value)}>
-      {value && !options.some(o=>o.id===value) && <option value={value}>{t('w3b.agent.unavailable')}</option>}
-      {options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
-    </select>
-  </label>;
-}
-
 export function LeadEditor({ agent, lead, onClose, onSaved }: {
   agent: Project; lead: ProjectLead | null; onClose:()=>void; onSaved:(result:ProjectLead)=>Promise<void>;
 }) {
@@ -50,7 +30,9 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const shown = {...base,...patch};
   const dirty = Object.keys(patch).length > 0;
-  function edit<K extends keyof Fields>(key:K, value:Fields[K]) {
+  function edit<K extends keyof Placement>(key: K, value: Placement[K]): void;
+  function edit<K extends keyof Fields>(key: K, value: Fields[K]): void;
+  function edit(key: keyof Fields, value: Fields[keyof Fields]) {
     setError(null);
     setPatch(prev=>{
       const next={...prev,[key]:value};
@@ -117,26 +99,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
       <details className="border-t border-[var(--border-subtle)] pt-3">
         <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
         <div className="grid gap-3.5 pt-3">
-          <SelectField label={t('proj.leads.fieldPlacement')} value={shown.placement_mode}
-            options={[{id:'host',name:t('proj.leads.fieldPlacementHost')},{id:'machine',name:t('proj.leads.fieldPlacementMachine')}]}
-            onChange={v=>edit('placement_mode',v as Fields['placement_mode'])}/>
-          {shown.placement_mode==='machine' && <>
-            <fieldset className="grid gap-1.5 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
-              <legend className="px-1 text-xs font-medium text-[var(--fg-primary)]">{t('proj.leads.fieldMachines')}</legend>
-              {machines.map(m=>{
-                const held=shown.placement_machines.find(id=>id===m.id || id===m.uid);
-                return <label key={m.uid} className="inline-flex cursor-pointer items-center gap-2 py-0.5 text-xs text-[var(--fg-primary)]">
-                  <input type="checkbox" className="accent-[var(--cta-bg)]" checked={Boolean(held)} onChange={e=>
-                    edit('placement_machines',e.target.checked ? [...shown.placement_machines,m.id] : shown.placement_machines.filter(id=>id!==held))}/>
-                  <span>{machineDisplayLabel(m)}</span>
-                  {held ? <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">#{shown.placement_machines.indexOf(held)+1}</span> : null}
-                </label>;
-              })}
-            </fieldset>
-            <SelectField label={t('proj.leads.fieldOfflinePolicy')} value={shown.offline_policy}
-              options={[{id:'queue',name:t('proj.leads.offlineQueue')},{id:'fallback_host',name:t('proj.leads.offlineFallback')}]}
-              onChange={v=>edit('offline_policy',v as Fields['offline_policy'])}/>
-          </>}
+          <PlacementFields shown={shown} machines={machines} edit={edit}/>
           <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
             <input type="checkbox" className="accent-[var(--cta-bg)]" checked={shown.grants_override!=null}
               onChange={e=>edit('grants_override',e.target.checked ? [...agent.grants ?? []] : null)}/>

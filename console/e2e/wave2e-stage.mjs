@@ -298,6 +298,10 @@ try {
     try {
       db.prepare("UPDATE task SET state = 'done' WHERE id = ?").run(doneTask.id);
       db.prepare("UPDATE task SET state = 'abandoned' WHERE id = ?").run(abandonedTask.id);
+      if (process.env.TYCHO_C1_STAGE === '1') {
+        const {seedConfigurationStage} = await import('./wave-c1-fixture.mjs');
+        seedConfigurationStage(ledger, db, primaryAgentId, proposals);
+      }
       // Mark all initial outbox notifications sent so Inbox badge stays clean.
       for (const row of db.prepare("SELECT id FROM outbox WHERE state = 'pending'").all()) {
         ledger.outbox.markSent(row.id);
@@ -309,10 +313,11 @@ try {
     ledger.close();
   }
 
+  if (process.env.TYCHO_C1_STAGE === '1') process.env.FAKE_CLAUDE_LOG = join(dataDir, 'fixture-router.log');
   const host = await startService({
     dataDir,
     port: 0,
-    claude: [process.execPath, '-e', 'process.exit(0)'],
+    claude: process.env.TYCHO_C1_STAGE === '1' ? [process.execPath, join(import.meta.dirname,'../../tests/fake-claude.mjs')] : [process.execPath, '-e', 'process.exit(0)'],
   });
   try {
     console.log(JSON.stringify({

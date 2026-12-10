@@ -573,3 +573,32 @@
     min-block-size: 2.5rem;
   }
 }
+
+.secure-card-form button[type="submit"] {
+  justify-self: start;
+  min-height: 40px;
+  padding: .4rem .85rem;
+  border-radius: var(--radius-v1-sm);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  cursor: pointer;
+}
+.secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }
+
+/* Native minimum font settings can enlarge glyphs independently of fixed utility line heights. */
+[data-slot="v1-settings-runtime"] :is(dt, dd, p, label, span, h3),
+[data-slot="placement-fields"],
+[data-slot="secure-action-card"] :is(p, label, button),
+[data-pool-id] :is(span, button) {
+  line-height: normal;
+}
+[data-slot="v1-agent-effective-runtime"] dt > span { height: auto; white-space: normal; }
+
+@media (pointer: coarse), (max-width: 640px) {
+  :is([data-slot="secure-action-card"], [data-slot="config-proposal-card"], [data-pool-id]) :is(button, summary),
+  [data-slot="v1-compute-pools"] button,
+  [data-slot="placement-fields"] :is(select, label:has(input)) {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}

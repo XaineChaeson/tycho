@@ -3,6 +3,7 @@ import type { Approval, ConfigProposalRecord, InboxIncident, OutboxFailure, Pend
 import { parseOutboxPayload, selectionParamKey, type InboxSelection } from './inbox-model';
 
 interface InboxSources {
+  actionCards?: import('@shared/config-parity.ts').ActionCardRecord[];
   approvals: Approval[];
   tasks: Task[];
   proposals: ConfigProposalRecord[];
@@ -50,6 +51,10 @@ export function projectInbox(data: InboxSources, marks: Marks, now: number) {
     }
   }
 
+  for (const card of data.actionCards ?? []) {
+    const active = card.status === 'open' || card.status === 'in_progress';
+    add({kind:'action_card', id:card.id, card}, active ? 'pending' : 'history', card.project_id, card.completed_at ?? card.created_at);
+  }
   for (const proposal of data.proposals) {
     add({ kind: 'proposal', id: proposal.id, proposal }, proposal.status === 'pending' ? 'pending' : 'history',
       proposal.project_id, proposal.decided_at ?? proposal.created_at);

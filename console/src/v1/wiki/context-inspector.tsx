@@ -4,7 +4,7 @@ import type { ProjectKnowledgeAccess } from '@shared/collaboration.ts';
 import { Cpu, GitBranch, Monitor } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { projectContextPreviewQuery } from '@/lib/queries';
+import { accountsQuery, projectContextPreviewQuery } from '@/lib/queries';
 import type { ProjectLeadBrief } from '@/lib/types';
 import { humanizeDisplayPath, V1Button } from '../primitives';
 import { ContextLayers } from './context-layers';
@@ -14,14 +14,18 @@ import { WikiContextBudgetBar } from './context-budget-bar';
 const selectClass = 'h-8 min-w-0 max-w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]';
 type Role = 'router' | 'lead' | 'worker';
 
-export function ContextInspector({ agentId, leads, vaults }: {
-  agentId: string; leads: readonly ProjectLeadBrief[]; vaults: ProjectKnowledgeAccess['wiki_vaults'];
+export function ContextInspector({ agentId, leads, vaults, routerMachines }: {
+  routerMachines?: readonly string[]; agentId: string; leads: readonly ProjectLeadBrief[]; vaults: ProjectKnowledgeAccess['wiki_vaults'];
 }) {
   const {t} = useI18n();
   const copy = useWikiCopy();
   const [role, setRole] = useState<Role>('router');
   const [chosenLead, setLead] = useState('');
   const [machine, setMachine] = useState('');
+  const [routerMachine, setRouterMachine] = useState('');
+  const machines = useQuery({...accountsQuery, enabled: role === 'router' && !!routerMachines});
+  const candidates = (routerMachines ?? []).map(ref => machines.data?.machines.find(m => m.uid === ref)?.id ?? ref);
+  const routerTarget = candidates.includes(routerMachine) ? routerMachine : '';
   const [executor, setExecutor] = useState('');
   const leadId = leads.find(l => l.id === chosenLead)?.id ?? leads[0]?.id;
   const roles: Role[] = ['router', ...(leadId ? ['lead' as const] : []), 'worker'];
@@ -29,7 +33,7 @@ export function ContextInspector({ agentId, leads, vaults }: {
   const labels: Record<Role,string> = {router: t('proj.collab.roleRouter'), lead:t('v1b3.wiki.budgetRoleLead'), worker:'Worker'};
   const query = useQuery({
     ...projectContextPreviewQuery(agentId, {role:effectiveRole, leadId:effectiveRole === 'lead' ? leadId : null,
-      machineId: effectiveRole === 'worker' ? machine : null, executor: effectiveRole === 'worker' ? executor : undefined}),
+      machineId: effectiveRole === 'worker' ? machine : effectiveRole === 'router' ? routerTarget : null, executor: effectiveRole === 'worker' ? executor : undefined}),
     placeholderData: keepPreviousData, retry:false,
   });
   const preview = query.isPlaceholderData ? undefined : query.data;
@@ -56,6 +60,11 @@ export function ContextInspector({ agentId, leads, vaults }: {
         {effectiveRole === 'lead' && <label className="flex min-w-0 items-center gap-2 text-xs">{labels.lead}
           <select className={selectClass} value={leadId} onChange={e => setLead(e.target.value)}>{leads.map(l =>
             <option key={l.id} value={l.id}>{humanizeDisplayPath(l.name)}</option>)}</select></label>}
+        {effectiveRole === 'router' && routerMachines && <label className="flex min-w-0 items-center gap-2 text-xs">{t('proj.collab.previewMachine')}
+          <select className={selectClass} value={routerTarget} onChange={e => setRouterMachine(e.target.value)}>
+            <option value="">{copy('inspector.auto')}</option>
+            {menu?.available_machines.filter(m => candidates.includes(m.id)).map(m => <option key={m.id} value={m.id}>{humanizeDisplayPath(m.label)}</option>)}
+          </select></label>}
         {effectiveRole === 'worker' && <>
           <label className="flex min-w-0 items-center gap-2 text-xs">{t('proj.collab.previewMachine')}
             <select className={selectClass} value={machine} onChange={e => {setMachine(e.target.value); setExecutor('');}}>

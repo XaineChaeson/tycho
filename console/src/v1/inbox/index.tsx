@@ -1,3 +1,6 @@
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { useActionCardCopy } from '@/components/action-card-copy';
+import { OneTimeSecretReveal, SecureActionCard } from '@/components/secure-action-card';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { OutboxFailure } from '@/lib/types';
@@ -40,13 +43,15 @@ function maxQueueWidthFor(workspaceWidth: number): number {
   return Math.max(560, Math.min(880, Math.round(workspaceWidth * 0.45)));
 }
 const tracks = ['pending', 'ai', 'history'] as const;
-const kinds = ['decision', 'delivery', 'outbox', 'proposal', 'join', 'device', 'incident'] as const;
+const kinds = ['decision', 'delivery', 'outbox', 'action_card', 'proposal', 'join', 'device', 'incident'] as const;
 const legacyKinds: Record<string, string> = { decisions: 'decision', delivery: 'delivery', outbox: 'outbox' };
 
 type Notice = { id: number; text: string; undo?: () => void | Promise<void>; expires: number };
 
 export default function V1InboxPage() {
   const { t } = useI18n();
+  const copy = useActionCardCopy();
+  const [secret, setSecret] = useState('');
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const includeHistory = params.get('filter') === 'history'
@@ -239,6 +244,7 @@ export default function V1InboxPage() {
   const detail = selected?.kind === 'decision' ? <InboxDecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
     : selected?.kind === 'delivery' ? <InboxDeliveryDetail key={selectedKey} task={selected.task} agentById={projects} historical={readOnly} />
     : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} onConfirmGroup={setConfirmation} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
+    : selected?.kind === 'action_card' ? <SecureActionCard onReveal={setSecret} key={selectedKey} card={selected.card} readOnly={readOnly}/>
     : selected?.kind === 'join' || selected?.kind === 'proposal' ? <InboxOperationDetail key={selectedKey} item={selected} historical={readOnly} onDecided={() => update('item', null)} />
     : selected?.kind === 'unassigned' ? <InboxUnassignedDetail key={selectedKey} message={selected.message}
       allUnassigned={rows.flatMap(i => i.kind === 'unassigned' ? [i.message] : [])} agents={inbox.projects.filter(p => !p.archived_at)}
@@ -357,6 +363,9 @@ export default function V1InboxPage() {
         </div>
       </DetailSurface>}
     </div>
+    {secret && <Dialog open onOpenChange={open => { if (!open) setSecret(''); }}>
+      <DialogContent title={copy('secretTitle')}><OneTimeSecretReveal secret={secret}/></DialogContent>
+    </Dialog>}
     {confirmation && <ConfirmOutboxGroup items={confirmation} onClose={() => setConfirmation(null)}
       onSuccess={() => { setConfirmation(null); setChecked(new Set()); }} />}
   </div>;

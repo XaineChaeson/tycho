@@ -5,6 +5,8 @@ description: "Choose a starting point by the result you need. These guides follo
 
 Choose a starting point by the result you need. These guides follow the v1.3.0 console and the same persistent agent from its first message to delivery.
 
+In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
+
 <span id="step-start"></span>
 
 ## Try it on your machine

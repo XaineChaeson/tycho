@@ -60,7 +60,7 @@ function stringifyJsonField(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value)) return value.map(stringifyJsonField).filter(Boolean).join(', ');
   try {
-    return cleanText(JSON.stringify(value));
+    return Object.entries(value).map(([key, entry]) => cleanText(key) + ' · ' + stringifyJsonField(entry)).join(', ');
   } catch {
     return cleanText(String(value));
   }
@@ -88,7 +88,7 @@ export function humanizeProposalSummary(summary: string): string {
   return cleanText(summary).replace(/项目「/g, '「'); // i18n-ignore
 }
 
-export function parseProposalDiff(proposal: Pick<ConfigProposalRecord, 'summary' | 'before_text' | 'after_text'>): ProposalDiffRow[] {
+export function parseProposalDiff(proposal: Pick<ConfigProposalRecord, 'summary' | 'before_text' | 'after_text' | 'diff'>): ProposalDiffRow[] {
   const beforeClean = cleanText(proposal.before_text);
   const afterClean = cleanText(proposal.after_text);
 
@@ -152,6 +152,10 @@ export function parseProposalDiff(proposal: Pick<ConfigProposalRecord, 'summary'
   }
 
   // 3. Structured JSON objects -> key-by-key diff (never raw JSON walls).
+  if (proposal.diff?.length) return proposal.diff.map((field, index) => ({
+    id: field.field + index, label: cleanText(field.label), before: cleanText(field.before_text ?? stringifyJsonField(field.before)),
+    after: cleanText(field.after_text ?? stringifyJsonField(field.after)), changed: JSON.stringify(field.before) !== JSON.stringify(field.after), mono: false,
+  }));
   const beforeJson = tryParseJsonObject(proposal.before_text);
   const afterJson = tryParseJsonObject(proposal.after_text);
   if (beforeJson && afterJson) {

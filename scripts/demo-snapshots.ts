@@ -11,6 +11,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
 
   await snapshot('/api/tasks/ended?limit=50');
   for (const project of projects) {
+    await snapshot(`/api/config-proposals?project_id=${project}`);
     const prefix = `/api/projects/${project}`;
     const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
     for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
@@ -25,6 +26,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
       for (const segment of meta.segments) {
         const id = encodeURIComponent(segment.id);
         await snapshot(`${metaPath}&segment=${id}${scope}`);
+        await snapshot(`/api/action-cards?project_id=${project}&segment_id=${id}`);
         await snapshot(`/api/messages?segment=${id}&limit=50`);
       }
     }
@@ -157,6 +159,7 @@ export async function captureConsoleIndexes(seedMap: Record<string, unknown>, ap
     ['/api/pools/gpu-elastic/compute?include_park_eligibility=1', true],
     ['/api/node/joins', false],
     ['/api/config-proposals', false],
+    ['/api/action-cards', true],
     ['/api/executors/updates', false],
     ['/api/wiki', true],
     [`/api/wiki/vaults/${encodeURIComponent(vaultId)}/pages`, true],

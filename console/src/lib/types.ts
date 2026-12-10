@@ -807,22 +807,10 @@ export interface Setting {
   updated_by: string | null;
 }
 
-export interface ConfigProposalRecord {
-  id: string;
-  created_at: string;
-  scope: 'global' | 'project';
-  project_id: string | null;
-  project_name: string | null;
-  proposer: string;
-  reason: string;
-  status: 'pending' | 'applied' | 'auto_applied' | 'rejected' | 'reverted';
-  summary: string;
-  before_text: string;
-  after_text: string;
-  decided_at: string | null;
-  decided_by: string | null;
-  decision_note: string | null;
-}
+type WireProposal = import('@shared/config-parity.ts').ConfigProposalRecord;
+export type ConfigProposalRecord = Pick<WireProposal, 'id' | 'created_at' | 'scope' | 'project_id' | 'project_name' |
+  'proposer' | 'reason' | 'status' | 'summary' | 'before_text' | 'after_text' | 'decided_at' | 'decided_by' | 'decision_note'> &
+  Partial<Pick<WireProposal, 'risk_level' | 'diff' | 'rollback_mode' | 'segment_id' | 'lead_id' | 'message_id'>>;
 
 export interface ConfigProposalsPage {
   proposals: ConfigProposalRecord[];
@@ -1018,6 +1006,8 @@ export interface NodePool {
 export type ManagedRoute = 'available' | 'missing' | 'rejected' | 'not_installed' | 'unreported';
 
 export interface Machine {
+  last_remote_state?: import('@shared/compute-provider.ts').RemoteInstanceState | null;
+  last_remote_confirmed_at?: string | null;
   managed_routes?: Record<string, ManagedRoute>;
   pool_version?: import('@shared/node-pools.ts').PoolVersionState;
   id: string;
@@ -1102,7 +1092,8 @@ export interface ProjectHome {
   target_service: string | null;
 }
 
-export interface EffectiveRuntime {
+export type Placement = Pick<ProjectLead, 'placement_mode' | 'placement_machines' | 'offline_policy' | 'local_access'>;
+export interface EffectiveRuntime extends Partial<Placement> {
   account_id: string | null;
   account_name: string | null;
   executor: string | null;
@@ -1114,7 +1105,7 @@ export interface EffectiveRuntime {
   tool_count: number;
 }
 
-export interface Project {
+export interface Project extends Partial<Placement> {
   home?: ProjectHome | null;
   id: string;
   name: string;

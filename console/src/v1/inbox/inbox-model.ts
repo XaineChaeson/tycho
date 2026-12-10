@@ -18,6 +18,7 @@ export type OperationSelection =
 export type InboxFilterKind = 'all' | 'decisions' | 'delivery' | 'outbox' | 'unassigned' | 'ai_unreviewed' | 'overridden' | 'history';
 
 export type InboxSelection =
+  | {kind: 'action_card'; id: string; card: import('@shared/config-parity.ts').ActionCardRecord}
   | OperationSelection
   | { kind: 'device'; id: string; device: NonNullable<Overview['pending_devices']>[number] }
   | { kind: 'incident'; id: string; incident: NonNullable<Overview['active_breakers']>[number] }
@@ -161,6 +162,6 @@ export function parseSelectionParam(raw: string | null): { kind: InboxItemKind; 
   const kind = raw.slice(0, colon) as InboxItemKind;
   const id = raw.slice(colon + 1);
   if (!id) return null;
-  if (kind !== 'decision' && kind !== 'delivery' && kind !== 'outbox' && kind !== 'unassigned' && kind !== 'join' && kind !== 'proposal' && kind !== 'device' && kind !== 'incident') return null;
+  if (kind !== 'decision' && kind !== 'delivery' && kind !== 'outbox' && kind !== 'unassigned' && kind !== 'join' && kind !== 'proposal' && kind !== 'action_card' && kind !== 'device' && kind !== 'incident') return null;
   return { kind, id };
 }

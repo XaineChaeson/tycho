@@ -6,8 +6,9 @@ import { ArrowUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { settingDestination } from '@/lib/setting-destination';
-import type { EffectiveRuntime, Project } from '@/lib/types';
+import type { EffectiveRuntime, Project, Machine, Placement } from '@/lib/types';
 import { humanizeDisplayPath, V1Badge } from '../primitives.tsx';
+import { PlacementFields, machineDisplayLabel } from './placement-fields';
 import { agentSettingsSectionTarget } from './settings-nav.tsx';
 
 const fieldSelectClass = 'min-h-[var(--hit)] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]';
@@ -26,6 +27,7 @@ function cwdFallbackKey(reason: EffectiveRuntime['cwd_fallback_reason']) {
 
 export function AgentRuntimeSection({
   agent,
+  placement, machines, onPlacementChange,
   shownRouter,
   routerAccounts,
   hasSlotOverride,
@@ -34,6 +36,9 @@ export function AgentRuntimeSection({
   onChangeRouter,
 }: {
   agent: Project;
+  placement: Placement;
+  machines: Machine[];
+  onPlacementChange: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
   shownRouter: { account: string | null; tier: string | null } | undefined;
   routerAccounts: readonly { id: string; name: string; executor: string }[];
   hasSlotOverride: boolean;
@@ -62,9 +67,12 @@ export function AgentRuntimeSection({
             {t('v1.agentSettings.runtimeEffectiveTitle')}
           </h3>
           {runtime ? (
+            <div className="flex flex-wrap gap-2">
+            {runtime.placement_mode && <V1Badge tone="neutral">{runtime.placement_mode === 'host' ? t('proj.leads.fieldPlacementHost') :
+              runtime.placement_machines?.map(ref => { const m = machines.find(m => m.id === ref || m.uid === ref); return m ? machineDisplayLabel(m) : humanizeDisplayPath(ref); }).join(' → ')}</V1Badge>}
             <V1Badge tone={runtime.source === 'project' ? 'running' : 'neutral'}>
               {t(sourceLabelKey(runtime.source))}
-            </V1Badge>
+            </V1Badge></div>
           ) : null}
         </div>
 
@@ -85,7 +93,7 @@ export function AgentRuntimeSection({
             </div>
 
             <div className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
-              <dt className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--fg-tertiary)]">
+              <dt className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--fg-tertiary)]">
                 <span>{t('v1.agentSettings.runtimeCwdLabel')}</span>
                 <V1Badge tone={runtime.cwd_mode === 'host_folder' ? 'success' : 'neutral'}>
                   {t(runtime.cwd_mode === 'host_folder' ? 'v1.agentSettings.runtimeCwdHostBadge' : 'v1.agentSettings.runtimeCwdEmptyBadge')}
@@ -118,6 +126,10 @@ export function AgentRuntimeSection({
           <p className="text-xs text-[var(--fg-secondary)]">{t('v1.agentSettings.runtimeUnavailable')}</p>
         )}
       </div>
+
+      <fieldset disabled={disabled} className="min-w-0 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
+        <PlacementFields shown={placement} machines={machines} edit={onPlacementChange}/>
+      </fieldset>
 
       {/* Card 2: Agent Router account & tier overrides */}
       <div

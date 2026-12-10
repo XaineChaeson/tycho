@@ -1,3 +1,4 @@
+import { Markdown } from './markdown';
 // Unified Config Proposal Diff Card (Before -> After structured diff) shared by
 // Inbox (`InboxOperationDetail`) and Compute Dispatch Slots (`slots-tab.tsx`).
 import { ArrowRight, Check, Clock, Globe, RotateCcw, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
@@ -11,6 +12,8 @@ import { ActionCardShell, ActionStatusPill, SettledSummaryCard, type ActionPillT
 import { humanizeProposalSummary, parseProposalDiff, type ProposalDiffRow } from './config-proposal-diff';
 
 const STATUS_KEY: Record<ConfigProposalRecord['status'], MessageKey> = {
+  direct_applied: 'set.proposals.statusApplied',
+  expired: 'set.proposals.statusExpired',
   pending: 'set.proposals.statusPending',
   applied: 'set.proposals.statusApplied',
   auto_applied: 'set.proposals.statusAutoApplied',
@@ -22,6 +25,7 @@ function statusToneOf(status: ConfigProposalRecord['status']): ActionPillTone {
   switch (status) {
     case 'pending':
       return 'accent';
+    case 'direct_applied':
     case 'applied':
     case 'auto_applied':
       return 'success';
@@ -125,8 +129,8 @@ export function ConfigProposalCard({
   const copy = useActionCardCopy();
 
   const isPending = !historical && proposal.status === 'pending';
-  const isSystemExpired = proposal.status === 'rejected' && proposal.decided_by === 'system';
-  const canRevert = Boolean(onRevert) && (proposal.status === 'applied' || proposal.status === 'auto_applied');
+  const isSystemExpired = proposal.status === 'expired' || proposal.status === 'rejected' && proposal.decided_by === 'system';
+  const canRevert = Boolean(onRevert) && proposal.rollback_mode !== 'none' && (proposal.status === 'direct_applied' || proposal.status === 'applied' || proposal.status === 'auto_applied');
   const title = humanizeProposalSummary(proposal.summary);
   const reason = humanizeDisplayPath(proposal.reason);
   const scopeName = proposal.scope === 'global'
@@ -140,7 +144,7 @@ export function ConfigProposalCard({
     if (canRevert) {
       return isGlobal ? copy('wave2e.card.scopeGlobalAppliedRevertNote') : copy('wave2e.card.scopeAgentAppliedRevertNote', { name: scopeName });
     }
-    if (proposal.status === 'applied' || proposal.status === 'auto_applied') {
+    if (proposal.status === 'direct_applied' || proposal.status === 'applied' || proposal.status === 'auto_applied') {
       return isGlobal ? copy('wave2e.card.scopeGlobalAppliedNote') : copy('wave2e.card.scopeAgentAppliedNote', { name: scopeName });
     }
     if (proposal.status === 'reverted') {
@@ -158,7 +162,7 @@ export function ConfigProposalCard({
       : null;
   const timestamp = proposal.decided_at ?? proposal.created_at;
   const rows = parseProposalDiff(proposal);
-  const statusLabel = isSystemExpired ? t('set.proposals.statusExpired') : t(STATUS_KEY[proposal.status]);
+  const statusLabel = proposal.status === 'direct_applied' ? copy('directApplied') : isSystemExpired ? t('set.proposals.statusExpired') : t(STATUS_KEY[proposal.status]);
   const effectiveState = isSystemExpired ? 'expired' : proposal.status;
   const statusPill = (
     <ActionStatusPill tone={statusToneOf(proposal.status)} icon={statusIconOf(proposal.status, isSystemExpired)}>
@@ -174,6 +178,7 @@ export function ConfigProposalCard({
           : <SlidersHorizontal className="size-3 flex-none" aria-hidden="true" />}
         <span>{scopeName}</span>
       </span>
+      {proposal.risk_level && <ActionStatusPill tone={proposal.risk_level === 'L2' ? 'waiting' : 'neutral'}>{proposal.risk_level}{proposal.risk_level === 'L2' && ' · ' + copy('highRisk')}</ActionStatusPill>}
       {timestamp ? (
         <time dateTime={timestamp} title={fullTime(timestamp)} className="font-mono text-[11px] tabular-nums">
           {formatTime(timestamp)}
@@ -185,9 +190,7 @@ export function ConfigProposalCard({
   const diffBody = (
     <>
       {reason ? (
-        <p className="text-[13px] leading-[1.6] text-[var(--fg-secondary)] text-pretty">
-          {reason}
-        </p>
+        <Markdown text={reason} className="text-[13px] leading-relaxed text-[var(--fg-secondary)]"/>
       ) : null}
       <ProposalDiffTable rows={rows} />
       {effectiveDecisionNote ? (
@@ -222,7 +225,7 @@ export function ConfigProposalCard({
         statusPill={statusPill}
         title={title}
         meta={meta}
-        summary={excerpt}
+        summary={proposal.diff?.length ? reason : excerpt}
         className={className}
       >
         {diffBody}
@@ -272,7 +275,7 @@ export function ConfigProposalCard({
         </div>
       </footer>
     )
-  ) : undefined;
+  ) : canRevert ? <footer className="action-card-footer"><V1Button disabled={busy} onClick={onRevert}>{t('set.proposals.revert')}</V1Button></footer> : undefined;
 
   return (
     <ActionCardShell

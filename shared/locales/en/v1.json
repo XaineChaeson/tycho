@@ -764,5 +764,18 @@
   "v1.sidebar.dropToUncategorized": "Drop here to ungroup",
   "v1.sidebar.announceMoved": "Moved “{name}” to new position",
   "v1.sidebar.announceGroupMoved": "Reordered group “{name}”",
-  "v1.sidebar.errGroupEmpty": "Enter a group name."
+  "v1.sidebar.errGroupEmpty": "Enter a group name.",
+  "v1.placement.moveUp": "Move up",
+  "v1.placement.access": "Local access",
+  "v1.placement.readonly": "Read-only orchestration (default)",
+  "v1.placement.controller": "Allow direct local operations",
+  "v1.placement.warning": "The agent can edit files and run commands on its execution machine. External requests stay read-only. Turns wait if the node lacks controller support.",
+  "v1.remote.check": "Check remote state",
+  "v1.remote.finished": "Check finished. Each instance shows its latest provider observation.",
+  "v1.remote.active": "Running remotely",
+  "v1.remote.parked": "Parked remotely",
+  "v1.remote.gone": "Gone remotely",
+  "v1.remote.unknown": "Remote state unknown",
+  "v1.remote.observed": "{count} instances checked",
+  "inbox.triage.action_card": "Secure action"
 }
