@@ -69,15 +69,24 @@
 
 /* Accounts full-width table and full-width member expansion sub-row. */
 .compute-account-table {
-  container-type: inline-size;
+  container: compute-accounts / inline-size;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-v1-md);
   background: var(--surface-primary);
   overflow-x: auto;
 }
 .compute-account-table :is(th, td) {
-  padding: 10px 12px;
+  padding: 10px 10px;
   vertical-align: middle;
+}
+.compute-quota-row {
+  width: 100%;
+  max-width: 8.5rem;
+}
+.compute-quota-track {
+  flex: 1 1 5rem;
+  min-width: 2.5rem;
+  max-width: 5rem;
 }
 .compute-account-table th[scope="col"] {
   height: var(--table-head-h);
@@ -112,19 +121,40 @@
 }
 .compute-members-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 10px;
 }
 .compute-member-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   min-width: 0;
   padding: 8px 10px;
   border-radius: var(--radius-v1-sm);
   border: 1px solid var(--border-subtle);
   background: var(--surface-primary);
+}
+.compute-member-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+.compute-member-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+.compute-member-cap-label {
+  display: none;
+  font-size: 0.7rem;
+  color: var(--fg-tertiary);
 }
 
 /* Compact slot summary capsule in the Accounts table (links to Dispatch Slots). */
@@ -257,7 +287,9 @@
   display: none;
 }
 
-@container (width < 48rem) {
+/* Below 64rem (~1024px container), switch from 8-column table to structured 3-column cards
+   so critical desktop widths (1060px/1100px with sidebar) never crowd or overlap controls. */
+@container compute-accounts (width < 64rem) {
   .compute-account-table table,
   .compute-account-table tbody {
     display: block;
@@ -269,24 +301,18 @@
   .compute-account-table tbody tr[data-account-key] {
     display: grid;
     height: auto;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2px 8px;
-    padding: 10px 8px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 16px;
+    padding: 10px 14px;
   }
-  .compute-account-table tbody tr.compute-members-subrow {
-    display: block;
-  }
+  .compute-account-table tbody tr.compute-members-subrow,
   .compute-account-table tbody tr.compute-members-subrow > td {
     display: block;
   }
   .compute-account-table tr[data-account-key] > :is(th, td) {
     min-width: 0;
-    padding: 4px 6px;
+    padding: 1px 0;
     text-align: start;
-  }
-  .compute-account-table tr[data-account-key] > th,
-  .compute-account-table tr[data-account-key] > td[colspan] {
-    grid-column: 1 / -1;
   }
   .compute-account-table tr[data-account-key] > td[data-label]::before {
     content: attr(data-label);
@@ -295,25 +321,130 @@
     color: var(--fg-tertiary);
     margin-bottom: 2px;
   }
-  .compute-account-table tr[data-account-key] > td:nth-child(2) {
-    grid-column: 1 / -1;
-  }
-  .compute-account-table tr[data-account-key] > th {
+  .compute-account-table tr[data-account-key] > th[data-cell="account"] {
     grid-row: 1;
     grid-column: 1 / -1;
-    padding-right: 2.5rem;
+    padding-right: 3.5rem;
   }
-  .compute-account-table tr[data-account-key] > td:last-child {
+  .compute-account-table tr[data-account-key] > td[data-cell="actions"] {
     grid-row: 1;
-    grid-column: 2;
+    grid-column: 3;
     justify-self: end;
     align-self: start;
   }
+  .compute-account-table tr[data-account-key] > td[data-cell="scope"] {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-5h"] {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-7d"] {
+    grid-row: 2;
+    grid-column: 3;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-unlimited"] {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    align-self: end;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="slots"] {
+    grid-row: 3;
+    grid-column: 1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="limit"] {
+    grid-row: 3;
+    grid-column: 2;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="status"] {
+    grid-row: 3;
+    grid-column: 3;
+  }
   .compute-members-panel {
-    padding: 10px 12px;
+    padding: 12px 14px;
+  }
+}
+
+/* Narrow/mobile cards (< 36rem / 576px): give slots, limit, and status dedicated full-width rows
+   and stack member card steppers below full-width host/pool names so large fonts never truncate. */
+@container compute-accounts (width < 36rem) {
+  .compute-account-table tbody tr[data-account-key] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 10px;
+    padding: 12px 10px;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="actions"] {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="scope"] {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="scope"]::before {
+    display: none;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-5h"] {
+    grid-row: 3;
+    grid-column: 1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-7d"] {
+    grid-row: 3;
+    grid-column: 2;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="quota-unlimited"] {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    align-self: start;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="slots"] {
+    grid-row: 4;
+    grid-column: 1 / -1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="limit"] {
+    grid-row: 5;
+    grid-column: 1 / -1;
+  }
+  .compute-account-table tr[data-account-key] > td[data-cell="status"] {
+    grid-row: 6;
+    grid-column: 1 / -1;
+  }
+  .compute-slot-capsule {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .compute-members-panel {
+    padding: 10px 10px 12px;
   }
   .compute-members-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .compute-member-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .compute-member-identity {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+  .compute-member-meta {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .compute-member-cap {
+    width: 100%;
+    margin-inline-start: 0;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .compute-member-cap-label {
+    display: inline;
   }
 }
 
@@ -332,12 +463,58 @@
   }
 }
 
-@media (pointer: coarse) {
+@media (max-width: 480px) {
   .compute-cap-step {
-    width: 34px;
-    height: 36px;
+    min-width: 40px;
+    min-height: 40px;
+    width: 40px;
+    height: 40px;
+    font-size: 0.95rem;
   }
   .compute-cap {
-    height: 36px;
+    min-width: 2.75rem;
+    min-height: 40px;
+    height: 40px;
+  }
+  .compute-slot-capsule {
+    min-height: 40px;
+    padding: 6px 14px;
+    font-size: 0.78rem;
+  }
+  .compute-members-toggle {
+    min-height: 40px;
+    padding-inline: 12px;
+  }
+  .compute-detail-trigger {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+@media (pointer: coarse) {
+  .compute-cap-step {
+    min-width: var(--hit, 44px);
+    min-height: var(--hit, 44px);
+    width: var(--hit, 44px);
+    height: var(--hit, 44px);
+    font-size: 1rem;
+  }
+  .compute-cap {
+    min-width: 3rem;
+    min-height: var(--hit, 44px);
+    height: var(--hit, 44px);
+  }
+  .compute-slot-capsule {
+    min-height: var(--hit-sm, 40px);
+    padding: 6px 14px;
+    font-size: 0.78rem;
+  }
+  .compute-members-toggle {
+    min-height: var(--hit-sm, 40px);
+    padding-inline: 12px;
+  }
+  .compute-detail-trigger {
+    min-width: var(--hit-sm, 40px);
+    min-height: var(--hit-sm, 40px);
   }
 }
