@@ -37,7 +37,7 @@ test('folder code source supports remote browsing, explicit immediate creation a
     grants: [], router: { account: null, tier: null },
   };
 
-  open('#/projects/p1/settings', (call: Call) => {
+  const { user } = open('#/projects/p1/settings', (call: Call) => {
     const url = new URL(call.path, 'http://localhost');
     if (url.pathname === '/api/projects') return { projects: [proj] };
     if (url.pathname === '/api/projects/p1') return { project: proj };
@@ -68,6 +68,7 @@ test('folder code source supports remote browsing, explicit immediate creation a
     return undefined;
   });
 
+  await user.click(await screen.findByRole('link', { name: /代码与机器/ }));
   const browseBtn = await screen.findByRole('button', { name: '浏览第 1 个来源的文件夹' });
   await waitFor(() => expect(browseBtn).toBeEnabled());
   fireEvent.click(browseBtn);

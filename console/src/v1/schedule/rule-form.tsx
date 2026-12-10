@@ -81,13 +81,14 @@ export function RuleForm({projectId, id, initial, data, busy, error, onSave, onC
 
   return (
   <form aria-label={id ? t('v1.timeline.drawerEdit') : t('schedule.create')}
-    className="grid min-w-0 gap-4 @min-[900px]/schedule:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @min-[900px]/schedule:gap-x-8 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full"
+    data-slot="v1-schedule-rule-form"
+    className="flex w-full min-w-0 max-w-[820px] flex-col gap-5 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full"
     onSubmit={(event) => {
       event.preventDefault();
       void onSave(draft);
     }}
   >
-    <div className="col-span-full border-b border-[var(--border-subtle)] pb-2">
+    <div className="border-b border-[var(--border-subtle)] pb-2">
       <h3 className="text-xs font-semibold text-[var(--fg-primary)]">
         {id ? t('v1.timeline.drawerEdit') : t('schedule.create')}
       </h3>
@@ -361,7 +362,7 @@ export function RuleForm({projectId, id, initial, data, busy, error, onSave, onC
         : <p>{t('w2.schedule.none')}</p>}
     </div>}
     </div>
-    <div className="col-span-full flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+    <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
       <V1Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>
         {t('common.cancel')}
       </V1Button>

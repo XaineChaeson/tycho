@@ -89,7 +89,7 @@ export function AccountMembers({ account, page, refresh }: {
       </section>;
     })}
     {account.pools.filter(p => p.pool_name.toLowerCase().includes(search.toLowerCase())).map(pool =>
-      <Link key={pool.id} className="underline" to={'/compute?pool=' + encodeURIComponent(pool.pool_id)}>{humanizeDisplayPath(pool.pool_name)} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
+      <Link key={pool.id} className="underline" to={'/compute?tab=pools&pool=' + encodeURIComponent(pool.pool_id)}>{humanizeDisplayPath(pool.pool_name)} · {pool.online_members}/{pool.member_count} {t('w3b.compute.online')}</Link>)}
     {accountMembers(account).filter(member => member.kind !== 'central').map(member => <label key={member.id} className="flex items-center justify-between gap-2">
       {humanizeDisplayPath(member.name)} · {t('w3b.compute.cap')}<InlineCap member={member} page={page} /></label>)}
     {error && <p role="alert">{error}</p>}

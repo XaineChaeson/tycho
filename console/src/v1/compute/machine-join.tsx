@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Check, X } from 'lucide-react';
+import { Check, Plus, X } from 'lucide-react';
 import { Link } from 'react-router';
 import { formatTime } from '@shared/time.ts';
 import { del, post } from '@/lib/api';
@@ -9,7 +9,7 @@ import { settingDestination } from '@/lib/setting-destination';
 import { nodeJoinsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { humanizeDisplayPath, V1Empty, V1Button, V1ConfirmDialog, V1SectionLabel } from '../primitives';
-import { PoolManagement } from './pool-management';
+import { isLiveMachine } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 export function MachineJoin({ accountsPage, actions, unverified }: {
@@ -34,20 +34,35 @@ export function MachineJoin({ accountsPage, actions, unverified }: {
     });
   }
 
+  const livePermanent = (accountsPage?.machines ?? []).filter(m => !m.pool_id && isLiveMachine(m));
+  const onlinePermanent = livePermanent.filter(m => m.node.connected).length;
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-3 py-4">
-        <V1Button size="sm" onClick={() => setJoining(v => !v)}>{t('w3b.compute.join')}</V1Button>
-        <PoolManagement refresh={refreshAll} />
-        {joining && <div className="w-full space-y-2 text-sm"><p>{t('w3b.compute.joinWait')}</p>
-          <code className="select-all">tycho node join --to {address}</code>
-          {localOnly && <p>{t('w2b.compute.joinLoopback')}{' '}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-secondary)] tabular-nums">
+          <strong className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.machinesTitle')}</strong>
+          <span data-machines-summary className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-primary)]">
+            {t('v1b3.compute.machinesCountSummary', { online: onlinePermanent, total: livePermanent.length })}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <V1Button size="sm" variant="primary" onClick={() => setJoining(v => !v)}>
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>{t('w3b.compute.join')}</span>
+          </V1Button>
+        </div>
+        {joining && <div className="w-full space-y-2 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 text-xs"><p className="text-[var(--fg-secondary)]">{t('w3b.compute.joinWait')}</p>
+          <code className="block rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2 font-mono text-xs text-[var(--fg-primary)] select-all">tycho node join --to {address}</code>
+          {localOnly && <p className="text-[var(--fg-secondary)]">{t('w2b.compute.joinLoopback')}{' '}
             <Link className="underline" to={settingDestination('http.publicUrl')}>{t('w2b.compute.joinAddress')}</Link>
           </p>}
-          {!joins.length && <V1Empty className="py-4" title={t('w3b.compute.admissions')} />}</div>}
+          {!joins.length && <V1Empty className="py-3" title={t('w3b.compute.admissions')} />}</div>}
         {accountsPage?.invites?.filter(invite => !invite.revoked_at && Date.parse(invite.expires_at) > Date.now()).map(invite =>
-          <div key={invite.id} className="flex flex-wrap gap-2 text-xs">{formatTime(invite.expires_at)} · {invite.machines.map(humanizeDisplayPath).join(', ')}
-            <V1Button size="xs" onClick={() => setRevokeInvite(invite.id)}>{t('w3b.compute.revokeInvite')}</V1Button></div>)}
+          <div key={invite.id} className="flex w-full flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--fg-secondary)]">
+            <span>{formatTime(invite.expires_at)} · {invite.machines.map(humanizeDisplayPath).join(', ')}</span>
+            <V1Button size="xs" onClick={() => setRevokeInvite(invite.id)}>{t('w3b.compute.revokeInvite')}</V1Button>
+          </div>)}
       </div>
       <V1ConfirmDialog open={Boolean(revokeInvite)} title={t('w3b.compute.revokeInvite')} description={formatTime(accountsPage?.invites.find(i => i.id === revokeInvite)?.expires_at ?? null)}
         confirmLabel={t('w3b.compute.revokeInvite')} destructive onClose={() => setRevokeInvite(null)} onConfirm={async () => {

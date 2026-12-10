@@ -1,17 +1,20 @@
 // Lint & Remote tab for Console v1 Wiki:
-// Remote sync/push health, two-step fork/failure recovery guidance, lint issues jumping directly to Docs,
-// and native `<dialog>` vault removal.
+// Single-column top-to-bottom rhythm: compact remote sync & health summary bar at top
+// (with one-click sync/push/patrol actions and remote binding), full-width lint issue list below,
+// and native `<dialog>` vault removal footer.
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   CloudUpload,
+  GitCommitHorizontal,
+  Link2,
   RefreshCw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { formatTime } from '@shared/time.ts';
 import { WIKI_FORK_CONFLICT_MARK, type WikiLintIssue, type WikiLintReport } from '@shared/wiki.ts';
 import { api, del, messageOf, patch, post } from '@/lib/api';
@@ -47,6 +50,7 @@ export function WikiPatrolPane({
   onRemoved: () => Promise<void>;
 }) {
   const { t } = useI18n();
+  const remoteInputId = useId();
   const [remoteDraft, setRemoteDraft] = useState(vault.remote_url ?? '');
   const [busyAction, setBusyAction] = useState<'sync' | 'push' | 'lint' | 'bind' | 'delete' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -160,26 +164,50 @@ export function WikiPatrolPane({
 
   return (
     <div data-slot="v1-wiki-patrol" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto grid w-full min-w-0 max-w-[var(--content-max)] items-start gap-6 px-4 py-6 shell:px-8 wide:grid-cols-2 wide:gap-x-10 [&>p]:col-span-full">
+      <div className="mx-auto flex w-full min-w-0 max-w-[var(--content-max)] flex-col gap-6 px-4 py-6 shell:px-8">
         {error ? (
-          <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+          <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
             {error}
           </p>
         ) : null}
         {notice ? (
-          <p role="status" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 font-mono text-xs text-[var(--state-success)]">
+          <p role="status" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-success-soft)] px-3 py-2 font-mono text-xs text-[var(--state-success)]">
             {notice}
           </p>
         ) : null}
 
-        {/* Section 1: Remote sync, push, and two-step recovery */}
-        <section className="flex flex-col gap-4 pb-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRemoteTitle')}</h2>
-              {!vault.remote_url ? <V1Badge tone="neutral">{t('v1b3.wiki.patrolLocalOnly')}</V1Badge> : null}
+        {/* Band 1: Compact two-strip sync & health summary bar */}
+        <section
+          data-slot="v1-wiki-patrol-summary"
+          className="flex min-w-0 flex-col rounded-[var(--radius-v1-md)] border border-[var(--border-section)] bg-[var(--surface-subtle)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRemoteTitle')}</h2>
+                {!vault.remote_url ? <V1Badge tone="neutral">{t('v1b3.wiki.patrolLocalOnly')}</V1Badge> : null}
+              </div>
+
+              <dl className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+                <div className="inline-flex items-center gap-1.5">
+                  <GitCommitHorizontal className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
+                  <dt className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolSyncedCommit')}</dt>
+                  <dd className="font-mono text-[var(--fg-primary)] tabular-nums">
+                    {vault.published_commit ? vault.published_commit.slice(0, 7) : '—'}
+                    {vault.last_synced_at ? ` · ${formatTime(vault.last_synced_at)}` : ''}
+                  </dd>
+                </div>
+                <div className="inline-flex items-center gap-1.5">
+                  <CloudUpload className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
+                  <dt className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolPushedCommit')}</dt>
+                  <dd className="font-mono text-[var(--fg-primary)] tabular-nums">
+                    {vault.last_pushed_commit ? vault.last_pushed_commit.slice(0, 7) : '—'}
+                  </dd>
+                </div>
+              </dl>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+
+            <div className="flex flex-wrap items-center gap-2">
               <V1Button size="sm" variant="primary" disabled={Boolean(busyAction)} onClick={() => void runSync()}>
                 <RefreshCw className="size-3.5" aria-hidden="true" />
                 <span>{t('v1b3.wiki.patrolSyncBtn')}</span>
@@ -197,45 +225,34 @@ export function WikiPatrolPane({
             </div>
           </div>
 
-          <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
-              <dt className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolSyncedCommit')}</dt>
-              <dd className="font-mono text-[var(--fg-primary)] tabular-nums">
-                {vault.published_commit ? vault.published_commit.slice(0, 7) : '—'}
-                {vault.last_synced_at ? ` · ${formatTime(vault.last_synced_at)}` : ''}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2">
-              <dt className="text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolPushedCommit')}</dt>
-              <dd className="font-mono text-[var(--fg-primary)] tabular-nums">
-                {vault.last_pushed_commit ? vault.last_pushed_commit.slice(0, 7) : '—'}
-              </dd>
-            </div>
-          </dl>
-
-          {/* Remote URL bind / rebind */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] px-4 py-2.5">
+            <label
+              htmlFor={remoteInputId}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)]"
+            >
+              <Link2 className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
+              <span>{t('know.wiki.remoteField')}</span>
+            </label>
             <input
+              id={remoteInputId}
               type="text"
               value={remoteDraft}
               onChange={(event) => setRemoteDraft(event.target.value)}
               placeholder="owner/repo"
-              aria-label={t('know.wiki.remoteField')}
               autoComplete="off"
               spellCheck={false}
-              className="h-8 min-w-[220px] flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--fg-primary)]"
+              className="min-h-[var(--hit)] min-w-[200px] max-w-md flex-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 font-mono text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]"
             />
             <V1Button size="sm" variant="secondary" disabled={Boolean(busyAction)} onClick={() => void handleBindRemote()}>
               {vault.remote_url ? t('know.wiki.remoteRebindBtn') : t('know.wiki.remoteBindBtn')}
             </V1Button>
           </div>
 
-          {/* Two-step recovery guidance on sync/push error or fork conflict */}
           {hasSyncOrPushIssue ? (
             <div
               role="status"
               data-slot="v1-wiki-recovery-guide"
-              className="flex flex-col gap-2 rounded-[var(--radius-v1-md)] border border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] p-4 text-xs text-[var(--state-waiting)]"
+              className="flex flex-col gap-2 border-t border-[var(--waiting-border)] bg-[var(--state-waiting-soft)] px-4 py-3.5 text-xs text-[var(--state-waiting)]"
             >
               <div className="flex items-center gap-2 font-semibold">
                 <AlertTriangle className="size-4 flex-none" aria-hidden="true" />
@@ -243,66 +260,94 @@ export function WikiPatrolPane({
               </div>
               {vault.sync_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{humanizeDisplayPath(vault.sync_error)}</p> : null}
               {vault.push_error ? <p className="font-mono text-[11.5px] wrap-anywhere">{humanizeDisplayPath(vault.push_error)}</p> : null}
-              {(vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) && <><p className="text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRecoveryDesc')}</p>
-              <ol className="flex list-decimal flex-col gap-1 pl-4 text-[var(--fg-primary)]">
-                <li>{t('v1b3.wiki.patrolRecoveryStep1')}</li>
-                <li>{t('v1b3.wiki.patrolRecoveryStep2')}</li>
-              </ol></>}
+              {(vault.sync_error ?? '').includes(WIKI_FORK_CONFLICT_MARK) ? (
+                <>
+                  <p className="text-[var(--fg-primary)]">{t('v1b3.wiki.patrolRecoveryDesc')}</p>
+                  <ol className="flex list-decimal flex-col gap-1 pl-4 text-[var(--fg-primary)]">
+                    <li>{t('v1b3.wiki.patrolRecoveryStep1')}</li>
+                    <li>{t('v1b3.wiki.patrolRecoveryStep2')}</li>
+                  </ol>
+                </>
+              ) : null}
             </div>
           ) : null}
         </section>
 
-        {/* Section 2: Lint report */}
-        <section className="flex min-w-0 flex-col gap-3">
-          <V1SectionLabel>{t('v1b3.wiki.patrolLintTitle')}</V1SectionLabel>
+        {/* Band 2: Full-width calm single-column lint report */}
+        <section data-slot="v1-wiki-patrol-issues" className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <V1SectionLabel>{t('v1b3.wiki.patrolLintTitle')}</V1SectionLabel>
+            {lint && lint.checked_pages > 0 && lint.issues.length > 0 ? (
+              <span className="text-xs text-[var(--fg-secondary)] tabular-nums">
+                {t('v1b3.wiki.patrolLintSummary', { checked: lint.checked_pages, count: lint.issues.length })}
+              </span>
+            ) : null}
+          </div>
+
           {lintQuery.isPending ? (
-            <p className="text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
-          ) : lintQuery.error ? <p role="alert">{humanizeDisplayPath(lintQuery.error.message)}</p> : lint ? (
-            lint.checked_pages === 0 ? <p role="status" className="text-xs text-[var(--fg-secondary)]">{t('w2.wiki.unchecked')}</p> : lint.issues.length === 0 ? (
-              <div className="flex items-center gap-2 text-xs text-[var(--state-success)]">
+            <p role="status" className="py-4 text-xs text-[var(--fg-tertiary)]">{t('common.loading')}</p>
+          ) : lintQuery.error ? (
+            <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
+              {humanizeDisplayPath(lintQuery.error.message)}
+            </p>
+          ) : lint ? (
+            lint.checked_pages === 0 ? (
+              <p role="status" className="border-y border-[var(--border-subtle)] py-6 text-xs text-[var(--fg-secondary)]">
+                {t('w2.wiki.unchecked')}
+              </p>
+            ) : lint.issues.length === 0 ? (
+              <div className="flex items-center gap-2 border-y border-[var(--border-subtle)] py-5 text-xs text-[var(--state-success)]">
                 <CheckCircle2 className="size-4 flex-none" aria-hidden="true" />
                 <span>{t('v1b3.wiki.patrolLintClean', { checked: lint.checked_pages })}</span>
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
-                <p className="text-xs text-[var(--fg-secondary)]">
-                  {t('v1b3.wiki.patrolLintSummary', { checked: lint.checked_pages, count: lint.issues.length })}
-                </p>
-                <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                  {lint.issues.map((issue, idx) => (
-                    <div key={`${issue.page_id}-${issue.code}-${idx}`} className="flex items-start justify-between gap-3 py-2.5 text-xs">
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <div className="flex items-center gap-2">
-                          <V1Badge
-                            tone={issue.severity === 'error' ? 'failed' : 'waiting'}
-                            title={issue.code}
-                            data-lint-code={issue.code}
-                          >
-                            {WIKI_LINT_CODE_KEY[issue.code] ? t(WIKI_LINT_CODE_KEY[issue.code]) : issue.code}
-                          </V1Badge>
-                          <span className="truncate font-mono text-[11.5px] text-[var(--fg-primary)]">
-                            {humanizeDisplayPath(issue.path)}
-                          </span>
-                        </div>
-                        <p className="text-[var(--fg-secondary)] wrap-anywhere">{humanizeDisplayPath(issue.message)}</p>
+              <ul className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                {lint.issues.map((issue, idx) => (
+                  <li
+                    key={`${issue.page_id}-${issue.code}-${idx}`}
+                    className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 py-3 text-xs transition-[background-color] duration-150 hover:bg-[var(--bg-hover)] sm:flex-nowrap sm:px-2"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <V1Badge
+                          tone={issue.severity === 'error' ? 'failed' : 'waiting'}
+                          title={issue.code}
+                          data-lint-code={issue.code}
+                        >
+                          {WIKI_LINT_CODE_KEY[issue.code] ? t(WIKI_LINT_CODE_KEY[issue.code]) : issue.code}
+                        </V1Badge>
+                        <span className="min-w-0 truncate font-mono text-[12px] font-medium text-[var(--fg-primary)]">
+                          {humanizeDisplayPath(issue.path)}
+                        </span>
                       </div>
-                      <V1Button size="xs" variant="ghost" onClick={() => onJumpToPage(issue.page_id)}>
-                        <span>{t('v1b3.wiki.patrolJumpPage')}</span>
-                        <ArrowUpRight className="size-3" aria-hidden="true" />
-                      </V1Button>
+                      <p className="max-w-4xl leading-relaxed text-[var(--fg-secondary)] wrap-anywhere">
+                        {humanizeDisplayPath(issue.message)}
+                      </p>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <V1Button
+                      size="xs"
+                      variant="ghost"
+                      className="flex-none self-start sm:self-center"
+                      onClick={() => onJumpToPage(issue.page_id)}
+                    >
+                      <span>{t('v1b3.wiki.patrolJumpPage')}</span>
+                      <ArrowUpRight className="size-3" aria-hidden="true" />
+                    </V1Button>
+                  </li>
+                ))}
+              </ul>
             )
           ) : null}
         </section>
 
-        {/* Section 3: Remove registration */}
-        <section className="col-span-full flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-6">
-          <div className="flex flex-col gap-0.5">
+        {/* Band 3: Remove registration footer */}
+        <section
+          data-slot="v1-wiki-patrol-danger"
+          className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-5"
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-xs font-medium text-[var(--fg-primary)]">{t('know.wiki.deleteVaultBtn')}</span>
-            <span className="text-[11px] text-[var(--fg-tertiary)]">{t('v1b3.wiki.patrolRemoveDesc')}</span>
+            <span className="text-[11.5px] text-[var(--fg-secondary)]">{t('v1b3.wiki.patrolRemoveDesc')}</span>
           </div>
           <V1Button
             size="sm"

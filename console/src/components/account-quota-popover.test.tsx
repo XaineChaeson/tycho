@@ -129,11 +129,11 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '账号与额度' })).toBeNull());
 });
 
-test('applies amber tint when remaining <= 20% and red dot with badges when resting or needing relogin', async () => {
+test('applies coral red tint when remaining < 20% and amber tint for 20-40% without grayscale desaturation', async () => {
   const { user } = renderPopover(makeAccountsResponse([
     {
       id: 'acc-low',
-      name: '低额度号',
+      name: '危急低额号',
       executor: 'codex',
       credential: 'set',
       can_route: true,
@@ -149,14 +149,64 @@ test('applies amber tint when remaining <= 20% and red dot with badges when rest
         usage: [{ window: 'five_hour', used: 0.85, resets_at: FUTURE_2H, at: new Date().toISOString() }],
       },
     },
+    {
+      id: 'acc-warn',
+      name: '预警额度号',
+      executor: 'claude',
+      credential: 'set',
+      can_route: true,
+      tiers: {},
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: null,
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        usage: [{ window: 'five_hour', used: 0.7, resets_at: FUTURE_2H, at: new Date().toISOString() }],
+      },
+    },
   ]));
 
   const lowTrigger = await screen.findByRole('button', { name: /Codex 5h 15%/ });
-  expect(lowTrigger.querySelector('[data-tone="waiting"]')).not.toBeNull();
-  expect(lowTrigger.className).toContain('bg-waiting-soft');
+  expect(lowTrigger.className).not.toContain('grayscale');
+  expect(lowTrigger.querySelector('[data-tone="failed"]')).not.toBeNull();
+  expect(lowTrigger.className).toContain('bg-failed-soft');
 
   await user.click(lowTrigger);
-  expect(await screen.findByText('剩 15%')).toBeInTheDocument();
+  const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
+  expect(dialog.className).not.toContain('grayscale');
+  expect(within(dialog).getByText('剩 15%')).toBeInTheDocument();
+  expect(within(dialog).getByText('剩 30%')).toBeInTheDocument();
+});
+
+test('applies amber tint when remaining is in the 20-40% warning band', async () => {
+  renderPopover(makeAccountsResponse([
+    {
+      id: 'acc-warn-only',
+      name: '预警额度号',
+      executor: 'claude',
+      credential: 'set',
+      can_route: true,
+      tiers: {},
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: null,
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        usage: [{ window: 'five_hour', used: 0.7, resets_at: FUTURE_2H, at: new Date().toISOString() }],
+      },
+    },
+  ]));
+
+  const warnTrigger = await screen.findByRole('button', { name: /Claude 5h 30%/ });
+  expect(warnTrigger.className).not.toContain('grayscale');
+  expect(warnTrigger.querySelector('[data-tone="waiting"]')).not.toBeNull();
+  expect(warnTrigger.className).toContain('bg-waiting-soft');
 });
 
 test('prefers 7d weekly headroom by default and only escalates to 5h when 5h <= 20% and tighter than 7d', async () => {
@@ -207,7 +257,7 @@ test('prefers 7d weekly headroom by default and only escalates to 5h when 5h <= 
 
   const trigger = await screen.findByRole('button', { name: /Gemini 7d 89% · Codex 5h 12%/ });
   expect(trigger).toHaveTextContent('Gemini 7d 89% · Codex 5h 12%');
-  expect(trigger.querySelector('[data-tone="waiting"]')).not.toBeNull();
+  expect(trigger.querySelector('[data-tone="failed"]')).not.toBeNull();
 });
 
 test('shows red dot and 限流冷却 / 需重登 badges when accounts are resting or rejected', async () => {

@@ -8,9 +8,10 @@ import type { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { humanizeDisplayPath } from '../primitives';
 import { PreferencesSection } from './preferences-section';
 
-export function PersonalSettings({ agent, accounts }: {
+export function PersonalSettings({ agent, accounts, onDraftChange }: {
   agent: Project;
   accounts: ReturnType<typeof projectRouterAccounts>;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const {t}=useI18n();
   const defaults = useQuery({...settingsQuery,enabled:!agent.router?.account,refetchInterval:false});
@@ -27,18 +28,19 @@ export function PersonalSettings({ agent, accounts }: {
     ['proj.pref.delegate', t('proj.pref.delegateScope')],
     ['proj.pref.confirm', needsOwner.length ? t('proj.pref.askFor',{actions:needsOwner.join(t('know.listSep'))}) : t('proj.pref.noAsk')],
   ] as const;
-  return <div className="col-span-full grid min-w-0 gap-x-8 gap-y-6 border-b border-border pb-6 @min-[64rem]/agent-settings:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
-    <PreferencesSection projectId={agent.id} name={agent.name}/>
-    <section aria-labelledby="assistant-capabilities-title" className="min-w-0">
-      <h2 id="assistant-capabilities-title" className="text-base font-semibold">{t('proj.pref.capabilities')}</h2>
-      <dl className="mt-1 divide-y divide-border text-xs">
-        {rows.map(([key,description])=><div key={key} className="grid grid-cols-[minmax(5rem,auto)_1fr] gap-3 py-2">
-          <dt className="font-medium">{t(key)}</dt><dd className="wrap-anywhere text-muted-foreground">{description}</dd>
+  return <div data-slot="v1-agent-personal-settings" className="flex min-w-0 flex-col gap-6">
+    <PreferencesSection projectId={agent.id} name={agent.name} onDraftChange={onDraftChange}/>
+    <section aria-labelledby="assistant-capabilities-title" className="min-w-0 border-t border-[var(--border-subtle)] pt-6">
+      <h3 id="assistant-capabilities-title" className="text-sm font-semibold text-[var(--fg-primary)]">{t('proj.pref.capabilities')}</h3>
+      <dl className="mt-2 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-xs">
+        {rows.map(([key,description])=><div key={key} className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-4 py-2.5">
+          <dt className="font-medium text-[var(--fg-primary)]">{t(key)}</dt>
+          <dd className="wrap-anywhere text-[var(--fg-secondary)]">{description}</dd>
         </div>)}
       </dl>
-      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <span className="text-muted-foreground">{t('proj.pref.authorized',{actions:autonomous.join(t('know.listSep')) || t('common.none')})}</span>
-        <Link to="/compute?tab=accounts" className="text-primary underline">{t('proj.pref.loginLink')}</Link>
+      <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <span className="text-[var(--fg-secondary)]">{t('proj.pref.authorized',{actions:autonomous.join(t('know.listSep')) || t('common.none')})}</span>
+        <Link to="/compute?tab=accounts" className="text-[var(--accent)] underline underline-offset-2">{t('proj.pref.loginLink')}</Link>
       </div>
     </section>
   </div>;

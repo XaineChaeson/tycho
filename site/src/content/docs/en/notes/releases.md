@@ -13,7 +13,9 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
-v1.3.1 delivers reboot-safe node self-healing, verified Linux quota probe cleanup, cross-slot executor preference, project machine approvals, automatic closure of stale config proposals, and a full Console polish (centered dispatch graph and default open filter, dual-column account scheduling and unified inspector, persisted sidebar groups and agent badges, redesigned approval and proposal cards, explicit live thread cockpit and multi-round stream boundaries, and shared 2.5× touch-zoom lightbox). [Trace a run](../../how/trace-run/)
+v1.3.2 delivers an Accounts & Nodes workspace rebuilt as five full-width single-focus tabs (semantic three-colour quota health bars on a shared severity threshold, merged multi-machine accounts expanded in a full-width grid sub-row, destroyed pool tombstones collapsed by default, and six-hue OKLCH usage charts), plus a single-column Console everywhere: Agent Settings and System share one left navigation, and schedule forms, Wiki Patrol and the project Context inspector no longer split into hard 50/50 columns. [Trace a run](../../how/trace-run/)
+
+In v1.3.1 you can rely on reboot-safe node self-healing, verified Linux quota probe cleanup, cross-slot executor preference, project machine approvals, automatic closure of stale config proposals, and a full Console polish (centered dispatch graph and default open filter, unified account and machine inspector, persisted sidebar groups and agent badges, redesigned approval and proposal cards, explicit live thread cockpit and multi-round stream boundaries, and a shared 2.5× touch-zoom lightbox).
 
 In v1.3.0 you can trace a branch across colored swimlanes, compare the context sent to different recipients, and undo an inbox batch action.
 
