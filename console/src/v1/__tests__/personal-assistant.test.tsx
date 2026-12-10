@@ -46,7 +46,7 @@ test('creation asks for two fields and retries just the Wiki write on the origin
 
 test('an editor holds its original page CAS, preserves a conflicting draft, and lets its owner compare the latest text', async () => {
   let changed = false;
-  const {user,calls} = open('#/agents/a/settings', call => {
+  const {user,calls} = open('#/agents/a/settings?section=preferences', call => {
     if (call.path==='/api/projects') return {projects:[agent]};
     if (call.path.endsWith('/collaboration')) return {wiki_vaults:[{...vault, effective_commit:changed?revised:head, page_count:1, resident:[row]}], skills:[],local_skills:[]};
     if (call.path.startsWith('/api/wiki/vaults/v/page?')) return {...row, body:changed?'午休后散步':'每天下午休息', mutation_version:changed?3:2,
@@ -88,6 +88,8 @@ test('a failed Wiki POST can be resumed in settings after leaving the creation d
   expect(await dialog.findByRole('alert')).toHaveTextContent('知识库连接中断');
   await user.click(dialog.getByRole('button',{name:'先进入对话'}));
   await go('#/agents/a/settings');
+  const nav = await screen.findByRole('navigation', { name: '智能体设置分区' });
+  await user.click(within(nav).getByRole('link', { name: /职责与偏好/ }));
   const section = within(await screen.findByRole('region',{name:'职责与偏好'}));
   await user.click(await section.findByRole('button',{name:'修改'}));
   expect(section.getByRole('textbox')).toHaveValue('提醒喝水');
@@ -95,7 +97,7 @@ test('a failed Wiki POST can be resumed in settings after leaving the creation d
 });
 
 test('a read-only vault cannot offer to create a missing preferences page', async () => {
-  const {calls} = open('#/agents/a/settings',call=>{
+  const {calls} = open('#/agents/a/settings?section=preferences',call=>{
     if(call.path==='/api/projects') return {projects:[agent]};
     if(call.path.endsWith('/collaboration')) return {wiki_vaults:[{...vault,own_room_writable:false}],skills:[],local_skills:[]};
     return undefined;
@@ -107,7 +109,7 @@ test('a read-only vault cannot offer to create a missing preferences page', asyn
 });
 
 test('pinned history displays the saved instructions and has no write action', async () => {
-  const {calls} = open('#/agents/a/settings',call=>{
+  const {calls} = open('#/agents/a/settings?section=preferences',call=>{
     if(call.path==='/api/projects') return {projects:[agent]};
     if(call.path.endsWith('/collaboration')) return {wiki_vaults:[{...vault,grant:{pinned_commit:head},page_count:1,resident:[row]}],skills:[],local_skills:[]};
     if(call.path.startsWith('/api/wiki/vaults/v/page?')) return {...row,body:'固定的偏好',commit_sha:head,mutation_version:null};

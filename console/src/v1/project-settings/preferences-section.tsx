@@ -12,7 +12,7 @@ import { V1Button } from '../primitives';
 
 type Edit = { base: PreferencePage; text: string; key: string };
 
-export function PreferencesSection({projectId, name}: {projectId:string; name:string}) {
+export function PreferencesSection({projectId, name, onDraftChange}: {projectId:string; name:string; onDraftChange?: (dirty: boolean) => void}) {
   const {t} = useI18n();
   const [vaultId, setVaultId] = useState<string>();
   const access = useQuery({...preferencesQuery(projectId, vaultId), retry:false});
@@ -48,6 +48,7 @@ export function PreferencesSection({projectId, name}: {projectId:string; name:st
     try {
       const result = await writePreferences(edit.base, edit.text, edit.key);
       rememberPreferenceDraft(projectId,null);
+      onDraftChange?.(false);
       setNotice(t('proj.pref.saved',{rev:result.commit.slice(0,8)}));
       setEdit(null); setComparing(false);
       await access.refetch();
@@ -60,14 +61,14 @@ export function PreferencesSection({projectId, name}: {projectId:string; name:st
   const problem = access.error?.message ?? access.data?.problem;
   return <section aria-labelledby="assistant-pref-title" className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="assistant-pref-title" className="text-base font-semibold">{t('proj.pref.title')}</h2>
+      <h3 id="assistant-pref-title" className="text-sm font-semibold text-[var(--fg-primary)]">{t('proj.pref.title')}</h3>
       {!edit && writable && <V1Button size="xs" onClick={begin}>{t('common.edit')}</V1Button>}
     </div>
     <p className="mt-1 text-xs text-muted-foreground">{t('proj.pref.scope',{name})}</p>
     {access.isPending && <p role="status" className="mt-3 text-sm">{t('common.loading')}</p>}
     {problem && <div className="mt-3 grid justify-items-start gap-2 text-sm">
       <p role="status">{problem}</p>
-      {access.data?.choices && <select aria-label={t('proj.pref.vault')} className="w-fit max-w-full border border-input p-1"
+      {access.data?.choices && <select aria-label={t('proj.pref.vault')} className="w-fit max-w-full rounded-[var(--radius-v1-sm)] border border-input p-1.5 text-xs"
         value={vaultId ?? ''} onChange={e=>setVaultId(e.target.value)}>
         <option value="">{t('proj.pref.vault')}</option>
         {access.data.choices.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
@@ -87,15 +88,16 @@ export function PreferencesSection({projectId, name}: {projectId:string; name:st
     {edit && <form aria-labelledby="assistant-pref-title" className="mt-3 grid gap-2" onSubmit={e=>{e.preventDefault();void save();}}>
       {comparing && <p className="whitespace-pre-wrap wrap-anywhere text-sm">{edit.base.page?.body || t('proj.pref.empty')}</p>}
       <label htmlFor="assistant-pref-text" className="text-xs font-medium">{t('proj.pref.draft')}</label>
-      <Textarea id="assistant-pref-text" name="preference" rows={4} className="max-h-80 resize-y" readOnly={busy}
+      <Textarea id="assistant-pref-text" name="preference" rows={5} className="max-h-80 resize-y" readOnly={busy}
         value={edit.text} onChange={e=>{
           setEdit({...edit,text:e.target.value,key:preferenceOperationKey()});
           rememberPreferenceDraft(projectId,e.target.value);
+          onDraftChange?.(true);
         }}/>
       <div className="flex flex-wrap gap-2">
         <V1Button type="submit" size="xs" variant="primary" disabled={busy || conflict || !writable || target.vaultId !== edit.base.vaultId}>{t('common.save')}</V1Button>
         {conflict && <V1Button size="xs" disabled={busy} onClick={()=>void refreshBase()}>{t('proj.pref.readLatest')}</V1Button>}
-        <V1Button size="xs" disabled={busy} onClick={()=>{setEdit(null);setConflict(false);setError('');rememberPreferenceDraft(projectId,null);}}>{t('common.cancel')}</V1Button>
+        <V1Button size="xs" disabled={busy} onClick={()=>{setEdit(null);setConflict(false);setError('');rememberPreferenceDraft(projectId,null);onDraftChange?.(false);}}>{t('common.cancel')}</V1Button>
       </div>
     </form>}
     {!edit && pending !== null && <p className="mt-2 text-xs">{t('proj.pref.hasDraft')}</p>}

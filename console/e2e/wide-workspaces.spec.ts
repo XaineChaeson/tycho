@@ -8,7 +8,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { denseWorkspaceGates } from './dense-workspace-gates';
 import type { ProjectKnowledgeAccess } from '../../shared/collaboration.ts';
 
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+test.use({ channel: (process.platform === 'darwin' || process.platform === 'win32') && !process.env.CI ? 'msedge' : undefined });
 test.describe('密集工作区', denseWorkspaceGates);
 const slot = (name: string) => `[data-slot="${name}"]`;
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -97,7 +97,7 @@ test('library, administration and agent workspaces use their available columns',
       ['/system/channels', slot('v1-system-channels')],
       ['/system/security', slot('v1-system-security')],
       ['/system/settings', slot('v1-system-settings')],
-      [work + '/settings', slot('v1-agent-settings') + ' > div > .grid'],
+      [work + '/settings', slot('agent-settings-layout')],
     ];
     for (const width of [1920, 1728, 1440, 1024, 390, 360]) {
       await page.setViewportSize({width, height:width >= 1440 ? 1080 : 844});

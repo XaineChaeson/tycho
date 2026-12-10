@@ -32,7 +32,7 @@ export function ContextLayers({preview, agentId, vaults}: {
   const runtime = preview.layers.find(l => l.kind === 'tools_and_runtime');
   const tasks = preview.layers.find(l => l.kind === 'task_brief');
   const diagnostics = preview.diagnostics.flatMap(d => d.entries);
-  return <div className="grid min-w-0 gap-x-8 wide:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+  return <div data-slot="v1-context-layers" className="flex min-w-0 flex-col">
     <div className="min-w-0">
       <section className={section}>
         <h3 className={heading}><SquareTerminal size={17} aria-hidden="true" />{copy('inspector.system')}</h3>
