@@ -15,7 +15,6 @@ import {
   AppWindow,
   ArrowUpRight,
   BookOpen,
-  ChevronRight,
   Cpu,
   Download,
   ExternalLink,
@@ -34,9 +33,10 @@ import { ACTION_TEXT, taskStateLabel } from '@shared/labels.ts';
 import { formatTime, fullTime } from '@shared/time.ts';
 import { ApprovalCard } from '@/components/approval-card';
 import { ArtifactFrame, FilePlaceholder } from '@/components/artifact-preview';
-import { Time } from '@/components/bits';
+import { Details, Time } from '@/components/bits';
 import { Markdown } from '@/components/markdown';
 import { formatFileSize } from '@/lib/file-size';
+import { stripMarkdownToPreview } from '@/lib/markdown-preview';
 import { QuotedMessageBody } from '@/components/quote-tray';
 import { RouterTrajectory } from '@/components/router-trajectory';
 import { projectFileRawUrl } from '@/lib/api';
@@ -409,7 +409,8 @@ export function V1MessageItem({
             const state = live?.state ?? cap.state;
             const dotState = live?.summary?.dot ?? state;
             const title = live?.title || cap.title;
-            const summaryText = live?.latest_run?.receipt?.summary;
+            const rawSummary = live?.latest_run?.receipt?.summary;
+            const summaryText = rawSummary ? stripMarkdownToPreview(rawSummary) : '';
             const executor = live?.assignment?.executor ?? live?.latest_run?.executor ?? null;
             const machine = live?.assignment?.machine_name ?? null;
 
@@ -505,17 +506,20 @@ export function V1MessageItem({
               </Link>
             </div>
             {(meta.summary ?? '').trim() ? (
-              <p className="mt-1.5 text-xs text-[var(--fg-secondary)]">{meta.summary}</p>
+              <p className="mt-1.5 text-xs text-[var(--fg-secondary)]">
+                {stripMarkdownToPreview(meta.summary ?? '')}
+              </p>
             ) : null}
-            <details className="group/body mt-2">
-              <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] font-medium text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)] [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="size-3 transition-transform duration-[75ms] group-open/body:rotate-90" aria-hidden="true" />
-                <span>{t('v1.chat.crossAgentReveal')}</span>
-              </summary>
-              <pre className="mt-1.5 max-h-64 overflow-auto rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--fg-primary)]">
-                {item.body}
-              </pre>
-            </details>
+            <Details
+              id={`cross-agent-body:${item.key}`}
+              className="mt-2"
+              summaryClassName="min-h-6 text-[11px] font-medium text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]"
+              title={(open) => <span>{t(open ? 'v1.chat.crossAgentCollapse' : 'v1.chat.crossAgentReveal')}</span>}
+            >
+              <div className="mt-1.5 max-h-72 overflow-auto rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-xs text-[var(--fg-primary)]">
+                <Markdown text={item.body} projectId={agentId} />
+              </div>
+            </Details>
           </div>
           <div className="flex items-center gap-2">
             <MessageStamp at={item.at} />
@@ -551,15 +555,16 @@ export function V1MessageItem({
             {status !== 'processed' && meta.reason ? (
               <p className="mt-1 text-xs text-[var(--state-waiting)]">{meta.reason}</p>
             ) : null}
-            <details className="group/body mt-2">
-              <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] font-medium text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)] [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="size-3 transition-transform duration-[75ms] group-open/body:rotate-90" aria-hidden="true" />
-                <span>{t('v1.chat.crossAgentReveal')}</span>
-              </summary>
-              <pre className="mt-1.5 max-h-64 overflow-auto rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--fg-primary)]">
-                {item.body}
-              </pre>
-            </details>
+            <Details
+              id={`cross-agent-reply-body:${item.key}`}
+              className="mt-2"
+              summaryClassName="min-h-6 text-[11px] font-medium text-[var(--fg-tertiary)] hover:text-[var(--fg-primary)]"
+              title={(open) => <span>{t(open ? 'v1.chat.crossAgentCollapse' : 'v1.chat.crossAgentReveal')}</span>}
+            >
+              <div className="mt-1.5 max-h-72 overflow-auto rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-xs text-[var(--fg-primary)]">
+                <Markdown text={item.body} projectId={agentId} />
+              </div>
+            </Details>
           </div>
           <MessageStamp at={item.at} />
         </div>

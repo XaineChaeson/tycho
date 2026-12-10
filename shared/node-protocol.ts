@@ -582,6 +582,12 @@ export interface NodeLeadTurnStartResult {
   error?: string;
 }
 
+// What the executor's own result line said the failure was, when it said anything. A
+// `transient_network` is a link that broke; a `request_rejected` is the provider refusing the
+// request itself (a 400 of its own making). The Host reads both off the machine's status as they
+// stand and decides from them whether the session that was asked in is worth resuming.
+export type NodeLeadTurnErrorKind = 'transient_network' | 'request_rejected';
+
 export interface NodeLeadTurnStatusResult {
   turn_id: string;
   state: 'running' | 'completed' | 'failed' | 'interrupted' | 'missing';
@@ -601,6 +607,9 @@ export interface NodeLeadTurnStatusResult {
   // for the turn (docs/design/usage.md §2). Added within protocol 7, so the number stands.
   usage?: Usage[];
   error?: string;
+  // Added within protocol 7 the same way `usage` was: absent from every earlier client, and
+  // absent for a turn that ended well.
+  error_kind?: NodeLeadTurnErrorKind;
 }
 
 export interface NodeLeadTurnCredentialAnswer {

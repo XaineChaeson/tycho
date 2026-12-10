@@ -30,6 +30,9 @@ export function settingShown(item: Setting, value: Setting['value'], logins: rea
     const login = logins.find(({ id }) => id === value);
     return login ? (login.machine ? loginName(login) : login.name) : t('set.value.deletedAccount');
   }
+  if (item.key === 'router.tier' && (value === 'standard' || value === 'light')) {
+    return t(value === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight');
+  }
   return value === '' ? t('set.value.empty', { meaning: item.empty ?? t('set.value.off') }) : String(value);
 }
 

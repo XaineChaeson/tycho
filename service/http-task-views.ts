@@ -7,6 +7,7 @@ import { parseTaskPrefer, type PlacedBy } from '../shared/tasks.ts';
 import type { Login } from '../runner/snapshot.ts';
 import type { Ledger, MachineRecord, RunAssignmentRow, RunMetaRow, RunRow, TaskRow } from './ledger.ts';
 import { toProjectFileSummary, workerDeliverableMatcher, type ProjectFileSummary } from './project-files.ts';
+import { scopeOwnAccount } from './router-binding.ts';
 import { loginMissing, threadLifecycleOf, unconfirmedSince, unknownFrom, unreachableSince, unverifiableReason } from './run-state.ts';
 import { taskBucketOf, type AttentionOwner, type TaskBucket } from '../shared/task-semantics.ts';
 import type { Wait } from './pick.ts';
@@ -622,8 +623,10 @@ export function createTaskViews(options: TaskViewOptions) {
     const projectRouter = task.project_id === null
       ? undefined
       : routerStatus.projects?.find((each) => each.project_id === task.project_id && (each.lead_id ?? null) === scopeLeadId);
-    const leadAccount = scopeLeadId ? (ledger.findLead(scopeLeadId)?.router_account ?? null) : null;
-    const projectAccount = task.project_id === null ? null : (leadAccount ?? ledger.getProject(task.project_id).router_account);
+    const scopeLead = scopeLeadId ? ledger.findLead(scopeLeadId) : undefined;
+    const projectAccount = task.project_id === null
+      ? null
+      : scopeOwnAccount({ lead: scopeLead, project: ledger.getProject(task.project_id) });
     const fallbackRestingMs = projectAccount ? options.restingUntil(ledger.loginState(projectAccount), Date.now()) : undefined;
     const resting_until = projectRouter?.resting_until
       ?? routerStatus.resting_until

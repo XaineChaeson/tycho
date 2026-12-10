@@ -643,6 +643,96 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   await session.stop();
 });
 
+test('SessionHost remote lead: a refused request closes the poisoned session and is replayed once, never past a tool', async (t) => {
+  const f = fixture(t);
+  f.ledger.setWhitelist({ console: ['console'] }, USER);
+  const lead = f.ledger.createLead(f.projectId, {
+    name: '远程分管自愈',
+    charter: '核对上游拒绝请求后的会话自愈',
+    placement_mode: 'machine',
+    placement_machines: ['dp-box'],
+  }, USER);
+
+  let mode: 'ok' | 'rejected_once' | 'rejected_with_tool' = 'ok';
+  let attempt = 0;
+  const seen: { contextId: string; sessionRef: string | null }[] = [];
+  const spoken: { id: string; reason?: string }[] = [];
+
+  const remoteRunner: RemoteLeadTurnRunner = {
+    shouldHandle: () => ({ mode: 'machine', machineId: 'dp-box', machineUid: 'uid-dp', localAccess: 'readonly' }),
+    resolveLaunch: async (): Promise<RouterLaunch> => ({ claude: ['gemini'], executor: 'gemini', account: 'ml-gemini', accountName: 'dp-box/gemini' }),
+    runTurn: async (args) => {
+      attempt += 1;
+      seen.push({ contextId: args.context.id, sessionRef: args.context.session_ref ?? null });
+      // The provider's own refusal, as the machine's executor reports it (`error_kind`). The
+      // target machine's own reading of its executor's result line is what the Host decides on.
+      if (mode === 'rejected_once' && attempt === 1) {
+        return { ok: false, replied: false, error: 'Gemini request rejected', errorKind: 'request_rejected', initSeen: true, resumed: Boolean(args.context.session_ref), toolsAdmitted: 0 };
+      }
+      if (mode === 'rejected_with_tool') {
+        return { ok: false, replied: false, error: 'Gemini request rejected', errorKind: 'request_rejected', initSeen: true, resumed: Boolean(args.context.session_ref), toolsAdmitted: 1 };
+      }
+      return {
+        ok: true,
+        replied: true,
+        sessionRef: `sess-${attempt}`,
+        finalText: `done-${attempt}`,
+        initSeen: true,
+        resumed: Boolean(args.context.session_ref),
+        toolsAdmitted: 0,
+      };
+    },
+    steerTurn: async () => ({ steered: false, reason: 'unsupported' }),
+  };
+
+  const session = createSessionHost({
+    ledger: f.ledger,
+    dataDir: f.dir,
+    launchWith: async () => ({ claude: ['claude'], executor: 'claude' }),
+    remoteLeadTurn: remoteRunner,
+    toolNames: [],
+    turnTimeoutMs: () => 15_000,
+    initTimeoutMs: () => 15_000,
+    interruptGraceMs: () => 5_000,
+    pollMs: 20,
+    contextTokens: () => 200_000,
+    notify: {
+      finalReply: () => {},
+      unverified: (msg, opts) => { spoken.push({ id: msg.id, ...(opts?.reason ? { reason: opts.reason } : {}) }); },
+    },
+    log: () => {},
+  });
+  await session.start(1);
+
+  // --- The provider refuses the request with nothing admitted: the session is destroyed and the
+  // message is asked exactly once more, in a session that carries no `session_ref` ---
+  mode = 'rejected_once';
+  const first = f.ledger.receiveMessage({
+    channel: 'console', externalId: 'remote-rejected-1', actor: 'console', text: '上游拒绝了这一条', projectId: f.projectId, leadId: lead.id,
+  });
+  session.kick();
+  await waitUntil(() => f.ledger.getMessage(first.id).state === 'processed');
+  assert.equal(attempt, 2, '被拒绝的一次 + 换新会话重放的一次');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1]!.sessionRef, null, '重放绝不续接被拒绝的 session_ref');
+  assert.notEqual(seen[1]!.contextId, seen[0]!.contextId, '坏上下文作废，重放起的是新上下文');
+  assert.equal(f.ledger.getContext(seen[0]!.contextId)!.state, 'closed', '有毒的会话作废，不看它此前是否被确认');
+
+  // --- A tool call was already admitted: the poisoned session still goes, and the turn is settled
+  // for the owner instead — a replayed call would run that operation a second time ---
+  mode = 'rejected_with_tool';
+  const before = attempt;
+  const second = f.ledger.receiveMessage({
+    channel: 'console', externalId: 'remote-rejected-2', actor: 'console', text: '上游拒绝但已经调过工具', projectId: f.projectId, leadId: lead.id,
+  });
+  session.kick();
+  await waitUntil(() => f.ledger.getMessage(second.id).state === 'unverified');
+  assert.equal(attempt, before + 1, '有已收单工具调用的回合绝不重放');
+  assert.equal(f.ledger.currentContext(f.projectId, lead.id), undefined, '坏上下文照样作废，下一条消息起新会话');
+  assert.match(spoken.find((entry) => entry.id === second.id)?.reason ?? '', /已提交过操作，不再自动重放/);
+  await session.stop();
+});
+
 test('GET /api/projects/:id/leads: fallback_host lead is NOT marked offline when host machine disconnects, while queue lead IS', async (t) => {
   const f = fixture(t);
   f.ledger.joinMachine({

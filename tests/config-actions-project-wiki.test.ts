@@ -133,12 +133,15 @@ test('a project-scoped action refuses another project and a turn with no project
 
   // PR #124: the sidebar identity and the group table move together, and undo has both.
   const identity = { kind: 'abbr' as const, value: 'AL', color: 'indigo' as const };
+  // v1.3.3 gives a project made without a chosen look one of its own, stored in the same step, so
+  // undo restores whichever identity stood before this change rather than an empty one.
+  const identityBefore = s.ledger.projectIdentity(s.project);
   const meta = s.propose('project.meta.update', { identity, pinned: true, category: '研究' });
   assert.equal(meta.proposal.status, 'direct_applied');
   assert.deepEqual(s.ledger.projectIdentity(s.project), identity);
   assert.equal(s.ledger.getProject(s.project).pinned, 1);
   s.proposals.revert(meta.proposal.id, { actor: 'owner' });
-  assert.equal(s.ledger.projectIdentity(s.project), null);
+  assert.deepEqual(s.ledger.projectIdentity(s.project), identityBefore);
   assert.equal(s.ledger.getProject(s.project).pinned, 0);
   assert.equal(s.ledger.getProject(s.project).category, null);
 

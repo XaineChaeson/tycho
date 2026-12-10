@@ -398,7 +398,7 @@ test('Saving scheduling policy scrubs legacy absorbed pool:* keys when saving ca
     if (call.path === '/api/machines') return { machines: page.machines, pools: page.pools, invites: [] };
     return undefined;
   });
-  const group = screen.getAllByRole('radiogroup').find(el => el.parentElement?.parentElement?.textContent?.includes('Gemini'))!;
+  const group = screen.getAllByRole('radiogroup').find(el => el.closest('[data-slot-row]')?.textContent?.includes('Gemini'))!;
   await user.click(within(group).getByRole('radio', { name: '后备' }));
   await user.click(screen.getByRole('button', { name: '应用 1 项更改' }));
   expect(saved).toHaveLength(1);

@@ -270,6 +270,9 @@ test('what the internet can reach is this list: a route joins it by a decision, 
     'POST /api/projects/:id/archive',
     // Deleting a project that never left a record behind (project-sessions, "项目的生命周期").
     'DELETE /api/projects/:id',
+    // One project read whole, in the shape a save answers with, so a page opened on one project
+    // gets the effective identity the list would have given it.
+    'GET /api/projects/:id',
     // A project's triggers: the owner's own management of them (docs/design/triggers.md §7).
     'GET /api/projects/:id/triggers',
     'POST /api/projects/:id/triggers',

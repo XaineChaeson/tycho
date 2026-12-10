@@ -285,7 +285,7 @@ export function Palette({ open, onOpenChange, onNewProject, recent, onVisit, onD
                 <CommandGroup heading={t('v1.shell.sectionProjects')}>
                   {shown.map((project) => (
                     <CommandItem key={project.id} value={`${t('core.palette.kwProject')} ${project.name} ${project.category ?? ''} ${project.id}`} onSelect={go(`/agents/${encodeURIComponent(project.id)}/chat`, project.name)}>
-                      <ProjectMark name={project.name} identity={project.identity} className="size-4 rounded-[4px] text-[10px]" />
+                      <ProjectMark id={project.id} name={project.name} identity={project.identity} className="size-4 rounded-[4px] text-[10px]" />
                       <span className="min-w-0 flex-1 truncate">{project.name}</span>
                       {project.category ? (
                         <span className="max-w-[28%] flex-none truncate rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">{project.category}</span>

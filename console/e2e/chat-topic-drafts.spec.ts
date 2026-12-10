@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 test('refresh restores attachments, new topics isolate drafts, and the mobile header keeps quota and threads in reach', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch(!process.env.CI && (process.platform === 'darwin' || process.platform === 'win32') ? { channel: 'msedge' } : {});
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3B_STAGE: '1', TYCHO_EXECUTION_STAGE: '1' },
@@ -38,16 +38,16 @@ test('refresh restores attachments, new topics isolate drafts, and the mobile he
     const preview = page.getByRole('dialog', { name: 'handover.md' });
     await expect(preview).toBeVisible();
     await page.keyboard.press('Escape');
-    await composer.getByRole('button', { name: '新话题', exact: true }).click();
-    await page.getByRole('button', { name: '开启新话题', exact: true }).click();
+    await composer.getByRole('button', { name: '新对话', exact: true }).click();
+    await page.getByRole('button', { name: '开启新对话', exact: true }).click();
     await expect(draft).toBeEditable();
     await expect(draft).toHaveValue('');
     await expect(attachment).toHaveCount(0);
-    const segment = page.getByRole('combobox', { name: '切换历史分段' });
+    const segment = page.getByRole('combobox', { name: '切换历史对话' });
     const old = await segment.locator('option').evaluateAll(options => options.find(o => !(o as HTMLOptionElement).selected && (o as HTMLOptionElement).value !== 'legacy')?.getAttribute('value'));
     expect(old).toBeTruthy();
     await segment.selectOption(old!);
-    await page.getByText('此话题的未发送草稿').click();
+    await page.getByText('此对话的未发送草稿').click();
     await expect(page.getByText('下周交接，附现场记录', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '预览 handover.md' })).toBeVisible();
 

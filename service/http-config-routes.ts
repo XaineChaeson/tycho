@@ -8,6 +8,8 @@ import {
 } from '../shared/config-parity.ts';
 import type { ActionCards } from './action-cards.ts';
 import type { ConfigProposals } from './config-proposals.ts';
+import { InputError } from './errors.ts';
+import { historyLimit } from '../shared/history-page.ts';
 import { HttpError, sendJson } from './http-response.ts';
 
 export interface ConfigHttpDeps {
@@ -40,16 +42,25 @@ export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
   return {
     listConfigProposals(response: ServerResponse, url: URL): void {
       if (!configProposals) {
-        sendJson(response, 200, { proposals: [], agent_auto_apply: false });
+        sendJson(response, 200, { proposals: [], total: 0, has_more: false, agent_auto_apply: false });
         return;
       }
       const statusParam = url.searchParams.get('status');
       const projectId = url.searchParams.get('project_id') ?? undefined;
-      const proposals = configProposals.list({
+      const limit = historyLimit(url.searchParams.get('limit'));
+      if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
+      const all = configProposals.list({
         ...(statusParam && isConfigProposalStatus(statusParam) ? { status: statusParam } : {}),
         ...(projectId ? { projectId } : {}),
       });
-      sendJson(response, 200, { proposals, agent_auto_apply: agentAutoApply() });
+      // `total` is what the status filter matched, so a page can say how many there are without
+      // reading them all; the list itself is bounded like every other history read here.
+      sendJson(response, 200, {
+        proposals: all.slice(0, limit),
+        total: all.length,
+        has_more: all.length > limit,
+        agent_auto_apply: agentAutoApply(),
+      });
     },
 
     async approveProposal(request: IncomingMessage, response: ServerResponse, id: string): Promise<void> {

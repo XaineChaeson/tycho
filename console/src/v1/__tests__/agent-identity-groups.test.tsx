@@ -7,7 +7,7 @@
 //   validates emojis/monograms inline, and resets cleanly to default slate monogram.
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import type { AgentIdentity, SidebarGroupsConfig } from '@shared/agent-identity.ts';
+import { deriveAgentColor, type AgentIdentity, type SidebarGroupsConfig } from '@shared/agent-identity.ts';
 import { open, type Handler } from '@/test/harness';
 
 interface MockAgent {
@@ -298,12 +298,13 @@ test('agent menu supports up/down reordering and identity editing (icon, emoji, 
   const a1SidebarMark = within(agentNav).getByRole('link', { name: /算力调度/ }).querySelector('.project-mark');
   expect(a1SidebarMark).toHaveAttribute('data-agent-color', 'emerald');
 
-  // Reset a1 identity back to default slate monogram.
+  // Reset a1 identity back to deterministic non-gray auto color.
   await user.click(within(settings).getByRole('button', { name: '更换外观' }));
   const resetEditor = settings.querySelector('[data-slot="v1-agent-identity-editor"]') as HTMLElement;
   await user.click(within(resetEditor).getByRole('button', { name: '恢复默认' }));
   await waitFor(() => expect(backend.getAgents().find((a) => a.id === 'a1')?.identity).toBeNull());
-  expect(topbar.querySelector('.project-mark')).toHaveAttribute('data-agent-color', 'slate');
+  expect(topbar.querySelector('.project-mark')).toHaveAttribute('data-agent-color', deriveAgentColor('a1', '算力调度'));
+  expect(topbar.querySelector('.project-mark')).not.toHaveAttribute('data-agent-color', 'slate');
 });
 
 test('command palette displays custom agent identity mark when searching', async () => {

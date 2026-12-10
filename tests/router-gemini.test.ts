@@ -106,6 +106,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (msg.method === 'session/prompt') {
+    if (mode === 'reject_banner_end_turn' || mode === 'reject_banner_hang' || mode === 'reject_banner_with_text') {
+      const banner = '⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.';
+      write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: banner } } } });
+      if (mode === 'reject_banner_with_text') {
+        write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '这是正文' } } } });
+        write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      } else if (mode === 'reject_banner_end_turn') {
+        write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+      return;
+    }
+    if (mode === 'request_rejected_prompt') {
+      write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'INVALID_ARGUMENT (code 400): Request contains an invalid argument.' } });
+      return;
+    }
     if (mode === 'banner_end_turn' || mode === 'banner_hang' || mode === 'quote_banner') {
       const banner = '⚠ There was a network issue connecting to the server, please try again.';
       if (mode === 'quote_banner') {
@@ -531,6 +546,97 @@ test('router-gemini reports a standalone outage banner as a transient error, not
     assert.equal(results[0]!.result, 'Gemini transient network error');
     assert.ok(!results[0]!.result.includes('⚠'), 'the banner must never be the result text');
     assert.deepEqual(events.filter((e) => e.type === 'stream_event'), [], 'the banner must never be streamed as a text_delta');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini reports a refused request as its own kind, never as an answer, and cancels the banner that never settles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-reject-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    // `agy`'s own banner for the provider refusing the request: no answer came with it, so the
+    // round ends as that refusal — and the Host reads `error_kind` to know the session is poisoned.
+    const ended = runBridge(cfg, { MOCK_MODE: 'reject_banner_end_turn' });
+    await ended.waitFor((list) => list.some((e) => e.type === 'system'));
+    ended.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const endEvents = await ended.waitFor((list) => list.some((e) => e.type === 'result'));
+    ended.child.stdin.end();
+    const results = endEvents.filter((e) => e.type === 'result');
+    assert.equal(results.length, 1);
+    assert.equal(results[0]!.is_error, true);
+    assert.equal(results[0]!.error_kind, 'request_rejected');
+    assert.equal(results[0]!.result, 'Gemini request rejected');
+    assert.ok(!results[0]!.result.includes('⚠'), '横幅绝不当作答复正文');
+    assert.deepEqual(endEvents.filter((e) => e.type === 'stream_event'), [], '横幅绝不作为 text_delta 流出');
+
+    // The same refusal that arrives as an ACP server error rather than as a banner.
+    const failed = runBridge(cfg, { MOCK_MODE: 'request_rejected_prompt' });
+    await failed.waitFor((list) => list.some((e) => e.type === 'system'));
+    failed.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const failEvents = await failed.waitFor((list) => list.some((e) => e.type === 'result'));
+    failed.child.stdin.end();
+    const failResult = failEvents.find((e) => e.type === 'result')!;
+    assert.equal(failResult.is_error, true);
+    assert.equal(failResult.error_kind, 'request_rejected');
+    assert.equal(failResult.result, 'Gemini request rejected');
+
+    // A banner that never settles is cancelled like an outage one: the result is the refusal's.
+    const hangCfg = join(dir, 'config-hang.json');
+    writeFileSync(hangCfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+      inlineErrorTimeoutMs: 250,
+    }));
+    const hung = runBridge(hangCfg, { MOCK_MODE: 'reject_banner_hang', MOCK_SEEN_FILE: join(dir, 'seen.json') });
+    await hung.waitFor((list) => list.some((e) => e.type === 'system'));
+    hung.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const hangEvents = await hung.waitFor((list) => list.some((e) => e.type === 'result'));
+    const hangResult = hangEvents.find((e) => e.type === 'result')!;
+    assert.equal(hangResult.error_kind, 'request_rejected');
+    assert.equal(hangResult.result, 'Gemini request rejected');
+    hung.child.stdin.end();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('router-gemini keeps the answer a refused-request banner came beside', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-reject-text-'));
+  try {
+    const mock = writeMockAcpServer(dir);
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({
+      argv: [process.execPath, mock],
+      prompt: 'SYSTEM PROMPT',
+      tools: ['reply'],
+      mcp: { command: process.execPath, args: ['proxy.ts'], env: {} },
+    }));
+
+    const run = runBridge(cfg, { MOCK_MODE: 'reject_banner_with_text' });
+    await run.waitFor((list) => list.some((e) => e.type === 'system'));
+    run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
+    const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
+    run.child.stdin.end();
+
+    const result = events.find((e) => e.type === 'result')!;
+    // The body stands and the turn is not an error: the banner is recorded on the process's own
+    // diagnostic channel, never as the answer and never on the wire.
+    assert.equal(result.is_error, false);
+    assert.equal(result.result, '这是正文');
+    const streamed = events.filter((e) => e.type === 'stream_event').map((e) => e.event.delta.text).join('');
+    assert.equal(streamed, '这是正文');
+    assert.match(run.getStderr(), /provider banner \(request_rejected\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

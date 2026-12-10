@@ -301,6 +301,19 @@ export default function V1InboxPage() {
           <div className="triage-scroll">
             {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
               selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
+            {track === 'history' && inbox.hasMoreHistory && (
+              <div className="flex justify-center border-t border-[var(--border-subtle)] px-3 py-3">
+                <V1Button
+                  size="sm"
+                  variant="secondary"
+                  data-slot="v1-inbox-load-more-history"
+                  disabled={inbox.loadingMoreHistory}
+                  onClick={() => void inbox.loadMoreHistory()}
+                >
+                  {inbox.loadingMoreHistory ? t('common.loading') : t('inbox.triage.loadMoreHistory')}
+                </V1Button>
+              </div>
+            )}
             {!rows.length && (inbox.loading ? <p role="status" className="p-4 text-xs">{t('common.loading')}</p> : !inbox.error && <V1Empty
               className="my-auto" icon={track === 'pending' ? <CheckCheck className="size-8" strokeWidth={1.4} /> : <Inbox />}
               title={t(noMatch ? 'w2.noMatch' : track === 'pending' ? 'inbox.triage.zero' : track === 'ai' ? 'inbox.triage.noAi' : track === 'history' ? 'inbox.triage.noHistory' : 'v1b3.inbox.emptyTitle')}
