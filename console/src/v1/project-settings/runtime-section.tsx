@@ -180,20 +180,23 @@ export function AgentRuntimeSection({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--fg-secondary)]">
+        <div
+          data-slot="v1-runtime-global-links"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--fg-secondary)] sm:gap-y-1.5"
+        >
           <Link
             to={settingDestination('router.account')}
-            className="inline-flex items-center gap-1 text-[var(--accent)] no-underline hover:underline"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)] sm:min-h-hit-sm sm:px-1 sm:text-[11.5px] sm:font-normal pointer-coarse:min-h-[40px] pointer-coarse:px-2"
           >
             <span>{t('v1.agentSettings.runtimeGlobalRouterLink')}</span>
-            <ArrowUpRight className="size-3" aria-hidden="true" />
+            <ArrowUpRight className="size-3.5 flex-none sm:size-3" aria-hidden="true" />
           </Link>
           <Link
             to={settingDestination('router.tier')}
-            className="inline-flex items-center gap-1 text-[var(--accent)] no-underline hover:underline"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)] sm:min-h-hit-sm sm:px-1 sm:text-[11.5px] sm:font-normal pointer-coarse:min-h-[40px] pointer-coarse:px-2"
           >
             <span>{t('v1.agentSettings.runtimeGlobalTierLink')}</span>
-            <ArrowUpRight className="size-3" aria-hidden="true" />
+            <ArrowUpRight className="size-3.5 flex-none sm:size-3" aria-hidden="true" />
           </Link>
         </div>
       </div>
@@ -214,17 +217,17 @@ export function AgentRuntimeSection({
         <p className="text-xs leading-relaxed text-[var(--fg-secondary)]">
           {t('v1.agentSettings.runtimeDispatchBridgeDesc')}
         </p>
-        <div className="flex flex-wrap items-center gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">
           <Link
             to={agentSettingsSectionTarget(search, 'dispatch')}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-section)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-section)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--fg-primary)] no-underline transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] sm:min-h-7 pointer-coarse:min-h-[40px]"
           >
             <span>{t('v1.agentSettings.runtimeOpenAgentSlots')}</span>
             <ArrowUpRight className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
           </Link>
           <Link
             to="/compute?tab=slots"
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline hover:underline"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline hover:underline sm:min-h-7 pointer-coarse:min-h-[40px]"
           >
             <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
