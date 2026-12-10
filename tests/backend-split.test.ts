@@ -24,10 +24,15 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, auth: 'login' },
+    // One project in the shape a save answers with, so a page reading a single project gets the
+    // same effective identity the list would give it.
+    { method: 'GET', path: '/api/projects/:id', outside: true, auth: 'login' },
   ];
-  const addedPaths = new Set(additions.map(route => route.path));
-  assert.deepEqual(http.routes.filter(route => addedPaths.has(route.path)), additions);
-  const previousRoutes = http.routes.filter(route => !addedPaths.has(route.path));
+  // Keyed by method and path: a new method on a path that already exists (a project read beside
+  // its save and its delete) is its own addition, and must not drag the older rows into this list.
+  const addedKeys = new Set(additions.map(route => `${route.method} ${route.path}`));
+  assert.deepEqual(http.routes.filter(route => addedKeys.has(`${route.method} ${route.path}`)), additions);
+  const previousRoutes = http.routes.filter(route => !addedKeys.has(`${route.method} ${route.path}`));
   // Fingerprint of createHttp().routes on d1580055, including duplicate paths.
   assert.equal(createHash('sha256').update(JSON.stringify(previousRoutes)).digest('hex'), '9098b062c13aeb78bf2641d62231bd7cc035e36f7a1604192c850d12d1cefa77');
 });

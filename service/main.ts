@@ -109,6 +109,7 @@ import { fitsHere } from './executor-status.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
+import { resolveRouterBinding } from './router-binding.ts';
 import { turnFirsts } from './messages.ts';
 import { PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { isTierId, resolveTier, tierOnlyText } from '../shared/tiers.ts';
@@ -871,6 +872,7 @@ export async function startService(options: ServiceOptions) {
           global_slots: ledger.dispatchSlots(),
           project_slots: ledger.projectDispatchSlots(projectId),
           project_router: { account: project.router_account, tier: project.router_tier },
+          global_router: { account: settings.get('router.account'), tier: settings.get('router.tier') },
         };
       },
       readReport: (run, ref, range) => readRunReport({ run, ref, dataDir, held: ledger.artifactsOfRun(run.id), readNode: runner.readReportFile, finalMessage: ledger.runReport(run.id), recoverFinal: runner.recoverRunReport, ...range }),
@@ -1103,7 +1105,9 @@ export async function startService(options: ServiceOptions) {
       const project = projectId === undefined ? undefined : ledger.getProject(projectId);
       const lead = projectId !== undefined && leadId ? ledger.findLead(leadId) : undefined;
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
-      const account = lead?.router_account ?? project?.router_account ?? settings.get('router.account');
+      // The one place the lead/project/global chain is written: service/router-binding.ts. The
+      // tier comes from the same level as the account, never from another one.
+      const { account, tier } = resolveRouterBinding({ lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier') });
       if (account === '') return none;
       const held = logins.get(account);
       if (!held) return { ...none, account, problem: ledger.accountFolded(account) ? foldedRouterText(account) : `负责人绑定的账号 ${shownAccount(account)} 已经删了` };
@@ -1111,11 +1115,6 @@ export async function startService(options: ServiceOptions) {
         return { ...none, account, problem: `账号 ${held.name} 的执行器 ${held.executor} 不支持负责人` };
       }
       if (held.machine && held.machine !== ledger.hostMachine()) return { ...none, account, problem: `账号 ${held.name} 是其他机器上的登录，负责人只能使用主机上的登录` };
-      const tier = lead?.router_account != null
-        ? lead.router_tier ?? ''
-        : project?.router_account != null
-          ? project.router_tier ?? ''
-          : settings.get('router.tier');
       // A light router can use the account’s standard content.
       const named = (tier === '' ? undefined : resolveTier(tier, held)?.value) ?? null;
       const token = accounts.credentialOf(account);
@@ -1350,8 +1349,13 @@ export async function startService(options: ServiceOptions) {
     async function remoteLeadLaunch(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch> {
       const lead = ledger.findLead(leadId);
       const project = ledger.getProject(projectId);
-      const explicitLeadAccount = lead?.router_account ?? null;
-      const account = explicitLeadAccount ?? project.router_account ?? settings.get('router.account');
+      // The same chain as binding(), and the same rule that the tier follows the level that
+      // supplied the account; the lead's own level is what `explicitLeadAccount` distinguishes.
+      const bindingChoice = resolveRouterBinding({
+        lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
+      });
+      const account = bindingChoice.account;
+      const explicitLeadAccount = bindingChoice.source === 'lead' ? bindingChoice.account : null;
       const now = Date.now();
       const allStates = ledger.loginStates();
       const allLogins = logins.list();
@@ -1380,11 +1384,7 @@ export async function startService(options: ServiceOptions) {
       };
 
       let inheritedExecutor: RemoteRouterExecutor | null = null;
-      let inheritedTierName = lead?.router_account != null
-        ? lead.router_tier ?? ''
-        : project.router_account != null
-          ? project.router_tier ?? ''
-          : settings.get('router.tier');
+      const inheritedTierName = bindingChoice.tier;
 
       if (account !== '') {
         const held = logins.get(account);
@@ -1513,7 +1513,12 @@ export async function startService(options: ServiceOptions) {
       projectBinding: (id, leadId) => {
         const project = ledger.getProject(id);
         const lead = leadId ? ledger.findLead(leadId) : undefined;
-        if ((lead?.router_account ?? project.router_account) === null) return null;
+        // Global means neither this project nor this lead binds an account of its own: such a
+        // Router runs on the host's own login and is not bound by a launch.
+        const choice = resolveRouterBinding({
+          lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
+        });
+        if (choice.source === 'global') return null;
         const selected = binding(id, leadId);
         return JSON.stringify([bindingKey(selected), selected.executor, ledger.quotaGeneration(selected.account)]);
       },

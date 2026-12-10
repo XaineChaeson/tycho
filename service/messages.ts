@@ -10,6 +10,7 @@ import type { TierId } from '../shared/tiers.ts';
 import { fromOwner, PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { ulid } from './ids.ts';
 import { scopeKey, type RouterScope } from './leads.ts';
+import { createApprovalReads } from './approval-reads.ts';
 import type { RunRow, TaskRow, TaskState, Whitelist } from './ledger.ts';
 
 // `unassigned`: a message of the owner's that belongs to no project yet. It is never taken;
@@ -256,12 +257,7 @@ export type ApprovalCard = ApprovalRow & {
   lead_name: string | null;
 };
 
-const APPROVAL_CARD_COLUMNS = `SELECT a.*, t.state AS task_state, COALESCE(t.title, a.title, '') AS task_title,
-                COALESCE(a.project_id, t.project_id) AS project_id, p.name AS project_name,
-                COALESCE(a.lead_id, t.lead_id) AS lead_id, l.name AS lead_name`;
-
 const HOST: Ctx = { actor: 'session-host' };
-const APPROVAL_STATES = ['open', 'answered', 'closed'];
 const CONFIRMED_TURN_STATES = new Set<string>(['processing', 'processed']);
 // The most internal events one turn carries, the first one included: a burst of settlements is
 // one turn for the Router, not a turn each (default from settings.ts `router.internalEventsPerTurnMax`).
@@ -493,7 +489,10 @@ export function createMessages(
     return branches;
   }
 
+  const approvalReads = createApprovalReads(db);
+
   return {
+    ...approvalReads,
     getMessage: loadMessage,
 
     // Derives the confirmed turn head message id for each inbound row from its latest
@@ -1084,13 +1083,19 @@ export function createMessages(
       return db.all<{ count: number }>(sql, ...branches.flatMap((branch) => branch.params)).reduce((sum, row) => sum + row.count, 0);
     },
 
-    listChanges(filter: { messageId: string } | { taskId: string }): ChangeRow[] {
+    // A bounded read is the newest turns of a long conversation, which the console still draws
+    // oldest first — keeping the oldest of many would understate what just happened.
+    listChanges(filter: { messageId: string } | { taskId: string }, opts: { limit?: number } = {}): ChangeRow[] {
       const byMessage = 'messageId' in filter;
-      return db.all<ChangeRow>(
+      const bounded = opts.limit !== undefined && Number.isInteger(opts.limit) && opts.limit > 0;
+      const params: (string | number)[] = [byMessage ? filter.messageId : filter.taskId];
+      if (bounded) params.push(opts.limit!);
+      const rows = db.all<ChangeRow>(
         `SELECT seq, at, actor, message_id, task_id, run_id, action, detail_json, tool_call_id FROM change
-         WHERE ${byMessage ? 'message_id' : 'task_id'} = ? ORDER BY seq`,
-        byMessage ? filter.messageId : filter.taskId,
+         WHERE ${byMessage ? 'message_id' : 'task_id'} = ? ORDER BY seq${bounded ? ' DESC LIMIT ?' : ''}`,
+        ...params,
       ).map(reportAuditView);
+      return bounded ? rows.reverse() : rows;
     },
 
     // One page's turns at once: a conversation is drawn from one read per chunk, not one more
@@ -1415,113 +1420,18 @@ export function createMessages(
       ).filter(({ project_id }) => db.mayWriteProject(project_id));
     },
 
-    listRuns: (taskId: string): RunRow[] => db.all<RunRow>('SELECT * FROM run WHERE task_id = ? ORDER BY rowid', taskId),
+    listRuns: (taskId: string, opts: { limit?: number } = {}): RunRow[] => {
+      // Same as the change list: a bounded read is the newest rounds, still handed over oldest first.
+      const bounded = opts.limit !== undefined && Number.isInteger(opts.limit) && opts.limit > 0;
+      const rows = db.all<RunRow>(
+        `SELECT * FROM run WHERE task_id = ? ORDER BY rowid${bounded ? ' DESC LIMIT ?' : ''}`,
+        ...(bounded ? [taskId, opts.limit!] : [taskId]),
+      );
+      return bounded ? rows.reverse() : rows;
+    },
 
     listInputs: (taskId: string): InputRow[] =>
       db.all<InputRow>('SELECT * FROM input WHERE task_id = ? ORDER BY rowid', taskId),
-
-    listApprovals: (taskId: string): ApprovalRow[] =>
-      db.all<ApprovalRow>('SELECT * FROM approval WHERE task_id = ? ORDER BY rowid', taskId),
-
-    listApprovalCards({
-      state,
-      projectId,
-      leadId,
-      limit,
-      newestFirst,
-    }: { state?: string; projectId?: string; leadId?: string | null; limit?: number; newestFirst?: boolean } = {}): ApprovalCard[] {
-      if (state !== undefined && !APPROVAL_STATES.includes(state)) throw new InputError(`问题状态不对：${state}`);
-      const clauses: string[] = [];
-      const params: (string | number)[] = [];
-      if (state) {
-        clauses.push('a.state = ?');
-        params.push(state);
-      }
-      if (projectId) {
-        clauses.push('COALESCE(a.project_id, t.project_id) = ?');
-        params.push(projectId);
-      }
-      if (leadId !== undefined) {
-        if (leadId === null) clauses.push('COALESCE(a.lead_id, t.lead_id) IS NULL');
-        else {
-          clauses.push('COALESCE(a.lead_id, t.lead_id) = ?');
-          params.push(leadId);
-        }
-      }
-      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-      const order = newestFirst ? 'ORDER BY COALESCE(a.decided_at, a.created_at) DESC, a.rowid DESC' : 'ORDER BY a.rowid';
-      const cap = limit !== undefined && Number.isInteger(limit) && limit > 0 ? ' LIMIT ?' : '';
-      if (cap) params.push(limit!);
-      return db.all<ApprovalCard>(
-        `${APPROVAL_CARD_COLUMNS}
-         FROM approval a
-         LEFT JOIN task t ON t.id = a.task_id
-         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
-         LEFT JOIN project_lead l ON l.id = COALESCE(a.lead_id, t.lead_id)
-         ${where} ${order}${cap}`,
-        ...params,
-      );
-    },
-
-    listProjectOpenDecisions: (projectId: string, leadId?: string | null): ApprovalCard[] => {
-      const leadClause = leadId === undefined ? '' : leadId === null ? 'AND a.lead_id IS NULL' : 'AND a.lead_id = ?';
-      const leadParams = typeof leadId === 'string' ? [leadId] : [];
-      return db.all<ApprovalCard>(
-        `${APPROVAL_CARD_COLUMNS}
-         FROM approval a
-         LEFT JOIN task t ON t.id = a.task_id
-         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
-         LEFT JOIN project_lead l ON l.id = a.lead_id
-         WHERE a.state = 'open' AND a.task_id IS NULL AND a.project_id = ? ${leadClause}
-         ORDER BY a.rowid`,
-        projectId,
-        ...leadParams,
-      );
-    },
-
-    // Project-level decisions visible read-only to a scope:
-    // - Project Router (`leadId` null/undefined) sees all project-level decisions in the project.
-    // - Domain Lead (`leadId` string) sees shared project-level decisions (`a.lead_id IS NULL`)
-    //   PLUS its own lead-scoped decisions (`a.lead_id = leadId`), never another lead's private ones.
-    listProjectDecisions: (
-      projectId: string,
-      opts: { leadId?: string | null; state?: 'open' | 'answered'; limit?: number } = {},
-    ): ApprovalCard[] => {
-      const clauses = ['a.task_id IS NULL', 'a.project_id = ?'];
-      const params: (string | number)[] = [projectId];
-      if (opts.state) {
-        clauses.push('a.state = ?');
-        params.push(opts.state);
-      }
-      if (typeof opts.leadId === 'string' && opts.leadId !== '') {
-        clauses.push('(a.lead_id IS NULL OR a.lead_id = ?)');
-        params.push(opts.leadId);
-      }
-      const cap = Math.max(1, Math.min(50, opts.limit ?? 20));
-      params.push(cap);
-      return db.all<ApprovalCard>(
-        `${APPROVAL_CARD_COLUMNS}
-         FROM approval a
-         LEFT JOIN task t ON t.id = a.task_id
-         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
-         LEFT JOIN project_lead l ON l.id = a.lead_id
-         WHERE ${clauses.join(' AND ')}
-         ORDER BY COALESCE(a.decided_at, a.created_at) DESC, a.rowid DESC
-         LIMIT ?`,
-        ...params,
-      );
-    },
-
-    getApprovalCard: (id: string): ApprovalCard | undefined =>
-      db.get<ApprovalCard>(
-        `${APPROVAL_CARD_COLUMNS}
-         FROM approval a
-         LEFT JOIN task t ON t.id = a.task_id
-         LEFT JOIN project p ON p.id = COALESCE(a.project_id, t.project_id)
-         LEFT JOIN project_lead l ON l.id = COALESCE(a.lead_id, t.lead_id)
-         WHERE a.id = ?`,
-        id,
-      ),
 
     getProject(id: string): ProjectRow {
       const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', id);
