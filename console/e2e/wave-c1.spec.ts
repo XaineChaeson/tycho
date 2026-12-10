@@ -186,3 +186,22 @@ test('mobile runtime fields fit at native minimum font size 20', async ({playwri
     for (let i = 1; i < lines.length; i++) expect(lines[i]!.top).toBeGreaterThanOrEqual(lines[i - 1]!.bottom);
   } finally { await browser.close(); }
 });
+
+test('inbox cancels a fallback action and keeps expired cards read-only in history', async ({browser}) => {
+  const page = await browser.newPage({storageState:session, viewport:{width:1440,height:900}});
+  try {
+    const queue = page.locator('[data-slot="v1-inbox-queue"]');
+    const detail = page.locator('[data-slot="v1-inbox-detail"] [data-slot="secure-action-card"]');
+    await page.goto(stage.url + '/#/inbox?filter=pending');
+    await queue.getByRole('button',{name:/轮换托管账号凭据/}).click();
+    await expect(detail).toHaveAttribute('data-state','open');
+    await detail.getByRole('button',{name:'取消卡片'}).click();
+    await expect(queue.getByRole('button',{name:/轮换托管账号凭据/})).toHaveCount(0);
+    await page.goto(stage.url + '/#/inbox?filter=history');
+    await queue.getByRole('button',{name:/轮换托管账号凭据/}).click();
+    await expect(detail).toHaveAttribute('data-state','cancelled');
+    await queue.getByRole('button',{name:/管理控制台已登录会话/}).click();
+    await expect(detail).toHaveAttribute('data-state','expired');
+    await expect(detail.getByRole('button')).toHaveCount(0);
+  } finally { await page.close(); }
+});

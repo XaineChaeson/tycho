@@ -6,6 +6,10 @@ export function seedConfigurationStage(ledger, db, projectId, proposals) {
   const segmentId = ledger.ensureSegment(projectId).id;
   const common = {projectId, segmentId, actor:'router'};
   const cards = createActionCards({ledger});
+  createActionCards({ledger, now:() => Date.now() - 7 * 24 * 60 * 60 * 1000}).request({
+    ...common, cardKind:'manage_console_sessions', reason:'上周申请的会话检查已过期。', target:{},
+  });
+  cards.request({...common, cardKind:'account_credential_rotate', reason:'这次轮换计划由主人决定。', target:{}});
   for (const [cardKind, reason, target] of [
     ['passphrase_manage', '为本次轮值设置新的控制台口令。', {}],
     ['account_create_api_key', '为夜间构建添加一个单独记账的登录。', {}],

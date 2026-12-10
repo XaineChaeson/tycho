@@ -558,7 +558,7 @@
 /* Native minimum font settings can enlarge glyphs independently of fixed utility line heights. */
 [data-slot="v1-settings-runtime"] :is(dt, dd, p, label, span, h3),
 [data-slot="placement-fields"] :is(legend, select, p, span, label),
-[data-slot="secure-action-card"] :is(p, label, button),
+:is(.action-card, .action-inspector) :is(p, label, button, span, strong, code, h3),
 [data-pool-id] :is(span, p, button) {
   line-height: normal;
 }
