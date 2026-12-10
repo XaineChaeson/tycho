@@ -3,11 +3,15 @@
 import type { Ctx } from './db.ts';
 
 export interface Schema {
-  type: 'object' | 'string' | 'integer' | 'array' | 'boolean';
+  type: 'object' | 'string' | 'integer' | 'number' | 'array' | 'boolean';
   description?: string;
   properties?: Record<string, Schema>;
   required?: string[];
   additionalProperties?: boolean;
+  // Marks a dynamic object container whose keys are validated downstream by a target action's
+  // strict (`additionalProperties: false`) inputSchema rather than at the outer tool envelope.
+  openObject?: boolean;
+  anyOf?: Schema[];
   items?: Schema;
   enum?: string[] | undefined;
   // The store behind this argument reads null as "not filled", the way the console sends
@@ -33,6 +37,15 @@ export function object(properties: Record<string, Schema>, required: string[] = 
   return { type: 'object', properties, required, additionalProperties: false };
 }
 
+export function openObject(description?: string): Schema {
+  return {
+    type: 'object',
+    openObject: true,
+    additionalProperties: true,
+    ...(description !== undefined ? { description } : {}),
+  };
+}
+
 export function matches(value: unknown, type: Schema['type']): boolean {
   switch (type) {
     case 'object':
@@ -41,6 +54,8 @@ export function matches(value: unknown, type: Schema['type']): boolean {
       return Array.isArray(value);
     case 'integer':
       return Number.isInteger(value);
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
     case 'string':
       return typeof value === 'string';
     case 'boolean':
@@ -51,6 +66,12 @@ export function matches(value: unknown, type: Schema['type']): boolean {
 // The schema shown to the Router is also the check, so the two cannot drift.
 export function problem(schema: Schema, value: unknown, at: string): string | undefined {
   if (value === null && schema.nullable) return undefined;
+  if (schema.anyOf && schema.anyOf.length > 0) {
+    for (const branch of schema.anyOf) {
+      if (problem(branch, value, at) === undefined) return undefined;
+    }
+    return `${at} 格式不满足要求`;
+  }
   if (!matches(value, schema.type)) return `${at} 应为 ${schema.type}`;
   if (schema.enum && !schema.enum.includes(value as string)) return `${at} 只能是 ${schema.enum.join('、')}`;
   if (schema.type === 'array') {
@@ -60,6 +81,7 @@ export function problem(schema: Schema, value: unknown, at: string): string | un
     }
   }
   if (schema.type === 'object') {
+    if (schema.openObject) return undefined;
     const fields = value as Args;
     for (const name of schema.required ?? []) if (fields[name] === undefined) return `缺少 ${at}.${name}`;
     for (const [name, item] of Object.entries(fields)) {
@@ -73,8 +95,14 @@ export function problem(schema: Schema, value: unknown, at: string): string | un
 }
 
 export function toJsonSchema(schema: Schema, dialect?: string): Record<string, unknown> {
-  const { nullable, description, properties, items, ...rest } = schema;
+  const { nullable, description, properties, items, openObject: isOpen, anyOf, ...rest } = schema;
+  if (anyOf && anyOf.length > 0) {
+    const branches = anyOf.map((branch) => toJsonSchema(branch, dialect));
+    if (nullable) branches.push({ type: 'null' });
+    return { anyOf: branches, ...(description !== undefined ? { description } : {}) };
+  }
   const base: Record<string, unknown> = { ...rest };
+  if (isOpen && base.additionalProperties === undefined) base.additionalProperties = true;
   if (base.enum === undefined) delete base.enum;
   if (properties !== undefined) {
     base.properties = Object.fromEntries(

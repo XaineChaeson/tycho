@@ -63,6 +63,8 @@ const scopes: Record<string, (row: string) => readonly string[]> = {
   work_cleanup: direct,
   im_group_binding: direct,
   wiki_grant: direct,
+  config_proposal: direct,
+  action_card: direct,
   change: (r) => [
     task(r, 'task_id'), run(r, 'run_id'), message(r, 'message_id'),
     `SELECT project_id FROM router_call WHERE id = ${r}.tool_call_id`,

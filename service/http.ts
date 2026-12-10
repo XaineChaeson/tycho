@@ -6,6 +6,9 @@ import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } f
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 import { createProjectOrgHandlers } from './http-project-org.ts';
+import { createConfigHttpHandlers } from './http-config-routes.ts';
+import type { ActionCards } from './action-cards.ts';
+import { hider } from '../runner/redact.ts';
 import type { AgentIdentity } from '../shared/agent-identity.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
@@ -397,6 +400,8 @@ export interface HttpOptions {
     & Partial<Pick<HostUpdateService, 'desktopLatestManifest' | 'resolveDesktopDownload'>>;
   // Self-configuration proposal & safe-tuning engine (project & global operational settings).
   configProposals?: ConfigProposals;
+  // Zero-secret 3-state action card engine for credential/OAuth/destructive owner actions.
+  actionCards?: ActionCards;
   // Ephemeral read-only Side Ask runner for clarifying questions without mutating ledger history.
   sideAsk?: (projectId: string, context: SideAskContext, input: SideAskInput) => Promise<SideAskResult>;
   // Asking an account's quota now (docs/design/usage.md §3). Absent in a service without it:
@@ -3436,6 +3441,16 @@ export function createHttp(options: HttpOptions) {
   }
 
   const projectOrgHttp = createProjectOrgHandlers({ actor: CONSOLE_ACTOR, readJson, requireSteady, shownProject, ledger });
+  const configHttp = createConfigHttpHandlers({
+    actor: CONSOLE_ACTOR,
+    readJson,
+    readJsonOrNone,
+    requireSteady,
+    agentAutoApply: () => options.settings.get('config.agentAutoApply'),
+    publishChanged: () => stream.publish('changed', {}),
+    configProposals: options.configProposals,
+    actionCards: options.actionCards,
+  });
 
   function accountId(encoded: string): string {
     try {
@@ -4534,6 +4549,8 @@ export function createHttp(options: HttpOptions) {
     const { projectId, leadId, messageId, messageIds, contextId, pauseEpoch } = stillValid;
     const batch = ledger.policy.resolveBatchPolicy(messageIds);
     options.leadTurnAuth?.recordToolCall(stillValid.turnId);
+    const turnCred = options.remoteLeadTurns?.credentialForTurn(stillValid.turnId, stillValid.machineId);
+    const redact = hider([token, turnCred?.tools_token, turnCred?.credential_value]);
     const toolCallId = ulid();
     const knownTool = tools.names.includes(name);
     ledger.startRouterCall({
@@ -4543,7 +4560,7 @@ export function createHttp(options: HttpOptions) {
       messageIds: [...messageIds],
       contextId,
       name: knownTool ? name : '未知工具',
-      request: knownTool ? routerCallText(args ?? {}) : null,
+      request: knownTool ? routerCallText(args ?? {}, redact) : null,
     });
     announceRouterStep(toolCallId, 'start');
     const finish = (state: NonNullable<RouterCallTrace['result_state']>, text: string | null): void => {
@@ -4571,7 +4588,7 @@ export function createHttp(options: HttpOptions) {
       );
       const receipt = routerCallReceipt(result, {
         callId: toolCallId,
-        storedText: result.isError ? null : routerCallText(result),
+        storedText: result.isError ? null : routerCallText(result, redact),
         clientGone: response.destroyed || request.socket.destroyed,
       });
       finish(receipt.state, receipt.text);
@@ -6627,57 +6644,15 @@ export function createHttp(options: HttpOptions) {
       handle: ({ response, url, params }) => deleteAccount(response, accountId(params[0]!), url.searchParams.get('confirm') === '1'),
     },
     { method: 'PUT', path: '/api/dispatch/slots', outside: true, handle: ({ request, response }) => putDispatchSlots(request, response) },
-    {
-      method: 'GET', path: '/api/config-proposals', outside: true,
-      handle: ({ response, url }) => {
-        if (!options.configProposals) {
-          sendJson(response, 200, { proposals: [], agent_auto_apply: false });
-          return;
-        }
-        const statusParam = url.searchParams.get('status');
-        const proposals = options.configProposals.list(
-          statusParam ? { status: statusParam as never } : undefined,
-        );
-        sendJson(response, 200, {
-          proposals,
-          agent_auto_apply: options.settings.get('config.agentAutoApply'),
-        });
-      },
-    },
-    {
-      method: 'POST', path: '/api/config-proposals/:id/approve', outside: true,
-      handle: async ({ request, response, params }) => {
-        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
-        requireSteady('批准配置调优提案');
-        const body = await readJson(request);
-        const note = typeof body.note === 'string' ? body.note : undefined;
-        const proposal = options.configProposals.approve(params[0]!, { actor: CONSOLE_ACTOR }, note);
-        stream.publish('changed', {});
-        sendJson(response, 200, { proposal });
-      },
-    },
-    {
-      method: 'POST', path: '/api/config-proposals/:id/reject', outside: true,
-      handle: async ({ request, response, params }) => {
-        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
-        requireSteady('拒绝配置调优提案');
-        const body = await readJson(request);
-        const note = typeof body.note === 'string' ? body.note : undefined;
-        const proposal = options.configProposals.reject(params[0]!, { actor: CONSOLE_ACTOR }, note);
-        stream.publish('changed', {});
-        sendJson(response, 200, { proposal });
-      },
-    },
-    {
-      method: 'POST', path: '/api/config-proposals/:id/revert', outside: true,
-      handle: ({ response, params }) => {
-        if (!options.configProposals) throw new HttpError(503, '此服务未启用配置提案功能');
-        requireSteady('回滚配置调优变更');
-        const proposal = options.configProposals.revert(params[0]!, { actor: CONSOLE_ACTOR });
-        stream.publish('changed', {});
-        sendJson(response, 200, { proposal });
-      },
-    },
+    { method: 'GET', path: '/api/config-proposals', outside: true, handle: ({ response, url }) => configHttp.listConfigProposals(response, url) },
+    { method: 'POST', path: '/api/config-proposals/:id/approve', outside: true, handle: ({ request, response, params }) => configHttp.approveProposal(request, response, params[0]!) },
+    { method: 'POST', path: '/api/config-proposals/:id/reject', outside: true, handle: ({ request, response, params }) => configHttp.rejectProposal(request, response, params[0]!) },
+    { method: 'POST', path: '/api/config-proposals/:id/revert', outside: true, handle: ({ response, params }) => configHttp.revertProposal(response, params[0]!) },
+    { method: 'GET', path: '/api/action-cards', outside: true, handle: ({ response, url }) => configHttp.listActionCards(response, url) },
+    { method: 'POST', path: '/api/action-cards/:id/begin', outside: true, handle: ({ request, response, params, visitor }) => configHttp.beginActionCard(request, response, params[0]!, visitor.id) },
+    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, handle: ({ request, response, params, visitor }) => configHttp.submitActionCard(request, response, params[0]!, visitor.id) },
+    { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, handle: ({ request, response, params, visitor }) => configHttp.completeActionCard(request, response, params[0]!, visitor.id) },
+    { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, handle: ({ request, response, params, visitor }) => configHttp.cancelActionCard(request, response, params[0]!, visitor.id) },
     {
       method: 'PUT', path: '/api/logins/alias', outside: true,
       handle: async ({ request, response }) => {

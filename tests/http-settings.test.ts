@@ -250,5 +250,5 @@ test('the Router gets only bounded config proposal tools and never direct arbitr
     .map(({ name }) => name)
     .filter((name) => /setting|config/i.test(name))
     .toSorted();
-  assert.deepEqual(configTools, ['list_config_proposals', 'propose_config_change']);
+  assert.deepEqual(configTools, ['list_config_actions', 'list_config_proposals', 'propose_config_change']);
 });

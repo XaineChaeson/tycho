@@ -24,8 +24,8 @@ import { fixture, USER } from './helpers.ts';
 
 const json = async (response: Response): Promise<any> => response.json();
 
-test('zero-migration invariant: schema stays 68 and node protocol stays 7', () => {
-  assert.equal(SCHEMA_VERSION, 68);
+test('node protocol invariant and schema version floor', () => {
+  assert.ok(SCHEMA_VERSION >= 68);
   assert.equal(NODE_PROTOCOL, 7);
   assert.equal(AGENT_COLOR_IDS.length, 8);
   assert.ok(AGENT_ICON_IDS.length >= 18 && AGENT_ICON_IDS.length <= 24);

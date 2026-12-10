@@ -235,15 +235,15 @@ function ledgerBytesHash(path: string): string {
 // 1. v67 → v68 and v66 → v67 → v68 physical migration isomorphism & guards
 // ---------------------------------------------------------------------------
 
-test('fresh v68, schema-v67.sql → v68, and schema-v66.sql → v67 → v68 are 100% isomorphic with user_version = 0 and atomic crash rollback', (t) => {
-  assert.equal(SCHEMA_VERSION, 68);
+test('fresh latest, schema-v67.sql → latest, and schema-v66.sql → v67 → v68 → latest are 100% isomorphic with user_version = 0 and atomic crash rollback', (t) => {
+  assert.ok(SCHEMA_VERSION >= 68);
   assert.equal(V67_SCHEMA_VERSION, 67);
   assert.equal(V68_SCHEMA_VERSION, 68);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     tycho: { ledger: number; basis: string };
   };
-  assert.equal(pkg.tycho.ledger, 68);
-  assert.ok(pkg.tycho.basis.includes('67 → 68'));
+  assert.equal(pkg.tycho.ledger, SCHEMA_VERSION);
+  assert.ok(pkg.tycho.basis.includes(`${SCHEMA_VERSION - 1} → ${SCHEMA_VERSION}`));
 
   const { dir, track } = makeTempDir(t, 'tycho-v68-mig-');
   const freshPath = join(dir, 'fresh-v68.db');
@@ -268,7 +268,7 @@ test('fresh v68, schema-v67.sql → v68, and schema-v66.sql → v67 → v68 are 
 
   // Read-only open refuses v67 without writing a single byte.
   const v67BytesBefore = ledgerBytesHash(v67Path);
-  assert.throws(() => new Db(v67Path, true), /比程序的 68 旧/);
+  assert.throws(() => new Db(v67Path, true), new RegExp(`比程序的 ${SCHEMA_VERSION} 旧`));
   assert.equal(ledgerBytesHash(v67Path), v67BytesBefore);
   assert.equal(existsSync(join(dir, 'from-v67.before-v68.db')), false);
 
@@ -300,9 +300,9 @@ test('fresh v68, schema-v67.sql → v68, and schema-v66.sql → v67 → v68 are 
   const up66Db = new Db(v66Path, false, {}, { log: () => {} });
   up66Db.close();
 
-  assert.equal(verifySnapshot(freshPath).get('schema_version'), '68');
-  assert.equal(verifySnapshot(v67Path).get('schema_version'), '68');
-  assert.equal(verifySnapshot(v66Path).get('schema_version'), '68');
+  assert.equal(verifySnapshot(freshPath).get('schema_version'), String(SCHEMA_VERSION));
+  assert.equal(verifySnapshot(v67Path).get('schema_version'), String(SCHEMA_VERSION));
+  assert.equal(verifySnapshot(v66Path).get('schema_version'), String(SCHEMA_VERSION));
   assert.equal(verifySnapshot(join(dir, 'from-v66.before-v67.db')).get('schema_version'), '66');
 
   using freshConn = new DatabaseSync(freshPath, { readOnly: true });
@@ -325,7 +325,9 @@ test('fresh v68, schema-v67.sql → v68, and schema-v66.sql → v67 → v68 are 
 
   // Direct `applyV68Migration` idempotency and version refusal.
   {
-    using conn = new DatabaseSync(v67Path);
+    using conn = new DatabaseSync(':memory:');
+    conn.exec(readSchemaV67Sql());
+    assert.deepEqual(applyV68Migration(conn), { applied: true, fromVersion: 67, toVersion: 68 });
     assert.deepEqual(applyV68Migration(conn), { applied: false, fromVersion: 68, toVersion: 68 });
   }
   for (const badVersion of ['66', '69', 'not-a-number', null]) {
@@ -336,11 +338,11 @@ test('fresh v68, schema-v67.sql → v68, and schema-v66.sql → v67 → v68 are 
     assert.throws(() => applyV68Migration(bad), /schema_version/);
   }
 
-  // `project-home-guard` opens v68 cleanly with `compute_instance` and `compute_operation` classified as service tables.
+  // `project-home-guard` opens latest cleanly with `compute_instance` and `compute_operation` classified as service tables.
   const home = track(createProjectHome(join(dir, 'guarded-home')));
   const guarded = track(new Db(join(dir, 'guarded.db'), false, {}, { projectHome: home }));
   try {
-    assert.equal(guarded.get<{ value_json: string }>("SELECT value_json FROM setting WHERE key = 'schema_version'")?.value_json, '68');
+    assert.equal(guarded.get<{ value_json: string }>("SELECT value_json FROM setting WHERE key = 'schema_version'")?.value_json, String(SCHEMA_VERSION));
   } finally {
     guarded.close();
   }

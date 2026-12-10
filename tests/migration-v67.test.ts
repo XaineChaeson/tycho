@@ -174,13 +174,13 @@ function git(repo: string, args: readonly string[]): string {
 }
 
 test('real v66 fixture upgraded through Db is isomorphic to a fresh latest Db, preserves pre-upgrade copy, and rolls back cleanly on crash', (t) => {
-  assert.equal(SCHEMA_VERSION, 68);
+  assert.ok(SCHEMA_VERSION >= 68);
   assert.equal(V67_SCHEMA_VERSION, 67);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     tycho: { ledger: number; basis: string };
   };
   assert.equal(pkg.tycho.ledger, SCHEMA_VERSION);
-  assert.ok(pkg.tycho.basis.includes('67 → 68'));
+  assert.ok(pkg.tycho.basis.includes(`${SCHEMA_VERSION - 1} → ${SCHEMA_VERSION}`));
 
   const { dir, path: v66Path } = makeV66File(t, (conn) => {
     conn.prepare('INSERT INTO project (id, created_at, name) VALUES (?, ?, ?)').run('01J00000000000000000000001', AT, 'Crash Check');

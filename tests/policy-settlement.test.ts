@@ -968,17 +968,17 @@ test('legacy v66 Run without snapshot_json.policy settles cleanly without invent
 // 7. Single-row MCP tool registration (`TOOL_DECLARATIONS`) full-set audit
 // -----------------------------------------------------------------------------
 
-test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 57 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
+test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 59 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
   const f = fixture(t);
   const tools = createMinimalTools(f);
 
-  // Exact 57-tool parity across every derived set.
-  assert.equal(tools.names.length, 57);
+  // Exact 59-tool parity across every derived set.
+  assert.equal(tools.names.length, 59);
   assert.deepEqual(Object.keys(TOOL_DECLARATIONS).toSorted(), tools.names.toSorted());
   assert.deepEqual(Object.keys(TOOL_ACTION_KINDS).toSorted(), tools.names.toSorted());
   assert.deepEqual([...CROSS_PROJECT_READ_ONLY_TOOLS, ...CROSS_PROJECT_WRITE_TOOLS].toSorted(), tools.names.toSorted());
-  assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 25);
-  assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 32);
+  assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 24);
+  assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 35);
   assert.equal(PROJECT_ROUTER_ONLY_TOOLS.size, 5);
   assert.equal(LEAD_ONLY_TOOLS.size, 1);
   assert.equal(TOOL_ACTION_KINDS.message_project, 'delegate_write');
@@ -1026,16 +1026,20 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   assert.equal(directExtNames.includes('message_project'), false);
   assert.equal(directExtNames.includes('create_task'), false);
   assert.equal(directExtNames.includes('write_wiki'), false);
+  // All 4 config parity tools are strictly hidden & refused in `external` turns.
+  for (const cfgTool of ['list_config_actions', 'list_config_proposals', 'propose_config_change', 'request_action_card']) {
+    assert.equal(directExtNames.includes(cfgTool), false, `${cfgTool} must be hidden from external`);
+  }
   const directMp = await tools.call('message_project', { project: 'other', message: 'hi' }, ROUTER, directExtScope);
   assert.equal(directMp.isError, true);
   assert.match(directMp.content[0]!.text, /只读模式/);
 
-  // Cross-project external blocks ALL 32 `CROSS_PROJECT_WRITE_TOOLS` (including `reply_to_inbound_source` and `message_project`).
+  // Cross-project external blocks ALL 35 `CROSS_PROJECT_WRITE_TOOLS` (including `reply_to_inbound_source`, `message_project`, and all 4 config tools).
   const crossExtScope = { projectId: f.projectId, origin: 'external' as const, crossProject: { origin: 'external' as const } };
   const crossExtNames = tools.namesFor(crossExtScope);
   assert.equal(crossExtNames.includes('reply_to_inbound_source'), false);
   assert.equal(crossExtNames.includes('message_project'), false);
-  assert.equal(crossExtNames.length, 25);
+  assert.equal(crossExtNames.length, 24);
   assert.deepEqual(crossExtNames.toSorted(), [...CROSS_PROJECT_READ_ONLY_TOOLS].toSorted());
 
   // Stale `pauseEpoch` passed in scope refuses gated writes while still allowing read queries.

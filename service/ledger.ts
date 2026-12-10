@@ -38,10 +38,8 @@ import {
   inspectPoolProvider,
   type PoolProviderDiagnostic,
 } from './compute-provider-factory.ts';
-import {
-  createLedgerComputePoolStore,
-  type LedgerComputePoolStore,
-} from './ledger-compute-store.ts';
+import { createLedgerComputePoolStore, type LedgerComputePoolStore } from './ledger-compute-store.ts';
+import { createLedgerConfigStore, type LedgerConfigStore } from './ledger-config-store.ts';
 import {
   isNodeTransport,
   matchesLabels,
@@ -1615,6 +1613,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const DEFAULT_SCHEDULED_WAKE_LOOKAHEAD_MS = 15 * 60 * 1000;
   const computeStore: LedgerComputePoolStore = createLedgerComputePoolStore(db, { write });
+  const configStore: LedgerConfigStore = createLedgerConfigStore(db, { write });
   const computeProviders = options.computeProviders ?? computeProviderRegistry;
   const computeProviderResolver = createPoolProviderResolver({
     getBindingRaw: (poolId) => nodePools.getPoolProviderBindingRaw(poolId),
@@ -4332,6 +4331,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     skillSources,
     nodePools,
     computeStore,
+    configStore,
     computePool,
     computeGuardFacts,
     computeAcceptsDispatch,
@@ -6891,22 +6891,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return hashOf(JSON.stringify([login.name, loginConfig(login), login.tiers, credentialRefOf(loginId)]));
     },
 
-    readConfigProposalsJson(): string | null {
-      const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', 'config_proposals_v1');
-      return row?.value_json ?? null;
-    },
-
-    writeConfigProposalsJson(valueJson: string): void {
-      write(() => {
-        db.run(
-          `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
-           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
-          ulid(), nowIso(), 'config_proposals_v1',
-          valueJson,
-        );
-        db.noteNews();
-      });
-    },
+    readConfigProposalsJson: (): string | null => configStore.readLegacyProposalsJson(),
+    writeConfigProposalsJson: (valueJson: string): void => write(() => {
+      configStore.writeLegacyProposalsJson(valueJson, nowIso());
+      db.noteNews();
+    }),
 
     executorAutoUpdatePolicy(): ExecutorAutoUpdatePolicy {
       const row = db.get<{ value_json: string }>('SELECT value_json FROM setting WHERE key = ?', EXECUTOR_AUTO_UPDATE_SETTING_KEY);
@@ -10173,7 +10162,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         | 'wecom.secret_set'
         | 'task.integrate'
         | 'release.launch'
-        | 'config.proposal' | 'config.proposal.approve' | 'config.proposal.revert'
+        | 'config.proposal' | 'config.proposal.approve' | 'config.proposal.reject' | 'config.proposal.revert' | 'action_card.open' | 'action_card.begin' | 'action_card.complete' | 'action_card.cancel'
         | 'machine.handover_service'
         | 'task.execution_denied'
         | 'task.execution_routed'

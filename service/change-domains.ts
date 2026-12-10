@@ -19,7 +19,7 @@ const DOMAIN_RULES: readonly (readonly [RegExp, readonly string[]])[] = [
   [/^(?:machine|node|pool|compute)\./, ['machines', 'accounts', 'quota']],
   [/^trigger\./, ['triggers']],
   [/^(?:wiki|skill|knowledge)\./, ['knowledge']],
-  [/^(?:setting|config)\./, ['settings']],
+  [/^(?:setting|config|action_card)\./, ['approvals', 'settings']],
   [/^usage\./, ['usage']],
   [/^(?:outbox|push)\./, ['overview', 'state']],
 ];

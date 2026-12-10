@@ -51,6 +51,7 @@ import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
 import { createConfigProposals } from './config-proposals.ts';
+import { createActionCards } from './action-cards.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
 import type { DoctorCheck, RouterSetup } from './doctor.ts';
@@ -68,16 +69,7 @@ import type { Ctx, Ledger, LedgerOptions, RunRow } from './ledger.ts';
 import { openLedger, loginMissing, loginRefused, restingUntil, usageNow } from './ledger.ts';
 import { ownerKeysOf } from './quota-group.ts';
 import { ulid } from './ids.ts';
-import {
-  isPreviewableArtifactMime,
-  isRasterImageMime,
-  MAX_PROJECT_FILE_BYTES,
-  normalizeProjectFileMime,
-  removeProjectFileBytes,
-  toProjectFileSummary,
-  writeProjectFileBytes,
-  type ProjectFileSummary,
-} from './project-files.ts';
+import { isPreviewableArtifactMime, isRasterImageMime, MAX_PROJECT_FILE_BYTES, normalizeProjectFileMime, removeProjectFileBytes, toProjectFileSummary, writeProjectFileBytes, type ProjectFileSummary } from './project-files.ts';
 import { openProjectHome, projectHomeEnabled } from './project-home.ts';
 import { createProjectDirectory, projectDirectoryFeed } from './project-directory.ts';
 import { acquireLock } from './lock.ts';
@@ -846,6 +838,7 @@ export async function startService(options: ServiceOptions) {
             log(`分管负责人自动休眠巡检：${slept.map((each) => each.name).join('、')} 已转入休眠`);
             publishChanged({ domains: ['projects', 'leads'] });
           }
+          ledger.configStore.pruneTerminalRecords();
         } catch (err) {
           log(`分管负责人休眠巡检这一遍没有做完：${String(err)}`);
         }
@@ -859,9 +852,15 @@ export async function startService(options: ServiceOptions) {
       onChanged: () => publishConfigChange?.(),
       onRouterChanged: () => kickRouterAfterProposal?.(),
     });
+    const actionCards = createActionCards({
+      ledger,
+      onChanged: () => publishConfigChange?.(),
+      onWakeScope: () => kickRouterAfterProposal?.(),
+      ...(options.now ? { now: options.now } : {}),
+    });
     const tools = createTools({
       ledger, dataDir, github, runner, logins, machines, accept, nodes, reported, release: launchRelease,
-      configProposals,
+      configProposals, actionCards,
       dispatchPolicy: (projectId) => {
         const project = ledger.getProject(projectId);
         return {
@@ -1994,6 +1993,7 @@ export async function startService(options: ServiceOptions) {
       executorUpdates,
       hostUpdate,
       configProposals,
+      actionCards,
       sideAsk: async (projectId, context, input) => runSideAsk(await routerLaunch(projectId), context, input),
       quota: quotaReads,
       machines,

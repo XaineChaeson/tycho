@@ -13,27 +13,16 @@ import { ulid } from './ids.ts';
 import { migrateTo60 } from './migrate-v60.ts';
 import { migrateTo61, type CutoverEnv } from './migrate-v61.ts';
 import { WIKI_COMMIT_DDL, migrateTo66Ledger } from './migrate-v66.ts';
-import {
-  V67_APPROVAL_COLUMNS_DDL,
-  V67_MACHINE_COLUMNS_DDL,
-  V67_NEW_TABLES,
-  V67_PROJECT_COLUMNS_DDL,
-  V67_PROJECT_LEAD_COLUMNS_DDL,
-  V67_PUSH_COLUMNS_DDL,
-  V67_TABLES_AND_INDEXES_DDL,
-  applyV67Migration,
-} from './migrate-v67.ts';
-import {
-  V68_NEW_TABLES,
-  V68_NODE_POOL_COLUMNS_DDL,
-  V68_TABLES_AND_INDEXES_DDL,
-  applyV68Migration,
-} from './migrate-compute-pool.ts';
+import { V67_APPROVAL_COLUMNS_DDL, V67_MACHINE_COLUMNS_DDL, V67_NEW_TABLES, V67_PROJECT_COLUMNS_DDL, V67_PROJECT_LEAD_COLUMNS_DDL, V67_PUSH_COLUMNS_DDL, V67_TABLES_AND_INDEXES_DDL, applyV67Migration } from './migrate-v67.ts';
+import { V68_NEW_TABLES, V68_NODE_POOL_COLUMNS_DDL, V68_TABLES_AND_INDEXES_DDL, applyV68Migration } from './migrate-compute-pool.ts';
+import { V69_NEW_TABLES, V69_TABLES_AND_INDEXES_DDL, applyV69Migration } from './migrate-v69.ts';
 import { RUN_VIEW_INDEXES, runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 68;
+export const SCHEMA_VERSION = 69;
+// 69 adds v1.4.0 Wave A `config_proposal` & `action_card` indexed STRICT tables, backfilling
+// legacy `setting.config_proposals_v1` losslessly in the same transaction and deleting the old key.
 // 68 adds Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation` with the
 // single-open-operation-per-resource partial unique index `idx_compute_operation_open_resource`)
 // and nullable `node_pool.provider_binding_json` while keeping all prior tables, narrow `run`
@@ -1041,6 +1030,8 @@ CREATE INDEX IF NOT EXISTS task_by_pool ON task(pool_id, state);
 ${V67_TABLES_AND_INDEXES_DDL}
 
 ${V68_TABLES_AND_INDEXES_DDL}
+
+${V69_TABLES_AND_INDEXES_DDL}
 `;
 
 export const TASK_SELECT = 'SELECT task.* FROM task';
@@ -3326,6 +3317,9 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   67: (conn) => {
     applyV68Migration(conn);
   },
+  // To 69: v1.4.0 Wave A config parity (`config_proposal`, `action_card`) + lossless backfill
+  // from `setting.config_proposals_v1` and retirement of that setting key.
+  68: (conn) => { applyV69Migration(conn, nowIso()); },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3511,6 +3505,9 @@ LEDGER_TABLES[67] = [...LEDGER_TABLES[66]!, ...V67_NEW_TABLES];
 // v68 adds the two Wave 3B compute-pool persistence tables (`compute_instance`, `compute_operation`)
 // and nullable `node_pool.provider_binding_json`.
 LEDGER_TABLES[68] = [...LEDGER_TABLES[67]!, ...V68_NEW_TABLES];
+
+// v69 adds `config_proposal` and `action_card` for unified config parity & zero-secret action cards.
+LEDGER_TABLES[69] = [...LEDGER_TABLES[68]!, ...V69_NEW_TABLES];
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.
