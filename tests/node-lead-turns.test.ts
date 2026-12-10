@@ -412,7 +412,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
     leadTurn: {
       customRunner: async (command, secrets, _signal, hooks) => {
         capturedToken = secrets.tools_token;
-        capturedLocalAccess = command.local_access;
+        capturedLocalAccess = command.local_access ?? 'readonly';
         hooks.onDraft('正在检查公司集群队列…');
         await sleep(80);
         // Simulate node MCP proxy calling back to Host over ephemeral bearer token!
@@ -460,7 +460,9 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   const onlinePlacement = remoteLeadTurns.shouldHandle(f.projectId, lead.id);
   assert.equal(onlinePlacement.mode, 'machine');
   assert.equal(onlinePlacement.machineId, 'win-node-1');
-  assert.equal(onlinePlacement.localAccess, 'readonly');
+  // Since v70 the owner's grant is what travels: this client declares `controller_turns`, so the
+  // lead's own `controller` reaches the machine instead of being forced back to read-only.
+  assert.equal(onlinePlacement.localAccess, 'controller');
 
   // Execute a full remote lead turn!
   const msg = f.ledger.receiveMessage({
@@ -514,7 +516,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
   assert.equal(result.contextTokens, 4321);
   // The runner's two reports are added up by model and ride home with the terminal status.
   assert.deepEqual(result.usage, [{ inputTokens: 107, outputTokens: 23, cacheReadTokens: 5, cacheWriteTokens: 1 }]);
-  assert.equal(capturedLocalAccess, 'readonly');
+  assert.equal(capturedLocalAccess, 'controller');
   assert.ok(capturedToken.length >= 32);
   assert.ok(drafts.some((d) => d.includes('正在检查公司集群队列')));
 

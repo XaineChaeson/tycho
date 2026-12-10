@@ -519,10 +519,14 @@ export interface NodeLeadTurnStart {
   kind: 'lead_turn_start';
   turn_id: string;
   project_id: string;
-  lead_id: string;
+  // Null is the Project Router's own turn: since v1.4.0 Wave B4 a Router with
+  // `placement_mode = 'machine'` runs through this same reverse channel.
+  lead_id: string | null;
   executor: 'claude' | 'codex' | 'gemini';
   executor_version?: string | null;
-  local_access: 'readonly' | 'controller';
+  // Optional on the wire so an older Host's command still reads; a missing value means
+  // `readonly`, which is the only safe reading of a command that did not ask for more.
+  local_access?: 'readonly' | 'controller';
   system_prompt: string;
   input_text: string;
   material_text?: string;
@@ -695,6 +699,10 @@ export interface NodeIsolatedLaunchSpec {
 export interface NodeCapabilities {
   github_https_fetch?: boolean;
   lead_turns?: boolean;
+  // The node can host a turn the owner granted direct local access to (`local_access =
+  // 'controller'`), for a Project Router or a Domain Lead alike. A Host that needs one must see
+  // this declared and otherwise fail closed rather than quietly run the turn read-only.
+  controller_turns?: boolean;
   // Recognizes task-kind.json, isolates review checkouts and strips hosted GitHub credentials
   // before starting the reviewer. A client must advertise this to take review work.
   independent_review?: boolean;

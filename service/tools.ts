@@ -1917,7 +1917,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'ensure_lead',
-      description: '按需成立或唤醒项目内分管负责人（先按名查重，命中休眠分管直接原地唤醒复用）。未超活跃软上限时直接生效并记一条 advisory 报备进决策看板（主人可一键撤回归并）；超过活跃软上限时自动转为 blocking 审批等待主人拍板。所有分管均为只读编排者，改代码/跑命令统一派发 Worker；分管交付授权（验收/并入主线/上线）默认继承项目并由主人在控制台按分管独立配置。',
+      description: '按需成立或唤醒项目内分管负责人（先按名查重，命中休眠分管直接原地唤醒复用）。未超活跃软上限时直接生效并记一条 advisory 报备进决策看板（主人可一键撤回归并）；超过活跃软上限时自动转为 blocking 审批等待主人拍板。新建的分管默认只读编排（改代码/跑命令统一派发 Worker）；本机执行权（controller）只能由主人在控制台授权，不在这里设置。分管交付授权（验收/并入主线/上线）默认继承项目并由主人在控制台按分管独立配置。',
       inputSchema: object({
         name: described('分管负责人简短名片（如“告警值守”、“门户开发”、“集群研究”）'),
         charter: described('职责边界说明：管什么、不管什么，用于分诊与防重复拆分'),
@@ -1954,7 +1954,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     },
     {
       name: 'update_lead',
-      description: '原地更新已有分管负责人的常规配置（名称、职责边界 charter、知识前缀、默认仓库/机器/算力池、休眠天数、置顶或运行位置），立即生效并落审计轨迹。交付授权（验收/并入主线/上线）仅限主人在控制台按分管调整，不可由本工具修改。',
+      description: '原地更新已有分管负责人的常规配置（名称、职责边界 charter、知识前缀、默认仓库/机器/算力池、休眠天数、置顶或运行位置），立即生效并落审计轨迹。交付授权（验收/并入主线/上线）与本机执行权（local_access）仅限主人在控制台调整，不可由本工具修改。',
       inputSchema: object({
         lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         name: described('可选：新名称'),
@@ -2192,7 +2192,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     globalRouter: (projectId) => dispatchPolicy?.(projectId)?.global_router ?? { account: '', tier: '' },
     hostMachineUid: () => ledger.hostMachineUid(),
     defaultSource: (projectId) => ledger.projectSources(projectId)[0],
-    toolCount: (projectId, scopeLeadId) => tools.filter(({ name }) => allowedInScope(name, (here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId })).length,
+    toolCount: (projectId, scopeLeadId) => tools.filter(({ name }) => allowedInScope(name, (here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId })).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
   })(here.projectId, leadId);
 
   // The project files one Task may carry: membership, the per-Task count, the bytes on disk and

@@ -24,6 +24,7 @@ import { createComputePoolActions } from './compute-pools.ts';
 import { createHostOpsActions } from './host-ops.ts';
 import { createKnowledgeActions } from './knowledge.ts';
 import { createProjectActions } from './project.ts';
+import { createAgentPlacementActions } from './agent-placement.ts';
 import { AGENT_TUNABLE_SETTINGS, createSettingsActions, type AgentTunableSettingKey } from './settings.ts';
 
 export { AGENT_TUNABLE_SETTINGS, type AgentTunableSettingKey };
@@ -52,6 +53,7 @@ export type ConfigRegistryLedger = Pick<
   | 'setProjectGrants' | 'setProjectPaused' | 'setProjectArchived' | 'projectSources'
   | 'pinProjectFile' | 'deleteProjectFile' | 'getProjectFile' | 'listProjectFiles'
   | 'createLead' | 'updateLead' | 'activateLead' | 'retireLead' | 'revokeLeadAndMerge' | 'findLead' | 'listLeads'
+  | 'setProjectPlacement' | 'agentPlacement'
   // Wave B2 knowledge surface: skills, skill sources and the Git Wiki.
   | 'putSkillBinding' | 'skillRegistry' | 'skillSources' | 'wiki'
   // Wave B2 channels surface: triggers, IM group bindings, inbound sources.
@@ -244,5 +246,6 @@ export function createConfigActions(): readonly ConfigActionSpec<any>[] {
     ...createSettingsActions(), ...createComputeActions(), ...createComputeAccountActions(), ...createComputePoolActions(),
     ...createComputeMachineActions(), ...createHostOpsActions(),
     ...createProjectActions(), ...createKnowledgeActions(), ...createChannelsActions(),
+    ...createAgentPlacementActions(),
   ];
 }

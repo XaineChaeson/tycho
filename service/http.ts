@@ -12,6 +12,7 @@ import { hider } from '../runner/redact.ts';
 import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-identity.ts';
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
+import { leadFields, projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
 import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
@@ -2533,6 +2534,9 @@ export function createHttp(options: HttpOptions) {
         account_name: router_account ? (options.logins.get(router_account)?.name ?? null) : null,
         tier: router_tier,
       },
+      // Where this project's Router runs and what it may do there (v70), read through the one
+      // placement model rather than off the row type.
+      ...ledger.agentPlacement(id, null),
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
       effective_runtime: effectiveRuntimeOf(id, null),
@@ -2567,6 +2571,7 @@ export function createHttp(options: HttpOptions) {
     hostMachineUid: () => ledger.hostMachineUid(),
     defaultSource: (projectId) => ledger.projectSources(projectId)[0],
     toolCount: (projectId, leadId) => (options.tools.namesFor ? options.tools.namesFor({ projectId, leadId }).length : options.tools.names.length),
+    placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
   });
 
   function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
@@ -2775,33 +2780,17 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, { leads, root });
   }
 
-  // The optional fields a lead create or update may carry, converted once: an empty string names
-  // nothing, and a field the body does not have is left for the ledger to keep as it is.
-  function leadFieldsOf(body: Record<string, unknown>) {
-    if (body.local_access !== undefined && body.local_access !== 'readonly') throw new InputError('负责人不再支持设置本机权限；改代码或改机器请派发线程');
-    return {
-      ...(typeof body.placement_mode === 'string' ? { placement_mode: body.placement_mode as 'host' | 'machine' } : {}),
-      ...(Array.isArray(body.placement_machines) ? { placement_machines: body.placement_machines as string[] } : {}),
-      ...(typeof body.offline_policy === 'string' ? { offline_policy: body.offline_policy as 'queue' | 'fallback_host' } : {}),
-      ...(body.router_account !== undefined ? { router_account: body.router_account === null || body.router_account === '' ? null : String(body.router_account) } : {}),
-      ...(body.router_tier !== undefined ? { router_tier: body.router_tier === null || body.router_tier === '' ? null : String(body.router_tier) } : {}),
-      ...(body.default_source_id !== undefined ? { default_source_id: body.default_source_id === null || body.default_source_id === '' ? null : String(body.default_source_id) } : {}),
-      ...(body.default_machine_id !== undefined ? { default_machine_id: body.default_machine_id === null || body.default_machine_id === '' ? null : String(body.default_machine_id) } : {}),
-      ...(body.default_pool_id !== undefined ? { default_pool_id: body.default_pool_id === null || body.default_pool_id === '' ? null : String(body.default_pool_id) } : {}),
-      ...(Array.isArray(body.wiki_prefixes) ? { wiki_prefixes: body.wiki_prefixes as string[] } : {}),
-      ...(body.grants_override !== undefined ? { grants_override: body.grants_override === null ? null : (body.grants_override as string[]) } : {}),
-      ...(body.dormant_after_days !== undefined ? { dormant_after_days: body.dormant_after_days === null || body.dormant_after_days === '' ? null : Number(body.dormant_after_days) } : {}),
-      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
-    };
-  }
-
+  // The optional fields a lead create or update may carry, converted once by the form adapter
+  // (service/placement-form.ts): an empty string names nothing, and a field the body does not have
+  // is left for the ledger to keep as it is. `local_access` is validated by the ledger's own
+  // normalizer, not refused here, because the console may set the owner's `controller` grant.
   async function createProjectLead(request: IncomingMessage, response: ServerResponse, projectId: string): Promise<void> {
     requireSteady('新建分管负责人');
     const body = await readJson(request);
     const lead = ledger.createLead(projectId, {
       name: String(body.name ?? ''),
       charter: String(body.charter ?? ''),
-      ...leadFieldsOf(body),
+      ...leadFields(body),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     sendJson(response, 201, { lead: leadRuntimeView(projectId, lead) });
@@ -2814,7 +2803,7 @@ export function createHttp(options: HttpOptions) {
     const lead = ledger.updateLead(leadId, {
       ...(typeof body.name === 'string' ? { name: body.name } : {}),
       ...(typeof body.charter === 'string' ? { charter: body.charter } : {}),
-      ...leadFieldsOf(body),
+      ...leadFields(body),
     }, { actor: CONSOLE_ACTOR });
     stream.publish('changed', {});
     session.kick();
@@ -3336,6 +3325,9 @@ export function createHttp(options: HttpOptions) {
     if (body.name !== undefined && typeof body.name !== 'string') throw new InputError('项目名要是文字');
     if (body.category !== undefined && body.category !== null && typeof body.category !== 'string') throw new InputError('项目分类要是文字或 null');
     if (body.pinned !== undefined && typeof body.pinned !== 'boolean') throw new InputError('置顶状态要是开或关');
+    // The project Router's own placement (v70): the same four fields a lead carries, converted by
+    // the form adapter (service/placement-form.ts) and validated by the ledger's one normalizer.
+    const placement = projectPlacementPatch(body);
     let router: { account: string | null; tier: string | null } | undefined;
     if (body.router !== undefined) {
       const raw = body.router;
@@ -3413,8 +3405,9 @@ export function createHttp(options: HttpOptions) {
       if (typeof body.spawn_machines === 'boolean') ledger.setProjectSpawnMachines(id, body.spawn_machines, { actor: CONSOLE_ACTOR });
       if (Array.isArray(body.grants)) ledger.setProjectGrants(id, body.grants as string[], { actor: CONSOLE_ACTOR });
       if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
+      if (Object.keys(placement).length > 0) ledger.setProjectPlacement(id, placement, { actor: CONSOLE_ACTOR });
     });
-    if (router) session.kick();
+    if (router || Object.keys(placement).length > 0) session.kick();
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
   }
 

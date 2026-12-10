@@ -341,10 +341,17 @@ test('list_leads returns the configuration accepted by ensure_lead and update_le
   await check({ wiki_prefixes: [], default_pool_id: null, default_machine_id: null, default_source_id: null });
 });
 
-test('owner cannot request retired local controller privileges through HTTP', async t => {
+test('the console may grant a lead local controller access since v70, and a status other than the two is refused', async t => {
   const { f, post } = await consoleApp(t);
-  const response = await post(`/api/projects/${f.projectId}/leads`, {name:'旧客户端', local_access:'controller'});
-  assert.equal(response.status, 400);
+  // v1.4.0 Wave B4 removed the hardcoded `readonly`: the owner's console is one of the two writers
+  // that may hand out the grant (the registry action escalates it to L2 for an Agent).
+  const granted = await post(`/api/projects/${f.projectId}/leads`, { name: '本机编排', local_access: 'controller' });
+  assert.equal(granted.status, 201);
+  const grantedBody = await granted.json() as { lead: { local_access: string } };
+  assert.equal(grantedBody.lead.local_access, 'controller');
+  // Anything that is not one of the two legal values is refused loudly rather than stored.
+  const refused = await post(`/api/projects/${f.projectId}/leads`, { name: '非法值', local_access: 'write' });
+  assert.equal(refused.status, 400);
 });
 
 test('update_lead applies metadata in place, forbids grant/local_access mutation, and HTTP exposes lead_name + active_leads', async (t) => {

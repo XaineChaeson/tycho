@@ -41,6 +41,8 @@ const TOOLS_PROXY_PATH = fileURLToPath(new URL('../service/tools-proxy.ts', impo
 const CODEX_BRIDGE_PATH = fileURLToPath(new URL('../service/router-codex.ts', import.meta.url));
 const GEMINI_BRIDGE_PATH = fileURLToPath(new URL('../service/router-gemini.ts', import.meta.url));
 const ROUTER_ENV = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', GIT_OPTIONAL_LOCKS: '0', IS_SANDBOX: '1' };
+// What a read-only turn may not touch, for the one executor that takes such a list on its command
+// line. The prompt says the same thing for every executor; a `controller` turn is sent no list.
 const READONLY_DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit';
 const FINISHED_KEEP_MS = 10 * 60_000;
 const MANAGED_HOME_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -532,7 +534,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           systemPrompt: command.system_prompt,
           sessionId: command.marker,
           ...(command.session_ref ? { resume: command.session_ref } : {}),
-          ...(command.local_access === 'readonly' ? { disallowedTools: READONLY_DISALLOWED_TOOLS } : {}),
+          ...((command.local_access ?? 'readonly') === 'readonly' ? { disallowedTools: READONLY_DISALLOWED_TOOLS } : {}),
         });
         spawnEnv = scrubbedClaudeEnv(env);
         if (secrets.credential_env && secrets.credential_value) {

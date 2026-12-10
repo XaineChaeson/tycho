@@ -12,7 +12,9 @@ import { scopeKey } from './leads.ts';
 export interface LeadTurnSession {
   readonly turnId: string;
   readonly projectId: string;
-  readonly leadId: string;
+  // Null is the Project Router's own scope: since v1.4.0 Wave B4 it is dispatched through this
+  // same channel when its project's placement names a machine.
+  readonly leadId: string | null;
   readonly machineId: string;
   readonly machineUid: string;
   readonly messageId: string;

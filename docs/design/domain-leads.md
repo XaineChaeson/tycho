@@ -212,6 +212,27 @@ sequenceDiagram
 7. **分管状态与局部重试。** `GET /api/status` 的 `router.projects[]` 以项目和分管编号确定作用域。`error` 表示需要干预的停摆。`remote_notice` 单独报告离线（`offline`）、等待重试（`retrying`）或上次远程回合失败（`failed`）。等待重试时可见次数和下次重试时间。分管的 `offline_reason` 按候选节点当前的连接与托管能力计算。主人可通过 `POST /api/projects/:id/leads/:leadId/retry` 清除该分管的提示和等待时间，立即检查其队列。已标记待核实的消息保持原状态。
 8. **状态查询、用量与诊断**：节点从内存回答 `lead_turn_status`，过期执行器目录在后台节流清理。终态状态除最终回复、`session_ref` 与上下文大小外，还带上这一回合的 `usage`（可选字段，与 Worker 同一种形状；0.2.64 的老客户端不带，主机按“没报”处理，不报错也不编造），中断或超时时带上已经累计的部分；失败时还带上执行器自己给的 `error_kind`（`transient_network` 或 `request_rejected`，同为可选字段，老节点不带就不带），主机按它决定坏会话作废与本机同样的重试。主机在结算这个回合时把用量记在那个分管的上下文上，同一个 `turn_id` 只记一次（状态反复查、断线重连或结算重放都不重复计）。主机和节点按 `command_id`、`turn_id` 记录投递和回报阶段，迟到回报记录 `accepted:false`。口径见[用量与额度](usage.md#2-记在哪)。
 
+### 5.3 统一放置模型（v70）
+
+**一个模型，不分双模式。** 账本 v70 给 `project` 补齐了 `project_lead` 自 v55 就有的四列，于是「项目总控」和「分管负责人」用完全同一组词、同一组默认值、同一套校验：
+
+| 字段 | 取值 | 默认 | 含义 |
+| :--- | :--- | :--- | :--- |
+| `placement_mode` | `host` / `machine` | `host` | 这一轮在主机进程里跑，还是经出站反向通道下沉到指定机器 |
+| `placement_machines_json` | `machine.uid` 列表 | `[]` | `machine` 时的候选机器，按优先级；只用常驻机器，池节点与临时节点被拒绝 |
+| `offline_policy` | `queue` / `fallback_host` | `queue` | 候选机器全离线时：留在账本等上线，或先回主机继续 |
+| `local_access` | `readonly` / `controller` | `readonly` | 只能编排，还是主人已授权直接在该机器的工作目录改文件、跑命令 |
+
+词表、默认值、校验与「这一轮到底用哪个值」只有一处：`service/agent-placement.ts`（`placementOf` 读一行、`localAccessForTurn` 读一轮）。两个写入者 —— `service/agent-placement.ts` 的 `setProjectPlacement`（项目总控）与 `service/leads.ts`（分管）—— 调同一个校验，所以同一个词不会在两处得到两个答案。没有 `work_mode` 之类的第二个开关，也没有隐藏分管：`leadId === null` 就是项目总控自己的作用域。
+
+**总控与分管共用同一条反向通道。** `service/remote-lead-turns.ts` 的 `shouldHandle(projectId, leadId)` 对 `leadId === null` 读 `project` 行、对分管读 `project_lead` 行，之后的路由、`queue` / `fallback_host`、机器侧 folder cwd、事件流、插话、取消与结算完全一致。`node/lead-turn.ts` 亦然：`NodeLeadTurnStart.lead_id` 可以是 `null`，`lead_id` 只用来在节点日志与令牌作用域里区分是谁的回合。
+
+**本机执行权是主人的授权，不是智能体的开关。** `local_access = 'controller'`：在 `controller` 时，节点能力 `capabilities.controller_turns: true` 是硬前提 —— 目标节点没声明它，这一轮就 Fail-Closed 在账本里排队等待（附明确原因），绝不静默降级为只读，也绝不改跑到主人没点名的机器上。本机执行权在提示词与节点 `--disallowedTools` 两侧对称落实：`readonly` 维持既有只读编排约束零放松，`controller` 去掉自相矛盾的「改代码改机器统一派发」约束并写清授权边界，Tycho 编排工具一个不少。
+
+**外部入站永远强降级。** `localAccessForTurn` 是唯一的判定处：来源为 `external` 的回合一律 `readonly`，无论项目或分管配置了什么。它不靠各调用点自觉 —— 与既有的权限域（`privilege_domain`）规则叠加，外部来件的上下文本来就另建，于是外部回合既不会继承带 `controller` 的上下文，也不会拿到带 `controller` 的启动参数。
+
+**提案与回滚。** 配置注册表的 `agent.placement.set` 同时覆盖项目总控（不带 `lead_id`）与分管（带 `lead_id`）；凡落到 `controller` 一律升级为 L2 `approve_diff`（`normalize` 返回 `riskLevel: 'L2'`，运行时 `canAutoApply` 因此恒假），Diff 用人类可读名写明「允许直接在本机修改文件与执行命令」，未批准前账本里仍是 `readonly`，生效后可一键回滚到提案前的整份放置。外部来件在注册表层就被拒绝（`EXTERNAL_READ_ONLY`），分管也不能替自己提权（`allowLead: false`）。
+
 ---
 
 ## 6. 作用域隔离、自治权与上下文瘦身协议

@@ -26,6 +26,7 @@ import { LEAD_POLL_REPLIES } from '../shared/performance.ts';
 import type { LeadPollOutcome } from './db.ts';
 import { ulid } from './ids.ts';
 import { scopeKey } from './leads.ts';
+import { localAccessForTurn } from './agent-placement.ts';
 import type { Ledger, MachineRecord } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
@@ -54,8 +55,8 @@ export interface CreateRemoteLeadTurnsOptions {
   ledger: Ledger;
   nodes: Nodes;
   leadTurnAuth: LeadTurnAuth;
-  toolNamesFor: (projectId: string, leadId: string) => string[];
-  resolveLaunch?: (projectId: string, leadId: string, machineId: string) => Promise<RouterLaunch>;
+  toolNamesFor: (projectId: string, leadId: string | null) => string[];
+  resolveLaunch?: (projectId: string, leadId: string | null, machineId: string) => Promise<RouterLaunch>;
   pollIntervalMs?: number;
   commandTimeoutMs?: number | (() => number);
   disconnectGraceMs?: () => number;
@@ -137,9 +138,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return resolved;
   }
 
-  function resolveCwdForMachine(projectId: string, leadId: string, machineUid: string): string | undefined {
-    const lead = ledger.findLead(leadId);
+  function resolveCwdForMachine(projectId: string, leadId: string | null, machineUid: string): string | undefined {
     const sources = ledger.projectSources(projectId);
+    // A Domain Lead may name its own default source; the Project Router's default is the
+    // project's first source, exactly as its host working directory is chosen.
+    const lead = leadId === null ? undefined : ledger.findLead(leadId);
     const preferred = lead?.default_source_id
       ? sources.find((s) => s.id === lead.default_source_id)
       : sources[0];
@@ -150,20 +153,35 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return fallback?.kind === 'folder' ? fallback.path : undefined;
   }
 
-  function shouldHandle(projectId: string, leadId: string): RemoteLeadPlacement {
-    const lead = ledger.findLead(leadId);
-    if (!lead || lead.placement_mode !== 'machine') return { mode: 'host' };
+  function shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement {
+    // One model for both orchestrators: a Router with `lead_id = null` reads the project's own
+    // placement row, a Domain Lead reads its own.
+    const placement = ledger.agentPlacement(projectId, leadId);
+    if (placement.placement_mode !== 'machine') return { mode: 'host' };
 
-    const poolRefs = lead.placement_machines;
+    const poolRefs = placement.placement_machines;
     const pool = resolvePoolMachines(poolRefs);
     if (pool.length === 0) {
       const reason = '未配置有效的候选托管机器';
-      return lead.offline_policy === 'fallback_host'
+      return placement.offline_policy === 'fallback_host'
         ? { mode: 'host', fallbackReason: reason }
         : { mode: 'queue', reason };
     }
 
-    const eligible = pool.filter((m) => nodes.connected(m.id) && nodes.supportsLeadTurns(m.id));
+    const connectedPool = pool.filter((m) => nodes.connected(m.id) && nodes.supportsLeadTurns(m.id));
+    // A `controller` turn may only run where the client itself declared it hosts one. When the
+    // owner granted it and the candidate machines are online without that declaration, the turn
+    // waits here with the reason said out loud: running it read-only would be a silent downgrade,
+    // and running it on the Host would be a different machine than the owner named.
+    const eligible = placement.local_access === 'controller'
+      ? connectedPool.filter((m) => nodes.reportedCapabilities(m.id).controller_turns)
+      : connectedPool;
+    if (placement.local_access === 'controller' && eligible.length === 0 && connectedPool.length > 0) {
+      return {
+        mode: 'queue',
+        reason: `托管机器（${connectedPool.map((m) => m.id).join('、')}）在线的节点客户端尚未声明支持本机执行权（controller），升级后自动续接；已按主人授权等待，不降级执行`,
+      };
+    }
     if (eligible.length > 0) {
       // Prompt Cache affinity: prefer the machine already holding this lead's open context.
       const openCtx = ledger.currentContext(projectId, leadId);
@@ -175,16 +193,16 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         mode: 'machine',
         machineId: chosen.id,
         machineUid: chosen.uid,
-        localAccess: 'readonly',
+        localAccess: placement.local_access,
       };
     }
 
     const onlineWithoutCap = pool.filter((m) => nodes.connected(m.id));
     const names = pool.map((m) => m.id).join('、');
     const reason = onlineWithoutCap.length > 0
-      ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持分管托管的版本`
+      ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持负责人托管的版本`
       : `托管机器（${names}）当前离线，上线后将自动续接`;
-    return lead.offline_policy === 'fallback_host'
+    return placement.offline_policy === 'fallback_host'
       ? { mode: 'host', fallbackReason: reason }
       : { mode: 'queue', reason };
   }
@@ -199,7 +217,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     return ledger.getMachine(target.machineId)?.uid === target.machineUid;
   }
 
-  async function stopTurn(projectId: string, leadId: string): Promise<void> {
+  async function stopTurn(projectId: string, leadId: string | null): Promise<void> {
     const active = activeTurns.get(scopeKey(projectId, leadId));
     if (!active) return;
     active.cancel.abort();
@@ -215,7 +233,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
 
   async function steerTurn(
     projectId: string,
-    leadId: string,
+    leadId: string | null,
     text: string,
     messageIds: readonly string[],
   ): Promise<{ steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string }> {
@@ -365,12 +383,25 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
     async runTurn(args) {
       const key = scopeKey(args.projectId, args.leadId);
       if (activeTurns.has(key)) {
-        return { ok: false, replied: false, outcomeUnknown: true, error: '原分管回合仍在运行或核实中' };
+        return { ok: false, replied: false, outcomeUnknown: true, error: '原托管回合仍在运行或核实中' };
       }
       const executor: 'claude' | 'codex' | 'gemini' =
         args.spec.executor === 'codex' || args.spec.executor === 'gemini' ? args.spec.executor : 'claude';
       // Wave 2E-6: authorize execution isolation before issuing any turn token, credential, or node command.
       const resolvedOrigin: RequestOrigin = ledger.policy.resolveMessagePolicy(args.message).origin;
+      // The owner's grant, downgraded here for a turn that came in from the internet: an untrusted
+      // sender never talks a controller grant into running a command on this machine.
+      const turnLocalAccess = localAccessForTurn(args.localAccess, resolvedOrigin);
+      // Fail closed rather than quietly run it read-only: the owner asked for direct access, and a
+      // node that never declared it can host one is not the machine that grant was given to.
+      if (turnLocalAccess === 'controller' && !(nodes.connected(args.machineId) && nodes.reportedCapabilities(args.machineId).controller_turns)) {
+        return {
+          ok: false,
+          replied: false,
+          notDelivered: true,
+          error: `托管机器 ${args.machineId} 的节点客户端尚未声明支持本机执行权（controller），本轮不启动，也不降级为只读`,
+        };
+      }
       const executionRequest: ExecutionRequestSnapshot = args.executionRequest !== undefined
         ? parseExecutionRequestSnapshot(args.executionRequest)
         : resolvedOrigin === 'external'
@@ -509,7 +540,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             lead_id: args.leadId,
             executor,
             ...(active.executorVersion ? { executor_version: active.executorVersion } : {}),
-            local_access: 'readonly',
+            local_access: turnLocalAccess,
             ...(isTypedQueryOnly || isIsolated ? { execution_decision: executionAuth.decision } : {}),
             ...(isolatedLaunch ? { isolated_launch: isolatedLaunch } : {}),
             system_prompt: args.prompt,
@@ -543,7 +574,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             initSeen: false,
             resumed: Boolean(args.context.session_ref),
             toolsAdmitted: leadTurnAuth.admittedCount(turnId),
-            error: startResult?.error ?? `机器 ${args.machineId} 拒绝启动分管回合`,
+            error: startResult?.error ?? `机器 ${args.machineId} 拒绝启动托管回合`,
           };
         }
 
@@ -646,7 +677,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
-              error: status.error ?? '分管回合已中断',
+              error: status.error ?? '托管回合已中断',
             };
           }
           if (status.state === 'failed') {
@@ -660,7 +691,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
               ...(status.error_kind ? { errorKind: status.error_kind } : {}),
-              error: status.error ?? '分管回合执行失败',
+              error: status.error ?? '托管回合执行失败',
             };
           }
           runningReplies = Math.min(runningReplies + 1, 3);
@@ -683,7 +714,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             resumed: wasResumed,
             toolsAdmitted,
             ...(reportedUsage ? { usage: reportedUsage } : {}),
-            error: '分管回合已中断',
+            error: '托管回合已中断',
           };
         }
         const graceExpired = bounds() < deadline;
@@ -698,7 +729,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           resumed: wasResumed,
           toolsAdmitted,
           ...(reportedUsage ? { usage: reportedUsage } : {}),
-          error: graceExpired ? '托管分管失联超过宽限期，回合结果待核实' : '分管托管回合超时，回合结果待核实',
+          error: graceExpired ? '托管回合失联超过宽限期，回合结果待核实' : '托管回合超时，回合结果待核实',
         };
       } catch (error) {
         await stopTurn(args.projectId, args.leadId);
