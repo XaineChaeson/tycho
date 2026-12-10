@@ -142,10 +142,10 @@ test.each([
   ['push.quietHoursUtcOffsetMinutes', '通知时区偏移', 'spinbutton', '通知时区偏移'],
   ['backup.dir', '备份目录', 'textbox', '备份目录'],
   ['gateway.localPort', '网关端口', 'spinbutton', '网关端口'],
-  ['dispatch.presets', '派发预设', 'textbox', '预设标识'],
+  ['config.agentAutoApply', '自动应用低风险调优', 'checkbox', '允许自动应用低风险调优'],
 ] as const)('global search opens the editable control for %s', async (key, title, role, label) => {
   const { reads, user } = open('#/inbox', (call) => {
-    if (call.path.startsWith('/api/settings')) return { settings: [{ key, title, help: '', type: key === 'backup.dir' ? 'directory' : 'integer', value: 3000, default: 3000 }] };
+    if (call.path.startsWith('/api/settings')) return { settings: [{ key, title, help: '', type: key === 'backup.dir' ? 'directory' : key === 'config.agentAutoApply' ? 'boolean' : 'integer', value: key === 'config.agentAutoApply' ? false : 3000, default: key === 'config.agentAutoApply' ? false : 3000 }] };
     return undefined;
   });
   await screen.findByRole('heading', { level: 1, name: '收件箱' });
@@ -156,12 +156,16 @@ test.each([
   await user.click(await within(dialog).findByRole('option', { name: new RegExp(title) }));
   const control = await screen.findByRole(role, { name: label });
   expect(control).toBeVisible();
-  if (key === 'dispatch.presets') expect(control).toHaveFocus();
+  if (key === 'config.agentAutoApply') expect(control).toHaveFocus();
 });
 
-test('a dispatch.presets bookmark focuses the preset editor', async () => {
-  open('#/settings/dispatch.presets', () => undefined);
-  expect(await screen.findByRole('textbox', { name: '预设标识' })).toHaveFocus();
+test('a config.agentAutoApply bookmark focuses the auto-apply toggle and dispatch_slots opens slots tab', async () => {
+  const first = open('#/settings/config.agentAutoApply', () => undefined);
+  expect(await screen.findByRole('checkbox', { name: '允许自动应用低风险调优' })).toHaveFocus();
+  first.unmount();
+
+  open('#/settings/dispatch_slots', () => undefined);
+  await waitFor(() => expect(window.location.hash).toBe('#/compute?setting=dispatch_slots&tab=slots'));
 });
 
 test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {

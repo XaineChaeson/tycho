@@ -92,7 +92,7 @@ export function SettingEditor({ setting, inline = false, logins = [], tierForms 
           }}>{t('w3b.system.moveUp')}</V1Button>
           <V1Button size="xs" onClick={() => setDraft(ordered.filter(v => v !== id))}>{t('common.delete')}</V1Button>
         </div>)}
-        <select aria-label={label} value="" onChange={e => setDraft([...ordered, e.target.value])} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+        <select aria-label={label} value="" onChange={e => setDraft([...ordered, e.target.value])} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
           <option value="">{t('w3b.system.addLogin')}</option>
           {logins.filter(l => !ordered.includes(l.id)).map(login => <option value={login.id} key={login.id}>{humanizeDisplayPath(loginName(login))}</option>)}
         </select>
@@ -100,12 +100,16 @@ export function SettingEditor({ setting, inline = false, logins = [], tierForms 
       : tier && setting.executor ? <TierRowEditor compact owner={label} place={TIER_IDS.indexOf(tier.id)+1} decl={tier}
         row={{name: tier.id, value: String(field), held: Boolean(field)}} editor={tierEditorOf(tierForms, setting.executor)} models={undefined}
         problem={null} disabled={busy} onChange={({value: next}) => { if(next !== undefined) setDraft(next); }} />
-      : setting.choices ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+      : setting.choices ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
         {setting.choices.map(choice => <option key={choice}>{choice}</option>)}
-      </select> : setting.key === 'router.account' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+      </select> : setting.key === 'router.account' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
         <option value="">{t('w3b.system.inherit')}</option>
         {field && !logins.some(l => l.id === field) && <option disabled value={String(field)}>{t('set.value.deletedLogin')}</option>}
         {logins.map(login => <option key={login.id} value={login.id}>{humanizeDisplayPath(loginName(login))}</option>)}
+      </select> : setting.key === 'router.tier' ? <select aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)]">
+        <option value="">{t('w3b.system.inherit')}</option>
+        <option value="standard">{t('v1.dispatch.tierStandard')}</option>
+        <option value="light">{t('v1.dispatch.tierLight')}</option>
       </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} name={setting.key} type={isNumber(setting) ? 'number' : setting.type === 'clock' ? 'time' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
         value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
       {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}

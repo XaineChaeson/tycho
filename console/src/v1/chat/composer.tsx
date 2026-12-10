@@ -4,10 +4,8 @@
 // - Full reuse of `/` `@` reference completion (`ComposerReferenceMenu` + `ComposerReferenceTray`),
 //   `QuoteTray`, `uploadProjectFile`, large-paste-to-file, and `live.send(taskIntent)` which
 //   preserves `POST /api/messages` idempotency header (`x-tycho-message-request`) & `pendingSends`.
-// - Dispatch Intent popover for `dispatch.presets`, `prefer_executor`, `independent_review`,
-//   `review_focus`, and `owner_accept_required`.
-// - Side-Ask drawer trigger, Companion rail toggle, Segment switcher, and New Topic via native `<dialog>`.
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+// - Side-Ask drawer trigger, Segment switcher, and New Chat via native `<dialog>`.
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
   AtSign,
@@ -15,13 +13,11 @@ import {
   MessageCircleQuestion,
   MessageSquarePlus,
   Paperclip,
-  SlidersHorizontal,
   Square,
   X,
 } from 'lucide-react';
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -32,7 +28,6 @@ import {
 } from 'react';
 import { DraftTextarea } from '@/components/draft-textarea';
 import { composerReferenceKey, MAX_MESSAGE_REFERENCES, type ComposerReference } from '@shared/composer-references.ts';
-import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 import {
   ComposerReferenceMenu,
   ComposerReferenceTray,
@@ -49,36 +44,12 @@ import { useConsoleCopy } from '@/lib/console-copy';
 import { sendsOnEnter, useCoarsePointer } from '@/lib/message-enter';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
-import { accountsQuery, projectFilesQuery, settingsQuery } from '@/lib/queries';
+import { projectFilesQuery } from '@/lib/queries';
 import { useFileReferenceTarget } from '@/components/file-reference-action';
 import { MAX_ATTACHMENTS } from '@/lib/file-reference';
 import type { Segment } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { V1Button } from '../primitives.tsx';
-
-
-
-interface DispatchPresetEntry {
-  tier: string;
-  prefer_executor?: string | null;
-}
-
-function parseDispatchPresets(raw: unknown): Record<string, DispatchPresetEntry> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out: Record<string, DispatchPresetEntry> = {};
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      const entry = val as { tier?: unknown; prefer_executor?: unknown };
-      if (typeof entry.tier === 'string') {
-        out[key] = {
-          tier: entry.tier,
-          ...(typeof entry.prefer_executor === 'string' ? { prefer_executor: entry.prefer_executor } : {}),
-        };
-      }
-    }
-  }
-  return out;
-}
 
 function normalizeUploadFile(file: File): File {
   if (file.name && file.name.trim() !== '') return file;
@@ -116,7 +87,7 @@ export function SegmentSelect({ agentId, segments, currentSegmentId, onSelectSeg
         if (event.target.value === 'legacy') void navigate(`/legacy?project=${encodeURIComponent(agentId)}`);
         else onSelectSegment(event.target.value || null);
       }}
-      className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
+      className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
     >
       {segments.map((seg, idx) => (
         <option key={seg.id} value={seg.id}>
@@ -159,18 +130,6 @@ export function V1ChatComposer({
   const fileReferences = useFileReferenceTarget();
   const locked = !enabled || sending !== null || Boolean(fileReferences?.busy);
 
-  const [intentOpen, setIntentOpen] = useState(false);
-  const intentTrigger = useRef<HTMLButtonElement>(null);
-  const { data: settingsPage } = useQuery({ ...settingsQuery, enabled: intentOpen, retry: false });
-  const { data: accountsPage } = useQuery({ ...accountsQuery, enabled: intentOpen, retry: false });
-
-  const presets = useMemo(() => {
-    const raw = settingsPage?.settings?.find((s) => s.key === 'dispatch.presets')?.value;
-    return parseDispatchPresets(raw);
-  }, [settingsPage?.settings]);
-  const presetNames = useMemo(() => Object.keys(presets).sort(), [presets]);
-  const executorChoices = useMemo(() => accountsPage?.executors ?? [], [accountsPage?.executors]);
-
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepth = useRef(0);
@@ -190,13 +149,6 @@ export function V1ChatComposer({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Dispatch intent state (`preset`, `prefer_executor`, independent review, owner accept).
-  const [preset, setPreset] = useState('');
-  const [preferExecutor, setPreferExecutor] = useState('');
-  const [review, setReview] = useState(false);
-  const [reviewFocus, setReviewFocus] = useState('');
-  const [ownerAccept, setOwnerAccept] = useState(false);
-
   useEffect(() => {
     if (!locked && focusSignal > 0) inputRef.current?.focus();
   }, [locked, focusSignal]);
@@ -204,13 +156,7 @@ export function V1ChatComposer({
   useEffect(() => {
     composingRef.current = false;
     setComposing(false);
-    setIntentOpen(false);
     setBrowseFiles(false);
-    setPreset('');
-    setPreferExecutor('');
-    setReview(false);
-    setReviewFocus('');
-    setOwnerAccept(false);
     setUploadError(null);
     setNotice(null);
   }, [agentId, leadId]);
@@ -221,33 +167,9 @@ export function V1ChatComposer({
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const armedIntentCount =
-    (preset ? 1 : 0)
-    + (preferExecutor ? 1 : 0)
-    + (review ? 1 : 0)
-    + (ownerAccept ? 1 : 0);
-
   async function handleSend(): Promise<void> {
     if (locked || uploading) return;
-    const taskIntent: ConsoleTaskCreationIntent | undefined = armedIntentCount > 0
-      ? {
-        ...(preset ? { preset } : {}),
-        ...(preferExecutor ? { prefer_executor: preferExecutor } : {}),
-        ...(review ? { independent_review: true, ...(reviewFocus.trim() ? { review_focus: reviewFocus.trim() } : {}) } : {}),
-        ...(ownerAccept ? { owner_accept_required: true } : {}),
-      }
-      : undefined;
-
-    const ok = await live.send(taskIntent);
-    const target = live.getState().focus;
-    if (ok && target?.project === agentId && (target.lead ?? null) === leadId) {
-      setPreset('');
-      setPreferExecutor('');
-      setReview(false);
-      setReviewFocus('');
-      setOwnerAccept(false);
-      setIntentOpen(false);
-    }
+    await live.send();
   }
 
   async function handleUploadFiles(files: File[], convertedPasteText?: string): Promise<void> {
@@ -388,13 +310,6 @@ export function V1ChatComposer({
     <form
       data-slot="v1-chat-composer"
       className="min-w-0 flex-none px-3 pt-2 sm:px-5 pb-[max(16px,env(safe-area-inset-bottom))]"
-      onKeyDown={e => {
-        if (e.key === 'Escape' && intentOpen) {
-          e.preventDefault();
-          setIntentOpen(false);
-          intentTrigger.current?.focus();
-        }
-      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!uploading) void handleSend();
@@ -455,94 +370,6 @@ export function V1ChatComposer({
           onStateChange={setMenuState}
         />
 
-        {/* Dispatch Intent Popover Panel */}
-        {intentOpen ? (
-          <div
-            data-slot="v1-chat-intent-panel"
-            className="mb-2 flex flex-col gap-3 rounded-xl border border-[var(--border-input)] bg-[var(--surface-elevated)] p-3.5 text-xs shadow-[var(--shadow-popover)]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[var(--fg-primary)]">{t('v1.chat.composerIntent')}</span>
-              <V1Button size="icon" variant="ghost" className="size-6" aria-label={t('common.close')} onClick={() => { setIntentOpen(false); intentTrigger.current?.focus(); }}>
-                <X className="size-3.5" aria-hidden="true" />
-              </V1Button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t('v1.chat.composerPreset')}</span>
-                <select
-                  aria-label={t('v1.chat.composerPreset')}
-                  value={preset}
-                  disabled={locked || presetNames.length === 0}
-                  onChange={(event) => setPreset(event.target.value)}
-                  className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-                >
-                  <option value="">
-                    {presetNames.length === 0 ? t('v1.chat.composerPresetEmpty') : t('v1.chat.composerPresetNone')}
-                  </option>
-                  {presetNames.map((name) => {
-                    const entry = presets[name]!;
-                    return (
-                      <option key={name} value={name}>
-                        {name} ({entry.tier}{entry.prefer_executor ? ` · ${entry.prefer_executor}` : ''})
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-[var(--fg-secondary)]">{t('v1.chat.composerPreferExecutor')}</span>
-                <select
-                  aria-label={t('v1.chat.composerPreferExecutor')}
-                  value={preferExecutor}
-                  disabled={locked}
-                  onChange={(event) => setPreferExecutor(event.target.value)}
-                  className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--fg-primary)]"
-                >
-                  <option value="">{t('v1.chat.composerPreferAuto')}</option>
-                  {executorChoices.map((ex) => (
-                    <option key={ex} value={ex}>{ex}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
-                <input
-                  type="checkbox"
-                  checked={review}
-                  disabled={locked}
-                  onChange={(event) => setReview(event.target.checked)}
-                />
-                <span>{t('v1.chat.composerReviewToggle')}</span>
-              </label>
-              {review ? (
-                <input
-                  type="text"
-                  value={reviewFocus}
-                  disabled={locked}
-                  onChange={(event) => setReviewFocus(event.target.value)}
-                  placeholder={t('v1.chat.composerReviewFocusPlaceholder')}
-                  aria-label={t('v1.chat.composerReviewFocus')}
-                  className="h-7 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)]"
-                />
-              ) : null}
-              <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-primary)]">
-                <input
-                  type="checkbox"
-                  checked={ownerAccept}
-                  disabled={locked}
-                  onChange={(event) => setOwnerAccept(event.target.checked)}
-                />
-                <span>{t('v1.chat.composerOwnerAccept')}</span>
-              </label>
-            </div>
-          </div>
-        ) : null}
-
         {/* Composer Card: rounded-xl + 1px --border-input + --shadow-composer */}
         <div
           data-slot="v1-composer-surface"
@@ -601,23 +428,6 @@ export function V1ChatComposer({
             disabled={locked}
             onRemove={(ref) => live.removeReference(ref)}
           />
-
-          {armedIntentCount > 0 ? (
-          <div className="flex min-w-0 flex-wrap gap-1 px-3 pt-2">
-            {[
-              { label: preset && `${t('v1.chat.composerPreset')} · ${preset}`, remove: () => setPreset('') },
-              { label: preferExecutor && `${t('v1.chat.composerPreferExecutor')} · ${preferExecutor}`, remove: () => setPreferExecutor('') },
-              { label: review ? t('v1.chat.composerReviewToggle') : '', remove: () => setReview(false) },
-              { label: ownerAccept ? t('v1.chat.composerOwnerAccept') : '', remove: () => setOwnerAccept(false) },
-            ].filter(condition => condition.label).map((condition, i) => (
-              <button key={i} type="button" disabled={locked} onClick={condition.remove}
-                aria-label={t('v1.chat.removeCondition', { name: condition.label })}
-                className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-xs">
-                <span className="truncate">{condition.label}</span><X size={12} />
-              </button>
-            ))}
-          </div>
-        ) : null}
 
           {/* Main Input Row */}
           <div className="flex items-end gap-2 px-3 pt-2.5 pb-1.5">
@@ -685,7 +495,7 @@ export function V1ChatComposer({
             </button>
           </div>
 
-          {/* Bottom Utility Bar: Attachments, Dispatch Intent, Side-Ask, Segments, New Topic, Companion Toggle */}
+          {/* Bottom Utility Bar: Attachments, Side-Ask, Segments, New Chat */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--fg-tertiary)]">
             <div className="flex flex-wrap items-center gap-1">
               <V1Button size="xs" variant="ghost" aria-label={t('v1.files.pickRecent')} title={t('v1.files.pickRecent')}
@@ -711,25 +521,6 @@ export function V1ChatComposer({
               >
                 {uploading ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <Paperclip className="size-3" aria-hidden="true" />}
                 <span className="hidden sm:inline">{t('v1.chat.composerAttach')}</span>
-              </V1Button>
-
-              <V1Button
-                size="xs"
-                ref={intentTrigger}
-                aria-label={t('v1.chat.composerIntent')}
-                aria-expanded={intentOpen}
-                variant={intentOpen || armedIntentCount > 0 ? 'secondary' : 'ghost'}
-                disabled={locked}
-                title={t('v1.chat.composerIntentTitle')}
-                onClick={() => setIntentOpen((prev) => !prev)}
-              >
-                <SlidersHorizontal className="size-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{t('v1.chat.composerIntent')}</span>
-                {armedIntentCount > 0 ? (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--cta-bg)] px-1 font-mono text-[10px] leading-none text-[var(--cta-fg)] tabular-nums">
-                    {armedIntentCount}
-                  </span>
-                ) : null}
               </V1Button>
 
               <V1Button

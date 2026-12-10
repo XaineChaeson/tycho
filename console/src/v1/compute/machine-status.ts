@@ -18,10 +18,26 @@ export function isDestroyedMachine(machine: Pick<Machine, 'node'>): boolean {
   return Boolean(machine.node?.ends?.destroyed_at);
 }
 
-// Live machines exclude destroyed tombstones and already-retired historical nodes so summary
-// denominators (`在线 M/N`) reflect actual permanent + active pool capacity.
+// Retired nodes whose external cloud/container instance was intentionally retained.
+export function isRetainedMachine(machine: Pick<Machine, 'node'>): boolean {
+  return Boolean(machine.node?.ends?.retained_at);
+}
+
+// Re-registered or replaced pool instances superseded by a newer machine record (Wave 1).
+export function isSupersededMachine(machine: Pick<Machine, 'node'>): boolean {
+  return Boolean(machine.node?.ends?.superseded_at);
+}
+
+// Historical pool instances (destroyed, retained, or superseded) are folded out of the active
+// scan list so operators only see live, offline, or actively retiring pool nodes at top level.
+export function isHistoricalPoolMachine(machine: Pick<Machine, 'node'>): boolean {
+  return isDestroyedMachine(machine) || isRetainedMachine(machine) || isSupersededMachine(machine);
+}
+
+// Live machines exclude destroyed tombstones, retained retired nodes, and superseded records so
+// summary denominators (`在线 M/N`) reflect actual permanent + active pool capacity.
 export function isLiveMachine(machine: Pick<Machine, 'node' | 'lifecycle'>): boolean {
-  if (isDestroyedMachine(machine) || Boolean(machine.node?.ends?.retained_at)) return false;
+  if (isHistoricalPoolMachine(machine)) return false;
   return isActiveMachine(machine);
 }
 

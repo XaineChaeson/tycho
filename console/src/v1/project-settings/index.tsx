@@ -12,7 +12,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { sameTierSlots, type DispatchSlotName, type DispatchSlotsConfig } from '@shared/dispatch-slots.ts';
-import { DEFAULT_AGENT_COLOR, type AgentIdentity } from '@shared/agent-identity.ts';
+import { effectiveProjectIdentity, type AgentIdentity } from '@shared/agent-identity.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { ProjectMark } from '@/components/bits';
 import { messageOf, post, put } from '@/lib/api';
@@ -41,6 +41,7 @@ import { machineDisplayLabel } from './lead-editor.tsx';
 import { AgentLeadsSection } from './leads-section.tsx';
 import { MemberSelection } from './member-selection';
 import { PersonalSettings } from './personal-settings';
+import { AgentRuntimeSection } from './runtime-section.tsx';
 import {
   AGENT_SETTINGS_SECTIONS,
   AgentSettingsNav,
@@ -66,8 +67,7 @@ const GRANT_SPECS = [
   { id: 'release', labelKey: 'v1b3.agentSettings.grantRelease', hintKey: 'v1b3.agentSettings.grantReleaseHint' },
 ] as const;
 
-const fieldInputClass = 'min-h-[var(--hit)] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]';
-const fieldSelectClass = 'min-h-[var(--hit)] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]';
+const fieldInputClass = 'min-h-[var(--hit)] w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs text-[var(--fg-primary)] placeholder:text-[var(--fg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-focus)]';
 
 export default function V1ProjectSettingsPage() {
   const { agent } = useV1Agent();
@@ -150,7 +150,8 @@ function AgentSettings({ agent }: { agent: Project }) {
 
   const dirtySections = useMemo(() => {
     const next = new Set<AgentSettingsSectionId>();
-    if (activePatchKeys.some((k) => ['name', 'category', 'pinned', 'router'].includes(k))) next.add('general');
+    if (activePatchKeys.some((k) => ['name', 'category', 'pinned'].includes(k))) next.add('general');
+    if (activePatchKeys.includes('router')) next.add('runtime');
     if (prefDirty) next.add('preferences');
     if (activePatchKeys.some((k) => ['sources', 'machines', 'spawn_machines'].includes(k))) next.add('sources');
     if (activePatchKeys.some((k) => ['grants', 'logins', 'login_mode'].includes(k)) || slotsDirty) next.add('dispatch');
@@ -305,7 +306,7 @@ function AgentSettings({ agent }: { agent: Project }) {
               <section data-slot="v1-settings-basic" className="flex min-w-0 flex-col gap-6">
                 <div
                   data-slot="v1-agent-identity-card"
-                  className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4"
+                  className="flex flex-col gap-3 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 shadow-[var(--shadow-card)]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <button
@@ -319,6 +320,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       className="group/avatar flex min-h-[40px] min-w-0 cursor-pointer items-center gap-3 rounded-[var(--radius-v1-sm)] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
                     >
                       <ProjectMark
+                        id={agent.id}
                         name={shown.name || agent.name}
                         identity={shownIdentity}
                         className="size-10 rounded-[8px] text-sm transition-transform duration-100 group-hover/avatar:scale-[1.03]"
@@ -328,7 +330,10 @@ function AgentSettings({ agent }: { agent: Project }) {
                           {t('v1.identity.sectionLabel')}
                         </span>
                         <span className="text-[11.5px] text-[var(--fg-secondary)]">
-                          {t(`v1.identity.color.${shownIdentity?.color ?? DEFAULT_AGENT_COLOR}`)}
+                          {t(`v1.identity.color.${effectiveProjectIdentity(agent.id, shown.name || agent.name, shownIdentity).identity.color}`)}
+                          {!identityOpen && (agent.identity_auto ?? effectiveProjectIdentity(agent.id, shown.name || agent.name, agent.identity).auto)
+                            ? ` · ${t('v1.identity.autoBadge')}`
+                            : ''}
                         </span>
                       </div>
                     </button>
@@ -339,6 +344,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                           className="inline-flex max-w-[140px] items-center gap-1.5 rounded-[var(--radius-v1-sm)] bg-[var(--surface-chrome)] px-2 py-1 text-[11.5px] text-[var(--fg-secondary)]"
                         >
                           <ProjectMark
+                            id={agent.id}
                             name={shown.name || agent.name}
                             identity={shownIdentity}
                             className="size-[15px] rounded-[3px] text-[9.5px]"
@@ -367,6 +373,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       agentId={agent.id}
                       agentName={shown.name || agent.name}
                       currentIdentity={agent.identity}
+                      identityAuto={agent.identity_auto}
                       onPreviewChange={setIdentityPreview}
                       onSaved={() => {
                         setIdentityPreview(undefined);
@@ -418,55 +425,6 @@ function AgentSettings({ agent }: { agent: Project }) {
                     />
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="v1-agent-router-account" className="font-medium text-[var(--fg-primary)]">
-                      {t('v1b3.agentSettings.routerAccountLabel')}
-                    </label>
-                    <select
-                      id="v1-agent-router-account"
-                      name="router_account"
-                      value={shown.router?.account ?? ''}
-                      disabled={Boolean(busy)}
-                      onChange={(e) => edit({
-                        router: {
-                          account: e.target.value || null,
-                          tier: shown.router?.tier ?? null,
-                        },
-                      })}
-                      className={fieldSelectClass}
-                    >
-                      <option value="">{t('v1b3.agentSettings.routerAccountDefault')}</option>
-                      {routerAccounts.map((ra) => (
-                        <option key={ra.id} value={ra.id}>
-                          {humanizeDisplayPath(ra.name)} ({ra.executor})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="v1-agent-router-tier" className="font-medium text-[var(--fg-primary)]">
-                      {t('v1b3.agentSettings.routerTierLabel')}
-                    </label>
-                    <select
-                      id="v1-agent-router-tier"
-                      name="router_tier"
-                      value={shown.router?.tier ?? ''}
-                      disabled={Boolean(busy)}
-                      onChange={(e) => edit({
-                        router: {
-                          account: shown.router?.account ?? null,
-                          tier: e.target.value || null,
-                        },
-                      })}
-                      className={fieldSelectClass}
-                    >
-                      <option value="">{t('v1b3.agentSettings.routerAccountDefault')}</option>
-                      <option value="standard">{t('v1.dispatch.tierStandard')}</option>
-                      <option value="light">{t('v1.dispatch.tierLight')}</option>
-                    </select>
-                  </div>
-
                   <label className="flex min-h-[40px] cursor-pointer items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--fg-primary)]">
                     <span className="font-medium">{t('v1b3.agentSettings.pinnedLabel')}</span>
                     <input
@@ -479,6 +437,18 @@ function AgentSettings({ agent }: { agent: Project }) {
                   </label>
                 </div>
               </section>
+            ) : null}
+
+            {activeSection === 'runtime' ? (
+              <AgentRuntimeSection
+                agent={agent}
+                shownRouter={shown.router}
+                routerAccounts={routerAccounts}
+                hasSlotOverride={hasOverride}
+                disabled={Boolean(busy)}
+                search={location.search}
+                onChangeRouter={(next) => edit({ router: next })}
+              />
             ) : null}
 
             {activeSection === 'preferences' ? (

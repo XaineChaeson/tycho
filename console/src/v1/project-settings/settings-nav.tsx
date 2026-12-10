@@ -2,6 +2,7 @@
 import {
   AlertTriangle,
   BookText,
+  Cpu,
   FolderGit2,
   ShieldCheck,
   SlidersHorizontal,
@@ -15,6 +16,7 @@ import { cn } from '@/lib/utils';
 
 export type AgentSettingsSectionId =
   | 'general'
+  | 'runtime'
   | 'preferences'
   | 'sources'
   | 'dispatch'
@@ -35,6 +37,12 @@ export const AGENT_SETTINGS_SECTIONS: readonly AgentSettingsSectionSpec[] = [
     labelKey: 'v1.agentSettings.secGeneral',
     descKey: 'v1.agentSettings.secGeneralDesc',
     icon: SlidersHorizontal,
+  },
+  {
+    id: 'runtime',
+    labelKey: 'v1.agentSettings.secRuntime',
+    descKey: 'v1.agentSettings.secRuntimeDesc',
+    icon: Cpu,
   },
   {
     id: 'preferences',

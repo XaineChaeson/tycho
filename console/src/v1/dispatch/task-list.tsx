@@ -363,7 +363,9 @@ export function DispatchTaskList({
           {/* Right-aligned clean metadata columns (container-query adaptive) */}
           <div data-dispatch-col="agent" className="flex w-28 flex-none items-center justify-end gap-1.5">
             <ProjectMark
+              id={agent?.id}
               name={agent?.name ?? t('v1.dispatch.unassignedProject')}
+              identity={agent?.identity}
               className="size-3.5 rounded-[3px] text-[9px]"
             />
             <span className="min-w-0 truncate text-xs text-[var(--fg-secondary)]">

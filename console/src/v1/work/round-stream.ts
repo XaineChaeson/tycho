@@ -2,6 +2,7 @@
 // Classifies each round's trigger (`initial`, `followup`, `approval_reply`, `review_rework`),
 // binds round-scoped inputs & review verdicts, builds sanitized 2-line previews (reusing
 // `task-input-parser` so zero raw JSON or literal `\n` leaks), and isolates queued handoff inputs.
+import { stripMarkdownToPreview } from '@/lib/markdown-preview';
 import type { Run, Task, TaskInput, TaskPage } from '@/lib/types';
 import { formatElapsedCompact, humanizeDisplayPath, isBareUlid } from '../primitives';
 import { normalizeEscapedProse, parseTaskInput } from './task-input-parser';
@@ -36,21 +37,6 @@ function classifyStatus(run: Run): RoundStatusKind {
   if (run.receipt?.status === 'done' || run.exit_kind === 'completed') return 'done';
   if (run.exit_kind === 'interrupted') return 'interrupted';
   return 'failed';
-}
-
-function stripMarkdownToPreview(raw: string): string {
-  const normalized = normalizeEscapedProse(raw);
-  const plain = normalized
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/[*_~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return humanizeDisplayPath(plain);
 }
 
 function previewFromInput(input: TaskInput): string {

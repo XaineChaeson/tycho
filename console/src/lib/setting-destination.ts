@@ -8,7 +8,7 @@ export function channelForSetting(key: string) {
 
 export function settingOwner(key: string): SettingOwner {
   if (key === 'ui.locale') return 'shell';
-  if (['dispatch.presets', 'dispatch.slots', 'config.agentAutoApply'].includes(key)) return 'slots';
+  if (['dispatch.presets', 'dispatch_slots', 'config.agentAutoApply'].includes(key)) return 'slots';
   if (key.startsWith('push.')) return 'notifications';
   if (key === 'backup.dir') return 'maintenance';
   if (key === 'login.sessionDays' || key === 'login.temporarySessionMs') return 'security';
