@@ -22,6 +22,7 @@ import { hider } from '../runner/redact.ts';
 import type {
   LeadTurnSteerOutcome,
   NodeLeadTurnCredentialAnswer,
+  NodeLeadTurnErrorKind,
   NodeLeadTurnStart,
   NodeLeadTurnStartResult,
   NodeLeadTurnStatusResult,
@@ -113,6 +114,9 @@ interface ManagedTurn {
   usage: Usage[];
   redact: (text: string) => string;
   error?: string;
+  // What the bridge's own result line said the failure was, taken as it stands and passed home
+  // with the turn's status (shared/node-protocol.ts).
+  errorKind?: NodeLeadTurnErrorKind;
   pid: number | null;
   finishedAt?: number;
   abort: AbortController;
@@ -621,6 +625,11 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           const used = turnUsage(line);
           if (used.length > 0) turn.usage = addUsage(turn.usage, used);
           const resultText = typeof event.result === 'string' ? event.result : turn.draft;
+          // What the bridge's own field says about the failure, kept as it stands: the Host reads
+          // it back by that name, not out of the sentence (service/session-host.ts).
+          if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
+            turn.errorKind = event.error_kind;
+          }
           if (event.is_error === true) {
             finishTurn(turn, 'failed', { error: resultText || stderrTail.trim() || '执行器返回错误' });
           } else {
@@ -691,6 +700,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(steerOutcomes.length > 0 ? { steer_outcomes: steerOutcomes } : {}),
       ...(turn.usage.length > 0 ? { usage: turn.usage } : {}),
       ...(turn.error ? { error: turn.error } : {}),
+      ...(turn.errorKind ? { error_kind: turn.errorKind } : {}),
     };
   }
 

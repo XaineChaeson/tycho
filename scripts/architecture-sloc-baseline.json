@@ -24,7 +24,7 @@
   "service/nodes.ts": 1354,
   "service/pushes.ts": 987,
   "service/router-gemini.ts": 867,
-  "service/session-host.ts": 3038,
+  "service/session-host.ts": 3036,
   "service/skill-bundles.ts": 835,
   "service/tools.ts": 2210,
   "service/triggers.ts": 1449,
