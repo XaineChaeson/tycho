@@ -39,6 +39,8 @@ for (const surface of ['surface-primary', 'surface-chrome', 'surface-elevated', 
 }
 for (const surface of ['code', 'bubble']) for (const ink of inks) pairs.push({ surface, ink });
 for (const surface of ['cta-bg', 'cta-hover', 'state-failed']) pairs.push({ surface, ink: 'cta-fg' }, { surface, ink: 'cta-fg', opacity: 0.85 });
+// Selected main-agent and sub-lead capsule pending count badges invert the CTA pair (`bg-[var(--cta-fg)] text-[var(--cta-bg)]` on `bg-[var(--cta-bg)]`).
+pairs.push({ surface: 'cta-bg', fill: 'cta-fg', ink: 'cta-bg', minimum: 4.5 });
 // Semantic quota bar colors and 6-hue OKLCH categorical chart palette must pass WCAG AA graphical contrast (>= 3:1).
 for (const surface of ['surface-primary', 'surface-elevated']) {
   for (const ink of ['state-ok', 'state-warn', 'state-danger', 'series-1', 'series-2', 'series-3', 'series-4', 'series-5', 'series-6']) {
@@ -126,6 +128,9 @@ for (const theme of ['light', 'dark'] as const) {
     const minimum = results[0]!;
     console.log(JSON.stringify({ browser: browser.version(), theme, pairs: pairs.length, minimum, byInk: Object.fromEntries([...new Set(results.map(item => item.ink))].map(ink => [ink, +results.find(item => item.ink === ink)!.ratio.toFixed(3)])) }));
     for (const pair of results) expect(pair.ratio, JSON.stringify(pair)).toBeGreaterThanOrEqual(pair.minimum ?? 4.5);
+    const selectedCapsuleBadge = results.find(item => item.surface === 'cta-bg' && item.fill === 'cta-fg' && item.ink === 'cta-bg');
+    expect(selectedCapsuleBadge, `${theme}: selected capsule pending badge pair must be audited`).toBeDefined();
+    expect(selectedCapsuleBadge!.ratio, `${theme}: selected main-agent/sub-lead pending badge contrast`).toBeGreaterThanOrEqual(4.5);
   });
 
   test(`console surface-pair hierarchy and interactive states are visibly layered in ${theme} mode`, async ({ page }) => {
