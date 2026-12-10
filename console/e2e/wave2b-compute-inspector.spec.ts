@@ -4,13 +4,16 @@
 // - Full-width colSpan sub-row grid for 7-endpoint merged accounts with unbroken hostnames
 // - Corrected online machine denominator excluding destroyed pool tombstones
 // - Collapsed pool destroyed-history disclosures hiding 20+ tombstones & long external UUID noise
-// - Multi-hue 6-series OKLCH usage charts, zero bare ULIDs, zero horizontal overflow across 2560/1920/1440/390 light & dark.
+// - Multi-hue 6-series OKLCH usage charts, zero bare ULIDs, zero horizontal overflow across 2560/1920/1440/390 light & dark
+// - P1-1: Zero control overlap, zero internal table overflow, and accurate edge elementFromPoint hits at 1060/1100px desktop and 390px minFont=20
+// - P1-2: Unbroken full host/pool names (scrollWidth <= clientWidth) on all 7 merged member cards at 390px dark touch + minimumFontSize=20
+// - P1-3: >= 40x40px coarse-pointer touch targets on every concurrency stepper button (- / +) across account rows and member cards.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 
 const widths = [[2560, 1440], [1920, 1080], [1440, 900], [390, 844]] as const;
 const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
@@ -652,7 +655,10 @@ for (const [width, height] of widths) {
             }
           }
         }
-        if (width === 1920 && theme === 'light') await shot('1920-accounts-members-subrow-after.png');
+        if (width === 1920 && theme === 'light') {
+          await shot('1920-accounts-members-subrow-after.png');
+          await shot('1920-accounts-regression-check.png');
+        }
         if (width === 1920 && theme === 'dark') await shot('1920-dark-compute-after.png');
 
         // 3. Account detail inspector single editing surface + optimistic rollback on 500 error.
@@ -759,3 +765,314 @@ for (const [width, height] of widths) {
     });
   }
 }
+
+async function assertAccountsRowGeometry(page: Page, viewportWidth: number) {
+  const report = await page.evaluate((vw) => {
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+      Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+
+    const hitCheck = (el: Element, label: string, errors: string[]) => {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) {
+        errors.push(`${label}: degenerate rect ${Math.round(r.width)}x${Math.round(r.height)}`);
+        return;
+      }
+      const midY = (r.top + r.bottom) / 2;
+      const probes: Array<[string, number, number]> = [
+        ['left+2', r.left + 2, midY],
+        ['center', (r.left + r.right) / 2, midY],
+        ['right-2', r.right - 2, midY],
+      ];
+      for (const [edge, x, y] of probes) {
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || !el.contains(hit)) {
+          const got = hit
+            ? `${hit.tagName.toLowerCase()}${hit.className && typeof hit.className === 'string' ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}`
+            : 'null';
+          errors.push(`${label} [${edge} @ ${Math.round(x)},${Math.round(y)}] hit ${got} instead of self`);
+        }
+      }
+    };
+
+    const errors: string[] = [];
+    if (document.documentElement.scrollWidth > vw) {
+      errors.push(`page horizontal overflow: scrollWidth=${document.documentElement.scrollWidth} > ${vw}`);
+    }
+    const tableWrap = document.querySelector<HTMLElement>('.compute-account-table');
+    if (!tableWrap) {
+      errors.push('missing .compute-account-table');
+      return { errors, rowCount: 0 };
+    }
+    if (tableWrap.scrollWidth > tableWrap.clientWidth) {
+      errors.push(`.compute-account-table internal overflow: scrollWidth=${tableWrap.scrollWidth} > clientWidth=${tableWrap.clientWidth}`);
+    }
+
+    const rows = Array.from(tableWrap.querySelectorAll<HTMLTableRowElement>('tr[data-account-key]'));
+    for (const row of rows) {
+      const key = row.dataset.accountKey ?? 'unknown';
+      const meters = row.querySelectorAll<HTMLElement>('[data-quota-meter]');
+      if (meters.length >= 2) {
+        const pct5h = meters[0]!.querySelector<HTMLElement>(':scope > div:first-child > span');
+        const bar7d = meters[1]!.querySelector<HTMLElement>('[data-quota-bar]');
+        if (pct5h && bar7d && overlaps(pct5h.getBoundingClientRect(), bar7d.getBoundingClientRect())) {
+          errors.push(`${key}: 5h percentage overlaps 7d quota bar`);
+        }
+      }
+
+      const capsule = row.querySelector<HTMLElement>('[data-slot-capsule]');
+      const limitCtrl = row.querySelector<HTMLElement>('[data-members-toggle], .compute-cap-stepper');
+      const statusBadge = row.querySelector<HTMLElement>('td[data-label="状态"] > div > :first-child');
+
+      if (capsule && limitCtrl) {
+        if (overlaps(capsule.getBoundingClientRect(), limitCtrl.getBoundingClientRect())) {
+          errors.push(`${key}: slot capsule overlaps limit control`);
+        }
+        hitCheck(capsule, `${key}:slot-capsule`, errors);
+        if (limitCtrl.matches('[data-members-toggle]')) {
+          hitCheck(limitCtrl, `${key}:members-toggle`, errors);
+        } else {
+          for (const btn of limitCtrl.querySelectorAll<HTMLButtonElement>('button.compute-cap-step')) {
+            hitCheck(btn, `${key}:stepper-btn(${btn.textContent?.trim()})`, errors);
+          }
+        }
+      }
+
+      if (limitCtrl && statusBadge) {
+        if (overlaps(limitCtrl.getBoundingClientRect(), statusBadge.getBoundingClientRect())) {
+          errors.push(`${key}: limit control overlaps status badge`);
+        }
+        hitCheck(statusBadge, `${key}:status-badge`, errors);
+      }
+    }
+
+    return { errors, rowCount: rows.length };
+  }, viewportWidth);
+
+  expect(report.rowCount).toBe(6);
+  expect(report.errors, `Account geometry violations at ${viewportWidth}px`).toEqual([]);
+}
+
+for (const width of [1060, 1100] as const) {
+  test(`v1.3.2 P1-1 critical desktop width ${width} × 1000 has zero overlap, zero internal overflow and exact edge hit-testing`, async ({ page }) => {
+    const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    try {
+      const [line] = await once(createInterface({ input: service.stdout }), 'line');
+      const stage = JSON.parse(line);
+      await page.setViewportSize({ width, height: 1000 });
+      await page.addInitScript(() => localStorage.setItem('tycho.theme', 'light'));
+      await denseDirtyData(page);
+      await page.goto(new URL(stage.login, stage.url).href);
+      await page.locator('#enter button').click();
+      await page.waitForURL('**/#/dispatch');
+      await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
+
+      const rows = page.locator('tr[data-account-key]');
+      await expect(rows).toHaveCount(6);
+      await rows.filter({ hasText: 'operator@example.com' }).locator('[data-members-toggle]').click();
+      const subrow = page.locator('tr.compute-members-subrow');
+      await expect(subrow.locator('[data-member-card]')).toHaveCount(7);
+
+      await assertAccountsRowGeometry(page, width);
+
+      // All 7 member cards keep unbroken full hostnames without overlapping their steppers.
+      const memberErrors = await subrow.evaluate((el) => {
+        const errs: string[] = [];
+        const overlaps = (a: DOMRect, b: DOMRect) =>
+          Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+          Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+        for (const card of el.querySelectorAll<HTMLElement>('[data-member-card]')) {
+          const name = card.querySelector<HTMLElement>('[data-member-name]');
+          const stepper = card.querySelector<HTMLElement>('.compute-cap-stepper');
+          if (!name || !stepper) {
+            errs.push(`card ${card.dataset.memberCard}: missing name or stepper`);
+            continue;
+          }
+          if (name.scrollWidth > name.clientWidth) {
+            errs.push(`member "${name.textContent?.trim()}" truncated: ${name.scrollWidth} > ${name.clientWidth}`);
+          }
+          if (overlaps(name.getBoundingClientRect(), stepper.getBoundingClientRect())) {
+            errs.push(`member "${name.textContent?.trim()}" overlaps stepper`);
+          }
+        }
+        return errs;
+      });
+      expect(memberErrors).toEqual([]);
+
+      if (process.env.TYCHO_COMPUTE_SHOTS) {
+        await page.evaluate((vw) => {
+          const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
+          if (vw === 1060) {
+            const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+            merged?.scrollIntoView({ block: 'center' });
+          } else {
+            scroller?.scrollTo(0, 0);
+          }
+          return document.fonts.ready;
+        }, width);
+        await page.screenshot({
+          path: join(process.env.TYCHO_COMPUTE_SHOTS, `${width}-accounts-fixed.png`),
+          animations: 'disabled',
+        });
+      }
+    } finally {
+      if (service.exitCode === null) {
+        const ended = once(service, 'exit');
+        service.stdin.end();
+        await ended;
+      }
+    }
+  });
+}
+
+test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero overlap, full 7 member names and >=40x40px steppers', async () => {
+  const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const browser = await chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const [line] = await once(createInterface({ input: service.stdout }), 'line');
+    const stage = JSON.parse(line);
+    await page.addInitScript(() => localStorage.setItem('tycho.theme', 'dark'));
+    await denseDirtyData(page);
+
+    const capPuts: Array<{ url: string; body: unknown }> = [];
+    await page.route('**/api/logins/*/max-runs', async (route) => {
+      const body = route.request().postDataJSON();
+      const loginId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3]!);
+      capPuts.push({ url: route.request().url(), body });
+      await route.fulfill({ json: { login_id: loginId, max_runs: body.max_runs } });
+    });
+
+    await page.goto(new URL(stage.login, stage.url).href);
+    await page.locator('#enter button').click();
+    await page.waitForURL('**/#/dispatch');
+    await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
+
+    const rows = page.locator('tr[data-account-key]');
+    await expect(rows).toHaveCount(6);
+
+    // Prove real coarse pointer and minimumFontSize=20 are active.
+    const envCheck = await page.evaluate(() => ({
+      coarse: window.matchMedia('(pointer: coarse)').matches,
+      cellFontPx: parseFloat(getComputedStyle(document.querySelector('tr[data-account-key] td')!).fontSize),
+    }));
+    expect(envCheck.coarse, 'real pointer: coarse media query active').toBe(true);
+    expect(envCheck.cellFontPx, 'minimumFontSize=20 enforced by Blink').toBeGreaterThanOrEqual(20);
+
+    // Expand 7-endpoint merged account.
+    await rows.filter({ hasText: 'operator@example.com' }).locator('[data-members-toggle]').click();
+    const subrow = page.locator('tr.compute-members-subrow');
+    await expect(subrow.locator('[data-member-card]')).toHaveCount(7);
+
+    // P1-1: Zero collision, zero internal horizontal overflow, exact edge elementFromPoint hits.
+    await assertAccountsRowGeometry(page, 390);
+
+    // P1-2 & P1-3: Full untruncated names on all 7 member cards, stepper wrapped onto second row,
+    // and every concurrency stepper -/+ button >= 40x40px across account rows and 7 member cards.
+    const memberAndTouchReport = await page.evaluate(() => {
+      const errors: string[] = [];
+      const overlaps = (a: DOMRect, b: DOMRect) =>
+        Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+        Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+
+      const cards = Array.from(document.querySelectorAll<HTMLElement>('tr.compute-members-subrow [data-member-card]'));
+      const names: string[] = [];
+      for (const card of cards) {
+        const nameEl = card.querySelector<HTMLElement>('[data-member-name]');
+        const stepper = card.querySelector<HTMLElement>('.compute-cap-stepper');
+        if (!nameEl || !stepper) {
+          errors.push(`card ${card.dataset.memberCard}: missing name or stepper`);
+          continue;
+        }
+        const text = nameEl.textContent?.trim() ?? '';
+        names.push(text);
+        if (nameEl.scrollWidth > nameEl.clientWidth) {
+          errors.push(`P1-2 truncated member name "${text}": scrollWidth=${nameEl.scrollWidth} > clientWidth=${nameEl.clientWidth}`);
+        }
+        const nameRect = nameEl.getBoundingClientRect();
+        const stepperRect = stepper.getBoundingClientRect();
+        if (overlaps(nameRect, stepperRect)) {
+          errors.push(`P1-2 overlap between member name "${text}" and stepper`);
+        }
+        if (stepperRect.top < nameRect.bottom - 1) {
+          errors.push(`P1-2 stepper for "${text}" did not wrap below member identity (stepper.top=${Math.round(stepperRect.top)} < name.bottom=${Math.round(nameRect.bottom)})`);
+        }
+      }
+
+      const stepButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.compute-account-table button.compute-cap-step'));
+      for (const btn of stepButtons) {
+        const r = btn.getBoundingClientRect();
+        const label = btn.getAttribute('aria-label') ?? btn.textContent?.trim() ?? 'step';
+        if (r.width < 40 || r.height < 40) {
+          errors.push(`P1-3 touch target too small for "${label}": ${Math.round(r.width)}x${Math.round(r.height)} < 40x40`);
+        }
+      }
+
+      // Verify adjacent controls inside every stepper (-, input, +) do not overlap each other.
+      for (const stepper of document.querySelectorAll<HTMLElement>('.compute-account-table .compute-cap-stepper')) {
+        const kids = Array.from(stepper.children) as HTMLElement[];
+        for (let i = 0; i < kids.length; i++) {
+          for (let j = i + 1; j < kids.length; j++) {
+            if (overlaps(kids[i]!.getBoundingClientRect(), kids[j]!.getBoundingClientRect())) {
+              errors.push(`P1-3 stepper children overlap inside ${stepper.textContent?.trim()}`);
+            }
+          }
+        }
+      }
+
+      return { errors, names, stepButtonCount: stepButtons.length };
+    });
+
+    expect(memberAndTouchReport.names).toEqual([...MEMBER_HOSTS, ...POOL_NAMES]);
+    expect(memberAndTouchReport.stepButtonCount).toBe((5 + 7) * 2);
+    expect(memberAndTouchReport.errors).toEqual([]);
+
+    // Verify stepper on expanded member card is genuinely clickable and issues PUT.
+    const firstMemberPlus = subrow
+      .locator('[data-member-card]')
+      .filter({ hasText: 'WS-OFFICE-ALPHA' })
+      .getByRole('button', { name: '增加 WS-OFFICE-ALPHA 并发上限' });
+    await firstMemberPlus.click();
+    await expect.poll(() => capPuts.length).toBeGreaterThanOrEqual(1);
+    expect(capPuts[0]!.body).toEqual({ max_runs: 4 });
+
+    if (process.env.TYCHO_COMPUTE_SHOTS) {
+      // Frame operator@example.com controls + expanded 7-member cards (showing P1-1, P1-2, P1-3 together).
+      await page.evaluate(() => {
+        const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+        const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
+        if (merged && scroller) {
+          const offset = merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+          scroller.scrollTo(0, Math.max(0, offset + 120));
+        }
+        return document.fonts.ready;
+      });
+      await page.screenshot({
+        path: join(process.env.TYCHO_COMPUTE_SHOTS, '390-dark-minfont20-fixed.png'),
+        animations: 'disabled',
+      });
+    }
+  } finally {
+    await browser.close();
+    if (service.exitCode === null) {
+      const ended = once(service, 'exit');
+      service.stdin.end();
+      await ended;
+    }
+  }
+});
