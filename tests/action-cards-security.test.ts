@@ -175,7 +175,17 @@ test('action_card enforces zero-ticket MCP/list, dedupe, 5/15 quotas, secret & e
 test('action_card enforces 5m ticket TTL, 15m card TTL, complete flow, and cancel revocation', async (t) => {
   let clock = Date.parse('2026-12-10T10:00:00.000Z');
   const f = fixture(t);
-  const actionCards = createActionCards({ ledger: f.ledger, now: () => clock });
+  // Wave B3 makes `complete` verify the flow server-side. This test stands in for the flow service
+  // to exercise the ticket/TTL/cancel mechanics; the real verifiers are covered by
+  // `tests/config-actions-compute-cards.test.ts`.
+  const actionCards = createActionCards({
+    ledger: f.ledger,
+    now: () => clock,
+    onVerifyComplete(card, flowSessionId) {
+      if (card.card_kind === 'oauth_login_claude' && flowSessionId === 'cl-flow-1') return;
+      throw new Error('流程还没有真正完成');
+    },
+  });
   const app = await consoleApp(t, { f, now: () => clock, actionCards });
 
   // Interactive OAuth complete flow.

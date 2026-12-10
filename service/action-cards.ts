@@ -32,10 +32,12 @@ import type { LedgerConfigStore, StoredActionCardRow } from './ledger-config-sto
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 
-const CARD_META: Readonly<Record<ActionCardKind, { scope: ConfigScope; title: string; receipt: string }>> = {
-  oauth_login_claude: { scope: 'global', title: '完成 Claude 账号 OAuth 授权', receipt: '主人已完成 Claude 账号 OAuth 授权登录' },
-  oauth_login_codex: { scope: 'global', title: '完成 Codex 账号设备码登录', receipt: '主人已完成 Codex 账号设备码授权登录' },
-  machine_executor_sign_in: { scope: 'global', title: '完成执行机器登录授权', receipt: '主人已完成目标机器执行器登录授权' },
+// `flow: true` are the 5 interactive cards: their `complete` is only accepted after the server
+// itself verified the flow's terminal state, and they may never be closed by `submit`.
+const CARD_META: Readonly<Record<ActionCardKind, { scope: ConfigScope; title: string; receipt: string; flow?: true }>> = {
+  oauth_login_claude: { scope: 'global', title: '完成 Claude 账号 OAuth 授权', receipt: '主人已完成 Claude 账号 OAuth 授权登录', flow: true },
+  oauth_login_codex: { scope: 'global', title: '完成 Codex 账号设备码登录', receipt: '主人已完成 Codex 账号设备码授权登录', flow: true },
+  machine_executor_sign_in: { scope: 'global', title: '完成执行机器登录授权', receipt: '主人已完成目标机器执行器登录授权', flow: true },
   account_create_api_key: { scope: 'global', title: '填写 API Key 新建托管账号', receipt: '主人已完成 API Key 账号配置' },
   account_credential_rotate: { scope: 'global', title: '轮换托管账号凭据', receipt: '主人已完成账号凭据轮换' },
   admit_device_or_machine: { scope: 'global', title: '输入六位码审批设备或机器接入', receipt: '主人已完成设备或机器准入审批' },
@@ -45,12 +47,23 @@ const CARD_META: Readonly<Record<ActionCardKind, { scope: ConfigScope; title: st
   pool_token_manage: { scope: 'global', title: '轮换或撤销算力池接入令牌', receipt: '主人已完成算力池接入令牌管理' },
   inbound_key_rotate: { scope: 'global', title: '轮换入站来源签名密钥', receipt: '主人已完成入站签名密钥轮换' },
   wecom_secret_set: { scope: 'global', title: '配置企业微信机器人密钥', receipt: '主人已完成企业微信密钥配置' },
-  weixin_auth: { scope: 'global', title: '完成微信扫码或 PIN 授权', receipt: '主人已完成微信频道授权操作' },
-  github_auth: { scope: 'global', title: '配置 GitHub 集成授权', receipt: '主人已完成 GitHub 集成授权操作' },
+  weixin_auth: { scope: 'global', title: '完成微信扫码或 PIN 授权', receipt: '主人已完成微信频道授权操作', flow: true },
+  github_auth: { scope: 'global', title: '配置 GitHub 集成授权', receipt: '主人已完成 GitHub 集成授权操作', flow: true },
   machine_isolation_trust: { scope: 'global', title: '确认机器外部执行隔离信任', receipt: '主人已完成机器外部执行隔离信任配置' },
   security_setting_change: { scope: 'global', title: '修改安全红线配置项', receipt: '主人已完成安全红线配置项调整' },
   destructive_delete: { scope: 'project', title: '确认高危删除操作', receipt: '主人已完成高危删除确认操作' },
 };
+
+// What a card's press answers. `one_time_secret` is a plaintext that exists exactly once: it is
+// returned to the authenticated browser in the `no-store` answer and written nowhere.
+export interface ActionCardSubmitResult {
+  readonly one_time_secret?: string;
+}
+
+export type ActionCardSubmitHandler = (
+  card: ActionCardRecord, payload: Record<string, unknown>, actor: string,
+) => ActionCardSubmitResult | void | Promise<ActionCardSubmitResult | void>;
+export type ActionCardFlowVerifier = (card: ActionCardRecord, flowSessionId: string | null, actor: string) => void | Promise<void>;
 
 export type ActionCardsLedger = Pick<
   Ledger,
@@ -59,7 +72,9 @@ export type ActionCardsLedger = Pick<
 
 export interface ActionCardsOptions {
   readonly ledger: ActionCardsLedger;
-  readonly onSubmit?: (card: ActionCardRecord, payload: Record<string, unknown>, actor: string) => Promise<void> | void;
+  readonly onSubmit?: ActionCardSubmitHandler;
+  // Fail-closed: a card whose flow the server cannot verify is never completed.
+  readonly onVerifyComplete?: ActionCardFlowVerifier;
   readonly onChanged?: () => void;
   readonly onWakeScope?: (projectId: string, leadId: string | null) => void;
   readonly now?: () => number;
@@ -185,16 +200,28 @@ export function createActionCards(options: ActionCardsOptions) {
   async function finalizeCard(
     id: string,
     input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null; payload?: Record<string, unknown>; isSubmit: boolean },
-  ): Promise<ActionCardRecord> {
+  ): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
     requireWritable();
     const atMs = now();
     const at = new Date(atMs).toISOString();
     const existing = store().getActionCard(id);
     if (!existing) throw new HttpError(404, `找不到这个安全卡：${id}`);
     verifyTicket(existing, input.ticket, input.sessionId, atMs);
+    const meta = CARD_META[existing.card_kind];
 
-    if (input.isSubmit && options.onSubmit) {
-      await options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor);
+    // Only the card's own shape may close it: a single-step card is submitted, an interactive one
+    // is completed after the server verified the flow. Both are checked before anything is burnt.
+    let oneTimeSecret: string | undefined;
+    if (meta.flow === true) {
+      if (input.isSubmit) throw new HttpError(409, '这张安全卡要在真实交互流程结束后用 complete 结束，不能直接提交');
+      if (!options.onVerifyComplete) throw new HttpError(503, '这个服务没有启用安全卡流程核验，不能完成需要真实交互的卡片');
+      await options.onVerifyComplete(sanitizeCard(existing), input.flowSessionId ?? null, input.actor);
+    } else {
+      if (!input.isSubmit) throw new HttpError(409, '这张安全卡要用 submit 提交，不能直接 complete');
+      if (!options.onSubmit) throw new HttpError(503, '这个服务没有启用安全卡执行器，不能提交这张卡片');
+      const outcome = await options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor);
+      const secret = outcome && typeof outcome === 'object' ? outcome.one_time_secret : undefined;
+      if (typeof secret === 'string' && secret !== '') oneTimeSecret = secret;
     }
 
     // Closed server-side sanitized template: never echoes submitted secrets or free-form user input.
@@ -243,7 +270,7 @@ export function createActionCards(options: ActionCardsOptions) {
 
     options.onChanged?.();
     if (finalized.project_id) options.onWakeScope?.(finalized.project_id, finalized.lead_id);
-    return sanitizeCard(finalized);
+    return { card: sanitizeCard(finalized), ...(oneTimeSecret === undefined ? {} : { one_time_secret: oneTimeSecret }) };
   }
 
   return {
@@ -387,11 +414,11 @@ export function createActionCards(options: ActionCardsOptions) {
       return { card: sanitizeCard(started), ticket, ticket_expires_at: ticketExpiresAt };
     },
 
-    submit(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; payload?: Record<string, unknown> }): Promise<ActionCardRecord> {
+    submit(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; payload?: Record<string, unknown> }): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
       return finalizeCard(id, { ...input, isSubmit: true });
     },
 
-    complete(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null }): Promise<ActionCardRecord> {
+    complete(id: string, input: { ticket: string | undefined; sessionId: string; actor: string; flowSessionId?: string | null }): Promise<{ card: ActionCardRecord; one_time_secret?: string }> {
       return finalizeCard(id, { ...input, isSubmit: false });
     },
 

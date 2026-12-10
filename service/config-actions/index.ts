@@ -3,15 +3,26 @@
 import type { ConfigDeliveryMode, ConfigDiffItem, ConfigDomain, ConfigProposalRecord, ConfigRiskLevel, ConfigRollbackMode, ConfigScope, Legacy6Kind } from '../../shared/config-parity.ts';
 import { logicalAccountKey } from '../../shared/dispatch-slots.ts';
 import { parsePoolLoginId } from '../../shared/node-pools.ts';
+import type { Accounts } from '../accounts.ts';
+import type { ExecutorUpdates } from '../executor-updates.ts';
+import type { Logins } from '../logins.ts';
 import type { LoginStore } from '../../runner/snapshot.ts';
+import type { Machines } from '../machines.ts';
+import type { Models } from '../models.ts';
+import type { Nodes } from '../nodes.ts';
+import type { QuotaReads } from '../quota-read.ts';
+import type { Runner } from '../../runner/runner.ts';
 import { ConfigConflict } from '../errors.ts';
 import type { Ctx, Ledger } from '../ledger.ts';
 import type { Settings } from '../settings.ts';
 import type { Schema } from '../tool-schema.ts';
 import { createChannelsActions } from './channels.ts';
+import { createComputeAccountActions } from './compute-accounts.ts';
+import { createComputeActions } from './compute.ts';
+import { createComputeMachineActions } from './compute-machines.ts';
+import { createComputePoolActions } from './compute-pools.ts';
 import { createHostOpsActions } from './host-ops.ts';
 import { createKnowledgeActions } from './knowledge.ts';
-import { createLegacy6Actions } from './legacy6.ts';
 import { createProjectActions } from './project.ts';
 import { AGENT_TUNABLE_SETTINGS, createSettingsActions, type AgentTunableSettingKey } from './settings.ts';
 
@@ -49,10 +60,14 @@ export type ConfigRegistryLedger = Pick<
   | 'createInboundSource' | 'updateInboundSource' | 'setInboundEnabled' | 'deleteInboundSource'
   | 'restoreInboundSource' | 'getInboundSource' | 'listInboundSources'
   | 'projectDispatchOrder'
+  // Wave B3 compute / accounts / machines surface: the ledger writers the console routes use.
+  | 'getTask' | 'updateTask' | 'getInvite' | 'revokeInvite' | 'setMachineNote' | 'setMachineIsolationTrust'
+  | 'endRest' | 'loginConfigVersion' | 'renameAccount' | 'getAccount' | 'getMachineLogin'
+  | 'getMachineLoginById' | 'setLoginAlias'
 > & Partial<Pick<
   Ledger,
   'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
-  | 'listProjects' | 'listMachines' | 'getTunables' | 'onChange' | 'nodePools'
+  | 'listProjects' | 'listMachines' | 'getTunables' | 'onChange' | 'nodePools' | 'computePool'
 >>;
 
 export interface ConfigNameResolver {
@@ -79,7 +94,7 @@ export interface HostUpdateService {
   readonly applyUpdate?: (input: { version?: string; allowLedgerMigration?: boolean; actor: string }) => Promise<unknown>;
 }
 
-type Lazy<T> = T | (() => T);
+export type Lazy<T> = T | (() => T);
 
 export interface HostOpsServices {
   readonly dataDir?: string;
@@ -94,6 +109,17 @@ export interface HostOpsServices {
   readonly wecomReconnect?: () => unknown;
   readonly githubCheck?: () => Promise<unknown> | unknown;
   readonly log?: (line: string) => void;
+  // Wave B3: the existing compute / account / machine services, handed in lazily because
+  // `service/main.ts` assigns several of them after the registry is built. Every action reaches
+  // them through these; none of them re-implements a console route.
+  readonly accounts?: Lazy<Pick<Accounts, 'get' | 'put' | 'setCredential' | 'remove' | 'checkLine' | 'list' | 'accountLogins'>>;
+  readonly logins?: Lazy<Pick<Logins, 'get' | 'putMachineLogin' | 'removeMachineLogin'>>;
+  readonly models?: Lazy<Pick<Models, 'readLine' | 'refresh' | 'state'>>;
+  readonly quota?: Lazy<Pick<QuotaReads, 'read' | 'readStale'>>;
+  readonly runner?: Lazy<Pick<Runner, 'check' | 'checkMachine'>>;
+  readonly machines?: Lazy<Pick<Machines, 'get' | 'list' | 'setNote' | 'setIsolationTrust' | 'getIsolationTrust'>>;
+  readonly nodes?: Lazy<Pick<Nodes, 'send' | 'connected' | 'pendingJoins' | 'decide'>>;
+  readonly executorUpdates?: Lazy<Pick<ExecutorUpdates, 'status' | 'refreshUpstream' | 'triggerUpdate' | 'setPolicy'>>;
 }
 
 export interface ConfigActionContext {
@@ -145,6 +171,9 @@ export interface ConfigActionSpec<TParams = Record<string, unknown>> {
   readonly readCurrent?: (ctx: ConfigActionContext, projectId: string | null) => unknown;
   readonly readState: (params: TParams, ctx: ConfigActionContext) => { ok: false } | { ok: true; version: string; before: unknown };
   readonly isStaleExtra?: (params: TParams, stateBefore: unknown, ctx: ConfigActionContext) => boolean;
+  // Asked before the registry's generic secret guard, so an action may answer with the exact card
+  // an Agent has to use instead (Wave B3: a raw account credential).
+  readonly refuseParams?: (raw: Record<string, unknown>) => string | undefined;
   readonly normalize: (raw: Record<string, unknown>, callerProjectId: string | null, ctx: ConfigActionContext) => NormalizedActionOutcome<TParams>;
   readonly present?: (record: ConfigProposalRecord, resolver: ConfigNameResolver) => Partial<Pick<ConfigProposalRecord, 'summary' | 'before_text' | 'after_text'>>;
   readonly apply: (params: TParams, ctx: ConfigActionContext, actorCtx: Ctx) => void;
@@ -206,7 +235,8 @@ export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: P
 
 export function createConfigActions(): readonly ConfigActionSpec<any>[] {
   return [
-    ...createSettingsActions(), ...createLegacy6Actions(), ...createHostOpsActions(),
+    ...createSettingsActions(), ...createComputeActions(), ...createComputeAccountActions(), ...createComputePoolActions(),
+    ...createComputeMachineActions(), ...createHostOpsActions(),
     ...createProjectActions(), ...createKnowledgeActions(), ...createChannelsActions(),
   ];
 }

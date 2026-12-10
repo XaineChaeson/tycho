@@ -113,14 +113,16 @@ export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
       if (!actionCards) throw new HttpError(503, '此服务未启用安全卡功能');
       requireSteady('提交安全卡操作');
       const payload = await readJsonOrNone(request);
-      const card = await actionCards.submit(id, {
+      const { card, one_time_secret } = await actionCards.submit(id, {
         ticket: readTicketHeader(request),
         sessionId,
         actor: `console:${sessionId}`,
         payload,
       });
       publishChanged();
-      sendJson(response, 200, { card });
+      // A minted plaintext (pool token, inbound signing key) exists exactly once, in this
+      // `Cache-Control: no-store` answer: it is never stored in the card, change or message.
+      sendJson(response, 200, { card, ...(one_time_secret === undefined ? {} : { one_time_secret }) });
     },
 
     async completeActionCard(request: IncomingMessage, response: ServerResponse, id: string, sessionId: string): Promise<void> {
@@ -129,7 +131,7 @@ export function createConfigHttpHandlers(deps: ConfigHttpDeps) {
       requireSteady('完成安全卡操作');
       const body = await readJsonOrNone(request);
       const flowSessionId = typeof body.flow_session_id === 'string' ? body.flow_session_id : null;
-      const card = await actionCards.complete(id, {
+      const { card } = await actionCards.complete(id, {
         ticket: readTicketHeader(request),
         sessionId,
         actor: `console:${sessionId}`,

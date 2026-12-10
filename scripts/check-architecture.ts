@@ -475,7 +475,11 @@ export function checkConfigRouteRegistration(input: ConfigRouteGateInput): Hit[]
           if (!reason || reason.trim() === '') {
             hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `exempt route missing reason: ${routeKey}` });
           }
-        } else if (kind !== 'pending_wave_b') {
+        } else if (kind === 'pending_wave_b') {
+          // Wave B3 registered every remaining browser write route: a new `pending_wave_b` entry
+          // would reopen the migration, so the gate refuses one outright.
+          hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `retired pending_wave_b entry remains: ${routeKey}` });
+        } else {
           hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} has invalid kind: ${String(kind)}` });
         }
         if (actionCardKind && !VALID_CARD_KINDS.has(actionCardKind)) {

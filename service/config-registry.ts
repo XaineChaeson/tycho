@@ -33,6 +33,10 @@ const CONFIG_ACTION_ID_ALIASES: Readonly<Record<string, string>> = {
   'dispatch.set_project_slots': 'project.dispatch_slots.set',
   'project.set_router': 'project.router.set',
   'project.machines': 'project.machines.update',
+  // Wave B3 renamed the last two Wave A actions when they moved out of `legacy6.ts`; a stored row
+  // written under the Wave A id still presents and reverts through the action that owns it now.
+  'dispatch.set_global_slots': 'dispatch.slots.global',
+  'account.set_login_max_runs': 'login.max_runs.set',
 };
 // The project's machine scope is the one action an Agent may never auto-apply, whatever tier it
 // is given (also enforced statically by `scripts/check-architecture.ts`).
@@ -250,8 +254,12 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
       }
       const reason = input.reason.trim();
       if (!reason) throw new InputError('提出配置调整需要写明原因 reason');
-      assertNoSecretMaterial({ params: input.params, reason, idempotency_key: input.idempotencyKey ?? null }, 'propose_config_change');
       const spec = resolveSpec(input.actionId);
+      // The action gets to answer first: some of them name the safe card a credential has to go
+      // through instead of the generic "no secrets here" refusal.
+      const refusal = spec.refuseParams?.({ ...input.params } as Record<string, unknown>);
+      if (refusal) throw new InputError(refusal);
+      assertNoSecretMaterial({ params: input.params, reason, idempotency_key: input.idempotencyKey ?? null }, 'propose_config_change');
       if (spec.delivery === 'action_card') throw new InputError(`动作 ${spec.actionId} 涉及敏感或密钥操作，请改用 request_action_card 发起安全卡`);
       // A domain lead may only propose what its project lets it propose; the owner and the
       // project's Router (no leadId) are not narrowed by this flag.
