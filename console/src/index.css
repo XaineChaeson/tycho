@@ -559,7 +559,7 @@
 [data-slot="v1-settings-runtime"] :is(dt, dd, p, label, span, h3),
 [data-slot="placement-fields"] :is(legend, select, p, span, label),
 [data-slot="secure-action-card"] :is(p, label, button),
-[data-pool-id] :is(span, button) {
+[data-pool-id] :is(span, p, button) {
   line-height: normal;
 }
 [data-slot="v1-agent-effective-runtime"] dt > span { height: auto; white-space: normal; }

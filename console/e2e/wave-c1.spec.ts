@@ -174,5 +174,15 @@ test('mobile runtime fields fit at native minimum font size 20', async ({playwri
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await shot(page,'runtime-mobile-390-minfont20');
+    await page.goto(stage.url + '/#/compute?tab=pools');
+    const hint = page.getByText('尚未配置实例托管，机器可通过加入令牌接入。');
+    await hint.scrollIntoViewIfNeeded();
+    const lines = await hint.evaluate(node => {
+      const range = new Range();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map(rect => ({top:rect.top, bottom:rect.bottom}));
+    });
+    expect(lines.length).toBeGreaterThan(1);
+    for (let i = 1; i < lines.length; i++) expect(lines[i]!.top).toBeGreaterThanOrEqual(lines[i - 1]!.bottom);
   } finally { await browser.close(); }
 });
