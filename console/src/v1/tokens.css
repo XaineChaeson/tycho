@@ -54,6 +54,11 @@
   --state-ended-soft: color-mix(in srgb, var(--state-ended) 9%, transparent);
   --state-ended-border: color-mix(in srgb, var(--state-ended) 38%, transparent);
 
+  /* Quota health bar fills (>40% ok emerald, 20-40% warn amber, <20% danger coral red). */
+  --state-ok: var(--state-success-mark);
+  --state-warn: var(--state-waiting-mark);
+  --state-danger: var(--state-failed-mark);
+
   /* 6. Single radius knob + elevation strictly for popovers/dialogs/composers. */
   --radius: 8px;
   --radius-v1-xs: calc(var(--radius) * 0.5);
@@ -107,12 +112,13 @@
   --lane-label-w: clamp(160px, 18%, 288px);
   --lane-h: 44px;
 
-  /* Categorical chart series (identity only). */
-  --series-1: light-dark(#204FB5, #89BEFF);
-  --series-2: light-dark(#864600, #FBBF24);
-  --series-3: light-dark(#10632F, #34D399);
-  --series-4: light-dark(#B51D1D, #FF9090);
-  --series-5: light-dark(#6B7280, #9CA3AF);
+  /* Categorical multi-hue OKLCH chart series (in-gamut sRGB, >= 3.9:1 light & >= 6.5:1 dark). */
+  --series-1: light-dark(oklch(0.49 0.190 264), oklch(0.70 0.145 264));
+  --series-2: light-dark(oklch(0.53 0.105 166), oklch(0.73 0.130 166));
+  --series-3: light-dark(oklch(0.61 0.130 68), oklch(0.78 0.140 76));
+  --series-4: light-dark(oklch(0.54 0.180 16), oklch(0.71 0.155 18));
+  --series-5: light-dark(oklch(0.51 0.175 298), oklch(0.72 0.145 298));
+  --series-6: light-dark(oklch(0.54 0.105 232), oklch(0.74 0.120 232));
 
   /* Curated 8-color OKLCH palette for agent identity marks (in-gamut sRGB, >= 6.5:1 light & >= 8.7:1 dark). */
   --agent-slate-bg: light-dark(oklch(0.942 0.008 258), oklch(0.255 0.014 258));

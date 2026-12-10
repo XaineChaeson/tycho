@@ -10,10 +10,11 @@ import { MobileQuotaButton, useV1MobileNav } from '../mobile-nav.tsx';
 import { useComputeCopy } from './copy';
 import { ComputeAccountsTab } from './accounts-tab.tsx';
 import { ComputeMachinesTab } from './machines-tab.tsx';
+import { ComputePoolsTab } from './pools-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
 
 const UsageTab = lazy(() => import('./usage-tab'));
-type ComputeTabId = 'accounts' | 'slots' | 'usage' | 'machines';
+export type ComputeTabId = 'accounts' | 'slots' | 'machines' | 'pools' | 'usage';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
@@ -24,21 +25,40 @@ export default function V1ComputePage() {
   const accountsPage = accounts.data;
 
   const rawTab = params.get('tab');
-  const activeTab: ComputeTabId = params.has('pool') || params.has('machine') || rawTab === 'machines' ? 'machines' : rawTab === 'slots' || rawTab === 'usage' ? rawTab : 'accounts';
+  const machineParam = params.get('machine');
+  const machineBelongsToPool = Boolean(
+    machineParam && accountsPage?.machines.some(m => m.id === machineParam && Boolean(m.pool_id)),
+  );
+  const activeTab: ComputeTabId = rawTab === 'pools' || params.has('pool') || machineBelongsToPool
+    ? 'pools'
+    : params.has('machine') || rawTab === 'machines'
+      ? 'machines'
+      : rawTab === 'slots' || rawTab === 'usage'
+        ? rawTab
+        : 'accounts';
 
   function selectTab(next: ComputeTabId): void {
-    const copy = new URLSearchParams();
-    if (next === 'accounts') copy.delete('tab');
-    else copy.set('tab', next);
-    setParams(copy, { replace: true });
+    const nextParams = new URLSearchParams();
+    if (next === 'accounts') nextParams.delete('tab');
+    else nextParams.set('tab', next);
+    setParams(nextParams, { replace: true });
   }
 
   const tabs: readonly { id: ComputeTabId; label: string }[] = [
-    { id: 'accounts', label: t('w3b.compute.accounts') },
+    { id: 'accounts', label: t('v1b3.compute.tabAccounts') },
     { id: 'slots', label: t('v1b3.compute.tabSlots') },
     { id: 'machines', label: t('v1b3.compute.tabMachines') },
-    { id: 'usage', label: t('w3b.compute.usage') },
+    { id: 'pools', label: t('v1b3.compute.tabPools') },
+    { id: 'usage', label: t('v1b3.compute.tabUsage') },
   ];
+
+  const shortKeys: Record<ComputeTabId, 'compute.workspace.accountTab' | 'compute.workspace.slotTab' | 'compute.workspace.machineTab' | 'compute.workspace.poolTab' | 'compute.workspace.usageTab'> = {
+    accounts: 'compute.workspace.accountTab',
+    slots: 'compute.workspace.slotTab',
+    machines: 'compute.workspace.machineTab',
+    pools: 'compute.workspace.poolTab',
+    usage: 'compute.workspace.usageTab',
+  };
 
   return (
     <div data-slot="v1-compute-page" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--surface-primary)]">
@@ -85,7 +105,7 @@ export default function V1ComputePage() {
                 )}
               >
                 <span className="hidden sm:inline">{tab.label}</span>
-                <span className="sm:hidden">{copy(({accounts:'compute.workspace.accountTab',slots:'compute.workspace.slotTab',machines:'compute.workspace.machineTab',usage:'compute.workspace.usageTab'} as const)[tab.id])}</span>
+                <span className="sm:hidden">{copy(shortKeys[tab.id])}</span>
               </button>
             );
           })}
@@ -96,10 +116,12 @@ export default function V1ComputePage() {
         <ComputeAccountsTab accountsPage={accountsPage} />
       ) : activeTab === 'slots' ? (
         <ComputeSlotsTab accountsPage={accountsPage} />
-      ) : activeTab === 'usage' ? (
-        <Suspense><UsageTab /></Suspense>
-      ) : (
+      ) : activeTab === 'machines' ? (
         <ComputeMachinesTab accounts={accounts} />
+      ) : activeTab === 'pools' ? (
+        <ComputePoolsTab accounts={accounts} />
+      ) : (
+        <Suspense><UsageTab /></Suspense>
       )}
     </div>
   );

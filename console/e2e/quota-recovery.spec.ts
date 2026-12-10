@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 test('a cooldown keeps its unknown reading and a failed host state cannot confirm recovery', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch(!process.env.CI && ['win32', 'darwin'].includes(process.platform) ? { channel: 'msedge' } : {});
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_QUOTA_COOLDOWN_STAGE: '1' },
@@ -90,7 +90,6 @@ for (const width of [1920, 390]) {
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: join(process.env.TYCHO_MACHINE_SHOTS, `${name}-${width}.png`), animations: 'disabled' });
       };
-      await expect(page.locator('[data-pool-compute="gpu-elastic"]')).toBeVisible();
       await capture('machines');
       await expect(page.getByText('恢复待核实状态')).toHaveCount(0);
       for (const row of [idle, busy]) {
@@ -108,16 +107,6 @@ for (const width of [1920, 390]) {
       await expect(idle.getByRole('button', { name: /重新登录/ })).toHaveCount(0);
       await expect(busy.getByRole('button', { name: /登录订阅/ })).toBeVisible();
       await expect(page.locator('[data-machine-id="office-linux"]')).toContainText(/离线|已断开/);
-      const pools = page.locator('[data-pool-id="gpu-elastic"]');
-      await expect(pools.getByText('gpu-node-01', { exact: true })).toBeVisible();
-      await expect(pools.getByText(/共享执行器登录目录/)).not.toBeVisible();
-      if (width === 390) {
-        await pools.scrollIntoViewIfNeeded();
-        await capture('pools');
-      }
-      await pools.locator('summary').filter({ hasText: '备注' }).click();
-      await expect(pools.getByText(/共享执行器登录目录/)).toBeVisible();
-      await pools.locator('summary').filter({ hasText: '备注' }).click();
       await idle.getByText('机器管理').click();
       await expect(idle.getByRole('button', { name: /重新登录.*Codex/ })).toBeVisible();
       await idle.getByRole('button', { name: /移除机器/ }).click();
@@ -136,6 +125,20 @@ for (const width of [1920, 390]) {
       await expect(busy.getByRole('button', { name: /移除机器/ })).toBeFocused();
       await idle.getByText('机器管理').click();
       await expect(idle).not.toContainText(/输出有界|余\s*\d+\s*轮/, { useInnerText: true });
+
+      // Switch to dedicated Compute Pools tab to verify pool compute panel and collapsible note.
+      await page.getByRole('tab', { name: '算力池' }).click();
+      await expect(page.locator('[data-pool-compute="gpu-elastic"]')).toBeVisible();
+      const pools = page.locator('[data-pool-id="gpu-elastic"]');
+      await expect(pools.getByText('gpu-node-01', { exact: true })).toBeVisible();
+      await expect(pools.getByText(/共享执行器登录目录/)).not.toBeVisible();
+      if (width === 390) {
+        await pools.scrollIntoViewIfNeeded();
+        await capture('pools');
+      }
+      await pools.locator('summary').filter({ hasText: '备注' }).click();
+      await expect(pools.getByText(/共享执行器登录目录/)).toBeVisible();
+      await pools.locator('summary').filter({ hasText: '备注' }).click();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     } finally {
       await browser.close();

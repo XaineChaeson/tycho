@@ -109,6 +109,8 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
     '#/compute',
     '#/compute?tab=slots',
     '#/compute?tab=machines',
+    '#/compute?tab=pools',
+    '#/compute?tab=usage',
     '#/system',
     '#/system/channels',
     '#/system/settings',
@@ -131,7 +133,8 @@ test('Console v1.0.0 default `/` sign-in, canonical & compat routes, Wave 3B con
   await page.goto(`${stage.url}/#/machines`);
   await expect(page).toHaveURL(/#\/compute\?tab=machines$/);
 
-  // 3. Wave 3B Compute Pool sleep / wake / reconcile controls on `#/compute?tab=machines`.
+  // 3. Wave 3B Compute Pool sleep / wake / reconcile controls on `#/compute?tab=pools`.
+  await page.goto(`${stage.url}/#/compute?tab=pools`);
   const poolPanel = page.locator('[data-pool-compute="gpu-elastic"]');
   await expect(poolPanel).toBeVisible();
   await expect(poolPanel).toContainText('cluster-api');

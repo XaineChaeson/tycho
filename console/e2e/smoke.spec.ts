@@ -140,6 +140,11 @@ test('all `#/v1/*`, HTTP `/v1/*`, and classic bookmark routes redirect cleanly w
     ['/#/machines', /#\/compute\?tab=machines$/],
     ['/#/accounts', /#\/compute$/],
     ['/#/usage', /#\/compute\?tab=usage$/],
+    ['/#/compute/accounts', /#\/compute$/],
+    ['/#/compute/slots', /#\/compute\?tab=slots$/],
+    ['/#/compute/machines', /#\/compute\?tab=machines$/],
+    ['/#/compute/pools', /#\/compute\?tab=pools$/],
+    ['/#/compute/usage', /#\/compute\?tab=usage$/],
     ['/#/inbound', /#\/system\/channels\?connection=inbound$/],
     ['/#/skills', /#\/skills$/],
     ['/#/roles', /#\/compute\?tab=slots$/],
@@ -215,7 +220,7 @@ test('agent files, wiki room, worklines, and settings tabs load cleanly', async 
 });
 
 test('Wave 3B compute pool controls enforce dual gates, native dialog focus-on-Cancel, wake, and reconcile', async () => {
-  await page.goto(`${stage.url}/#/compute?tab=machines`);
+  await page.goto(`${stage.url}/#/compute?tab=pools`);
   const poolPanel = page.locator('[data-pool-compute="gpu-elastic"]');
   await expect(poolPanel).toBeVisible();
   await expect(poolPanel).toContainText('cluster-api');
@@ -253,6 +258,8 @@ test('mobile viewport (375x700) fits every canonical Console v1.0.0 page with ze
     '#/compute',
     '#/compute?tab=slots',
     '#/compute?tab=machines',
+    '#/compute?tab=pools',
+    '#/compute?tab=usage',
     '#/system',
     '#/system/channels',
     '#/system/settings',

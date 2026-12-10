@@ -121,7 +121,7 @@ export function DispatchInlineMetrics({
       key: 'pool_verify',
       label: t('v1.dispatch.anomalyPoolVerify', { count: metrics.poolNeedsVerify ?? 0 }),
       tone: 'waiting',
-      to: '/compute?tab=machines',
+      to: '/compute?tab=pools',
     });
   }
   if (metrics.offlineMachines > 0) {

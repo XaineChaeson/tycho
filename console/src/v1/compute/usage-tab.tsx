@@ -30,7 +30,7 @@ const usageQuery = (days: Range, project: string, logins: readonly string[]) => 
 
 });
 
-const SERIES = ['bg-[var(--fg-primary)]', 'bg-[var(--fg-secondary)]', 'bg-[var(--fg-tertiary)]', 'bg-[var(--border-section)]', 'bg-[var(--border-subtle)]'] as const;
+const SERIES = ['bg-series-1', 'bg-series-2', 'bg-series-3', 'bg-series-4', 'bg-series-5', 'bg-series-6'] as const;
 const OTHER = 'bg-ended';
 
 const showMetric = (value: number, metric: Metric): string => (metric === 'tokens' ? formatTokens(value) : formatUsd(value));
@@ -65,10 +65,26 @@ export default function UsageTab() {
       : view === 'competence' ? <CompetencePanel days={days} action={period} /> : <>
       <SectionTitle action={period}>{t('acct.usage.spendHeading')}</SectionTitle>
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <label>{t('w3b.compute.agent')} <select value={project} onChange={e => setProject(e.target.value)}>
-          <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}</select></label>
-        <label>{t('acct.usage.dim.account')} <select value={JSON.stringify(selectedLogins)} onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}>
-          <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}</select></label>
+        <label className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)]">
+          <span>{t('w3b.compute.agent')}</span>
+          <select
+            className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+            value={project}
+            onChange={e => setProject(e.target.value)}
+          >
+            <option value="">{t('w3b.compute.allAgents')}</option>{projects.data?.map(p => <option key={p.id} value={p.id}>{humanizeDisplayPath(p.name)}</option>)}
+          </select>
+        </label>
+        <label className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)]">
+          <span>{t('acct.usage.dim.account')}</span>
+          <select
+            className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)]"
+            value={JSON.stringify(selectedLogins)}
+            onChange={e => setSelectedLogins(JSON.parse(e.target.value) as string[])}
+          >
+            <option value="[]">{t('w3b.compute.allAccounts')}</option>{logical.map(a => <option key={a.key} value={JSON.stringify(a.memberLoginIds)}>{humanizeDisplayPath(a.name)}</option>)}
+          </select>
+        </label>
       </div>
       {usage.error ? <Problem role="alert">{messageOf(usage.error)}</Problem> : usage.data ?
         <Spend report={usage.data.report} days={usage.data.range.days} dimension={dimension} metric={metric}
@@ -98,8 +114,9 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
     [summary, metric],
   );
   const chart = useMemo(() => daysOf(report, days, dimension, metric, drawn, aliasToPrimary), [report, days, dimension, metric, drawn, aliasToPrimary]);
+  const seriesIndexOf = (key: string): number => drawn.indexOf(key);
   const colorOf = (key: string): string => {
-    const at = drawn.indexOf(key);
+    const at = seriesIndexOf(key);
     return at < 0 ? OTHER : SERIES[at]!;
   };
   const { totals } = summary;
@@ -117,9 +134,8 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
         <V1Empty title={t('acct.usage.emptySpendTitle')} description={t('acct.usage.emptySpendBody')} />
       ) : (
         <>
-          <div className={cn('grid min-w-0 items-start gap-5', days.length === 7 && '@min-[90rem]/usage:grid-cols-[minmax(0,.95fr)_minmax(0,1.05fr)]')}>
-          <div className="min-w-0 rounded-xl bg-raised p-4 shadow-card">
-            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="min-w-0 rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <Segmented label={t('acct.usage.groupByLabel')} value={dimension} options={DIMENSIONS} onChange={onDimension} />
               <Segmented label={t('acct.usage.metricLabel')} value={metric} options={metrics} onChange={onMetric} />
             </div>
@@ -132,20 +148,33 @@ function Spend({ report, days, dimension, metric, fetching = false, aliasToPrima
               </div>
             ) : (
               <>
-                <Legend items={[...drawn.map((key) => ({ key, label: summary.groups.find((group) => group.key === key)!.label })), ...(chart.some((day) => day.values.some((value) => value.key === '@other')) ? [{ key: '@other', label: t('acct.usage.other') }] : [])]} colorOf={colorOf} />
-                <Chart days={chart} metric={metric} labelOf={(key) => (key === '@other' ? t('acct.usage.other') : summary.groups.find((group) => group.key === key)?.label ?? key)} colorOf={colorOf} caption={t('acct.usage.chartCaption', { metric: metrics.find((each) => each.value === metric)!.label, dimension: dimensionLabel })} />
+                <Legend
+                  items={[
+                    ...drawn.map((key) => ({ key, label: summary.groups.find((group) => group.key === key)!.label })),
+                    ...(chart.some((day) => day.values.some((value) => value.key === '@other')) ? [{ key: '@other', label: t('acct.usage.other') }] : []),
+                  ]}
+                  colorOf={colorOf}
+                  seriesIndexOf={seriesIndexOf}
+                />
+                <Chart
+                  days={chart}
+                  metric={metric}
+                  labelOf={(key) => (key === '@other' ? t('acct.usage.other') : summary.groups.find((group) => group.key === key)?.label ?? key)}
+                  colorOf={colorOf}
+                  seriesIndexOf={seriesIndexOf}
+                  caption={t('acct.usage.chartCaption', { metric: metrics.find((each) => each.value === metric)!.label, dimension: dimensionLabel })}
+                />
                 {metric === 'cost' && totals.unpriced > 0 ? <Note className="mt-3 text-xs">{t('acct.usage.unpricedChartNote', { count: totals.unpriced })}</Note> : null}
               </>
             )}
           </div>
-          <div className={cn('grid min-w-0 items-start gap-5', topTasks.length > 0 && days.length !== 7 && '@min-[76rem]/usage:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
+          <div className="grid min-w-0 gap-5">
             <div className="min-w-0 space-y-2">
               <GroupTable pricedGroups={pricedGroups} groups={summary.groups} dimension={dimension} dimensionLabel={dimensionLabel} colorOf={colorOf} drawn={drawn} />
               {summary.groups.some((group) => group.unpriced > 0 && pricedGroups.has(group.key)) ? <Note className="text-xs">{t('acct.usage.partialPriceFootnote')}</Note> : null}
               {totals.without_usage > 0 ? <Note className="text-xs">{t('acct.usage.withoutUsageNote', { count: totals.without_usage })}</Note> : null}
             </div>
             {topTasks.length > 0 && <TopTasks tasks={topTasks} names={report.names.projects} />}
-          </div>
           </div>
         </>
       )}
@@ -182,13 +211,25 @@ function Tiles({ summary: { totals }, priced }: { summary: ReturnType<typeof sum
   );
 }
 
-function Legend({ items, colorOf }: { items: { key: string; label: string }[]; colorOf: (key: string) => string }) {
+function Legend({
+  items,
+  colorOf,
+  seriesIndexOf,
+}: {
+  items: { key: string; label: string }[];
+  colorOf: (key: string) => string;
+  seriesIndexOf: (key: string) => number;
+}) {
   const { t } = useI18n();
   return (
-    <ul aria-label={t('acct.usage.legendAria')} className="mb-3 flex flex-wrap gap-x-4 gap-y-1.5">
+    <ul aria-label={t('acct.usage.legendAria')} className="mb-4 flex flex-wrap gap-x-4 gap-y-2">
       {items.map((item) => (
-        <li key={item.key} className="flex min-w-0 items-center gap-1.5 text-xs text-foreground">
-          <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', colorOf(item.key))} />
+        <li key={item.key} className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--fg-primary)]">
+          <span
+            aria-hidden="true"
+            data-series-swatch={seriesIndexOf(item.key)}
+            className={cn('size-2.5 flex-none rounded-full', colorOf(item.key))}
+          />
           <span className="truncate">{humanizeDisplayPath(item.label)}</span>
         </li>
       ))}
@@ -199,11 +240,12 @@ function Legend({ items, colorOf }: { items: { key: string; label: string }[]; c
 // Daily bars, stacked by group, on one axis that starts at zero. Every day of the range is a
 // column, a day with nothing an empty one. Hovering a column says what is in it; the table
 // under the chart says the same in words for every group.
-function Chart({ days, metric, labelOf, colorOf, caption }: {
+function Chart({ days, metric, labelOf, colorOf, seriesIndexOf, caption }: {
   days: Day[];
   metric: Metric;
   labelOf: (key: string) => string;
   colorOf: (key: string) => string;
+  seriesIndexOf: (key: string) => number;
   caption: string;
 }) {
   const { t } = useI18n();
@@ -215,31 +257,46 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
   const every = days.length <= 7 ? 1 : days.length <= 31 ? 5 : 15;
   const shown = hovered !== null && hovered < days.length ? days[hovered] : undefined;
   return (
-    <figure className="m-0 w-full" style={{ maxWidth: 56 + days.length * 100 }}>
-      <div className="relative flex h-[clamp(180px,24vh,320px)] gap-2" role="img" aria-label={caption}>
-        <div aria-hidden="true" className="flex w-12 flex-none flex-col justify-between text-right text-2xs text-faint tabular-nums">
+    <figure className="m-0 w-full">
+      <div className="relative flex h-[clamp(210px,28vh,300px)] gap-3" role="img" aria-label={caption}>
+        <div aria-hidden="true" className="flex w-14 flex-none flex-col justify-between text-right font-mono text-2xs text-[var(--fg-tertiary)] tabular-nums">
           <span className="-translate-y-1/2">{showMetric(top, metric)}</span>
-          <span>{showMetric(top / 2, metric)}</span>
+          <span>{showMetric(top * 0.75, metric)}</span>
+          <span>{showMetric(top * 0.5, metric)}</span>
+          <span>{showMetric(top * 0.25, metric)}</span>
           <span className="translate-y-1/2">0</span>
         </div>
         <div className="relative min-w-0 flex-1" onMouseLeave={() => setHovered(null)}>
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-between">
-            <span className="border-t border-dashed border-border" />
-            <span className="border-t border-dashed border-border" />
-            <span className="border-t border-border-strong" />
+            <span className="border-t border-dashed border-[var(--border-subtle)]" />
+            <span className="border-t border-dashed border-[var(--border-subtle)]" />
+            <span className="border-t border-dashed border-[var(--border-subtle)]" />
+            <span className="border-t border-dashed border-[var(--border-subtle)]" />
+            <span className="border-t border-[var(--border-section)]" />
           </div>
-          <div className={cn('relative flex h-full items-end', days.length > 31 ? 'gap-px' : 'gap-1')}>
+          <div className={cn('relative flex h-full items-end', days.length > 31 ? 'gap-px' : 'gap-2')}>
             {days.map((day, at) => (
               <div
                 key={day.day}
                 data-day={day.day}
-                className={cn('flex h-full min-w-0 flex-1 items-end justify-center rounded-t-[4px]', hovered === at && 'bg-hover')}
+                className={cn('flex h-full min-w-0 flex-1 items-end justify-center rounded-t-[5px] transition-colors duration-[75ms]', hovered === at && 'bg-[var(--bg-hover)]')}
                 onMouseEnter={() => setHovered(at)}
               >
                 {day.total > 0 ? (
-                  <div className="flex w-4/5 max-w-16 flex-col-reverse overflow-hidden rounded-t-[4px]" style={{ height: `${(day.total / top) * 100}%`, minHeight: 2 }}>
+                  <div
+                    className={cn(
+                      'flex flex-col-reverse overflow-hidden rounded-t-[5px]',
+                      days.length <= 7 ? 'w-[56%] max-w-28' : days.length <= 31 ? 'w-3/4 max-w-14' : 'w-full max-w-4',
+                    )}
+                    style={{ height: `${(day.total / top) * 100}%`, minHeight: 3 }}
+                  >
                     {day.values.map((value, index) => (
-                      <span key={value.key} className={cn('block w-full flex-none', colorOf(value.key), index > 0 && 'border-b-2 border-raised')} style={{ height: `${(value.value / day.total) * 100}%` }} />
+                      <span
+                        key={value.key}
+                        data-series-segment={seriesIndexOf(value.key)}
+                        className={cn('block w-full flex-none', colorOf(value.key), index > 0 && 'border-b border-[var(--surface-primary)]')}
+                        style={{ height: `${(value.value / day.total) * 100}%`, minHeight: 2 }}
+                      />
                     ))}
                   </div>
                 ) : null}
@@ -249,29 +306,32 @@ function Chart({ days, metric, labelOf, colorOf, caption }: {
           {shown && hovered !== null ? (
             <div
               role="tooltip"
-              className="pointer-events-none absolute top-1 z-10 w-max max-w-[min(16rem,calc(100vw-4rem))] rounded-lg border border-border bg-raised px-3 py-2 text-xs shadow-card"
+              className="pointer-events-none absolute top-2 z-10 w-max max-w-[min(18rem,calc(100vw-4rem))] rounded-[var(--radius-v1-md)] border border-[var(--border-section)] bg-[var(--surface-elevated)] px-3 py-2.5 text-xs shadow-pop"
               style={hovered < days.length / 2
                 ? { left: `calc(${((hovered + 1) / days.length) * 100}% + 8px)` }
                 : { right: `calc(${((days.length - hovered) / days.length) * 100}% + 8px)` }}
             >
-              <p className="mb-1 font-semibold">{dayLabel(shown.day)}</p>
+              <p className="mb-1.5 font-semibold text-[var(--fg-primary)]">{dayLabel(shown.day)}</p>
               {shown.values.length ? (
-                <ul className="grid gap-0.5">
+                <ul className="grid gap-1">
                   {[...shown.values].reverse().map((value) => (
-                    <li key={value.key} className="flex items-center gap-1.5">
-                      <span aria-hidden="true" className={cn('size-2 flex-none rounded-[2px]', colorOf(value.key))} />
-                      <span className="min-w-0 truncate text-muted-foreground">{humanizeDisplayPath(labelOf(value.key))}</span>
-                      <span className="ml-auto pl-3 tabular-nums">{showMetric(value.value, metric)}</span>
+                    <li key={value.key} className="flex items-center gap-2">
+                      <span aria-hidden="true" className={cn('size-2 flex-none rounded-full', colorOf(value.key))} />
+                      <span className="min-w-0 truncate text-[var(--fg-secondary)]">{humanizeDisplayPath(labelOf(value.key))}</span>
+                      <span className="ml-auto pl-3 font-mono font-medium text-[var(--fg-primary)] tabular-nums">{showMetric(value.value, metric)}</span>
                     </li>
                   ))}
-                  <li className="mt-0.5 flex border-t border-border pt-0.5 font-medium"><span>{t('acct.usage.tooltipTotal')}</span><span className="ml-auto pl-3 tabular-nums">{showMetric(shown.total, metric)}</span></li>
+                  <li className="mt-1 flex border-t border-[var(--border-subtle)] pt-1 font-semibold text-[var(--fg-primary)]">
+                    <span>{t('acct.usage.tooltipTotal')}</span>
+                    <span className="ml-auto pl-3 font-mono tabular-nums">{showMetric(shown.total, metric)}</span>
+                  </li>
                 </ul>
-              ) : <p className="text-muted-foreground">{t('acct.usage.tooltipEmpty')}</p>}
+              ) : <p className="text-[var(--fg-secondary)]">{t('acct.usage.tooltipEmpty')}</p>}
             </div>
           ) : null}
         </div>
       </div>
-      <div aria-hidden="true" className={cn('mt-1.5 ml-14 flex text-2xs text-faint', days.length > 31 ? 'gap-px' : 'gap-1')}>
+      <div aria-hidden="true" className={cn('mt-2 ml-[68px] flex font-mono text-2xs text-[var(--fg-tertiary)] tabular-nums', days.length > 31 ? 'gap-px' : 'gap-2')}>
         {days.map((day, at) => {
           const showTick = at === 0 || at === days.length - 1 || (at % every === 0 && days.length - 1 - at >= Math.ceil(every / 2));
           return (
@@ -317,7 +377,7 @@ function GroupTable({ groups, pricedGroups, dimension, dimensionLabel, colorOf, 
             <tr key={group.key} className="hover:bg-hover/60">
               <th scope="row" className="max-w-[18rem] px-3 py-2 text-left font-normal">
                 <span className="flex min-w-0 items-center gap-2">
-                  <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-[3px]', drawn.includes(group.key) ? colorOf(group.key) : 'bg-transparent')} />
+                  <span aria-hidden="true" className={cn('size-2.5 flex-none rounded-full', drawn.includes(group.key) ? colorOf(group.key) : 'bg-transparent')} />
                   <span className="truncate" title={humanizeDisplayPath(group.label)}>{humanizeDisplayPath(group.label)}</span>
                 </span>
               </th>

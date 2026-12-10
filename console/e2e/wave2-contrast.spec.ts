@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const tokens = readFileSync(new URL('../src/v1/tokens.css', import.meta.url), 'utf8');
-test.use({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', viewport: { width: 100, height: 3400 }, deviceScaleFactor: 1 });
+const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
+test.use({ channel: preferEdge ? 'msedge' : 'chromium', viewport: { width: 100, height: 3400 }, deviceScaleFactor: 1 });
 
 interface Pair {
   surface: string;
@@ -37,6 +38,12 @@ for (const surface of ['surface-primary', 'surface-chrome', 'surface-elevated', 
 }
 for (const surface of ['code', 'bubble']) for (const ink of inks) pairs.push({ surface, ink });
 for (const surface of ['cta-bg', 'cta-hover', 'state-failed']) pairs.push({ surface, ink: 'cta-fg' }, { surface, ink: 'cta-fg', opacity: 0.85 });
+// Semantic quota bar colors and 6-hue OKLCH categorical chart palette must pass WCAG AA graphical contrast (>= 3:1).
+for (const surface of ['surface-primary', 'surface-elevated']) {
+  for (const ink of ['state-ok', 'state-warn', 'state-danger', 'series-1', 'series-2', 'series-3', 'series-4', 'series-5', 'series-6']) {
+    pairs.push({ surface, ink, minimum: 3 });
+  }
+}
 
 function luminance(rgb: readonly number[]): number {
   const [r, g, b] = rgb.map(byte => {

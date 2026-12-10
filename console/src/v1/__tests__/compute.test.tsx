@@ -255,9 +255,9 @@ test('account details restore the opener or the account filters when the row dis
   tabs[0]!.focus();
   await user.keyboard('{ArrowRight}');
   expect(tabs[1]).toHaveFocus();
-  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1]);
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
   await user.keyboard('{End}');
-  expect(tabs[3]).toHaveFocus();
+  expect(tabs[4]).toHaveFocus();
   await user.keyboard('{Home}');
   expect(tabs[0]).toHaveFocus();
 
@@ -316,7 +316,10 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   // 1. Accounts & Quota tab assertions:
   expect(await screen.findByText('无限额 · 已用 $18.2', undefined, { timeout: 3000 })).toBeInTheDocument();
   const cooling = screen.getByRole('row', { name: /主力 Codex/ });
-  expect(within(cooling).getAllByRole('radio')).toHaveLength(6);
+  // Compact read-only slot capsule replaces duplicate inline P1/P2/off radio matrix.
+  expect(within(cooling).queryAllByRole('radio')).toHaveLength(0);
+  const capsule = within(cooling).getByRole('link', { name: /标 P1/ });
+  expect(capsule).toHaveAttribute('href', '#/compute?tab=slots');
   expect(within(cooling).getByText(/歇到/)).toBeInTheDocument();
   expect(within(cooling).queryByText(/429/)).toBeNull();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
@@ -325,7 +328,13 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
   // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
-  expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual(['账号与调度', '调度槽位', '机器与算力池', '历史用量与性能']);
+  expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([
+    '账号与额度',
+    '调度槽位',
+    '机器节点',
+    '算力池',
+    '用量与性能',
+  ]);
   await user.click(screen.getByRole('tab', { name: '调度槽位' }));
   expect(await screen.findByText('派发预设')).toBeInTheDocument();
 
@@ -368,11 +377,22 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   const reason = screen.getByRole('dialog', { name: /移除机器/ });
   expect(within(reason).getByRole('link', { name: /长程训练任务/ })).toHaveAttribute('href', `#/dispatch?task=${BLOCKING_TASK}`);
   expect(within(reason).queryByRole('button', { name: '确认移除' })).toBeNull();
+  await user.keyboard('{Escape}');
 
-  // Pool nodes distinguish `已退池 · 外部实例已保留` vs `已销毁` and truncate long `external_id`.
-  expect(screen.getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
-  expect(screen.getByText('已销毁')).toBeInTheDocument();
-  expect(screen.getByText(/k8s-pod-clus…89abcdef/)).toBeInTheDocument();
+  // Switch to dedicated Pools tab: distinguishes retained vs collapsed destroyed tombstones,
+  // and keeps raw long external_id out of the primary scan row until expanded.
+  await user.click(screen.getByRole('tab', { name: '算力池' }));
+  expect(await screen.findByText('已退池 · 外部实例已保留')).toBeInTheDocument();
+  const destroyedDisclosure = document.querySelector<HTMLDetailsElement>('[data-slot="pool-destroyed-history"]');
+  expect(destroyedDisclosure).not.toBeNull();
+  expect(destroyedDisclosure!.open).toBe(false);
+  expect(within(destroyedDisclosure!).getByText(/已销毁历史实例（1）/)).toBeInTheDocument();
+  await user.click(within(destroyedDisclosure!).getByText(/已销毁历史实例（1）/));
+  expect(destroyedDisclosure!.open).toBe(true);
+  expect(within(destroyedDisclosure!).getByText('已销毁')).toBeInTheDocument();
+  const livePoolRow = document.querySelector<HTMLElement>('[data-pool-node="pool-node-live"]')!;
+  await user.click(within(livePoolRow).getByText('实例标识'));
+  expect(within(livePoolRow).getByText('k8s-pod-cluster-gpu-worker-000123456789abcdef')).toBeVisible();
   expect(calls).toEqual([]);
 });
 
@@ -381,7 +401,7 @@ test('pool node retire dialog passes keep_external=true when recovery is confirm
   // Remove the unverified machine so recovery state is `已确认`.
   cleanMachines.machines = cleanMachines.machines.filter((m) => m.id !== 'gpu-blocked');
 
-  const { user, calls } = open('#/v1/compute?tab=machines', (call) => {
+  const { user, calls } = open('#/v1/compute?tab=pools', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return cleanMachines;
     if (call.path === '/api/node/joins') return { joins: [] };
@@ -712,7 +732,7 @@ test('Wave 3B compute-pool panel renders redacted provider, dual-gate park block
     operations: [],
   };
 
-  const { user, calls } = open('#/compute?tab=machines', (call) => {
+  const { user, calls } = open('#/compute?tab=pools', (call) => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return machinesData;
     if (call.path === '/api/node/joins') return { joins: [] };
@@ -934,13 +954,175 @@ test('inline slots refresh a conflicting version, keep unrelated disabled accoun
     }
   });
   const row = within(await screen.findByRole('row', {name:/主力 Codex/}));
-  const group = within(row.getAllByRole('radiogroup')[0]!);
+  await user.click(row.getByRole('button', { name: '主力 Codex' }));
+  const drawer = within(await screen.findByRole('dialog', { name: '主力 Codex' }));
+  const group = within(drawer.getAllByRole('radiogroup')[0]!);
   await user.click(group.getByRole('radio', {name:'p2'}));
-  expect(await row.findByRole('alert')).toHaveTextContent('配置已更新');
+  expect(await drawer.findByRole('alert')).toHaveTextContent('配置已更新');
   await waitFor(() => expect(group.getByRole('radio', {name:'p1'})).toBeChecked());
   await user.click(group.getByRole('radio', {name:'p2'}));
   await waitFor(() => expect(group.getByRole('radio', {name:'p2'})).toBeEnabled());
   expect(calls.filter(c => c.path === '/api/dispatch/slots').at(-1)?.body).toMatchObject({
     config_version:'v-2', tier:'standard', off:[LOGIN_2,'offline-account'], p2:[LOGIN_3,LOGIN_1],
   });
+});
+
+test('multi-member account expands a full-width colSpan sub-row grid with unbroken hostnames and working stepper', async () => {
+  const hosts = ['WS-OFFICE-ALPHA', 'devubuntu-box', 'VM-0-6-debian', 'WorkstationPro', 'StudioMBPM5.local', '研究集群算力池', '生产工作空间算力池'];
+  const machines = hosts.map((host, i) => ({
+    id: `m-${i}`,
+    uid: `uid-${i}`,
+    host,
+    node: { connected: i < 5 },
+    logins: [{
+      id: `login-gem-${i}`,
+      name: `${host}/gemini`,
+      configured: true,
+      signed_in: true,
+      executor: 'gemini',
+      account_label: 'operator@example.com',
+      max_runs: i === 1 ? 2 : 3,
+      status: {
+        active_runs: i === 0 ? 1 : 0,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.03, at: '2026-12-08T00:00:00Z' },
+          { window: 'seven_day', used: 0.87, at: '2026-12-08T00:00:00Z' },
+        ],
+      },
+    }],
+  }));
+  const { user, calls } = open('#/compute?tab=accounts', (call) => {
+    if (call.path === '/api/accounts') {
+      return {
+        ...accountsFixture(),
+        accounts: [],
+        dispatch_slots: { standard: { p1: [], p2: [], off: [] }, light: { p1: [], p2: [], off: [] } },
+      };
+    }
+    if (call.path === '/api/machines') return { machines, pools: [], invites: [] };
+    if (call.path === '/api/quota') return { logins: [] };
+    if (call.path.endsWith('/max-runs') && call.method === 'PUT') {
+      const id = call.path.split('/')[3]!;
+      const login = machines.flatMap(m => m.logins).find(l => l.id === id)!;
+      login.max_runs = (call.body as { max_runs: number }).max_runs;
+      return { login_id: id, max_runs: login.max_runs };
+    }
+    return undefined;
+  });
+
+  // Semantic quota tones: 5h=97% (success/emerald), 7d=13% (failed/coral red).
+  const row = await screen.findByRole('row', { name: /operator@example\.com/ });
+  const meters = row.querySelectorAll<HTMLElement>('[data-quota-meter="true"]');
+  expect(Array.from(meters).map(el => el.dataset.quotaTone)).toEqual(['success', 'failed']);
+
+  // Expand full-width colSpan sub-row with all 7 endpoints intact.
+  const toggleBtn = row.querySelector<HTMLButtonElement>('[data-members-toggle]')!;
+  expect(toggleBtn).toHaveTextContent('成员与机器 · 7');
+  await user.click(toggleBtn);
+  const subrow = document.querySelector<HTMLTableRowElement>('tr.compute-members-subrow');
+  expect(subrow).not.toBeNull();
+  const td = subrow!.querySelector('td');
+  expect(td?.getAttribute('colspan')).toBe('8');
+  for (const host of hosts) {
+    expect(within(subrow!).getByText(host)).toBeVisible();
+  }
+
+  // Increment concurrency for devubuntu-box via compact stepper.
+  const card = subrow!.querySelector<HTMLElement>('[data-member-card="login-gem-1"]')!;
+  await user.click(within(card).getByRole('button', { name: '增加 devubuntu-box 并发上限' }));
+  await waitFor(() => expect(calls).toContainEqual({
+    path: '/api/logins/login-gem-1/max-runs',
+    method: 'PUT',
+    body: { max_runs: 3 },
+  }));
+});
+
+test('online denominator excludes destroyed pool tombstones and collapses 25 destroyed instances by default', async () => {
+  const base = machinesFixture();
+  const tombstones = Array.from({ length: 25 }, (_, i) => ({
+    id: `tombstone-${i}`,
+    uid: `m-tomb-${i}`,
+    host: `pool-node-gone-${i}`,
+    note: null,
+    pool_id: 'pool-gpu',
+    lifecycle: 'retired',
+    external_id: `ecs-dead-uuid-${i}-00112233445566778899`,
+    node: {
+      node_id: `n-tomb-${i}`,
+      platform: 'linux',
+      joined_at: '2026-12-01T00:00:00Z',
+      last_seen_at: '2026-12-02T00:00:00Z',
+      connected: false,
+      reported_runs: 0,
+      reported_unknown: 0,
+      source: null,
+      ephemeral: true,
+      scope: null,
+      ends: {
+        material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+        drain_at: null,
+        evidence_at: null,
+        left_at: '2026-12-02T00:00:00Z',
+        left_reason: 'destroyed',
+        destroyed_at: '2026-12-02T00:05:00Z',
+        destroyed_by: 'owner',
+        lost_rounds: 0,
+      },
+      executors: null,
+      release: null,
+    },
+  }));
+  const offlinePermanent = {
+    id: 'workstation-offline',
+    uid: 'm-off-1',
+    host: 'workstation-offline',
+    note: null,
+    active_runs: 0,
+    node: {
+      node_id: 'n-off-1',
+      platform: 'linux',
+      joined_at: '2026-12-01T00:00:00Z',
+      last_seen_at: '2026-12-07T00:00:00Z',
+      connected: false,
+      reported_runs: 0,
+      reported_unknown: 0,
+      source: null,
+      ephemeral: false,
+      scope: null,
+      ends: null,
+      executors: null,
+      release: null,
+    },
+  };
+  const data = {
+    ...base,
+    machines: [...base.machines, offlinePermanent, ...tombstones],
+  };
+  // Live machines = gpu-blocked (online), pool-node-live (online), workstation-offline (offline) => 2/3!
+  // Retired/retained (pool-node-retained) + 26 destroyed tombstones are excluded from the denominator.
+  const { user } = open('#/compute?tab=accounts', (call) => {
+    if (call.path === '/api/accounts') return accountsFixture();
+    if (call.path === '/api/machines') return data;
+    if (call.path === '/api/quota') return { logins: [] };
+    if (call.path === '/api/node/joins') return { joins: [] };
+    if (call.path === '/api/executors/updates') return { policy: { enabled: false }, upstream: {}, jobs: [], active_by_key: {} };
+    return undefined;
+  });
+
+  await waitFor(() => {
+    const onlineSummary = document.querySelector('[data-summary-online]');
+    expect(onlineSummary).not.toBeNull();
+    expect(onlineSummary).toHaveTextContent('在线 2/3');
+  });
+
+  await user.click(screen.getByRole('tab', { name: '算力池' }));
+  const disclosure = await waitFor(() => {
+    const el = document.querySelector<HTMLDetailsElement>('[data-slot="pool-destroyed-history"]');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  expect(disclosure.open).toBe(false);
+  expect(within(disclosure).getByText('已销毁历史实例（26）')).toBeInTheDocument();
+  expect(screen.queryByText(/ecs-dead-uuid-/)).toBeNull();
 });

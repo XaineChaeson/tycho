@@ -1,5 +1,5 @@
 // Canonical Console v1.0 navigation destinations for the Ctrl+K command palette.
-import { Activity, Bell, BookOpen, HardDriveDownload, ShieldCheck, CalendarClock, Wrench, Cpu, Inbox, Radio, Server, Settings, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, BookOpen, HardDriveDownload, Layers, ShieldCheck, CalendarClock, Wrench, Cpu, Inbox, Radio, Server, Settings, SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import { t } from '@shared/i18n.ts';
 import type { MessageKey } from '@/lib/i18n';
 
@@ -38,6 +38,7 @@ export const SYSTEM_SECTIONS = [
 export const SETUP_PLACES: readonly Place[] = [
   place('/compute?tab=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
   place('/compute?tab=machines', 'v1b3.compute.tabMachines', Server),
+  place('/compute?tab=pools', 'v1b3.compute.tabPools', Layers),
   ...SYSTEM_SECTIONS.slice(1),
 ];
 
