@@ -465,31 +465,29 @@ for (const [width, height] of VIEWPORTS) {
         }
         const rows = page.locator('[data-setting-row]');
         await expect(rows.first()).toBeVisible();
-        // Pick two numeric/text settings for deterministic editing.
-        const firstBtn = rows.nth(0).locator('button[aria-expanded]');
-        const secondBtn = rows.nth(1).locator('button[aria-expanded]');
+        // Pick two top-level standard settings for deterministic multi-open + dirty-state testing.
+        // Use `router.tier` (which always has standard/light options regardless of configured accounts)
+        // as the edited row, and `rows.nth(0)` (`router.account`) as the second simultaneously expanded row.
+        const firstRow = page.locator('[data-setting-row="router.tier"]');
+        const firstBtn = firstRow.locator('button[aria-expanded]');
+        const secondBtn = rows.nth(0).locator('button[aria-expanded]');
         await firstBtn.click();
-        const firstInput = rows.nth(0).locator('input[type="number"], input[type="text"]').first();
-        if (await firstInput.count()) {
-          const oldVal = await firstInput.inputValue();
-          await firstInput.fill(oldVal === '99' ? '98' : '99');
-        } else {
-          const checkbox = rows.nth(0).locator('input[type="checkbox"]').first();
-          await checkbox.click();
-        }
-        await expect(rows.nth(0)).toHaveAttribute('data-dirty', 'true');
+        const firstSelect = firstRow.locator('select').first();
+        const curVal = await firstSelect.inputValue();
+        await firstSelect.selectOption(curVal === 'light' ? 'standard' : 'light');
+        await expect(firstRow).toHaveAttribute('data-dirty', 'true');
 
         // Expand second row -> BOTH stay open (>= 2) AND first row retains data-dirty="true".
         await secondBtn.click();
         expect(await page.locator('[data-setting-row] button[aria-expanded="true"]').count(), 'G21 multi-open >= 2').toBeGreaterThanOrEqual(2);
-        await expect(rows.nth(0)).toHaveAttribute('data-dirty', 'true');
+        await expect(firstRow).toHaveAttribute('data-dirty', 'true');
         if (width === 1920 && colorScheme === 'light') await capture(page, '1920-system-settings-dirty-after.png');
 
         // Collapse first row -> dirty marker + dot remain visible on collapsed row!
         await firstBtn.click();
         await expect(firstBtn).toHaveAttribute('aria-expanded', 'false');
-        await expect(rows.nth(0)).toHaveAttribute('data-dirty', 'true');
-        await expect(rows.nth(0).locator('[data-slot="setting-dirty-dot"]')).toBeVisible();
+        await expect(firstRow).toHaveAttribute('data-dirty', 'true');
+        await expect(firstRow.locator('[data-slot="setting-dirty-dot"]')).toBeVisible();
         await assertCleanSurface(page, width, 'system-settings');
 
         // Check Maintenance tab version report is visible by default with readable machine hostnames.
