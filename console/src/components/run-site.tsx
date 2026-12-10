@@ -234,7 +234,9 @@ export function SiteRows({ site, id, foldTrailingTextAt = -1 }: { site: Site; id
           case 'thinking':
             return (
               <Details key={key} id={`thinking:${key}`} summaryClassName="min-h-7 text-xs" title={row.live ? t('tsk.site.thinkingLive') : t('tsk.site.thinkingRecord')}>
-                <p className="mb-2 ml-[22px] text-sm text-muted-foreground wrap-anywhere whitespace-pre-wrap">{row.text}</p>
+                <div className="mb-2 ml-[22px] text-sm text-muted-foreground">
+                  <Markdown text={row.text} className="py-0.5" />
+                </div>
               </Details>
             );
           case 'tool':

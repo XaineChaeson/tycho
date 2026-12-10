@@ -691,7 +691,7 @@ for (const [width, height] of widths) {
         await expect(page).toHaveURL(/tab=slots/);
         await expect(page.locator('.compute-slot-strip')).toBeVisible();
         await expect(page.locator('[data-slot="v1-compute-proposals"]')).toContainText('标准档将主力 Codex 设为首选');
-        await expect(page.locator('[data-slot="v1-compute-presets"]')).toContainText('fast-review');
+        await expect(page.locator('[data-slot="v1-compute-presets"]')).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         if (width === 1920 && theme === 'light') await shot('1920-slots-fullwidth-after.png');
 
@@ -722,8 +722,8 @@ for (const [width, height] of widths) {
         for (const d of await disclosures.all()) {
           expect(await d.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
         }
-        await expect(page.locator('[data-pool-id="pool-research"]')).toContainText('已销毁历史实例（22）');
-        await expect(page.locator('[data-pool-id="pool-prod"]')).toContainText('已销毁历史实例（6）');
+        await expect(page.locator('[data-pool-id="pool-research"]')).toContainText('历史实例（22）');
+        await expect(page.locator('[data-pool-id="pool-prod"]')).toContainText('历史实例（7）');
         await expect(page.locator('[data-slot="v1-compute-pools"]')).not.toContainText('inst-uuid-', { useInnerText: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         if (width === 1920 && theme === 'light') await shot('1920-pools-clean-collapsed-after.png');

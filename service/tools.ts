@@ -18,7 +18,7 @@ import {
   type ProjectFileKind,
 } from './project-files.ts';
 import type { Runner } from '../runner/runner.ts';
-import { loginStatusLine, machineEndLines, machineScopeText, machineSourceText, nodeReleaseText } from '../shared/labels.ts';
+import { loginStatusLine } from '../shared/labels.ts';
 import { loginName } from '../shared/logins.ts';
 import { TASK_STATES } from '../shared/task-semantics.ts';
 import { resolveTier, TIERS, TIER_IDS, type TierId } from '../shared/tiers.ts';
@@ -55,7 +55,6 @@ import {
   PROJECT_MESSAGE_SUMMARY_MAX_CHARS,
   type ProjectMessageOrigin,
 } from '../shared/triggers.ts';
-import { machineEnds } from './ledger.ts';
 import type { Machines } from './machines.ts';
 import type { Nodes } from './nodes.ts';
 import { blockedBy, candidateLogins, loginStandings } from './pick.ts';
@@ -71,12 +70,13 @@ import { described, json, object, problem, STRING, type Args, type Schema, type 
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
-import { AGENT_TUNABLE_SETTINGS, buildConfigParityTools, type ConfigProposals } from './config-proposals.ts';
+import { AGENT_TUNABLE_SETTINGS, buildConfigParityTools, proposalChangeFromArgs, type ConfigProposals } from './config-proposals.ts';
 import type { ActionCards } from './action-cards.ts';
+import { createEffectiveRouterReader, type EffectiveRuntime } from './router-binding.ts';
+import { createFleetViews } from './tool-fleet.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
 import { EXECUTOR_IDS } from '../adapters/all.ts';
-import { poolMemberVersion, poolVersionCounts } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';
@@ -282,6 +282,10 @@ interface ToolOptions {
     global_slots: DispatchSlotsConfig | null;
     project_slots: DispatchSlotsConfig | null;
     project_router: { account: string | null; tier: string | null };
+    // The global Router defaults a project's binding falls back to (`router.account` /
+    // `router.tier`), read beside the project's own so this file asks settings in the one place
+    // it already does. Absent: nothing configured, the same as an empty account.
+    global_router?: { account: string; tier: string };
   };
   openRequestsPage?: () => number;
   maxProjectFiles?: () => number;
@@ -597,6 +601,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       return machine.scope === undefined ? allows(machine.id) : machine.scope.project_id === scope.projectId;
     });
   };
+
+  // The two fleet reads (list_machines, list_pools) live in service/tool-fleet.ts; here they are
+  // handed the same facts every other tool is: the scope's own machines and the live readers.
+  const fleet = createFleetViews({
+    allowedMachines: (scope) => allowedMachinesOf(scope),
+    ledger, machines, nodes, release: nodeRelease, serviceManager, localSkills,
+  });
 
   // Retired registrations still belong to their pool or inviting project.
   function requireRetirementScope(machineId: string, here: Scope, includeRetired = true): void {
@@ -1027,6 +1038,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           logins: poolOf(here).map(nameOf),
           machines: names,
           ...(gone === 0 ? {} : { machines_deleted: `清单里还有 ${gone} 台已经删掉的机器，它们不匹配任何机器${names.length === 0 ? '：这个项目现在哪台机器都不能用，要主人在项目页重新选' : ''}` }),
+          effective_router: effectiveRouterOf(here, here.leadId ?? null),
           page: `#/projects/${id}`,
         });
       },
@@ -1036,102 +1048,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       description:
         '列出本项目可用的机器，含在线状态、主机名、环境备注、节点本地技能摘要及临时机器状态。',
       inputSchema: object({}),
-      run: (_args, _ctx, here) => {
-        const allowed = allowedMachinesOf(here);
-        const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
-        const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
-        const lastActivityMap = typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined;
-        const retainedMap = typeof ledger.retainedMachinesByUid === 'function' ? ledger.retainedMachinesByUid() : undefined;
-        return json(allowed.map((machine) => {
-          const rounds = roundsMap ? (roundsMap.get(machine.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(machine.id);
-          const ends = machine.ephemeral === true
-            ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread, retainedMap?.get(machine.uid) ?? null)
-            : undefined;
-          const nodeLocalSkills = localSkills?.(machine.id);
-          const unfinished = unfinishedMap ? (unfinishedMap.get(machine.id) ?? []) : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
-          const lastActivity = lastActivityMap ? (lastActivityMap.get(machine.id) ?? null) : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
-          return {
-            id: machine.id, host: machine.host,
-            ...(machine.note ? { note: machine.note } : {}),
-            ...(machine.poolId ? { pool_id: machine.poolId } : {}),
-            ...(machine.labels && machine.labels.length > 0 ? { labels: machine.labels } : {}),
-            ...(machine.externalId ? { external_id: machine.externalId } : {}),
-            ...(machine.transport ? { transport: machine.transport } : {}),
-            connected: nodes?.connected(machine.id) ?? null,
-            active_runs: rounds.active,
-            idle_since: rounds.active > 0 ? null : (lastActivity ?? machine.joinedAt ?? null),
-            ...(unfinished.length > 0 ? { unfinished_tasks: unfinished } : {}),
-            service_manager: serviceManager?.(machine.id) ?? null,
-            ...(nodeRelease === undefined ? {} : { tycho: nodeReleaseText(nodeRelease.reported(machine.id), nodeRelease.host) }),
-            ...(nodeLocalSkills != null ? { local_skills: nodeLocalSkills } : {}),
-            capabilities: nodes?.reportedCapabilities?.(machine.id) ?? null,
-            auto_update: nodes?.reportedAutoUpdate?.(machine.id) ?? null,
-            source: machineSourceText(machine.source),
-            ephemeral: machine.ephemeral === true,
-            ...(ends === undefined ? {} : {
-              scope: machineScopeText(machine.scope),
-              ends: Object.fromEntries(machineEndLines(ends).map(({ label, text }) => [label, text])),
-            }),
-          };
-        }));
-      },
+      run: (_args, _ctx, here) => fleet.listMachines(here),
     },
     {
       name: 'list_pools',
       description: '列出本项目可用的算力池（Node Pools）及其成员节点的客观运行事实（在线数、空闲数、排队等待任务数、标签、external_id、空闲起始时间及未收口任务），供按规范知识自主决策扩容、复用或安全退役。',
       inputSchema: object({}),
-      run: (_args, _ctx, here) => {
-        const pools = (ledger.nodePools?.listPools() ?? []).filter((pool) => poolAllowedForProject(pool, here.projectId));
-        const allMachines = machines.list();
-        const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
-        const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
-        const lastActivityMap = typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined;
-        return json(pools.map((pool) => {
-          const members = allMachines.filter((m) => m.poolId === pool.id && m.leftAt === undefined);
-          const details = members.map((m) => {
-            const connected = nodes?.connected(m.id) ?? false;
-            const rounds = roundsMap ? (roundsMap.get(m.id) ?? { active: 0, unread: 0 }) : ledger.roundsOn(m.id);
-            const unfinished = unfinishedMap ? (unfinishedMap.get(m.id) ?? []) : ledger.nodePools.unfinishedTasksOnMachine(m.id);
-            const lastActivity = lastActivityMap ? (lastActivityMap.get(m.id) ?? null) : ledger.nodePools.lastActivityOnMachine(m.id);
-            return {
-              id: m.id,
-              host: m.host,
-              tycho: nodeReleaseText(nodeRelease?.reported(m.id), nodeRelease?.host),
-              pool_version: poolMemberVersion({ connected, left_at: m.leftAt, drain_at: m.drainAt,
-                release: nodeRelease?.reported(m.id), auto_update: nodes?.reportedAutoUpdate?.(m.id),
-                protocol_mismatch: nodes?.refusesProtocol?.(m.id) ?? false }, nodeRelease?.host),
-              capabilities: nodes?.reportedCapabilities?.(m.id) ?? null,
-              auto_update: nodes?.reportedAutoUpdate?.(m.id) ?? null,
-              connected,
-              ephemeral: m.ephemeral === true,
-              transport: m.transport ?? 'direct',
-              ...(m.bridgeHost ? { bridge_host: m.bridgeHost } : {}),
-              labels: m.labels ?? [],
-              external_id: m.externalId ?? null,
-              active_runs: rounds.active,
-              draining: m.drainAt !== undefined,
-              idle_since: rounds.active > 0 ? null : (lastActivity ?? m.joinedAt ?? null),
-              unfinished_tasks: unfinished,
-            };
-          });
-          const online = details.filter((d) => d.connected && !d.draining);
-          const busy = online.filter((d) => d.active_runs > 0);
-          return {
-            id: pool.id,
-            name: pool.name,
-            description: pool.description,
-            max_nodes: pool.maxNodes,
-            trust_local_executors: pool.trustLocalExecutors,
-            ...poolVersionCounts(details.map(member => member.pool_version)),
-            has_enrollment_token: pool.hasToken,
-            queued_tasks: ledger.nodePools.queuedTasksForPool(pool.id),
-            online_nodes: online.length,
-            idle_nodes: online.length - busy.length,
-            busy_nodes: busy.length,
-            nodes: details,
-          };
-        }));
-      },
+      run: (_args, _ctx, here) => fleet.listPools(here),
     },
     {
       name: 'retire_pool_node',
@@ -1922,6 +1845,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             tier: project.router_tier,
           },
         };
+        // `global_router` is what effective_router is derived from, not a policy of its own.
+        const { global_router: _routerDefaults, ...policyAnswer } = policy;
         const rows = projectStandings(here.projectId, at);
         const mine = rows.map(row => row.login);
         const loginSummary = rows.map(row => {
@@ -1934,13 +1859,14 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           };
         });
         return json({
-          ...policy,
+          ...policyAnswer,
           global_slots: visibleSlots(policy.global_slots, mine),
           project_slots: visibleSlots(policy.project_slots, mine),
           tunable_settings: [...AGENT_TUNABLE_SETTINGS],
           logins: loginSummary,
           presets: presetsNow(),
           pending_proposals: configProposals?.list({ status: 'pending', projectId: here.projectId }).length ?? 0,
+          effective_router: effectiveRouterOf(here, here.leadId ?? null),
         });
       },
     },
@@ -1974,6 +1900,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               default_source_id: l.default_source_id,
               default_machine_id: l.default_machine_id,
               default_pool_id: l.default_pool_id,
+              router_account: l.router_account ?? null,
+              router_tier: l.router_tier ?? null,
+              effective_router: effectiveRouterOf(here, l.id),
               wiki_prefixes: l.wiki_prefixes,
               grants: Object.fromEntries(GRANT_IDS.map((grant) => [GRANTS[grant].label, effectiveGrants.includes(grant)])),
               grants_customized: l.grants_override !== null,
@@ -2252,6 +2181,19 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     }
     return true;
   };
+
+  // The Router a scope actually runs as (docs/design/roles-and-tiers.md), for the Router's own read
+  // projection: the one reader (service/router-binding.ts) and that scope's own visibility rule for
+  // the tool count. The caller says which scope: the turn's own, or one lead's.
+  const effectiveRouterOf = (here: Scope, leadId: string | null): EffectiveRuntime => createEffectiveRouterReader({
+    project: (projectId) => ledger.getProject(projectId),
+    lead: (id) => ledger.findLead(id),
+    login: (id) => logins.get(id),
+    globalRouter: (projectId) => dispatchPolicy?.(projectId)?.global_router ?? { account: '', tier: '' },
+    hostMachineUid: () => ledger.hostMachineUid(),
+    defaultSource: (projectId) => ledger.projectSources(projectId)[0],
+    toolCount: (projectId, scopeLeadId) => tools.filter(({ name }) => allowedInScope(name, (here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId })).length,
+  })(here.projectId, leadId);
 
   // The project files one Task may carry: membership, the per-Task count, the bytes on disk and
   // the total. create_task and continue_task attach the same way through this one check.

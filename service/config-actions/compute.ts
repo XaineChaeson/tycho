@@ -5,7 +5,7 @@
 // The account / machine-login writes (whose risk moves with the payload) live in
 // `compute-accounts.ts`, the pools in `compute-pools.ts`, the machines in `compute-machines.ts`.
 import { normalizeTierSlots, type TierDispatchSlots } from '../../shared/dispatch-slots.ts';
-import { isTierId, TIER_IDS, type TierId } from '../../shared/tiers.ts';
+import { isTierId, tierLabel, TIER_IDS, type TierId } from '../../shared/tiers.ts';
 import { InputError } from '../errors.ts';
 import { described, object, STRING, type Schema } from '../tool-schema.ts';
 import type { ConfigActionContext, ConfigActionSpec } from './index.ts';
@@ -320,7 +320,7 @@ function createGlobalSlots(): ConfigActionSpec<{ tier: TierId; slots: TierDispat
       return {
         ...scope, params: { tier: raw.tier, slots: normalized }, before: { slots: current },
         diff: [changeItem(`全局 ${raw.tier} 槽位`, current, normalized, formatSlots(current, ctx.resolver), formatSlots(normalized, ctx.resolver))],
-        summary: `调整全局「${raw.tier}」档位派发槽位`,
+        summary: `调整全局「${tierLabel(raw.tier)}」档位派发槽位`,
         beforeText: formatSlots(current, ctx.resolver), afterText: formatSlots(normalized, ctx.resolver),
       };
     },

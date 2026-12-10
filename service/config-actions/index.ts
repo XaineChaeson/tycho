@@ -192,11 +192,17 @@ export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: P
     if (!logicalAliasByKey.has(logicalKey)) logicalAliasByKey.set(logicalKey, alias);
   }
   const projectsById = new Map((ledger.listProjects?.() ?? []).map((p) => [p.id, p.name]));
+  // A machine is named the way the console names it (its own name, or the note/hostname when a
+  // client joined under a bare registration id): proposal text never shows a registration id.
+  const machineDisplayName = (machine: { id: string; host: string; note?: string | null }): string => (
+    IS_ULID_RE.test(machine.id) ? (machine.note?.trim() || machine.host || machine.id) : machine.id
+  );
   const machinesByKey = new Map<string, string>();
   for (const m of ledger.listMachines?.() ?? []) {
-    machinesByKey.set(m.uid, m.id);
-    machinesByKey.set(m.id, m.id);
-    if (m.nodeId) machinesByKey.set(m.nodeId, m.id);
+    const name = machineDisplayName(m);
+    machinesByKey.set(m.uid, name);
+    machinesByKey.set(m.id, name);
+    if (m.nodeId) machinesByKey.set(m.nodeId, name);
   }
   const poolsById = new Map((ledger.nodePools?.listPools?.() ?? []).map((p) => [p.id, p.name]));
   const tryProject = (id: string) => { try { return ledger.getProject(id); } catch { return undefined; } };

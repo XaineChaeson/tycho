@@ -1,12 +1,13 @@
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createClient } from '../node/client.ts';
+import { createLeadTurnManager } from '../node/lead-turn.ts';
 import type { HostProcesses } from '../node/hostprocess.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
 import { createNodes } from '../service/nodes.ts';
@@ -35,6 +36,103 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5_000): Promise<v
   }
   throw new Error('等待条件超时');
 }
+
+test('node/lead-turn reports the bridge’s own error_kind home, so the Host can drop the session', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-node-lead-reject-'));
+  t.after(async () => {
+    // The bridge and its fake `agy` may still be closing their files on Windows.
+    for (let i = 0; i < 6; i += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        return;
+      } catch {
+        await sleep(100);
+      }
+    }
+  });
+  const binDir = join(dir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  // A fake `agy` speaking ACP: it answers the prompt with the provider's own banner for a refused
+  // request, which `service/router-gemini.ts` reads as `error_kind: 'request_rejected'`. Nothing
+  // here invents the field: the real bridge produces it and this asserts it reaches the status.
+  writeFileSync(join(binDir, 'fake-agy.cjs'), `
+const { createInterface } = require('node:readline');
+const send = (x) => process.stdout.write(JSON.stringify(x) + '\\n');
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'agy', version: '1.5.24' } } });
+    return;
+  }
+  if (m.method === 'session/new' || m.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: m.id, result: { sessionId: m.params.sessionId || 'fake-agy-sess-1' } });
+    return;
+  }
+  if (m.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.' } } } });
+    send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`);
+  if (process.platform === 'win32') {
+    writeFileSync(
+      join(binDir, 'agy.cmd'),
+      [
+        '@ECHO off',
+        'GOTO start',
+        ':find_dp0',
+        'SET dp0=%~dp0',
+        'EXIT /b',
+        ':start',
+        'SETLOCAL',
+        'CALL :find_dp0',
+        'IF EXIST "%dp0%\\node.exe" (',
+        '  SET "_prog=%dp0%\\node.exe"',
+        ') ELSE (',
+        '  SET "_prog=node"',
+        ')',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\fake-agy.cjs" %*',
+        '',
+      ].join('\r\n'),
+    );
+  } else {
+    writeFileSync(join(binDir, 'agy'), `#!/bin/sh\nexec "${process.execPath}" "${join(binDir, 'fake-agy.cjs')}" "$@"\n`, { mode: 0o755 });
+  }
+
+  const separator = process.platform === 'win32' ? ';' : ':';
+  const nextPath = `${binDir}${separator}${dirname(process.execPath)}${separator}${process.env.PATH ?? process.env.Path ?? ''}`;
+  const mgr = createLeadTurnManager({
+    dataDir: join(dir, 'node-data'),
+    origin: 'http://127.0.0.1:1',
+    lookupEnv: async () => ({
+      ...process.env,
+      PATH: nextPath,
+      ...(process.platform === 'win32' ? { Path: nextPath, PATHEXT: '.CMD;.EXE;.BAT;.COM' } : {}),
+    }),
+  });
+
+  const start = await mgr.start({
+    id: 'cmd-reject-1',
+    kind: 'lead_turn_start',
+    turn_id: 'turn-reject-1',
+    project_id: 'p1',
+    lead_id: 'l1',
+    marker: 'marker-reject-1',
+    executor: 'gemini',
+    local_access: 'readonly',
+    cwd: undefined,
+    system_prompt: 'sys',
+    input_text: 'hello',
+    tools_names: [],
+    timeout_ms: 20_000,
+  }, { tools_token: 'ephemeral-tools-token' });
+  assert.equal(start.started, true, start.error ?? '机器应当接纳这一次启动');
+  await waitUntil(() => mgr.status('turn-reject-1').state !== 'running', 20_000);
+  const status = mgr.status('turn-reject-1');
+  assert.equal(status.state, 'failed', status.error ?? '回合应当以失败收尾');
+  assert.equal(status.error_kind, 'request_rejected', '桥接器自己的字段要原样随状态回主机');
+  assert.equal(status.session_ref, 'fake-agy-sess-1');
+});
 
 test('createLeadTurnAuth enforces scope binding, writability, node connectivity, TTL, and instant revocation', () => {
   let writable = true;

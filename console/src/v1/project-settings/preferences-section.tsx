@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
+import { Markdown } from '@/components/markdown';
 import { Textarea } from '@/components/ui/input';
 import { messageOf } from '@/lib/api';
 import {
@@ -77,7 +78,9 @@ export function PreferencesSection({projectId, name, onDraftChange}: {projectId:
         <V1Button size="xs" disabled={busy} onClick={()=>void refreshBase()}>{t('common.retry')}</V1Button></div>
     </div>}
     {target && <>
-      {!edit && <p className="my-3 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{target.page?.body || t('proj.pref.empty')}</p>}
+      {!edit && (target.page?.body
+        ? <div className="my-3 text-sm leading-relaxed"><Markdown text={target.page.body} projectId={projectId} /></div>
+        : <p className="my-3 text-sm text-muted-foreground">{t('proj.pref.empty')}</p>)}
       <p className="mt-2 text-xs text-muted-foreground">{target.vaultName}{target.page && <> · {t('proj.pref.revision',{
         rev: target.page.mutation_version == null ? target.commit.slice(0,8) : target.page.mutation_version + ' · ' + target.commit.slice(0,8),
       })}</>}</p>
@@ -86,7 +89,9 @@ export function PreferencesSection({projectId, name, onDraftChange}: {projectId:
       {target.page?.status === 'deprecated' && <p className="mt-2 text-xs">{t('proj.pref.retired')}</p>}
     </>}
     {edit && <form aria-labelledby="assistant-pref-title" className="mt-3 grid gap-2" onSubmit={e=>{e.preventDefault();void save();}}>
-      {comparing && <p className="whitespace-pre-wrap wrap-anywhere text-sm">{edit.base.page?.body || t('proj.pref.empty')}</p>}
+      {comparing && (edit.base.page?.body
+        ? <div className="rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5 text-sm"><Markdown text={edit.base.page.body} projectId={projectId} /></div>
+        : <p className="text-sm text-muted-foreground">{t('proj.pref.empty')}</p>)}
       <label htmlFor="assistant-pref-text" className="text-xs font-medium">{t('proj.pref.draft')}</label>
       <Textarea id="assistant-pref-text" name="preference" rows={5} className="max-h-80 resize-y" readOnly={busy}
         value={edit.text} onChange={e=>{

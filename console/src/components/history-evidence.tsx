@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import type { HistoricalCommit, HistoryEvidence as Evidence, HistoryEvidencePage } from '@shared/history-evidence.ts';
 import { exitKindLabels } from '@shared/labels.ts';
 import { Details, Mono, Note, Problem, Time } from '@/components/bits';
+import { stripMarkdownToPreview } from '@/lib/markdown-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
@@ -93,7 +94,7 @@ export function HistoryEvidence({ projectId }: { projectId: string }) {
                       <span>{exitKindLabels[item.exit_kind ?? ''] ?? t('tsk.common.ended')}</span>
                       <Link to={`/task/${encodeURIComponent(taskId)}?run=${encodeURIComponent(item.run_id)}`}>{t('tsk.history.viewRoundLink', { revision: item.task_revision })}</Link>
                     </div>
-                    <p className="mt-1 whitespace-pre-line wrap-anywhere">{item.excerpt ?? t('tsk.history.noSummary')}</p>
+                    <p className="mt-1 line-clamp-3 wrap-anywhere">{item.excerpt ? stripMarkdownToPreview(item.excerpt) : t('tsk.history.noSummary')}</p>
                     {item.commits.length > 0 ? (
                       <ul aria-label={t('tsk.history.commitEvidenceLabel')} className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
                         {item.commits.map(({ value, source }) => <li key={`${source}:${value}`}>{t(commitLabelKeys[source])} <Mono>{value}</Mono></li>)}

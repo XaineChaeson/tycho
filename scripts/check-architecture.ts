@@ -659,6 +659,62 @@ export function checkRetiredWikiVocabulary(relPath: string, lines: readonly stri
       .map((hit) => ({ ...hit, snippet: `${name}: ${hit.snippet}` })));
 }
 
+// Explicit console plain-text whitelist for `<pre>` / `whitespace-pre-wrap` / `whitespace-pre-line`.
+// All agent/task/wiki prose must render through `<Markdown>` or `stripMarkdownToPreview`; only
+// genuine code/log/diff/snapshot/owner-plain-text containers belong here.
+const RAW_TEXT_ALLOWLIST: ReadonlyMap<string, 'both' | 'pre-only' | 'whitespace-only'> = new Map([
+  // 1. Markdown renderer & shared PRE style constant
+  ['console/src/components/markdown.tsx', 'both'],
+  ['console/src/components/bits.tsx', 'both'],
+  // 2. Raw code / file / artifact previewers
+  ['console/src/v1/files/preview-stage.tsx', 'both'],
+  ['console/src/components/file-preview.tsx', 'both'],
+  ['console/src/components/artifact-preview.tsx', 'both'],
+  // 3. Git diffs & inline code annotations
+  ['console/src/v1/diff/index.tsx', 'both'],
+  // 4. Execution diagnostics, tool I/O, patches, trajectory JSON (never thinking prose!)
+  ['console/src/components/run-diagnostics.tsx', 'both'],
+  ['console/src/components/router-trajectory.tsx', 'both'],
+  ['console/src/components/run-site.tsx', 'pre-only'],
+  // 5. Machine probe / update / auth terminal output
+  ['console/src/v1/compute/machine-management.tsx', 'both'],
+  ['console/src/v1/compute/account-members.tsx', 'both'],
+  ['console/src/v1/compute/account-inspector.tsx', 'both'],
+  ['console/src/components/claude-login.tsx', 'both'],
+  // 6. Raw prompt / JSON snapshot inspection
+  ['console/src/v1/task-brief.tsx', 'both'],
+  ['console/src/v1/wiki/prompt-sheet.tsx', 'both'],
+  ['console/src/v1/wiki/context-layers.tsx', 'both'],
+  // 7. Owner plain-text bubbles, drafts, quotes, feedback, pasted text (never cross-agent `<pre>`!)
+  ['console/src/v1/chat/message-item.tsx', 'whitespace-only'],
+  ['console/src/v1/chat/index.tsx', 'whitespace-only'],
+  ['console/src/components/quote-tray.tsx', 'whitespace-only'],
+  ['console/src/components/side-ask-drawer.tsx', 'whitespace-only'],
+  ['console/src/components/task-feedback.tsx', 'whitespace-only'],
+  ['console/src/v1/inbox/unassigned-detail.tsx', 'whitespace-only'],
+  ['console/src/components/composer-triggers.tsx', 'both'],
+  // 8. Schedule instructions, wake reasons, and pool operator notes
+  ['console/src/v1/schedule/agent.tsx', 'whitespace-only'],
+  ['console/src/v1/compute/pool-lifecycle.tsx', 'whitespace-only'],
+  // 9. Plain system / breaker incident alerts
+  ['console/src/v1/inbox/index.tsx', 'whitespace-only'],
+]);
+
+const RAW_PRE_RE = /<pre\b/;
+const RAW_WS_RE = /\bwhitespace-pre-(?:wrap|line)\b/;
+
+export function checkRawMarkdownProse(relPath: string, lines: readonly string[]): Hit[] {
+  if (!relPath.startsWith('console/src/') || !relPath.endsWith('.tsx') || isTestFile(relPath)) return [];
+  const allowed = RAW_TEXT_ALLOWLIST.get(relPath);
+  if (allowed === 'both') return [];
+  const pattern = allowed === 'pre-only'
+    ? RAW_WS_RE
+    : allowed === 'whitespace-only'
+      ? RAW_PRE_RE
+      : /<pre\b|\bwhitespace-pre-(?:wrap|line)\b/;
+  return scanPattern('no-raw-markdown-prose-surface', relPath, lines, pattern);
+}
+
 const RULES: readonly RuleSpec[] = [
   // ---- Zero-tolerance rules (maxAllowed = 0) ----
   {
@@ -729,6 +785,23 @@ const RULES: readonly RuleSpec[] = [
     check(rel, lines) {
       if ((!rel.startsWith('console/src/') && !rel.startsWith('shared/')) || isTestFile(rel)) return [];
       return scanPattern(this.id, rel, lines, /from\s+['"][^'"]*adapters\//);
+    },
+  },
+  {
+    id: 'no-raw-markdown-prose-surface',
+    description: 'Forbid rendering agent/task/wiki prose via raw `<pre>` or `whitespace-pre-wrap`/`whitespace-pre-line` outside the explicit code/log/diff/owner-plain-text whitelist; use `<Markdown>` or `stripMarkdownToPreview()`.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      return checkRawMarkdownProse(rel, lines);
+    },
+  },
+  {
+    id: 'no-duplicate-strip-markdown-preview',
+    description: 'Forbid duplicate `stripMarkdownToPreview` helpers outside `console/src/lib/markdown-preview.ts`.',
+    maxAllowed: 0,
+    check(rel, lines) {
+      if (!rel.startsWith('console/src/') || isTestFile(rel) || rel === 'console/src/lib/markdown-preview.ts') return [];
+      return scanPattern(this.id, rel, lines, /\b(?:function|const)\s+stripMarkdownToPreview\b/);
     },
   },
   {

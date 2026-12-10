@@ -302,6 +302,7 @@ export function SidebarAgentTree({
             className={ROW_CLASS}
           >
             <ProjectMark
+              id={agent.id}
               name={agent.name}
               identity={agent.identity}
               className="size-[16px] rounded-[3.5px] text-[9.5px]"
@@ -453,6 +454,7 @@ export function SidebarAgentTree({
             className="flex h-full min-w-0 flex-1 items-center gap-2 pr-1 pl-0.5 text-[13px] leading-5 text-inherit no-underline"
           >
             <ProjectMark
+              id={agent.id}
               name={agent.name}
               identity={agent.identity}
               className="size-[16px] rounded-[3.5px] text-[9.5px]"
@@ -784,7 +786,7 @@ export function SidebarAgentTree({
           </summary>
           {projects?.filter((agent) => archivedIds.has(agent.id)).map((agent) => (
             <Link key={agent.id} to={smartAgentHref(pathname, agent.id)} className={ROW_CLASS} onClick={onNavigate}>
-              <ProjectMark name={agent.name} identity={agent.identity} className="size-[15px] rounded-[3px] text-[9px] opacity-75" />
+              <ProjectMark id={agent.id} name={agent.name} identity={agent.identity} className="size-[15px] rounded-[3px] text-[9px] opacity-75" />
               <span className="min-w-0 flex-1 truncate">{agent.name}</span>
             </Link>
           ))}

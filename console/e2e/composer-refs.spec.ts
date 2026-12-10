@@ -270,19 +270,12 @@ test('a project conversation offers its skills with `/` and its context with `@`
   await box.type(ownerText);
   await expect(page.getByRole('list', { name: '本条消息的引用' })).toContainText(COMPOSER_FIXTURE.projectSkill);
   await shot('03-chips-light-zh-desk');
-  const presetConfig = await page.request.put('/api/settings/dispatch.presets', {
-    headers: { origin: stage.url },
-    data: { value: { 'visual-check': { tier: 'light', prefer_executor: 'codex' } } },
-  });
-  expect(presetConfig.ok()).toBe(true);
-  await page.getByRole('button', { name: '派发意图' }).click();
-  await page.getByLabel('派发预设', { exact: true }).selectOption('visual-check');
-  await page.getByLabel('偏好执行器（软偏好）').selectOption('claude');
-  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(page.getByRole('button', { name: '派发意图' })).toHaveCount(0);
   const posted = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages');
   await box.press('Enter');
   const body = (await posted).postDataJSON();
-  expect(body).toMatchObject({ text: ownerText, task_intent: { preset: 'visual-check', prefer_executor: 'claude' } });
+  expect(body).toMatchObject({ text: ownerText });
+  expect(body.task_intent).toBeUndefined();
   // The file became an attachment, the pool chip was taken back, and the rest — skill, task, the
   // Wiki page and the machine — ride as references. Nothing else: no ledger knowledge kind.
   expect(body.references?.map((each: { kind: string }) => each.kind).sort())

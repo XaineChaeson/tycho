@@ -131,7 +131,7 @@ export const projectsQuery = {
   refetchInterval: POLL_MS,
 };
 
-export type SidebarProject = Pick<Project, 'id' | 'name' | 'identity' | 'category' | 'pinned' | 'sort_order' | 'paused_at' | 'archived_at' | 'moving' | 'waiting' | 'unfinished'>;
+export type SidebarProject = Pick<Project, 'id' | 'name' | 'identity' | 'identity_auto' | 'category' | 'pinned' | 'sort_order' | 'paused_at' | 'archived_at' | 'moving' | 'waiting' | 'unfinished'>;
 
 export interface SidebarProjectsPayload {
   projects: SidebarProject[];

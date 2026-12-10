@@ -199,7 +199,14 @@ export default function V1WikiPage() {
 
   const vaults = wikiPage?.vaults ?? [];
   const agents = useMemo(() => {
-    if (allProjects.length > 0) return allProjects.map((p) => ({ id: p.id, name: p.name }));
+    if (allProjects.length > 0) {
+      return allProjects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        identity: p.identity,
+        identity_auto: p.identity_auto,
+      }));
+    }
     return wikiPage?.projects ?? [];
   }, [allProjects, wikiPage?.projects]);
 

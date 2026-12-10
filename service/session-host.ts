@@ -17,7 +17,7 @@ import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
-import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
+import type { LeadTurnSteerOutcome, NodeLeadTurnErrorKind, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
@@ -50,10 +50,19 @@ import {
   type ProjectMessageOrigin,
 } from '../shared/triggers.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
+import {
+  createRouterRetries,
+  REQUEST_REJECTED_ADMITTED,
+  REQUEST_REJECTED_CLOSED,
+  REQUEST_REJECTED_EXHAUSTED,
+  TRANSIENT_RETRY_MS,
+  TRANSIENT_RETRY_REASON,
+} from './router-retries.ts';
 import { basePromptForScope, routerPromptForLocale } from './router-prompt.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
 import type { CrossProjectTurn, Tools } from './tools.ts';
+import { resolveRouterCwd } from './router-binding.ts';
 import {
   isRasterImageMime,
   matchesRasterImageMagic,
@@ -116,12 +125,6 @@ const accountLoginFix = (account: string): string =>
   `到账号页给账号 ${account} 点“重新登录”，或在“设置 › 负责人”里换一个账号，然后点“重启负责人”`;
 const REASON_CHARS = 200;
 const REMOTE_START_RETRY_MS = [5000, 10000, 20000, 30000, 60000] as const;
-// A lead turn that lost the network before doing anything is tried again, but each try waits
-// longer and a message gets only as many tries as there are rungs here. A provider outage lasts
-// minutes, not seconds, so hammering it is worse than waiting it out; and past the last rung the
-// turn is left to the owner, as every unfinished request already is.
-const TRANSIENT_RETRY_MS = [3_000, 10_000, 25_000] as const;
-const TRANSIENT_RETRY_REASON = '上游服务网络临时中断，已自动重试';
 
 // An account's token is in the Router's environment (the CLI on Windows takes none on a
 // descriptor). CLAUDE_CODE_SUBPROCESS_ENV_SCRUB scrubs auth/API-key variables from every
@@ -248,6 +251,9 @@ export interface RemoteLeadTurnRunner {
     outcomeUnknown?: boolean;
     executionDenied?: boolean;
     executionSuspended?: boolean;
+    // The machine's own reading of its executor's result line, passed home as it stands. Absent
+    // for a machine that does not report one, and absent for a turn that did not fail.
+    errorKind?: NodeLeadTurnErrorKind;
   }>;
   stopTurn?(projectId: string, leadId: string): Promise<void>;
   steerTurn?(
@@ -454,6 +460,10 @@ interface Proc {
   resumed: boolean;
   // A resumed session has proved itself once it finished a turn.
   confirmed: boolean;
+  // The provider refused the request itself in this process's session, as its own result line
+  // said. The session is then unusable however well it did before, and the context goes with it
+  // whether or not it was ever confirmed.
+  poisoned: boolean;
   initSeen: boolean;
   gone: boolean;
   // It can no longer be driven, whether or not it is still running.
@@ -481,7 +491,9 @@ type Outcome =
   // `transientNetwork`: the CLI's own result line says the link to the provider broke. Decided
   // only where neither `auth` nor `quota` holds, so a dead credential or an exhausted quota is
   // never mistaken for something worth retrying (shared/transient-error.ts).
-  | { kind: 'result'; text: string; isError: boolean; auth: boolean; quota: boolean; transientNetwork: boolean }
+  // `requestRejected`: the CLI's own result line says the provider refused the request itself.
+  // The request would be refused again, but the session it was asked in need not be resumed.
+  | { kind: 'result'; text: string; isError: boolean; auth: boolean; quota: boolean; transientNetwork: boolean; requestRejected: boolean }
   | { kind: 'not_sent' }
   | { kind: 'exit' }
   | { kind: 'no_init' }
@@ -727,6 +739,13 @@ function transientOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interr
   return outcome.kind === 'no_init' || (outcome.kind === 'result' && outcome.transientNetwork);
 }
 
+// Whether the turn's own result line says the provider refused the request itself — `agy`'s
+// `INVALID_ARGUMENT (code 400)`, which the bridge reports as `error_kind: 'request_rejected'`.
+// An interrupted turn is the owner's doing and never counts.
+function requestRejectedOutcome(outcome: Outcome | undefined, turn: Pick<Turn, 'interrupted'>): boolean {
+  return outcome?.kind === 'result' && outcome.requestRejected && !turn.interrupted;
+}
+
 // Every project's Router, run side by side (docs/design/project-sessions.md §3): one driver per
 // project, one message at a time in each; the barriers, a stop and the clearing of what is left
 // are the service's, over every driver.
@@ -869,15 +888,12 @@ export function createSessionHost(options: SessionHostOptions) {
   }
   // The project's default source, when it is a folder on this machine: the one place a
   // project's code is read where it already is. A repository source, a folder on another
-  // machine, or no source at all reads nothing. `hostMachine` names this host's registration
-  // row, so the comparison is against that machine's registration id — the same id a folder
-  // source is stored with — never against the row's name.
+  // machine, or no source at all reads nothing. The decision itself — including which machine
+  // is compared — lives in service/router-binding.ts, so it is written once; `hostMachine`
+  // names this host's registration row, and the comparison is against that machine's
+  // registration id (the same id a folder source is stored with), never against the row's name.
   function routerSourceDir(projectId: string): string | null {
-    const source = ledger.projectSources(projectId)[0];
-    if (source?.kind !== 'folder') return null;
-    const hostId = ledger.hostMachine();
-    const here = hostId == null ? undefined : ledger.getMachine(hostId);
-    return here !== undefined && source.machine_uid === here.uid ? source.path : null;
+    return resolveRouterCwd({ defaultSource: ledger.projectSources(projectId)[0], hostMachineUid: ledger.hostMachineUid() }).path;
   }
   // The CLI keeps a conversation under the directory it ran in. A context from before the Router
   // had one of its own holds neither, and is left to the CLI: a resume it refuses is put back.
@@ -1008,12 +1024,8 @@ export function createSessionHost(options: SessionHostOptions) {
       return written;
     });
     publish('message', outRow);
-    publish('message', ledger.getMessage(taken.message.id));
-    for (const each of taken.attached) publish('message', ledger.getMessage(each.id));
-    if (askReply) {
-      publish('message', askReply);
-      kick();
-    }
+    publishTurn(taken.message, taken.attached);
+    answerProject(askReply);
     observe((observer) => observer.onTurnEnd(taken.message.id, 'processed', true));
     for (const each of taken.attached) observe((observer) => observer.onTurnEnd(each.id, 'processed', false));
     publish('changed', {});
@@ -1370,13 +1382,18 @@ export function createSessionHost(options: SessionHostOptions) {
         const said = String(event.result ?? '');
         const auth = causeOf(line, 'auth');
         const quota = event.is_error === true && causeOf(line, 'quota');
+        // The executor's bridge says in its own field whether the provider refused the request
+        // itself; that reading is tycho's own vocabulary and is taken as it stands, without
+        // reading it back out of the sentence (service/router-gemini.ts).
+        const requestRejected = event.is_error === true && event.error_kind === 'request_rejected';
+        if (requestRejected) current.poisoned = true;
         endExchange(d, {
           kind: 'result', text: said, isError: event.is_error === true,
-          auth, quota,
+          auth, quota, requestRejected,
           // The result line is read with the Claude adapter above, which classifies the wording
           // the same way every executor's output is classified; the executor's own sentence is
           // read too, for a bridge that reports the outage in words the category no longer names.
-          transientNetwork: event.is_error === true && !auth && !quota
+          transientNetwork: event.is_error === true && !auth && !quota && !requestRejected
             && (causeOf(line, 'network') || isTransientNetworkError(said)),
         });
       }
@@ -1512,6 +1529,7 @@ export function createSessionHost(options: SessionHostOptions) {
         token,
         resumed: resume,
         confirmed: false,
+        poisoned: false,
         initSeen: false,
         gone: false,
         broken: false,
@@ -1634,12 +1652,6 @@ export function createSessionHost(options: SessionHostOptions) {
   }
   const remoteResumeRetried = new Set<string>();
   const remoteQuotaRetried = new Set<string>();
-  // How many automatic tries a message has already had after a transient network failure, by the
-  // turn's first message id. In memory and per message: a Host that restarts also starts the
-  // evidence over, and a message the owner deals with in the console must not be tried again on
-  // the strength of a count nobody can see any more. Cleared when the message is settled either
-  // way, so the map cannot grow past the turns actually in flight.
-  const transientRetries = new Map<string, number>();
   // The machine turns whose use this Host has already written, newest last, bounded: what can
   // report one turn twice is a replay or a reconnect, both close in time to the first write.
   const RECORDED_TURN_MEMORY = 256;
@@ -1943,10 +1955,7 @@ export function createSessionHost(options: SessionHostOptions) {
     });
     if (row) publish('message', row);
     for (const each of attached) publish('message', ledger.getMessage(each.id));
-    if (askReply) {
-      publish('message', askReply);
-      kick();
-    }
+    answerProject(askReply);
     return row !== undefined;
   }
 
@@ -1969,66 +1978,28 @@ export function createSessionHost(options: SessionHostOptions) {
     return given && given.length > 0 ? given : TRANSIENT_RETRY_MS;
   };
 
-  // Whether a failed turn left nothing behind that another try would do twice. The `change` rows
-  // hanging on a message are exactly "what was committed because of it" (messages.ts `lifecycle`),
-  // so a reply of its own is not an operation. Anything else — a Task created, an approval opened,
-  // a group card sent — is a real side effect, and the turn goes to `unverified` for the owner
-  // instead (docs/design/phase1-design.md §5.1: not redelivered).
-  function turnCommittedNothing(messageIds: readonly string[]): boolean {
-    for (const id of messageIds) {
-      for (const change of ledger.listChanges({ messageId: id })) {
-        if (change.action !== 'message.reply') return false;
-      }
-    }
-    return true;
+  // A pending retry waits on the driver's own clock, so a start can see one and hold off: the
+  // same field both a failed turn's backoff and an undelivered remote start are kept on.
+  function scheduleRetry(d: Driver, delayMs: number, run: () => void): void {
+    clearTimeout(d.retryTimer);
+    d.retryTimer = setTimeout(() => {
+      d.retryTimer = undefined;
+      run();
+    }, delayMs);
+    d.retryTimer.unref();
   }
 
-  // The attempts of a turn that is over, either way: its first message and everything taken with
-  // it. Only counting a turn's retries while that turn is in flight is what keeps the map bounded.
-  function forgetTransientRetries(turn: Pick<Turn, 'message' | 'attached'>): void {
-    transientRetries.delete(turn.message.id);
-    for (const each of turn.attached) transientRetries.delete(each.id);
-  }
-
-  // A turn whose only failure was the network, and which provably did nothing, is put back in its
-  // place and tried again after a backoff. Returns true when it was: the caller must then not
-  // settle the turn. Same for a local turn and a machine-hosted one — the message, the evidence
-  // and the backoff are the Host's either way; only closing the context differs.
-  function planTransientRetry(args: {
-    d: Driver;
-    headId: string;
-    messageIds: readonly string[];
-    admitted: number;
-    transient: boolean;
-    closeContext(): void;
-  }): boolean {
-    if (!args.transient) return false;
-    const delays = transientRetryDelays();
-    const attempts = transientRetries.get(args.headId) ?? 0;
-    if (attempts >= delays.length) return false;
-    if (args.admitted > 0 || !turnCommittedNothing(args.messageIds)) return false;
-    const delay = delays[attempts]!;
-    transientRetries.set(args.headId, attempts + 1);
-    // A half-finished answer and the context that produced it both go: the next try starts from
-    // the ledger's own material, so no fragment of the failed trajectory is carried into it.
-    args.closeContext();
-    ledger.transaction(() => {
-      for (const id of args.messageIds) {
-        ledger.clearUnfinalizedReply(id);
-        ledger.requeueMessage(id, `${TRANSIENT_RETRY_REASON} ${attempts + 1} 次`);
-      }
-    });
-    for (const id of args.messageIds) publish('message', ledger.getMessage(id));
-    publish('changed', {});
-    log(`消息 ${args.headId} 因瞬态网络中断没有任何已提交的操作，第 ${attempts + 1} 次自动重试将在 ${delay} 毫秒后开始`);
-    clearTimeout(args.d.retryTimer);
-    args.d.retryTimer = setTimeout(() => {
-      args.d.retryTimer = undefined;
-      kickScope(args.d.projectId, args.d.leadId);
-    }, delay);
-    args.d.retryTimer.unref();
-    return true;
-  }
+  // What a provider failure does to a turn's message and context — the ladder, the count and the
+  // "did anything happen" evidence — lives in `service/router-retries.ts`, decided once for this
+  // Host. Only the retry's own clock, which belongs to the driver, is passed in.
+  const retries = createRouterRetries({
+    ledger,
+    publish,
+    log,
+    delays: transientRetryDelays,
+  });
+  const retryLater = (d: Driver) => (delayMs: number): void =>
+    scheduleRetry(d, delayMs, () => kickScope(d.projectId, d.leadId));
 
   // What was admitted keeps the message it was admitted under, so that message
   // cannot be shown as finished while one of its operations is still committing.
@@ -2300,20 +2271,23 @@ export function createSessionHost(options: SessionHostOptions) {
         replied = finishProcessed(current, outcome.text);
         d.remoteNotice = undefined;
         finished = true;
-        forgetTransientRetries(current);
-      } else if (current.unknownSteerIds.size === 0 && planTransientRetry({
-        d,
-        headId: message.id,
-        messageIds: [message.id, ...current.attached.map((each) => each.id)],
-        admitted: current.admitted,
+        retries.forget(current);
+      } else if (current.unknownSteerIds.size === 0) {
         // An uncertain steer is excluded: the turn's own input is then not wholly known, and it is
         // settled for the owner instead of being sent again (settleUnknownSteers).
-        transient: transientOutcome(outcome, current),
-        closeContext: () => { if (running) closeContext(running.context, '瞬态网络中断，重建干净上下文重试'); },
-      })) {
+        const kind = transientOutcome(outcome, current) ? 'transient' as const
+          : requestRejectedOutcome(outcome, current) ? 'rejected' as const : null;
+        const retried = kind !== null && retries.plan({
+          headId: message.id,
+          messageIds: [message.id, ...current.attached.map((each) => each.id)],
+          admitted: current.admitted,
+          kind,
+          closeContext: () => { if (running) closeContext(running.context, kind === 'transient' ? '瞬态网络中断，重建干净上下文重试' : REQUEST_REJECTED_CLOSED); },
+          retry: retryLater(d),
+        });
         // The turn's ending is this retry's to decide now: it must not be settled as unfinished,
         // and it must not be put back by any of the branches below.
-        return;
+        if (retried) return;
       }
     } catch (err) {
       log(`回合失败：${String(err)}`);
@@ -2327,6 +2301,12 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       current.pendingSteers.clear();
       if (running) {
+        // A provider that refused the request itself (`agy`'s `INVALID_ARGUMENT (code 400)`, read
+        // from the executor's own result line) has left this session unusable, whatever
+        // `confirmed` said of it: resuming the same `session_ref` asks the same refused question
+        // again. Here, where every ending of the turn passes — one that threw included — the
+        // poisoned context goes; the retry above closes it too, and this is that close twice.
+        if (running.poisoned) closeContext(running.context, REQUEST_REJECTED_CLOSED);
         if (!running.resumed && running.opening === undefined) {
           running.opening = running.contextTokens ?? null;
           contextOpening.set(running.context.id, running.opening);
@@ -2334,7 +2314,11 @@ export function createSessionHost(options: SessionHostOptions) {
         quietly('写入回合时间', () => ledger.touchContext(running.context.id, running.contextTokens));
       }
     }
-    if (current.unknownSteerIds.size > 0) {
+    // A steer whose outcome was never confirmed makes the turn's input not wholly known; those
+    // messages are settled for the owner (settleUnknownSteers) and this turn's own message is not
+    // put back on top of them.
+    const unknownSteers = current.unknownSteerIds.size > 0;
+    if (unknownSteers) {
       settleUnknownSteers(d, message.id, current.message.segment_id ?? null, [...current.unknownSteerIds]);
       current.unknownSteerIds.clear();
     }
@@ -2342,35 +2326,22 @@ export function createSessionHost(options: SessionHostOptions) {
     // admitted, so nothing of the turn was carried out. The message goes back to the queue, in its
     // place, for the new context the next start opens; nothing else is ever put back.
     if (!finished && resumeRefused(outcomeSeen, current, running)) {
-      // All of the turn's messages go back, or none: one transaction, as when they finish.
-      quietly('把续接被拒的消息放回队列', () => ledger.transaction(() => {
-        ledger.requeueMessage(message.id, '续接被拒：进程没有初始化就自己结束了，也没有接纳任何工具');
-        for (const each of attached) ledger.requeueMessage(each.id, '续接被拒：进程没有初始化就自己结束了，也没有接纳任何工具');
-      }));
-      publish('message', ledger.getMessage(message.id));
-      for (const each of attached) publish('message', ledger.getMessage(each.id));
+      requeueTurn(message, attached, '续接被拒：进程没有初始化就自己结束了，也没有接纳任何工具');
+      publishTurn(message, attached);
       armIdle(d);
       return;
     }
     if (!finished && neverStarted(outcomeSeen, current, running)) {
-      quietly('把负责人没起来时的消息放回队列', () => ledger.transaction(() => {
-        ledger.requeueMessage(message.id, '负责人没有起来：进程没有初始化就自己结束了');
-        for (const each of attached) ledger.requeueMessage(each.id, '负责人没有起来：进程没有初始化就自己结束了');
-      }));
-      publish('message', ledger.getMessage(message.id));
-      for (const each of attached) publish('message', ledger.getMessage(each.id));
+      requeueTurn(message, attached, '负责人没有起来：进程没有初始化就自己结束了');
+      publishTurn(message, attached);
       bindingUnavailable(`负责人起不来：执行器没有初始化就退出了（${running!.stderr.trim().slice(-REASON_CHARS) || '没有输出'}）。常见的原因是它太老、不认负责人的启动参数，或者登录失效；按它的原话处理后，到“设置 › 负责人”点“重启负责人”`, d);
       return;
     }
     if (!finished && outcomeSeen?.kind === 'result' && outcomeSeen.quota && current.admitted === 0 && message.channel === 'internal') {
       const until = restUntil(running?.loginId ?? null);
       if (until > Date.now()) {
-        quietly('把额度歇息挡住的消息放回队列', () => ledger.transaction(() => {
-          ledger.requeueMessage(message.id, '负责人登录额度用完且未提交任何操作，放回队列等额度恢复');
-          for (const each of attached) ledger.requeueMessage(each.id, '负责人登录额度用完且未提交任何操作，放回队列等额度恢复');
-        }));
-        publish('message', ledger.getMessage(message.id));
-        for (const each of attached) publish('message', ledger.getMessage(each.id));
+        requeueTurn(message, attached, '负责人登录额度用完且未提交任何操作，放回队列等额度恢复');
+        publishTurn(message, attached);
         scheduleRestWake(d, until);
         publish('changed', {});
         armIdle(d);
@@ -2382,10 +2353,17 @@ export function createSessionHost(options: SessionHostOptions) {
     if (!finished) {
       // A network failure with nothing committed is retried up to the ladder's length; once that
       // is used up, the owner is told what it was rather than left with an unexplained timeout.
-      const attempts = transientRetries.get(message.id) ?? 0;
+      const attempts = retries.tried(message.id);
       const transientReason = transientOutcome(outcomeSeen, current) && attempts > 0
         ? `${TRANSIENT_RETRY_REASON} ${attempts} 次仍未恢复`
         : undefined;
+      // A refused request is never replayed past the gate above: the owner is told why, in the one
+      // sentence that fits — the turn had already acted (a tool, a steer), or the one retry in a
+      // fresh session did not help either.
+      const rejectedReason = requestRejectedOutcome(outcomeSeen, current)
+        ? (current.admitted > 0 || unknownSteers ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
+        : undefined;
+      const reason = transientReason ?? rejectedReason;
       ledger.transaction(() => {
         ledger.finishMessage(message.id, 'unverified');
         for (const each of attached) ledger.finishMessage(each.id, 'unverified');
@@ -2395,20 +2373,39 @@ export function createSessionHost(options: SessionHostOptions) {
         if (message.channel === PROJECT_MESSAGE_CHANNEL) {
           askReply = ledger.settleProjectMessageReply(message, { status: 'unverified', reason: '收到这条跨项目消息的项目这一轮没有正常结束' });
         }
-        options.notify?.unverified(message, transientReason === undefined ? {} : { reason: transientReason });
-        for (const each of attached) options.notify?.unverified(each, { committedBy: message.id, ...(transientReason === undefined ? {} : { reason: transientReason }) });
+        options.notify?.unverified(message, reason === undefined ? {} : { reason });
+        for (const each of attached) options.notify?.unverified(each, { committedBy: message.id, ...(reason === undefined ? {} : { reason }) });
       });
-      forgetTransientRetries(current);
+      retries.forget(current);
     }
-    publish('message', ledger.getMessage(message.id));
-    for (const each of attached) publish('message', ledger.getMessage(each.id));
-    if (askReply) {
-      publish('message', askReply);
-      kick();
-    }
+    publishTurn(message, attached);
+    answerProject(askReply);
     observe((observer) => observer.onTurnEnd(message.id, finished ? 'processed' : 'unverified', replied));
     for (const each of attached) observe((observer) => observer.onTurnEnd(each.id, finished ? 'processed' : 'unverified', false));
     armIdle(d);
+  }
+
+  // A turn's messages go back to the queue, or none of them: one transaction, as when they finish.
+  function requeueTurn(message: MessageRow, attached: readonly MessageRow[], why: string): void {
+    quietly('把消息放回队列', () => ledger.transaction(() => {
+      ledger.requeueMessage(message.id, why);
+      for (const each of attached) ledger.requeueMessage(each.id, why);
+    }));
+  }
+
+  // Every copy of a message whose state changed goes out once, read back from the ledger where its
+  // state is the one the pages show.
+  function publishTurn(message: MessageRow, attached: readonly MessageRow[]): void {
+    publish('message', ledger.getMessage(message.id));
+    for (const each of attached) publish('message', ledger.getMessage(each.id));
+  }
+
+  // A cross-project message whose turn did not end as it should has an answer of its own, and it
+  // is published like any other reply (the sending project is waiting for it).
+  function answerProject(askReply: MessageRow | null): void {
+    if (!askReply) return;
+    publish('message', askReply);
+    kick();
   }
 
   // §3: a process with nothing to do exits once its calls have settled, and the next message
@@ -2702,7 +2699,7 @@ export function createSessionHost(options: SessionHostOptions) {
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
               remoteQuotaRetried.delete(taken.message.id);
-              forgetTransientRetries({ message: taken.message, attached: remoteTurn.attached });
+              retries.forget({ message: taken.message, attached: remoteTurn.attached });
               remoteTurn.settledAs = 'processed';
               let outRow: MessageRow | undefined;
               ledger.transaction(() => {
@@ -2744,20 +2741,25 @@ export function createSessionHost(options: SessionHostOptions) {
                 && taken.message.channel === 'internal'
                 && !remoteQuotaRetried.has(taken.message.id);
               const allMsgs = [taken.message, ...remoteTurn.attached];
+              // The provider refused the request itself, as the machine's own executor reported it:
+              // the session that was asked in goes, and whether this one message is asked again in
+              // a fresh one is `retries.plan`'s to decide, on the same evidence as a local turn's.
+              const requestRejected = !res.notDelivered && !res.interrupted && !res.outcomeUnknown
+                && res.errorKind === 'request_rejected';
               // The machine's own sentence, when the only thing wrong was the link to the provider.
               // A quota or a refused credential is decided first and never reaches this.
               const transientFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown
                 && !isQuotaFailure && !REMOTE_AUTH_RE.test(safeErr) && isTransientNetworkError(safeErr)
                 && remoteTurn.unknownSteers.size === 0;
-              const transientRetry = transientFailure && planTransientRetry({
-                d,
+              const transientRetry = transientFailure && retries.plan({
                 headId: taken.message.id,
                 messageIds: allMsgs.map((msg) => msg.id),
                 admitted: res.toolsAdmitted ?? 0,
-                transient: true,
+                kind: 'transient',
                 closeContext: () => closeContext(context, '瞬态网络中断，重建干净上下文重试'),
+                retry: retryLater(d),
               });
-              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.notDelivered ? '未送达，将稍后重试' : res.interrupted ? '已中断' : transientRetry ? '瞬态网络中断，已安排自动重试' : canRetryResume ? '续接被拒，将自动重建上下文重试' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
+              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.notDelivered ? '未送达，将稍后重试' : res.interrupted ? '已中断' : transientRetry ? '瞬态网络中断，已安排自动重试' : canRetryResume ? '续接被拒，将自动重建上下文重试' : requestRejected ? '上游拒绝请求，已作废旧会话' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
               quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(
                 exchangeId,
                 res.interrupted ? 'interrupted' : 'failed',
@@ -2776,6 +2778,15 @@ export function createSessionHost(options: SessionHostOptions) {
                 }));
                 for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
                 publish('changed', {});
+              } else if (requestRejected && remoteTurn.unknownSteers.size === 0 && retries.plan({
+                headId: taken.message.id,
+                messageIds: allMsgs.map((msg) => msg.id),
+                admitted: res.toolsAdmitted ?? 0,
+                kind: 'rejected',
+                closeContext: () => closeContext(context, REQUEST_REJECTED_CLOSED),
+                retry: retryLater(d),
+              })) {
+                shouldRetryResume = true;
               } else if (canRequeueQuota) {
                 remoteQuotaRetried.add(taken.message.id);
                 closeContext(context, '额度用完，等待恢复或切换执行器');
@@ -2797,24 +2808,31 @@ export function createSessionHost(options: SessionHostOptions) {
                 }
               } else {
                 remoteTurn.settledAs = 'unverified';
-                const attempts = transientRetries.get(taken.message.id) ?? 0;
+                const attempts = retries.tried(taken.message.id);
                 const transientReason = transientFailure && attempts > 0
                   ? `${TRANSIENT_RETRY_REASON} ${attempts} 次仍未恢复`
                   : undefined;
+                // A refused request is never asked again past the gate above: the owner is told
+                // why, in the one sentence that fits — the turn had already acted, or the one
+                // retry in a fresh session did not help either.
+                const rejectedReason = requestRejected
+                  ? ((res.toolsAdmitted ?? 0) > 0 || remoteTurn.unknownSteers.size > 0 ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
+                  : undefined;
+                const reason = transientReason ?? rejectedReason;
                 ledger.transaction(() => {
                   for (const msg of allMsgs) ledger.finishMessage(msg.id, 'unverified');
                 });
                 if (!res.interrupted) {
                   // Close broken context so subsequent messages rebuild cleanly instead of looping on a dead session_ref.
-                  closeContext(context, `托管回合失败：${safeErr.slice(0, 120)}`);
+                  closeContext(context, requestRejected ? REQUEST_REJECTED_CLOSED : `托管回合失败：${safeErr.slice(0, 120)}`);
                   d.remoteNotice = { kind: 'failed', message: safeErr };
                 }
                 for (const msg of allMsgs) {
                   publish('message', ledger.getMessage(msg.id));
-                  options.notify?.unverified(msg, transientReason === undefined ? {} : { reason: transientReason });
+                  options.notify?.unverified(msg, reason === undefined ? {} : { reason });
                   observe((o) => o.onTurnEnd(msg.id, 'unverified', false));
                 }
-                forgetTransientRetries({ message: taken.message, attached: remoteTurn.attached });
+                retries.forget({ message: taken.message, attached: remoteTurn.attached });
                 publish('changed', {});
               }
             }
@@ -3168,15 +3186,13 @@ export function createSessionHost(options: SessionHostOptions) {
     const delay = REMOTE_START_RETRY_MS[Math.min(attempts, REMOTE_START_RETRY_MS.length) - 1]!;
     d.remoteNotice = { kind: 'retrying', message, attempts, next_retry_at: new Date(Date.now() + delay).toISOString() };
     if (stopped) return;
-    d.retryTimer = setTimeout(() => {
-      d.retryTimer = undefined;
+    scheduleRetry(d, delay, () => {
       if (d.remoteNotice?.kind === 'retrying') {
         d.remoteNotice = { ...d.remoteNotice, next_retry_at: null };
         publish('changed', {});
       }
       kickScope(d.projectId, d.leadId);
-    }, delay);
-    d.retryTimer.unref();
+    });
   }
 
   function clearRemoteNotice(d: Driver): void {

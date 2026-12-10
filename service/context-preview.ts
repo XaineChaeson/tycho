@@ -9,6 +9,7 @@ import { HttpError } from './http-response.ts';
 import { skillNativeSync } from './project-knowledge.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { routerKnowledgeMaterial, routerMaterial } from './router-material.ts';
+import { resolveRouterBinding } from './router-binding.ts';
 import { routerPromptForLocale } from './router-prompt.ts';
 import { wikiLimits } from './service-settings.ts';
 import { skillFile } from './skill-catalog.ts';
@@ -62,7 +63,8 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     : placement?.mode === 'machine' ? machines.find(m => m.uid === placement.machineUid) : undefined;
   if (requestedMachine !== null && !machine) throw new HttpError(404, '项目未授权这台机器');
   const statuses = machine ? nodes.reportedExecutors(machine.id)?.executors : undefined;
-  const login = lead?.router_account ?? project.router_account ?? settings.get('router.account');
+  // Which login a Router of this scope would run as, through the one chain (service/router-binding.ts).
+  const { account: login } = resolveRouterBinding({ lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier') });
   const routerExecutor = role === 'worker' ? null : login ? ledger.getAccount(login)?.executor ?? ledger.getMachineLoginById(login)?.executor : 'claude';
   if (role !== 'worker' && requestedExecutor && !ADAPTERS[requestedExecutor]!.canRoute) throw new HttpError(400, '这个执行器不能担任负责人');
   if (requestedExecutor && machine?.scope?.executors && !machine.scope.executors.includes(requestedExecutor)) throw new HttpError(400, '机器授权不含这个执行器');

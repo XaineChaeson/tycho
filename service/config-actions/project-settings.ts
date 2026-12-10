@@ -2,7 +2,7 @@
 // binding, and the range of permanent machines. L2 `project.machines.update` is the one action an
 // Agent may never auto-apply (scripts/check-architecture.ts enforces the declaration too).
 import { normalizeDispatchSlotsConfig, normalizeTierSlots, type TierDispatchSlots } from '../../shared/dispatch-slots.ts';
-import { isTierId, TIER_IDS, type TierId } from '../../shared/tiers.ts';
+import { isTierId, tierLabel, TIER_IDS, type TierId } from '../../shared/tiers.ts';
 import { ConfigConflict, InputError } from '../errors.ts';
 import { described, object, openObject, STRING, type Schema } from '../tool-schema.ts';
 import type { ConfigActionSpec } from './index.ts';
@@ -68,7 +68,7 @@ export function createProjectSettingsActions(): readonly ConfigActionSpec<any>[]
           params: { project_id: project.id, tier: raw.tier, slots }, scope: 'project', projectId: project.id, projectName: project.name,
           before: { slots: current },
           diff: [changeItem(`project_slots.${raw.tier}`, current, slots, beforeText, afterText)],
-          summary: `调整项目「${project.name}」的「${raw.tier}」档位槽位`, beforeText, afterText,
+          summary: `调整项目「${project.name}」的「${tierLabel(raw.tier)}」档位槽位`, beforeText, afterText,
         };
       }
       if (raw.dispatch_slots === undefined && raw.dispatch_order === undefined) {

@@ -24,8 +24,8 @@ type Fields = Pick<ProjectLead, 'name' | 'charter' | 'placement_mode' | 'placeme
 const empty: Fields = { name:'', charter:'', placement_mode:'host', placement_machines:[], offline_policy:'queue',
   wiki_prefixes:[], grants_override:null, default_source_id:null, default_machine_id:null, default_pool_id:null,
   router_account:null, router_tier:null, dormant_after_days:null, pinned:false };
-const inputClass = 'h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--fg-primary)]';
-const textareaClass = 'w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-primary)] px-2.5 py-2 text-xs leading-5 text-[var(--fg-primary)]';
+const inputClass = 'h-8 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
+const textareaClass = 'w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-2 text-xs leading-5 text-[var(--fg-primary)]';
 type Choice = {id:string; name:string};
 function SelectField({label, value, options, onChange}: {label:string; value:string | null | undefined; options:Choice[]; onChange:(value:string)=>void}) {
   const {t} = useI18n();
@@ -110,6 +110,10 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
         <span className="font-medium text-[var(--fg-primary)]">{t('v1b3.agentSettings.leadsCharterLabel')}</span>
         <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <SelectField label={t('w3b.agent.targetAccount')} value={shown.router_account} options={[inherited,...routers]} onChange={v=>edit('router_account',v || null)}/>
+        <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
+      </div>
       <details className="border-t border-[var(--border-subtle)] pt-3">
         <summary className="cursor-pointer py-1 text-xs font-medium text-[var(--fg-primary)]">{t('w3b.agent.advancedLead')}</summary>
         <div className="grid gap-3.5 pt-3">
@@ -161,8 +165,6 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
           <SelectField label={t('proj.leads.fieldDefaultPool')} value={shown.default_pool_id}
             options={[inherited,...(data?.pools ?? []).filter(p=>!p.project_ids || p.project_ids.includes(agent.id)).map(p=>({id:p.id,name:humanizeDisplayPath(p.name)}))]}
             onChange={v=>{edit('default_pool_id',v || null); if(v) edit('default_machine_id',null);}}/>
-          <SelectField label={t('w3b.agent.targetAccount')} value={shown.router_account} options={[inherited,...routers]} onChange={v=>edit('router_account',v || null)}/>
-          <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
           <label className="grid gap-1.5 text-[var(--fg-secondary)]">
             <span>{t('proj.leads.fieldDormantDays')}</span>
             <input className={inputClass} name="lead-dormant-days" type="number" min={1}

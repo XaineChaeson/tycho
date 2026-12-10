@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { routerSteerForAdapter } from '../adapters/all.ts';
 import { geminiAdapter, geminiUsageCounts } from '../adapters/gemini.ts';
-import { isGeminiInlineErrorBanner, isTransientNetworkError } from '../shared/transient-error.ts';
+import { geminiInlineErrorKind, isTransientNetworkError, type GeminiInlineErrorKind } from '../shared/transient-error.ts';
 
 type Config = {
   argv: string[];
@@ -27,9 +27,12 @@ type Json = Record<string, any>;
 const AUTH_ERROR_MESSAGE = /UNAUTHENTICATED|API_KEY_INVALID|invalid_api_key|not logged in|invalid api key|unauthorized|forbidden|auth_required|authentication required/i;
 
 // A JSON-RPC `-32000` says only "server error"; its message decides whether it is a quota, a
-// network outage or a credential problem. Quota and auth outrank the network reading so a
-// rate-limited or logged-out reply can never be mistaken for something worth retrying.
-function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'other' {
+// network outage, a refused request or a credential problem. Quota and auth outrank the network
+// reading so a rate-limited or logged-out reply can never be mistaken for something worth
+// retrying. `INVALID_ARGUMENT` with `400` (or the provider's words for the same) is the request
+// itself being refused: the credentials are fine and the quota is not the question, but the session
+// it was asked in need not survive it, so the Host closes that context (service/session-host.ts).
+function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'request_rejected' | 'other' {
   const obj = error && typeof error === 'object' ? (error as Json) : {};
   const code = typeof obj.code === 'number' ? obj.code : undefined;
   const message = typeof obj.message === 'string' ? obj.message : error instanceof Error ? error.message : '';
@@ -38,18 +41,16 @@ function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'ot
   }
   if (code === 401 || code === 403 || AUTH_ERROR_MESSAGE.test(message)) return 'auth';
   if (isTransientNetworkError(message)) return 'transient_network';
+  if (/INVALID_ARGUMENT|InvalidArgument|BAD_REQUEST|BadRequest|(?:code|status|http)[\s:=-]*400\b|\b400\b[^0-9]{0,12}Bad Request/i.test(message)) return 'request_rejected';
   return 'other';
 }
 
 // Only structured error categories leave the bridge; server error text may contain secrets.
-function errorText(error: unknown): string {
-  switch (errorKind(error)) {
-    case 'quota': return 'Gemini usage limit reached';
-    case 'transient_network': return 'Gemini transient network error';
-    case 'auth': return 'Gemini not logged in';
-    default: return 'Gemini turn did not complete';
-  }
-}
+const FAILURE_TEXTS: Record<string, string> = {
+  quota: 'Gemini usage limit reached', transient_network: 'Gemini transient network error',
+  auth: 'Gemini not logged in', request_rejected: 'Gemini request rejected',
+};
+const errorText = (kind: ReturnType<typeof errorKind>): string => FAILURE_TEXTS[kind] ?? 'Gemini turn did not complete';
 
 function normalizeToolName(raw: unknown): string {
   const name = typeof raw === 'string' ? raw.trim() : '';
@@ -147,6 +148,15 @@ export function extractReportedTools(
   };
 }
 
+// The stop reasons that are not a clean end, and the one sentence each is worth. The reason keeps
+// its own name; the sentence is tycho's, never the provider's own words.
+const STOP_REASON_RESULTS: Record<string, string> = {
+  cancelled: 'Gemini turn cancelled',
+  max_tokens: 'Gemini turn truncated (max_tokens)',
+  max_turn_requests: 'Gemini turn stopped (max_turn_requests)',
+  refusal: 'Gemini turn refused',
+};
+
 export function classifyStopReason(
   stopReason: unknown,
   partialText: string,
@@ -155,18 +165,8 @@ export function classifyStopReason(
     return { isError: false, result: partialText };
   }
   const extra = partialText ? { partialResult: partialText } : {};
-  if (stopReason === 'cancelled') {
-    return { isError: true, result: 'Gemini turn cancelled', stopReason: 'cancelled', ...extra };
-  }
-  if (stopReason === 'max_tokens') {
-    return { isError: true, result: 'Gemini turn truncated (max_tokens)', stopReason: 'max_tokens', ...extra };
-  }
-  if (stopReason === 'max_turn_requests') {
-    return { isError: true, result: 'Gemini turn stopped (max_turn_requests)', stopReason: 'max_turn_requests', ...extra };
-  }
-  if (stopReason === 'refusal') {
-    return { isError: true, result: 'Gemini turn refused', stopReason: 'refusal', ...extra };
-  }
+  const named = typeof stopReason === 'string' ? STOP_REASON_RESULTS[stopReason] : undefined;
+  if (named !== undefined) return { isError: true, result: named, stopReason: stopReason as string, ...extra };
   const label = typeof stopReason === 'string' && stopReason.trim() !== '' ? stopReason.trim() : 'unknown';
   return { isError: true, result: `Gemini turn did not complete (${label})`, stopReason: label, ...extra };
 }
@@ -252,10 +252,10 @@ interface ActiveTurn {
   pendingSteers: Array<{ id: string; text: string }>;
   cancelled: boolean;
   finalText: string;
-  // Set when `agy` reported a standalone provider-outage banner instead of an answer. The
-  // watchdog turns a prompt that never settles into a transient result, and finalizeTurn uses
-  // this to report the outage rather than an empty successful turn.
-  inlineTransientError?: string;
+  // Set when `agy` reported a standalone provider-error banner instead of an answer, with the
+  // category the banner was read as. The watchdog turns a prompt that never settles into a result,
+  // and finalizeTurn reports this instead of an empty successful turn.
+  inlineError?: GeminiInlineErrorKind;
   bannerTimer?: NodeJS.Timeout;
   lastContextUsed?: number;
   startedTools: Set<string>;
@@ -493,18 +493,25 @@ async function main(): Promise<void> {
         message: { usage: { input_tokens: turn.lastContextUsed }, content: [] },
       });
     }
-    // A provider outage that `agy` reported as a banner and that produced no answer at all is a
-    // transient network failure, whatever stop reason came with it: an `end_turn` on a bare
-    // outage would otherwise be recorded as a successful turn and silently swallow the message.
-    if (turn.inlineTransientError !== undefined && turn.finalText.trim() === '') {
+    // A provider failure that `agy` reported as a banner and that produced no answer at all ends
+    // the turn as that failure, whatever stop reason came with it: an `end_turn` on a bare banner
+    // would otherwise be recorded as a successful turn and silently swallow the message. A banner
+    // that came beside an answer of its own is not that answer and does not end the turn: the body
+    // stands and the fact is recorded on the process's own diagnostic channel, never on the wire,
+    // where the provider's own words could carry a secret.
+    if (turn.inlineError !== undefined && turn.finalText.trim() === '') {
+      const kind = turn.inlineError;
       emit({
         type: 'result',
         is_error: true,
-        error_kind: 'transient_network',
-        result: 'Gemini transient network error',
+        error_kind: kind,
+        result: errorText(kind),
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
       return;
+    }
+    if (turn.inlineError !== undefined) {
+      process.stderr.write(`Gemini bridge: provider banner (${turn.inlineError}) came beside an answer and is kept as a diagnostic\n`);
     }
     if (outcome.kind === 'resolved') {
       const classified = classifyStopReason(outcome.stopReason, turn.finalText);
@@ -518,19 +525,20 @@ async function main(): Promise<void> {
       });
     } else {
       const rejection = { code: outcome.error.code, message: outcome.error.rawMessage ?? outcome.error.message };
+      const kind = errorKind(rejection);
       emit({
         type: 'result',
         is_error: true,
-        ...(errorKind(rejection) === 'transient_network' ? { error_kind: 'transient_network' as const } : {}),
-        result: errorText(rejection),
+        ...(kind === 'transient_network' || kind === 'request_rejected' ? { error_kind: kind } : {}),
+        result: errorText(kind),
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });
     }
   };
 
-  // `agy` sometimes answers a provider outage with the banner and then never settles
+  // `agy` sometimes answers a provider failure with the banner and then never settles
   // `session/prompt` at all (recorded: 26 minutes of nothing). Cancel the turn once the grace
-  // period is up; the transient result above then ends the round instead of hanging it.
+  // period is up; the result the banner already decided then ends the round instead of hanging it.
   const armBannerWatchdog = (turn: ActiveTurn): void => {
     if (turn.bannerTimer) return;
     turn.bannerTimer = setTimeout(() => {
@@ -673,11 +681,12 @@ async function main(): Promise<void> {
     if (update.sessionUpdate === 'agent_message_chunk') {
       const text = update.content?.type === 'text' && typeof update.content.text === 'string' ? update.content.text : '';
       if (text !== '') {
-        // A bare outage banner is not an answer: it must not ACK a pending steer, pollute the
+        // A bare provider banner is not an answer: it must not ACK a pending steer, pollute the
         // reply with an English fragment, or count as the turn's text. Ordinary prose that merely
         // quotes the banner is a message like any other and takes the branch below.
-        if (isGeminiInlineErrorBanner(text)) {
-          turn.inlineTransientError = text.trim();
+        const inlineKind = geminiInlineErrorKind(text);
+        if (inlineKind !== null) {
+          turn.inlineError = inlineKind;
           armBannerWatchdog(turn);
         } else {
           confirmIfExecutionProgress(turn);

@@ -293,9 +293,9 @@ export function InboxDeliveryDetail({
       {detail.data?.task.goal ? (
         <section className="flex flex-col gap-1.5">
           <V1SectionLabel>{t('v1b3.inbox.deliveryGoal')}</V1SectionLabel>
-          <p className="text-xs leading-6 text-[var(--fg-secondary)] whitespace-pre-wrap wrap-anywhere">
-            {detail.data.task.goal}
-          </p>
+          <div className="text-xs text-[var(--fg-secondary)]">
+            <Markdown text={detail.data.task.goal} projectId={currentTask.project_id ?? undefined} />
+          </div>
         </section>
       ) : null}
 

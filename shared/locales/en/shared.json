@@ -314,6 +314,7 @@
   "sh.labels.machineEnd.destroyed.pending": "Instance destruction unconfirmed",
   "sh.labels.machineEnd.destroyed.confirmed": "Reported destroyed at {at} by run {by}",
   "sh.labels.machineEnd.destroyed.retained": "External instance retained at {at} by {by} (no destruction required)",
+  "sh.labels.machineEnd.destroyed.superseded": "Superseded at {at} by a new registration of the same instance ({by}); nothing left to do here",
   "sh.github.fetchUpgrade": "The node has an old or unreported version and cannot fetch over HTTPS with the managed GitHub token. Upgrade to {version} or newer and reconnect, or choose a compatible node.",
   "sh.labels.nodeRelease.unreported": "Version not reported",
   "sh.labels.nodeRelease.behind": "tycho {version}, host {hostVersion}",

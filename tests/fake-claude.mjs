@@ -45,6 +45,17 @@
 // FAKE_CLAUDE_NETWORK_ONCE  a file: the first flaking turn creates it, and while it exists no
 //                      turn flakes again. That is what lets a retried turn get a real answer.
 //
+// FAKE_CLAUDE_REJECT_WORD  a word: a turn whose text contains it ends as the executor's own
+//                      refusal of the request (`is_error`, `error_kind: 'request_rejected'`),
+//                      which is the shape service/router-gemini.ts emits for `agy`'s
+//                      `INVALID_ARGUMENT (code 400)`. Not recorded from a real CLI: the shape is
+//                      the bridge's own field, read by the Host as the session being poisoned.
+// FAKE_CLAUDE_REJECT_ONCE  a file: the first refusing turn creates it, and while it exists no
+//                      turn is refused again — that is what lets the one replay in a fresh session
+//                      get a real answer.
+// FAKE_CLAUDE_REJECT_DELAY_MS  how long the refusing turn takes before it refuses, so a tool call
+//                      can be admitted into it (the turn's refusal is then past a real side effect).
+//
 // FAKE_CLAUDE_EXPECT_TOKEN  the login token the Router's account holds. What this process
 //                      got is recorded as `token_ok` — whether it is that one — and never
 //                      as the value: a log that carried it would be the leak itself.
@@ -191,6 +202,13 @@ const loginLost = () => Boolean(process.env.FAKE_CLAUDE_LOGIN_LOST) && existsSyn
 const networkWord = process.env.FAKE_CLAUDE_NETWORK_WORD;
 const networkOnce = process.env.FAKE_CLAUDE_NETWORK_ONCE;
 const flaky = () => networkWord !== undefined && (networkOnce === undefined || !existsSync(networkOnce));
+const rejectWord = process.env.FAKE_CLAUDE_REJECT_WORD;
+const rejectOnce = process.env.FAKE_CLAUDE_REJECT_ONCE;
+const rejectDelayMs = Number(process.env.FAKE_CLAUDE_REJECT_DELAY_MS ?? 0);
+const rejecting = () => rejectWord !== undefined && (rejectOnce === undefined || !existsSync(rejectOnce));
+// The provider refusing the request itself, as service/router-gemini.ts reports one: the round
+// ends, and the field is what tells the Host the session may not be resumed.
+const refuse = () => emit({ type: 'result', subtype: 'success', is_error: true, error_kind: 'request_rejected', result: 'Gemini request rejected' });
 
 function turn(text) {
   const first = firstTurn;
@@ -226,6 +244,17 @@ function turn(text) {
     if (networkOnce !== undefined) writeFileSync(networkOnce, '');
     delta('半截');
     return result('There was a network issue connecting to the server', true);
+  }
+  // The provider refusing the request itself. The turn may be given time first, so a tool call can
+  // be admitted into it and the refusal then arrives past a real side effect.
+  if (rejecting() && text.includes(rejectWord)) {
+    if (rejectOnce !== undefined) writeFileSync(rejectOnce, '');
+    if (rejectDelayMs > 0) {
+      delta('开始');
+      setTimeout(refuse, rejectDelayMs);
+      return undefined;
+    }
+    return refuse();
   }
   // A used-up quota, as the CLI reports one: the account has to rest.
   if (text.includes('额度用完') && !text.includes('从账本重建')) {

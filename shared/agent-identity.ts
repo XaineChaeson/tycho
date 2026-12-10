@@ -138,6 +138,54 @@ export function isDefaultAgentIdentity(identity: AgentIdentity | null | undefine
   return identity.kind === 'abbr' && identity.value === '' && identity.color === DEFAULT_AGENT_COLOR;
 }
 
+// The colors an identity derived from a project's own id and name may take. `slate` is left out:
+// it is what "no color chosen" means, and deriving one exists precisely so that a project which
+// never chose a look stops looking like every other one.
+const DERIVED_AGENT_COLOR_IDS: readonly AgentColorId[] = AGENT_COLOR_IDS.filter((id) => id !== DEFAULT_AGENT_COLOR);
+
+// FNV-1a over the id and the name together, folded onto that palette: the same project always gets
+// the same color, and two projects that differ in only one of the two are still told apart. 32-bit
+// deliberately — this picks a color, it is not a security primitive.
+export function deriveAgentColor(id: string, name: string): AgentColorId {
+  const seed = `${id}\0${name}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = Math.imul(hash ^ seed.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return DERIVED_AGENT_COLOR_IDS[hash % DERIVED_AGENT_COLOR_IDS.length]!;
+}
+
+export interface EffectiveAgentIdentity {
+  identity: AgentIdentity;
+  // True when nothing about this identity is stored and the service derived the color: a page says
+  // so, rather than passing a derived color off as the owner's own choice.
+  auto: boolean;
+}
+
+// A glyph from the name that always passes validateAgentIdentity: the first grapheme, unless it is
+// one the abbr rules would refuse (a name starting with a format character, say). An empty value is
+// itself a valid abbr, and the color alone still tells the project apart.
+function derivedAgentAbbr(name: string): string {
+  const first = fallbackAgentAbbr(name);
+  return isValidAgentAbbr(first) ? formatAgentAbbr(first) : '';
+}
+
+// What a project's identity is to a page: the stored one whenever there is one — an owner who
+// chose `slate` back means it — and otherwise a non-gray identity derived from the project's own id
+// and name. Deriving it on the read is what makes this a zero-migration change: every project that
+// never chose a look gets one without rewriting a single stored row.
+export function effectiveProjectIdentity(
+  id: string,
+  name: string,
+  stored: AgentIdentity | null | undefined,
+): EffectiveAgentIdentity {
+  if (stored && !isDefaultAgentIdentity(stored)) return { identity: stored, auto: false };
+  return {
+    identity: { kind: 'abbr', value: derivedAgentAbbr(name), color: deriveAgentColor(id, name) },
+    auto: true,
+  };
+}
+
 export type AgentIdentityValidation =
   | { ok: true; value: AgentIdentity | null }
   | { ok: false; code: AgentIdentityErrorCode };

@@ -4,8 +4,12 @@ import { unknownFrom, unreachableSince, neverStarted, type LostBasis, type Unkno
 export { type ThreadLifecycle, WARM_THREAD_TTL_MS, threadLifecycleOf, unknownFrom, unreachableSince, unconfirmedSince, unverifiableReason, loginMissing, workerNeverRan, neverStarted } from './run-state.ts';
 import { createRunQueries, RUN_META_COLUMNS, sqlMarks } from './ledger-run-queries.ts';
 import { createProjectOrganization, projectCategoryOf } from './project-organization.ts';
+import { effectiveProjectIdentity } from '../shared/agent-identity.ts';
 import { createInboxReview } from './inbox-review.ts';
 import { createInboxAudit } from './inbox-incidents.ts';
+import { MACHINE_EXTERNAL_RETAINED_ACTION, MACHINE_EXTERNAL_SUPERSEDED_ACTION, readRetainedMachines, readSupersededMachines, type MachineRetainedFact, type MachineSupersededFact } from './machine-endings.ts';
+export { machineEnds, materialEnd } from './machine-endings.ts';
+export type { MachineRetainedFact, MachineSupersededFact } from './machine-endings.ts';
 
 import { snapshotObjectWriter, readRunSnapshot } from './snapshot-objects.ts';
 import { hostInstanceId } from './host-instance-id.ts';
@@ -13,7 +17,6 @@ import {captureOf,captureEvidence,outputSource,type CaptureEvidence,type Capture
 import { claudeQuotaWindow } from '../shared/claude-quota.ts';
 import { dirname, join } from 'node:path';
 import { ACCOUNT_LOGIN_FIX, artifactsDroppedText, missingLoginText, taskStateLabels, runStateLabels, unverifiableText } from '../shared/labels.ts';
-import type { MachineEnds } from '../shared/labels.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isTierId, resolveEffectiveTiers, resolveTaskTier, resolveTier, tierOverrides, TIER_IDS, tierOnlyText, type ResolvedLoginTiers, type TierId } from '../shared/tiers.ts';
 import type { ConsoleTaskCreationIntent } from '../shared/review.ts';
@@ -603,66 +606,6 @@ const INVITE_SELECT = `SELECT machine_invite.*,
 function inviteOf(row: InviteRow): InviteRow {
   const closed = row.revoked_at !== null || row.used >= row.max_machines;
   return closed ? { ...row, live: 0, live_until: null } : row;
-}
-
-// What became of a quota's materials (nodes.md §1.3): how many could still let a machine in
-// and until when, or when and why the last of them stopped being able to.
-export function materialEnd(invite: InviteRow | undefined): MachineEnds['material'] {
-  if (invite === undefined) return { live: 0, live_until: null, ended_at: null, ended_why: null };
-  if (invite.live > 0) return { live: invite.live, live_until: invite.live_until, ended_at: null, ended_why: null };
-  if (invite.revoked_at !== null) return { live: 0, live_until: null, ended_at: invite.revoked_at, ended_why: 'revoked' };
-  if (invite.used >= invite.max_machines) return { live: 0, live_until: null, ended_at: invite.last_used_at, ended_why: 'used' };
-  return { live: 0, live_until: null, ended_at: invite.last_expires_at, ended_why: invite.last_expires_at === null ? null : 'expired' };
-}
-
-const MACHINE_EXTERNAL_RETAINED_ACTION = 'machine.external_retained';
-export interface MachineRetainedFact {
-  at: string;
-  by: string;
-}
-
-// Indexed by `perf_change_by_action_at (action, at, run_id)` — zero schema change, zero table scan.
-function readRetainedMachines(db: Db): Map<string, MachineRetainedFact> {
-  const rows = db.all<{ at: string; actor: string; detail_json: string | null }>(
-    'SELECT at, actor, detail_json FROM change WHERE action = ?',
-    MACHINE_EXTERNAL_RETAINED_ACTION,
-  );
-  const map = new Map<string, MachineRetainedFact>();
-  for (const row of rows) {
-    if (!row.detail_json) continue;
-    try {
-      const detail = JSON.parse(row.detail_json) as { machine_uid?: unknown; at?: unknown; by?: unknown };
-      if (typeof detail.machine_uid !== 'string' || map.has(detail.machine_uid)) continue;
-      map.set(detail.machine_uid, {
-        at: typeof detail.at === 'string' ? detail.at : row.at,
-        by: typeof detail.by === 'string' ? detail.by : row.actor,
-      });
-    } catch {
-      continue;
-    }
-  }
-  return map;
-}
-
-// `lostRounds`: how many of its rounds ended judged gone (roundsOn's `unread`).
-export function machineEnds(
-  machine: MachineRecord,
-  invite: InviteRow | undefined,
-  lostRounds: number,
-  retained: MachineRetainedFact | null = null,
-): MachineEnds {
-  return {
-    material: materialEnd(invite),
-    drain_at: machine.drainAt ?? null,
-    evidence_at: machine.evidenceAt ?? null,
-    left_at: machine.leftAt ?? null,
-    left_reason: machine.leftReason ?? null,
-    destroyed_at: machine.destroyedAt ?? null,
-    destroyed_by: machine.destroyedBy ?? null,
-    retained_at: retained?.at ?? null,
-    retained_by: retained?.by ?? null,
-    lost_rounds: lostRounds,
-  };
 }
 
 const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -3347,6 +3290,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return readSetting<Record<string, unknown>>("tunables", {});
   }
 
+  // This host's own registration, as the ledger holds it: the uid a folder source names a machine
+  // by. Undefined is what the setting says (a legacy local join that was never recovered, or none);
+  // null is that uid while no live registration carries it.
+  const hostRegistrationUid = (): string | null | undefined =>
+    readSetting<string | null | undefined>('host_machine_uid', undefined);
+
   function writeSetting(key: string, value: unknown): void {
     db.run(
       `INSERT INTO setting (id, created_at, key, value_json) VALUES (?, ?, ?, ?)
@@ -5190,7 +5139,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // `sources`: where its code comes from, in order, the first being the default
     // (docs/design/code-sources.md §1); empty for a project with no code.
-    createProject(fields: { name: string; sources?: unknown; logins?: string[]; loginMode?: LoginMode; machines?: string[]; spawnMachines?: boolean; category?: string | null; pinned?: boolean }, ctx: Ctx) {
+    createProject(fields: { name: string; sources?: unknown; logins?: string[]; loginMode?: LoginMode; machines?: string[]; spawnMachines?: boolean; category?: string | null; pinned?: boolean; identity?: unknown }, ctx: Ctx) {
       const id = ulid();
       const create = (ownership?: ProjectOwnership): void => write(() => {
         const name = projectNameOf(fields.name);
@@ -5219,6 +5168,14 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         );
         projectOrg.ensureSidebarGroupInOrder(category);
         writeChange(db, 'project.create', ctx, {}, { project_id: id });
+        // A project that chose no look still gets one, derived once from its own id and name, in
+        // this same transaction (shared/agent-identity.ts). An identity the caller handed over is
+        // stored exactly as it came; the owner's later edit goes through the same setter.
+        projectOrg.setProjectIdentity(
+          id,
+          fields.identity === undefined ? effectiveProjectIdentity(id, name, null).identity : fields.identity,
+          ctx,
+        );
       });
       // Both databases use authority first, ledger second. A creation whose ledger
       // commit fails never claims the new id. If only the second commit succeeded,
@@ -9471,6 +9428,15 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       return readRetainedMachines(db).get(uid) ?? null;
     },
 
+    // Batch read of registrations the same external instance replaced when it joined again.
+    supersededMachinesByUid(): Map<string, MachineSupersededFact> {
+      return readSupersededMachines(db);
+    },
+
+    machineSuperseded(uid: string): MachineSupersededFact | null {
+      return readSupersededMachines(db).get(uid) ?? null;
+    },
+
     // Explicit owner confirmation that a retired pool/ephemeral node's external instance is kept
     // intentionally (e.g. shared persistent container), clearing the pending-destruction reminder
     // without falsifying `destroyed_at`.
@@ -9580,6 +9546,34 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           ...(externalId ? { external_id: externalId } : {}),
           transport,
         });
+        // The same external instance coming back: the registrations it left behind are this one
+        // enrolling anew, not siblings still worth a look. They are recorded as superseded, in
+        // this same transaction, so the machines page can fold them without either calling a
+        // ghost live or confusing it with one that was destroyed or deliberately kept. Only rows
+        // that already left and have no round still running are touched: one with an active round
+        // is not a ghost, and folding it would hide that round's output. Non-pool machines have no
+        // pool_id and can never match, so their safety rules are untouched.
+        if (externalId !== null) {
+          const stale = db.all<{ id: string; uid: string }>(
+            `SELECT machine.id, machine.uid FROM machine
+             WHERE machine.pool_id = ? AND machine.external_id = ? AND machine.left_at IS NOT NULL
+               AND machine.id != ?
+               AND NOT EXISTS (SELECT 1 FROM run WHERE run.machine_id = machine.id AND run.state != 'ended')`,
+            pool.id,
+            externalId,
+            fields.machineId,
+          );
+          const already = readSupersededMachines(db);
+          for (const row of stale) {
+            if (already.has(row.uid)) continue;
+            writeChange(db, MACHINE_EXTERNAL_SUPERSEDED_ACTION, ctx, {}, {
+              machine_id: row.id,
+              machine_uid: row.uid,
+              at,
+              by: fields.machineId,
+            });
+          }
+        }
         return currentMachine(fields.machineId)!;
       });
     },
@@ -9908,9 +9902,18 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // local join). Null means a legacy local join could not be recovered; undefined
     // means no binding (or a later removed registration). Only null needs migration repair.
     hostMachine(): string | null | undefined {
-      const uid = readSetting<string | null | undefined>('host_machine_uid', undefined);
+      const uid = hostRegistrationUid();
       if (uid == null) return uid;
       return db.get<{ id: string }>('SELECT id FROM machine WHERE uid = ? AND left_at IS NULL', uid)?.id;
+    },
+
+    // This host's own registration uid, which is what a folder source names a machine by: the uid
+    // above while a live registration still carries it, null once none does. One reader for the
+    // pages, the Router's own start and its read projection (service/router-binding.ts compares it).
+    hostMachineUid(): string | null {
+      const uid = hostRegistrationUid();
+      if (uid == null) return null;
+      return db.get<{ id: string }>('SELECT id FROM machine WHERE uid = ? AND left_at IS NULL', uid) ? uid : null;
     },
 
     // What using the logins has taught the service, by login. A login nothing is known about

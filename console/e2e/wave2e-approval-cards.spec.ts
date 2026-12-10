@@ -249,6 +249,13 @@ test('1920px Light & Dark: Config Proposal structured Before -> After Diff cards
     await expect(systemExpiredCard).toContainText('已失效');
     await expect(systemExpiredCard).not.toContainText('已拒绝');
 
+    // Wave 2 folds decided (applied / rejected / expired) proposals by default; verify collapsed then open to inspect cards.
+    const decidedDisclosure = proposalsSection.locator('[data-slot="v1-compute-decided-proposals"]');
+    await expect(decidedDisclosure).toBeVisible();
+    await expect(decidedDisclosure).not.toHaveAttribute('open', '');
+    await decidedDisclosure.locator('> summary').click();
+    await expect(decidedDisclosure).toHaveAttribute('open', '');
+
     // Expand all three terminal cards and verify truthful terminal scope notes (zero misleading revert/apply copy on rejected/expired).
     await appliedCard.locator('summary').click();
     await expect(appliedCard).toContainText('已生效，可随时一键回滚');

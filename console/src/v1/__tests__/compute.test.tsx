@@ -273,8 +273,8 @@ test('account details restore the opener or the account filters when the row dis
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab saves dispatch.presets', async () => {
-  const { user, calls } = open('#/v1/compute', (call) => {
+test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab omits dispatch.presets UI', async () => {
+  const { user } = open('#/v1/compute', (call) => {
     if (call.path === '/api/accounts') {
       const data = accountsFixture();
       return { ...data, accounts: data.accounts.map(acc => acc.id === LOGIN_1 ? {
@@ -327,7 +327,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   expect(screen.getAllByText('未读到').length).toBeGreaterThan(0);
   expect(screen.getByText('429 限流 · 未返回重试窗口（保留旧读数）')).toBeInTheDocument();
 
-  // 2. Switch to Dispatch Slots tab & save a `dispatch.presets` entry with `prefer_executor`:
+  // 2. Switch to Dispatch Slots tab & verify dispatch.presets UI is removed while slot controls stay editable:
   expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([
     '账号与额度',
     '调度槽位',
@@ -336,18 +336,9 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
     '用量与性能',
   ]);
   await user.click(screen.getByRole('tab', { name: '调度槽位' }));
-  expect(await screen.findByText('派发预设')).toBeInTheDocument();
-
-  await user.type(screen.getByLabelText('预设标识'), 'fast-codex');
-  await user.selectOptions(screen.getByLabelText('算力档位'), 'light');
-  await user.selectOptions(screen.getByLabelText('偏好执行器'), 'codex');
-  await user.click(screen.getByRole('button', { name: '保存预设' }));
-
-  await waitFor(() => expect(calls).toContainEqual({
-    path: '/api/settings/dispatch.presets',
-    method: 'PUT',
-    body: { value: { 'fast-codex': { tier: 'light', prefer_executor: 'codex' } } },
-  }));
+  expect(await screen.findByRole('heading', { name: '配置调优提案' })).toBeInTheDocument();
+  expect(screen.queryByText('派发预设')).toBeNull();
+  expect(screen.queryByLabelText('预设标识')).toBeNull();
 });
 
 test('machines tab enforces bounded_output & unverified blocking gates, distinguishes retained vs destroyed, and passes keep_external on retire', async () => {
@@ -379,17 +370,20 @@ test('machines tab enforces bounded_output & unverified blocking gates, distingu
   expect(within(reason).queryByRole('button', { name: '确认移除' })).toBeNull();
   await user.keyboard('{Escape}');
 
-  // Switch to dedicated Pools tab: distinguishes retained vs collapsed destroyed tombstones,
-  // and keeps raw long external_id out of the primary scan row until expanded.
+  // Switch to dedicated Pools tab: folds retained AND destroyed historical instances by default,
+  // keeping primary pool card focused on active/retiring nodes only.
   await user.click(screen.getByRole('tab', { name: '算力池' }));
-  expect(await screen.findByText('已退池 · 外部实例已保留')).toBeInTheDocument();
-  const destroyedDisclosure = document.querySelector<HTMLDetailsElement>('[data-slot="pool-destroyed-history"]');
-  expect(destroyedDisclosure).not.toBeNull();
-  expect(destroyedDisclosure!.open).toBe(false);
-  expect(within(destroyedDisclosure!).getByText(/已销毁历史实例（1）/)).toBeInTheDocument();
-  await user.click(within(destroyedDisclosure!).getByText(/已销毁历史实例（1）/));
-  expect(destroyedDisclosure!.open).toBe(true);
-  expect(within(destroyedDisclosure!).getByText('已销毁')).toBeInTheDocument();
+  const historyDisclosure = await waitFor(() => {
+    const el = document.querySelector<HTMLDetailsElement>('[data-slot="pool-destroyed-history"]');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  expect(historyDisclosure.open).toBe(false);
+  expect(within(historyDisclosure).getByText(/历史实例（2）/)).toBeInTheDocument();
+  await user.click(within(historyDisclosure).getByText(/历史实例（2）/));
+  expect(historyDisclosure.open).toBe(true);
+  expect(within(historyDisclosure).getByText('已退池 · 外部实例已保留')).toBeInTheDocument();
+  expect(within(historyDisclosure).getByText('已销毁')).toBeInTheDocument();
   const livePoolRow = document.querySelector<HTMLElement>('[data-pool-node="pool-node-live"]')!;
   await user.click(within(livePoolRow).getByText('实例标识'));
   expect(within(livePoolRow).getByText('k8s-pod-cluster-gpu-worker-000123456789abcdef')).toBeVisible();
@@ -855,27 +849,35 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
   expect(calls.some(c => c.path === '/api/dispatch/slots' && c.method === 'PUT')).toBe(true);
 });
 
-test('a failed preset write retains the editable draft until a retry succeeds', async () => {
-  let reject = true;
+test('slots tab folds decided config proposals by default while keeping pending proposals expanded', async () => {
   const { user, calls } = open('#/compute?tab=slots', call => {
     if (call.path === '/api/accounts') return accountsFixture();
     if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
-    if (call.path === '/api/settings?include_internal=1') return { settings: [] };
-    if (call.path === '/api/settings/dispatch.presets' && call.method === 'PUT') {
-      if (reject) throw refusal('保存时断网', 503);
-      return { ok: true };
+    if (call.path === '/api/settings') return { settings: [] };
+    if (call.path === '/api/config-proposals') {
+      return {
+        agent_auto_apply: false,
+        proposals: [
+          { id: 'prop-pending', created_at: '2026-12-09T10:00:00Z', scope: 'global', project_id: null, project_name: null, proposer: 'ty', reason: '提升标准档首选稳定性', status: 'pending', summary: '调整标准档 P1 顺序', before_text: 'p1: a', after_text: 'p1: b', decided_at: null, decided_by: null, decision_note: null },
+          { id: 'prop-applied', created_at: '2026-12-08T10:00:00Z', scope: 'global', project_id: null, project_name: null, proposer: 'ty', reason: '历史已应用调优', status: 'applied', summary: '历史调优记录', before_text: 'old', after_text: 'new', decided_at: '2026-12-08T11:00:00Z', decided_by: 'owner', decision_note: null },
+        ],
+      };
     }
+    if (call.path === '/api/config-proposals/prop-pending/approve' && call.method === 'POST') return { ok: true };
     return undefined;
   });
-  const key = await screen.findByLabelText('预设标识');
-  await user.type(key, 'research');
-  await user.click(screen.getByRole('button', { name: '保存预设' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('保存时断网');
-  expect(key).toHaveValue('research');
-  reject = false;
-  await user.click(screen.getByRole('button', { name: '保存预设' }));
-  await waitFor(() => expect(key).toHaveValue(''));
-  expect(calls.filter(c => c.method === 'PUT' && c.path.endsWith('dispatch.presets'))).toHaveLength(2);
+
+  expect(await screen.findByText('调整标准档 P1 顺序')).toBeVisible();
+  const decidedDisclosure = document.querySelector<HTMLDetailsElement>('[data-slot="v1-compute-decided-proposals"]');
+  expect(decidedDisclosure).not.toBeNull();
+  expect(decidedDisclosure!.open).toBe(false);
+  expect(within(decidedDisclosure!).getByText('已处理提案（1）')).toBeInTheDocument();
+  await user.click(within(decidedDisclosure!).getByText('已处理提案（1）'));
+  expect(decidedDisclosure!.open).toBe(true);
+  expect(within(decidedDisclosure!).getByText('历史调优记录')).toBeVisible();
+
+  await user.click(screen.getByRole('button', { name: '批准并生效' }));
+  await waitFor(() => expect(calls).toContainEqual({ method: 'POST', path: '/api/config-proposals/prop-pending/approve', body: {} }));
 });
 
 test('pool edit preserves the actual allowed agents and addresses only that pool when rotating a token', async () => {
@@ -1123,6 +1125,6 @@ test('online denominator excludes destroyed pool tombstones and collapses 25 des
     return el!;
   });
   expect(disclosure.open).toBe(false);
-  expect(within(disclosure).getByText('已销毁历史实例（26）')).toBeInTheDocument();
+  expect(within(disclosure).getByText('历史实例（27）')).toBeInTheDocument();
   expect(screen.queryByText(/ecs-dead-uuid-/)).toBeNull();
 });

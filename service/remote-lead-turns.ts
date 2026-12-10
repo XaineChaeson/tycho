@@ -330,6 +330,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.exit_code == null || Number.isInteger(candidate.exit_code))
           && (candidate.init_seen === undefined || typeof candidate.init_seen === 'boolean')
           && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
+          && (candidate.error_kind === undefined
+            || candidate.error_kind === 'transient_network' || candidate.error_kind === 'request_rejected')
           && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
             && candidate.confirmed_receipts.every((id) => typeof id === 'string'))
           && (candidate.steer_outcomes === undefined || isValidSteerOutcomes(candidate.steer_outcomes))
@@ -657,6 +659,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
+              ...(status.error_kind ? { errorKind: status.error_kind } : {}),
               error: status.error ?? '分管回合执行失败',
             };
           }
