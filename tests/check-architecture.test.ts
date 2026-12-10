@@ -8,7 +8,7 @@
 //   5. Any of the 4 config-parity MCP tools weakens `allowExternal: false` or `crossProjectReadOnly: false`.
 import './guard.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -89,16 +89,15 @@ function baseFixture() {
 }
 
 test('live repository passes require-config-route-registration with 0 violations', (t) => {
+  // Every module in the directory: a new Wave's file is picked up without editing this list.
+  const actions = Object.fromEntries(readdirSync(join(ROOT, 'service/config-actions'))
+    .filter((name) => name.endsWith('.ts'))
+    .map((name) => [name, readFileSync(join(ROOT, 'service/config-actions', name), 'utf8')]));
   const hits = runGateWithSources(t, {
     http: readFileSync(join(ROOT, 'service/http.ts'), 'utf8'),
     manifest: readFileSync(join(ROOT, 'service/config-route-manifest.ts'), 'utf8'),
     tools: readFileSync(join(ROOT, 'service/tools.ts'), 'utf8'),
-    actions: {
-      'index.ts': readFileSync(join(ROOT, 'service/config-actions/index.ts'), 'utf8'),
-      'legacy6.ts': readFileSync(join(ROOT, 'service/config-actions/legacy6.ts'), 'utf8'),
-      'settings.ts': readFileSync(join(ROOT, 'service/config-actions/settings.ts'), 'utf8'),
-      'host-ops.ts': readFileSync(join(ROOT, 'service/config-actions/host-ops.ts'), 'utf8'),
-    },
+    actions,
   });
   assert.deepEqual(hits, []);
 });

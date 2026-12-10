@@ -146,7 +146,7 @@ export function buildConfigParityTools(deps: {
   return [
     {
       name: 'list_config_actions',
-      description: '查询统一配置注册表的可执行动作目录。不传 action_id 返回紧凑目录摘要（≤600 tokens）；传 action_id 返回单项精确 input_schema 与当前脱敏配置值。',
+      description: '查询统一配置注册表的可执行动作目录。不传 action_id 返回紧凑目录（每个动作只有编号、档位、作用域、生效方式与标题，不含说明与参数）；传 action_id 返回单项精确 input_schema、当前脱敏配置值与说明。',
       inputSchema: object({
         action_id: described('可选：配置动作编号，留空返回紧凑目录摘要'),
       }),

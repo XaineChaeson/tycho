@@ -846,11 +846,13 @@ export async function startService(options: ServiceOptions) {
     };
     let kickRouterAfterProposal: (() => void) | undefined;
     let publishConfigChange: (() => void) | undefined;
+    // One body for `POST /api/wecom/reconnect` and the `im.wecom.reconnect` config action.
+    function wecomReconnectNow() { if (!wecomEnabled()) return null; if (port !== 0) connectWecom(); stream.publish('changed', {}); return channelStatus(); }
     const configProposals = createConfigProposals({
       ledger, settings, logins,
       connected: nodes.connected,
       onChanged: () => publishConfigChange?.(), onRouterChanged: () => kickRouterAfterProposal?.(),
-      ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log },
+      ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log, wecomReconnect: wecomReconnectNow, githubCheck: () => github?.check() },
     });
     const actionCards = createActionCards({
       ledger,
@@ -2045,12 +2047,7 @@ export async function startService(options: ServiceOptions) {
         return invite.hand(run.task_id, run.id) ?? null;
       },
       wecomSecret,
-      reconnectWecom: () => {
-        if (!wecomEnabled()) return null;
-        if (port !== 0) connectWecom();
-        stream.publish('changed', {});
-        return channelStatus();
-      },
+      reconnectWecom: wecomReconnectNow,
       inbounds,
       skillFolder: join(dataDir, 'skills'),
       doctor: selfCheck,

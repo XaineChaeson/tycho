@@ -7,7 +7,6 @@ import { taskCreationIntent } from './review.ts';
 // source comes in through accept() below: the schedule's scan, the ledger's own events (offerEvent,
 // inside the transaction of the transition that makes them, §2.3), and an inbound request whose
 // translator service/inbound.ts ran (receiveInbound).
-import { createHash } from 'node:crypto';
 import type { Ctx, Db } from './db.ts';
 import { writeChange } from './db.ts';
 import { projectStoppedIn } from './messages.ts';
@@ -16,6 +15,7 @@ import { mergeOrigins, type EventKind, type EventOrigin } from './execution-poli
 import { agentIdFor, type LedgerPolicy } from './ledger-policy.ts';
 import { ulid } from './ids.ts';
 import { describeSchedule, hostZone, lastMoment, localTime, minGap, momentsBetween, nextMoment, parseInstant, parseSchedule, type Schedule } from './schedule.ts';
+import { isRecord, iso, optionalText, sha256, substitute, text, zoneOf } from './trigger-primitives.ts';
 import { SETTINGS } from './settings.ts';
 import {
   INBOUND_KINDS, INBOUND_KIND_LABELS, MISSED_POLICIES, PROBLEM_LABELS, PROBLEM_OF, REFUSAL_LABELS, SOURCE_LABELS, TRIGGER_CHANNEL, TRIGGER_SOURCES,
@@ -384,36 +384,6 @@ interface Definition extends TaskCreationIntent {
   broadcast_group_ids: string[];
   lead_id: string | null;
 }
-
-const sha256 = (content: string | Uint8Array): string => createHash('sha256').update(content).digest('hex');
-
-const iso = (date: Date): string => date.toISOString();
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-function text(value: unknown, what: string, limit: number): string {
-  if (typeof value !== 'string' || value.trim() === '') throw new InputError(`${what}不能为空`);
-  if (value.length > limit) throw new InputError(`${what}最多 ${limit} 个字`);
-  return value.trim();
-}
-
-// An optional explanation: empty is no explanation.
-function optionalText(value: unknown, what: string, limit: number): string {
-  if (value === undefined || value === null) return '';
-  if (typeof value !== 'string') throw new InputError(`${what}要是一段文字`);
-  const trimmed = value.trim();
-  if (trimmed.length > limit) throw new InputError(`${what}最多 ${limit} 个字`);
-  return trimmed;
-}
-
-// `{{name}}` takes a scalar of the event's data; nothing else is evaluated or fetched (§3).
-function substitute(template: string, data: Record<string, unknown>): string {
-  return template.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (whole, key: string) => {
-    const value = data[key];
-    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : whole;
-  });
-}
-
-const zoneOf = (schedule: Schedule): string => (schedule.kind === 'cron' ? schedule.zone : hostZone());
 
 // `notify`: what the owner is pushed about, by kind; a problem of a trigger or a source waits for
 // him (§8).
@@ -1278,6 +1248,20 @@ export function createTriggers(
       });
     },
 
+    // The one-click undo of that soft delete (the config registry's snapshot rollback): the row
+    // comes back under the same id, enabled as it was, and a timed rule starts from its next
+    // future moment instead of firing whatever it missed while it was gone.
+    restoreTrigger(id: string, ctx: Ctx, enabled: boolean, now: Date = new Date()): TriggerView {
+      return write(() => {
+        const row = db.get<RuleRow>('SELECT * FROM trigger_rule WHERE id = ?', id);
+        if (!row) throw new InputError(`触发器不存在：${id}`);
+        db.run('UPDATE trigger_rule SET deleted_at = NULL, enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, iso(now), id);
+        if (enabled && row.source === 'schedule') moveCursor(id, now);
+        writeChange(db, 'trigger.restore', ctx, {}, { trigger_id: id, project_id: row.project_id, name: row.name });
+        return view(loadRule(id));
+      });
+    },
+
     // ---- Inbound sources (§2.2), managed only from the console ----
 
     createInboundSource(input: InboundInput, ctx: Ctx, now: Date = new Date()): InboundSourceView {
@@ -1369,6 +1353,19 @@ export function createTriggers(
         db.run('UPDATE inbound_source SET deleted_at = ?, enabled = 0, updated_at = ? WHERE id = ?', iso(now), iso(now), id);
         db.run('UPDATE inbound_key SET retires_at = ? WHERE source_id = ? AND (retires_at IS NULL OR retires_at > ?)', iso(now), id, iso(now));
         writeChange(db, 'inbound.delete', ctx, {}, { source_id: id, name: row.name });
+      });
+    },
+
+    // The one-click undo of a source's soft delete. The row and its key ids come back as they
+    // were; a key retired by the delete stays retired, so the owner issues a new one (a rotated
+    // key is never written back by an undo).
+    restoreInboundSource(id: string, ctx: Ctx, enabled: boolean, now: Date = new Date()): InboundSourceView {
+      return write(() => {
+        const row = db.get<SourceRow>('SELECT * FROM inbound_source WHERE id = ?', id);
+        if (!row) throw new InputError(`入站来源不存在：${id}`);
+        db.run('UPDATE inbound_source SET deleted_at = NULL, enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, iso(now), id);
+        writeChange(db, 'inbound.restore', ctx, {}, { source_id: id, name: row.name });
+        return sourceView(loadSource(id));
       });
     },
 

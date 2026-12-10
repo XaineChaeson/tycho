@@ -182,6 +182,9 @@ export interface ActionCardRequestResult {
   readonly summary: string;
 }
 
+// The directory an Agent reads first: what action ids exist and the tier each carries. The prose
+// (title, summary, schema, current values) is the `inspectAction` answer for one id, not part of
+// the listing: with the whole Wave B2 surface the directory has to stay a directory.
 export interface ConfigActionCatalogEntry {
   readonly action_id: string;
   readonly domain: ConfigDomain;
@@ -189,13 +192,13 @@ export interface ConfigActionCatalogEntry {
   readonly delivery: ConfigDeliveryMode;
   readonly scope: ConfigScope;
   readonly title: string;
-  readonly summary: string;
 }
 
 export interface ConfigActionDetail extends ConfigActionCatalogEntry {
   readonly rollback_mode: ConfigRollbackMode;
   readonly allow_agent_auto_apply: boolean;
   readonly requires_restart: boolean;
+  readonly summary: string;
   readonly input_schema: Record<string, unknown>;
   readonly current: unknown;
 }
