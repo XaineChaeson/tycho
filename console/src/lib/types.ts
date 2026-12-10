@@ -827,6 +827,9 @@ export interface ConfigProposalRecord {
 export interface ConfigProposalsPage {
   proposals: ConfigProposalRecord[];
   agent_auto_apply: boolean;
+  has_more?: boolean;
+  next_cursor?: string | null;
+  total?: number;
 }
 
 export interface SettingsPage {
@@ -1099,12 +1102,26 @@ export interface ProjectHome {
   target_service: string | null;
 }
 
+export interface EffectiveRuntime {
+  account_id: string | null;
+  account_name: string | null;
+  executor: string | null;
+  tier: string | null;
+  source: 'project' | 'global' | 'default';
+  cwd_mode: 'host_folder' | 'router_empty';
+  cwd_path: string | null;
+  cwd_fallback_reason: 'no_source' | 'repo_source' | 'remote_machine_folder' | null;
+  tool_count: number;
+}
+
 export interface Project {
   home?: ProjectHome | null;
   id: string;
   name: string;
   // Optional curated visual badge (icon / emoji / 1-2 char abbr + 8-color OKLCH palette).
   identity?: AgentIdentity | null;
+  // True when the service derived `identity` automatically from id + name (zero stored override).
+  identity_auto?: boolean;
   // Optional single-group category for organizing projects in the sidebar and projects directory.
   category?: string | null;
   // True when pinned to the top of the project list.
@@ -1136,6 +1153,7 @@ export interface Project {
   // What its Router may do without asking (shared/grants.ts). Absent from an older service.
   grants?: string[];
   router?: { account: string | null; account_name?: string | null; tier: string | null };
+  effective_runtime?: EffectiveRuntime;
   dispatch_order?: Partial<Record<TierId, string[]>> | null;
   dispatch_slots?: DispatchSlotsConfig | null;
   effective_dispatch_order?: Record<TierId, string[]>;
@@ -1488,7 +1506,7 @@ export interface WikiSearchHit {
 
 export interface WikiConsolePage {
   vaults: WikiVaultSummary[];
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; identity?: AgentIdentity | null; identity_auto?: boolean }[];
   patrol?: {
     interval_ms: number;
     sync_remote: boolean;

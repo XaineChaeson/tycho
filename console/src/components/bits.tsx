@@ -7,9 +7,11 @@ import { Link } from 'react-router';
 import { taskDotClasses, taskStateLabel } from '@shared/labels.ts';
 import {
   DEFAULT_AGENT_COLOR,
+  effectiveProjectIdentity,
   fallbackAgentAbbr,
   formatAgentAbbr,
   isAgentIconId,
+  isDefaultAgentIdentity,
   splitGraphemes,
   type AgentIdentity,
 } from '@shared/agent-identity.ts';
@@ -108,26 +110,33 @@ export function StatusDot({ state, className }: { state: string; className?: str
 }
 
 export function ProjectMark({
+  id,
   name,
   identity,
   className,
 }: {
+  id?: string;
   name: string;
   identity?: AgentIdentity | null;
   className?: string;
 }) {
-  const color = identity?.color ?? DEFAULT_AGENT_COLOR;
-  const kind = identity?.kind ?? 'abbr';
+  // Prefer the backend-provided identity (which already carries the Wave 1 auto color);
+  // fall back to deterministic local derivation when an older or fixture payload omits it.
+  const resolved = id && isDefaultAgentIdentity(identity)
+    ? effectiveProjectIdentity(id, name, identity).identity
+    : identity;
+  const color = resolved?.color ?? DEFAULT_AGENT_COLOR;
+  const kind = resolved?.kind ?? 'abbr';
   let content: ReactNode;
   let compactTwo = false;
 
-  if (identity?.kind === 'icon' && isAgentIconId(identity.value)) {
-    content = <AgentIdentityGlyph icon={identity.value} className="size-[64%] flex-none" />;
-  } else if (identity?.kind === 'emoji' && identity.value.trim() !== '') {
-    content = <span className="text-[0.95em] leading-none">{identity.value}</span>;
+  if (resolved?.kind === 'icon' && isAgentIconId(resolved.value)) {
+    content = <AgentIdentityGlyph icon={resolved.value} className="size-[64%] flex-none" />;
+  } else if (resolved?.kind === 'emoji' && resolved.value.trim() !== '') {
+    content = <span className="text-[0.95em] leading-none">{resolved.value}</span>;
   } else {
-    const abbr = identity?.kind === 'abbr' && identity.value.trim() !== ''
-      ? formatAgentAbbr(identity.value)
+    const abbr = resolved?.kind === 'abbr' && resolved.value.trim() !== ''
+      ? formatAgentAbbr(resolved.value)
       : fallbackAgentAbbr(name);
     compactTwo = splitGraphemes(abbr).length > 1;
     content = <span className={cn('leading-none', compactTwo && 'scale-[0.86] tracking-[-0.04em]')}>{abbr}</span>;

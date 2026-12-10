@@ -8,6 +8,8 @@ import {
   AGENT_COLOR_IDS,
   AGENT_ICON_IDS,
   DEFAULT_AGENT_COLOR,
+  deriveAgentColor,
+  effectiveProjectIdentity,
   fallbackAgentAbbr,
   isAgentIconId,
   isDefaultAgentIdentity,
@@ -45,8 +47,15 @@ interface IdentityDraftState {
   color: AgentColorId;
 }
 
-function initialDraftOf(identity: AgentIdentity | null | undefined): IdentityDraftState {
-  const color = identity?.color ?? DEFAULT_AGENT_COLOR;
+function initialDraftOf(
+  agentId: string,
+  agentName: string,
+  identity: AgentIdentity | null | undefined,
+  identityAuto?: boolean,
+): IdentityDraftState {
+  const effective = effectiveProjectIdentity(agentId, agentName, identity);
+  const color = effective.identity.color;
+  const isAuto = identityAuto ?? effective.auto;
   if (identity?.kind === 'icon' && isAgentIconId(identity.value)) {
     return { kind: 'icon', icon: identity.value, emoji: QUICK_EMOJIS[0], abbr: '', color };
   }
@@ -57,12 +66,12 @@ function initialDraftOf(identity: AgentIdentity | null | undefined): IdentityDra
     kind: 'abbr',
     icon: 'terminal',
     emoji: QUICK_EMOJIS[0],
-    abbr: identity?.kind === 'abbr' ? identity.value : '',
+    abbr: isAuto ? '' : (identity?.kind === 'abbr' ? identity.value : ''),
     color,
   };
 }
 
-function buildPreviewIdentity(draft: IdentityDraftState): AgentIdentity | null {
+function buildPreviewIdentity(draft: IdentityDraftState, agentName: string): AgentIdentity {
   if (draft.kind === 'icon') {
     return { kind: 'icon', value: draft.icon, color: draft.color };
   }
@@ -73,14 +82,16 @@ function buildPreviewIdentity(draft: IdentityDraftState): AgentIdentity | null {
   }
   const abbr = draft.abbr.trim();
   if (!isValidAgentAbbr(abbr)) return { kind: 'abbr', value: '', color: draft.color };
-  const candidate: AgentIdentity = { kind: 'abbr', value: abbr, color: draft.color };
-  return isDefaultAgentIdentity(candidate) ? null : candidate;
+  // Preserve explicit slate choice by storing the fallback monogram so validateAgentIdentity does not collapse it to auto.
+  const value = abbr === '' && draft.color === DEFAULT_AGENT_COLOR ? fallbackAgentAbbr(agentName) : abbr;
+  return { kind: 'abbr', value, color: draft.color };
 }
 
 export function AgentIdentityEditor({
   agentId,
   agentName,
   currentIdentity,
+  identityAuto,
   onSaved,
   onCancel,
   inline = false,
@@ -89,6 +100,7 @@ export function AgentIdentityEditor({
   agentId: string;
   agentName: string;
   currentIdentity: AgentIdentity | null | undefined;
+  identityAuto?: boolean;
   onSaved?: (saved: AgentIdentity | null) => void;
   onCancel?: () => void;
   inline?: boolean;
@@ -98,17 +110,20 @@ export function AgentIdentityEditor({
   const client = useQueryClient();
   const emojiInputId = useId();
   const abbrInputId = useId();
-  const [draft, setDraft] = useState<IdentityDraftState>(() => initialDraftOf(currentIdentity));
+  const [draft, setDraft] = useState<IdentityDraftState>(
+    () => initialDraftOf(agentId, agentName, currentIdentity, identityAuto),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(initialDraftOf(currentIdentity));
+    setDraft(initialDraftOf(agentId, agentName, currentIdentity, identityAuto));
     setError(null);
-  }, [agentId, currentIdentity]);
+  }, [agentId, agentName, currentIdentity, identityAuto]);
 
-  const previewIdentity = useMemo(() => buildPreviewIdentity(draft), [draft]);
+  const previewIdentity = useMemo(() => buildPreviewIdentity(draft, agentName), [draft, agentName]);
   const fallback = useMemo(() => fallbackAgentAbbr(agentName), [agentName]);
+  const autoColor = useMemo(() => deriveAgentColor(agentId, agentName), [agentId, agentName]);
 
   useEffect(() => {
     onPreviewChange?.(previewIdentity);
@@ -134,12 +149,17 @@ export function AgentIdentityEditor({
         { identity: nextIdentity },
       );
       const storedIdentity = saved.identity ?? null;
+      const storedAuto = saved.identity_auto ?? (nextIdentity === null);
       client.setQueryData<Project[]>(projectsQuery.queryKey, (prev) => (prev ? withProject(prev, saved) : prev));
       client.setQueryData<SidebarProjectsPayload>(sidebarProjectsQuery.queryKey, (prev) => (
         prev
           ? {
               ...prev,
-              projects: prev.projects.map((item) => (item.id === saved.id ? { ...item, identity: storedIdentity } : item)),
+              projects: prev.projects.map((item) => (
+                item.id === saved.id
+                  ? { ...item, identity: storedIdentity, identity_auto: storedAuto }
+                  : item
+              )),
             }
           : prev
       ));
@@ -153,11 +173,16 @@ export function AgentIdentityEditor({
   }
 
   function handleSubmit(): void {
+    const trimmedAbbr = draft.abbr.trim();
     const rawCandidate = draft.kind === 'icon'
       ? { kind: 'icon', value: draft.icon, color: draft.color }
       : draft.kind === 'emoji'
         ? { kind: 'emoji', value: draft.emoji.trim(), color: draft.color }
-        : { kind: 'abbr', value: draft.abbr.trim(), color: draft.color };
+        : {
+            kind: 'abbr',
+            value: trimmedAbbr === '' && draft.color === DEFAULT_AGENT_COLOR ? fallback : trimmedAbbr,
+            color: draft.color,
+          };
     const checked = validateAgentIdentity(rawCandidate);
     if (!checked.ok) {
       setError(checked.code === 'invalid_emoji' ? t('v1.identity.errInvalidEmoji') : t('v1.identity.errInvalidAbbr'));
@@ -167,7 +192,7 @@ export function AgentIdentityEditor({
   }
 
   function handleReset(): void {
-    setDraft(initialDraftOf(null));
+    setDraft(initialDraftOf(agentId, agentName, null, true));
     void persist(null);
   }
 
@@ -177,7 +202,11 @@ export function AgentIdentityEditor({
     { id: 'abbr', label: t('v1.identity.tabAbbr') },
   ];
 
-  const isAlreadyDefault = isDefaultAgentIdentity(currentIdentity) && isDefaultAgentIdentity(previewIdentity);
+  const currentlyAuto = identityAuto ?? isDefaultAgentIdentity(currentIdentity);
+  const isAlreadyDefault = currentlyAuto
+    && draft.kind === 'abbr'
+    && draft.abbr.trim() === ''
+    && draft.color === autoColor;
 
   return (
     <div
@@ -192,6 +221,7 @@ export function AgentIdentityEditor({
         <div className="flex items-center justify-between gap-3 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <ProjectMark
+              id={agentId}
               name={agentName}
               identity={previewIdentity}
               className="size-8 rounded-[6px] text-xs"
@@ -208,6 +238,7 @@ export function AgentIdentityEditor({
             className="inline-flex max-w-[44%] flex-none items-center gap-1.5 rounded-[var(--radius-v1-sm)] bg-[var(--surface-chrome)] px-2 py-1 text-[12px] text-[var(--fg-secondary)]"
           >
             <ProjectMark
+              id={agentId}
               name={agentName}
               identity={previewIdentity}
               className="size-[15px] rounded-[3px] text-[9.5px]"
@@ -426,7 +457,7 @@ export function AgentIdentityDialog({
   container,
   onClose,
 }: {
-  agent: { id: string; name: string; identity?: AgentIdentity | null } | null;
+  agent: { id: string; name: string; identity?: AgentIdentity | null; identity_auto?: boolean } | null;
   container?: HTMLElement | null;
   onClose: () => void;
 }) {
@@ -444,6 +475,7 @@ export function AgentIdentityDialog({
             agentId={agent.id}
             agentName={agent.name}
             currentIdentity={agent.identity}
+            identityAuto={agent.identity_auto}
             onSaved={() => onClose()}
             onCancel={onClose}
           />

@@ -59,7 +59,7 @@
   padding: 2px 8px;
   border-radius: var(--radius-v1-xs);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-primary);
+  background: var(--surface-elevated);
   font-size: 0.75rem;
   color: var(--fg-primary);
   white-space: nowrap;
@@ -72,7 +72,8 @@
   container: compute-accounts / inline-size;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-v1-md);
-  background: var(--surface-primary);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-card);
   overflow-x: auto;
 }
 .compute-account-table :is(th, td) {
@@ -134,7 +135,7 @@
   padding: 8px 10px;
   border-radius: var(--radius-v1-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-primary);
+  background: var(--surface-elevated);
 }
 .compute-member-identity {
   display: flex;
@@ -194,7 +195,7 @@
   align-items: center;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-v1-xs);
-  background: var(--surface-primary);
+  background: var(--surface-elevated);
   overflow: hidden;
 }
 .compute-cap-stepper:focus-within {

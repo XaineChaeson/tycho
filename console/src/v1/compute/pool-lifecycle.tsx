@@ -9,7 +9,14 @@ import { humanizeDisplayPath, V1Empty, V1Badge, V1Button, V1ConfirmDialog } from
 import { PoolComputePanel } from './pool-compute-panel';
 import { PoolManagement } from './pool-management';
 import { MachineActionButton, MachineOutputNotice } from './machine-action-button';
-import { blockingReasonsForMachine, isDestroyedMachine, isLiveMachine, machineLabel } from './machine-status';
+import {
+  blockingReasonsForMachine,
+  isDestroyedMachine,
+  isHistoricalPoolMachine,
+  isLiveMachine,
+  isRetainedMachine,
+  machineLabel,
+} from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 function RetirePoolNodeDialog({
@@ -115,8 +122,8 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
           <div className="flex flex-col gap-5">
             {pools.map((pool) => {
               const allMembers = poolMachinesByPool.get(pool.id) ?? [];
-              const visibleMembers = allMembers.filter((m) => !isDestroyedMachine(m));
-              const destroyedMembers = allMembers.filter((m) => isDestroyedMachine(m));
+              const visibleMembers = allMembers.filter((m) => !isHistoricalPoolMachine(m));
+              const historicalMembers = allMembers.filter(isHistoricalPoolMachine);
               const liveMembers = visibleMembers.filter(isLiveMachine);
               const liveOnline = liveMembers.length > 0
                 ? liveMembers.filter((m) => m.node.connected).length
@@ -127,7 +134,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                 <article
                   key={pool.id}
                   data-pool-id={pool.id}
-                  className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)]"
+                  className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)]"
                 >
                   {/* Pool header strip */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
@@ -176,22 +183,19 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                     </details>
                   ) : null}
 
-                  {/* Active / offline / retiring / retained nodes */}
+                  {/* Active / offline / retiring nodes awaiting confirmation */}
                   {visibleMembers.length > 0 ? (
                     <div className="divide-y divide-[var(--border-subtle)]">
                       {visibleMembers.map((member) => {
                         const ends = member.node.ends;
-                        const isRetained = Boolean(ends?.retained_at);
                         const isRetired = member.lifecycle === 'retired' || member.lifecycle === 'draining' || Boolean(ends?.left_at) || Boolean(ends?.drain_at);
                         const activeRuns = blockingReasonsForMachine(member).active;
                         const cleanExtId = member.external_id ? humanizeDisplayPath(member.external_id) : null;
-                        const statusDotClass = isRetained
-                          ? 'bg-[var(--state-ended-mark)]'
-                          : isRetired
-                            ? 'bg-[var(--state-warn)]'
-                            : member.node.connected
-                              ? 'bg-[var(--state-ok)]'
-                              : 'bg-[var(--state-ended-mark)]';
+                        const statusDotClass = isRetired
+                          ? 'bg-[var(--state-warn)]'
+                          : member.node.connected
+                            ? 'bg-[var(--state-ok)]'
+                            : 'bg-[var(--state-ended-mark)]';
 
                         return (
                           <div
@@ -209,9 +213,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                   {machineLabel(member)}
                                 </span>
 
-                                {isRetained ? (
-                                  <V1Badge tone="ended">{t('v1b3.compute.poolNodeRetained')}</V1Badge>
-                                ) : isRetired ? (
+                                {isRetired ? (
                                   <V1Badge tone="waiting">{t('v1b3.compute.poolNodeRetiring')}</V1Badge>
                                 ) : (
                                   <V1Badge tone={member.node.connected ? 'success' : 'ended'}>
@@ -219,7 +221,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                   </V1Badge>
                                 )}
 
-                                {!isRetired && !isRetained ? (
+                                {!isRetired ? (
                                   <span
                                     className={cn(
                                       'font-mono text-[11px] tabular-nums',
@@ -246,7 +248,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1.5">
-                                {!(member.lifecycle === 'retired' || Boolean(ends?.left_at)) && !isRetained ? (
+                                {!(member.lifecycle === 'retired' || Boolean(ends?.left_at)) ? (
                                   <>
                                     <V1Button
                                       size="xs"
@@ -269,7 +271,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                   </>
                                 ) : null}
 
-                                {(member.lifecycle === 'retired' || Boolean(ends?.left_at)) && !isRetained ? (
+                                {member.lifecycle === 'retired' || Boolean(ends?.left_at) ? (
                                   <>
                                     <V1Button
                                       size="xs"
@@ -300,28 +302,41 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                     <p className="px-4 py-3 text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.poolActiveEmpty')}</p>
                   )}
 
-                  {/* Collapsed historical destroyed tombstones */}
-                  {destroyedMembers.length > 0 ? (
+                  {/* Collapsed historical instances (retained, superseded, and destroyed) */}
+                  {historicalMembers.length > 0 ? (
                     <details
                       data-slot="pool-destroyed-history"
-                      className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60"
+                      data-pool-history="true"
+                      className="group/hist border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70"
                     >
                       <summary className="flex cursor-pointer list-none items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-[var(--fg-secondary)] transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] [&::-webkit-details-marker]:hidden">
                         <ChevronRight
                           data-slot="details-chevron"
-                          className="size-3.5 flex-none text-[var(--fg-tertiary)] transition-transform duration-150 motion-reduce:transition-none"
+                          className="size-3.5 flex-none text-[var(--fg-tertiary)] transition-transform duration-150 group-open/hist:rotate-90 motion-reduce:transition-none"
                           aria-hidden="true"
                         />
-                        <span>{t('v1b3.compute.poolDestroyedToggle', { count: destroyedMembers.length })}</span>
+                        <span>{t('v1b3.compute.poolHistoryToggle', { count: historicalMembers.length })}</span>
                       </summary>
-                      <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--surface-primary)] px-4">
-                        {destroyedMembers.map((member) => {
+                      <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4">
+                        {historicalMembers.map((member) => {
                           const cleanExtId = member.external_id ? humanizeDisplayPath(member.external_id) : null;
+                          const destroyed = isDestroyedMachine(member);
+                          const retained = !destroyed && isRetainedMachine(member);
+                          const badgeKey = destroyed
+                            ? 'v1b3.compute.poolNodeDestroyed'
+                            : retained
+                              ? 'v1b3.compute.poolNodeRetained'
+                              : 'v1b3.compute.poolNodeSuperseded';
+                          const endedAt = member.node.ends?.destroyed_at
+                            ?? member.node.ends?.retained_at
+                            ?? member.node.ends?.superseded_at
+                            ?? null;
                           return (
                             <div
                               key={member.uid}
                               data-pool-node={member.id}
-                              data-pool-node-destroyed="true"
+                              data-pool-node-destroyed={destroyed ? 'true' : undefined}
+                              data-pool-node-history-kind={destroyed ? 'destroyed' : retained ? 'retained' : 'superseded'}
                               className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-[var(--fg-secondary)]"
                             >
                               <div className="flex min-w-0 items-center gap-2">
@@ -332,11 +347,11 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                 >
                                   {machineLabel(member)}
                                 </span>
-                                <V1Badge tone="ended">{t('v1b3.compute.poolNodeDestroyed')}</V1Badge>
+                                <V1Badge tone="ended">{t(badgeKey)}</V1Badge>
                               </div>
-                              {member.node.ends?.destroyed_at ? (
+                              {endedAt ? (
                                 <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
-                                  {formatTime(member.node.ends.destroyed_at)}
+                                  {formatTime(endedAt)}
                                 </span>
                               ) : null}
                             </div>

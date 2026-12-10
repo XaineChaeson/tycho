@@ -3,53 +3,53 @@
 :root[data-ui="v1"] {
   color-scheme: light dark;
 
-  --surface-chrome: light-dark(oklch(0.972 0.006 256), oklch(0.178 0.012 258));
-  --surface-primary: light-dark(oklch(0.996 0.002 256), oklch(0.155 0.011 258));
-  --surface-subtle: light-dark(oklch(0.981 0.005 256), oklch(0.188 0.012 258));
-  --surface-muted: light-dark(oklch(0.951 0.009 256), oklch(0.238 0.015 258));
-  --surface-elevated: light-dark(white, oklch(0.198 0.013 258));
+  --surface-chrome: light-dark(oklch(0.954 0.008 254), oklch(0.145 0.013 258));
+  --surface-primary: light-dark(oklch(0.982 0.004 254), oklch(0.168 0.013 258));
+  --surface-subtle: light-dark(oklch(0.966 0.007 254), oklch(0.196 0.014 258));
+  --surface-muted: light-dark(oklch(0.934 0.011 254), oklch(0.256 0.017 258));
+  --surface-elevated: light-dark(#ffffff, oklch(0.222 0.015 258));
 
-  --bg-hover: light-dark(rgb(44 66 108 / 4%), rgb(188 205 249 / 6%));
+  --bg-hover: light-dark(rgb(30 52 96 / 6.5%), rgb(196 214 252 / 8%));
   --bg-active: var(--accent-soft);
-  --border-subtle: light-dark(rgb(46 68 101 / 10%), rgb(183 202 238 / 10%));
-  --border-section: light-dark(rgb(46 68 101 / 17%), rgb(183 202 238 / 17%));
-  --border-input: light-dark(#757e8e, #738093);
-  --border-strong: light-dark(rgb(46 68 101 / 35%), rgb(183 202 238 / 32%));
+  --border-subtle: light-dark(rgb(32 54 90 / 12%), rgb(186 206 244 / 12%));
+  --border-section: light-dark(rgb(32 54 90 / 20%), rgb(186 206 244 / 20%));
+  --border-input: light-dark(#6a7587, #8493a8);
+  --border-strong: light-dark(rgb(32 54 90 / 36%), rgb(186 206 244 / 34%));
 
-  --fg-primary: light-dark(oklch(0.22 0.022 258), #e6eaf2);
-  --fg-secondary: light-dark(#394558, #c7cedb);
-  --fg-tertiary: light-dark(#475468, #b4c0d1);
-  --fg-faint: light-dark(#505b6c, #aab7c9);
+  --fg-primary: light-dark(oklch(0.21 0.024 258), #eef2f8);
+  --fg-secondary: light-dark(#313d50, #ced6e3);
+  --fg-tertiary: light-dark(#3f4c60, #bcc7d8);
+  --fg-faint: light-dark(#485364, #b6c3d5);
 
-  --accent: light-dark(oklch(0.47 0.188 266), oklch(0.73 0.145 266));
-  --accent-soft: light-dark(rgb(60 83 200 / 8%), rgb(114 137 238 / 13%));
-  --accent-border: color-mix(in srgb, var(--accent) 48%, transparent);
+  --accent: light-dark(oklch(0.46 0.192 266), oklch(0.75 0.140 266));
+  --accent-soft: light-dark(rgb(56 80 212 / 12%), rgb(118 142 246 / 16%));
+  --accent-border: color-mix(in srgb, var(--accent) 50%, transparent);
   --accent-focus: var(--accent);
-  --cta-bg: light-dark(oklch(0.49 0.19 266), oklch(0.71 0.15 266));
-  --cta-hover: light-dark(oklch(0.44 0.19 266), oklch(0.76 0.135 266));
+  --cta-bg: light-dark(oklch(0.48 0.192 266), oklch(0.72 0.148 266));
+  --cta-hover: light-dark(oklch(0.43 0.192 266), oklch(0.77 0.132 266));
   --cta-fg: light-dark(white, #0b1021);
 
-  --state-running: light-dark(#133e90, #85b9ff);
+  --state-running: light-dark(#103987, #96c4ff);
   --state-running-mark: light-dark(#2569cb, #68a9ff);
   --state-running-soft: color-mix(in srgb, var(--state-running) 9%, transparent);
   --state-running-border: color-mix(in srgb, var(--state-running) 38%, transparent);
-  --state-waiting: light-dark(#693500, #ffca70);
+  --state-waiting: light-dark(#623100, #ffca70);
   --state-waiting-mark: light-dark(#a26108, #eab259);
   --state-waiting-soft: color-mix(in srgb, var(--state-waiting) 9%, transparent);
   --state-waiting-border: color-mix(in srgb, var(--state-waiting) 38%, transparent);
-  --state-success: light-dark(#004c37, #6edcb3);
+  --state-success: light-dark(#004733, #6edcb3);
   --state-success-mark: light-dark(#088562, #4dcba0);
   --state-success-soft: color-mix(in srgb, var(--state-success) 9%, transparent);
   --state-success-border: color-mix(in srgb, var(--state-success) 38%, transparent);
-  --state-failed: light-dark(#921038, #ffa1b8);
+  --state-failed: light-dark(#870d32, #ffacc1);
   --state-failed-mark: light-dark(#cb315c, #ed7895);
   --state-failed-soft: color-mix(in srgb, var(--state-failed) 9%, transparent);
   --state-failed-border: color-mix(in srgb, var(--state-failed) 38%, transparent);
-  --state-review: light-dark(#5a229e, #c7abff);
+  --state-review: light-dark(#541e96, #d3bbff);
   --state-review-mark: light-dark(#8856ca, #af8bed);
   --state-review-soft: color-mix(in srgb, var(--state-review) 9%, transparent);
   --state-review-border: color-mix(in srgb, var(--state-review) 38%, transparent);
-  --state-ended: light-dark(#364556, #b1becf);
+  --state-ended: light-dark(#2d3c4d, #bcc9d9);
   --state-ended-mark: light-dark(#64768c, #99a8bc);
   --state-ended-soft: color-mix(in srgb, var(--state-ended) 9%, transparent);
   --state-ended-border: color-mix(in srgb, var(--state-ended) 38%, transparent);
@@ -120,38 +120,38 @@
   --series-5: light-dark(oklch(0.51 0.175 298), oklch(0.72 0.145 298));
   --series-6: light-dark(oklch(0.54 0.105 232), oklch(0.74 0.120 232));
 
-  /* Curated 8-color OKLCH palette for agent identity marks (in-gamut sRGB, >= 6.5:1 light & >= 8.7:1 dark). */
-  --agent-slate-bg: light-dark(oklch(0.942 0.008 258), oklch(0.255 0.014 258));
-  --agent-slate-fg: light-dark(oklch(0.38 0.022 258), oklch(0.84 0.016 258));
-  --agent-slate-swatch: light-dark(oklch(0.50 0.022 258), oklch(0.70 0.020 258));
+  /* Curated 8-color OKLCH palette for agent identity marks (in-gamut sRGB, crisp pastel tint, >= 5.5:1 light & >= 7.5:1 dark). */
+  --agent-slate-bg: light-dark(oklch(0.928 0.011 256), oklch(0.265 0.015 258));
+  --agent-slate-fg: light-dark(oklch(0.36 0.024 258), oklch(0.86 0.016 258));
+  --agent-slate-swatch: light-dark(oklch(0.48 0.024 258), oklch(0.72 0.020 258));
 
-  --agent-indigo-bg: light-dark(oklch(0.942 0.024 266), oklch(0.265 0.058 266));
-  --agent-indigo-fg: light-dark(oklch(0.43 0.165 266), oklch(0.82 0.084 266));
-  --agent-indigo-swatch: light-dark(oklch(0.51 0.180 266), oklch(0.70 0.140 266));
+  --agent-indigo-bg: light-dark(oklch(0.924 0.048 266), oklch(0.275 0.082 266));
+  --agent-indigo-fg: light-dark(oklch(0.39 0.185 266), oklch(0.86 0.088 266));
+  --agent-indigo-swatch: light-dark(oklch(0.50 0.195 266), oklch(0.72 0.150 266));
 
-  --agent-sky-bg: light-dark(oklch(0.945 0.020 238), oklch(0.260 0.044 238));
-  --agent-sky-fg: light-dark(oklch(0.44 0.095 238), oklch(0.83 0.088 238));
-  --agent-sky-swatch: light-dark(oklch(0.55 0.115 238), oklch(0.72 0.115 238));
+  --agent-sky-bg: light-dark(oklch(0.928 0.046 236), oklch(0.272 0.068 236));
+  --agent-sky-fg: light-dark(oklch(0.39 0.115 236), oklch(0.86 0.092 236));
+  --agent-sky-swatch: light-dark(oklch(0.54 0.135 236), oklch(0.74 0.125 236));
 
-  --agent-teal-bg: light-dark(oklch(0.948 0.020 190), oklch(0.255 0.036 190));
-  --agent-teal-fg: light-dark(oklch(0.42 0.072 190), oklch(0.83 0.085 190));
-  --agent-teal-swatch: light-dark(oklch(0.53 0.090 190), oklch(0.72 0.105 190));
+  --agent-teal-bg: light-dark(oklch(0.930 0.046 188), oklch(0.268 0.058 188));
+  --agent-teal-fg: light-dark(oklch(0.38 0.088 188), oklch(0.86 0.090 188));
+  --agent-teal-swatch: light-dark(oklch(0.52 0.108 188), oklch(0.74 0.115 188));
 
-  --agent-emerald-bg: light-dark(oklch(0.948 0.022 156), oklch(0.255 0.042 156));
-  --agent-emerald-fg: light-dark(oklch(0.41 0.095 156), oklch(0.83 0.100 156));
-  --agent-emerald-swatch: light-dark(oklch(0.53 0.125 156), oklch(0.72 0.130 156));
+  --agent-emerald-bg: light-dark(oklch(0.930 0.050 156), oklch(0.268 0.066 156));
+  --agent-emerald-fg: light-dark(oklch(0.37 0.112 156), oklch(0.86 0.105 156));
+  --agent-emerald-swatch: light-dark(oklch(0.52 0.145 156), oklch(0.74 0.138 156));
 
-  --agent-amber-bg: light-dark(oklch(0.954 0.028 78), oklch(0.265 0.040 70));
-  --agent-amber-fg: light-dark(oklch(0.44 0.090 68), oklch(0.85 0.108 78));
-  --agent-amber-swatch: light-dark(oklch(0.60 0.120 72), oklch(0.76 0.130 76));
+  --agent-amber-bg: light-dark(oklch(0.938 0.060 80), oklch(0.278 0.060 70));
+  --agent-amber-fg: light-dark(oklch(0.40 0.108 66), oklch(0.88 0.112 78));
+  --agent-amber-swatch: light-dark(oklch(0.60 0.140 72), oklch(0.78 0.138 76));
 
-  --agent-rose-bg: light-dark(oklch(0.945 0.022 10), oklch(0.265 0.056 10));
-  --agent-rose-fg: light-dark(oklch(0.44 0.145 10), oklch(0.83 0.082 10));
-  --agent-rose-swatch: light-dark(oklch(0.55 0.165 10), oklch(0.71 0.145 10));
+  --agent-rose-bg: light-dark(oklch(0.928 0.048 12), oklch(0.278 0.080 12));
+  --agent-rose-fg: light-dark(oklch(0.40 0.165 12), oklch(0.86 0.088 12));
+  --agent-rose-swatch: light-dark(oklch(0.54 0.180 12), oklch(0.73 0.155 12));
 
-  --agent-violet-bg: light-dark(oklch(0.945 0.022 296), oklch(0.265 0.054 296));
-  --agent-violet-fg: light-dark(oklch(0.43 0.145 296), oklch(0.83 0.088 296));
-  --agent-violet-swatch: light-dark(oklch(0.53 0.165 296), oklch(0.72 0.135 296));
+  --agent-violet-bg: light-dark(oklch(0.928 0.048 296), oklch(0.278 0.078 296));
+  --agent-violet-fg: light-dark(oklch(0.39 0.165 296), oklch(0.86 0.092 296));
+  --agent-violet-swatch: light-dark(oklch(0.52 0.180 296), oklch(0.74 0.145 296));
 
   /* Scrollbars tuned to >= 3:1 contrast against surface (never animated to avoid WebKit flicker). */
   --v1-scrollbar-thumb: var(--border-input);
@@ -205,8 +205,8 @@
   --lightbox-fg-muted: oklch(0.79 0.014 258);
   --lightbox-hover: oklch(1 0 0 / 12%);
   --lightbox-active: oklch(1 0 0 / 18%);
-  --shadow-card: 0 0 0 1px var(--border-subtle);
-  --shadow-panel: 0 0 0 1px var(--border-subtle);
+  --shadow-card: 0 0 0 1px var(--border-subtle), 0 1px 2px 0 light-dark(rgb(15 23 42 / 5%), rgb(0 0 0 / 28%));
+  --shadow-panel: 0 0 0 1px var(--border-subtle), 0 2px 6px -1px light-dark(rgb(15 23 42 / 6%), rgb(0 0 0 / 34%));
   --shadow-pop: var(--shadow-popover);
   --shadow-dialog: var(--shadow-popover);
 }

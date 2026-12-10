@@ -195,31 +195,22 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
     '#/agents/p-direct/files?file=file-art-1',
   );
 
-  // External cross-agent card displays `外部 · 只读` and folds body in <details> (closed by default).
+  // External cross-agent card displays `外部 · 只读`, folds body in <details> (closed by default),
+  // renders Markdown without `<pre>`, and toggles `展开正文` -> `收起正文` when opened.
   const crossCard = document.querySelector('[data-slot="v1-chat-cross-agent"]') as HTMLElement;
   expect(crossCard).not.toBeNull();
   expect(within(crossCard).getByText('外部 · 只读')).toBeInTheDocument();
   const details = crossCard.querySelector('details');
   expect(details).not.toBeNull();
   expect(details!.open).toBe(false);
+  expect(within(crossCard).getByText('展开正文')).toBeInTheDocument();
+  await user.click(within(crossCard).getByText('展开正文'));
+  expect(within(crossCard).getByText('收起正文')).toBeInTheDocument();
+  expect(crossCard.querySelector('pre')).toBeNull();
 
-  // Configure Dispatch Intent (preset + prefer_executor + independent review) and send message.
-  await user.click(screen.getByRole('button', { name: '派发意图' }));
-  await screen.findByRole('option', { name: /fast/ });
-  const preset = screen.getByLabelText('派发预设');
-  const executor = screen.getByLabelText('偏好执行器（软偏好）');
-  expect(preset).toBeEnabled();
-  expect(executor).toBeEnabled();
-  await user.selectOptions(preset, 'codex');
-  await user.selectOptions(executor, 'codex');
-  await user.click(screen.getByRole('button', { name: /移除条件：派发预设.*codex/ }));
-  expect(preset).toHaveValue('');
-  expect(executor).toHaveValue('codex');
-  await user.click(screen.getByRole('button', { name: /移除条件：偏好执行器.*codex/ }));
-  expect(executor).toHaveValue('');
-  await user.selectOptions(preset, 'fast');
-  await user.selectOptions(executor, 'claude');
-  await user.click(screen.getByLabelText('要求跨执行器独立复核'));
+  // Dispatch Intent button & popover are removed in v1.3.3 Wave 2; send plain message cleanly.
+  expect(screen.queryByRole('button', { name: '派发意图' })).toBeNull();
+  expect(screen.getByRole('button', { name: '新对话' })).toBeInTheDocument();
 
   const textbox = screen.getByRole('textbox', { name: /发消息给「养生小天才」/ });
   await user.type(textbox, '补充一份晚间拉伸指南');
@@ -230,7 +221,7 @@ test('Direct personal agent hides sub-lead capsule bar, renders embedded artifac
     expect(sent).toBeDefined();
     const body = sent!.body as { text: string; task_intent?: unknown };
     expect(body.text).toBe('补充一份晚间拉伸指南');
-    expect(body.task_intent).toEqual({ preset: 'fast', prefer_executor: 'claude', independent_review: true });
+    expect(body.task_intent).toBeUndefined();
   });
 
   // Zero "项目" wording anywhere in the chat surface.
@@ -302,11 +293,7 @@ test('Multi-lead orchestrated agent renders 38px capsule strip and syncs ?lead= 
   expect(within(leadTab).getByText('远端离线')).toBeInTheDocument();
   expect(within(bar).getByRole('button', { name: '添加分管' })).toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: '派发意图' }));
-  await screen.findByRole('option', { name: /fast/ });
-  await user.selectOptions(screen.getByLabelText('派发预设'), 'fast');
-  await user.selectOptions(screen.getByLabelText('偏好执行器（软偏好）'), 'claude');
-  expect(screen.getByRole('button', { name: /移除条件：.*fast/ })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '派发意图' })).toBeNull();
   await user.click(leadTab);
   await waitFor(() => expect(window.location.hash).toContain('lead=lead-infra'));
   expect(leadTab).toHaveAttribute('aria-selected', 'true');
@@ -434,14 +421,14 @@ test('closed segments keep the companion control and can return to the writable 
     }
     return undefined;
   }));
-  await user.selectOptions(await screen.findByLabelText('切换历史分段'), 'old');
+  await user.selectOptions(await screen.findByLabelText('切换历史对话'), 'old');
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
   const toggle = screen.getByRole('button', { name: '收起伴随栏' });
   await user.click(toggle);
   expect(toggle).toHaveFocus();
   await user.keyboard('{Control>}{Alt>}b{/Alt}{/Control}');
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await user.selectOptions(screen.getByLabelText('切换历史分段'), 'current');
+  await user.selectOptions(screen.getByLabelText('切换历史对话'), 'current');
   expect(await screen.findByRole('textbox')).toBeEnabled();
 });
 
@@ -556,7 +543,7 @@ test('a legacy segment opens the read-only record for its agent and the response
   }));
   const identity = await screen.findByRole('link', { name: /订阅 A.*轻量档/ });
   expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
-  await user.selectOptions(screen.getByRole('combobox', { name: /分段/ }), 'legacy');
+  await user.selectOptions(screen.getByRole('combobox', { name: /切换历史对话/ }), 'legacy');
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
   expect(await screen.findByRole('heading', { name: '旧全局记录' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();
