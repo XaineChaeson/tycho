@@ -148,6 +148,17 @@ export interface ComputeProvider {
 // How long a resource with no occupancy must have been idle before an automatic park.
 export const DEFAULT_IDLE_PARK_MS = 30 * 60 * 1000;
 
+// What the pool provider last confirmed about a machine's remote instance, seen from the outside
+// (ledger v71 `machine.last_remote_state`). `unknown` is a real answer here — the provider could
+// not be asked, or did not say — and is never written as `gone`: a lost question is not a
+// destroyed instance.
+export type RemoteInstanceState = 'active' | 'parked' | 'gone' | 'unknown';
+
+export const REMOTE_INSTANCE_STATES: readonly RemoteInstanceState[] = ['active', 'parked', 'gone', 'unknown'];
+
+export const isRemoteInstanceState = (value: unknown): value is RemoteInstanceState =>
+  typeof value === 'string' && (REMOTE_INSTANCE_STATES as readonly string[]).includes(value);
+
 export const COMPUTE_POOL_ERROR_CODES = [
   'PROVIDER_UNCONFIGURED',
   'PROVIDER_UNSUPPORTED_ACTION',

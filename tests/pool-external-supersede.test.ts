@@ -1,9 +1,12 @@
 // Guards what happens when one external instance enrolls into a pool again: without this, every
 // previous registration of that instance stays in the machine list looking like a live sibling
 // (the console cannot tell the ghosts from the real node), while folding a registration that still
-// has a round running would hide that round's output. And guards the three endings staying apart:
-// superseded is neither destroyed nor a deliberately kept instance. A machine the owner let in by
-// hand has no pool and must never be touched by any of it.
+// has a round running would hide that round's output. Since ledger v71 one instance has at most
+// one live registration — the pair `(pool_id, external_id)` is the instance, and the partial
+// unique index enforces it — so a live registration is folded too, and the row a node keeps is
+// its instance's readable name rather than a new `@2`. And guards the three endings staying
+// apart: superseded is neither destroyed nor a deliberately kept instance. A machine the owner
+// let in by hand has no pool and must never be touched by any of it.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -52,7 +55,7 @@ function startRun(f: Fixture, machine: ReturnType<typeof join>, title = '执行�
   }, USER);
 }
 
-test('an instance enrolling again supersedes the left idle registrations it replaces, once', (t) => {
+test('an instance enrolling again supersedes what it replaces, once each, and leaves one live registration', (t) => {
   const f = fixture(t);
   const token = pool(f);
   const first = join(f, token, { machineId: 'worker-a', nodeSeed: 'a', externalId: 'instance-1' });
@@ -74,12 +77,20 @@ test('an instance enrolling again supersedes the left idle registrations it repl
   assert.equal(detail.machine_uid, first.uid);
   assert.equal(detail.by, second.id);
 
-  // The same instance coming back yet again does not re-mark what is already marked.
+  // The same instance coming back yet again does not re-mark what is already marked, and this
+  // time folds the registration that was live until now: one remote instance has one live
+  // registration (ledger v71's partial unique index is what says so).
   const third = join(f, token, { machineId: 'worker-c', nodeSeed: 'c', externalId: 'instance-1' });
-  assert.equal(f.peek("SELECT seq FROM change WHERE action = 'machine.external_superseded'").length, 1);
-  assert.equal(f.ledger.machineSuperseded(first.uid)!.by, second.id);
-  assert.equal(f.ledger.machineSuperseded(second.uid), null, '还没离开的登记不折叠');
+  assert.equal(f.peek("SELECT seq FROM change WHERE action = 'machine.external_superseded'").length, 2);
+  assert.equal(f.ledger.machineSuperseded(first.uid)!.by, second.id, '先记下的那条不改写');
+  assert.equal(f.ledger.machineSuperseded(second.uid)!.by, third.id, '一直活着的那条这次才折叠');
+  assert.equal(f.ledger.getMachine(second.id)!.leftAt !== undefined, true, '折叠就是给它补上离开的时刻');
   assert.equal(third.externalId, 'instance-1');
+  assert.deepEqual(
+    f.ledger.listMachines().filter((machine) => machine.poolId === 'workers' && machine.leftAt === undefined).map((machine) => machine.id),
+    [third.id],
+    '同一实例只留一条未注销登记',
+  );
 
   // A machine the owner let in by hand has no pool and no external instance: the non-pool
   // invariant is untouched, and no audit row names it.
@@ -88,7 +99,7 @@ test('an instance enrolling again supersedes the left idle registrations it repl
   assert.equal(manual.poolId, undefined);
   assert.equal(manual.externalId, undefined);
   assert.equal(f.ledger.machineSuperseded(manual.uid), null);
-  assert.equal(f.peek<{ n: number }>("SELECT count(*) AS n FROM change WHERE action = 'machine.external_superseded'")[0]!.n, 1);
+  assert.equal(f.peek<{ n: number }>("SELECT count(*) AS n FROM change WHERE action = 'machine.external_superseded'")[0]!.n, 2);
 });
 
 test('a left registration with a round still running is not folded away', (t) => {

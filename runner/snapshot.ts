@@ -18,6 +18,7 @@ import {
   type RequestOrigin,
 } from '../service/execution-isolation.ts';
 import type { CredentialState } from '../shared/labels.ts';
+import type { RemoteInstanceState } from '../shared/compute-provider.ts';
 import { InputError } from '../service/errors.ts';
 import type { TaskRow } from '../service/ledger.ts';
 import { RECEIPT_STATUSES } from '../shared/labels.ts';
@@ -104,6 +105,11 @@ export interface Machine {
   // Host-owned external execution isolation trust configuration (`machine.external_isolation_trust_json`).
   // Written exclusively by the owner on Host; a node's own self-report never populates or replaces this.
   externalIsolationTrust?: NodeTrustRecord;
+  // What the pool provider last confirmed about this machine's remote instance from the outside
+  // (ledger v71, v1.4.0 Wave B5): when it last gave a definite answer, and what that answer was.
+  // Absent until a reconciliation pass has asked; never a report from the machine itself.
+  lastRemoteConfirmedAt?: string;
+  lastRemoteState?: RemoteInstanceState;
 }
 
 // Why an ephemeral machine's registration ended: it left by itself, the owner revoked it,

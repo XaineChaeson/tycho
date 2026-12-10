@@ -42,6 +42,10 @@ import {
   type ProviderOpResult,
   type ProviderStatusResult,
 } from '../shared/compute-provider.ts';
+// Type-only: the judgment table for instance-level reconciliation lives in its own module, and the
+// engine only carries the hook through (v1.4.0 Wave B5).
+import type { PoolInstanceObservation } from './pool-lifecycle-reconcile.ts';
+import { evaluateParkEligibility, occupancyBlocks, orderBlocks, type ComputePoolGuardFacts, type ParkBlockReason, type ParkEligibility } from './park-gates.ts';
 
 export interface ComputeInstanceRecord {
   readonly poolId: string;
@@ -182,83 +186,18 @@ export function createMemoryComputePoolStore(): ComputePoolStore {
   };
 }
 
-// What the pool's own layer knows about occupancy: active runs on the machine, work that would
-// lose its site, output a Worker still owes, and reservations that will want the machine soon.
-// The scheduler owns the guard window, so it reports counts, not timestamps.
-export interface ComputePoolGuardFacts {
-  readonly activeRuns: number;
-  readonly unfinishedDependentWork: number;
-  readonly pendingOutputs: number;
-  readonly scheduledWakes: number;
-}
-
-export type ParkBlockReason =
-  | 'state_not_active'
-  | 'active_runs'
-  | 'unfinished_dependent_work'
-  | 'pending_outputs'
-  | 'scheduled_wake'
-  | 'open_operation'
-  | 'idle_too_short'
-  | 'guard_facts_unavailable';
-
-// Canonical order, so a refusal reads the same every time.
-export const PARK_BLOCK_REASONS: readonly ParkBlockReason[] = [
-  'state_not_active',
-  'active_runs',
-  'unfinished_dependent_work',
-  'pending_outputs',
-  'scheduled_wake',
-  'open_operation',
-  'idle_too_short',
-  'guard_facts_unavailable',
-];
-
-export interface ParkEligibilityInput {
-  readonly state: ComputeInstanceState;
-  readonly lastIdleAt: string | null;
-  readonly openOperations: number;
-  // `null` means the occupancy source could not be read: the gate then blocks (never assumes empty).
-  readonly facts: ComputePoolGuardFacts | null;
-  readonly nowMs: number;
-  readonly idleParkMs: number;
-}
-
-export interface ParkEligibility {
-  readonly eligible: boolean;
-  readonly blocks: readonly ParkBlockReason[];
-  readonly idleMs: number;
-  readonly requiredIdleMs: number;
-}
-
-const orderBlocks = (blocks: readonly ParkBlockReason[]): ParkBlockReason[] =>
-  PARK_BLOCK_REASONS.filter((reason) => blocks.includes(reason));
-
-// Occupancy that blocks any teardown — park and destroy share it. A destroy needs no idle time:
-// tearing down a machine that just finished work is exactly the point.
-const occupancyBlocks = (facts: ComputePoolGuardFacts | null, openOperations: number): ParkBlockReason[] => {
-  const blocks: ParkBlockReason[] = [];
-  if (!facts) {
-    blocks.push('guard_facts_unavailable');
-  } else {
-    if (facts.activeRuns > 0) blocks.push('active_runs');
-    if (facts.unfinishedDependentWork > 0) blocks.push('unfinished_dependent_work');
-    if (facts.pendingOutputs > 0) blocks.push('pending_outputs');
-    if (facts.scheduledWakes > 0) blocks.push('scheduled_wake');
-  }
-  if (openOperations > 0) blocks.push('open_operation');
-  return blocks;
-};
-
-export function evaluateParkEligibility(input: ParkEligibilityInput): ParkEligibility {
-  const parsedIdle = input.lastIdleAt == null ? null : Date.parse(input.lastIdleAt);
-  const idleMs = parsedIdle != null && Number.isFinite(parsedIdle) ? Math.max(0, input.nowMs - parsedIdle) : 0;
-  const blocks = occupancyBlocks(input.facts, input.openOperations);
-  if (input.state !== 'active') blocks.push('state_not_active');
-  if (idleMs < input.idleParkMs) blocks.push('idle_too_short');
-  const ordered = orderBlocks(blocks);
-  return { eligible: ordered.length === 0, blocks: ordered, idleMs, requiredIdleMs: input.idleParkMs };
-}
+// The park/destroy gates, their facts and their refusal words live in `service/park-gates.ts`;
+// they are re-exported here because this is the module a caller already reaches for them through.
+export {
+  PARK_BLOCK_REASONS,
+  evaluateParkEligibility,
+  occupancyBlocks,
+  orderBlocks,
+  type ComputePoolGuardFacts,
+  type ParkBlockReason,
+  type ParkEligibility,
+  type ParkEligibilityInput,
+} from './park-gates.ts';
 
 export interface ComputeInstanceView {
   readonly instance: ComputeInstanceRecord;
@@ -353,6 +292,11 @@ export interface ComputePoolOptions {
   readonly describeProvider?: (poolId: string) => ComputePoolProviderDiagnosis | null;
   // Answers occupancy, or `null` when it cannot tell — both block a park or a destroy.
   readonly parkGuardFacts?: (input: { poolId: string; resourceUid: string }) => ComputePoolGuardFacts | null;
+  // Instance-level reconciliation of a whole pool (v1.4.0 Wave B5): asks the provider about every
+  // machine of the pool that has not been destroyed yet, and applies the conservative judgment
+  // `service/pool-lifecycle-reconcile.ts` owns. `reconcilePool` runs it after its open operations,
+  // so a caller that already reconciles a pool gets the instances without asking twice.
+  readonly reconcileInstances?: (input: { poolId: string; signal?: AbortSignal }) => Promise<PoolInstanceObservation[]>;
   readonly now?: () => number;
   readonly idleParkMs?: number;
 }
@@ -376,6 +320,9 @@ export interface ComputePool {
   requestPark(input: LifecycleRequest): Promise<ComputeOpHandle>;
   reconcileOperation(operationId: string, signal?: AbortSignal): Promise<ReconcileOutcome>;
   reconcilePool(poolId: string, signal?: AbortSignal): Promise<ReconcileOutcome[]>;
+  // The instance half of the same pass, on its own: what the provider last said about each of the
+  // pool's machines, and what the ledger was allowed to conclude from it.
+  reconcilePoolInstances(poolId: string, signal?: AbortSignal): Promise<PoolInstanceObservation[]>;
 }
 
 interface NormalizedIntent {
@@ -1073,7 +1020,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     // Isolated per resource and run together: one provider that cannot be reached must not hold
     // its pool-mates back.
     const settled = await Promise.allSettled(open.map((operation) => reconcileOperation(operation.id, signal)));
-    return settled.map((result, index) => {
+    const outcomes = settled.map((result, index) => {
       const operation = open[index]!;
       if (result.status === 'fulfilled') return result.value;
       return {
@@ -1086,6 +1033,20 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
         error: toErrorSummary(result.reason),
       };
     });
+    // Beyond the operations this host issued and never heard back about, the pool's own instances
+    // (Wave B5): the machines, not the operations. Asked here so one pass over a pool answers for
+    // both, and on its own by `reconcilePoolInstances` for a caller that wants only that half.
+    await reconcilePoolInstances(pool, signal);
+    return outcomes;
+  };
+
+  const reconcilePoolInstances = async (
+    poolId: string,
+    signal?: AbortSignal,
+  ): Promise<PoolInstanceObservation[]> => {
+    const pool = requireComputeId(poolId, 'poolId');
+    if (!options.reconcileInstances) return [];
+    return options.reconcileInstances({ poolId: pool, ...(signal ? { signal } : {}) });
   };
 
   const viewOf = (record: ComputeInstanceRecord): ComputeInstanceView => ({
@@ -1153,6 +1114,7 @@ export function createComputePool(options: ComputePoolOptions): ComputePool {
     requestPark,
     reconcileOperation,
     reconcilePool,
+    reconcilePoolInstances,
   };
 }
 

@@ -554,6 +554,25 @@ export function createNodePools(
     return db.get<{ n: number }>("SELECT COUNT(*) AS n FROM task WHERE pool_id = ? AND state = 'queued'", poolId)?.n ?? 0;
   }
 
+  // Which name a pool enrollment takes (ledger v71). The pair `(pool_id, external_id)` is one
+  // remote instance, and an instance that enrolls again keeps the name the owner has been reading
+  // instead of growing `@2`, `@3` … per restart of the same container. A different instance that
+  // happens to report the same name still gets its own, through the caller's own naming rule.
+  function poolJoinMachineId(
+    name: string,
+    poolId: string,
+    externalId: string | null,
+    freeName: (name: string) => string,
+  ): string {
+    if (externalId === null) return freeName(name);
+    const held = db.get<{ id: string }>(
+      'SELECT id FROM machine WHERE pool_id = ? AND external_id = ? ORDER BY rowid DESC LIMIT 1',
+      poolId,
+      externalId,
+    );
+    return held?.id ?? freeName(name);
+  }
+
   function generateMachineUid(): string {
     return ulid();
   }
@@ -572,6 +591,7 @@ export function createNodePools(
     revokePoolToken,
     activePoolNodeCount,
     poolLocalLogins,
+    poolJoinMachineId,
     unfinishedTasksOnMachine,
     unfinishedTasksByMachine,
     lastActivityOnMachine,

@@ -1,6 +1,6 @@
 // Wave B1: the one policy-routed action behind every entry in `service/settings.ts`
 // (write + `reset: true`), plus the directory theme / language pack install & removal actions.
-// The 167-key risk table is compile-time exhaustive: a settings key added without a policy
+// The 168-key risk table is compile-time exhaustive: a settings key added without a policy
 // fails `tsc`, so no key can reach the registry without a declared risk tier.
 import type { ActionCardKind, ConfigDeliveryMode, ConfigRiskLevel } from '../../shared/config-parity.ts';
 import type { ConfigActionSpec, ConfigActionContext, NormalizedActionOutcome, ConfigNameResolver } from './index.ts';
@@ -30,7 +30,7 @@ const L2_CARD = { riskLevel: 'L2', delivery: 'action_card', allowAgentAutoApply:
 
 export const SETTING_UPDATE_ACTION_ID = 'setting.update';
 
-// 16 L0 direct + 15 L1 auto + 81 L1 manual + 38 L2 diff + 17 L2 security card = 167.
+// 16 L0 direct + 15 L1 auto + 82 L1 manual + 38 L2 diff + 17 L2 security card = 168.
 export const SETTING_RISK_POLICIES = {
   'accounts.expiryRemindDays': L0_DIRECT, 'accounts.loginCleanupMs': L1_MANUAL,
   'accounts.loginSettleMs': L1_MANUAL, 'accounts.loginTimeoutMs': L1_MANUAL,
@@ -82,6 +82,7 @@ export const SETTING_RISK_POLICIES = {
   'quota.warnPercent': L1_AUTO, 'release.drainTimeoutMs': L1_MANUAL,
   'release.healthWindowMs': L1_MANUAL, 'release.recoveryWaitMs': L1_MANUAL,
   'retention.endedDays': L1_MANUAL, 'retention.ephemeralFileDays': L1_MANUAL,
+  'retention.poolHistoryDays': L1_MANUAL,
   'review.maxFiles': L1_MANUAL, 'review.maxTotalKb': L1_MANUAL,
   'router.account': L1_MANUAL, 'router.cli': L2_CARD,
   'router.contextTokens': L1_MANUAL, 'router.controlTimeoutMs': L2_DIFF,
@@ -219,7 +220,7 @@ function createSettingUpdateAction(): ConfigActionSpec<any> {
     actionId: SETTING_UPDATE_ACTION_ID, legacyKind: 'global_setting', domain: 'settings',
     riskLevel: 'L1', delivery: 'approve_diff', scope: 'global', rollbackMode: 'snapshot', allowAgentAutoApply: true,
     title: '修改全局配置项',
-    summary: '写入或恢复 167 项全局设置中的任意一项：L0 直接生效，L1 生成差异提案，L2 只与该键的风险策略一致地处理；17 项安全边界键一律拒绝并指引用安全卡',
+    summary: '写入或恢复 168 项全局设置中的任意一项：L0 直接生效，L1 生成差异提案，L2 只与该键的风险策略一致地处理；17 项安全边界键一律拒绝并指引用安全卡',
     ulidFallback: '已移除对象',
     inputSchema: object({
       key: { type: 'string', enum: SETTING_KEYS, description: '设置键名（由 list_config_actions 的 setting.update 当前值获得）' },

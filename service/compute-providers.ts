@@ -100,3 +100,21 @@ export function createComputeProviderRegistry(): ComputeProviderRegistry {
 
 // The process-wide registry: one place a provider registration lands, one place resolution reads.
 export const computeProviderRegistry: ComputeProviderRegistry = createComputeProviderRegistry();
+
+// The routing of a host's own provider kinds into the one registry, so a pool bound to a kind this
+// host ships with is `ready` instead of `unsupported_kind` (v1.4.0 Wave B5). A caller that
+// registered its own factory for a kind first keeps it: what is already registered is the more
+// specific answer, and a built-in default must never quietly take its place. Registration is
+// explicit and per kind, so nothing here knows how a provider works — the factories do.
+export function registerComputeProviderDefaults(
+  registry: ComputeProviderRegistry,
+  factories: readonly ComputeProviderFactory[],
+): string[] {
+  const registered: string[] = [];
+  for (const factory of factories) {
+    if (registry.has(factory.kind)) continue;
+    registry.register(factory);
+    registered.push(factory.kind);
+  }
+  return registered;
+}

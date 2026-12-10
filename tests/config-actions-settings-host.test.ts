@@ -1,5 +1,5 @@
-// Guards the Wave B1 contract: the 167-key compile-time risk table (16 L0 + 15 L1 auto +
-// 81 L1 manual + 38 L2 diff + 17 L2 security card), the one policy-routed `setting.update`
+// Guards the Wave B1 contract: the 168-key compile-time risk table (16 L0 + 15 L1 auto +
+// 82 L1 manual + 38 L2 diff + 17 L2 security card), the one policy-routed `setting.update`
 // action (direct / approve / card fail-closed / reset / CAS / snapshot revert), the L0 theme
 // and language-pack actions with their one-click undo, and all 8 host-operations actions
 // forwarding to the injected existing executors.
@@ -49,9 +49,9 @@ function setup(t: TestContext, options: { ops?: HostOpsServices } = {}) {
   return { dir, ledger, settings, proposals, project, propose };
 }
 
-test('SETTING_RISK_POLICIES exhaustively covers all 167 settings with the exact tier distribution and no L2 auto-apply', () => {
+test('SETTING_RISK_POLICIES exhaustively covers all 168 settings with the exact tier distribution and no L2 auto-apply', () => {
   const keys = Object.keys(SETTINGS) as (keyof typeof SETTINGS)[];
-  assert.equal(keys.length, 167);
+  assert.equal(keys.length, 168);
   assert.deepEqual(Object.keys(SETTING_RISK_POLICIES).sort(), [...keys].sort());
 
   const groups = { direct: 0, l1Auto: 0, l1Manual: 0, l2Diff: 0, l2Card: 0 };
@@ -73,7 +73,7 @@ test('SETTING_RISK_POLICIES exhaustively covers all 167 settings with the exact 
       assert.equal(settingPolicy(key).requiresRestart, true, `${key} must carry requiresRestart`);
     }
   }
-  assert.deepEqual(groups, { direct: 16, l1Auto: 15, l1Manual: 81, l2Diff: 38, l2Card: 17 });
+  assert.deepEqual(groups, { direct: 16, l1Auto: 15, l1Manual: 82, l2Diff: 38, l2Card: 17 });
 
   const actions = createConfigActions();
   const ids = new Set(actions.map((action) => action.actionId));

@@ -46,7 +46,7 @@ import { createBackups } from './backup.ts';
 import type { ClaudeInspection } from './claude-cli.ts';
 import { claudePath, inspectClaude, loginState, missingClaudeSetting } from './claude-cli.ts';
 import type { Instance } from './config.ts';
-import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, prepareDataDir, serviceFile } from './config.ts';
+import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, portFromEnv, prepareDataDir, serviceFile } from './config.ts';
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
@@ -91,7 +91,8 @@ import { createCodexAuthBroker } from './codex-auth.ts';
 import { createCodexLogin, type CodexLoginOptions } from './codex-login.ts';
 import { createLogins } from './logins.ts';
 import { createMachines } from './machines.ts';
-import type { ComputeProviderRegistry } from './compute-providers.ts';
+import { computeProviderRegistry, type ComputeProviderRegistry } from './compute-providers.ts';
+import { registerBuiltInComputeProviders } from './compute-provider-http.ts';
 import { createModels } from './models.ts';
 import { createQuotaReads } from './quota-read.ts';
 import { createNodes } from './nodes.ts';
@@ -112,7 +113,6 @@ const NO_REPLY = '处理完了，没有要回复的内容';
 // Asking the CLI who is signed in starts a process; the pages ask every few seconds.
 const CLI_FACTS_FRESH_MS = 60_000;
 const ROUTER_FIX = '到“设置 › 负责人”改好后点“重启负责人”';
-const MAX_PORT = 65_535;
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
@@ -320,6 +320,13 @@ export async function startService(options: ServiceOptions) {
   const dataDir = prepareDataDir(options.dataDir);
   const lock = lockFile(dataDir);
   acquireLock(lock, log);
+
+  // The pool provider kinds this host ships with, registered into the one registry the ledger
+  // resolves bindings through (v1.4.0 Wave B5). A factory the caller already registered wins, so a
+  // stage or a test keeps its own; the credential a binding names is read from this host's secret
+  // store at resolve time, and never from the binding itself. Kinds this host does not ship stay
+  // honestly `unsupported_kind` — nothing is faked for them.
+  registerBuiltInComputeProviders(options.computeProviders ?? computeProviderRegistry, dataDir);
 
   // Front to back, on a failed start and on a stop alike: each resource adds itself
   // at the front as it comes up. A step that fails does not excuse the others.
@@ -2448,16 +2455,6 @@ export async function startService(options: ServiceOptions) {
 }
 
 // The port for this run only, when whoever started the service named one. 0 has the
-// system pick a free one: only the process that binds can know a port is free, so a
-// starter that needs any port asks for 0 and reads the one taken from service.json.
-function portFromEnv(): number | undefined {
-  const given = process.env.TYCHO_PORT;
-  if (!given) return undefined;
-  const port = Number(given);
-  if (!Number.isInteger(port) || port < 0 || port > MAX_PORT) throw new Error(`TYCHO_PORT 应为 0 到 ${MAX_PORT} 的整数（0 表示这一次由系统挑一个空闲端口）：${given}`);
-  return port;
-}
-
 async function main(): Promise<void> {
   // Before the start, not after it: a start can spend minutes on machines it cannot
   // reach, and a signal in that time has to end it as cleanly as one that comes later.

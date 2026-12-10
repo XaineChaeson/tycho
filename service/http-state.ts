@@ -16,7 +16,7 @@ export interface ServiceStateDeps {
     Ledger,
     | 'dispatchConditions' | 'countActiveRuns' | 'outbox' | 'listActiveRunsMeta' | 'getTask' | 'getRun'
     | 'getMessage' | 'listChanges' | 'getRestore' | 'restoreHeldTasks' | 'projectIdentities' | 'listProjects'
-  >;
+  > & Partial<Pick<Ledger, 'poolRemoteInstances'>>;
   accounts: { list(): readonly { id: string; name: string; credential?: CredentialState }[] };
   // The runs whose node the host cannot reach at all; absent means the host was not asked.
   orphans?: () => unknown;
@@ -80,5 +80,9 @@ export function stateOf(deps: ServiceStateDeps): Record<string, unknown> {
     backup: deps.backup,
     // What every page draws for an agent, in the poll a page already makes.
     projects: reachable ? projectIdentityViews(ledger.listProjects(), ledger.projectIdentities()) : [],
+    // What the pool provider last confirmed about each pool machine's remote instance
+    // (v1.4.0 Wave B5). Absent when nothing has asked yet; a machine never asked about is not
+    // here, which is not the same as `unknown`.
+    remote_instances: reachable && ledger.poolRemoteInstances ? ledger.poolRemoteInstances() : [],
   };
 }

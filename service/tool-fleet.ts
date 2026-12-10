@@ -50,6 +50,10 @@ export function createFleetViews(ports: FleetPorts) {
         ...(machine.poolId ? { pool_id: machine.poolId } : {}),
         ...(machine.labels && machine.labels.length > 0 ? { labels: machine.labels } : {}),
         ...(machine.externalId ? { external_id: machine.externalId } : {}),
+        ...(machine.lastRemoteState === undefined ? {} : {
+          last_remote_state: machine.lastRemoteState,
+          last_remote_confirmed_at: machine.lastRemoteConfirmedAt ?? null,
+        }),
         ...(machine.transport ? { transport: machine.transport } : {}),
         connected: ports.nodes?.connected(machine.id) ?? null,
         active_runs: rounds.active,
@@ -98,6 +102,10 @@ export function createFleetViews(ports: FleetPorts) {
           ...(m.bridgeHost ? { bridge_host: m.bridgeHost } : {}),
           labels: m.labels ?? [],
           external_id: m.externalId ?? null,
+          ...(m.lastRemoteState === undefined ? {} : {
+            last_remote_state: m.lastRemoteState,
+            last_remote_confirmed_at: m.lastRemoteConfirmedAt ?? null,
+          }),
           active_runs: rounds.active,
           draining: m.drainAt !== undefined,
           idle_since: rounds.active > 0 ? null : (lastActivity ?? m.joinedAt ?? null),

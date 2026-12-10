@@ -25,7 +25,8 @@ import { localAccessForTurn, placementOf } from '../service/agent-placement.ts';
 import { createConfigRegistry } from '../service/config-registry.ts';
 import { Db, SCHEMA_VERSION } from '../service/db.ts';
 import { createLeadTurnAuth } from '../service/lead-turn-auth.ts';
-import { applyV70Migration, V70_PROJECT_COLUMNS, V70_SCHEMA_VERSION } from '../service/migrate-v70.ts';
+import { V70_PROJECT_COLUMNS, V70_SCHEMA_VERSION } from '../service/migrate-v70.ts';
+import { applyV71Migration } from '../service/migrate-v71.ts';
 import { createNodes } from '../service/nodes.ts';
 import { createRemoteLeadTurns } from '../service/remote-lead-turns.ts';
 import { basePromptForScope, routerPromptForLocale } from '../service/router-prompt.ts';
@@ -83,12 +84,12 @@ const openWritable = (path: string): void => {
   db.close();
 };
 
-test('v69 -> v70 upgrades `project` column-for-column to a fresh v70 ledger, and reruns converge', (t) => {
-  assert.equal(SCHEMA_VERSION, 70);
+test('v69 -> v70 upgrades `project` column-for-column to a fresh latest ledger, and reruns converge', (t) => {
+  assert.equal(SCHEMA_VERSION, 71);
   assert.equal(V70_SCHEMA_VERSION, 70);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { tycho: { ledger: number; basis: string } };
-  assert.equal(pkg.tycho.ledger, 70);
-  assert.ok(pkg.tycho.basis.includes('69 → 70'), 'the ledger basis names the step it upgrades from');
+  assert.equal(pkg.tycho.ledger, 71);
+  assert.ok(pkg.tycho.basis.includes('70 → 71'), 'the ledger basis names the step it upgrades from');
 
   const { dir, path } = seedFrom(SCHEMA_V69_URL, 'b4-v70');
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
@@ -98,7 +99,7 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh v70 ledger, and
 
   using upgraded = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '70');
+  assert.equal(String(upgraded.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
   assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 0);
   assert.deepEqual(schemaShape(upgraded), schemaShape(fresh), 'an upgraded ledger is the ledger a fresh program makes');
 
@@ -118,11 +119,11 @@ test('v69 -> v70 upgrades `project` column-for-column to a fresh v70 ledger, and
   assert.equal(hashOf(path), before, 'a rerun of the same version writes nothing');
   {
     using conn = new DatabaseSync(path);
-    assert.deepEqual(applyV70Migration(conn), { applied: false, fromVersion: 70, toVersion: 70, addedColumns: [] });
+    assert.deepEqual(applyV71Migration(conn), { applied: false, fromVersion: 71, toVersion: 71, superseded: [] });
   }
 });
 
-test('v68 -> v69 -> v70 chains losslessly to the same schema a fresh v70 ledger has', (t) => {
+test('v68 -> v69 -> v70 -> v71 chains losslessly to the same schema a fresh latest ledger has', (t) => {
   const { dir, path } = seedFrom(SCHEMA_V68_URL, 'b4-chain');
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const freshPath = join(dir, 'fresh.db');
@@ -130,7 +131,7 @@ test('v68 -> v69 -> v70 chains losslessly to the same schema a fresh v70 ledger 
   openWritable(freshPath);
   using chained = new DatabaseSync(path, { readOnly: true });
   using fresh = new DatabaseSync(freshPath, { readOnly: true });
-  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '70');
+  assert.equal(String(chained.prepare("SELECT value_json FROM setting WHERE key = 'schema_version'").get()!['value_json']), '71');
   assert.deepEqual(schemaShape(chained), schemaShape(fresh));
 });
 

@@ -1451,7 +1451,7 @@ export function createNodes(options: NodeOptions) {
         poolToken: held.token.trim(),
         claimHash: hashOf(held.secret),
         facts,
-        machineId: freeMachineId(facts.name),
+        machineId: ledger.nodePools?.poolJoinMachineId?.(facts.name, normalizePoolId(held.pool_id), externalId, freeMachineId) ?? freeMachineId(facts.name),
         tokenHash: hashOf(token),
         ephemeral: held.ephemeral !== false,
         labels,

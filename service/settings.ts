@@ -757,6 +757,11 @@ export const SETTINGS = {
     help: '机器代码副本与主机已登记产物按任务结束时间清理，诊断正文按轮次结束时间清理；到期后无法补读诊断正文，但核心任务、回执、摘要与状态记录持续保留。',
     default: 7, min: 1, max: 3650,
   },
+  'retention.poolHistoryDays': {
+    group: RETENTION, title: '历史算力池节点保留天数', type: 'integer',
+    help: '已经退役、替换或确认销毁的算力池节点，其登记行在这么多天后清理掉；手动接入的常驻机器、还有未收口任务或待核实轮次的节点一律不清理。设为 0 表示不自动清理。',
+    default: 30, min: 0, max: 3650,
+  },
   // ---- Phase 0 & Domain Leads: user-tunable advanced policy settings ----
   'thread.routerPinLimit': {
     group: ROUTER, title: '负责人置顶线程上限', type: 'integer', visibility: 'advanced',

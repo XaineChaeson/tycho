@@ -151,3 +151,48 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
    - `requestPark` 与 `requestDestroy` 共用真实账本与在线节点占用探测（`computeGuardFacts`）：必须同时满足无在跑 Run（账本 + 在线节点上报）、无依赖现场的未收口任务或远端 `router_context`、无未读/待核实/节点未释放输出、无近期待用调度（含队列中或窗口内到期的 `waiting_timer` 任务及分管 `default_pool_id`）；`requestPark` 另校验 `idleParkMs` 阈值，`requestDestroy` 另校验显式销毁授权与非空可重建证据；
    - `ledger.retirePoolNode`、`keep_external`、`confirm_machine_retained` 与 `confirm_machine_destroyed` 语义保持完全独立：节点注销或机器名复用绝不充当 `ComputeProvider` 资源状态确认；
    - `service/http.ts` 在既有 `GET /api/pools`、`GET /api/machines` 返回脱敏 `provider` 摘要与 `compute` 汇总计数，并新增 `GET /api/pools/:id/compute`（只读状态与可选 `include_park_eligibility=1`）、`POST /api/pools/:id/compute/park`、`POST /api/pools/:id/compute/wake` 与 `POST /api/pools/:id/compute/reconcile`，全部走同一双门禁引擎与 `ComputePoolError` 状态码映射。
+
+---
+
+## 8. 实例身份、实例级对账与历史清理（账本 v71，Wave B5）
+
+### 8.1 一个远端实例只有一条未注销登记
+
+远端实例的身份是 `(pool_id, external_id)`：`external_id` 是提供方自己对实例的叫法（节点 `--external-id`）。账本 v71 用部分唯一索引 `idx_machine_pool_external_active`（`WHERE pool_id IS NOT NULL AND external_id IS NOT NULL AND left_at IS NULL`）在数据库层保证「一个实例至多一条未注销登记」，辅助索引 `idx_machine_pool_external_all` 服务整段历史的读取；`machine` 另加两列记录从外面看到的事实（§8.2）。
+
+- **迁移（`service/migrate-v71.ts`）**：同一事务内先按最新优先收敛存量重复的未注销行——同组里 `rowid` 最大的一条继续存活，其余补 `left_at` 并记一条 `machine.external_superseded` 审计（`actor='migration'`，`by` 指向存活的那条，`reason='migration_duplicate_live_instance'`）——再建索引。不删除任何行：那一轮 ran 的记录、审计与结案任务都还在。迁移可重跑收敛，升级后的 `machine` 表与全新账本逐列一致。
+- **重复接入（`ledger.redeemPoolJoin`）**：同一个实例再次接入时**就地续接**它已有的那条登记——行、可读的机器名与 `uid` 之外的一切（`node_id`、令牌、平台、标签、外部标识、传输）都是新的，`uid` 换新所以「已保留 / 已被取代」这两种针对旧登记的结局不会粘到这次登记上，旧客户端的令牌在这次写入里失效（一个实例不会同时有两个活客户端）。不再为同一个实例累加 `worker@2 … @7` 幽灵行。名称解析在 `service/nodes.ts`（`poolMachineId`）：先问账本「这个池的这个实例是哪条登记」，问不到才走 `freeMachineId` 取名。**不同**远端实例撞名时仍照旧 `@2` 区分。
+- 没有 `external_id` 的节点不声明实例身份：它的每一次接入都是一条自己的登记（旧行为不变）。
+
+### 8.2 实例级对账与三态保守判决
+
+`reconcilePool` 除了原有的未决操作（`openOnly`）之外，现在整池对账一遍**池内还没确认销毁的实例**——活跃、排空中、已注销但保留外部实例的都算——按台调用 `provider.status(external_id)`。判定表只有三态，判决在 `service/pool-lifecycle-reconcile.ts`，读写在账本：
+
+| 提供方的回答 | 账本写什么 |
+| --- | --- |
+| 明确不存在 / 已销毁（`destroyed`，含 HTTP 404） | 无未结束轮次、无待核实轮次、无未收口任务、无未决 `compute_operation` 时写 `destroyed_at`/`destroyed_by='reconcile'`，记审计 `machine.destroyed`（`reason='remote_confirmed_gone'`），并按既有规则结束这次登记；任何一项未闭合就不写 `destroyed_at`，保留原态与告警，留给人和下一遍 |
+| 确认存在（`active` / `parked`） | 刷新 `last_remote_confirmed_at` 与 `last_remote_state`；不动 tycho 自己观测到的实例状态 |
+| 超时、不可达、5xx、读不懂的回答、未配置的 provider、没有 `external_id`、provider 声明状态不可信 | 一律 `last_remote_state='unknown'`，**绝不写 `destroyed_at`** |
+
+按台隔离：一台失败不影响同池其他台。`GET /api/machines` 与 MCP `list_pools` 的成员带上 `last_remote_state` / `last_remote_confirmed_at`，`GET /api/state` 用 `remote_instances` 汇总同一份事实；从没被问过的机器没有这两个字段——「没问过」不等于「未知」。
+
+### 8.3 历史池节点登记的受控清理
+
+退役、替换或确认销毁的池节点登记不会永远留着。设置项 `retention.poolHistoryDays`（默认 30 天，`0` 关闭）到期后清掉登记行本身，四道护栏**全部**满足才清，任一不满足就留给下一遍：
+
+1. `pool_id IS NOT NULL AND ephemeral = 1`——主人手动接进来的机器永远不在候选里；
+2. 已达历史终态：`left_at IS NOT NULL` 且已确认销毁、已被同一实例的新登记取代、或已确认保留外部实例；
+3. 它上面没有任何未闭合的东西：没有未结束的轮次、没有被判失联且输出未处置的轮次、没有未收口任务、没有未决的 `compute_operation`；
+4. 终态时刻（`left_at` 与 `destroyed_at` 里较晚的一个）早于保留期。
+
+清理在账本自己的事务里完成（`ledger.dropPoolMachineHistory`，SQL 与护栏在 `service/machine-retention.ts`），随行清掉的是这条登记自己的东西：`machine_login` 与它们学到的 `login_state`、`machine_login_refusal`、项目机器清单里的这一条、技能绑定里的这台机器。**不删**轮次、任务与 `change` 审计：被清掉的登记仍可从审计与历史轮次读到，清理本身也留一条 `machine.delete`（`reason='pool_history_retention'`）。`tests/pool-lifecycle-v140.test.ts` 对每道护栏与 `PRAGMA foreign_key_check` 都有断言。
+
+### 8.4 内置 provider 的注册接通
+
+宿主自带的 provider 是配置驱动的 HTTP 集群接口（`service/compute-provider-http.ts`，kind `cluster-api`），由 `service/main.ts` 在启动时登记进账本解析用的那一个注册表（`registerComputeProviderDefaults`）：调用方（测试、舞台、别的模块）已经登记过的同名 kind 优先，内置默认绝不悄悄顶掉它。**没有任何编译进去的地址或凭据**：
+
+- `binding.config.endpoint` 是唯一必需项，必须是裸 `http(s)` 基址；缺失或不合法就是不可用的绑定（`invalid_binding`），绝无默认地址；
+- `binding.secretRef` 经宿主自己的秘密存储读取（`<data>/secrets/pools/<名字>`），取不到就拒绝构建这个 provider，不退回任何别的凭据；
+- 线上契约：`GET {endpoint}/instances/{resourceUid}` → `{"state":"active"|"parked"|"gone"|"unknown"}`（404 记为 `destroyed`，5xx / 超时 / 读不懂记为 `unknown`）；`POST {endpoint}/instances/{resourceUid}/{wake|sleep|destroy}`，body `{"operation_id","expected_revision"}` → `{"outcome","observed_state"?,"op_ref"?,"reason"?}`。重复 POST 以 `operation_id` 为幂等单位，所以该 provider 声明 `idempotentOps` 与 `authoritativeStatus`。
+
+没有登记的 kind 仍然诚实返回 `unsupported_kind`，不伪造成功。
