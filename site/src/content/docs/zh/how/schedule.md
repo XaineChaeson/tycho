@@ -23,6 +23,12 @@ description: "规则到时给智能体投一条消息，再由负责人处理。
 
 若下一步取决于任务状态，在触发器里选择事件与目标项目。核对匹配范围，事后查看触发记录。职责结束后停用规则。
 
+<span id="step-broadcast"></span>
+
+## 把一次触发播报到已绑定的群聊
+
+触发器还可以把这次的投递同时带进绑定到本项目的群聊。在规则里打开群播报并挑选群绑定；一个都不挑时，每次触发都发到所有已绑定的群。智能体也有同样的选项：`create_trigger` 与 `update_trigger` 的 `broadcast_groups` 与 `broadcast_group_ids` 字段。先绑定群聊，再打开群播报，否则没有可投递的群。
+
 [消息来源](/tycho/zh/how/receive-messages/) · [设置免打扰](/tycho/zh/how/operate-host/)
 
 ![定时页列出规则和下一次预约唤醒](/tycho/screens/v1.3/zh/schedule.webp)

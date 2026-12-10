@@ -23,6 +23,12 @@ Find the appointment in the agent’s Schedule view. Check the task title and ne
 
 For work tied to a task change, choose the event and target project in a trigger instead of guessing a clock time. Preview the match and check the recorded firing after the event. Disable the rule when the responsibility ends.
 
+<span id="step-broadcast"></span>
+
+## Announce a firing to a bound group chat
+
+A trigger can also carry its message into the IM groups bound to the project. Turn on broadcast in the rule and pick the group bindings; with none picked the firing reaches every bound group. The same choice is available to an agent as `broadcast_groups` and `broadcast_group_ids` on `create_trigger` and `update_trigger`. Nothing is broadcast until the group binding exists, so bind the chat first.
+
 [Message sources](/tycho/en/how/receive-messages/) · [Set quiet hours](/tycho/en/how/operate-host/)
 
 ![Scheduled rules and the next wake-up in the release console](/tycho/screens/v1.3/en/schedule.webp)

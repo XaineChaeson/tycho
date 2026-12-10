@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import { changedDomainsOf } from '../service/change-domains.ts';
 import { createConfigProposals } from '../service/config-proposals.ts';
 import { assertNoSecretMaterial, createConfigRegistry } from '../service/config-registry.ts';
@@ -34,9 +34,10 @@ function schemaShape(conn: DatabaseSync) {
   return { tables, cols, indexes, triggers };
 }
 
-function seedV68Db(t: TestContext, seed?: (conn: DatabaseSync) => void): { dir: string; path: string } {
+// The caller owns the temp directory's teardown: a project home opened later in the test has to
+// be closed before the removal, or Windows refuses to delete a file a SQLite handle still holds.
+function seedV68Db(seed?: (conn: DatabaseSync) => void): { dir: string; path: string } {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-v69-mig-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const path = join(dir, 'ledger.db');
   const conn = new DatabaseSync(path);
   try {
@@ -68,7 +69,7 @@ test('v68 -> v69 migration is isomorphic to fresh v69 Db, losslessly backfills a
     { id: '01M9PROP000000000000000006', created_at: AT, scope: 'global', project_id: P1, project_name: 'alpha', proposer: 'owner', reason: 'r6', status: 'pending', change: { kind: 'login_max_runs', login_id: 'acc-1', max_runs: 4 }, before: { max_runs: null }, summary: 's6', before_text: 'b6', after_text: 'a6', decided_at: null, decided_by: null, decision_note: null },
   ];
 
-  const { dir, path } = seedV68Db(t, (conn) => {
+  const { dir, path } = seedV68Db((conn) => {
     conn.prepare('INSERT INTO project (id, created_at, name) VALUES (?, ?, ?)').run(P1, AT, 'alpha');
     conn.prepare("INSERT INTO setting (id, created_at, key, value_json) VALUES ('legacy-props', ?, 'config_proposals_v1', ?)").run(AT, JSON.stringify(legacyItems));
   });
@@ -127,12 +128,15 @@ test('v68 -> v69 migration is isomorphic to fresh v69 Db, losslessly backfills a
     assert.deepEqual(applyV69Migration(rw), { applied: false, fromVersion: 69, toVersion: 69, migratedProposals: 0 });
   }
   const home = createProjectHome(join(dir, 'home'));
-  t.after(() => home.close());
+  t.after(() => {
+    home.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const guarded = new Db(freshPath, false, {}, { projectHome: home });
   guarded.close();
 });
 
-test('unified config registry enforces secret rejection, external isolation, strict inner params schema, idempotency, L2 gate, and compact catalog <= 600 tokens', async (t) => {
+test('unified config registry enforces secret rejection, external isolation, strict inner params schema, idempotency, L2 gate, and a directory-only catalog', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-cfg-reg-'));
   const ledger = openLedger(join(dir, 'ledger.db'));
   t.after(() => { ledger.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
@@ -162,9 +166,11 @@ test('unified config registry enforces secret rejection, external isolation, str
   const catalogRes = await tools.call('list_config_actions', {}, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(catalogRes.isError, undefined);
   const catalogText = catalogRes.content[0]!.text;
-  assert.ok(catalogText.length / 4 <= 1500, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
+  // Wave B2 grew the directory to 59 actions. The listing is ids + tier + scope + delivery + title
+  // (never prose); the measured size is asserted so the next addition notices.
+  assert.ok(catalogText.length / 4 <= 3200, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
   const catalog = JSON.parse(catalogText) as { actions: { action_id: string }[] };
-  assert.equal(catalog.actions.length, 18);
+  assert.equal(catalog.actions.length, 59);
 
   const detailRes = await tools.call('list_config_actions', { action_id: 'setting.update' }, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(detailRes.isError, undefined);

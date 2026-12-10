@@ -25,7 +25,18 @@ const STALE_PROPOSAL_NOTE = '配置已有更新，本提案已过时自动关闭
 const STALE_APPROVE_ERROR = '相关配置已变更，该提案已过时并自动失效';
 const PROPOSAL_CONFIG_ACTION_RE = /^(?:dispatch\.configuration|setting\.update|project\.(?:update|delete)|account\.(?:update|delete)|machine_login\.(?:update|delete)|pool_login\.update|machine\.(?:delete|destroyed)|node_pool\.(?:update|delete))$/;
 // Wave A stored `settings.update_tunable` proposals; Wave B1's wider action takes that role.
-const CONFIG_ACTION_ID_ALIASES: Readonly<Record<string, string>> = { 'settings.update_tunable': 'setting.update' };
+// Wave B2 moved the three project actions out of `legacy6.ts`; the ids those proposals were
+// stored under (and the legacy kinds that name them) keep resolving to the new specs, so a
+// historical row still presents and reverts through the action that now owns it.
+const CONFIG_ACTION_ID_ALIASES: Readonly<Record<string, string>> = {
+  'settings.update_tunable': 'setting.update',
+  'dispatch.set_project_slots': 'project.dispatch_slots.set',
+  'project.set_router': 'project.router.set',
+  'project.machines': 'project.machines.update',
+};
+// The project's machine scope is the one action an Agent may never auto-apply, whatever tier it
+// is given (also enforced statically by `scripts/check-architecture.ts`).
+const NEVER_AUTO_APPLY = 'project.machines.update';
 
 const SECRET_KEY_RE = /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|password|passwd|passphrase|secret|client[-_]?secret|credentials?|private[-_]?key|(?:.*[-_])?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|token))$/i;
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -119,7 +130,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
   const byActionId = new Map<string, ConfigActionSpec<any>>();
   const byLegacyKind = new Map<string, ConfigActionSpec<any>>();
   for (const spec of actions) {
-    if ((spec.riskLevel === 'L2' || spec.actionId === 'project.machines') && spec.allowAgentAutoApply) {
+    if ((spec.riskLevel === 'L2' || spec.actionId === NEVER_AUTO_APPLY) && spec.allowAgentAutoApply) {
       throw new Error(`Invariant violation: ${spec.actionId} (${spec.riskLevel}) cannot enable allowAgentAutoApply`);
     }
     byActionId.set(spec.actionId, spec);
@@ -211,7 +222,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
 
   return {
     catalog: (): ConfigActionCatalogEntry[] => actions.map((s) => ({
-      action_id: s.actionId, domain: s.domain, risk_level: s.riskLevel, delivery: s.delivery, scope: s.scope, title: s.title, summary: s.summary,
+      action_id: s.actionId, domain: s.domain, risk_level: s.riskLevel, delivery: s.delivery, scope: s.scope, title: s.title,
     })),
 
     inspectAction(actionId: string, projectId: string | null): ConfigActionDetail {
@@ -220,7 +231,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
       return {
         action_id: spec.actionId, domain: spec.domain, risk_level: spec.riskLevel, delivery: spec.delivery,
         scope: spec.scope, rollback_mode: spec.rollbackMode,
-        allow_agent_auto_apply: spec.riskLevel !== 'L2' && spec.actionId !== 'project.machines' && spec.allowAgentAutoApply,
+        allow_agent_auto_apply: spec.riskLevel !== 'L2' && spec.actionId !== NEVER_AUTO_APPLY && spec.allowAgentAutoApply,
         requires_restart: Boolean(spec.requiresRestart), title: spec.title, summary: spec.summary,
         input_schema: toJsonSchema(spec.inputSchema), current: spec.readCurrent ? spec.readCurrent(ctx, projectId) : null,
       };
@@ -242,6 +253,11 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
       assertNoSecretMaterial({ params: input.params, reason, idempotency_key: input.idempotencyKey ?? null }, 'propose_config_change');
       const spec = resolveSpec(input.actionId);
       if (spec.delivery === 'action_card') throw new InputError(`动作 ${spec.actionId} 涉及敏感或密钥操作，请改用 request_action_card 发起安全卡`);
+      // A domain lead may only propose what its project lets it propose; the owner and the
+      // project's Router (no leadId) are not narrowed by this flag.
+      if (input.leadId && spec.allowLead !== true) {
+        throw new InputError(`「${spec.title}」不在分管负责人可提议的范围里，请由项目负责人或主人在控制台调整`);
+      }
       const rawParams = input.params && typeof input.params === 'object' && !Array.isArray(input.params) ? input.params : null;
       if (!rawParams) throw new InputError('缺少配置参数对象 params');
       const schemaProblem = problem(spec.inputSchema, rawParams, 'params');
@@ -271,7 +287,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
         throw new InputError(`动作 ${spec.actionId} 涉及安全边界，请改用 request_action_card 发起安全卡`);
       }
       const sweptBefore = withInternalWrite(() => sweepStale({ at, ctx }));
-      const canAutoApply = riskLevel !== 'L2' && spec.actionId !== 'project.machines' && (normalized.allowAgentAutoApply ?? spec.allowAgentAutoApply) === true;
+      const canAutoApply = riskLevel !== 'L2' && spec.actionId !== NEVER_AUTO_APPLY && (normalized.allowAgentAutoApply ?? spec.allowAgentAutoApply) === true;
       const directApply = delivery === 'direct';
       const autoApply = directApply || (canAutoApply && settings.get('config.agentAutoApply') === true);
       const inputJson = JSON.stringify(normalized.params);

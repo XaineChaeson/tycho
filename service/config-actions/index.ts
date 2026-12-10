@@ -8,8 +8,11 @@ import { ConfigConflict } from '../errors.ts';
 import type { Ctx, Ledger } from '../ledger.ts';
 import type { Settings } from '../settings.ts';
 import type { Schema } from '../tool-schema.ts';
+import { createChannelsActions } from './channels.ts';
 import { createHostOpsActions } from './host-ops.ts';
+import { createKnowledgeActions } from './knowledge.ts';
 import { createLegacy6Actions } from './legacy6.ts';
+import { createProjectActions } from './project.ts';
 import { AGENT_TUNABLE_SETTINGS, createSettingsActions, type AgentTunableSettingKey } from './settings.ts';
 
 export { AGENT_TUNABLE_SETTINGS, type AgentTunableSettingKey };
@@ -31,6 +34,21 @@ export type ConfigRegistryLedger = Pick<
   | 'setProjectRouter' | 'setLoginMaxRuns' | 'noteAction' | 'dispatchConfigVersion' | 'transaction'
   | 'getMachine' | 'projectMachines' | 'setProjectMachines'
   | 'setPause' | 'dispatchConditions' | 'getRestore' | 'confirmRestore'
+  // Wave B2 project & lead surface: the console's own ledger writers, never re-implemented here.
+  | 'createProject' | 'setProjectName' | 'setProjectIdentity' | 'projectIdentity' | 'setProjectCategory' | 'setProjectPinned'
+  | 'reorderProjects' | 'renameProjectCategory' | 'updateSidebarGroups' | 'sidebarGroups' | 'deleteProject'
+  | 'setProjectLogins' | 'setProjectDispatchOrder' | 'setProjectSources' | 'setProjectSpawnMachines'
+  | 'setProjectGrants' | 'setProjectPaused' | 'setProjectArchived' | 'projectSources'
+  | 'pinProjectFile' | 'deleteProjectFile' | 'getProjectFile' | 'listProjectFiles'
+  | 'createLead' | 'updateLead' | 'activateLead' | 'retireLead' | 'revokeLeadAndMerge' | 'findLead' | 'listLeads'
+  // Wave B2 knowledge surface: skills, skill sources and the Git Wiki.
+  | 'putSkillBinding' | 'skillRegistry' | 'skillSources' | 'wiki'
+  // Wave B2 channels surface: triggers, IM group bindings, inbound sources.
+  | 'createTrigger' | 'updateTrigger' | 'deleteTrigger' | 'restoreTrigger' | 'getTrigger'
+  | 'createImGroupBinding' | 'updateImGroupBinding' | 'deleteImGroupBinding' | 'getImGroupBinding' | 'listImGroupBindings'
+  | 'createInboundSource' | 'updateInboundSource' | 'setInboundEnabled' | 'deleteInboundSource'
+  | 'restoreInboundSource' | 'getInboundSource' | 'listInboundSources'
+  | 'projectDispatchOrder'
 > & Partial<Pick<
   Ledger,
   'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
@@ -71,6 +89,10 @@ export interface HostOpsServices {
   readonly hostUpdate?: Lazy<HostUpdateService>;
   readonly replay?: Lazy<{ run: (input: unknown) => Promise<unknown> }>;
   readonly updateTargetLedger?: () => number | null;
+  // Wave B2 channels: the live 企微 channel and the GitHub integration `service/http.ts` owns.
+  // Both answer `null` when the feature is not configured on this host.
+  readonly wecomReconnect?: () => unknown;
+  readonly githubCheck?: () => Promise<unknown> | unknown;
   readonly log?: (line: string) => void;
 }
 
@@ -110,6 +132,9 @@ export interface ConfigActionSpec<TParams = Record<string, unknown>> {
   readonly scope: ConfigScope;
   readonly rollbackMode: ConfigRollbackMode;
   readonly allowAgentAutoApply: boolean;
+  // Whether a domain lead (not only the project's Router) may propose this action. Absent means
+  // no: the console's own writer or the Router decides it, exactly as the HTTP route did.
+  readonly allowLead?: boolean;
   readonly requiresRestart?: boolean;
   readonly title: string;
   readonly summary: string;
@@ -180,5 +205,8 @@ export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: P
 }
 
 export function createConfigActions(): readonly ConfigActionSpec<any>[] {
-  return [...createSettingsActions(), ...createLegacy6Actions(), ...createHostOpsActions()];
+  return [
+    ...createSettingsActions(), ...createLegacy6Actions(), ...createHostOpsActions(),
+    ...createProjectActions(), ...createKnowledgeActions(), ...createChannelsActions(),
+  ];
 }

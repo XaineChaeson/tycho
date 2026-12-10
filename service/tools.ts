@@ -1608,13 +1608,13 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         event: EVENT,
         missed: MISSED,
         expires_at: EXPIRES,
-        push_final: PUSH_FINAL,
+        push_final: PUSH_FINAL, broadcast_groups: { type: 'boolean', description: '可选：同时把触发投递到群聊（由 broadcast_group_ids 指定，空则所有已绑定群）' }, broadcast_group_ids: { type: 'array', items: STRING, description: '可选：群播报的目标群绑定编号' },
         lead_id: described('可选：将触发消息确定性直投指定分管负责人 ID'),
       }, ['name', 'instruction']),
-      run({ name, instruction, source, schedule, event, missed, expires_at, push_final, lead_id, independent_review, review_focus, owner_accept_required }, ctx, here) {
+      run({ name, instruction, source, schedule, event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, lead_id, independent_review, review_focus, owner_accept_required }, ctx, here) {
         const targetLeadId = here.leadId ?? (typeof lead_id === 'string' && lead_id.trim() !== '' ? lead_id.trim() : null);
         const made = ledger.createTrigger(here.projectId, {
-          name, instruction, source, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }), event, missed, expires_at, push_final, independent_review, review_focus, owner_accept_required,
+          name, instruction, source, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }), event, missed, expires_at, push_final, broadcast_groups, broadcast_group_ids, independent_review, review_focus, owner_accept_required,
           ...(targetLeadId ? { lead_id: targetLeadId } : {}),
         }, ctx);
         return made.source === 'event'
@@ -1625,7 +1625,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'update_trigger',
       description: '更新本项目触发器的名称、指令、定时/事件规则或截止时间（expires_at 传空串清除）。',
-      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL }, ['trigger_id']),
+      inputSchema: object({ trigger_id: STRING, name: STRING, instruction: STRING, independent_review: { type: 'boolean' }, review_focus: STRING, owner_accept_required: { type: 'boolean' }, schedule: SCHEDULE, event: EVENT, missed: MISSED, expires_at: EXPIRES, push_final: PUSH_FINAL, broadcast_groups: { type: 'boolean', description: '可选：同时把触发投递到群聊' }, broadcast_group_ids: { type: 'array', items: STRING, description: '可选：群播报的目标群绑定编号' } }, ['trigger_id']),
       run({ trigger_id, schedule, ...rest }, ctx, here) {
         ownTrigger(here, trigger_id);
         const changed = ledger.updateTrigger(trigger_id, { ...rest, ...(schedule === undefined ? {} : { schedule: scheduleOf(schedule) }) }, ctx);
