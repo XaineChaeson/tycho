@@ -6,7 +6,11 @@ import { attachmentDisposition, createFileViews, fileSummaryWithAvailability } f
 export { hydrateMessageEvent } from './http-file-views.ts';
 import { createTaskViews, type AttentionContext } from './http-task-views.ts';
 import { createProjectOrgHandlers } from './http-project-org.ts';
-import type { AgentIdentity } from '../shared/agent-identity.ts';
+import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-identity.ts';
+import { auditLimit, historyLimit } from '../shared/history-page.ts';
+import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
+import { createHttpHistoryHandlers } from './http-history.ts';
+import { stateOf as serviceState } from './http-state.ts';
 export type { TaskAssignment } from './http-task-views.ts';
 
 import {closedLegacyRuns,outputReport,releasesFor,policyOf} from './node-output.ts';
@@ -95,7 +99,7 @@ import {
   type ProjectFileKind,
   type ProjectFileSummary,
 } from './project-files.ts';
-import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact } from './ledger.ts';
+import { loginRefused, machineEnds, materialEnd, NotFoundError, restingUntil, loginMissing, unknownFrom, usageNow, type MachineRetainedFact, type MachineSupersededFact } from './ledger.ts';
 import { readTaskDiff } from './diff.ts';
 import { quotaGroupReader, quotaOwnerKey, quotaRouteOf } from './quota-group.ts';
 import { ownLoginHere, reportedAuthState } from './executor-status.ts';
@@ -1246,62 +1250,20 @@ export function createHttp(options: HttpOptions) {
     else streamState.reset();
   }
 
-  // A start that was never confirmed can still arrive, whatever the Run is called now.
-  function launchingRuns() {
-    const licensed = ledger.listActiveRunsMeta().filter((run) => run.state === 'launching' || unknownFrom(run) === 'launching');
-    return licensed.map((run) => ({
-      id: run.id,
-      task_id: run.task_id,
-      task_title: ledger.getTask(run.task_id).title,
-      host: run.host,
-      created_at: run.created_at,
-      unconfirmed: run.state === 'unknown',
-    }));
-  }
-
-  // §2: what the owner goes through after a restore. Run states are the inventory's result.
-  function restoreView() {
-    const mark = ledger.getRestore();
-    if (!mark) return null;
-    return {
-      from: mark.from,
-      backup_at: mark.backup_at,
-      restored_at: mark.restored_at,
-      held_tasks: ledger.restoreHeldTasks().map(({ id, title }) => ({ id, title })),
-      unverified_messages: mark.message_ids.map((id) => {
-        const { text, at } = ledger.getMessage(id);
-        return { id, text, at, changes: ledger.listChanges({ messageId: id }).map((change) => ({ action: change.action, at: change.at })) };
-      }),
-      runs: mark.run_ids.map((id) => {
-        const { task_id, host, state, exit_kind } = ledger.getRun(id);
-        return { id, task_id, task_title: ledger.getTask(task_id).title, host, state, exit_kind };
-      }),
-      // The name captured when each missing login ran; a later namesake is a different login.
-      missing_logins: [...new Set(ledger.listActiveRunsMeta().filter(loginMissing).map((run) => run.login_name))],
-      missing_credentials: options.accounts.list().filter(({ credential }) => credential === 'missing').map(({ id, name }) => ({ id, name })),
-      orphan_runs: options.orphans?.() ?? [],
-    };
-  }
-
-  // The page has to be told about a retired connection, and the connection is what
-  // the rest of this would read from.
-  function stateOf() {
-    const dispatch = ledger.dispatchConditions();
-    const reachable = dispatch.paused !== null;
-    return {
+  // The page has to be told about a retired connection, and the connection is what the rest of
+  // this would read from: what is behind it is asked only inside `service/http-state.ts`.
+  function stateOf(): Record<string, unknown> {
+    return serviceState({
       version: options.releases.version,
       locale: normalizeLocale(options.settings.get('ui.locale')),
-      dispatch,
       router: session.status(),
-      active_runs: reachable ? ledger.countActiveRuns() : null,
-      // §5: already past the check, so these may still start after the pause.
-      launching_runs: dispatch.paused ? launchingRuns() : [],
       channels: options.channels?.() ?? { wecom: null },
       gateway: options.gateway?.() ?? { state: 'off', since: null, error: null },
-      outbox: reachable ? ledger.outbox.counts() : null,
-      restore: reachable ? restoreView() : null,
       backup: options.backup.status(),
-    };
+      ledger,
+      accounts: options.accounts,
+      ...(options.orphans === undefined ? {} : { orphans: options.orphans }),
+    });
   }
 
   function routerTurn({ response, url, params: [messageId] }: Asked): void {
@@ -1312,9 +1274,13 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, ledger.routerTurnTrace(message.project_id, message.id, after));
   }
 
-  function changesOf(messageId: string): unknown {
+  function changesOf(messageId: string, url: URL): unknown {
     ledger.getMessage(messageId);
-    const changes = ledger.listChanges({ messageId });
+    const limit = auditLimit(url.searchParams.get('limit'));
+    if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
+    // A message with more committed changes than one page keeps the most recent ones: the page
+    // reads chronologically either way, but what a long turn did last is what it is read for.
+    const changes = ledger.listChanges({ messageId }, { limit });
     const ids = changes.flatMap(({ action, task_id }) => (action === 'task.create' && task_id ? [task_id] : []));
     const steps = ledger.routerCallSummaries([messageId]).get(messageId);
     return {
@@ -1324,18 +1290,9 @@ export function createHttp(options: HttpOptions) {
     };
   }
 
-  function approvalCards(
-    state: string | null,
-    opts: { projectId?: string | null; leadId?: string | null; limit?: number; newestFirst?: boolean } = {},
-  ) {
-    return ledger.listApprovalCards({
-      ...(state ? { state } : {}),
-      ...(opts.projectId ? { projectId: opts.projectId } : {}),
-      ...(opts.leadId !== undefined ? { leadId: opts.leadId } : {}),
-      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
-      ...(opts.newestFirst !== undefined ? { newestFirst: opts.newestFirst } : {}),
-    }).map(formatApprovalCard);
-  }
+  // The bounded history reads and the decision cards live in one place; the page default, the
+  // ceiling and the cursor shape are declared once in shared/history-page.ts.
+  const historyHttp = createHttpHistoryHandlers({ ledger });
 
   function archivedProjectIds(): Set<string> {
     return new Set(ledger.listProjects().filter(({ archived_at }) => archived_at !== null).map(({ id }) => id));
@@ -1473,11 +1430,11 @@ export function createHttp(options: HttpOptions) {
     const openCards = ledger.listApprovalCards({ state: 'open' }).filter((card) => visible(card.project_id));
     const openCardTaskIds = new Set(openCards.map((card) => card.task_id).filter((id): id is string => id !== null));
     const openProjectCardCount = openCards.filter((card) => card.task_id === null).length;
-    const approvals = approvalCards('open').filter((card) => visible(card.project_id));
+    const approvals = historyHttp.approvalCards('open').filter((card) => visible(card.project_id));
     const waiting = ledger.listTasks({ states: ['waiting_person'] }).filter((task) => visible(task.project_id));
     const parkedWaiting = waiting.filter((task) => !openCardTaskIds.has(task.id));
     const waitingCount = openCardTaskIds.size + openProjectCardCount + parkedWaiting.length;
-    const answeredVisible = approvalCards('answered', { newestFirst: true }).filter((card) => visible(card.project_id));
+    const answeredVisible = historyHttp.approvalCards('answered', { newestFirst: true }).filter((card) => visible(card.project_id));
     const recentDecisions = answeredVisible.slice(0, 8);
     const aiDecisions7d = answeredVisible.filter((card) => {
       const ms = card.decided_at ? Date.parse(card.decided_at) : Number.NaN;
@@ -2510,7 +2467,7 @@ export function createHttp(options: HttpOptions) {
     } = {},
   ) {
     const { id, name, spawn_machines, logins_json, login_mode, paused_at, archived_at, grants_json, router_account, router_tier, category, pinned, sort_order } = row;
-    const identity = (context.identities ?? ledger.projectIdentities())[id] ?? null;
+    const { identity, auto: identity_auto } = effectiveProjectIdentity(id, name, (context.identities ?? ledger.projectIdentities())[id] ?? null);
     const own = context.all === undefined ? ledger.listTasks({ projectId: id }) : context.all.filter((task) => task.project_id === id);
     const attentionCtx = context.attentionCtx ?? buildAttentionContext(own);
     const summarize = workSummaries(own, context.approvals ?? ledger.listApprovalCards(), { isDelegatedReady: attentionCtx.isDelegatedReadyById });
@@ -2532,6 +2489,7 @@ export function createHttp(options: HttpOptions) {
         id,
         name,
         identity,
+        identity_auto,
         category: category ?? null,
         pinned: pinned === 1,
         sort_order: sort_order ?? 0,
@@ -2548,6 +2506,7 @@ export function createHttp(options: HttpOptions) {
       id,
       name,
       identity,
+      identity_auto,
       category: category ?? null,
       pinned: pinned === 1,
       sort_order: sort_order ?? 0,
@@ -2569,6 +2528,9 @@ export function createHttp(options: HttpOptions) {
         account_name: router_account ? (options.logins.get(router_account)?.name ?? null) : null,
         tier: router_tier,
       },
+      // The effective Router, not the stored preference: which login it would run as, on which
+      // tier, in which directory, with how many tools. Read-only.
+      effective_runtime: effectiveRuntimeOf(id, null),
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -2588,6 +2550,19 @@ export function createHttp(options: HttpOptions) {
       unfinished,
     };
   }
+
+  // What a project's Router runs as and where, in one read: the same inheritance chain and
+  // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
+  // be handed. A page reads the answer instead of deciding any of it.
+  const effectiveRuntimeOf = createEffectiveRouterReader({
+    project: (projectId) => ledger.getProject(projectId),
+    lead: (leadId) => ledger.findLead(leadId),
+    login: (id) => options.logins.get(id),
+    globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
+    hostMachineUid: () => ledger.hostMachineUid(),
+    defaultSource: (projectId) => ledger.projectSources(projectId)[0],
+    toolCount: (projectId, leadId) => (options.tools.namesFor ? options.tools.namesFor({ projectId, leadId }).length : options.tools.names.length),
+  });
 
   function projectDispatchOrderOf(projectId: string): ProjectDispatchOrder | null {
     return ledger.projectDispatchOrder?.(projectId) ?? null;
@@ -2629,6 +2604,9 @@ export function createHttp(options: HttpOptions) {
       ...(body.spawn_machines === true ? { spawnMachines: true } : {}),
       ...(body.category !== undefined ? { category: body.category as string | null } : {}),
       ...(body.pinned === true ? { pinned: true } : {}),
+      // A look the page chose at creation is stored as it came; without one the ledger derives a
+      // non-gray identity of its own in the same transaction.
+      ...(body.identity === undefined ? {} : { identity: body.identity }),
     }, { actor: CONSOLE_ACTOR });
     sendJson(response, 201, { project: shownProject(ledger.getProject(id)) });
   }
@@ -2662,7 +2640,7 @@ export function createHttp(options: HttpOptions) {
       : ledger.countMessages({ projectId, leadId });
     const router = session.status();
     const status = router.projects.find((each) => each.project_id === projectId && (each.lead_id ?? null) === leadId);
-    const effectiveAccount = lead?.router_account ?? project.router_account;
+    const effectiveAccount = scopeOwnAccount({ lead, project });
     return {
       project: {
         id: project.id,
@@ -3805,6 +3783,7 @@ export function createHttp(options: HttpOptions) {
     lastActivityByMachine?: ReadonlyMap<string, string | null>;
     unfinishedTasksByMachine?: ReadonlyMap<string, UnfinishedTaskRef[]>;
     retainedByUid?: ReadonlyMap<string, MachineRetainedFact>;
+    supersededByUid?: ReadonlyMap<string, MachineSupersededFact>;
     activeRunsByLogin?: ReadonlyMap<string, number>;
     queued?: ReadonlyMap<string, number>;
     allMachineLogins?: readonly Login[];
@@ -3818,6 +3797,7 @@ export function createHttp(options: HttpOptions) {
       lastActivityByMachine: typeof ledger.nodePools?.lastActivityByMachine === 'function' ? ledger.nodePools.lastActivityByMachine() : undefined,
       unfinishedTasksByMachine: typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined,
       retainedByUid: typeof ledger.retainedMachinesByUid === 'function' ? ledger.retainedMachinesByUid() : undefined,
+      supersededByUid: typeof ledger.supersededMachinesByUid === 'function' ? ledger.supersededMachinesByUid() : undefined,
       activeRunsByLogin: typeof ledger.activeRunsByLogin === 'function' ? ledger.activeRunsByLogin() : undefined,
       queued: queuedByLogin(),
       allMachineLogins: options.logins.machineLogins(),
@@ -4109,6 +4089,9 @@ export function createHttp(options: HttpOptions) {
             batch?.retainedByUid !== undefined
               ? (batch.retainedByUid.get(machine.uid) ?? null)
               : (typeof ledger.machineRetained === 'function' ? ledger.machineRetained(machine.uid) : null),
+            batch?.supersededByUid !== undefined
+              ? (batch.supersededByUid.get(machine.uid) ?? null)
+              : (typeof ledger.machineSuperseded === 'function' ? ledger.machineSuperseded(machine.uid) : null),
           )
           : null,
         executors,
@@ -5231,13 +5214,18 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, bundle);
   }
 
-  async function taskFacts({ response, params: [taskId] }: Asked): Promise<void> {
+  async function taskFacts({ response, params: [taskId], url }: Asked): Promise<void> {
     const task = ledger.getTask(taskId!);
-    const runs = ledger.listRuns(task.id);
+    // Bounded on purpose (service/run-facts.ts reads all of it): a task's audit rows are the one
+    // list here that grows without a ceiling, and a page-sized read of the most recent ones is
+    // what the analysis is for. A task busy enough to pass the ceiling is asked for with ?limit=.
+    const limit = auditLimit(url.searchParams.get('limit'));
+    if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
+    const runs = ledger.listRuns(task.id, { limit });
     const reviewChanges = ledger.reviewsOf(task.id).flatMap((review) =>
       ledger.listChanges({ taskId: review.id }).filter((change) => change.action === 'review.verdict'),
     );
-    const changes = [...ledger.listChanges({ taskId: task.id }), ...reviewChanges];
+    const changes = [...ledger.listChanges({ taskId: task.id }, { limit }), ...reviewChanges];
     const eventsByRun = new Map<string, readonly NormalizedEvent[]>();
     const coverageByRun = new Map<string, { loaded: boolean; firstIndex?: number; reason?: string | null }>();
     if (options.runner) {
@@ -5565,24 +5553,9 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, ledger.reviewInbox((await readJson(request)).ids, CONSOLE_ACTOR, 'console')) },
     { method: 'POST', path: '/api/inbox/undo-review', outside: true, handle: async ({ request, response }) =>
       sendJson(response, 200, ledger.undoInboxReview((await readJson(request)).token, CONSOLE_ACTOR, 'console')) },
-    { method: 'GET', path: '/api/inbox/history', outside: true, handle: ({ response }) =>
-      sendJson(response, 200, { outbox: ledger.outbox.listInboxFailures(true), incidents: ledger.inboxIncidents(false) }) },
+    { method: 'GET', path: '/api/inbox/history', outside: true, handle: ({ response, url }) => historyHttp.inboxHistory(response, url) },
     { method: 'GET', path: '/api/summary', outside: true, handle: ({ response, visitor }) => sendJson(response, 200, summary(visitor)) },
-    {
-      method: 'GET', path: '/api/approvals', outside: true,
-      handle: ({ response, url }) => {
-        const state = url.searchParams.get('state');
-        const projectId = url.searchParams.get('project_id');
-        const rawLead = url.searchParams.get('lead_id');
-        const leadId = rawLead === null ? undefined : (rawLead === 'root' || rawLead === '' ? null : rawLead);
-        const limitRaw = url.searchParams.get('limit');
-        const parsedLimit = limitRaw ? Number(limitRaw) : undefined;
-        const limit = parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : undefined;
-        const order = url.searchParams.get('order');
-        const newestFirst = order === 'desc';
-        sendJson(response, 200, { approvals: approvalCards(state, { projectId, ...(leadId !== undefined ? { leadId } : {}), limit, newestFirst }) });
-      },
-    },
+    { method: 'GET', path: '/api/approvals', outside: true, handle: ({ response, url }) => historyHttp.approvals(response, url) },
     { method: 'POST', path: '/api/interrupt', outside: true, handle: ({ request, response }) => interrupt(request, response) },
     { method: 'GET', path: '/api/messages/unassigned', outside: true, handle: ({ response }) => sendJson(response, 200, { messages: ledger.unassignedMessages() }) },
     { method: 'POST', path: '/api/messages/assign', outside: true, handle: ({ request, response }) => assignMessages(request, response) },
@@ -6475,6 +6448,12 @@ export function createHttp(options: HttpOptions) {
     // An inbound source's entrance: the one route the internet reaches without a login.
     { method: 'POST', path: '/inbound/:id([0-9A-Z]{26})', inbound: true, outside: true, handle: receiveInbound },
     { method: 'GET', path: '/inbound/:id([0-9A-Z]{26})/result/:receipt([0-9A-Z]{26})', inbound: true, outside: true, handle: readInboundReceipt },
+    { method: 'GET', path: '/api/projects/:id', outside: true, handle: ({ response, params }) => {
+      // The one project, in the same shape a save answers with: the identity here is the
+      // effective one, so a page reading a single project never sees a gray it did not choose.
+      const id = accountId(params[0]!);
+      sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
+    } },
     { method: 'PUT', path: '/api/projects/:id', outside: true, handle: ({ request, response, params }) => putProject(request, response, accountId(params[0]!)) },
     { method: 'PUT', path: '/api/wecom/secret', outside: true, handle: ({ request, response }) => setWecomSecret(request, response) },
     { method: 'POST', path: '/api/wecom/reconnect', outside: true, handle: ({ response }) => reconnectWecom(response) },
@@ -6631,15 +6610,21 @@ export function createHttp(options: HttpOptions) {
       method: 'GET', path: '/api/config-proposals', outside: true,
       handle: ({ response, url }) => {
         if (!options.configProposals) {
-          sendJson(response, 200, { proposals: [], agent_auto_apply: false });
+          sendJson(response, 200, { proposals: [], total: 0, agent_auto_apply: false });
           return;
         }
         const statusParam = url.searchParams.get('status');
-        const proposals = options.configProposals.list(
+        const limit = historyLimit(url.searchParams.get('limit'));
+        if (limit === null) throw new InputError('limit 要是不大于 0 的整数');
+        const all = options.configProposals.list(
           statusParam ? { status: statusParam as never } : undefined,
         );
+        // `total` is what the status filter matched, so a page can say how many there are without
+        // reading them all; the list itself is bounded like every other history read here.
         sendJson(response, 200, {
-          proposals,
+          proposals: all.slice(0, limit),
+          total: all.length,
+          has_more: all.length > limit,
           agent_auto_apply: options.settings.get('config.agentAutoApply'),
         });
       },
@@ -6803,7 +6788,7 @@ export function createHttp(options: HttpOptions) {
       sendJson(response, 200, await options.replay.run(await readJson(request)));
     } },
     { method: 'GET', path: '/api/messages/:id/trajectory', outside: true, handle: routerTurn },
-    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ request, response, params }) => sendJson(response, 200, changesOf(params[0]!)) },
+    { method: 'GET', path: '/api/messages/:id/changes', outside: true, handle: ({ response, params, url }) => sendJson(response, 200, changesOf(params[0]!, url)) },
     { method: 'POST', path: '/api/approvals/:id/answer', outside: true, handle: ({ request, response, params }) => answer(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/override', outside: true, handle: ({ request, response, params }) => overrideApproval(request, response, params[0]!) },
     { method: 'POST', path: '/api/approvals/:id/review', outside: true, handle: ({ response, params }) => reviewApproval(response, params[0]!) },

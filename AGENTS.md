@@ -23,6 +23,8 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68 逐版增量，移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
+- **有效负责人与历史读各只有一个出口。** 项目投影与 `get_project` / `get_dispatch_policy` / `list_leads` 回显的有效负责人（登录、档位、工作目录、可见工具数）一律经 `service/router-binding.ts` 推导，编排层不再各自解析继承链或目录规则。有上界的历史读（收件箱历史、问题列表、任务事实、消息变更、配置提案）一律带默认上限与游标，默认值、上限与游标形状只在 `shared/history-page.ts` 声明；项目没设配色时按名字派生的配色只在 `shared/agent-identity.ts` 推导。
+
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - 控制台用 React、TypeScript、Vite、shadcn/ui 与 TanStack Query，离线分发构建产物。分离列表扫描和详情阅读，按生命周期决定可见集合。宽屏正文靠左，表格与代码块可使用整栏。石板灰表面、靛蓝交互色与状态色统一归 tokens.css，共用纯函数归 shared。[控制台设计](docs/design/console.md) · [交付约束](docs/design/maintenance-contracts.md#现场与交付)
 - 控制台「派发」与智能体「线程」共用派发图、泳道时间线与列表。关系以账本父子及复核绑定为准。规则与预约唤醒在「定时」管理。聊天草稿按智能体、分管和话题保留；主聊天、侧问与任务现场各自保管阅读位置。路由和兼容书签见 [控制台设计](docs/design/console.md)。

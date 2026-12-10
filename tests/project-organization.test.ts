@@ -78,7 +78,12 @@ test('ledger persists project identity, validates strictly, audits changes, and 
   const f = fixture(t);
   const p2 = f.ledger.createProject({ name: '算力调度' }, USER);
 
-  assert.equal(f.ledger.projectIdentity(p2), null);
+  // A project that chose no look still gets one of its own, derived from its id and name in the
+  // transaction that creates it (shared/agent-identity.ts): every agent stops being the same gray
+  // square without any stored row being rewritten. Stored, so a page reads it exactly as an edit.
+  const derived = f.ledger.projectIdentity(p2);
+  assert.equal(derived?.kind, 'abbr');
+  assert.notEqual(derived?.color, 'slate', '派生配色不能是未设色默认的灰色');
 
   const saved = f.ledger.setProjectIdentity(p2, { kind: 'icon', value: 'cpu', color: 'indigo' }, USER);
   assert.deepEqual(saved, { kind: 'icon', value: 'cpu', color: 'indigo' });

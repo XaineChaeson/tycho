@@ -17,7 +17,7 @@ import {
   type TierDispatchSlots,
 } from '../shared/dispatch-slots.ts';
 import { parsePoolLoginId } from '../shared/node-pools.ts';
-import { isTierId, type TierId } from '../shared/tiers.ts';
+import { isTierId, tierLabel, type TierId } from '../shared/tiers.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import type { Ctx, Ledger } from './ledger.ts';
 import { inForce, SETTINGS, type SettingKey, type Settings } from './settings.ts';
@@ -174,6 +174,14 @@ function targetKeyOf(change: ConfigProposalChange): string {
   }
 }
 
+// The name the owner reads for a machine: its own name, unless that name is a bare ULID (a
+// client that joined under one), which names nothing — then its note or hostname, the same
+// choice the console's machine label makes. Proposal text must never show a registration id.
+function machineDisplayName(machine: { id: string; host: string; note?: string | null }): string {
+  if (!IS_ULID_RE.test(machine.id)) return machine.id;
+  return machine.note?.trim() || machine.host || machine.id;
+}
+
 function formatSlots(slots: TierDispatchSlots | null | undefined, resolver?: Pick<NameResolver, 'slotKeyLabel'>): string {
   if (!slots) return '沿用全局';
   const label = (key: string) => resolver ? resolver.slotKeyLabel(key) : key;
@@ -279,9 +287,10 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
     const projectsById = new Map((ledger.listProjects?.() ?? []).map((p) => [p.id, p.name]));
     const machinesByKey = new Map<string, string>();
     for (const m of ledger.listMachines?.() ?? []) {
-      machinesByKey.set(m.uid, m.id);
-      machinesByKey.set(m.id, m.id);
-      if (m.nodeId) machinesByKey.set(m.nodeId, m.id);
+      const name = machineDisplayName(m);
+      machinesByKey.set(m.uid, name);
+      machinesByKey.set(m.id, name);
+      if (m.nodeId) machinesByKey.set(m.nodeId, name);
     }
     const poolsById = new Map((ledger.nodePools?.listPools?.() ?? []).map((p) => [p.id, p.name]));
 
@@ -498,7 +507,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
           projectId: callerProjectId,
           projectName: callerProjectId ? ledger.getProject(callerProjectId).name : null,
           before: { slots: current },
-          summary: `调整全局「${raw.tier}」档位派发槽位`,
+          summary: `调整全局「${tierLabel(raw.tier)}」档位派发槽位`,
           beforeText: formatSlots(current, resolver),
           afterText: formatSlots(normalized, resolver),
         };
@@ -520,7 +529,7 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
           projectId,
           projectName: project.name,
           before: { slots: current },
-          summary: `调整项目「${project.name}」的「${raw.tier}」档位槽位`,
+          summary: `调整项目「${project.name}」的「${tierLabel(raw.tier)}」档位槽位`,
           beforeText: formatSlots(current, resolver),
           afterText: formatSlots(normalized, resolver),
         };
@@ -543,8 +552,8 @@ export function createConfigProposals(options: ConfigProposalsOptions) {
         const display = (list: string[]) => [...list, ...(gone ? [`已注销 ${gone} 台`] : [])].join('、') || '不限常驻机器';
         return {
           change: { ...raw, machine_uid: machine.uid }, scope: 'project', projectId: project.id, projectName: project.name,
-          before: { machines: before }, summary: `${adding ? '加入' : '移出'}项目「${project.name}」的机器「${machine.id}」`,
-          beforeText: display(names), afterText: display(adding ? [...names, machine.id] : names.filter(name => name !== machine.id)),
+          before: { machines: before }, summary: `${adding ? '加入' : '移出'}项目「${project.name}」的机器「${machineDisplayName(machine)}」`,
+          beforeText: display(names), afterText: display(adding ? [...names, machineDisplayName(machine)] : names.filter(name => name !== machine.id)),
         };
       }
       case 'project_router': {

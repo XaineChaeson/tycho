@@ -17,6 +17,12 @@ The project determines which machines and logins are eligible. A managed login m
 
 Tasks default to standard. Use light for routine work. Each tier has P1, P2 and disabled slots. The host considers P2 when no P1 login is available. Inspect the run’s frozen dispatch input for the tier and login selected at that time.
 
+<span id="step-router"></span>
+
+## What the Router runs on
+
+A project or domain lead that names no Router inherits the global setting; without one, the executor's own default applies. Which login, tier, directory and tool count the Router would run with is one derivation from the settings, the machine and the project's code source. The console and `get_project`, `get_dispatch_policy` and `list_leads` read that same derivation instead of each deciding for itself. A default source that is a folder on this host runs there; a repository source, a folder on another machine, or no source at all runs in an empty directory, and the answer says which of the three it was. Reading these fields starts nothing.
+
 <span id="step-cooldown"></span>
 
 ## Quota cooldown

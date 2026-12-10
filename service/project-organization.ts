@@ -6,6 +6,7 @@ import {
   MAX_SIDEBAR_GROUPS,
   PROJECT_IDENTITIES_SETTING_KEY,
   PROJECT_SIDEBAR_GROUPS_SETTING_KEY,
+  effectiveProjectIdentity,
   normalizeSidebarGroupsConfig,
   validateAgentIdentity,
   type AgentIdentity,
@@ -53,6 +54,19 @@ export function parseAgentIdentity(raw: unknown): AgentIdentity | null {
   const checked = validateAgentIdentity(raw);
   if (!checked.ok) throw new InputError(IDENTITY_ERROR_TEXT[checked.code]);
   return checked.value;
+}
+
+// Every project's look in one read, in the order they are listed: the identity a page draws and
+// whether the service derived it because nothing was stored (shared/agent-identity.ts). One
+// projection for both the project list and the state poll, so a page cannot be told two things.
+export function projectIdentityViews(
+  projects: readonly { id: string; name: string }[],
+  stored: Readonly<Record<string, AgentIdentity>>,
+): { id: string; name: string; identity: AgentIdentity; identity_auto: boolean }[] {
+  return projects.map(({ id, name }) => {
+    const { identity, auto } = effectiveProjectIdentity(id, name, stored[id] ?? null);
+    return { id, name, identity, identity_auto: auto };
+  });
 }
 
 export function createProjectOrganization(

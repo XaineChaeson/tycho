@@ -54,6 +54,7 @@ import { basePromptForScope, routerPromptForLocale } from './router-prompt.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
 import type { CrossProjectTurn, Tools } from './tools.ts';
+import { resolveRouterCwd } from './router-binding.ts';
 import {
   isRasterImageMime,
   matchesRasterImageMagic,
@@ -869,15 +870,12 @@ export function createSessionHost(options: SessionHostOptions) {
   }
   // The project's default source, when it is a folder on this machine: the one place a
   // project's code is read where it already is. A repository source, a folder on another
-  // machine, or no source at all reads nothing. `hostMachine` names this host's registration
-  // row, so the comparison is against that machine's registration id — the same id a folder
-  // source is stored with — never against the row's name.
+  // machine, or no source at all reads nothing. The decision itself — including which machine
+  // is compared — lives in service/router-binding.ts, so it is written once; `hostMachine`
+  // names this host's registration row, and the comparison is against that machine's
+  // registration id (the same id a folder source is stored with), never against the row's name.
   function routerSourceDir(projectId: string): string | null {
-    const source = ledger.projectSources(projectId)[0];
-    if (source?.kind !== 'folder') return null;
-    const hostId = ledger.hostMachine();
-    const here = hostId == null ? undefined : ledger.getMachine(hostId);
-    return here !== undefined && source.machine_uid === here.uid ? source.path : null;
+    return resolveRouterCwd({ defaultSource: ledger.projectSources(projectId)[0], hostMachineUid: ledger.hostMachineUid() }).path;
   }
   // The CLI keeps a conversation under the directory it ran in. A context from before the Router
   // had one of its own holds neither, and is left to the CLI: a resume it refuses is put back.

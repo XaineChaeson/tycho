@@ -160,7 +160,7 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
       return db.all<OutboxRow>(`SELECT * FROM outbox WHERE state = 'given_up' ORDER BY rowid DESC`);
     },
 
-    listInboxFailures(resolved: boolean) {
+    listInboxFailures(resolved: boolean, opts: { limit?: number; cursor?: string } = {}) {
       // Explicit retry clears failure fields. Its audit still identifies the row after a successful send.
       const condition = resolved
         ? `o.state = 'sent' AND (o.first_failed_at IS NOT NULL OR o.error = '主人已确认收到' OR o.id IN (
@@ -168,11 +168,22 @@ export function createOutbox(db: Db, degraded: Degraded, hooks: OutboxHooks = {}
             WHERE action IN ('outbox.retry', 'outbox.force_resend')
           ))`
         : "o.state = 'given_up'";
+      const params: (string | number)[] = [];
+      // Resolved to the ordering key once: the rowid is what `ORDER BY o.rowid DESC` pages along.
+      if (opts.cursor !== undefined) {
+        const found = db.get<{ rid: number }>('SELECT rowid AS rid FROM outbox WHERE id = ?', opts.cursor);
+        if (!found) throw new InputError('历史游标已失效，请重新从第一页读');
+        params.push(found.rid);
+      }
+      const cursorClause = opts.cursor === undefined ? '' : ' AND o.rowid < ?';
+      const cap = opts.limit !== undefined && Number.isInteger(opts.limit) && opts.limit > 0 ? ' LIMIT ?' : '';
+      if (cap) params.push(opts.limit!);
       return db.all<OutboxRow & { channel_disabled: 0 | 1; task_state: string | null; task_title: string | null; project_id: string | null }>(
         `SELECT o.*, t.title AS task_title, t.state AS task_state, o.error IS '通道未启用' AS channel_disabled,
                 COALESCE(t.project_id, json_extract(CASE WHEN json_valid(o.payload_json) THEN o.payload_json END, '$.project_id')) AS project_id
          FROM outbox o LEFT JOIN task t ON t.id = json_extract(CASE WHEN json_valid(o.payload_json) THEN o.payload_json END, '$.task_id')
-         WHERE ${condition} ORDER BY o.rowid DESC`,
+         WHERE ${condition}${cursorClause} ORDER BY o.rowid DESC${cap}`,
+        ...params,
       );
     },
 
