@@ -576,7 +576,7 @@
 @media (max-width: 640px) {
   [data-slot="v1-main"]:has([data-slot="v1-chat-page"], [data-slot="v1-settings-runtime"], [data-slot="v1-compute-pools"])
     :is(button, summary, select, a.inline-flex, a.truncate) {
-    min-inline-size: 40px;
-    min-block-size: 40px;
+    min-inline-size: 44px;
+    min-block-size: 44px;
   }
 }

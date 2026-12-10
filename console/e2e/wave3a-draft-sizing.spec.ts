@@ -15,6 +15,7 @@ async function checkDraft(box: Locator, send: Locator, viewportHeight: number) {
   await expect(box).toBeEditable();
   await box.fill('甲');
   const height = () => box.evaluate(node => node.getBoundingClientRect().height);
+  await expect.poll(height).toBeGreaterThan(0);
   const compact = await height();
   expect(compact).toBeLessThanOrEqual(36);
   await box.press('Shift+Enter');
@@ -44,7 +45,7 @@ async function checkDraft(box: Locator, send: Locator, viewportHeight: number) {
   expect(layout.remaining).toBeLessThanOrEqual(Math.ceil(layout.belowCaret));
   await send.click();
   await expect(box).toHaveValue('');
-  expect(await height()).toBe(compact);
+  await expect.poll(height).toBe(compact);
 }
 
 test('chat and follow-up drafts grow to the viewport cap, keep the caret visible and collapse after sending', async ({ playwright }) => {

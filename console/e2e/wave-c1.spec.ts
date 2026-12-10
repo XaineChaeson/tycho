@@ -45,7 +45,7 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await expect(direct).toContainText('L0');
     await expect(page.getByText('L2 · 高风险').first()).toBeVisible();
     await direct.getByRole('button',{name:'一键回滚'}).hover();
-    await shot(page,'chat-expanded-diff');
+    if (screenshots) await direct.screenshot({path:join(screenshots, 'chat-expanded-diff.png'), animations:'disabled'});
     await direct.getByRole('button',{name:'一键回滚'}).click();
     await expect(page.locator('[data-state="reverted"]').first()).toBeVisible();
 

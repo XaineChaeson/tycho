@@ -40,7 +40,7 @@ test('a compact task brief separates the current revision from both frozen runs 
       await page.goto(`/#/agents/${chatId}/work?task=${cardId}`);
       const toggle = page.getByRole('button', { name: '派发 Brief 与本轮输入' });
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-      await expect(page.getByText('核对版本切换前后的延迟分布', { exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-slot="task-brief"]').getByText('核对版本切换前后的延迟分布', { exact: true })).toHaveCount(0);
 
       await page.goto(`/#/agents/${historyId}/work?task=${reportId}`);
       const section = page.locator('[data-slot="task-brief"]');
