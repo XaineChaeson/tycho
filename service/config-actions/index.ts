@@ -8,7 +8,9 @@ import { ConfigConflict } from '../errors.ts';
 import type { Ctx, Ledger } from '../ledger.ts';
 import type { Settings } from '../settings.ts';
 import type { Schema } from '../tool-schema.ts';
-import { AGENT_TUNABLE_SETTINGS, createLegacy6Actions, type AgentTunableSettingKey } from './legacy6.ts';
+import { createHostOpsActions } from './host-ops.ts';
+import { createLegacy6Actions } from './legacy6.ts';
+import { AGENT_TUNABLE_SETTINGS, createSettingsActions, type AgentTunableSettingKey } from './settings.ts';
 
 export { AGENT_TUNABLE_SETTINGS, type AgentTunableSettingKey };
 
@@ -28,6 +30,7 @@ export type ConfigRegistryLedger = Pick<
   'getProject' | 'dispatchSlots' | 'setTierDispatchSlots' | 'projectDispatchSlots' | 'setProjectDispatchSlots'
   | 'setProjectRouter' | 'setLoginMaxRuns' | 'noteAction' | 'dispatchConfigVersion' | 'transaction'
   | 'getMachine' | 'projectMachines' | 'setProjectMachines'
+  | 'setPause' | 'dispatchConditions' | 'getRestore' | 'confirmRestore'
 > & Partial<Pick<
   Ledger,
   'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
@@ -42,13 +45,43 @@ export interface ConfigNameResolver {
   readonly hasLogin: (key: string) => boolean;
 }
 
+export interface HostUpdateSnapshot {
+  readonly current_version: string;
+  readonly current_ledger?: number;
+  readonly latest: { readonly version: string } | null;
+  readonly last_checked_at?: string | null;
+  readonly upgrading?: boolean;
+}
+
+// The existing host executors, handed in by `service/main.ts`: config actions forward to these
+// instead of re-implementing pause, backup, release, update, replay or theme/locale storage.
+export interface HostUpdateService {
+  readonly status?: () => HostUpdateSnapshot;
+  readonly checkNow?: () => Promise<unknown>;
+  readonly applyUpdate?: (input: { version?: string; allowLedgerMigration?: boolean; actor: string }) => Promise<unknown>;
+}
+
+type Lazy<T> = T | (() => T);
+
+export interface HostOpsServices {
+  readonly dataDir?: string;
+  readonly backup?: Lazy<{ trigger: () => Promise<unknown> | unknown }>;
+  readonly routerRestart?: () => Promise<unknown> | unknown;
+  readonly releaseLaunch?: (runId: string, chosen: { name: string; sha256: string; bytes: number }, ctx: Ctx) => { started: boolean; version: string } | Promise<unknown>;
+  readonly hostUpdate?: Lazy<HostUpdateService>;
+  readonly replay?: Lazy<{ run: (input: unknown) => Promise<unknown> }>;
+  readonly updateTargetLedger?: () => number | null;
+  readonly log?: (line: string) => void;
+}
+
 export interface ConfigActionContext {
   readonly ledger: ConfigRegistryLedger;
-  readonly settings: Pick<Settings, 'get' | 'set'>;
+  readonly settings: Pick<Settings, 'get' | 'set' | 'reset' | 'list'>;
   readonly logins: Pick<LoginStore, 'get' | 'list'>;
   readonly connected: (machineId: string) => boolean;
   readonly onRouterChanged?: () => void;
   readonly resolver: ConfigNameResolver;
+  readonly ops?: HostOpsServices;
 }
 
 export interface NormalizedActionOutcome<TParams = Record<string, unknown>> {
@@ -62,6 +95,10 @@ export interface NormalizedActionOutcome<TParams = Record<string, unknown>> {
   readonly beforeText: string;
   readonly afterText: string;
   readonly requiresRestart?: boolean;
+  // A per-key/per-target policy override; the registry falls back to the spec's static values.
+  readonly riskLevel?: ConfigRiskLevel;
+  readonly delivery?: ConfigDeliveryMode;
+  readonly allowAgentAutoApply?: boolean;
 }
 
 export interface ConfigActionSpec<TParams = Record<string, unknown>> {
@@ -143,5 +180,5 @@ export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: P
 }
 
 export function createConfigActions(): readonly ConfigActionSpec<any>[] {
-  return [...createLegacy6Actions()];
+  return [...createSettingsActions(), ...createLegacy6Actions(), ...createHostOpsActions()];
 }

@@ -93,8 +93,8 @@ function setup(t: { after: (fn: () => void) => void }) {
 test('configProposals enforces strict security allowlist and project isolation', (t) => {
   const s = setup(t);
 
-  // Forbidden security-redline settings are rejected outright
-  for (const key of ['http.port', 'http.host', 'wecom.botId', 'router.cli', 'config.agentAutoApply', 'backup.dir']) {
+  // The 17 security-boundary keys fail closed and point at the security card.
+  for (const key of ['router.cli', 'config.agentAutoApply', 'gateway.ssh', 'login.sessionDays']) {
     assert.throws(
       () => s.proposals.propose({
         projectId: s.projectA,
@@ -102,9 +102,22 @@ test('configProposals enforces strict security allowlist and project isolation',
         reason: 'try forbidden',
         change: { kind: 'global_setting', key: key as never, value: '123' },
       }),
-      /安全护栏拒绝/,
+      /安全护栏拒绝.*request_action_card/,
       `should forbid ${key}`,
     );
+  }
+
+  // L2 non-secret keys may be proposed, but always as an owner-approved diff (never auto).
+  for (const key of ['http.port', 'wecom.botId', 'backup.dir']) {
+    const proposed = s.proposals.propose({
+      projectId: s.projectA,
+      actor: 'router:alpha',
+      reason: 'needs owner approval',
+      change: { kind: 'global_setting', key: key as never, value: '123' },
+    });
+    assert.equal(proposed.proposal.status, 'pending', `L2 ${key} waits for the owner`);
+    assert.equal(proposed.proposal.risk_level, 'L2', `L2 ${key} keeps its risk tier`);
+    assert.equal(proposed.auto_applied, false, `L2 ${key} never auto-applies`);
   }
 
   // Cross-project mutation is blocked

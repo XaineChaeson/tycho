@@ -96,6 +96,8 @@ test('live repository passes require-config-route-registration with 0 violations
     actions: {
       'index.ts': readFileSync(join(ROOT, 'service/config-actions/index.ts'), 'utf8'),
       'legacy6.ts': readFileSync(join(ROOT, 'service/config-actions/legacy6.ts'), 'utf8'),
+      'settings.ts': readFileSync(join(ROOT, 'service/config-actions/settings.ts'), 'utf8'),
+      'host-ops.ts': readFileSync(join(ROOT, 'service/config-actions/host-ops.ts'), 'utf8'),
     },
   });
   assert.deepEqual(hits, []);

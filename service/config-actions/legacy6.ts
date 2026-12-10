@@ -5,17 +5,8 @@ import { LEGACY6_KIND_TO_ACTION_ID } from '../../shared/config-parity.ts';
 import { normalizeTierSlots, type TierDispatchSlots } from '../../shared/dispatch-slots.ts';
 import { isTierId, TIER_IDS, type TierId } from '../../shared/tiers.ts';
 import { ConfigConflict, InputError } from '../errors.ts';
-import { inForce, SETTINGS, type SettingKey } from '../settings.ts';
 import { described, object, STRING, type Schema } from '../tool-schema.ts';
 import type { ConfigActionContext, ConfigActionSpec, ConfigNameResolver, ConfigRegistryLedger } from './index.ts';
-
-export const AGENT_TUNABLE_SETTINGS = [
-  'quota.warnPercent', 'dispatch.maxRunsPerMachine', 'run.timeoutMs', 'run.modelIdleTimeoutMs',
-  'quota.restMs', 'quota.maxRestMs', 'wiki.patrolIntervalMs', 'host.updateCheckIntervalMs',
-  'push.daily', 'push.dailyAt',
-] as const;
-export type AgentTunableSettingKey = (typeof AGENT_TUNABLE_SETTINGS)[number];
-const AGENT_TUNABLE_SET: ReadonlySet<string> = new Set(AGENT_TUNABLE_SETTINGS);
 
 const HAS_ULID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 const IS_ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -25,8 +16,6 @@ class StaleRevertConflict extends ConfigConflict {
   constructor() { super(); this.message = STALE_REVERT_ERROR; }
 }
 
-const readSettingValue = (ctx: ConfigActionContext, key: AgentTunableSettingKey): number | string | boolean =>
-  (typeof ctx.ledger.getTunables === 'function' ? (inForce(ctx.ledger.getTunables(), key) as number | string | boolean) : ctx.settings.get(key));
 const tryProject = (ledger: ConfigRegistryLedger, id: string) => { try { return ledger.getProject(id); } catch { return undefined; } };
 
 function formatSlots(slots: TierDispatchSlots | null | undefined, resolver?: Pick<ConfigNameResolver, 'slotKeyLabel'>): string {
@@ -58,23 +47,6 @@ function projectRouterText(account: string | null | undefined, tier: TierId | nu
     : resolver.resolveText(storedText, '已删除账号');
 }
 
-function formatSettingScalar(key: SettingKey, value: unknown): string {
-  const def = SETTINGS[key];
-  if (def.type === 'boolean') return value ? '开启' : '关闭';
-  if (def.type === 'duration' && typeof value === 'number') {
-    if (value === 0) return '关闭 (0)';
-    if (def.unit === 'hours') return `${+(value / 3_600_000).toFixed(2)} 小时`;
-    if (def.unit === 'minutes') return `${+(value / 60_000).toFixed(2)} 分钟`;
-    return `${+(value / 1_000).toFixed(2)} 秒`;
-  }
-  if (key === 'quota.warnPercent') {
-    const reserve = Math.max(0, Math.min(100, Math.round(100 - Number(value))));
-    return reserve === 0 ? '0% · 关闭' : `剩 ≤ ${reserve}%`;
-  }
-  if (key === 'dispatch.maxRunsPerMachine') return Number(value) === 0 ? '不限' : `${String(value)} 并行/机`;
-  return String(value);
-}
-
 const SLOTS_SCHEMA: Schema = {
   type: 'object',
   properties: { p1: { type: 'array', items: STRING }, p2: { type: 'array', items: STRING }, off: { type: 'array', items: STRING } },
@@ -85,52 +57,6 @@ const SLOTS_SCHEMA: Schema = {
 const TIER_SCHEMA: Schema = { type: 'string', enum: [...TIER_IDS], description: '算力档位（light / standard）' };
 
 export function createLegacy6Actions(): readonly ConfigActionSpec<any>[] {
-  const settingsUpdate: ConfigActionSpec<{ key: AgentTunableSettingKey; value: number | string | boolean }> = {
-    actionId: LEGACY6_KIND_TO_ACTION_ID.global_setting, legacyKind: 'global_setting', domain: 'settings',
-    riskLevel: 'L1', delivery: 'approve_diff', scope: 'global', rollbackMode: 'snapshot', allowAgentAutoApply: true,
-    title: '调整全局运行参数', summary: '修改白名单内的安全运行参数（额度阈值、超时、单机并发、巡检与日报）', ulidFallback: '已移除对象',
-    inputSchema: object({
-      key: described(`白名单内设置键名（允许项：${AGENT_TUNABLE_SETTINGS.join(', ')}）`),
-      value: { type: 'string', anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }], description: '目标值' },
-    }, ['key', 'value']),
-    targetKey: (p) => `global_setting:${p.key}`,
-    readCurrent: (ctx) => Object.fromEntries(AGENT_TUNABLE_SETTINGS.map((k) => [k, readSettingValue(ctx, k)])),
-    readState: (p, ctx) => { const value = readSettingValue(ctx, p.key); return { ok: true, version: JSON.stringify(value), before: { value } }; },
-    normalize(raw, callerProjectId, ctx) {
-      const keyStr = String(raw.key ?? '');
-      if (!AGENT_TUNABLE_SET.has(keyStr)) {
-        throw new InputError(`安全护栏拒绝：设置项 ${keyStr} 不在 Agent 可调优白名单内（允许项：${AGENT_TUNABLE_SETTINGS.join(', ')}）`);
-      }
-      const key = keyStr as AgentTunableSettingKey;
-      const def = SETTINGS[key];
-      let coerced = raw.value as number | string | boolean;
-      if (typeof raw.value === 'string') {
-        const trimmed = raw.value.trim();
-        if (def.type === 'boolean') {
-          if (trimmed === 'true') coerced = true;
-          else if (trimmed === 'false') coerced = false;
-          else throw new InputError(`${def.title} 需要传 true 或 false`);
-        } else if (def.type === 'integer' || def.type === 'duration') {
-          const num = Number(trimmed);
-          if (!Number.isFinite(num)) throw new InputError(`${def.title} 需要传有效数字`);
-          coerced = num;
-        }
-      }
-      const current = readSettingValue(ctx, key);
-      const beforeText = formatSettingScalar(key, current);
-      const afterText = formatSettingScalar(key, coerced);
-      return {
-        params: { key, value: coerced }, scope: 'global', projectId: callerProjectId,
-        projectName: callerProjectId ? ctx.ledger.getProject(callerProjectId).name : null,
-        before: { value: current },
-        diff: [{ field: key, label: def.title, before: current, after: coerced, before_text: beforeText, after_text: afterText }],
-        summary: `调整全局参数「${def.title}」`, beforeText, afterText, requiresRestart: Boolean('restart' in def && def.restart),
-      };
-    },
-    apply: (p, ctx, actorCtx) => ctx.settings.set(p.key, p.value as never, actorCtx),
-    revert: (p, before, ctx, actorCtx) => ctx.settings.set(p.key, (before as { value: never }).value, actorCtx),
-  };
-
   const globalSlots: ConfigActionSpec<{ tier: TierId; slots: TierDispatchSlots }> = {
     actionId: LEGACY6_KIND_TO_ACTION_ID.global_dispatch_slots, legacyKind: 'global_dispatch_slots', domain: 'dispatch',
     riskLevel: 'L1', delivery: 'approve_diff', scope: 'global', rollbackMode: 'snapshot', allowAgentAutoApply: true,
@@ -364,5 +290,5 @@ export function createLegacy6Actions(): readonly ConfigActionSpec<any>[] {
     revert: (p, before, ctx, actorCtx) => ctx.ledger.setLoginMaxRuns(p.login_id, ((before as { max_runs?: number | null }).max_runs) ?? null, actorCtx),
   };
 
-  return [settingsUpdate, globalSlots, projectSlots, projectRouter, projectMachines, loginMaxRuns];
+  return [globalSlots, projectSlots, projectRouter, projectMachines, loginMaxRuns];
 }

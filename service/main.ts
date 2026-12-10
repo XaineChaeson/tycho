@@ -849,8 +849,8 @@ export async function startService(options: ServiceOptions) {
     const configProposals = createConfigProposals({
       ledger, settings, logins,
       connected: nodes.connected,
-      onChanged: () => publishConfigChange?.(),
-      onRouterChanged: () => kickRouterAfterProposal?.(),
+      onChanged: () => publishConfigChange?.(), onRouterChanged: () => kickRouterAfterProposal?.(),
+      ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log },
     });
     const actionCards = createActionCards({
       ledger,

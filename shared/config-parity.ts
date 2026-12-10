@@ -76,7 +76,7 @@ export const ACTION_CARD_STATUSES = [
 export type ActionCardStatus = (typeof ACTION_CARD_STATUSES)[number];
 
 export const LEGACY6_KIND_TO_ACTION_ID = {
-  global_setting: 'settings.update_tunable',
+  global_setting: 'setting.update',
   global_dispatch_slots: 'dispatch.set_global_slots',
   project_dispatch_slots: 'dispatch.set_project_slots',
   project_router: 'project.set_router',
@@ -87,7 +87,7 @@ export type Legacy6Kind = keyof typeof LEGACY6_KIND_TO_ACTION_ID;
 export type Legacy6ActionId = (typeof LEGACY6_KIND_TO_ACTION_ID)[Legacy6Kind];
 
 export const ACTION_ID_TO_LEGACY6_KIND: Readonly<Record<Legacy6ActionId, Legacy6Kind>> = {
-  'settings.update_tunable': 'global_setting',
+  'setting.update': 'global_setting',
   'dispatch.set_global_slots': 'global_dispatch_slots',
   'dispatch.set_project_slots': 'project_dispatch_slots',
   'project.set_router': 'project_router',

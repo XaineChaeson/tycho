@@ -19,8 +19,23 @@ export type ConfigRouteManifestEntry =
   | { readonly kind: 'exempt'; readonly reason: string };
 
 export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestEntry>> = {
-  // ---- Migrated into `service/config-registry.ts` (Wave A: legacy6) ----
-  'PUT /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['settings.update_tunable'], actionCardKind: 'security_setting_change', note: 'Safe tunables via registry; security-redline keys via security_setting_change card' },
+  // ---- Migrated into `service/config-registry.ts` (Wave A legacy6 + Wave B1 settings/appearance/host ops) ----
+  'PUT /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['setting.update'], actionCardKind: 'security_setting_change', note: 'All 167 settings through one policy-routed action; 17 security keys redirect to security_setting_change' },
+  'DELETE /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['setting.update'], actionCardKind: 'security_setting_change', note: 'reset: true restores the default; the same 17 security keys redirect to the card' },
+  // ---- Wave B1: appearance directory packs (L0 direct, snapshot rollback) ----
+  'POST /api/themes': { kind: 'registered', actionIds: ['ui.theme.save'] },
+  'DELETE /api/themes/:id': { kind: 'registered', actionIds: ['ui.theme.delete'] },
+  'POST /api/locales': { kind: 'registered', actionIds: ['ui.locale_pack.save'] },
+  'DELETE /api/locales/:id': { kind: 'registered', actionIds: ['ui.locale_pack.delete'] },
+  // ---- Wave B1: host operations (forward to the existing console executors) ----
+  'POST /api/pause': { kind: 'registered', actionIds: ['host.pause.set'] },
+  'POST /api/restore/confirm': { kind: 'registered', actionIds: ['host.restore.confirm'] },
+  'POST /api/backup': { kind: 'registered', actionIds: ['host.backup.trigger'] },
+  'POST /api/router/restart': { kind: 'registered', actionIds: ['host.router.restart'] },
+  'POST /api/releases/:run/launch': { kind: 'registered', actionIds: ['host.release.launch'] },
+  'POST /api/host/update/check': { kind: 'registered', actionIds: ['host.update.check'] },
+  'POST /api/host/update/apply': { kind: 'registered', actionIds: ['host.update.apply'] },
+  'POST /api/replay/run': { kind: 'registered', actionIds: ['host.replay.run'] },
   'PUT /api/dispatch/slots': { kind: 'registered', actionIds: ['dispatch.set_global_slots'] },
   'PUT /api/projects/:id': { kind: 'registered', actionIds: ['dispatch.set_project_slots', 'project.set_router', 'project.machines'], note: 'Remaining project metadata/source fields migrate in Wave B1' },
   'PUT /api/logins/:id/max-runs': { kind: 'registered', actionIds: ['account.set_login_max_runs'] },
@@ -67,7 +82,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'DELETE /api/inbound/:id': { kind: 'action_card', cardKind: 'destructive_delete' },
 
   // ---- Scheduled for Wave B1/B2/B3 registry migration ----
-  'DELETE /api/settings/:key([\\w.]+)': { kind: 'pending_wave_b', wave: 'B1', plannedActionId: 'settings.reset_tunable', actionCardKind: 'security_setting_change' },
   'POST /api/projects': { kind: 'pending_wave_b', wave: 'B1', plannedActionId: 'project.create' },
   'POST /api/projects/reorder': { kind: 'pending_wave_b', wave: 'B1', plannedActionId: 'project.reorder' },
   'POST /api/projects/categories/rename': { kind: 'pending_wave_b', wave: 'B1', plannedActionId: 'project.rename_category' },
@@ -101,10 +115,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/account-lines/models': { kind: 'pending_wave_b', wave: 'B2', plannedActionId: 'account.refresh_line_models' },
   'POST /api/quota/refresh': { kind: 'pending_wave_b', wave: 'B2', plannedActionId: 'account.refresh_quota' },
 
-  'POST /api/themes': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'appearance.save_theme' },
-  'DELETE /api/themes/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'appearance.delete_theme' },
-  'POST /api/locales': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'appearance.save_locale' },
-  'DELETE /api/locales/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'appearance.delete_locale' },
   'PUT /api/skills/registry/:slug': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'knowledge.update_skill_binding' },
   'POST /api/skill-sources': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'knowledge.create_skill_source' },
   'POST /api/skill-sources/sync-all': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'knowledge.sync_all_skill_sources' },
@@ -126,12 +136,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/inbound/:id/enabled': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'trigger.set_inbound_enabled' },
   'POST /api/wecom/reconnect': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'integrations.reconnect_wecom' },
   'POST /api/github/check': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'integrations.check_github' },
-  'POST /api/router/restart': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'security.restart_router' },
-  'POST /api/host/update/check': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'security.check_host_update' },
-  'POST /api/host/update/apply': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'security.apply_host_update' },
-  'POST /api/pause': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'security.set_global_pause' },
-  'POST /api/backup': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'security.trigger_backup' },
-
   // ---- Dedicated first-class MCP tools (verified against `TOOL_DECLARATIONS`) ----
   'POST /api/machines/:id/retire': { kind: 'dedicated_mcp', tools: ['retire_pool_node'] },
   'POST /api/machines/:id/destroyed': { kind: 'dedicated_mcp', tools: ['confirm_machine_destroyed'] },
@@ -145,7 +149,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/projects/:id/triggers': { kind: 'dedicated_mcp', tools: ['create_trigger'] },
   'PUT /api/triggers/:id': { kind: 'dedicated_mcp', tools: ['update_trigger'] },
   'POST /api/triggers/:id/enabled': { kind: 'dedicated_mcp', tools: ['set_trigger_enabled'] },
-  'POST /api/releases/:run/launch': { kind: 'dedicated_mcp', tools: ['release_task'] },
   'POST /api/tasks/:id/thread': { kind: 'dedicated_mcp', tools: ['conclude_thread', 'update_task'] },
   'POST /api/tasks/:id/:action(resume|abandon|accept|rework|continue|interrupt|inputs|review|hold|integrate)': {
     kind: 'dedicated_mcp',
@@ -160,7 +163,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/messages/assign': { kind: 'exempt', reason: 'Owner unassigned inbox message routing' },
   'POST /api/inbox/review': { kind: 'exempt', reason: 'Owner inbox read/triage acknowledgement' },
   'POST /api/inbox/undo-review': { kind: 'exempt', reason: 'Owner inbox triage undo' },
-  'POST /api/restore/confirm': { kind: 'exempt', reason: 'Owner post-restore inventory gate confirmation' },
   'POST /api/projects/:id/leads/:leadId/retry': { kind: 'exempt', reason: 'Owner manual runtime turn retry' },
   'POST /api/projects/:id/messages/:messageId/retry': { kind: 'exempt', reason: 'Owner manual unverified message retry' },
   'POST /api/projects/:id/leads/:leadId/revoke-merge': { kind: 'exempt', reason: 'Owner unilateral revocation of lead merge grant' },
@@ -178,7 +180,6 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/outbox/confirm-all': { kind: 'exempt', reason: 'Owner batch outbox acknowledgement' },
   'POST /api/outbox/:id/confirm': { kind: 'exempt', reason: 'Owner outbox failure acknowledgement' },
   'POST /api/outbox/:id/force-resend': { kind: 'exempt', reason: 'Owner outbox force resend' },
-  'POST /api/replay/run': { kind: 'exempt', reason: 'Owner offline replay evaluation runner' },
   'POST /api/approvals/:id/override': { kind: 'exempt', reason: 'Owner override of AI-handled approval' },
   'POST /api/approvals/:id/review': { kind: 'exempt', reason: 'Owner review acknowledgement of AI-handled approval' },
   'POST /api/approvals/:id/close': { kind: 'exempt', reason: 'Owner manual closure of open approval card' },
