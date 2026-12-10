@@ -16,11 +16,12 @@ import { WIKI_COMMIT_DDL, migrateTo66Ledger } from './migrate-v66.ts';
 import { V67_APPROVAL_COLUMNS_DDL, V67_MACHINE_COLUMNS_DDL, V67_NEW_TABLES, V67_PROJECT_COLUMNS_DDL, V67_PROJECT_LEAD_COLUMNS_DDL, V67_PUSH_COLUMNS_DDL, V67_TABLES_AND_INDEXES_DDL, applyV67Migration } from './migrate-v67.ts';
 import { V68_NEW_TABLES, V68_NODE_POOL_COLUMNS_DDL, V68_TABLES_AND_INDEXES_DDL, applyV68Migration } from './migrate-compute-pool.ts';
 import { V69_NEW_TABLES, V69_TABLES_AND_INDEXES_DDL, applyV69Migration } from './migrate-v69.ts';
+import { V70_PROJECT_COLUMNS_DDL, applyV70Migration } from './migrate-v70.ts';
 import { RUN_VIEW_INDEXES, runMetaOfSnapshotJson } from './run-meta.ts';
 import { bindProjectHomeGuard } from './project-home-guard.ts';
 import { PROJECT_HOME_KEY_PREFIX, type ProjectHome, type ProjectOwnership } from './project-home.ts';
 
-export const SCHEMA_VERSION = 69;
+export const SCHEMA_VERSION = 70;
 // 69 adds v1.4.0 Wave A `config_proposal` & `action_card` indexed STRICT tables, backfilling
 // legacy `setting.config_proposals_v1` losslessly in the same transaction and deleting the old key.
 // 68 adds Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation` with the
@@ -259,7 +260,7 @@ CREATE TABLE IF NOT EXISTS project (
   pinned INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   router_tier TEXT CHECK (router_tier IN ('light', 'standard')),
-${V67_PROJECT_COLUMNS_DDL}
+${V67_PROJECT_COLUMNS_DDL}${V70_PROJECT_COLUMNS_DDL}
 );
 
 -- Persistent domain leads inside a project (docs/design/domain-leads.md §3.1).
@@ -3308,18 +3309,16 @@ CREATE INDEX IF NOT EXISTS perf_run_by_ended_task ON run(ended_at, task_id);`);
   // To 67: Wave 2E incremental schema and one-time retirement of open legacy cross-project
   // `deliver_project_message` approval cards. Reuses `applyV67Migration` as the single source of
   // truth so upgraded and fresh v67 ledgers are identical.
-  66: (conn) => {
-    applyV67Migration(conn, nowIso());
-  },
+  66: (conn) => { applyV67Migration(conn, nowIso()); },
   // To 68: Wave 3B-b compute-pool persistence (`compute_instance`, `compute_operation`, open-op
   // partial unique index, and `node_pool.provider_binding_json`). Reuses `applyV68Migration` as
   // the single source of truth so upgraded and fresh v68 ledgers are identical.
-  67: (conn) => {
-    applyV68Migration(conn);
-  },
+  67: (conn) => { applyV68Migration(conn); },
   // To 69: v1.4.0 Wave A config parity (`config_proposal`, `action_card`) + lossless backfill
   // from `setting.config_proposals_v1` and retirement of that setting key.
   68: (conn) => { applyV69Migration(conn, nowIso()); },
+  // To 70: v1.4.0 Wave B4 unified single-agent placement, in `service/migrate-v70.ts`.
+  69: (conn) => { applyV70Migration(conn, nowIso()); },
 };
 
 // The tables a ledger of each version cannot be without: what tells one from a file that
@@ -3508,6 +3507,10 @@ LEDGER_TABLES[68] = [...LEDGER_TABLES[67]!, ...V68_NEW_TABLES];
 
 // v69 adds `config_proposal` and `action_card` for unified config parity & zero-secret action cards.
 LEDGER_TABLES[69] = [...LEDGER_TABLES[68]!, ...V69_NEW_TABLES];
+
+// v70 adds four placement columns to `project` and no table: the same ledger is whole with the
+// same list.
+LEDGER_TABLES[70] = LEDGER_TABLES[69]!;
 
 interface MigrationHooks {
   // Crash injection, on either side of the commit that ends the step from version `from`.

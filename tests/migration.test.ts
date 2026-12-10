@@ -389,7 +389,12 @@ function assertNoOutputDisposition(path: string): void {
 // merges nothing.
 function clearedV4(rows: ReturnType<ReturnType<typeof version4>['dump']>) {
   return { ...rows,
-    project: rows.project!.map((row) => ({ ...row, allowed_targets_json: '[]' })),
+    // v70 aligns `project` with `project_lead`: the four placement columns arrive with their
+    // defaults, and nothing else about a project row moves.
+    project: rows.project!.map((row) => ({
+      ...row, allowed_targets_json: '[]',
+      placement_mode: 'host', placement_machines_json: '[]', offline_policy: 'queue', local_access: 'readonly',
+    })),
     task: rows.task!.map((row) => ({ ...row, target_id: null })),
     run: rows.run!.map((row) => ({ ...row, target_id: null })),
   };

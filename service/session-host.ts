@@ -59,6 +59,8 @@ import {
   TRANSIENT_RETRY_REASON,
 } from './router-retries.ts';
 import { basePromptForScope, routerPromptForLocale } from './router-prompt.ts';
+import { localAccessForTurn, type AgentLocalAccess } from './agent-placement.ts';
+import { heldLaunch as heldDir } from './router-context-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
 import type { CrossProjectTurn, Tools } from './tools.ts';
@@ -206,11 +208,11 @@ export type RemoteLeadPlacement =
   | { mode: 'machine'; machineId: string; machineUid: string; localAccess: 'readonly' | 'controller' };
 
 export interface RemoteLeadTurnRunner {
-  shouldHandle(projectId: string, leadId: string): RemoteLeadPlacement;
-  resolveLaunch?(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch>;
+  shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement;
+  resolveLaunch?(projectId: string, leadId: string | null, machineId: string): Promise<RouterLaunch>;
   runTurn(args: {
     projectId: string;
-    leadId: string;
+    leadId: string | null;
     machineId: string;
     machineUid: string;
     localAccess: 'readonly' | 'controller';
@@ -255,10 +257,10 @@ export interface RemoteLeadTurnRunner {
     // for a machine that does not report one, and absent for a turn that did not fail.
     errorKind?: NodeLeadTurnErrorKind;
   }>;
-  stopTurn?(projectId: string, leadId: string): Promise<void>;
+  stopTurn?(projectId: string, leadId: string | null): Promise<void>;
   steerTurn?(
     projectId: string,
-    leadId: string,
+    leadId: string | null,
     text: string,
     messageIds: readonly string[],
   ): Promise<{ steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string }>;
@@ -895,26 +897,6 @@ export function createSessionHost(options: SessionHostOptions) {
   function routerSourceDir(projectId: string): string | null {
     return resolveRouterCwd({ defaultSource: ledger.projectSources(projectId)[0], hostMachineUid: ledger.hostMachineUid() }).path;
   }
-  // The CLI keeps a conversation under the directory it ran in. A context from before the Router
-  // had one of its own holds neither, and is left to the CLI: a resume it refuses is put back.
-  const heldDir = (context: ContextRow): {
-    cwd?: unknown;
-    code_dir?: unknown;
-    executor?: unknown;
-    login_generation?: unknown;
-    privilege_domain?: unknown;
-    execution_decision?: unknown;
-    execution_origin?: unknown;
-  } => {
-    try {
-      const held: unknown = JSON.parse(context.launch_json ?? '{}');
-      if (held !== null && typeof held === 'object' && !Array.isArray(held)) return held;
-    } catch {
-      // Falls through: a record this build cannot read holds no directory either.
-    }
-    // No directory held: the CLI's own resume decides.
-    return {};
-  };
   const nextMessageDomain = (projectId: string, leadId: string | null): string | undefined => {
     const next = ledger.peekNextMessage(projectId, leadId);
     return next ? ledger.policy.resolveMessagePolicy(next).privilegeDomain : undefined;
@@ -934,6 +916,13 @@ export function createSessionHost(options: SessionHostOptions) {
     if (held.execution_decision === 'host_typed_query_only') return false;
     return held.code_dir !== undefined && held.code_dir !== routerSourceDir(projectId);
   };
+
+  // The grant a running context was opened under. Nothing else is compared here: the owner's own
+  // writer closes the scope's context whenever the grant changes, and an untrusted inbound turn
+  // already lands in its own privilege domain, so a controller context is never the one that takes
+  // it. A same-line rebuild rule here would fight those two and reopen the context forever.
+  const heldLocalAccess = (context: ContextRow): AgentLocalAccess =>
+    heldDir(context).local_access === 'controller' ? 'controller' : 'readonly';
 
   function sessionOriginOfContext(context: ContextRow | undefined, nextOrigin: RequestOrigin): RequestOrigin | null {
     if (!context) return null;
@@ -1139,7 +1128,7 @@ export function createSessionHost(options: SessionHostOptions) {
     }
     remoteTurn.usageRecorded = true;
     quietly(
-      res.turnId === undefined ? '记录远程分管回合的用量' : `记录远程分管回合的用量 turn_id=${res.turnId}`,
+      res.turnId === undefined ? '记录远程负责人回合的用量' : `记录远程负责人回合的用量 turn_id=${res.turnId}`,
       () => ledger.recordUsage({ context_id: contextId }, usage),
     );
   }
@@ -1463,7 +1452,7 @@ export function createSessionHost(options: SessionHostOptions) {
         prefix,
         settingsPath: settings,
         mcpConfigPath: mcpConfig,
-        systemPrompt: routerPromptForLocale(d.leadId),
+        systemPrompt: routerPromptForLocale(d.leadId, heldLocalAccess(context)),
         sessionId: context.marker,
         ...(resume ? { resume: context.session_ref! } : {}),
       });
@@ -1483,7 +1472,7 @@ export function createSessionHost(options: SessionHostOptions) {
       }
       const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
       const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
-      const routerPrompt = routerPromptForLocale(d.leadId);
+      const routerPrompt = routerPromptForLocale(d.leadId, heldLocalAccess(context));
       const scopeTools = toolNamesOf(d);
       const config = codex ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
@@ -1821,6 +1810,7 @@ export function createSessionHost(options: SessionHostOptions) {
         code_dir: effectiveWorkDir.codeDir,
         login_generation: spec.loginGeneration,
         privilege_domain: privilegeDomain,
+        local_access: localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin),
         execution_decision: executionDecision,
         execution_origin: executionOrigin,
         ...(fallbackReasons.length > 0 ? { fallback_reasons: [...fallbackReasons] } : {}),
@@ -2441,8 +2431,10 @@ export function createSessionHost(options: SessionHostOptions) {
           continue;
         }
       }
-      // Phase 2 remote node placement branch for domain leads (`placement_mode = 'machine'`).
-      if (d.leadId !== null && options.remoteLeadTurn !== undefined) {
+      // Phase 2 remote node placement branch: since v1.4.0 Wave B4 the Project Router
+      // (`lead_id = null`) takes the very same reverse channel when its project's placement names
+      // a machine, so `shouldHandle` is asked for every scope that has a remote runner.
+      if (options.remoteLeadTurn !== undefined) {
         const placement = options.remoteLeadTurn.shouldHandle(d.projectId, d.leadId);
         if (placement.mode === 'queue') {
           if (d.remoteNotice?.kind !== 'offline' || d.remoteNotice.message !== placement.reason) {
@@ -2529,6 +2521,9 @@ export function createSessionHost(options: SessionHostOptions) {
             return;
           }
           d.suspendedIsolationKey = undefined;
+          // The owner's grant, downgraded for a turn that came in from the internet: an external
+          // sender can never talk it into running a command on this machine.
+          const remoteLocalAccess = localAccessForTurn(placement.localAccess, remoteExecAuth.origin), hostedScope = d.leadId === null ? '项目总控' : `分管 ${d.leadId}`;
           if (remoteExecAuth.decision === 'isolated_native_readonly' && context) {
             closeContext(context, '外部隔离回合禁止复用原生会话');
             context = undefined;
@@ -2552,7 +2547,7 @@ export function createSessionHost(options: SessionHostOptions) {
                 executor,
                 placement_mode: 'machine',
                 machine_id: placement.machineId,
-                local_access: placement.localAccess,
+                local_access: remoteLocalAccess,
                 login_generation: spec.loginGeneration ?? null,
                 privilege_domain: privilegeDomain,
                 execution_decision: remoteExecAuth.decision,
@@ -2607,7 +2602,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
           const exchangeId = ulid();
           const auditInput = material ? `${material.text}\n\n${inputText}` : inputText;
-          quietly('记录远程分管输入', () => ledger.startRouterExchange({
+          quietly('记录远程负责人输入', () => ledger.startRouterExchange({
             id: exchangeId,
             messageId: taken.message.id,
             contextId: context.id,
@@ -2632,11 +2627,11 @@ export function createSessionHost(options: SessionHostOptions) {
               leadId: d.leadId,
               machineId: placement.machineId,
               machineUid: placement.machineUid,
-              localAccess: placement.localAccess,
+              localAccess: remoteLocalAccess,
               context,
               message: taken.message,
               attached: taken.attached,
-              prompt: routerPromptForLocale(d.leadId),
+              prompt: routerPromptForLocale(d.leadId, remoteLocalAccess),
               material,
               knowledgeCatalog: catalogPrefix,
               inputText,
@@ -2717,7 +2712,7 @@ export function createSessionHost(options: SessionHostOptions) {
               replied = outRow !== undefined;
               if (outRow) publish('message', outRow);
               for (const msg of [taken.message, ...remoteTurn.attached]) publish('message', ledger.getMessage(msg.id));
-              quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
+              quietly('记录远程负责人回合结果', () => ledger.finishRouterExchange(exchangeId, 'completed', routerTurnText(finalBody, hide)));
               observe((o) => o.onTurnEnd(taken.message.id, 'processed', replied));
               for (const each of remoteTurn.attached) observe((o) => o.onTurnEnd(each.id, 'processed', replied));
               publish('changed', {});
@@ -2725,7 +2720,7 @@ export function createSessionHost(options: SessionHostOptions) {
               const safeErr = hide(res.error ?? '分管托管回合执行失败');
               const isQuotaFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown && REMOTE_QUOTA_RE.test(safeErr);
               if (isQuotaFailure && spec.account) {
-                quietly('记录远程分管登录额度用完', () => ledger.restRouterLogin(
+                quietly('记录远程负责人登录额度用完', () => ledger.restRouterLogin(
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
@@ -2759,8 +2754,8 @@ export function createSessionHost(options: SessionHostOptions) {
                 closeContext: () => closeContext(context, '瞬态网络中断，重建干净上下文重试'),
                 retry: retryLater(d),
               });
-              log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合未完成（${res.notDelivered ? '未送达，将稍后重试' : res.interrupted ? '已中断' : transientRetry ? '瞬态网络中断，已安排自动重试' : canRetryResume ? '续接被拒，将自动重建上下文重试' : requestRejected ? '上游拒绝请求，已作废旧会话' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
-              quietly('记录远程分管回合结果', () => ledger.finishRouterExchange(
+              log(`机器 ${placement.machineId} 托管 ${hostedScope} 回合未完成（${res.notDelivered ? '未送达，将稍后重试' : res.interrupted ? '已中断' : transientRetry ? '瞬态网络中断，已安排自动重试' : canRetryResume ? '续接被拒，将自动重建上下文重试' : requestRejected ? '上游拒绝请求，已作废旧会话' : canRequeueQuota ? '额度受限，将放回队列切换执行器或等额度恢复' : '失败'}）：${safeErr}`);
+              quietly('记录远程负责人回合结果', () => ledger.finishRouterExchange(
                 exchangeId,
                 res.interrupted ? 'interrupted' : 'failed',
                 routerTurnText(safeErr, hide),
@@ -2773,8 +2768,8 @@ export function createSessionHost(options: SessionHostOptions) {
                 shouldRetryResume = true;
                 remoteResumeRetried.add(taken.message.id);
                 closeContext(context, '续接失败');
-                quietly('把远程分管续接被拒的消息放回队列', () => ledger.transaction(() => {
-                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程分管续接失败，已关闭旧上下文准备重建重试：${safeErr.slice(0, 160)}`);
+                quietly('把远程负责人续接被拒的消息放回队列', () => ledger.transaction(() => {
+                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程负责人续接失败，已关闭旧上下文准备重建重试：${safeErr.slice(0, 160)}`);
                 }));
                 for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
                 publish('changed', {});
@@ -2791,8 +2786,8 @@ export function createSessionHost(options: SessionHostOptions) {
                 remoteQuotaRetried.add(taken.message.id);
                 closeContext(context, '额度用完，等待恢复或切换执行器');
                 d.remoteNotice = { kind: 'failed', message: safeErr };
-                quietly('把远程分管额度受限的内部消息放回队列', () => ledger.transaction(() => {
-                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程分管额度受限且未提交任何操作，放回队列等切换或恢复：${safeErr.slice(0, 160)}`);
+                quietly('把远程负责人额度受限的内部消息放回队列', () => ledger.transaction(() => {
+                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程负责人额度受限且未提交任何操作，放回队列等切换或恢复：${safeErr.slice(0, 160)}`);
                 }));
                 for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
                 publish('changed', {});
@@ -2838,9 +2833,9 @@ export function createSessionHost(options: SessionHostOptions) {
             }
           } catch (err) {
             const safeErr = hide(err instanceof Error ? err.message : String(err));
-            log(`机器 ${placement.machineId} 托管分管 ${d.leadId} 回合失败：${safeErr}`);
+            log(`机器 ${placement.machineId} 托管 ${hostedScope} 回合失败：${safeErr}`);
             remoteTurn.settledAs = 'unverified';
-            quietly('记录远程分管回合异常', () => ledger.finishRouterExchange(exchangeId, 'exited', routerTurnText(safeErr, hide)));
+            quietly('记录远程负责人回合异常', () => ledger.finishRouterExchange(exchangeId, 'exited', routerTurnText(safeErr, hide)));
             const allMsgs = [taken.message, ...remoteTurn.attached];
             for (const msg of allMsgs) {
               quietly('标记托管回合待核实', () => ledger.finishMessage(msg.id, 'unverified'));
@@ -3215,7 +3210,7 @@ export function createSessionHost(options: SessionHostOptions) {
     else wake();
   }
 
-  function retryLead(projectId: string, leadId: string): void {
+  function retryLead(projectId: string, leadId: string | null): void {
     wakeScope(projectId, leadId);
   }
 
@@ -3223,9 +3218,10 @@ export function createSessionHost(options: SessionHostOptions) {
     const machine = ledger.getMachine(machineId);
     if (!machine) return;
     for (const d of everyDriver()) {
-      if (!d.leadId || (d.remoteNotice?.kind !== 'offline' && d.remoteNotice?.kind !== 'retrying')) continue;
-      const lead = ledger.findLead(d.leadId);
-      if (lead?.placement_mode === 'machine' && lead.placement_machines.some(ref => ref === machineId || ref === machine.uid)) {
+      if (d.remoteNotice?.kind !== 'offline' && d.remoteNotice?.kind !== 'retrying') continue;
+      const placement = ledger.agentPlacement(d.projectId, d.leadId);
+      if (placement.placement_mode !== 'machine') continue;
+      if (placement.placement_machines.some((ref) => ref === machineId || ref === machine.uid)) {
         retryLead(d.projectId, d.leadId);
       }
     }
@@ -3234,7 +3230,7 @@ export function createSessionHost(options: SessionHostOptions) {
   function scopeError(d: Driver): string | null {
     if (d.error) return d.error;
     if (!defaultError || d.binding != null) return null;
-    const placement = d.leadId ? options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId) : undefined;
+    const placement = options.remoteLeadTurn?.shouldHandle(d.projectId, d.leadId);
     return !placement || placement.mode === 'host' ? defaultError : null;
   }
 

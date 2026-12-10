@@ -116,8 +116,15 @@ test('v62 becomes v63: the contract table and its indexes go, every other row st
     if (before[table] === undefined) continue; // a table a later step added
     if (table === 'project') {
       assert.deepEqual(
-        after[table]!.map(({ pause_epoch, ...rest }) => {
+        after[table]!.map(({ pause_epoch, placement_mode, placement_machines_json, offline_policy, local_access, ...rest }) => {
           assert.equal(pause_epoch, 0, 'v67 新增的 project.pause_epoch 默认为 0');
+          // v70 aligns `project` with `project_lead`: the four placement columns arrive at their
+          // defaults, and no other column of an existing project row moves.
+          assert.deepEqual(
+            { placement_mode, placement_machines_json, offline_policy, local_access },
+            { placement_mode: 'host', placement_machines_json: '[]', offline_policy: 'queue', local_access: 'readonly' },
+            'v70 新增的 project 放置四列是默认值',
+          );
           return rest;
         }),
         before[table]!.map((row) => ({ ...row })),

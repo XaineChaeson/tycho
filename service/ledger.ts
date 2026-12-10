@@ -99,6 +99,7 @@ import { EXECUTOR_AUTO_UPDATE_SETTING_KEY, normalizeExecutorAutoUpdatePolicy, pa
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
+import { createAgentPlacement } from './agent-placement.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
 export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput };
 import { createRouterCalls } from './router-calls.ts';
@@ -1469,6 +1470,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   });
   const leads = createLeads(db, write, {
     tuned,
+    closeScopeContext: (projectId, leadId, reason, ctx) => messages.closeScopeContext(projectId, leadId, reason, ctx),
+  });
+  // The project half of the one placement model (service/agent-placement.ts): the same four
+  // columns a lead carries, validated in one place and written with the same scope-context rule.
+  const agentPlacement = createAgentPlacement(db, write, {
     closeScopeContext: (projectId, leadId, reason, ctx) => messages.closeScopeContext(projectId, leadId, reason, ctx),
   });
   const triggers = createTriggers(db, write, {
@@ -4272,6 +4278,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     },
     ...messages,
     ...leads,
+    ...agentPlacement,
     policy,
     ...createInboxAudit(db, write),
     scopePaused: (projectId: string | null, leadId: string | null = null): boolean => policy.isScopePaused(projectId, leadId),
@@ -4306,7 +4313,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // 2. Routine lead under `lead.softMaxActive` auto-creates + posts an `advisory` card
     //    on the Decision Board with one-click revoke-and-merge.
     // 3. Exceeding `lead.softMaxActive` escalates to a `blocking` owner approval card
-    //    (unless `ownerExplicit: true`). All orchestrators remain read-only (`local_access = 'readonly'`).
+    //    (unless `ownerExplicit: true`). The lead's `local_access` is whatever the caller named,
+    //    defaulting to `readonly`; the owner's own controller grant is escalated to L2 by the
+    //    config registry (`agent.placement.set`), never handed out here.
     ensureLead(
       projectId: string,
       input: CreateLeadInput & { ownerExplicit?: boolean; reason?: string },
@@ -4318,7 +4327,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       | { outcome: 'pending_approval'; approval_id: string; reason: string } {
       return write(() => {
         messages.getProject(projectId);
-        const safeInput: CreateLeadInput = { ...input, local_access: 'readonly' };
+        const safeInput: CreateLeadInput = { ...input };
         const existing = leads.findLeadByName(projectId, input.name);
         if (existing) {
           if (existing.state === 'dormant') {
@@ -4381,24 +4390,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    // In-place Domain Lead metadata update by Project Router (charter, name, knowledge_prefixes,
-    // default_source_id, default_machine_id, dormant_after_days, pinned, placement). Delivery
-    // grants (`grants_override`) remain owner-only in the Console and are never writable here.
-    updateLeadByRouter(
-      projectId: string,
-      leadId: string,
-      patch: UpdateLeadInput,
-      ctx: Ctx,
-    ): { outcome: 'updated'; lead: ProjectLeadView } {
-      return write(() => {
-        const existing = leads.getLead(leadId);
-        if (existing.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
-        if (existing.state === 'retired') throw new InputError(`分管负责人“${existing.name}”已退役，不能再修改配置`);
-        const { grants_override: _ignoreGrants, local_access: _ignoreLocal, ...safePatch } = patch;
-        const updated = leads.updateLead(existing.id, safePatch, ctx);
-        return { outcome: 'updated' as const, lead: updated };
-      });
-    },
+    // In-place Domain Lead metadata update by the Project Router lives in `service/leads.ts`
+    // (`updateLeadByRouter`), written once with the lead's own writers.
 
     // Derived read-only map of ready tasks whose latest settlement wakeup (or passing review
     // settlement wakeup) is still queued (`received`) or actively being processed (`processing`)

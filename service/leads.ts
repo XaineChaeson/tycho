@@ -2,18 +2,25 @@
 // Persistent scoped coordinators (`active` <-> `dormant` -> `retired`) with optional
 // machine-pool placement and strict 2-level hierarchy enforced structurally.
 import { isGrantId, type GrantId } from '../shared/grants.ts';
+import type { AgentLocalAccess, AgentOfflinePolicy } from '../shared/project-lead.ts';
 import type { LeadState } from '../shared/task-semantics.ts';
 import { isTierId, type TierId } from '../shared/tiers.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
+import {
+  assertPermanentMachines, normalizeLocalAccess, normalizeOfflinePolicy, normalizePlacementMode,
+  normalizeStringList, parseStringArrayJson, requirePlacementMachines,
+} from './agent-placement.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
 import type { SettingKey, SettingValue } from './settings.ts';
 
 import type { LeadPlacementMode } from '../shared/project-lead.ts';
 export type { LeadState, LeadPlacementMode };
-export type LeadOfflinePolicy = 'queue' | 'fallback_host';
-export type LeadLocalAccess = 'readonly';
+export type LeadOfflinePolicy = AgentOfflinePolicy;
+// Both orchestrators carry the same grant: `readonly` (orchestration only) or `controller` (the
+// owner granted direct file and command access on the machine that hosts the turn).
+export type LeadLocalAccess = AgentLocalAccess;
 
 export interface RouterScope {
   projectId: string;
@@ -145,8 +152,6 @@ export interface RetireLeadInput {
 
 const MAX_NAME_CHARS = 60;
 const MAX_CHARTER_CHARS = 2000;
-const PLACEMENT_MODES: readonly LeadPlacementMode[] = ['host', 'machine'];
-const OFFLINE_POLICIES: readonly LeadOfflinePolicy[] = ['queue', 'fallback_host'];
 
 function normalizeName(raw: unknown): string {
   if (typeof raw !== 'string') throw new InputError('分管负责人名称不能为空');
@@ -169,33 +174,6 @@ function normalizeDormantDays(raw: unknown): number | null {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isInteger(n) || n < 1 || n > 365) throw new InputError('休眠天数须为 1 到 365 的整数，或留空沿用全局设置');
   return n;
-}
-
-function normalizePlacementMode(raw: unknown): LeadPlacementMode {
-  if (raw === undefined || raw === null || raw === '') return 'host';
-  if (typeof raw === 'string' && (PLACEMENT_MODES as readonly string[]).includes(raw)) return raw as LeadPlacementMode;
-  throw new InputError(`运行位置不对：${String(raw)}（可选 host 或 machine）`);
-}
-
-function normalizeOfflinePolicy(raw: unknown): LeadOfflinePolicy {
-  if (raw === undefined || raw === null || raw === '') return 'queue';
-  if (typeof raw === 'string' && (OFFLINE_POLICIES as readonly string[]).includes(raw)) return raw as LeadOfflinePolicy;
-  throw new InputError(`离线策略不对：${String(raw)}（可选 queue 或 fallback_host）`);
-}
-
-function normalizeStringList(raw: unknown, label: string): string[] {
-  if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) throw new InputError(`${label}应为字符串列表`);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'string') throw new InputError(`${label}应为字符串列表`);
-    const trimmed = item.trim();
-    if (trimmed === '' || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
 }
 
 function normalizeGrantsOverride(raw: unknown): GrantId[] | null {
@@ -221,16 +199,6 @@ function normalizeTier(raw: unknown): TierId | null {
   if (s === null) return null;
   if (!isTierId(s)) throw new InputError(`档位不对：${s}（可选 light / standard）`);
   return s;
-}
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 export function createLeads(
@@ -331,7 +299,7 @@ export function createLeads(
       `SELECT host_machine_uid FROM router_context WHERE project_id = ? AND lead_id = ? AND state = 'open'`,
       row.project_id, row.id,
     );
-    const grantsOverrideRaw = row.grants_override_json === null ? null : parseJsonArray(row.grants_override_json).filter(isGrantId);
+    const grantsOverrideRaw = row.grants_override_json === null ? null : parseStringArrayJson(row.grants_override_json).filter(isGrantId);
     return {
       id: row.id,
       created_at: row.created_at,
@@ -344,16 +312,16 @@ export function createLeads(
       dormant_after_days: row.dormant_after_days,
       effective_dormant_days: row.dormant_after_days ?? options.tuned('lead.dormantAfterDays'),
       placement_mode: row.placement_mode,
-      placement_machines: parseJsonArray(row.placement_machines_json),
+      placement_machines: parseStringArrayJson(row.placement_machines_json),
       offline_policy: row.offline_policy,
-      local_access: 'readonly',
+      local_access: row.local_access,
       default_source_id: row.default_source_id,
       default_machine_id: row.default_machine_id,
       default_pool_id: row.default_pool_id,
       router_account: row.router_account,
       router_tier: row.router_tier,
       grants_override: grantsOverrideRaw,
-      wiki_prefixes: parseJsonArray(row.wiki_prefixes_json),
+      wiki_prefixes: parseStringArrayJson(row.wiki_prefixes_json),
       sort_order: row.sort_order,
       last_active_at: row.last_active_at,
       dormant_at: row.dormant_at,
@@ -408,6 +376,24 @@ export function createLeads(
     findLead(leadId: string): ProjectLeadView | undefined {
       const row = db.get<ProjectLeadRow>('SELECT * FROM project_lead WHERE id = ?', leadId);
       return row ? toView(row) : undefined;
+    },
+
+    // In-place metadata update by the Project Router (charter, name, knowledge prefixes, default
+    // source/machine/pool, dormant days, pinned, placement). Delivery grants stay owner-only, and
+    // the Router's own tool schema refuses `local_access`, so neither is handed out here.
+    updateLeadByRouter(
+      projectId: string,
+      leadId: string,
+      patch: UpdateLeadInput,
+      ctx: Ctx,
+    ): { outcome: 'updated'; lead: ProjectLeadView } {
+      return write(() => {
+        const existing = this.getLead(leadId);
+        if (existing.project_id !== projectId) throw new InputError('分管负责人不属于当前项目');
+        if (existing.state === 'retired') throw new InputError(`分管负责人“${existing.name}”已退役，不能再修改配置`);
+        const { grants_override: _ignoreGrants, ...safePatch } = patch;
+        return { outcome: 'updated' as const, lead: this.updateLead(existing.id, safePatch, ctx) };
+      });
     },
 
     findLeadByName(projectId: string, name: string): ProjectLeadView | undefined {
@@ -473,23 +459,11 @@ export function createLeads(
         const dormantAfterDays = normalizeDormantDays(input.dormant_after_days);
         const placementMode = normalizePlacementMode(input.placement_mode);
         const placementMachines = normalizeStringList(input.placement_machines, '候选运行机器');
-        if (placementMode === 'machine' && placementMachines.length === 0) {
-          throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
-        }
-        for (const ref of placementMachines) {
-          const m = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
-            'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE id = ? OR uid = ? LIMIT 1',
-            ref, ref,
-          );
-          if (m) {
-            if (m.pool_id !== null) throw new InputError(`分管候选托管机器不能选择算力池临时节点 ${m.id}（所属池 ${m.pool_id}），请只选择常驻机器`);
-            if (m.ephemeral) throw new InputError(`分管候选托管机器不能选择临时节点 ${m.id}`);
-            if (m.left_at !== null) throw new InputError(`分管候选托管机器 ${m.id} 已退役离线，请重新选择`);
-          }
-        }
+        requirePlacementMachines(placementMode, placementMachines);
+        assertPermanentMachines(db, placementMachines, '分管候选托管机器');
         const offlinePolicy = normalizeOfflinePolicy(input.offline_policy);
-        // All orchestrators remain read-only and dispatch Workers for writes/commands.
-        const localAccess: LeadLocalAccess = 'readonly';
+        // The owner's grant is the stored one; absent means the safe default (`readonly`).
+        const localAccess = normalizeLocalAccess(input.local_access);
         const defaultSourceId = normalizeOptionalString(input.default_source_id);
         const defaultMachineId = normalizeOptionalString(input.default_machine_id);
         const defaultPoolId = normalizeOptionalString(input.default_pool_id);
@@ -546,31 +520,20 @@ export function createLeads(
         const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned;
         const dormantAfterDays = patch.dormant_after_days !== undefined ? normalizeDormantDays(patch.dormant_after_days) : existing.dormant_after_days;
         const placementMode = patch.placement_mode !== undefined ? normalizePlacementMode(patch.placement_mode) : existing.placement_mode;
-        const existingPlacementMachines = parseJsonArray(existing.placement_machines_json);
+        const existingPlacementMachines = parseStringArrayJson(existing.placement_machines_json);
         const placementMachines = patch.placement_machines !== undefined
           ? normalizeStringList(patch.placement_machines, '候选运行机器')
           : existingPlacementMachines;
-        if (placementMode === 'machine' && placementMachines.length === 0) {
-          throw new InputError('运行位置选为指定机器（machine）时，至少要配置 1 台候选机器');
-        }
+        requirePlacementMachines(placementMode, placementMachines);
         if (patch.placement_machines !== undefined) {
           const priorSet = new Set(existingPlacementMachines);
-          for (const ref of placementMachines) {
-            if (priorSet.has(ref)) continue;
-            const m = db.get<{ id: string; pool_id: string | null; ephemeral: number; left_at: string | null }>(
-              'SELECT id, pool_id, ephemeral, left_at FROM machine WHERE id = ? OR uid = ? LIMIT 1',
-              ref, ref,
-            );
-            if (m) {
-              if (m.pool_id !== null) throw new InputError(`分管候选托管机器不能选择算力池临时节点 ${m.id}（所属池 ${m.pool_id}），请只选择常驻机器`);
-              if (m.ephemeral) throw new InputError(`分管候选托管机器不能选择临时节点 ${m.id}`);
-              if (m.left_at !== null) throw new InputError(`分管候选托管机器 ${m.id} 已退役离线，请重新选择`);
-            }
-          }
+          assertPermanentMachines(db, placementMachines.filter((ref) => !priorSet.has(ref)), '分管候选托管机器');
         }
         const offlinePolicy = patch.offline_policy !== undefined ? normalizeOfflinePolicy(patch.offline_policy) : existing.offline_policy;
-        // All orchestrators remain read-only; keep schema column compatible without elevating local access.
-        const localAccess: LeadLocalAccess = 'readonly';
+        // The owner's grant, as stored: absent keeps it, and it is never silently narrowed here.
+        const localAccess = patch.local_access === undefined
+          ? existing.local_access
+          : normalizeLocalAccess(patch.local_access);
         const defaultSourceId = patch.default_source_id !== undefined ? normalizeOptionalString(patch.default_source_id) : existing.default_source_id;
         const defaultPoolId = patch.default_pool_id !== undefined ? normalizeOptionalString(patch.default_pool_id) : existing.default_pool_id;
         // Setting an explicit default_pool_id clears stale default_machine_id unless caller explicitly sent default_machine_id too.
@@ -592,7 +555,7 @@ export function createLeads(
           : existing.grants_override_json;
         const wikiPrefixes = patch.wiki_prefixes !== undefined
           ? normalizeStringList(patch.wiki_prefixes, 'Wiki 页面路径前缀')
-          : parseJsonArray(existing.wiki_prefixes_json);
+          : parseStringArrayJson(existing.wiki_prefixes_json);
         const sortOrder = patch.sort_order !== undefined && Number.isInteger(patch.sort_order) ? patch.sort_order : existing.sort_order;
         const at = nowIso();
         db.run(

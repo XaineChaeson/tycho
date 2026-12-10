@@ -1388,7 +1388,10 @@ export function createClient(options: ClientOptions) {
             // never says so, and its machine's copies are left alone.
             drops_task_code: true,
             capabilities: {
-              lead_turns: options.backend === undefined,
+              // A supervised single-turn manager is what a lead turn runs through here, so one can
+              // carry a `local_access = 'controller'` command too. `false` with a backend: that path
+              // is a bridge, and the host must fail closed rather than assume the grant travels.
+              lead_turns: options.backend === undefined, controller_turns: options.backend === undefined,
               // A read-only round's GitHub token serves its code fetch and is destroyed before the
               // Worker is started — by the watch process (node/watch.ts) for a round run here, and
               // on the machine it reaches by the bridge (node/ssh-bridge.ts), which writes the

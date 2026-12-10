@@ -4,6 +4,8 @@
 // Router's read projection all read these; a chain written twice had already drifted once (a lead
 // whose account fell back to the project while its tier did not), so it is written here only.
 import type { Source } from '../shared/sources.ts';
+import type { AgentLocalAccess, AgentOfflinePolicy, AgentPlacementMode } from '../shared/project-lead.ts';
+import type { AgentPlacement } from './agent-placement.ts';
 
 // Which level supplied the account. It is also the level the tier comes from, so the two can
 // never be resolved apart.
@@ -78,6 +80,12 @@ export interface EffectiveRuntime {
   cwd_path: string | null;
   cwd_fallback_reason: CwdFallbackReason | null;
   tool_count: number;
+  // Where this scope's Router runs and what it may do there (v1.4.0 Wave B4, v70): the same four
+  // fields the console's lead shape carries, so both orchestrators project one shape.
+  placement_mode: AgentPlacementMode;
+  placement_machines: string[];
+  offline_policy: AgentOfflinePolicy;
+  local_access: AgentLocalAccess;
 }
 
 // The one projection of a binding for a reader that holds no store: the empty-account and
@@ -91,6 +99,9 @@ export function effectiveRuntime(input: {
   toolCount: number;
   defaultSource: Source | undefined;
   hostMachineUid: string | null;
+  // Already resolved through the one placement model (service/agent-placement.ts), so this file
+  // adds no second reading of the same four columns.
+  placement: AgentPlacement;
 }): EffectiveRuntime {
   const cwd = resolveRouterCwd({ defaultSource: input.defaultSource, hostMachineUid: input.hostMachineUid });
   const source: EffectiveRuntimeSource = input.choice.source === 'global'
@@ -106,6 +117,10 @@ export function effectiveRuntime(input: {
     cwd_path: cwd.path,
     cwd_fallback_reason: cwd.reason,
     tool_count: input.toolCount,
+    placement_mode: input.placement.placement_mode,
+    placement_machines: input.placement.placement_machines,
+    offline_policy: input.placement.offline_policy,
+    local_access: input.placement.local_access,
   };
 }
 
@@ -131,6 +146,8 @@ export interface EffectiveRouterPorts {
   hostMachineUid(): string | null;
   defaultSource(projectId: string): Source | undefined;
   toolCount(projectId: string, leadId: string | null): number;
+  // The scope's own placement, already resolved through the one model in `service/agent-placement.ts`.
+  placement(projectId: string, leadId: string | null): AgentPlacement;
 }
 
 // The read projection a page and the Router's own read tools share: one builder, so the answer a
@@ -155,6 +172,7 @@ export function createEffectiveRouterReader(
       toolCount: ports.toolCount(projectId, leadId),
       defaultSource: ports.defaultSource(projectId),
       hostMachineUid: ports.hostMachineUid(),
+      placement: ports.placement(projectId, leadId),
     });
   };
 }

@@ -1347,8 +1347,10 @@ export async function startService(options: ServiceOptions) {
         if (state === 'processed' && !replied) void wecom?.streamFor(id)?.finish(NO_REPLY);
       },
     };
-    async function remoteLeadLaunch(projectId: string, leadId: string, machineId: string): Promise<RouterLaunch> {
-      const lead = ledger.findLead(leadId);
+    // Resolve the launch spec for a scope hosted by a machine. `leadId === null` is the Project
+    // Router's own turn, which since v1.4.0 Wave B4 goes through this same reverse channel.
+    async function remoteLeadLaunch(projectId: string, leadId: string | null, machineId: string): Promise<RouterLaunch> {
+      const lead = leadId === null ? undefined : ledger.findLead(leadId);
       const project = ledger.getProject(projectId);
       // The same chain as binding(), and the same rule that the tier follows the level that
       // supplied the account; the lead's own level is what `explicitLeadAccount` distinguishes.

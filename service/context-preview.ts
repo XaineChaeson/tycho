@@ -43,9 +43,15 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   const requestedMachine = query.get('machine_id');
   const requestedExecutor = query.get('executor');
   if (requestedExecutor !== null && !Object.hasOwn(ADAPTERS, requestedExecutor)) throw new HttpError(400, '没有这个执行器');
-  if (role === 'router' && (requestedMachine !== null || leadId !== null)) throw new HttpError(400, '总控使用主机上下文');
   const lead = leadId === null ? null : ledger.findLead(leadId);
   if (leadId !== null && lead?.project_id !== projectId) throw new HttpError(404, '项目中没有这个分管负责人');
+  // A Project Router runs wherever its own placement says (v1.4.0 Wave B4). When that is a named
+  // machine, the owner may preview the context that machine would get; asking for a machine while
+  // the scope runs on the host is still refused, because there is no such context to show.
+  const scopePlacement = ledger.agentPlacement(projectId, leadId);
+  const routerOnMachine = role === 'router' && scopePlacement.placement_mode === 'machine';
+  if (role === 'router' && leadId !== null) throw new HttpError(400, '总控预览不能指定分管负责人');
+  if (role === 'router' && !routerOnMachine && requestedMachine !== null) throw new HttpError(400, '这个项目的总控在主机上运行，没有指定机器的上下文');
   const machines = ledger.composerMachines(projectId);
   const preferred = ledger.projectMachines(projectId).machines;
   const available = machines.map(m => ({ id: m.id, label: m.note || m.host, connected: nodes.connected(m.id) }));
@@ -57,7 +63,7 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
     };
     return Number(nodes.connected(b.id)) - Number(nodes.connected(a.id)) || rank(a.uid) - rank(b.uid);
   });
-  const placement = role !== 'worker' && lead ? options.remoteLeadTurns?.shouldHandle?.(projectId, lead.id) : undefined;
+  const placement = role !== 'worker' ? options.remoteLeadTurns?.shouldHandle?.(projectId, leadId) : undefined;
   const machine = requestedMachine !== null ? machines.find(m => m.id === requestedMachine)
     : role === 'worker' ? ordered[0]
     : placement?.mode === 'machine' ? machines.find(m => m.uid === placement.machineUid) : undefined;

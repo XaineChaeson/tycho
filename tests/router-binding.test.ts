@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { effectiveRuntime, resolveRouterBinding, resolveRouterCwd } from '../service/router-binding.ts';
+import type { AgentPlacement } from '../service/agent-placement.ts';
 import { createConfigProposals } from '../service/config-proposals.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createSettings } from '../service/settings.ts';
@@ -113,6 +114,10 @@ test("the working-directory decision reads the project's default source, never t
 });
 
 test('the effective runtime collapses the empty sentinels and carries the directory plan through', () => {
+  // The one placement model's own defaults, which every scope projects whether or not it set them.
+  const hostReadonly: AgentPlacement = {
+    placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
+  };
   const global = resolveRouterBinding({ globalAccount: 'acc-global', globalTier: 'light' });
   assert.deepEqual(
     effectiveRuntime({
@@ -122,30 +127,37 @@ test('the effective runtime collapses the empty sentinels and carries the direct
       toolCount: 42,
       defaultSource: undefined,
       hostMachineUid: null,
+      placement: hostReadonly,
     }),
     {
       account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'global',
       cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source', tool_count: 42,
+      ...hostReadonly,
     },
   );
   // An empty global account is "nothing configured", which is its own source, not a global one.
   const unset = resolveRouterBinding({ globalAccount: '', globalTier: '' });
   assert.deepEqual(
-    effectiveRuntime({ choice: unset, accountName: null, executor: null, toolCount: 0, defaultSource: undefined, hostMachineUid: null }),
+    effectiveRuntime({ choice: unset, accountName: null, executor: null, toolCount: 0, defaultSource: undefined, hostMachineUid: null, placement: hostReadonly }),
     {
       account_id: null, account_name: null, executor: null, tier: null, source: 'default',
       cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source', tool_count: 0,
+      ...hostReadonly,
     },
   );
   // A project-level binding is a project source whatever the account is, and its missing tier is
-  // null rather than an empty string.
+  // null rather than an empty string. Its own placement rides along, resolved.
   const project = resolveRouterBinding({ project: { router_account: 'acc-p', router_tier: null }, globalAccount: 'acc-global', globalTier: 'light' });
   const held: Source = { id: 's1', kind: 'folder', machine_uid: 'uid-1', path: '/srv/code' };
+  const remote: AgentPlacement = {
+    placement_mode: 'machine', placement_machines: ['uid-1'], offline_policy: 'fallback_host', local_access: 'controller',
+  };
   assert.deepEqual(
-    effectiveRuntime({ choice: project, accountName: '账号', executor: 'claude', toolCount: 7, defaultSource: held, hostMachineUid: 'uid-1' }),
+    effectiveRuntime({ choice: project, accountName: '账号', executor: 'claude', toolCount: 7, defaultSource: held, hostMachineUid: 'uid-1', placement: remote }),
     {
       account_id: 'acc-p', account_name: '账号', executor: 'claude', tier: null, source: 'project',
       cwd_mode: 'host_folder', cwd_path: '/srv/code', cwd_fallback_reason: null, tool_count: 7,
+      ...remote,
     },
   );
 });
@@ -232,6 +244,8 @@ test('the read projection answers with the effective Router, once, for the scope
     account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'global',
     cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source',
     tool_count: tools.namesFor({ projectId }).length,
+    // The scope's own placement rides in the same projection, resolved by the one model.
+    placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
   });
   const policy = JSON.parse((await tools.call('get_dispatch_policy', {}, { actor: 'router' }, { projectId })).content[0]!.text) as { effective_router: Record<string, unknown> };
   assert.deepEqual(policy.effective_router, answer.effective_router);
@@ -248,5 +262,6 @@ test('the read projection answers with the effective Router, once, for the scope
     account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'project',
     cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source',
     tool_count: tools.namesFor({ projectId, leadId: lead.id }).length,
+    placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
   });
 });

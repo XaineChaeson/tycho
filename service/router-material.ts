@@ -25,7 +25,7 @@ const DEFAULT_CATALOG_TRIGGER_CHARS = 120;
 // The cut a compacted catalog line ends with, in the runs' own words (runner/display.ts).
 const CATALOG_CUT = '…（tycho 截断）';
 
-type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges'
+type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges' | 'agentPlacement'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
   | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 
@@ -280,9 +280,12 @@ export function routerMaterial(
     if (!g) return '';
     return g.length > 0 ? g.map((id) => GRANTS[id].label).join('、') : '仅编排';
   };
+  const scopePlacement = ledger.agentPlacement(projectId, leadId);
+  const placementText = (mode: string, access: string): string =>
+    `运行位置：${mode === 'machine' ? '指定机器' : '主机'}（${access === 'controller' ? '主人已授权本机执行权：可在本轮工作目录直接改代码、跑命令' : '只读编排，改代码/跑命令统一派发 Worker'}）`;
   const head = lead !== null
-    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}运行位置：${lead.placement_mode === 'machine' ? '指定机器' : '主机'}（只读编排，改代码/跑命令统一派发 Worker）。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
-    : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
+    ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
+    : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
     ...(leadId === null && hasLeads
       ? [{

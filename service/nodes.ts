@@ -186,6 +186,10 @@ interface Online {
   dropsTaskCode: boolean;
   // Additive Phase 2 capability: whether this client supports node-hosted Domain Lead turns.
   leadTurns: boolean;
+  // Whether it also declared it can host a `local_access = 'controller'` turn. A client from
+  // before the declaration never says so, and such a turn fails closed instead of running
+  // read-only behind the owner's back.
+  controllerTurns: boolean;
   githubHttpsFetch?: boolean;
   // Whether this client said its watch destroys a read-only round's host GitHub token before
   // starting the Worker (node/watch.ts). A client from before it never says so, and no
@@ -1149,7 +1153,7 @@ export function createNodes(options: NodeOptions) {
     const client = online.get(machineId);
     const version = releases.get(machineId)?.report.version;
     return {
-      lead_turns: client?.leadTurns === true,
+      lead_turns: client?.leadTurns === true, controller_turns: client?.controllerTurns === true,
       independent_review: client?.independentReview === true,
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
     };
@@ -1513,8 +1517,7 @@ export function createNodes(options: NodeOptions) {
       const capabilities = typeof asked.capabilities === 'object' && asked.capabilities !== null
         ? asked.capabilities as Partial<Record<keyof NodeCapabilities, unknown>>
         : {};
-      const leadTurns = capabilities.lead_turns === true;
-      const independentReview = capabilities.independent_review === true;
+      const leadTurns = capabilities.lead_turns === true, controllerTurns = capabilities.controller_turns === true, independentReview = capabilities.independent_review === true;
       const version = asked.facts?.tycho_version;
       const previousRelease = releases.get(machineId);
       if (version !== undefined) {
@@ -1554,7 +1557,7 @@ export function createNodes(options: NodeOptions) {
         joinIsolation.delete(registration.uid);
         lastIsolationBoot.delete(registration.uid);
       }
-      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and

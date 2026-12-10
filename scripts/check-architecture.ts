@@ -91,7 +91,7 @@ const CORE_ORCHESTRATION_FILES = new Set([
 // from any reader back to itself or its facade would reintroduce initialization-order coupling.
 const SPLIT_DOMAINS: Record<string, readonly string[]> = {
   'service/ledger.ts': ['service/run-summary.ts', 'service/run-state.ts', 'service/ledger-run-queries.ts', 'service/ledger-config-store.ts'],
-  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts', 'service/http-config-routes.ts'],
+  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts', 'service/http-config-routes.ts', 'service/placement-form.ts'],
   'node/client.ts': ['node/client-identity.ts', 'node/client-transport.ts', 'node/run-survey.ts'],
 };
 const splitFiles = new Set([...Object.keys(SPLIT_DOMAINS), ...Object.values(SPLIT_DOMAINS).flat()]);
