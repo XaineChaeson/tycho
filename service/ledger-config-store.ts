@@ -138,7 +138,7 @@ export function mapLegacyProposalToRow(raw: unknown, fallbackAt: string): Stored
   if (typeof item.id !== 'string' || item.id.trim() === '') return null;
   const change = item.change && typeof item.change === 'object' && !Array.isArray(item.change) ? (item.change as Record<string, unknown>) : null;
   const meta = isLegacy6Kind(change?.kind) ? LEGACY_META[change!.kind] : null;
-  const actionId = typeof item.action_id === 'string' && item.action_id ? item.action_id : (meta?.actionId ?? 'settings.update_tunable');
+  const actionId = typeof item.action_id === 'string' && item.action_id ? item.action_id : (meta?.actionId ?? 'setting.update');
   const status: ConfigProposalStatus = isConfigProposalStatus(item.status) ? item.status : 'rejected';
   const proposer = typeof item.proposer === 'string' && item.proposer ? item.proposer : 'router';
   const origin: ConfigProposalOrigin = item.origin === 'owner' || proposer === 'owner' || proposer === 'console' ? 'owner' : 'internal';

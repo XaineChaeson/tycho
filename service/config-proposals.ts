@@ -162,7 +162,7 @@ export function buildConfigParityTools(deps: {
       description: '通过统一配置注册表提出项目级或全局级非密文配置变更（传 action_id + params + reason + 可选 idempotency_key；过渡期兼容旧 kind 别名）。默认生成待审批提案卡；若已开启自动应用且为非 L2 动作则立即生效并支持一键回滚；L2 与 project.machines 始终需主人批准。严禁传入任何密钥或凭据。',
       inputSchema: object({
         reason: described('调整原因（清晰说明业务背景与影响，禁止包含任何密钥）'),
-        action_id: described('配置动作编号（由 list_config_actions 查询，如 settings.update_tunable、dispatch.set_global_slots、project.machines）'),
+        action_id: described('配置动作编号（由 list_config_actions 查询，如 setting.update、dispatch.set_global_slots、project.machines）'),
         params: openObject('动作参数对象（由目标动作的 input_schema 严格二次校验，禁止多余字段与密钥）'),
         idempotency_key: described('可选幂等键，重复提交直接返回已有提案'),
         kind: { type: 'string', enum: ['global_setting', 'global_dispatch_slots', 'project_dispatch_slots', 'project_router', 'project_machines', 'login_max_runs'], description: '旧版配置变更类型别名（Wave A 过渡兼容，推荐改用 action_id + params）' },

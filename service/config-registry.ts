@@ -10,7 +10,7 @@ import {
 import type { LoginStore } from '../runner/snapshot.ts';
 import {
   createConfigActions, createConfigNameResolver, ProposalConfigConflict, STALE_REVERT_ERROR,
-  type ConfigActionContext, type ConfigActionSpec, type ConfigNameResolver, type ConfigRegistryLedger,
+  type ConfigActionContext, type ConfigActionSpec, type ConfigNameResolver, type ConfigRegistryLedger, type HostOpsServices,
 } from './config-actions/index.ts';
 import { ConfigConflict, InputError } from './errors.ts';
 import { PolicyError } from './execution-policy.ts';
@@ -24,6 +24,8 @@ const SYSTEM_ACTOR = 'system';
 const STALE_PROPOSAL_NOTE = '配置已有更新，本提案已过时自动关闭';
 const STALE_APPROVE_ERROR = '相关配置已变更，该提案已过时并自动失效';
 const PROPOSAL_CONFIG_ACTION_RE = /^(?:dispatch\.configuration|setting\.update|project\.(?:update|delete)|account\.(?:update|delete)|machine_login\.(?:update|delete)|pool_login\.update|machine\.(?:delete|destroyed)|node_pool\.(?:update|delete))$/;
+// Wave A stored `settings.update_tunable` proposals; Wave B1's wider action takes that role.
+const CONFIG_ACTION_ID_ALIASES: Readonly<Record<string, string>> = { 'settings.update_tunable': 'setting.update' };
 
 const SECRET_KEY_RE = /^(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|password|passwd|passphrase|secret|client[-_]?secret|credentials?|private[-_]?key|(?:.*[-_])?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|token))$/i;
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -63,13 +65,15 @@ export function assertNoSecretMaterial(value: unknown, path = 'input', depth = 0
 
 export interface ConfigRegistryOptions {
   readonly ledger: ConfigRegistryLedger;
-  readonly settings: Pick<Settings, 'get' | 'set'>;
+  readonly settings: Pick<Settings, 'get' | 'set' | 'reset' | 'list'>;
   readonly logins: Pick<LoginStore, 'get' | 'list'>;
   readonly connected: (machineId: string) => boolean;
   readonly actions?: readonly ConfigActionSpec<any>[];
   readonly onChanged?: () => void;
   readonly onRouterChanged?: () => void;
   readonly now?: () => number;
+  // Existing host executors for Wave B1 host-op actions (backup, update, release, replay...).
+  readonly ops?: HostOpsServices;
 }
 
 export interface ProposeConfigInput {
@@ -134,11 +138,15 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
   const makeCtx = (resolver?: ConfigNameResolver): ConfigActionContext => ({
     ledger, settings, logins, connected: options.connected,
     onRouterChanged: options.onRouterChanged, resolver: resolver ?? createConfigNameResolver(ledger, logins),
+    ...(options.ops ? { ops: options.ops } : {}),
   });
   const runTx = <T>(fn: () => T): T => (typeof ledger.transaction === 'function' ? ledger.transaction(fn) : fn());
 
+  const specById = (actionIdOrKind: string): ConfigActionSpec<any> | undefined =>
+    byActionId.get(CONFIG_ACTION_ID_ALIASES[actionIdOrKind] ?? actionIdOrKind);
+
   function resolveSpec(actionIdOrKind: string): ConfigActionSpec<any> {
-    const direct = byActionId.get(actionIdOrKind);
+    const direct = specById(actionIdOrKind);
     if (direct) return direct;
     if (isLegacy6Kind(actionIdOrKind)) {
       const mapped = byActionId.get(LEGACY6_KIND_TO_ACTION_ID[actionIdOrKind]);
@@ -150,7 +158,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
   }
 
   function presentRecord(record: ConfigProposalRecord, resolver: ConfigNameResolver): ConfigProposalRecord {
-    const spec = byActionId.get(record.action_id);
+    const spec = specById(record.action_id);
     const fallback = spec?.ulidFallback ?? '已移除对象';
     const override = spec?.present?.(record, resolver) ?? {};
     return {
@@ -166,7 +174,7 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
 
   function isRowStale(row: StoredConfigProposalRow, ctx: ConfigActionContext): boolean {
     if (row.status !== 'pending') return false;
-    const spec = byActionId.get(row.action_id);
+    const spec = specById(row.action_id);
     if (!spec) return false;
     const params = parseJsonSafe<Record<string, unknown>>(row.input_json, {});
     const state = spec.readState(params, ctx);
@@ -256,9 +264,15 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
         }
       }
 
+      // A per-key policy may narrow the spec's static tier (the 167 settings share one action).
+      const riskLevel = normalized.riskLevel ?? spec.riskLevel;
+      const delivery = normalized.delivery ?? spec.delivery;
+      if (delivery === 'action_card') {
+        throw new InputError(`动作 ${spec.actionId} 涉及安全边界，请改用 request_action_card 发起安全卡`);
+      }
       const sweptBefore = withInternalWrite(() => sweepStale({ at, ctx }));
-      const canAutoApply = spec.riskLevel !== 'L2' && spec.actionId !== 'project.machines' && spec.allowAgentAutoApply === true;
-      const directApply = spec.delivery === 'direct';
+      const canAutoApply = riskLevel !== 'L2' && spec.actionId !== 'project.machines' && (normalized.allowAgentAutoApply ?? spec.allowAgentAutoApply) === true;
+      const directApply = delivery === 'direct';
       const autoApply = directApply || (canAutoApply && settings.get('config.agentAutoApply') === true);
       const inputJson = JSON.stringify(normalized.params);
 
@@ -282,8 +296,8 @@ export function createConfigRegistry(options: ConfigRegistryOptions) {
           sweepStale({ at, supersedeTarget: spec.targetKey(normalized.params), ctx });
         }
         const row: StoredConfigProposalRow = {
-          id: ulid(), created_at: at, action_id: spec.actionId, domain: spec.domain, risk_level: spec.riskLevel,
-          delivery: spec.delivery, scope: normalized.scope, project_id: normalized.projectId, project_name: normalized.projectName,
+          id: ulid(), created_at: at, action_id: spec.actionId, domain: spec.domain, risk_level: riskLevel,
+          delivery, scope: normalized.scope, project_id: normalized.projectId, project_name: normalized.projectName,
           lead_id: input.leadId ?? null, segment_id: input.segmentId ?? null, message_id: input.messageId ?? null,
           tool_call_id: input.toolCallId ?? null, proposer: input.actor, origin, reason: resolvedReason, status,
           rollback_mode: spec.rollbackMode, input_json: inputJson,

@@ -111,7 +111,7 @@ test('v68 -> v69 migration is isomorphic to fresh v69 Db, losslessly backfills a
   const migrated = upConn.prepare('SELECT id, action_id, domain, risk_level, status, origin, reverted_at, reverted_by FROM config_proposal ORDER BY id').all() as Record<string, unknown>[];
   assert.equal(migrated.length, 6);
   assert.deepEqual(migrated.map((r) => [r.action_id, r.domain, r.risk_level, r.status, r.origin]), [
-    ['settings.update_tunable', 'settings', 'L1', 'pending', 'internal'],
+    ['setting.update', 'settings', 'L1', 'pending', 'internal'],
     ['dispatch.set_global_slots', 'dispatch', 'L1', 'applied', 'internal'],
     ['dispatch.set_project_slots', 'dispatch', 'L1', 'auto_applied', 'internal'],
     ['project.set_router', 'project', 'L1', 'rejected', 'internal'],
@@ -158,25 +158,25 @@ test('unified config registry enforces secret rejection, external isolation, str
     configProposals: proposals,
   });
 
-  // 1. Two-level `list_config_actions`: compact catalog <= 600 tokens; single action returns exact schema + live value.
+  // 1. Two-level `list_config_actions`: compact catalog; single action returns exact schema + live value.
   const catalogRes = await tools.call('list_config_actions', {}, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(catalogRes.isError, undefined);
   const catalogText = catalogRes.content[0]!.text;
-  assert.ok(catalogText.length / 4 <= 600, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
+  assert.ok(catalogText.length / 4 <= 1500, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
   const catalog = JSON.parse(catalogText) as { actions: { action_id: string }[] };
-  assert.equal(catalog.actions.length, 6);
+  assert.equal(catalog.actions.length, 18);
 
-  const detailRes = await tools.call('list_config_actions', { action_id: 'settings.update_tunable' }, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
+  const detailRes = await tools.call('list_config_actions', { action_id: 'setting.update' }, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(detailRes.isError, undefined);
   const detail = JSON.parse(detailRes.content[0]!.text) as { action_id: string; input_schema: { additionalProperties: boolean }; current: Record<string, unknown> };
-  assert.equal(detail.action_id, 'settings.update_tunable');
+  assert.equal(detail.action_id, 'setting.update');
   assert.equal(detail.input_schema.additionalProperties, false);
   assert.equal(detail.current['quota.warnPercent'], 85);
 
   // 2. `propose_config_change` with `action_id + params + idempotency_key` + strict inner schema rejecting unknown keys.
   const unknownField = await tools.call(
     'propose_config_change',
-    { action_id: 'settings.update_tunable', params: { key: 'quota.warnPercent', value: 75, extra_injected: true }, reason: '调优' },
+    { action_id: 'setting.update', params: { key: 'quota.warnPercent', value: 75, extra_injected: true }, reason: '调优' },
     { actor: 'router' },
     { projectId: projectA, origin: 'owner' },
   );
@@ -185,20 +185,20 @@ test('unified config registry enforces secret rejection, external isolation, str
 
   const first = await tools.call(
     'propose_config_change',
-    { action_id: 'settings.update_tunable', params: { key: 'quota.warnPercent', value: 75 }, reason: '额度吃紧', idempotency_key: 'idem-001' },
+    { action_id: 'setting.update', params: { key: 'quota.warnPercent', value: 75 }, reason: '额度吃紧', idempotency_key: 'idem-001' },
     { actor: 'router' },
     { projectId: projectA, origin: 'owner' },
   );
   assert.equal(first.isError, undefined);
   const firstBody = JSON.parse(first.content[0]!.text) as { id: string; action_id: string; risk_level: string; deduped: boolean; diff: unknown[] };
-  assert.equal(firstBody.action_id, 'settings.update_tunable');
+  assert.equal(firstBody.action_id, 'setting.update');
   assert.equal(firstBody.risk_level, 'L1');
   assert.equal(firstBody.deduped, false);
   assert.equal(firstBody.diff.length, 1);
 
   const second = await tools.call(
     'propose_config_change',
-    { action_id: 'settings.update_tunable', params: { key: 'quota.warnPercent', value: 75 }, reason: '重试提交', idempotency_key: 'idem-001' },
+    { action_id: 'setting.update', params: { key: 'quota.warnPercent', value: 75 }, reason: '重试提交', idempotency_key: 'idem-001' },
     { actor: 'router' },
     { projectId: projectA, origin: 'owner' },
   );
@@ -219,7 +219,7 @@ test('unified config registry enforces secret rejection, external isolation, str
   }
   const secretCall = await tools.call(
     'propose_config_change',
-    { action_id: 'settings.update_tunable', params: { key: 'quota.warnPercent', value: 70 }, reason: '使用 ghp_1234567890abcdef1234567890abcdef1234 调优' },
+    { action_id: 'setting.update', params: { key: 'quota.warnPercent', value: 70 }, reason: '使用 ghp_1234567890abcdef1234567890abcdef1234 调优' },
     { actor: 'router' },
     { projectId: projectA, origin: 'owner' },
   );
@@ -234,7 +234,7 @@ test('unified config registry enforces secret rejection, external isolation, str
     assert.equal(extCall.isError, true, `${locked} must be refused in external turns`);
   }
   assert.throws(
-    () => registry.propose({ actionId: 'settings.update_tunable', params: { key: 'quota.warnPercent', value: 70 }, projectId: projectA, actor: 'router', origin: 'external', reason: 'from external' }),
+    () => registry.propose({ actionId: 'setting.update', params: { key: 'quota.warnPercent', value: 70 }, projectId: projectA, actor: 'router', origin: 'external', reason: 'from external' }),
     /外部来源/,
   );
 
@@ -252,7 +252,7 @@ test('unified config registry enforces secret rejection, external isolation, str
 
   // 7. Terminal retention pruning caps settled rows without deleting pending proposals.
   for (let i = 0; i < 25; i += 1) {
-    const p = registry.propose({ actionId: 'settings.update_tunable', params: { key: 'dispatch.maxRunsPerMachine', value: (i % 4) + 1 }, projectId: projectA, actor: 'router', origin: 'internal', reason: `auto-${i}` });
+    const p = registry.propose({ actionId: 'setting.update', params: { key: 'dispatch.maxRunsPerMachine', value: (i % 4) + 1 }, projectId: projectA, actor: 'router', origin: 'internal', reason: `auto-${i}` });
     assert.equal(p.proposal.status, 'auto_applied');
   }
   const pruned = ledger.configStore.pruneTerminalRecords({ keepProposals: 20, keepCards: 20 });
