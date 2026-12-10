@@ -50,7 +50,7 @@ import { dataDirFromEnv, lockFile, loginTokenFile, loginUrl, prepareDataDir, ser
 import { createDispatcher } from './dispatcher.ts';
 import { createExecutorUpdates } from './executor-updates.ts';
 import { createHostUpdateService, createPreUpgradeLedgerBackup } from './host-update.ts';
-import { createConfigProposals } from './config-proposals.ts';
+import { createCardHandlers, createConfigProposals } from './config-proposals.ts';
 import { createActionCards } from './action-cards.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
@@ -852,10 +852,10 @@ export async function startService(options: ServiceOptions) {
       ledger, settings, logins,
       connected: nodes.connected,
       onChanged: () => publishConfigChange?.(), onRouterChanged: () => kickRouterAfterProposal?.(),
-      ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log, wecomReconnect: wecomReconnectNow, githubCheck: () => github?.check() },
+      ops: { dataDir, backup: () => backups!, routerRestart: () => session.restart(), releaseLaunch: launchRelease, hostUpdate: () => hostUpdate, replay: () => createReplayConsole({ dataDir }), log, wecomReconnect: wecomReconnectNow, githubCheck: () => github?.check(), accounts: () => accounts, logins: () => logins, models: () => models, quota: () => quotaReads, runner: () => runner, machines: () => machines, nodes: () => nodes, executorUpdates: () => executorUpdates },
     });
     const actionCards = createActionCards({
-      ledger,
+      ledger, ...createCardHandlers({ ledger, settings, accounts: () => accounts, logins: () => logins, inbounds: () => inbounds, wecomSecret: () => wecomSecret, weixin: () => weixin, github: () => github, claudeLogin: () => claudeLogin, codexLogin: () => codexLogin, signIns: () => signIns, auth: () => auth, nodes: () => nodes, log }),
       onChanged: () => publishConfigChange?.(),
       onWakeScope: () => kickRouterAfterProposal?.(),
       ...(options.now ? { now: options.now } : {}),

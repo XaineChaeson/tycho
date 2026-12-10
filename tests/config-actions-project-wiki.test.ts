@@ -89,9 +89,9 @@ function localDir(path: string): string {
   return path;
 }
 
-test('Wave B2 registers 59 actions; every L2 and project.machines.update refuses auto-apply and only dispatch slots allows a lead', () => {
+test('Wave B2+B3 register 83 actions; every L2 and project.machines.update refuses auto-apply and only dispatch slots allows a lead', () => {
   const actions = createConfigActions();
-  assert.equal(actions.length, 59);
+  assert.equal(actions.length, 83);
   const byId = new Map(actions.map((action) => [action.actionId, action]));
   for (const id of UPDATE_ACTIONS) assert.ok(byId.has(id), `missing action ${id}`);
   for (const action of actions) {

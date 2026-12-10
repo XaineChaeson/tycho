@@ -166,11 +166,13 @@ test('unified config registry enforces secret rejection, external isolation, str
   const catalogRes = await tools.call('list_config_actions', {}, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(catalogRes.isError, undefined);
   const catalogText = catalogRes.content[0]!.text;
-  // Wave B2 grew the directory to 59 actions. The listing is ids + tier + scope + delivery + title
-  // (never prose); the measured size is asserted so the next addition notices.
-  assert.ok(catalogText.length / 4 <= 3200, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
+  // Wave B2 grew the directory to 59 actions, Wave B3 to 83 (`legacy6.ts`'s two actions move into
+  // the compute module and 24 new ones join the accounts / pools / machines / executors domains).
+  // The listing is ids + tier + scope + delivery + title (never prose); the measured size is
+  // asserted so the next addition notices.
+  assert.ok(catalogText.length / 4 <= 4300, `catalog too large: ~${Math.ceil(catalogText.length / 4)} tokens`);
   const catalog = JSON.parse(catalogText) as { actions: { action_id: string }[] };
-  assert.equal(catalog.actions.length, 59);
+  assert.equal(catalog.actions.length, 83);
 
   const detailRes = await tools.call('list_config_actions', { action_id: 'setting.update' }, { actor: 'router' }, { projectId: projectA, origin: 'owner' });
   assert.equal(detailRes.isError, undefined);

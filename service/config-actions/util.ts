@@ -1,18 +1,52 @@
-// Shared formatting and scope helpers for the Wave B2 config actions (project / knowledge /
-// channels). Only presentation and the one cross-project guard live here: every behaviour is the
-// ledger's or the injected service's, which is why these modules stay thin and cannot drift from
-// the console's own writers.
+// Shared formatting, scope and service-handle helpers for the Wave B2/B3 config actions (project /
+// knowledge / channels / compute). Only presentation, the one cross-project guard and the lazily
+// handed-in service handles live here: every behaviour is the ledger's or the injected service's,
+// which is why these modules stay thin and cannot drift from the console's own writers.
+import type { Accounts } from '../accounts.ts';
 import type { ConfigDiffItem } from '../../shared/config-parity.ts';
 import type { TierDispatchSlots } from '../../shared/dispatch-slots.ts';
 import type { TierId } from '../../shared/tiers.ts';
 import { InputError } from '../errors.ts';
 import type { MachineRecord } from '../ledger.ts';
+import type { Models } from '../models.ts';
 import type { ProjectRow } from '../messages.ts';
+import type { QuotaReads } from '../quota-read.ts';
+import type { Runner } from '../../runner/runner.ts';
 import { described, type Schema } from '../tool-schema.ts';
-import type { ConfigActionContext, ConfigNameResolver } from './index.ts';
+import type { ConfigActionContext, ConfigNameResolver, Lazy } from './index.ts';
 
 const HAS_ULID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 const IS_ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+// A lazily handed-in service: main.ts assigns several of them long after the registry is built.
+export function opsOf<T>(value: Lazy<T> | undefined, what: string): T {
+  const resolved = typeof value === 'function' ? (value as () => T)() : value;
+  if (resolved === undefined || resolved === null) throw new InputError(`此服务没有${what}`);
+  return resolved;
+}
+
+export const versionOf = (value: unknown): string => JSON.stringify(value ?? null);
+
+// The one card a raw credential is redirected to, and the words every write refuses it with.
+export const ACCOUNT_CREDENTIAL_CARD = 'account_credential_rotate';
+export function credentialRefusal(raw: Record<string, unknown>, what: string): string | undefined {
+  const named = ['credential', 'credentials', 'secret', 'value', 'passphrase', 'token'];
+  const found = named.find((name) => raw[name] !== undefined && raw[name] !== null && raw[name] !== '');
+  if (!found) return undefined;
+  return `安全护栏拒绝：${what}不接受密钥原文（${found}），请改用 request_action_card(card_kind='${ACCOUNT_CREDENTIAL_CARD}') 由主人在控制台亲手填写`;
+}
+
+export type AccountsOps = Pick<Accounts, 'get' | 'put' | 'setCredential' | 'remove' | 'checkLine' | 'list' | 'accountLogins'>;
+export const accountsOf = (ctx: ConfigActionContext): AccountsOps => opsOf(ctx.ops?.accounts, '账号管理');
+export const modelsOf = (ctx: ConfigActionContext): Pick<Models, 'readLine' | 'refresh' | 'state'> => opsOf(ctx.ops?.models, '模型查询');
+export const quotaOf = (ctx: ConfigActionContext): Pick<QuotaReads, 'read' | 'readStale'> => opsOf(ctx.ops?.quota, '额度读取');
+export const runnerOf = (ctx: ConfigActionContext): Pick<Runner, 'check' | 'checkMachine'> => opsOf(ctx.ops?.runner, '执行服务');
+
+export function accountOf(ctx: ConfigActionContext, id: string) {
+  const account = accountsOf(ctx).get(id);
+  if (!account) throw new InputError(`账号不存在：${id}`);
+  return account;
+}
 
 export const PROJECT_ID_SCHEMA: Schema = described('可选项目编号（只能是当前回合的项目）');
 

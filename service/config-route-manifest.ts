@@ -6,7 +6,7 @@
 // Categories:
 //   - `registered`:    migrated into `service/config-registry.ts` (verified against `service/config-actions/*`)
 //   - `action_card`:   governed by zero-secret `action_card` protocol (verified against `ACTION_CARD_KINDS`)
-//   - `pending_wave_b`: scheduled for a later Wave registry migration (explicit wave + planned action ID)
+//   - `pending_wave_b`: retired as of Wave B3 (`pending_wave_b` is empty; the test suite locks it shut)
 //   - `dedicated_mcp`: exposed via a first-class MCP tool (verified against `TOOL_DECLARATIONS`)
 //   - `exempt`:        owner-console-only runtime, chat, triage, approval, or card-execution gate
 import type { ActionCardKind } from '../shared/config-parity.ts';
@@ -14,6 +14,8 @@ import type { ActionCardKind } from '../shared/config-parity.ts';
 export type ConfigRouteManifestEntry =
   | { readonly kind: 'registered'; readonly actionIds: readonly string[]; readonly actionCardKind?: ActionCardKind; readonly note?: string }
   | { readonly kind: 'action_card'; readonly cardKind: ActionCardKind; readonly note?: string }
+  // Retired by Wave B3 (every browser write route is `registered` now): the gate refuses a new
+  // one, and `tests/check-architecture.test.ts` holds that shut.
   | { readonly kind: 'pending_wave_b'; readonly wave: 'B1' | 'B2' | 'B3'; readonly plannedActionId: string; readonly actionCardKind?: ActionCardKind; readonly note?: string }
   | { readonly kind: 'dedicated_mcp'; readonly tools: readonly string[]; readonly note?: string }
   | { readonly kind: 'exempt'; readonly reason: string };
@@ -36,8 +38,8 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/host/update/check': { kind: 'registered', actionIds: ['host.update.check'] },
   'POST /api/host/update/apply': { kind: 'registered', actionIds: ['host.update.apply'] },
   'POST /api/replay/run': { kind: 'registered', actionIds: ['host.replay.run'] },
-  'PUT /api/dispatch/slots': { kind: 'registered', actionIds: ['dispatch.set_global_slots'] },
-  'PUT /api/logins/:id/max-runs': { kind: 'registered', actionIds: ['account.set_login_max_runs'] },
+  'PUT /api/dispatch/slots': { kind: 'registered', actionIds: ['dispatch.slots.global'], note: 'Wave B3 renamed the Wave A id (`dispatch.set_global_slots`); the alias still resolves a stored row' },
+  'PUT /api/logins/:id/max-runs': { kind: 'registered', actionIds: ['login.max_runs.set'], note: 'Wave B3 renamed the Wave A id (`account.set_login_max_runs`); the alias still resolves a stored row' },
 
   // ---- Wave B2: the whole Project & Lead surface (`service/config-actions/project*.ts`) ----
   'POST /api/projects': { kind: 'registered', actionIds: ['project.create'] },
@@ -90,31 +92,33 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/wecom/reconnect': { kind: 'registered', actionIds: ['im.wecom.reconnect'] },
   'POST /api/github/check': { kind: 'registered', actionIds: ['github.check'] },
 
-  // ---- Wave B3 remainder: the compute / accounts / cards domains ----
-  'PUT /api/tasks/:id/dispatch': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'dispatch.update_task_target' },
-  'PUT /api/pools/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'pool.update' },
-  'POST /api/pools/:id/compute/park': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'pool.compute_park' },
-  'POST /api/pools/:id/compute/wake': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'pool.compute_wake' },
-  'POST /api/pools/:id/compute/reconcile': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'pool.compute_reconcile' },
-  'POST /api/executors/updates/check': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.executor_updates_check' },
-  'POST /api/executors/updates/run': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.executor_updates_run' },
-  'PUT /api/executors/updates/policy': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.executor_updates_policy' },
-  'DELETE /api/invites/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.revoke_invite' },
-  'POST /api/machines/:id/check': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.check' },
-  'POST /api/machines/:id/handover-service': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.handover_service' },
-  'PUT /api/machines/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.update_note', actionCardKind: 'machine_isolation_trust' },
-  'POST /api/machines/:uid/dirs': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.create_dir' },
-  'PUT /api/machines/:uid/dirs': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'machine.rename_dir' },
-  'PUT /api/machines/:uid/logins/:executor': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.update_machine_login' },
-  'PUT /api/logins/batch': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.batch_update_logins' },
-  'PUT /api/logins/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.update_login' },
-  'POST /api/logins/:id/retry': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.retry_login' },
-  'PUT /api/logins/alias': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.set_login_alias' },
-  'PUT /api/accounts/:id': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.update' },
-  'POST /api/accounts/:id/retry': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.retry' },
-  'POST /api/accounts/:id/check': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.check' },
-  'POST /api/account-lines/models': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.refresh_line_models' },
-  'POST /api/quota/refresh': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'account.refresh_quota' },
+  // ---- Wave B3: the compute / accounts / machines / executors domains ----
+  // Every entry here is `registered` as of Wave B3: `pending_wave_b` is empty and
+  // `tests/check-architecture.test.ts` locks that shut.
+  'PUT /api/tasks/:id/dispatch': { kind: 'registered', actionIds: ['dispatch.update_task_target'] },
+  'PUT /api/pools/:id': { kind: 'registered', actionIds: ['pool.update'], note: 'L2: a cloud credential never enters a proposal, only a redacted secretRef' },
+  'POST /api/pools/:id/compute/park': { kind: 'registered', actionIds: ['pool.compute.park'] },
+  'POST /api/pools/:id/compute/wake': { kind: 'registered', actionIds: ['pool.compute.wake'] },
+  'POST /api/pools/:id/compute/reconcile': { kind: 'registered', actionIds: ['pool.compute.reconcile'] },
+  'POST /api/executors/updates/check': { kind: 'registered', actionIds: ['executor.updates.check'] },
+  'POST /api/executors/updates/run': { kind: 'registered', actionIds: ['executor.updates.run'] },
+  'PUT /api/executors/updates/policy': { kind: 'registered', actionIds: ['executor.updates.policy'] },
+  'DELETE /api/invites/:id': { kind: 'registered', actionIds: ['machine.invite.revoke'] },
+  'POST /api/machines/:id/check': { kind: 'registered', actionIds: ['machine.check'] },
+  'POST /api/machines/:id/handover-service': { kind: 'registered', actionIds: ['machine.handover_service'] },
+  'PUT /api/machines/:id': { kind: 'registered', actionIds: ['machine.note.set'], actionCardKind: 'machine_isolation_trust', note: 'The note is L0; `external_isolation_trust` is refused and redirected to the card' },
+  'POST /api/machines/:uid/dirs': { kind: 'registered', actionIds: ['machine.create_dir'] },
+  'PUT /api/machines/:uid/dirs': { kind: 'registered', actionIds: ['machine.rename_dir'] },
+  'PUT /api/machines/:uid/logins/:executor': { kind: 'registered', actionIds: ['machine_login.update'] },
+  'PUT /api/logins/batch': { kind: 'registered', actionIds: ['machine_login.batch_update'] },
+  'PUT /api/logins/:id': { kind: 'registered', actionIds: ['machine_login.update'] },
+  'POST /api/logins/:id/retry': { kind: 'registered', actionIds: ['login.retry'] },
+  'PUT /api/logins/alias': { kind: 'registered', actionIds: ['login.alias.set'] },
+  'PUT /api/accounts/:id': { kind: 'registered', actionIds: ['account.update'], actionCardKind: 'account_credential_rotate', note: 'A `permission_mode` change escalates to L2; a raw credential is refused and sent to the card' },
+  'POST /api/accounts/:id/retry': { kind: 'registered', actionIds: ['login.retry'], note: 'The same action covers the account and the machine-login retry route' },
+  'POST /api/accounts/:id/check': { kind: 'registered', actionIds: ['account.check'] },
+  'POST /api/account-lines/models': { kind: 'registered', actionIds: ['account.line_models.read'], note: 'Read-only: the key never travels in a proposal, only the host-held account credential is used' },
+  'POST /api/quota/refresh': { kind: 'registered', actionIds: ['quota.refresh'] },
 
   // ---- Zero-secret Action Card protocol (sensitive / OAuth / secret / destructive flows) ----
   'PUT /api/auth/passphrase': { kind: 'action_card', cardKind: 'passphrase_manage' },

@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { API } from 'typescript/unstable/sync';
 import { checkConfigRouteRegistration } from '../scripts/check-architecture.ts';
+import { CONFIG_ROUTE_MANIFEST } from '../service/config-route-manifest.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -170,4 +171,35 @@ test('negative control 5: weakening allowExternal or crossProjectReadOnly on any
     assert.equal(hits.length, 1, label);
     assert.match(hits[0]!.snippet, /must lock allowExternal: false and crossProjectReadOnly: false/, label);
   }
+});
+
+test('the whole browser write surface is registered: zero pending_wave_b remains (Wave B3 lock)', (t) => {
+  // 6. Wave B3 closed the migration: every route in the manifest names a real action, a real
+  //    card, a real tool or an explicit exemption, and no `pending_wave_b` entry may come back.
+  const pending = Object.entries(CONFIG_ROUTE_MANIFEST).filter(([, entry]) => entry.kind === 'pending_wave_b');
+  assert.deepEqual(pending, [], 'service/config-route-manifest.ts must hold zero pending_wave_b entries');
+  const hits = runGateWithSources(t, {
+    http: readFileSync(join(ROOT, 'service/http.ts'), 'utf8'),
+    manifest: readFileSync(join(ROOT, 'service/config-route-manifest.ts'), 'utf8'),
+    tools: readFileSync(join(ROOT, 'service/tools.ts'), 'utf8'),
+    actions: Object.fromEntries(readdirSync(join(ROOT, 'service/config-actions'))
+      .filter((name) => name.endsWith('.ts'))
+      .map((name) => [name, readFileSync(join(ROOT, 'service/config-actions', name), 'utf8')])),
+  });
+  assert.deepEqual(hits, []);
+
+  const withPending = baseFixture();
+  withPending.http = withPending.http
+    .replace("const SETTING =", "const SETTING2 = '/api/settings/:key([\\\\w.]+)2';\n      const SETTING =")
+    .replace(
+      "{ method: 'POST', path: '/api/logout', outside: true, handle: () => {} },",
+      "{ method: 'POST', path: '/api/logout', outside: true, handle: () => {} },\n{ method: 'PUT', path: SETTING2, outside: true, handle: () => {} },",
+    );
+  withPending.manifest = withPending.manifest.replace(
+    "'POST /api/logout': { kind: 'exempt', reason: 'Owner session sign-out' },",
+    "'POST /api/logout': { kind: 'exempt', reason: 'Owner session sign-out' },\n'PUT /api/settings/:key([\\\\w.]+)2': { kind: 'pending_wave_b', wave: 'B3', plannedActionId: 'ghost.later' },",
+  );
+  const pendingHits = runGateWithSources(t, withPending);
+  assert.equal(pendingHits.length, 1);
+  assert.match(pendingHits[0]!.snippet, /retired pending_wave_b entry remains/);
 });
