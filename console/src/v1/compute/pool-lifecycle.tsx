@@ -125,6 +125,9 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
               const allMembers = poolMachinesByPool.get(pool.id) ?? [];
               const visibleMembers = allMembers.filter((m) => !isHistoricalPoolMachine(m));
               const historicalMembers = allMembers.filter(isHistoricalPoolMachine);
+              const observed = allMembers.filter(m => m.last_remote_state);
+              const latest = observed.reduce<Machine | undefined>((recent, member) =>
+                !recent || (member.last_remote_confirmed_at ?? '') > (recent.last_remote_confirmed_at ?? '') ? member : recent, undefined);
               const liveMembers = visibleMembers.filter(isLiveMachine);
               const liveOnline = liveMembers.length > 0
                 ? liveMembers.filter((m) => m.node.connected).length
@@ -148,7 +151,10 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                       >
                         {liveOnline}/{liveTotal} {t('v1b3.compute.machineOnline')}
                       </span>
-                      {allMembers.some(m => m.last_remote_state) && <span>{t('v1.remote.observed', {count:allMembers.filter(m => m.last_remote_state).length})}</span>}
+                      {latest && <span className="inline-flex flex-wrap items-baseline gap-x-1">
+                        {t('v1.remote.observed', {count: observed.length, name: machineLabel(latest)})}
+                        <RemoteObservation machine={latest}/>
+                      </span>}
                       <ReconcilePool pool={pool} disabled={steadyBlocked} refresh={refreshAll}/>
                       {pool.compute && pool.compute.instances > 0 ? (
                         <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">

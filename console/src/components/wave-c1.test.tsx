@@ -1,8 +1,9 @@
 // A page change must erase one-time plaintext, and an unqueried machine must stay quiet.
-import { render, screen } from '@testing-library/react';
-import { expect, test } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
 import { OneTimeSecretReveal } from './secure-action-card';
-import { RemoteObservation } from '@/v1/compute/pool-observation';
+import type { NodePool } from "@/lib/types";
+import { ReconcilePool, RemoteObservation } from '@/v1/compute/pool-observation';
 
 test('one-time plaintext is rendered as text only and disappears on unmount', () => {
   const secret = 'example-ephemeral-value';
@@ -21,4 +22,16 @@ test('unqueried instances add no badge', () => {
   expect(view.container).toBeEmptyDOMElement();
   view.rerender(<RemoteObservation machine={{last_remote_state:'gone', last_remote_confirmed_at:new Date().toISOString()}}/>);
   expect(view.container.querySelector('time')).toBeVisible();
+});
+
+test('pool reconciliation refreshes instance observations after a successful provider response', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({outcomes: []})));
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  try {
+    render(<ReconcilePool pool={{id:'nightly', provider:{status:'ready'}} as NodePool} disabled={false} refresh={refresh}/>);
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(fetch).toHaveBeenCalledWith('/api/pools/nightly/compute/reconcile', expect.objectContaining({method:'POST', body:'{}'}));
+    expect(await screen.findByRole('status')).toBeVisible();
+  } finally { fetch.mockRestore(); }
 });

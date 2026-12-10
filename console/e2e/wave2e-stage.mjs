@@ -13,6 +13,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createConfigProposals } from '../../service/config-proposals.ts';
 import { openLedger } from '../../service/ledger.ts';
 import { startService } from '../../service/main.ts';
+import { createTools } from '../../service/tools.ts';
+import { memoryLogins, noAccept } from '../../tests/helpers.ts';
 import { createSettings } from '../../service/settings.ts';
 
 const actor = { actor: 'owner' };
@@ -313,7 +315,14 @@ try {
     ledger.close();
   }
 
-  if (process.env.TYCHO_C1_STAGE === '1') process.env.FAKE_CLAUDE_LOG = join(dataDir, 'fixture-router.log');
+  if (process.env.TYCHO_C1_STAGE === '1') {
+    const tools = createTools({
+      ledger: undefined, machines: undefined, logins: memoryLogins({}), accept: noAccept,
+      runner: {interrupt: async () => 'ended', events: () => [], abandon: async () => {}},
+    });
+    process.env.FAKE_CLAUDE_LOG = join(dataDir, 'fixture-router.log');
+    process.env.FAKE_CLAUDE_TOOLS = JSON.stringify(tools.names.map(name => 'mcp__tycho__' + name));
+  }
   const host = await startService({
     dataDir,
     port: 0,

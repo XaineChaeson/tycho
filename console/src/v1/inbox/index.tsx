@@ -1,6 +1,6 @@
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useActionCardCopy } from '@/components/action-card-copy';
-import { OneTimeSecretReveal, SecureActionCard } from '@/components/secure-action-card';
+import { OneTimeSecretReveal, SecureActionCard, useOneTimeSecret } from '@/components/secure-action-card';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { OutboxFailure } from '@/lib/types';
@@ -51,7 +51,7 @@ type Notice = { id: number; text: string; undo?: () => void | Promise<void>; exp
 export default function V1InboxPage() {
   const { t } = useI18n();
   const copy = useActionCardCopy();
-  const [secret, setSecret] = useState('');
+  const [secret, setSecret] = useOneTimeSecret();
   const mobileNav = useV1MobileNav();
   const [params, setParams] = useSearchParams();
   const includeHistory = params.get('filter') === 'history'

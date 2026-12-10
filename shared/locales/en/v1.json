@@ -776,6 +776,7 @@
   "v1.remote.parked": "Parked remotely",
   "v1.remote.gone": "Gone remotely",
   "v1.remote.unknown": "Remote state unknown",
-  "v1.remote.observed": "{count} instances checked",
+  "v1.remote.noProvider": "Configure a compute provider for this pool to check remote state.",
+  "v1.remote.observed": "{count} instances checked · Latest: {name}",
   "inbox.triage.action_card": "Secure action"
 }

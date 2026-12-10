@@ -24,7 +24,7 @@ export function ReconcilePool({pool, disabled, refresh}: {pool: NodePool; disabl
   const [notice, setNotice] = useState('');
   async function reconcile() {
     if (pool.provider?.status !== 'ready') {
-      setNotice(t('v1.compute.pool3b.disabledProviderNotReady'));
+      setNotice(pool.provider?.configured ? t('v1.compute.pool3b.disabledProviderNotReady') : t('v1.remote.noProvider'));
       return;
     }
     setBusy(true);

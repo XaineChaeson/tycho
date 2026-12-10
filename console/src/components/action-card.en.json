@@ -1,4 +1,6 @@
 {
+  "globalPendingNoUndo": "Global setting · Takes effect on approval. One-click rollback is unavailable.",
+  "agentPendingNoUndo": "Applies to {name} on approval. One-click rollback is unavailable.",
   "wave2e.card.decision": "Decision",
   "wave2e.card.proposal": "Config proposal",
   "wave2e.card.machineJoin": "Machine join",

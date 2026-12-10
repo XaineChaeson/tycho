@@ -776,6 +776,7 @@
   "v1.remote.parked": "远端已休眠",
   "v1.remote.gone": "远端已销毁",
   "v1.remote.unknown": "远端状态未知",
-  "v1.remote.observed": "已核对 {count} 个实例",
+  "v1.remote.noProvider": "此池尚未配置算力提供方，无法核对远端状态。",
+  "v1.remote.observed": "已核对 {count} 个实例 · 最近一次：{name}",
   "inbox.triage.action_card": "安全操作"
 }

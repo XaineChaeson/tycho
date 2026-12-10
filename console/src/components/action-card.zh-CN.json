@@ -1,4 +1,6 @@
 {
+  "globalPendingNoUndo": "全局设置 · 批准后生效，此项不支持一键回滚。",
+  "agentPendingNoUndo": "作用于「{name}」· 批准后生效，此项不支持一键回滚。",
   "wave2e.card.decision": "待拍板",
   "wave2e.card.proposal": "配置提案",
   "wave2e.card.machineJoin": "节点接入",

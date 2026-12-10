@@ -35,6 +35,7 @@ test.afterAll(async () => {
 
 test('owner handles live actions in chat, changes runtime and reads remote evidence', async ({browser}) => {
   const page = await browser.newPage({storageState:session,viewport:{width:1440,height:900}});
+  const observer = await browser.newPage({storageState:session});
   const agent = stage.url + '/#/agents/' + stage.agentId;
   const card = (title: string) => page.locator('[data-slot="secure-action-card"]').filter({hasText:title});
   try {
@@ -56,6 +57,9 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await passphrase.getByRole('button',{name:'设置口令'}).click();
     await expect(passphrase).toHaveAttribute('data-state','completed');
 
+    await observer.goto(agent + '/chat');
+    const observed = observer.locator('[data-slot="secure-action-card"]').filter({hasText:'修改安全红线配置项'});
+    await expect(observed).toHaveAttribute('data-state','open');
     const security = card('修改安全红线配置项');
     await security.getByRole('button',{name:'开始办理'}).click();
     await security.getByLabel('新的值').selectOption('false');
@@ -70,6 +74,8 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await security.getByRole('button',{name:'保存安全设置'}).click();
     await expect(security).toHaveAttribute('data-state','completed');
 
+    await expect(observed).toHaveAttribute('data-state','completed');
+    await expect(observer.getByText(oneTime)).toHaveCount(0);
     await expect(security.getByText(oneTime)).toBeVisible();
     expect(await page.evaluate(value => JSON.stringify([localStorage, sessionStorage, location.href]).includes(value) ||
       [...document.querySelectorAll('*')].some(el => [...el.attributes].some(a => a.value.includes(value))), oneTime)).toBe(false);
@@ -127,7 +133,7 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await expect(pool.getByText('远端已销毁').first()).toBeVisible();
     await pool.getByText('远端已销毁').last().scrollIntoViewIfNeeded();
     await shot(page,'pool-expanded-history');
-  } finally { await page.close(); }
+  } finally { await observer.close(); await page.close(); }
 });
 
 for (const theme of ['light','dark'] as const) {
@@ -156,7 +162,11 @@ test('mobile runtime fields fit at native minimum font size 20', async ({playwri
     const page = await browser.newPage({storageState:session,viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await page.goto(stage.url + '/#/agents/' + stage.agentId + '/settings?section=runtime');
     const fields = page.locator('[data-slot="placement-fields"]');
-    await fields.scrollIntoViewIfNeeded();
+    await fields.locator('select').first().selectOption('machine');
+    await fields.getByLabel('本机操作权').selectOption('controller');
+    const warning = fields.getByRole('status').filter({hasText:'外部来件'});
+    await warning.scrollIntoViewIfNeeded();
+    await expect(warning).toHaveCSS('line-height', 'normal');
     await expect(fields).toBeVisible();
     for (const field of await fields.locator('select').all()) {
       const box = await field.boundingBox();

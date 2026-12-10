@@ -9,6 +9,16 @@ import { useActionCardCopy } from './action-card-copy';
 import { ACTION_CARD_RENDERERS } from './action-card-renderers';
 import { Markdown } from './markdown';
 
+export function useOneTimeSecret() {
+  const [secret, setSecret] = useState('');
+  useEffect(() => {
+    const clear = () => setSecret('');
+    window.addEventListener('pagehide', clear);
+    return () => window.removeEventListener('pagehide', clear);
+  }, []);
+  return [secret, setSecret] as const;
+}
+
 export function OneTimeSecretReveal({secret}: {secret: string}) {
   const copy = useActionCardCopy();
   const [result, setResult] = useState<'copied'|'copyFailed'|null>(null);
@@ -33,7 +43,7 @@ export function SecureActionCard({card, readOnly = false, onReveal}: {
   const copy = useActionCardCopy();
   const client = useQueryClient();
   const [ticket, setTicket] = useState<{value: string; expires: string} | null>(null);
-  const [secret, setSecret] = useState('');
+  const [secret, setSecret] = useOneTimeSecret();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState('');

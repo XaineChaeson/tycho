@@ -138,6 +138,9 @@ export function ConfigProposalCard({
     : humanizeDisplayPath(proposal.project_name || copy('wave2e.card.scopeAgentFallback'));
   const scopeNote = (() => {
     const isGlobal = proposal.scope === 'global';
+    if (isPending && proposal.rollback_mode === 'none') {
+      return isGlobal ? copy('globalPendingNoUndo') : copy('agentPendingNoUndo', {name:scopeName});
+    }
     if (isPending) {
       return isGlobal ? copy('wave2e.card.scopeGlobalNote') : copy('wave2e.card.scopeAgentNote', { name: scopeName });
     }
