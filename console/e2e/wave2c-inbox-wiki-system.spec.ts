@@ -3,9 +3,11 @@
 //        inspector actions) and detail actions stay sticky at viewport bottom before/after scroll.
 // - G21: System settings supports multi-open accordion and retains `data-dirty="true"` on modified
 //        rows when another row opens or the modified row collapses; `--content-max` constrains 2K.
-// - G23 + G18: Zero dead Tailwind breakpoints (`xl:`/`lg:`/`md:`) in built bundle, true 2-column
-//        Wiki Patrol at 1920/2560, zero bare 26-char ULIDs in visible text, bounded 3-column Wiki
-//        access matrix without deep-indent radio wrapping, flattened Context Inspector scroll,
+// - G23 + G18: Zero dead Tailwind breakpoints (`xl:`/`lg:`/`md:`) in built bundle, single-column
+//        stacked Wiki Patrol (top sync summary bar + full-width issue list), left-nav single-column
+//        Agent Settings (216px desktop nav / horizontal mobile pills + max-820px editing panel),
+//        zero bare 26-char ULIDs in visible text, bounded 3-column Wiki access matrix without
+//        deep-indent radio wrapping, flattened single-column Context Inspector scroll,
 //        bounded Audit diff with sticky left line numbers, split Private Page Editor, and
 //        Inspector side drawer for LeadEditor.
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -304,7 +306,7 @@ for (const [width, height] of VIEWPORTS) {
         if (width === 2560 && colorScheme === 'light') await capture(page, '2560-wiki-access-matrix-after.png');
         await assertCleanSurface(page, width, 'wiki-access');
 
-        // ---- 3. Wiki Patrol (G23 true 2-column at 1920 & 2560 + P2-5 localized lint badges) ----
+        // ---- 3. Wiki Patrol (Single-column stacked summary + full-width lint list + P2-5 localized badges) ----
         await page.goto('/#/wiki?tab=patrol');
         const patrol = page.locator('[data-slot="v1-wiki-patrol"]');
         await expect(patrol.getByRole('heading', { name: '远端同步与推送' })).toBeVisible();
@@ -321,14 +323,13 @@ for (const [width, height] of VIEWPORTS) {
         await expect(staleBadge).toHaveAttribute('title', 'stale_page');
         const patrolText = await patrol.innerText();
         expect(patrolText, 'P2-5 patrol must not render raw English enum codes').not.toMatch(/\b(?:deprecated_without_replacement|broken_link|stale_page|missing_frontmatter|disputed_page|guardrail_reconcile)\b/);
-        if (width >= 1440) {
-          const sec1 = await measure(patrol.locator('section').nth(0));
-          const sec2 = await measure(patrol.locator('section').nth(1));
-          expect(sec2.x, 'G23 Patrol renders 2 real side-by-side columns').toBeGreaterThan(sec1.x + sec1.width * 0.8);
-          expect(Math.abs(sec1.y - sec2.y), 'G23 Patrol columns align horizontally').toBeLessThanOrEqual(24);
-        }
-        if (width === 1920 && colorScheme === 'light') await capture(page, '1920-wiki-patrol-2col-after.png');
-        if (width === 1920 && colorScheme === 'dark') await capture(page, '05-wiki-patrol-localized-dark-after.png');
+        const summaryBox = await measure(patrol.locator('[data-slot="v1-wiki-patrol-summary"]'));
+        const issuesBox = await measure(patrol.locator('[data-slot="v1-wiki-patrol-issues"]'));
+        expect(issuesBox.y, 'Patrol lint list stacks strictly below top sync summary bar').toBeGreaterThanOrEqual(summaryBox.y + summaryBox.height - 1);
+        expect(Math.abs(issuesBox.x - summaryBox.x), 'Patrol summary and issue list share left edge').toBeLessThanOrEqual(2);
+        expect(Math.abs(issuesBox.width - summaryBox.width), 'Patrol summary and issue list share full single-column width').toBeLessThanOrEqual(4);
+        if (width === 1920 && colorScheme === 'light') await capture(page, '1920-wiki-patrol-single-col-light.png');
+        if (width === 1920 && colorScheme === 'dark') await capture(page, '1920-wiki-patrol-single-col-dark.png');
         await assertCleanSurface(page, width, 'wiki-patrol');
 
         // ---- 4. Wiki Audit Feed (bounded max-block-size diff + sticky left-0 line numbers) ----
@@ -375,6 +376,10 @@ for (const [width, height] of VIEWPORTS) {
           }).length;
         });
         expect(nestedVerticalScrollers, 'Context Inspector has zero nested vertical scroll containers').toBe(0);
+        const ctxLayers = ctxPane.locator('[data-slot="v1-context-layers"] > div');
+        const ctxFirst = await measure(ctxLayers.nth(0));
+        const ctxSecond = await measure(ctxLayers.nth(1));
+        expect(ctxSecond.y, 'Context Inspector stacks layers in single column').toBeGreaterThanOrEqual(ctxFirst.y + ctxFirst.height - 1);
         if (width === 1920 && colorScheme === 'light') await capture(page, '1920-wiki-context-inspector-after.png');
         await assertCleanSurface(page, width, 'wiki-context');
 
@@ -394,10 +399,44 @@ for (const [width, height] of VIEWPORTS) {
         await page.keyboard.press('Escape');
         await assertCleanSurface(page, width, 'wiki-private-editor');
 
-        // ---- 6. Agent Settings: LeadEditor inside Inspector + zero bare ULIDs ----
+        // ---- 6. Agent Settings: Left-nav + calm max-820px single-column + LeadEditor in Inspector + zero bare ULIDs ----
         await page.goto(`/#/agents/${stage.agentId}/settings`);
+        const settingsNav = page.locator('[data-slot="agent-settings-nav"]');
+        const settingsPanel = page.locator('[data-slot="agent-settings-panel"]');
+        await expect(settingsNav).toBeVisible();
+        await expect(settingsPanel).toBeVisible();
+        const navBox = await measure(settingsNav);
+        const panelBox = await measure(settingsPanel);
+        if (width >= 1180) {
+          expect(navBox.width, 'Desktop Agent Settings left nav stays ~216px').toBeGreaterThanOrEqual(200);
+          expect(navBox.width, 'Desktop Agent Settings left nav stays ~216px').toBeLessThanOrEqual(232);
+          expect(panelBox.x, 'Desktop Agent Settings panel sits right of left nav').toBeGreaterThanOrEqual(navBox.x + navBox.width - 1);
+          expect(panelBox.width, 'Desktop Agent Settings single-column editing area constrained <= 820px').toBeLessThanOrEqual(822);
+        } else {
+          expect(panelBox.y, 'Mobile Agent Settings panel sits below top pill nav').toBeGreaterThanOrEqual(navBox.y + navBox.height - 1);
+        }
+        if (width === 1920 && colorScheme === 'light') await capture(page, '1920-agent-settings-light.png');
+        if (width === 1920 && colorScheme === 'dark') await capture(page, '1920-agent-settings-dark.png');
+        if (width === 390 && colorScheme === 'light') await capture(page, '390-agent-settings-mobile-light.png');
+        await assertCleanSurface(page, width, 'agent-settings-general');
+
+        // Navigate across sections cleanly via left/top nav.
+        await settingsNav.getByRole('link', { name: /职责与偏好/ }).click();
+        await expect(page).toHaveURL(/section=preferences/);
+        await assertCleanSurface(page, width, 'agent-settings-preferences');
+
+        await settingsNav.getByRole('link', { name: /代码与机器/ }).click();
+        await expect(page).toHaveURL(/section=sources/);
         await expect(page.getByText('XaineMBPM5.local').first()).toBeVisible();
-        await assertCleanSurface(page, width, 'agent-settings');
+        await assertCleanSurface(page, width, 'agent-settings-sources');
+
+        await settingsNav.getByRole('link', { name: /派发与权限/ }).click();
+        await expect(page).toHaveURL(/section=dispatch/);
+        await assertCleanSurface(page, width, 'agent-settings-dispatch');
+
+        await settingsNav.getByRole('link', { name: /分管与协作/ }).click();
+        await expect(page).toHaveURL(/section=team/);
+        await assertCleanSurface(page, width, 'agent-settings-team');
         await page.getByRole('button', { name: '编辑发布总控分管' }).click();
         const leadSheet = page.locator('[data-slot="sheet"]');
         await expect(leadSheet).toBeVisible();
@@ -411,6 +450,10 @@ for (const [width, height] of VIEWPORTS) {
         await assertCleanSurface(page, width, 'agent-settings-inspector');
         await leadSheet.getByRole('button', { name: '取消' }).click();
         await page.keyboard.press('Escape');
+
+        await settingsNav.getByRole('link', { name: /危险操作/ }).click();
+        await expect(page).toHaveURL(/section=danger/);
+        await assertCleanSurface(page, width, 'agent-settings-danger');
 
         // ---- 7. G21: System Settings multi-open accordion + dirty draft visibility + 2K --content-max ----
         await page.goto('/#/system/settings');

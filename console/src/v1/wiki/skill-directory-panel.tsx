@@ -120,7 +120,7 @@ function BindingEditor({
         </Button>
       </div>
 
-      <div className="grid gap-3 border-t border-border/70 pt-3 xwide:grid-cols-2 xwide:gap-x-6">
+      <div className="grid gap-3 border-t border-border/70 pt-3">
         <div className="grid gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground">{t('know.field.scope')}</span>
