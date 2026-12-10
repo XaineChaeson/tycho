@@ -175,7 +175,7 @@ export function summarize(report: UsageReport, dimension: Dimension, metric: Met
 // The days of the chart: each day's figure under each of the groups drawn, the rest as one.
 // The groups drawn are the most used ones, so a group keeps its color for as long as the
 // range and the dimension stay the same.
-export const DRAWN = 5;
+export const DRAWN = 6;
 
 export interface Day {
   day: string;

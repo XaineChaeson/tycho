@@ -1,10 +1,19 @@
-// Guards dense account rows, optimistic rollback, navigation with a draft, readable machine names and daily bar geometry.
+// Guards the v1.3.2 Accounts & Nodes single-focus 5-tab overhaul with production-scale dirty data:
+// - Zero 50/50 side-by-side cramming across all 5 tabs (Accounts & Quota, Dispatch Slots, Machine Nodes, Compute Pools, Usage & Performance)
+// - Semantic colored 5h/7d quota health bars (>40% emerald, 20-40% amber, <20% coral red)
+// - Full-width colSpan sub-row grid for 7-endpoint merged accounts with unbroken hostnames
+// - Corrected online machine denominator excluding destroyed pool tombstones
+// - Collapsed pool destroyed-history disclosures hiding 20+ tombstones & long external UUID noise
+// - Multi-hue 6-series OKLCH usage charts, zero bare ULIDs, zero horizontal overflow across 2560/1920/1440/390 light & dark
+// - P1-1: Zero control overlap, zero internal table overflow, and accurate edge elementFromPoint hits at 1060/1100px desktop and 390px minFont=20
+// - P1-2: Unbroken full host/pool names (scrollWidth <= clientWidth) on all 7 merged member cards at 390px dark touch + minimumFontSize=20
+// - P1-3: >= 40x40px coarse-pointer touch targets on every concurrency stepper button (- / +) across account rows and member cards.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 
 const widths = [[2560, 1440], [1920, 1080], [1440, 900], [390, 844]] as const;
 const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
@@ -12,164 +21,1058 @@ const bareId = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
 test.use({ channel: preferEdge ? 'msedge' : undefined });
 
-async function denseData(page: Page) {
-  const names = ['平台工程', '移动端构建', '数据分析', '夜间验收', '文档维护', '客户端复核', '集成测试', '日常开发', '发布检查', '研究组', '值班账号'];
-  const accounts = names.map((name, i) => ({
-    name, id: uid(i), executor: ['claude','codex','gemini'][i % 3], credential: i === 10 ? 'rejected' : 'set',
-    signed_in: true, max_runs: 2 + i % 4, can_route: true, tiers: {}, queued_tasks: 0,
-    status: { active_runs: 0, rest: null, usage: [
-      { window: '5h', used: .06 + i * .063, at: new Date().toISOString() },
-      { window: '7d', used: .22 + i * .047, at: new Date().toISOString() },
-    ] },
-  }));
-  const ids = accounts.map(a => a.id);
-  await page.route('**/api/accounts', route => route.fulfill({json: {
-    accounts, dispatch_config_version: 'v1', executors: ['claude','codex','gemini'], permission_modes: {}, tier_forms: {}, credential_executors: [],
-    account_logins: { claude: [{way:'page',available:true}], codex:[{way:'device',available:true}] },
-    dispatch_slots: { standard: {p1:ids.slice(0,5),p2:ids.slice(5,10),off:ids.slice(10)}, light:{p1:ids.slice(4,10),p2:ids.slice(0,4),off:ids.slice(10)} },
-  }}));
-  await page.route('**/api/quota', route => route.fulfill({json:{logins:[], stale_ms:60_000}}));
-  await page.route('**/api/machines', async route => {
-    const original = await (await route.fetch()).json();
-    const machines = Array.from({length:8}, (_,i) => ({
-      ...original.machines[0], id:uid(100+i), uid:uid(100+i), host:'studio-'+String(i+1).padStart(2,'0'), note:null, logins:[],
-      pool_id:i<5 ? null : 'pool-'+i, active_runs:0, unfinished_tasks:[],
-      node:{...original.machines[0].node, connected:true, reported_runs:0, reported_unknown:0, bounded_output:1,
-        output:{unknown_sources:0,capacity:{available_runs:8, reserved_bytes:0}}, ends:null},
-    }));
-    const pools = ['持续集成', '模型评测', '按需构建'].map((name,i) => ({
-      ...original.pools[0], name, id:'pool-'+(5+i), total_nodes:1, online_nodes:1, compute:null, provider:null, description:null,
-    }));
-    await route.fulfill({json:{machines,pools,invites:[]}});
+const MEMBER_HOSTS = [
+  'WS-OFFICE-ALPHA',
+  'devubuntu-node',
+  'VM-0-6-debian',
+  'StudioHost01',
+  'MacBookM5.local',
+] as const;
+
+const POOL_NAMES = ['研究集群算力池', '生产工作空间算力池'] as const;
+
+async function resolveRgb(locator: Locator): Promise<[number, number, number]> {
+  return locator.evaluate((el) => {
+    const raw = getComputedStyle(el).backgroundColor;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = raw;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r!, g!, b!] as [number, number, number];
   });
-  await page.route('**/api/usage?**', async route => {
+}
+
+function chromaSpread([r, g, b]: readonly [number, number, number]): number {
+  return Math.max(r, g, b) - Math.min(r, g, b);
+}
+
+async function denseDirtyData(page: Page) {
+  const nowIso = new Date().toISOString();
+  const in3h = new Date(Date.now() + 3 * 3600_000).toISOString();
+  const in4d = new Date(Date.now() + 4 * 86400_000).toISOString();
+
+  const codexId = uid(1);
+  const claudeWarnId = uid(2);
+  const claudeGatewayId = uid(3);
+  const claudeRejectedId = uid(4);
+  const dshOfflineId = uid(5);
+
+  const accounts = [
+    {
+      name: '主力 Codex',
+      id: codexId,
+      executor: 'codex',
+      credential: 'set',
+      signed_in: true,
+      max_runs: 4,
+      can_route: true,
+      tiers: {},
+      queued_tasks: 0,
+      status: {
+        active_runs: 1,
+        max_runs: 4,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.18, resets_at: in3h, at: nowIso },
+          { window: 'seven_day', used: 0.84, resets_at: in4d, at: nowIso },
+        ],
+      },
+    },
+    {
+      name: '研发 Claude',
+      id: claudeWarnId,
+      executor: 'claude',
+      credential: 'set',
+      signed_in: true,
+      max_runs: 3,
+      can_route: true,
+      tiers: {},
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 3,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.68, resets_at: in3h, at: nowIso },
+          { window: 'seven_day', used: 0.36, resets_at: in4d, at: nowIso },
+        ],
+      },
+    },
+    {
+      name: '网关中转 Claude',
+      id: claudeGatewayId,
+      executor: 'claude',
+      credential: 'set',
+      signed_in: true,
+      max_runs: 6,
+      can_route: true,
+      tiers: {},
+      queued_tasks: 0,
+      status: {
+        active_runs: 2,
+        max_runs: 6,
+        rest: null,
+        usage: [
+          { window: 'gateway_unlimited:team:$506.14', used: 0, at: nowIso },
+        ],
+      },
+    },
+    {
+      name: '值班备用 Claude',
+      id: claudeRejectedId,
+      executor: 'claude',
+      credential: 'rejected',
+      signed_in: false,
+      max_runs: 2,
+      can_route: true,
+      tiers: {},
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        rejected: true,
+        usage: [],
+      },
+    },
+  ];
+
+  // 7-endpoint merged Gemini local/pool subscription (`5h: 97%` emerald, `7d: 13%` coral red).
+  const gemLogin = (id: string, name: string, active: number, cap: number) => ({
+    id,
+    name,
+    configured: true,
+    signed_in: true,
+    executor: 'gemini',
+    account_label: 'operator@example.com',
+    max_runs: cap,
+    status: {
+      active_runs: active,
+      rest: null,
+      usage: [
+        { window: 'five_hour', used: 0.03, resets_at: in3h, at: nowIso },
+        { window: 'seven_day', used: 0.87, resets_at: in4d, at: nowIso },
+      ],
+    },
+  });
+
+  const dshLogin = {
+    id: dshOfflineId,
+    name: 'StudioHost01/dsh',
+    configured: true,
+    signed_in: true,
+    executor: 'dsh',
+    account_label: 'billing@example.com',
+    max_runs: 2,
+    status: {
+      active_runs: 0,
+      rest: null,
+      usage: [
+        { window: 'balance:CNY:539.84', used: 0, at: nowIso },
+      ],
+    },
+  };
+
+  const gemMemberIds = Array.from({ length: 5 }, (_, i) => uid(50 + i));
+  const poolLogins = [
+    {
+      id: 'pool:pool-research:gemini',
+      name: `${POOL_NAMES[0]}/gemini`,
+      pool_id: 'pool-research',
+      pool_name: POOL_NAMES[0],
+      executor: 'gemini',
+      project_ids: null,
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: 4,
+      can_route: false,
+      tiers: {},
+      account_label: 'operator@example.com',
+      plan_label: 'Ultra',
+      route_label: null,
+      identity_mixed: false,
+      member_count: 1,
+      online_members: 1,
+      signed_in_members: 1,
+      queued_tasks: 0,
+      status: {
+        active_runs: 1,
+        max_runs: 4,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.03, resets_at: in3h, at: nowIso },
+          { window: 'seven_day', used: 0.87, resets_at: in4d, at: nowIso },
+        ],
+      },
+    },
+    {
+      id: 'pool:pool-prod:gemini',
+      name: `${POOL_NAMES[1]}/gemini`,
+      pool_id: 'pool-prod',
+      pool_name: POOL_NAMES[1],
+      executor: 'gemini',
+      project_ids: null,
+      permission_mode: null,
+      timeout_ms: null,
+      max_runs: 2,
+      can_route: false,
+      tiers: {},
+      account_label: 'operator@example.com',
+      plan_label: 'Ultra',
+      route_label: null,
+      identity_mixed: false,
+      member_count: 1,
+      online_members: 0,
+      signed_in_members: 1,
+      queued_tasks: 0,
+      status: {
+        active_runs: 0,
+        max_runs: 2,
+        rest: null,
+        usage: [
+          { window: 'five_hour', used: 0.03, resets_at: in3h, at: nowIso },
+          { window: 'seven_day', used: 0.87, resets_at: in4d, at: nowIso },
+        ],
+      },
+    },
+  ];
+
+  await page.route('**/api/accounts', (route) => route.fulfill({
+    json: {
+      accounts,
+      pool_logins: poolLogins,
+      dispatch_config_version: 'v-132',
+      executors: ['claude', 'codex', 'gemini', 'dsh'],
+      permission_modes: {},
+      tier_forms: {},
+      credential_executors: ['claude', 'codex'],
+      account_logins: { claude: [{ way: 'page', available: true }], codex: [{ way: 'device', available: true }] },
+      dispatch_slots: {
+        standard: { p1: [codexId, gemMemberIds[0]!, claudeGatewayId], p2: [claudeWarnId], off: [claudeRejectedId, dshOfflineId] },
+        light: { p1: [claudeWarnId, gemMemberIds[0]!], p2: [codexId, claudeGatewayId], off: [claudeRejectedId, dshOfflineId] },
+      },
+    },
+  }));
+
+  await page.route('**/api/quota', (route) => route.fulfill({ json: { logins: [], stale_ms: 60_000 } }));
+
+  await page.route('**/api/config-proposals', (route) => route.fulfill({
+    json: {
+      agent_auto_apply: false,
+      proposals: [
+        {
+          id: uid(900),
+          created_at: nowIso,
+          scope: 'global',
+          project_id: null,
+          project_name: null,
+          proposer: '平台总控',
+          status: 'pending',
+          summary: '标准档将主力 Codex 设为首选并分摊至网关中转 Claude',
+          reason: '近期 7d 额度消耗不均，建议分摊标准档并发压力。',
+          before_text: '标准档 P1：主力 Codex\n标准档 P2：研发 Claude',
+          after_text: '标准档 P1：主力 Codex、网关中转 Claude\n标准档 P2：研发 Claude',
+          decided_at: null,
+          decided_by: null,
+          decision_note: null,
+        },
+      ],
+    },
+  }));
+
+  await page.route('**/api/settings?include_internal=1', (route) => route.fulfill({
+    json: {
+      settings: [
+        { key: 'quota.warnPercent', group: 'accounts', title: '', help: '', type: 'number', default: 85, value: 85, restart: false, stored: false, overridden: false, updated_at: null, updated_by: null },
+        { key: 'dispatch.maxRunsPerMachine', group: 'dispatch', title: '', help: '', type: 'number', default: 0, value: 0, restart: false, stored: false, overridden: false, updated_at: null, updated_by: null },
+        {
+          key: 'dispatch.presets',
+          group: 'dispatch',
+          title: '',
+          help: '',
+          type: 'presets',
+          default: {},
+          value: {
+            'fast-review': { tier: 'light', prefer_executor: 'codex' },
+            'deep-build': { tier: 'standard', prefer_executor: 'claude' },
+          },
+          restart: false,
+          stored: true,
+          overridden: true,
+          updated_at: nowIso,
+          updated_by: 'owner',
+        },
+      ],
+      deployment: [],
+      wecom: { secret_set: false },
+      router: { state: 'idle' },
+    },
+  }));
+
+  await page.route('**/api/machines', async (route) => {
+    const original = await (await route.fetch()).json();
+    const base = original.machines[0];
+    const basePool = original.pools[0];
+
+    const permanent = MEMBER_HOSTS.map((host, i) => ({
+      ...base,
+      id: host,
+      uid: uid(100 + i),
+      host,
+      note: null,
+      pool_id: null,
+      lifecycle: 'active',
+      active_runs: i === 0 ? 2 : i === 1 ? 1 : 0,
+      unfinished_tasks: [],
+      logins: i === 3
+        ? [gemLogin(gemMemberIds[i]!, `${host}/gemini`, 0, 2), dshLogin]
+        : [gemLogin(gemMemberIds[i]!, `${host}/gemini`, i === 0 ? 1 : 0, i === 1 ? 2 : 3)],
+      node: {
+        ...base.node,
+        connected: i !== 3,
+        platform: i === 4 ? 'darwin' : i === 0 ? 'win32' : 'linux',
+        reported_runs: i === 0 ? 2 : i === 1 ? 1 : 0,
+        reported_unknown: 0,
+        bounded_output: 1,
+        output: { unknown_sources: 0, capacity: { available_runs: 8, reserved_bytes: 0 } },
+        ends: null,
+        executors: {
+          executors: [
+            { executor: 'codex', installed: true, version: 'codex-cli 0.172.0', logged_in: true },
+            { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true },
+            { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true },
+            { executor: 'dsh', installed: i === 3, version: 'dsh 0.2.2-rc.5', logged_in: i === 3 },
+          ],
+        },
+      },
+    }));
+
+    const poolOnline = {
+      ...base,
+      id: 'research-worker-01',
+      uid: uid(200),
+      host: 'research-worker-01',
+      note: null,
+      pool_id: 'pool-research',
+      lifecycle: 'active',
+      external_id: 'inst-uuid-8f9c2a1b-4d3e-4123-9a8b-776655443322',
+      active_runs: 1,
+      unfinished_tasks: [],
+      logins: [],
+      node: {
+        ...base.node,
+        connected: true,
+        ephemeral: true,
+        reported_runs: 1,
+        reported_unknown: 0,
+        bounded_output: 1,
+        output: { unknown_sources: 0, capacity: { available_runs: 4, reserved_bytes: 0 } },
+        ends: null,
+      },
+    };
+
+    const poolRetiring = [1, 2].map((n) => ({
+      ...base,
+      id: `research-worker-retiring-0${n}`,
+      uid: uid(210 + n),
+      host: `research-worker-retiring-0${n}`,
+      note: null,
+      pool_id: 'pool-research',
+      lifecycle: 'draining',
+      external_id: `inst-uuid-retire0${n}-aa11-bb22-cc33-dd4455667788`,
+      active_runs: 0,
+      unfinished_tasks: [],
+      logins: [],
+      node: {
+        ...base.node,
+        connected: false,
+        ephemeral: true,
+        reported_runs: 0,
+        reported_unknown: 0,
+        ends: {
+          material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+          drain_at: nowIso,
+          evidence_at: null,
+          left_at: null,
+          left_reason: null,
+          destroyed_at: null,
+          destroyed_by: null,
+          retained_at: null,
+          retained_by: null,
+          lost_rounds: 0,
+        },
+      },
+    }));
+
+    const poolRetained = {
+      ...base,
+      id: 'prod-worker-kept-01',
+      uid: uid(220),
+      host: 'prod-worker-kept-01',
+      note: null,
+      pool_id: 'pool-prod',
+      lifecycle: 'retired',
+      external_id: 'inst-uuid-kept-1122-3344-5566-77889900aabb',
+      active_runs: 0,
+      unfinished_tasks: [],
+      logins: [],
+      node: {
+        ...base.node,
+        connected: false,
+        ephemeral: true,
+        reported_runs: 0,
+        reported_unknown: 0,
+        ends: {
+          material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+          drain_at: null,
+          evidence_at: null,
+          left_at: nowIso,
+          left_reason: 'leave',
+          destroyed_at: null,
+          destroyed_by: null,
+          retained_at: nowIso,
+          retained_by: 'owner',
+          lost_rounds: 0,
+        },
+      },
+    };
+
+    // 22 destroyed tombstones in Research Pool + 6 destroyed tombstones in Prod Pool = 28 total tombstones.
+    const destroyedTombstones = [
+      ...Array.from({ length: 22 }, (_, i) => ({ poolId: 'pool-research', prefix: 'research-dead', idx: i + 1 })),
+      ...Array.from({ length: 6 }, (_, i) => ({ poolId: 'pool-prod', prefix: 'prod-dead', idx: i + 1 })),
+    ].map((item, k) => ({
+      ...base,
+      id: `${item.prefix}-${String(item.idx).padStart(2, '0')}`,
+      uid: uid(300 + k),
+      host: `${item.prefix}-${String(item.idx).padStart(2, '0')}`,
+      note: null,
+      pool_id: item.poolId,
+      lifecycle: 'retired',
+      external_id: `inst-uuid-dead-${String(k + 1).padStart(2, '0')}-9988-7766-5544-33221100ffee`,
+      active_runs: 0,
+      unfinished_tasks: [],
+      logins: [],
+      node: {
+        ...base.node,
+        connected: false,
+        ephemeral: true,
+        reported_runs: 0,
+        reported_unknown: 0,
+        ends: {
+          material: { live: 0, live_until: null, ended_at: null, ended_why: null },
+          drain_at: null,
+          evidence_at: null,
+          left_at: nowIso,
+          left_reason: 'destroyed',
+          destroyed_at: nowIso,
+          destroyed_by: 'owner',
+          retained_at: null,
+          retained_by: null,
+          lost_rounds: 0,
+        },
+      },
+    }));
+
+    const pools = [
+      {
+        ...basePool,
+        id: 'pool-research',
+        name: POOL_NAMES[0],
+        description: '用于长程研究、实验评测与批量并行验证的弹性算力池。',
+        total_nodes: 1,
+        online_nodes: 1,
+        idle_nodes: 0,
+        busy_nodes: 1,
+        max_nodes: 8,
+        compute: null,
+        provider: null,
+      },
+      {
+        ...basePool,
+        id: 'pool-prod',
+        name: POOL_NAMES[1],
+        description: '按需拉起的生产工作空间构建池。',
+        total_nodes: 0,
+        online_nodes: 0,
+        idle_nodes: 0,
+        busy_nodes: 0,
+        max_nodes: 4,
+        compute: null,
+        provider: null,
+      },
+    ];
+
+    await route.fulfill({
+      json: {
+        machines: [...permanent, poolOnline, ...poolRetiring, poolRetained, ...destroyedTombstones],
+        pools,
+        invites: [],
+      },
+    });
+  });
+
+  await page.route('**/api/usage?**', async (route) => {
     const url = new URL(route.request().url());
     const from = url.searchParams.get('from')!;
     const offset = Number(url.searchParams.get('tz')) * 60_000;
-    const usage = [3,5,4,8,6,9,5].flatMap((n,i) => ['platform','client'].map((project_id,j) => ({
-      day:new Date(Date.parse(from)+offset+i*86_400_000).toISOString().slice(0,10),
-      source:'run', project_id, executor:'codex', tier:'standard', login_id:ids[j], units:n,
-      input:n*(j+1)*41000, output:n*3900, cache_read:n*1000, cache_write:0, unpriced:0, list_cost_usd:n*.6,
-      without_usage:0,duration_ms:n*60000,
-    })));
-    await route.fulfill({json:{from,to:url.searchParams.get('to'),usage,units:usage,top_tasks:[],names:{projects:{platform:'平台工程',client:'客户端'},roles:{},logins:{}}}});
+    const projectIds = ['platform', 'console', 'mobile', 'analytics', 'docs', 'qa'];
+    const projectNames: Record<string, string> = {
+      platform: '平台核心',
+      console: '前端控制台',
+      mobile: '移动端构建',
+      analytics: '数据分析',
+      docs: '文档维护',
+      qa: '夜间验收',
+    };
+    const weights = [
+      [14, 10, 8, 6, 4, 3],
+      [18, 12, 7, 5, 6, 4],
+      [12, 15, 9, 8, 5, 3],
+      [20, 14, 11, 7, 6, 5],
+      [16, 11, 10, 9, 4, 6],
+      [22, 16, 12, 8, 7, 5],
+      [15, 13, 8, 6, 5, 4],
+    ];
+    const usage = weights.flatMap((dayCounts, d) => projectIds.map((project_id, j) => {
+      const n = dayCounts[j]!;
+      return {
+        day: new Date(Date.parse(from) + offset + d * 86_400_000).toISOString().slice(0, 10),
+        source: 'run',
+        project_id,
+        executor: ['claude', 'codex', 'gemini', 'claude', 'codex', 'gemini'][j],
+        tier: j % 2 === 0 ? 'standard' : 'light',
+        login_id: [codexId, claudeWarnId, claudeGatewayId, gemMemberIds[0]!, codexId, claudeWarnId][j],
+        units: n,
+        input: n * (6 - j) * 28_000,
+        output: n * (6 - j) * 3_400,
+        cache_read: n * 12_000,
+        cache_write: n * 2_000,
+        unpriced: 0,
+        list_cost_usd: Number((n * (0.45 + j * 0.12)).toFixed(2)),
+        without_usage: 0,
+        duration_ms: n * 48_000,
+      };
+    }));
+    const top_tasks = [
+      { task_id: 'task-demo-1', project_id: 'platform', title: '重构多端算力调度器与熔断回归', units: 18, input: 1_940_000, output: 185_000, cache_read: 620_000, cache_write: 80_000, list_cost_usd: 14.8, unpriced: 0 },
+      { task_id: 'task-demo-2', project_id: 'console', title: '控制台账号与机器单焦点全宽重塑', units: 14, input: 1_420_000, output: 142_000, cache_read: 480_000, cache_write: 60_000, list_cost_usd: 10.6, unpriced: 0 },
+      { task_id: 'task-demo-3', project_id: 'mobile', title: 'iOS / Android 触屏暗色灯箱适配', units: 9, input: 860_000, output: 94_000, cache_read: 210_000, cache_write: 30_000, list_cost_usd: 6.4, unpriced: 0 },
+    ];
+    await route.fulfill({
+      json: {
+        from,
+        to: url.searchParams.get('to'),
+        usage,
+        units: usage,
+        top_tasks,
+        names: { projects: projectNames, roles: {}, logins: {} },
+      },
+    });
   });
 }
 
-for (const [width,height] of widths) for (const theme of ['light','dark'] as const) {
-  test(`G13–G19 compute at ${width} × ${height} in ${theme}`, async ({ page }) => {
-    const service = spawn(process.execPath,['tests/console-stage.ts'],{
-      cwd:fileURLToPath(new URL('../..',import.meta.url)),stdio:['pipe','pipe','inherit'],
-    });
-    const shot = async (filename: string) => {
-      if (process.env.TYCHO_COMPUTE_SHOTS) await page.screenshot({path:join(process.env.TYCHO_COMPUTE_SHOTS,filename),animations:'disabled'});
-    };
-    try {
-      const [line] = await once(createInterface({input:service.stdout}), 'line');
-      const stage = JSON.parse(line);
-      await page.setViewportSize({width,height});
-      await page.addInitScript(theme => localStorage.setItem('tycho.theme',theme),theme);
-      await denseData(page);
-      await page.goto(new URL(stage.login,stage.url).href);
-      await page.locator('#enter button').click();
-      await page.waitForURL('**/#/dispatch');
-      await page.goto(stage.url+'/#/compute', {waitUntil:'domcontentloaded'});
-      const rows = page.locator('tr[data-account-key]');
-      await expect(rows).toHaveCount(11);
-      const tabs = page.getByRole('tab');
-      await expect(tabs).toHaveCount(4);
-      await expect(page.locator('body')).not.toContainText(bareId);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      if (width===2560) {
-        const table = (await rows.first().locator('xpath=ancestor::table').boundingBox())!;
-        const matrix = (await page.locator('[data-slot=slot-matrix]').boundingBox())!;
-        expect(matrix.x).toBeGreaterThanOrEqual(table.x + table.width);
-        expect(table.width / width).toBeGreaterThanOrEqual(.45);
+for (const [width, height] of widths) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`v1.3.2 Compute 5-tab single-focus gate at ${width} × ${height} in ${theme}`, async ({ page }) => {
+      const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+        cwd: fileURLToPath(new URL('../..', import.meta.url)),
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      const shot = async (filename: string) => {
+        if (!process.env.TYCHO_COMPUTE_SHOTS) return;
+        await page.evaluate(() => document.fonts.ready);
+        await page.screenshot({ path: join(process.env.TYCHO_COMPUTE_SHOTS, filename), animations: 'disabled' });
+      };
+      try {
+        const [line] = await once(createInterface({ input: service.stdout }), 'line');
+        const stage = JSON.parse(line);
+        await page.setViewportSize({ width, height });
+        await page.addInitScript((mode) => localStorage.setItem('tycho.theme', mode), theme);
+        await denseDirtyData(page);
+        await page.goto(new URL(stage.login, stage.url).href);
+        await page.locator('#enter button').click();
+        await page.waitForURL('**/#/dispatch');
+        await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
+
+        // 1. 5 single-focus tabs, zero 50/50 side-by-side cramming, corrected online denominator.
+        const tabs = page.getByRole('tab');
+        await expect(tabs).toHaveCount(5);
+        await expect(page.locator('[data-slot="slot-matrix"]')).toHaveCount(0);
+
+        const rows = page.locator('tr[data-account-key]');
+        await expect(rows).toHaveCount(6);
+        // 5 permanent (4 online) + 1 active pool (online) + 2 draining pool (offline) = 5/8; all 28 destroyed tombstones + 1 retained excluded.
+        await expect(page.locator('[data-summary-online]')).toContainText('在线 5/8');
+        await expect(page.locator('body')).not.toContainText(bareId);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+        // Full-width table occupies >= 90% of its single-column content container at desktop sizes (zero 50/50 split).
+        if (width >= 1440) {
+          const contentBox = (await page.locator('[data-slot="v1-compute-accounts"] > div').boundingBox())!;
+          const tableBox = (await rows.first().locator('xpath=ancestor::table').boundingBox())!;
+          expect(tableBox.width / contentBox.width, 'Accounts table spans full content container without 50/50 cramming').toBeGreaterThanOrEqual(0.9);
+          expect(tableBox.width, 'Accounts table uses generous desktop width').toBeGreaterThanOrEqual(1050);
+        }
+
+        // No duplicate P1/P2/off radio matrix in Accounts table; compact slot capsule links to Dispatch Slots.
         for (const row of await rows.all()) {
-          await expect(row.getByRole('radio')).toHaveCount(6);
-          for (const radio of await row.getByRole('radio').all()) await expect(radio).toBeInViewport();
+          await expect(row.getByRole('radio')).toHaveCount(0);
+          await expect(row.locator('[data-slot-capsule]')).toHaveCount(1);
+        }
+
+        // Semantic quota colors: green (>40%), amber (20-40%), coral red (<20%) are genuinely distinct non-gray hues.
+        const okRgb = await resolveRgb(page.locator('[data-quota-tone="success"] [data-quota-bar]').first());
+        const warnRgb = await resolveRgb(page.locator('[data-quota-tone="waiting"] [data-quota-bar]').first());
+        const dangerRgb = await resolveRgb(page.locator('[data-quota-tone="failed"] [data-quota-bar]').first());
+        expect(chromaSpread(okRgb), `emerald bar colorful: ${okRgb}`).toBeGreaterThanOrEqual(40);
+        expect(chromaSpread(warnRgb), `amber bar colorful: ${warnRgb}`).toBeGreaterThanOrEqual(40);
+        expect(chromaSpread(dangerRgb), `coral red bar colorful: ${dangerRgb}`).toBeGreaterThanOrEqual(40);
+        expect(new Set([okRgb.join(','), warnRgb.join(','), dangerRgb.join(',')]).size).toBe(3);
+
+        if (width === 1920 && theme === 'light') await shot('1920-accounts-fullwidth-after.png');
+        if (width === 390 && theme === 'light') await shot('390-mobile-compute-after.png');
+
+        // 2. Expand 7-endpoint merged account into full-width colSpan sub-row grid with unbroken hostnames.
+        const mergedRow = rows.filter({ hasText: 'operator@example.com' });
+        await mergedRow.locator('[data-members-toggle]').click();
+        const subrow = page.locator('tr.compute-members-subrow');
+        await expect(subrow).toBeVisible();
+        await expect(subrow.locator('td')).toHaveAttribute('colspan', '8');
+        await expect(subrow.locator('[data-member-card]')).toHaveCount(7);
+        if (width >= 1440) {
+          const tableBox = (await rows.first().locator('xpath=ancestor::table').boundingBox())!;
+          const subBox = (await subrow.boundingBox())!;
+          expect(subBox.width, 'Members subrow spans full table width').toBeGreaterThanOrEqual(tableBox.width * 0.95);
+          for (const nameEl of await subrow.locator('[data-member-name]').all()) {
+            const box = (await nameEl.boundingBox())!;
+            expect(box.height, 'Machine name must never wrap across broken lines').toBeLessThanOrEqual(26);
+            if (width >= 1920) {
+              expect(await nameEl.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            }
+          }
+        }
+        if (width === 1920 && theme === 'light') {
+          await shot('1920-accounts-members-subrow-after.png');
+          await shot('1920-accounts-regression-check.png');
+        }
+        if (width === 1920 && theme === 'dark') await shot('1920-dark-compute-after.png');
+
+        // 3. Account detail inspector single editing surface + optimistic rollback on 500 error.
+        await rows.filter({ hasText: '主力 Codex' }).getByRole('button', { name: '主力 Codex', exact: true }).click();
+        const inspector = page.locator('[data-slot="sheet"][role="dialog"]');
+        await expect(inspector).toBeVisible();
+        const slotGroup = inspector.getByRole('radiogroup').first();
+        const initialName = await slotGroup.locator(':checked').getAttribute('aria-label');
+        let finish!: () => void;
+        const release = new Promise<void>((resolve) => { finish = resolve; });
+        await page.route('**/api/dispatch/slots', async (route) => {
+          await release;
+          await route.fulfill({ status: 500, json: { error: '保存失败，请重试' } });
+        });
+        const offRadio = slotGroup.getByRole('radio', { name: 'off', exact: true });
+        await offRadio.click();
+        try {
+          await expect(offRadio).toBeChecked();
+        } finally {
+          finish();
+        }
+        await expect(inspector.getByRole('alert')).toBeVisible();
+        await expect(slotGroup.getByRole('radio', { name: initialName!, exact: true })).toBeChecked();
+        await page.unroute('**/api/dispatch/slots');
+        await page.keyboard.press('Escape');
+        await expect(inspector).toHaveCount(0);
+
+        // 4. Dispatch Slots tab: full-width orchestration, 3-lane strip, pending proposal, dirty-draft leave guard.
+        await tabs.filter({ hasText: '调度槽位' }).click();
+        await expect(page).toHaveURL(/tab=slots/);
+        await expect(page.locator('.compute-slot-strip')).toBeVisible();
+        await expect(page.locator('[data-slot="v1-compute-proposals"]')).toContainText('标准档将主力 Codex 设为首选');
+        await expect(page.locator('[data-slot="v1-compute-presets"]')).toContainText('fast-review');
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (width === 1920 && theme === 'light') await shot('1920-slots-fullwidth-after.png');
+
+        const policy = page.getByRole('radiogroup', { name: '主力 Codex standard' });
+        const change = policy.getByRole('radio', { name: '后备' });
+        await change.click();
+        await tabs.filter({ hasText: '机器节点' }).click();
+        const confirm = page.locator('dialog[open]');
+        await confirm.getByRole('button', { name: '取消' }).click();
+        await expect(change).toBeChecked();
+        await tabs.filter({ hasText: '机器节点' }).click();
+        await confirm.getByRole('button').last().click();
+
+        // 5. Machine Nodes tab: full-width permanent machines console, zero pools cramped alongside, corrected count.
+        await expect(page).toHaveURL(/tab=machines/);
+        await expect(page.locator('[data-machine-id]')).toHaveCount(5);
+        await expect(page.locator('[data-pool-id]')).toHaveCount(0);
+        await expect(page.locator('body')).not.toContainText(bareId);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (width === 1920 && theme === 'light') await shot('1920-machines-fullwidth-after.png');
+
+        // 6. Compute Pools tab: 28 destroyed tombstones collapsed by default, zero raw UUID prefix noise on scan rows.
+        await tabs.filter({ hasText: '算力池' }).click();
+        await expect(page).toHaveURL(/tab=pools/);
+        await expect(page.locator('[data-pool-id]')).toHaveCount(2);
+        const disclosures = page.locator('[data-slot="pool-destroyed-history"]');
+        await expect(disclosures).toHaveCount(2);
+        for (const d of await disclosures.all()) {
+          expect(await d.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+        }
+        await expect(page.locator('[data-pool-id="pool-research"]')).toContainText('已销毁历史实例（22）');
+        await expect(page.locator('[data-pool-id="pool-prod"]')).toContainText('已销毁历史实例（6）');
+        await expect(page.locator('[data-slot="v1-compute-pools"]')).not.toContainText('inst-uuid-', { useInnerText: true });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (width === 1920 && theme === 'light') await shot('1920-pools-clean-collapsed-after.png');
+
+        // Expanding destroyed history reveals tombstones cleanly.
+        await page.locator('[data-pool-id="pool-research"] [data-slot="pool-destroyed-history"] summary').click();
+        await expect(page.locator('[data-pool-id="pool-research"] [data-pool-node-destroyed="true"]')).toHaveCount(22);
+
+        // 7. Usage & Performance tab: full-width 6-hue OKLCH categorical charts.
+        await tabs.filter({ hasText: '用量与性能' }).click();
+        await expect(page).toHaveURL(/tab=usage/);
+        const columns = page.locator('[data-day]');
+        await expect(columns).toHaveCount(7);
+        const swatches = page.locator('[data-series-swatch]');
+        await expect(swatches).toHaveCount(6);
+        const seriesRgbs = await Promise.all((await swatches.all()).map((s) => resolveRgb(s)));
+        expect(new Set(seriesRgbs.map((c) => c.join(','))).size, '6 distinct categorical chart hues').toBe(6);
+        for (const rgb of seriesRgbs) {
+          expect(chromaSpread(rgb), `series hue must be colorful, not grayscale: ${rgb}`).toBeGreaterThanOrEqual(35);
+        }
+        for (const column of await columns.all()) {
+          const col = (await column.boundingBox())!;
+          const bar = (await column.locator(':scope > div').boundingBox())!;
+          expect(bar.width).toBeGreaterThanOrEqual(width < 768 ? 12 : 24);
+          expect(bar.width).toBeLessThanOrEqual(116);
+          expect(bar.width / col.width).toBeGreaterThanOrEqual(0.42);
+          expect(col.height).toBeGreaterThanOrEqual(180);
+          expect(col.height).toBeLessThanOrEqual(320);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (width === 1920 && theme === 'light') await shot('1920-usage-multicolor-charts-after.png');
+      } finally {
+        if (service.exitCode === null) {
+          const ended = once(service, 'exit');
+          service.stdin.end();
+          await ended;
         }
       }
-      if (width===2560 && theme==='light') await shot('2560-accounts-xwide-after.png');
-      if (width===390 && theme==='light') await shot('390-accounts-after.png');
-      if (width===1920 && theme==='dark') await shot('1920-dark-accounts-after.png');
-      const first = rows.filter({hasText:'平台工程'});
-      const group = first.getByRole('radiogroup').first();
-      const initial = group.locator(':checked');
-      const initialName = await initial.getAttribute('aria-label');
-      const next = group.getByRole('radio',{name:'off',exact:true});
-      let finish!: () => void;
-      const release = new Promise<void>(resolve => { finish=resolve; });
-      await page.route('**/api/dispatch/slots', async route => {
-        await release; await route.fulfill({status:500,json:{error:'保存失败，请重试'}});
+    });
+  }
+}
+
+async function assertAccountsRowGeometry(page: Page, viewportWidth: number) {
+  const report = await page.evaluate((vw) => {
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+      Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+
+    const hitCheck = (el: Element, label: string, errors: string[]) => {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) {
+        errors.push(`${label}: degenerate rect ${Math.round(r.width)}x${Math.round(r.height)}`);
+        return;
+      }
+      const midY = (r.top + r.bottom) / 2;
+      const probes: Array<[string, number, number]> = [
+        ['left+2', r.left + 2, midY],
+        ['center', (r.left + r.right) / 2, midY],
+        ['right-2', r.right - 2, midY],
+      ];
+      for (const [edge, x, y] of probes) {
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || !el.contains(hit)) {
+          const got = hit
+            ? `${hit.tagName.toLowerCase()}${hit.className && typeof hit.className === 'string' ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}`
+            : 'null';
+          errors.push(`${label} [${edge} @ ${Math.round(x)},${Math.round(y)}] hit ${got} instead of self`);
+        }
+      }
+    };
+
+    const errors: string[] = [];
+    if (document.documentElement.scrollWidth > vw) {
+      errors.push(`page horizontal overflow: scrollWidth=${document.documentElement.scrollWidth} > ${vw}`);
+    }
+    const tableWrap = document.querySelector<HTMLElement>('.compute-account-table');
+    if (!tableWrap) {
+      errors.push('missing .compute-account-table');
+      return { errors, rowCount: 0 };
+    }
+    if (tableWrap.scrollWidth > tableWrap.clientWidth) {
+      errors.push(`.compute-account-table internal overflow: scrollWidth=${tableWrap.scrollWidth} > clientWidth=${tableWrap.clientWidth}`);
+    }
+
+    const rows = Array.from(tableWrap.querySelectorAll<HTMLTableRowElement>('tr[data-account-key]'));
+    for (const row of rows) {
+      const key = row.dataset.accountKey ?? 'unknown';
+      const meters = row.querySelectorAll<HTMLElement>('[data-quota-meter]');
+      if (meters.length >= 2) {
+        const pct5h = meters[0]!.querySelector<HTMLElement>(':scope > div:first-child > span');
+        const bar7d = meters[1]!.querySelector<HTMLElement>('[data-quota-bar]');
+        if (pct5h && bar7d && overlaps(pct5h.getBoundingClientRect(), bar7d.getBoundingClientRect())) {
+          errors.push(`${key}: 5h percentage overlaps 7d quota bar`);
+        }
+      }
+
+      const capsule = row.querySelector<HTMLElement>('[data-slot-capsule]');
+      const limitCtrl = row.querySelector<HTMLElement>('[data-members-toggle], .compute-cap-stepper');
+      const statusBadge = row.querySelector<HTMLElement>('td[data-label="状态"] > div > :first-child');
+
+      if (capsule && limitCtrl) {
+        if (overlaps(capsule.getBoundingClientRect(), limitCtrl.getBoundingClientRect())) {
+          errors.push(`${key}: slot capsule overlaps limit control`);
+        }
+        hitCheck(capsule, `${key}:slot-capsule`, errors);
+        if (limitCtrl.matches('[data-members-toggle]')) {
+          hitCheck(limitCtrl, `${key}:members-toggle`, errors);
+        } else {
+          for (const btn of limitCtrl.querySelectorAll<HTMLButtonElement>('button.compute-cap-step')) {
+            hitCheck(btn, `${key}:stepper-btn(${btn.textContent?.trim()})`, errors);
+          }
+        }
+      }
+
+      if (limitCtrl && statusBadge) {
+        if (overlaps(limitCtrl.getBoundingClientRect(), statusBadge.getBoundingClientRect())) {
+          errors.push(`${key}: limit control overlaps status badge`);
+        }
+        hitCheck(statusBadge, `${key}:status-badge`, errors);
+      }
+    }
+
+    return { errors, rowCount: rows.length };
+  }, viewportWidth);
+
+  expect(report.rowCount).toBe(6);
+  expect(report.errors, `Account geometry violations at ${viewportWidth}px`).toEqual([]);
+}
+
+for (const width of [1060, 1100] as const) {
+  test(`v1.3.2 P1-1 critical desktop width ${width} × 1000 has zero overlap, zero internal overflow and exact edge hit-testing`, async ({ page }) => {
+    const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    try {
+      const [line] = await once(createInterface({ input: service.stdout }), 'line');
+      const stage = JSON.parse(line);
+      await page.setViewportSize({ width, height: 1000 });
+      await page.addInitScript(() => localStorage.setItem('tycho.theme', 'light'));
+      await denseDirtyData(page);
+      await page.goto(new URL(stage.login, stage.url).href);
+      await page.locator('#enter button').click();
+      await page.waitForURL('**/#/dispatch');
+      await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
+
+      const rows = page.locator('tr[data-account-key]');
+      await expect(rows).toHaveCount(6);
+      await rows.filter({ hasText: 'operator@example.com' }).locator('[data-members-toggle]').click();
+      const subrow = page.locator('tr.compute-members-subrow');
+      await expect(subrow.locator('[data-member-card]')).toHaveCount(7);
+
+      await assertAccountsRowGeometry(page, width);
+
+      // All 7 member cards keep unbroken full hostnames without overlapping their steppers.
+      const memberErrors = await subrow.evaluate((el) => {
+        const errs: string[] = [];
+        const overlaps = (a: DOMRect, b: DOMRect) =>
+          Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+          Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+        for (const card of el.querySelectorAll<HTMLElement>('[data-member-card]')) {
+          const name = card.querySelector<HTMLElement>('[data-member-name]');
+          const stepper = card.querySelector<HTMLElement>('.compute-cap-stepper');
+          if (!name || !stepper) {
+            errs.push(`card ${card.dataset.memberCard}: missing name or stepper`);
+            continue;
+          }
+          if (name.scrollWidth > name.clientWidth) {
+            errs.push(`member "${name.textContent?.trim()}" truncated: ${name.scrollWidth} > ${name.clientWidth}`);
+          }
+          if (overlaps(name.getBoundingClientRect(), stepper.getBoundingClientRect())) {
+            errs.push(`member "${name.textContent?.trim()}" overlaps stepper`);
+          }
+        }
+        return errs;
       });
-      await next.click();
-      try {
-        await expect(next).toBeChecked();
-        await expect(first.locator('[data-dirty=true]')).toHaveCount(1);
-        if (width===1440 && theme==='light') await shot('1440-accounts-inline-edit-after.png');
-      } finally {finish();}
-      await expect(first.getByRole('alert')).toBeVisible();
-      await expect(group.getByRole('radio',{name:initialName!,exact:true})).toBeChecked();
+      expect(memberErrors).toEqual([]);
 
-      // Reopen from a clean visit, after the failed edit has been observed in the row.
-      await page.reload({waitUntil:'domcontentloaded'});
-      await first.getByRole('button',{name:'平台工程',exact:true}).click();
-      const inspector = page.locator('[data-slot=sheet][role=dialog]');
-      await expect(inspector).toBeVisible();
-      await expect(page.locator('[role=dialog]:visible')).toHaveCount(1);
-      await inspector.getByLabel('名字',{exact:true}).fill('平台工程 · 调整');
-      const footer = page.getByRole('dialog').locator('footer');
-      await expect(footer).toBeInViewport();
-      if (width===1920 && theme==='light') await shot('1920-accounts-inspector-after.png');
-      await inspector.getByRole('button',{name:'重新登录',exact:true}).click();
-      await expect(inspector).toBeVisible();
-      await expect(page.locator('[role=dialog]:visible')).toHaveCount(1);
-      await page.locator('dialog[open]').getByRole('button',{name:'取消'}).click();
-      await footer.getByRole('button',{name:'取消'}).click();
-      await page.keyboard.press('Escape');
-      await expect(inspector).toHaveCount(0);
-
-      await tabs.filter({hasText:'调度槽位'}).click();
-      await expect(page).toHaveURL(/tab=slots/);
-      await expect(page.getByRole('tab',{selected:true})).toHaveCount(1);
-      const policy = page.getByRole('radiogroup',{name:'平台工程 standard'});
-      const change = policy.getByRole('radio',{name:'后备'});
-      await change.click();
-      if (width===1920 && theme==='light') await shot('1920-slots-tab-after.png');
-      await tabs.filter({hasText:'机器与算力池'}).click();
-      const confirm = page.locator('dialog[open]');
-      await confirm.getByRole('button',{name:'取消'}).click();
-      await expect(change).toBeChecked();
-      await tabs.filter({hasText:'机器与算力池'}).click();
-      await confirm.getByRole('button').last().click();
-      await expect(page.locator('[data-machine-id]')).toHaveCount(5);
-      await expect(page.locator('[data-pool-id]')).toHaveCount(3);
-      await expect(page.locator('[data-pool-node]')).toHaveCount(3);
-      await page.getByRole('button',{name:'机器管理',exact:true}).first().click();
-      await expect(page.locator('body')).not.toContainText(/输出有界|余\s*\d+\s*轮/);
-      await expect(page.locator('body')).not.toContainText(bareId);
-      await page.getByRole('button',{name:'机器管理',exact:true}).first().click();
-      if (width===2560 && theme==='light') await shot('2560-machines-calm-after.png');
-
-      await tabs.filter({hasText:'历史用量与性能'}).click();
-      const columns = page.locator('[data-day]');
-      await expect(columns).toHaveCount(7);
-      if (width === 2560) {
-        const label = page.getByRole('rowheader', { name: '平台工程' }).getByText('平台工程');
-        expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (process.env.TYCHO_COMPUTE_SHOTS) {
+        await page.evaluate((vw) => {
+          const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
+          if (vw === 1060) {
+            const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+            merged?.scrollIntoView({ block: 'center' });
+          } else {
+            scroller?.scrollTo(0, 0);
+          }
+          return document.fonts.ready;
+        }, width);
+        await page.screenshot({
+          path: join(process.env.TYCHO_COMPUTE_SHOTS, `${width}-accounts-fixed.png`),
+          animations: 'disabled',
+        });
       }
-      for (const column of await columns.all()) {
-        const col = (await column.boundingBox())!;
-        const bar = (await column.locator(':scope > div').boundingBox())!;
-        expect(bar.width).toBeLessThanOrEqual(64);
-        expect(bar.width/col.width).toBeGreaterThanOrEqual(.55);
-        expect(col.height).toBeGreaterThanOrEqual(180);
-        expect(col.height).toBeLessThanOrEqual(320);
-      }
-      if (width===2560 && theme==='light') await shot('2560-usage-chart-after.png');
     } finally {
-      if (service.exitCode===null) { const ended=once(service,'exit'); service.stdin.end(); await ended; }
+      if (service.exitCode === null) {
+        const ended = once(service, 'exit');
+        service.stdin.end();
+        await ended;
+      }
     }
   });
 }
+
+test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero overlap, full 7 member names and >=40x40px steppers', async () => {
+  const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const browser = await chromium.launch({
+    channel: preferEdge ? 'msedge' : undefined,
+    args: ['--blink-settings=minimumFontSize=20'],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const [line] = await once(createInterface({ input: service.stdout }), 'line');
+    const stage = JSON.parse(line);
+    await page.addInitScript(() => localStorage.setItem('tycho.theme', 'dark'));
+    await denseDirtyData(page);
+
+    const capPuts: Array<{ url: string; body: unknown }> = [];
+    await page.route('**/api/logins/*/max-runs', async (route) => {
+      const body = route.request().postDataJSON();
+      const loginId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3]!);
+      capPuts.push({ url: route.request().url(), body });
+      await route.fulfill({ json: { login_id: loginId, max_runs: body.max_runs } });
+    });
+
+    await page.goto(new URL(stage.login, stage.url).href);
+    await page.locator('#enter button').click();
+    await page.waitForURL('**/#/dispatch');
+    await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
+
+    const rows = page.locator('tr[data-account-key]');
+    await expect(rows).toHaveCount(6);
+
+    // Prove real coarse pointer and minimumFontSize=20 are active.
+    const envCheck = await page.evaluate(() => ({
+      coarse: window.matchMedia('(pointer: coarse)').matches,
+      cellFontPx: parseFloat(getComputedStyle(document.querySelector('tr[data-account-key] td')!).fontSize),
+    }));
+    expect(envCheck.coarse, 'real pointer: coarse media query active').toBe(true);
+    expect(envCheck.cellFontPx, 'minimumFontSize=20 enforced by Blink').toBeGreaterThanOrEqual(20);
+
+    // Expand 7-endpoint merged account.
+    await rows.filter({ hasText: 'operator@example.com' }).locator('[data-members-toggle]').click();
+    const subrow = page.locator('tr.compute-members-subrow');
+    await expect(subrow.locator('[data-member-card]')).toHaveCount(7);
+
+    // P1-1: Zero collision, zero internal horizontal overflow, exact edge elementFromPoint hits.
+    await assertAccountsRowGeometry(page, 390);
+
+    // P1-2 & P1-3: Full untruncated names on all 7 member cards, stepper wrapped onto second row,
+    // and every concurrency stepper -/+ button >= 40x40px across account rows and 7 member cards.
+    const memberAndTouchReport = await page.evaluate(() => {
+      const errors: string[] = [];
+      const overlaps = (a: DOMRect, b: DOMRect) =>
+        Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+        Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+
+      const cards = Array.from(document.querySelectorAll<HTMLElement>('tr.compute-members-subrow [data-member-card]'));
+      const names: string[] = [];
+      for (const card of cards) {
+        const nameEl = card.querySelector<HTMLElement>('[data-member-name]');
+        const stepper = card.querySelector<HTMLElement>('.compute-cap-stepper');
+        if (!nameEl || !stepper) {
+          errors.push(`card ${card.dataset.memberCard}: missing name or stepper`);
+          continue;
+        }
+        const text = nameEl.textContent?.trim() ?? '';
+        names.push(text);
+        if (nameEl.scrollWidth > nameEl.clientWidth) {
+          errors.push(`P1-2 truncated member name "${text}": scrollWidth=${nameEl.scrollWidth} > clientWidth=${nameEl.clientWidth}`);
+        }
+        const nameRect = nameEl.getBoundingClientRect();
+        const stepperRect = stepper.getBoundingClientRect();
+        if (overlaps(nameRect, stepperRect)) {
+          errors.push(`P1-2 overlap between member name "${text}" and stepper`);
+        }
+        if (stepperRect.top < nameRect.bottom - 1) {
+          errors.push(`P1-2 stepper for "${text}" did not wrap below member identity (stepper.top=${Math.round(stepperRect.top)} < name.bottom=${Math.round(nameRect.bottom)})`);
+        }
+      }
+
+      const stepButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.compute-account-table button.compute-cap-step'));
+      for (const btn of stepButtons) {
+        const r = btn.getBoundingClientRect();
+        const label = btn.getAttribute('aria-label') ?? btn.textContent?.trim() ?? 'step';
+        if (r.width < 40 || r.height < 40) {
+          errors.push(`P1-3 touch target too small for "${label}": ${Math.round(r.width)}x${Math.round(r.height)} < 40x40`);
+        }
+      }
+
+      // Verify adjacent controls inside every stepper (-, input, +) do not overlap each other.
+      for (const stepper of document.querySelectorAll<HTMLElement>('.compute-account-table .compute-cap-stepper')) {
+        const kids = Array.from(stepper.children) as HTMLElement[];
+        for (let i = 0; i < kids.length; i++) {
+          for (let j = i + 1; j < kids.length; j++) {
+            if (overlaps(kids[i]!.getBoundingClientRect(), kids[j]!.getBoundingClientRect())) {
+              errors.push(`P1-3 stepper children overlap inside ${stepper.textContent?.trim()}`);
+            }
+          }
+        }
+      }
+
+      return { errors, names, stepButtonCount: stepButtons.length };
+    });
+
+    expect(memberAndTouchReport.names).toEqual([...MEMBER_HOSTS, ...POOL_NAMES]);
+    expect(memberAndTouchReport.stepButtonCount).toBe((5 + 7) * 2);
+    expect(memberAndTouchReport.errors).toEqual([]);
+
+    // Verify stepper on expanded member card is genuinely clickable and issues PUT.
+    const firstMemberPlus = subrow
+      .locator('[data-member-card]')
+      .filter({ hasText: 'WS-OFFICE-ALPHA' })
+      .getByRole('button', { name: '增加 WS-OFFICE-ALPHA 并发上限' });
+    await firstMemberPlus.click();
+    await expect.poll(() => capPuts.length).toBeGreaterThanOrEqual(1);
+    expect(capPuts[0]!.body).toEqual({ max_runs: 4 });
+
+    if (process.env.TYCHO_COMPUTE_SHOTS) {
+      // Frame operator@example.com controls + expanded 7-member cards (showing P1-1, P1-2, P1-3 together).
+      await page.evaluate(() => {
+        const merged = document.querySelector<HTMLElement>('tr[data-account-key*="operator@example.com"]');
+        const scroller = document.querySelector<HTMLElement>('[data-slot="v1-compute-accounts"]');
+        if (merged && scroller) {
+          const offset = merged.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+          scroller.scrollTo(0, Math.max(0, offset + 120));
+        }
+        return document.fonts.ready;
+      });
+      await page.screenshot({
+        path: join(process.env.TYCHO_COMPUTE_SHOTS, '390-dark-minfont20-fixed.png'),
+        animations: 'disabled',
+      });
+    }
+  } finally {
+    await browser.close();
+    if (service.exitCode === null) {
+      const ended = once(service, 'exit');
+      service.stdin.end();
+      await ended;
+    }
+  }
+});

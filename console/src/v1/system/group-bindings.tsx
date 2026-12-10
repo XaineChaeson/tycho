@@ -270,34 +270,36 @@ function DiscoveredGroupsSection({
         {t('set.im.discoveredNote', { action: resolvedActionLabel })}
         {hiddenCount > 0 ? t('set.im.discoveredTruncatedSuffix', { shown: unbound.length, total: displayTotal }) : null}
       </Note>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,24rem),1fr))] items-start gap-3">
-        {unbound.map((group) => (
-          <div
-            key={`${group.channel}:${group.chat_id}`}
-            className="flex flex-col gap-2 rounded-xl border border-border bg-raised p-3.5 shadow-card"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <Badge tone="plain">{channelLabel(group.channel)}</Badge>
-                <Mono className="font-medium text-foreground">{group.chat_id}</Mono>
+      <Rows>
+        <ul aria-label={t('set.im.discoveredTitle')} className="divide-y divide-border">
+          {unbound.map((group) => (
+            <li
+              key={`${group.channel}:${group.chat_id}`}
+              className="flex flex-col gap-2 px-4 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <Badge tone="plain">{channelLabel(group.channel)}</Badge>
+                  <Mono className="font-medium text-foreground">{group.chat_id}</Mono>
+                </div>
+                <Button size="sm" variant="secondary" disabled={busy || !isGroupCapableChannel(group.channel)} onClick={() => onQuickBind(group)}>
+                  {resolvedActionLabel}
+                </Button>
               </div>
-              <Button size="sm" variant="secondary" disabled={busy || !isGroupCapableChannel(group.channel)} onClick={() => onQuickBind(group)}>
-                {resolvedActionLabel}
-              </Button>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
-              <span className="tabular-nums">{t('set.im.discoveredMsgCount', { count: group.message_count })}</span>
-              <Time at={group.last_seen_at} prefix={t('set.im.discoveredLastSeenPrefix')} />
-              {group.last_actor ? <span className="wrap-anywhere">{t('set.im.discoveredLastActor', { actor: group.last_actor })}</span> : null}
-            </div>
-            {group.last_text ? (
-              <p className="line-clamp-2 border-l-2 border-border pl-2 text-xs text-muted-foreground wrap-anywhere">
-                {group.last_text}
-              </p>
-            ) : null}
-          </div>
-        ))}
-      </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                <span className="tabular-nums">{t('set.im.discoveredMsgCount', { count: group.message_count })}</span>
+                <Time at={group.last_seen_at} prefix={t('set.im.discoveredLastSeenPrefix')} />
+                {group.last_actor ? <span className="wrap-anywhere">{t('set.im.discoveredLastActor', { actor: group.last_actor })}</span> : null}
+              </div>
+              {group.last_text ? (
+                <p className="line-clamp-2 text-xs text-muted-foreground wrap-anywhere">
+                  {group.last_text}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Rows>
     </div>
   );
 }

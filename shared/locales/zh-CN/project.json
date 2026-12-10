@@ -976,5 +976,21 @@
   "w3b.agent.noRegistered": "尚无可选择的常驻机器",
   "w3b.agent.widenAction": "放宽至全部合资格常驻机器",
   "w3b.agent.grants": "交付权限",
-  "w3b.agent.slotDescription": "按档位选择首选、后备和停用账号。未调整的档位继续沿用生效设置。"
+  "w3b.agent.slotDescription": "按档位选择首选、后备和停用账号。未调整的档位继续沿用生效设置。",
+  "v1.agentSettings.navAria": "智能体设置分区",
+  "v1.agentSettings.secGeneral": "基础与外观",
+  "v1.agentSettings.secGeneralDesc": "管理智能体头像外观、名称、侧栏分组与默认总控执行账号。",
+  "v1.agentSettings.secPreferences": "职责与偏好",
+  "v1.agentSettings.secPreferencesDesc": "维护长期生效的个人偏好文档，并核对当前能力边界。",
+  "v1.agentSettings.secSources": "代码与机器",
+  "v1.agentSettings.secSourcesDesc": "配置代码仓库与工作目录、允许执行的常驻机器和临时节点派生。",
+  "v1.agentSettings.secDispatch": "派发与权限",
+  "v1.agentSettings.secDispatchDesc": "设定自主交付边界，并按需限定可用账号或覆盖两档派发槽位。",
+  "v1.agentSettings.secTeam": "分管与协作",
+  "v1.agentSettings.secTeamDesc": "管理团队分管负责人、定时唤醒入口以及绑定到本智能体的群聊。",
+  "v1.agentSettings.secDanger": "危险操作",
+  "v1.agentSettings.secDangerDesc": "暂停、归档或永久删除当前智能体，操作立即生效。",
+  "v1.agentSettings.unsavedCount": "有 {count} 项未保存更改",
+  "v1.agentSettings.dirtySectionAria": "包含未保存更改",
+  "v1.agentSettings.scheduleRowDesc": "查看并编辑本智能体的定时规则、事件触发器与预约唤醒。"
 }

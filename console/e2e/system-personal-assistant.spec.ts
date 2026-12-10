@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
-test.use({channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined});
+test.use({channel: (process.platform === 'darwin' || process.platform === 'win32') && !process.env.CI ? 'msedge' : undefined});
 
 const sizes = [{width:1920,height:1080}, {width:1440,height:900}, {width:390,height:844}, {width:360,height:800}];
 const sections = [
@@ -60,6 +60,7 @@ test('owner can reach six system sections at each screen size and save real assi
     await expect(page).toHaveURL(/#\/agents\/[^/]+\/chat$/);
     const settingsUrl = page.url().replace(/\/chat$/, '/settings');
     await page.goto(settingsUrl);
+    await page.locator('[data-slot="agent-settings-nav"]').getByRole('link', { name: /职责与偏好/ }).click();
     const preferences = page.getByRole('region',{name:'职责与偏好',exact:true});
     await expect(preferences.getByText(preference,{exact:true})).toBeVisible();
     await preferences.getByRole('button',{name:'修改'}).click();
@@ -109,7 +110,7 @@ test('owner can reach six system sections at each screen size and save real assi
           if (route === '/system/channels' && size.width === 390 && scheme === 'light') await screenshot(page,'07-channels-390-light');
           if (route === '/system/security' && size.width === 360 && scheme === 'dark') await screenshot(page,'08-security-360-dark');
         }
-        await page.goto(settingsUrl);
+        await page.goto(settingsUrl + '?section=preferences');
         await expect(preferences.getByText(updated,{exact:true})).toBeVisible();
         await inspectLayout(page);
         if (size.width < 1180) await page.getByRole('button',{name:'打开导航',exact:true}).click();

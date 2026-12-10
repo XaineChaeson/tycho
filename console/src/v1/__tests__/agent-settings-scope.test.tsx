@@ -27,8 +27,14 @@ function openAgent(options: {offline?: number; allowed?: string[]} = {}) {
     return undefined;
   });
 }
+async function openSection(user: ReturnType<typeof open>['user'], label: RegExp | string) {
+  const nav = await screen.findByRole('navigation', { name: '智能体设置分区' });
+  await user.click(within(nav).getByRole('link', { name: label }));
+}
+
 test('opening inherited roles preserves standard and light and leaves the draft clean until one role changes', async () => {
   const { user, calls } = openAgent();
+  await openSection(user, '派发与权限');
   await user.click(await screen.findByRole('button',{name:'为本智能体自定义槽位'}));
   expect(screen.queryByRole('button',{name:/应用 [1-9]/})).toBeNull();
   const off = await screen.findByRole('group',{name:'other'});
@@ -47,6 +53,7 @@ test('opening inherited roles preserves standard and light and leaves the draft 
 });
 test('explicit login members survive reopening with an offline representative', async () => {
   const {user,calls,unmount} = openAgent();
+  await openSection(user, '派发与权限');
   const count = await screen.findByText('2/7');
   await user.click(count);
   const member = within(count.closest('details')!).getByRole('checkbox',{name:'node-4'});
@@ -56,13 +63,15 @@ test('explicit login members survive reopening with an offline representative', 
   await waitFor(() => expect(calls.find(c=>c.method==='PUT')?.body).toEqual({login_mode:'selected',logins:['login-1']}));
   unmount();
   const reloaded = openAgent({offline:1,allowed:['login-1']});
+  await openSection(reloaded.user, '派发与权限');
   const updated = await screen.findByText('1/7');
   await reloaded.user.click(updated);
   expect(within(updated.closest('details')!).getByRole('checkbox',{name:'node-1'})).toBeChecked();
   expect(within(updated.closest('details')!).getByRole('checkbox',{name:'node-0'})).not.toBeChecked();
 });
-test('clearing the last machine needs explicit consent and drafts survive refresh', async () => {
+test('clearing the last machine needs explicit consent and drafts survive section switches and refresh', async () => {
   let page = openAgent();
+  await openSection(page.user, /代码与机器/);
   const scope = () => screen.getByText('允许执行的机器').closest<HTMLElement>('[data-slot]')!;
   await screen.findByText('允许执行的机器');
   const machine = await within(scope()).findByRole('checkbox',{name:'node-1'});
@@ -72,17 +81,25 @@ test('clearing the last machine needs explicit consent and drafts survive refres
   expect(machine).toBeChecked();
   await page.user.click(machine);
   await page.user.click(within(screen.getByRole('dialog',{name:/放宽/})).getByRole('button',{name:'允许全部合资格常驻机器'}));
-  fireEvent.change(screen.getByDisplayValue('研究员'),{target:{value:'研究助手'}});
+  // Switch back to General section and edit name: both sections keep dirty indicators in nav.
+  await openSection(page.user, '基础与外观');
+  fireEvent.change(await screen.findByDisplayValue('研究员'),{target:{value:'研究助手'}});
+  const nav = screen.getByRole('navigation', { name: '智能体设置分区' });
+  expect(within(nav).getByRole('link', { name: /基础与外观/ })).toHaveAttribute('data-dirty', 'true');
+  expect(within(nav).getByRole('link', { name: /代码与机器/ })).toHaveAttribute('data-dirty', 'true');
   page.unmount();
   page = openAgent();
   expect(await screen.findByDisplayValue('研究助手')).toBeInTheDocument();
+  await openSection(page.user, /代码与机器/);
   expect(await within(scope()).findByRole('checkbox',{name:'node-1'})).not.toBeChecked();
   await page.user.click(screen.getByRole('button',{name:'放弃更改'}));
+  await openSection(page.user, '基础与外观');
   expect(await screen.findByDisplayValue('研究员')).toBeInTheDocument();
 });
 
 test('editing one lead field preserves inherited placement, access and knowledge scope', async () => {
   const {user,calls} = openAgent();
+  await openSection(user, /分管与协作/);
   await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
   const dialog = await screen.findByRole('dialog',{name:'编辑分管负责人'});
   fireEvent.change(within(dialog).getByLabelText('分管名称'),{target:{value:'新分管'}});
@@ -91,6 +108,7 @@ test('editing one lead field preserves inherited placement, access and knowledge
 });
 test('force delete discloses impact before choosing interruption and requires the exact name', async () => {
   const {user,calls} = openAgent();
+  await openSection(user, '危险操作');
   await user.click(await screen.findByRole('button',{name:'删除智能体'}));
   const dialog = screen.getByRole('dialog');
   expect(within(dialog).getByText('正在运行 2 个任务')).toBeVisible();
@@ -171,9 +189,11 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
     return undefined;
   });
 
+  await openSection(user, /代码与机器/);
   expect(await screen.findByText('workstation-mac.local')).toBeVisible();
   expect(document.body.textContent).not.toContain(ulidMachine);
 
+  await openSection(user, /分管与协作/);
   await user.click(await screen.findByRole('button', { name: '编辑研究分管' }));
   const sheet = await screen.findByRole('dialog', { name: '编辑分管负责人' });
   expect(sheet).toHaveAttribute('data-slot', 'sheet');

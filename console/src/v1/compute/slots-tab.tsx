@@ -56,7 +56,10 @@ function MemberCaps({ account, draft, onEdit, disabled }: {
   const caps = new Set(members.map(m => m.id in draft ? draft[m.id] : m.cap));
   const cap = [...caps][0];
   const targets = members.length === 1 ? [members[0]!.id] : checked;
-  const select = <select aria-label={t('w3b.compute.cap')} disabled={disabled || !targets.length}
+  const select = <select
+    aria-label={t('w3b.compute.cap')}
+    disabled={disabled || !targets.length}
+    className="h-7 rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--fg-primary)] tabular-nums"
     value={members.length === 1 ? String(cap ?? '') : 'choose'}
     onChange={e => onEdit(targets, e.target.value === '' ? null : Number(e.target.value))}>
     {members.length > 1 && <option value="choose" disabled>{t('w3b.compute.checked', { n: checked.length })}</option>}
@@ -89,30 +92,47 @@ function DraftGuard() {
     onConfirm={() => blocker.proceed?.()} onClose={() => blocker.reset?.()} />;
 }
 
-export function SlotMatrix({ accounts, page, changes, resets }: {
-  accounts: ResolvedLogicalAccount[]; page?: AccountsAndMachines;
+function SlotLaneStrip({
+  accounts,
+  page,
+  tier,
+  changes,
+  resets,
+}: {
+  accounts: ResolvedLogicalAccount[];
+  page?: AccountsAndMachines;
+  tier: TierId;
   changes?: Partial<Record<TierId, Record<string, DispatchSlotName>>>;
   resets?: Partial<Record<TierId, boolean>>;
 }) {
   const { t } = useI18n();
-  return <section data-slot="slot-matrix" className="compute-matrix">
-    <h2>{t('v1b3.compute.tabSlots')}</h2>
-    {(['standard', 'light'] as const).map(tier => {
-      const groups = resets?.[tier] ? deriveEffectiveTierSlots(accounts.map(a => a.slotKey), undefined) : effectiveSlots(accounts, page, tier);
-      for (const [key, slot] of Object.entries(changes?.[tier] ?? {})) moveSlot(groups, key, slot);
-      return <section key={tier}>
-        <h3>{t(tier === 'standard' ? 'v1.dispatch.tierStandard' : 'v1.dispatch.tierLight')}</h3>
-        <div className="compute-lanes">{(['p1', 'p2', 'off'] as const).map(position =>
-          <div key={position}>
-            <h4>{position === 'off' ? t('v1.dispatch.slotOff') : position.toUpperCase()} <small>{groups[position].length}</small></h4>
-            <ol>{groups[position].map(key => {
-              const account = accounts.find(a => a.slotKey === key);
-              return <li key={key}>{humanizeDisplayPath(account?.name ?? key)}</li>;
-            })}</ol>
-          </div>)}</div>
-      </section>;
-    })}
-  </section>;
+  const groups = resets?.[tier]
+    ? deriveEffectiveTierSlots(accounts.map(a => a.slotKey), undefined)
+    : effectiveSlots(accounts, page, tier);
+  for (const [key, slot] of Object.entries(changes?.[tier] ?? {})) moveSlot(groups, key, slot);
+  return (
+    <div data-slot="slot-matrix" className="compute-slot-strip">
+      {(['p1', 'p2', 'off'] as const).map(position => (
+        <div key={position} className="compute-slot-lane">
+          <h3>
+            <span>{position === 'p1' ? `P1 · ${t('w3b.compute.p1')}` : position === 'p2' ? `P2 · ${t('w3b.compute.p2')}` : t('v1.dispatch.slotOff')}</span>
+            <small className="tabular-nums">{groups[position].length}</small>
+          </h3>
+          {groups[position].length > 0 ? (
+            <ol>
+              {groups[position].map(key => {
+                const account = accounts.find(a => a.slotKey === key);
+                const label = humanizeDisplayPath(account?.name ?? key);
+                return <li key={key} title={label}>{label}</li>;
+              })}
+            </ol>
+          ) : (
+            <span className="text-[11px] text-[var(--fg-faint)]">—</span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function ComputeSlotsTab({
@@ -305,7 +325,7 @@ export function ComputeSlotsTab({
 
   return (
     <div data-slot="v1-compute-slots" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto flex w-full max-w-[var(--content-max)] flex-col divide-y divide-[var(--border-subtle)] px-6 py-6">
+      <div className="mx-auto flex w-full max-w-[var(--content-max)] flex-col divide-y divide-[var(--border-subtle)] px-4 py-5 sm:px-6 wide:px-8">
         {changeCount > 0 && <DraftGuard />}
         {error ? (
           <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
@@ -318,9 +338,8 @@ export function ComputeSlotsTab({
           </p>
         ) : null}
 
-        <div className="grid items-start gap-5 xwide:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        {/* Section 1: Unified standard / light × P1 / P2 / off Slot Matrix */}
-        <section className="flex flex-col gap-4 pb-7">
+        {/* Section 1: Full-width standard / light × P1 / P2 / off Slot Orchestration */}
+        <section className="flex flex-col gap-4 pb-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.slotsTitle')}</h2>
@@ -358,12 +377,14 @@ export function ComputeSlotsTab({
             </div>
           </div>
 
-          <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+          <SlotLaneStrip accounts={logicalAccounts} page={accountsPage} tier={activeTier} changes={changes} resets={resets} />
+
+          <div className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] divide-y divide-[var(--border-subtle)]">
             {logicalAccounts.map((acc) => {
               const assigned = changes[activeTier]?.[acc.slotKey] ?? slotOf(effective, acc.slotKey);
               return (
-                <div key={acc.key} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
-                  <div className="flex min-w-[200px] flex-1 items-center gap-2">
+                <div key={acc.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]">
+                  <div className="flex min-w-[200px] flex-1 flex-wrap items-center gap-2">
                     <span className="font-medium text-[var(--fg-primary)]">{humanizeDisplayPath(acc.slotTitle || acc.name)}</span>
                     <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
                       {acc.providerLabel}
@@ -371,7 +392,7 @@ export function ComputeSlotsTab({
                     <span className="text-[11px] text-[var(--fg-tertiary)]">{humanizeDisplayPath(acc.slotScopeShort)}</span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-3">
                     <div
                       role="radiogroup"
                       aria-label={`${acc.name} ${activeTier}`}
@@ -413,29 +434,67 @@ export function ComputeSlotsTab({
           </div>
 
           {/* Threshold & per-machine cap strip */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs text-[var(--fg-secondary)]">
             <Link className="underline" to={settingDestination('quota.warnPercent')}>{t('w3b.compute.threshold', { pct: 100 - warnPercent })}</Link>
             <Link className="underline" to={settingDestination('dispatch.maxRunsPerMachine')}>{t('v1b3.compute.slotsMachineCapLabel')} · {maxRunsPerMachine || t('v1b3.compute.slotsUnlimitedCap')}</Link>
           </div>
         </section>
 
-        <aside className="hidden min-w-0 xwide:block"><SlotMatrix accounts={logicalAccounts} page={accountsPage} changes={changes} resets={resets} /></aside>
-        </div>
         <div className="sticky bottom-0 z-10 flex justify-end border-y border-[var(--border-section)] bg-[var(--surface-primary)] py-3">
           <V1Button variant="primary" disabled={Boolean(busy) || changeCount === 0} onClick={() => void applyChanges()}>{t('w3b.compute.apply', { n: changeCount })}</V1Button>
         </div>
 
+        {/* Section 2: Config Tuning Proposals */}
+        <section data-slot="v1-compute-proposals" className="flex flex-col gap-4 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-[var(--fg-tertiary)]" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.proposalsTitle')}</h2>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--fg-secondary)]">
+              <input
+                type="checkbox"
+                ref={autoApply}
+                checked={Boolean(proposalsQuery.data?.agent_auto_apply)}
+                disabled={Boolean(busy)}
+                onChange={(event) => void saveSettingValue('config.agentAutoApply', event.target.checked)}
+                className="accent-[var(--cta-bg)]"
+              />
+              <span>{t('v1b3.compute.proposalsAutoApply')}</span>
+            </label>
+          </div>
+
+          {pendingProposals.length === 0 && recentProposals.length === 0 ? (
+            <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.proposalsEmpty')}</p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {[...pendingProposals, ...recentProposals].map((prop) => (
+                <ConfigProposalCard
+                  key={prop.id}
+                  proposal={prop}
+                  variant="card"
+                  busy={Boolean(busy)}
+                  onApprove={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'approve') : undefined}
+                  onReject={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'reject') : undefined}
+                  onRevert={prop.status === 'applied' || prop.status === 'auto_applied' ? () => setRevertProposal(prop) : undefined}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Section 3: `dispatch.presets` & `prefer_executor` Management UI */}
-        <section data-slot="v1-compute-presets" className="flex flex-col gap-4 py-6">
+        <section data-slot="v1-compute-presets" className="flex flex-col gap-4 pt-6">
           <div className="flex flex-col gap-1">
             <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.presetsTitle')}</h2>
             <p className="text-xs text-[var(--fg-secondary)]">{t('v1b3.compute.presetsDesc')}</p>
           </div>
 
           {presetEntries.length > 0 ? (
-            <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+            <div className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] divide-y divide-[var(--border-subtle)]">
               {presetEntries.map(([key, cfg]) => (
-                <div key={key} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                <div key={key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-medium text-[var(--fg-primary)]">{key}</span>
                     <V1Badge tone="neutral">
@@ -537,46 +596,6 @@ export function ComputeSlotsTab({
               <span>{t('v1b3.compute.presetsAddBtn')}</span>
             </V1Button>
           </div>
-        </section>
-
-        {/* Section 4: Config Tuning Proposals */}
-        <section data-slot="v1-compute-proposals" className="flex flex-col gap-4 pt-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="size-4 text-[var(--fg-tertiary)]" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.proposalsTitle')}</h2>
-            </div>
-
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--fg-secondary)]">
-              <input
-                type="checkbox"
-                ref={autoApply}
-                checked={Boolean(proposalsQuery.data?.agent_auto_apply)}
-                disabled={Boolean(busy)}
-                onChange={(event) => void saveSettingValue('config.agentAutoApply', event.target.checked)}
-                className="accent-[var(--cta-bg)]"
-              />
-              <span>{t('v1b3.compute.proposalsAutoApply')}</span>
-            </label>
-          </div>
-
-          {pendingProposals.length === 0 && recentProposals.length === 0 ? (
-            <p className="text-xs text-[var(--fg-tertiary)]">{t('v1b3.compute.proposalsEmpty')}</p>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {[...pendingProposals, ...recentProposals].map((prop) => (
-                <ConfigProposalCard
-                  key={prop.id}
-                  proposal={prop}
-                  variant="card"
-                  busy={Boolean(busy)}
-                  onApprove={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'approve') : undefined}
-                  onReject={prop.status === 'pending' ? () => void handleProposalAction(prop.id, 'reject') : undefined}
-                  onRevert={prop.status === 'applied' || prop.status === 'auto_applied' ? () => setRevertProposal(prop) : undefined}
-                />
-              ))}
-            </div>
-          )}
         </section>
       </div>
 

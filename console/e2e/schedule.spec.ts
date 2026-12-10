@@ -37,7 +37,7 @@ const test = base.extend<{ scheduleStage: { page: Page; project: string; url: st
     }
   },
 });
-test.use({ channel: process.platform === 'win32' && !process.env.CI ? 'msedge' : undefined });
+test.use({ channel: (process.platform === 'darwin' || process.platform === 'win32') && !process.env.CI ? 'msedge' : undefined });
 
 test('schedule overview opens the right rule and the chosen agent owns new rules',
   async ({scheduleStage}) => {

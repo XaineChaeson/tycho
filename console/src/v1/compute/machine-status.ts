@@ -1,5 +1,6 @@
-import { humanizeDisplayPath, isBareUlid } from '../primitives';
+import { isActiveMachine } from '@/lib/machines';
 import type { Machine } from '@/lib/types';
+import { humanizeDisplayPath, isBareUlid } from '../primitives';
 
 export function machineLabel(machine: Machine): string {
   return humanizeDisplayPath(machine.note || (isBareUlid(machine.id) ? machine.host || machine.id : machine.id));
@@ -9,6 +10,28 @@ export function truncateExternalId(raw: string): string {
   const clean = raw.trim();
   if (clean.length <= 24) return clean;
   return `${clean.slice(0, 12)}…${clean.slice(-8)}`;
+}
+
+// Destroyed pool instances carry `ends.destroyed_at` and belong in the collapsed history disclosure,
+// never in live online/total denominators or primary pool node lists.
+export function isDestroyedMachine(machine: Pick<Machine, 'node'>): boolean {
+  return Boolean(machine.node?.ends?.destroyed_at);
+}
+
+// Live machines exclude destroyed tombstones and already-retired historical nodes so summary
+// denominators (`在线 M/N`) reflect actual permanent + active pool capacity.
+export function isLiveMachine(machine: Pick<Machine, 'node' | 'lifecycle'>): boolean {
+  if (isDestroyedMachine(machine) || Boolean(machine.node?.ends?.retained_at)) return false;
+  return isActiveMachine(machine);
+}
+
+export function liveMachineCounts(machines: readonly Machine[] | undefined): { online: number; total: number } | null {
+  if (!machines) return null;
+  const live = machines.filter(isLiveMachine);
+  return {
+    online: live.filter((m) => Boolean(m.node?.connected)).length,
+    total: live.length,
+  };
 }
 
 export function blockingReasonsForMachine(machine: Machine) {

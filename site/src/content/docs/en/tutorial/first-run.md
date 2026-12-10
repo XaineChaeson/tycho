@@ -34,7 +34,7 @@ Complete sign-in in the browser. Keep that terminal running. Open a second termi
 tycho node join --to http://127.0.0.1:8787
 ```
 
-In **Accounts & Nodes → Machines & Pools**, confirm the machine is online and the executor is ready. If the lead is stopped, select a signed-in account with lead support in the system's lead settings and restart the lead. Create an agent from the sidebar and give it a name. If you bind a working directory, use an empty one reserved for this exercise.
+In **Accounts & Nodes → Machine Nodes**, confirm the machine is online and the executor is ready. If the lead is stopped, select a signed-in account with lead support in the system's lead settings and restart the lead. Create an agent from the sidebar and give it a name. If you bind a working directory, use an empty one reserved for this exercise.
 
 <span id="step-file"></span>
 

@@ -976,5 +976,21 @@
   "w3b.agent.noRegistered": "No permanent machines available to select",
   "w3b.agent.widenAction": "Allow all eligible permanent machines",
   "w3b.agent.grants": "Delivery permissions",
-  "w3b.agent.slotDescription": "Choose preferred, fallback and disabled logins per tier. Untouched tiers retain their effective settings."
+  "w3b.agent.slotDescription": "Choose preferred, fallback and disabled logins per tier. Untouched tiers retain their effective settings.",
+  "v1.agentSettings.navAria": "Agent settings sections",
+  "v1.agentSettings.secGeneral": "General & Appearance",
+  "v1.agentSettings.secGeneralDesc": "Manage avatar appearance, name, sidebar group, and default router login.",
+  "v1.agentSettings.secPreferences": "Role & Preferences",
+  "v1.agentSettings.secPreferencesDesc": "Maintain persistent preferences and review current capability boundaries.",
+  "v1.agentSettings.secSources": "Sources & Machines",
+  "v1.agentSettings.secSourcesDesc": "Configure code repositories, working directories, allowed machines, and ephemeral node spawning.",
+  "v1.agentSettings.secDispatch": "Dispatch & Grants",
+  "v1.agentSettings.secDispatchDesc": "Set autonomous delivery boundaries and optionally restrict logins or override tier dispatch slots.",
+  "v1.agentSettings.secTeam": "Sub-Leads & Channels",
+  "v1.agentSettings.secTeamDesc": "Manage team sub-leads, schedule entry, and bound IM group chats.",
+  "v1.agentSettings.secDanger": "Danger Zone",
+  "v1.agentSettings.secDangerDesc": "Pause, archive, or permanently delete this agent. Changes take effect immediately.",
+  "v1.agentSettings.unsavedCount": "{count} unsaved changes",
+  "v1.agentSettings.dirtySectionAria": "Has unsaved changes",
+  "v1.agentSettings.scheduleRowDesc": "View and edit schedules, event triggers, and scheduled wakes for this agent."
 }

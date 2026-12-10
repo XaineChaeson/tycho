@@ -18,13 +18,13 @@
 | 收件箱 | `/inbox` | 「待你处理」按拍板与审批、人工验收、异常核实分组。「AI 已代办」用于抽查和改判。「已处理 / 历史」支持按智能体、类型与关键词筛选。 |
 | 资料库 | `/wiki` | 全局 Git Markdown 知识库（库与授权、三栏阅读器、变更记录 Audit Feed 及逐条一键 `revert`、项目可写前缀）。 |
 | 技能目录 | `/skills` | 「技能与范围」在桌面将 300px 目录与正文并排，手机上下排列。两栏独立滚动，路径固定在目录底部，宽表在表内横向滚动。切到「Git 技能源」再返回会保留 `?skill=` 选中的技能。未指定时显示首个搜索结果。智能体设置的旧 `?skill=<slug>` 书签直接打开同一技能。 |
-| 账号与机器 | `/compute` | 「账号与调度」行内编辑两档优先级与并发，宽屏并列显示调度矩阵。账号抽屉直接编辑设置。「调度槽位」（`?tab=slots`）支持批量修改，离开前确认未保存草稿。「机器与算力池」支持 `?machine=` 和 `?pool=` 定位。「历史用量与性能」可从 `/usage` 直达，按账号或智能体查看消耗、耗时和交付质量。 |
+| 账号与机器 | `/compute` | 收口为五个互斥全宽单焦点子页签（消灭左右 50/50 并列挤压）：「账号与额度」以全宽单表展示语义彩色 5h/7d 额度条（`>40%` 翠绿、`20–40%` 琥珀、`<20%` 珊瑚红）、紧凑槽位只读胶囊（点跳「调度槽位」）、在线分母剔除已销毁墓碑，多端合并账号点「成员与机器」跨全表通栏子行（`colSpan`）以 2–3 列横向网格清爽排布机器名与并发步进器，点账号行进入唯一编辑抽屉；「调度槽位」（`?tab=slots`）全宽聚焦标准档/轻量档 `P1 / P2 / 停用` 优先级编排、待审配置提案与派发预设，离开前确认未保存草稿；「机器节点」（`?tab=machines`）全宽展示常驻节点在线状态、执行器与升级矩阵（`?machine=` 定位）；「算力池」（`?tab=pools`，支持 `?pool=` 与池节点 `?machine=` 自动落位）默认仅展示活跃/离线/退池中/已保留节点，将全部「已销毁」历史墓碑收进池底「已销毁历史实例（N）」折叠条并隐藏概览行长 UUID 噪音；「用量与性能」（`?tab=usage`，可从 `/usage` 直达）全宽采用 6 色相 OKLCH 分类色板（`--series-1`..`--series-6`）按账号或智能体查看消耗、耗时和交付质量。 |
 | 系统 | `/system` | 概览、连接与渠道、设备与安全、通知、更新与备份、高级参数。桌面从 1180px 起保留 216px 分区导航，右侧单列按行编辑。主人在 `/system/security` 输入新设备出示的六位码，核对设备并选择期限。高级参数支持 `?setting=<key>` 定位。 |
-| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/schedule`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时线程）、线程（派发图、泳道时间线、列表）、定时（24 小时时刻带、规则和预约唤醒）、三栏并排文件与产物工作台（左目录、左对齐预览与属性栏与 `file-catalog` 分页）、本项目知识房间与上下文注入预览、智能体设置（职责与偏好、能力边界、基础信息、代码源与远端目录浏览、分管、定时入口、权限与机器/账号范围）。 |
+| 智能体工作台 | `/agents/:id`（子页：`…/chat`、`…/work`、`…/schedule`、`…/files`、`…/wiki`、`…/settings`） | 依次为对话（默认，支持单层直连助手与双层分管 `?lead=` 切换，宽屏带实时线程）、线程（派发图、泳道时间线、列表）、定时（24 小时时刻带、规则与单列规则表单、预约唤醒）、三栏并排文件与产物工作台（左目录、左对齐预览与属性栏与 `file-catalog` 分页）、本项目知识房间与单列上下文透视、智能体设置（桌面 216px 左导航 / 窄屏顶部横向胶囊分段，按 `?section=` 切换「基础与外观 / 职责与偏好 / 代码与机器 / 派发与权限 / 分管与协作 / 危险操作」，右侧单列 `max-width: 820px` 冷静竖排编辑区，跨分区保留未保存草稿与导航脏点提示）。 |
 
 每个智能体可以从名字和可选的长期偏好开始。创建助手后，将填写的偏好保存为项目房间的常驻页 `projects/<项目编号>/assistant.md`。写入失败时，重试继续使用已建助手。已保存的偏好按页级版本编辑，固定提交的库显示只读。设置页在说明下列出直接回答、写项目文件、派机器工作和需要确认的交付。
 
-旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` 和 `settings?section=triggers` → `schedule`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/inbound` → `/system/channels`、`/settings/:place` → 设置键所属页面和编辑器（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
+旧地址书签与预览期路径均在路由层（`console/src/v1/routes.tsx`）以 `<Navigate replace>` 透明重定向并完整保留查询参数：`/v1/*` 剥离前缀映射到规范顶层路径；`/projects/:id/*`（含 `collaboration` → `wiki`、`triggers` 和 `settings?section=triggers` → `schedule`）、`/task/:id` 与 `/work/:id` → `/dispatch?task=:id`、`/decisions` → `/inbox`、`/machines` → `/compute?tab=machines`（带 `?pool=` 时落到 `/compute?tab=pools`）、`/accounts` → `/compute`、`/usage` → `/compute?tab=usage`、`/compute/{accounts,slots,machines,pools,usage}` → `/compute?tab=...`、`/inbound` → `/system/channels`、`/settings/:place` → 设置键所属页面和编辑器（`dispatch` → `/compute?tab=slots`）。服务端 `service/http.ts` 对 `/v1` 与 `/v1/*` 同步 302 重定向到对应 hash 地址。
 
 服务端发出去的链接（企微卡片、自检的“去处理”、总控工具的回答）可继续使用这些地址：`/task/:id`、`/work/:id`、`/projects/:id`、`/settings/:place`、`/machines`、`/accounts`、`/inbound`，由上述兼容路由无缝落到对应新视图。改地址要同时核对 `service/doctor.ts`、`service/tools.ts`、`service/notify.ts`、`shared/labels.ts`、`channels/wecom-cards.ts` 里写死的路径。
 
@@ -114,7 +114,7 @@
 
 **变更记录（Audit Feed）** 按时间列出每条已经落地的提交：默认只显示提交短号、标题/摘要、短路径、提交者与时间，完整路径、父提交号与改动路径收进「展开」；每条都能一键 `revert`，回退会追加一条反向提交并按页重跑四道护栏与页级 CAS，结果如实报成功或失败，**不重写历史**。列表按 `(at, commit_sha)` 分页，可按页面路径筛选，不展示正文。
 
-巡检报告显示实际检查范围。项目房间的问题用「项目名 / 页面标题」显示，共享页显示标题。点标题打开对应页面，悬停可查 Git 路径。库的状态和巡检完成提示都按待处理问题数展示。
+巡检报告采用「顶部紧凑同步与健康摘要栏（含一键同步、推送、巡检与远端绑定）+ 下方全宽单列巡检问题清单」的纵向布局，显示实际检查范围。项目房间的问题用「项目名 / 页面标题」显示，共享页显示标题。点标题打开对应页面，悬停可查 Git 路径。库的状态和巡检完成提示都按待处理问题数展示。
 
 详情把适用范围中的项目编号和共享标识显示为项目名和「全局共享」，把系统维护者标识显示为角色名称。在项目「上下文」里常驻页面默认展开，可查看标题和路径，点标题进入同一 Wiki 阅读页并打开项目获准读取的提交。
 

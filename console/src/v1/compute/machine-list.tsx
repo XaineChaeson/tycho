@@ -8,10 +8,11 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { del, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountsAndMachines, Machine } from '@/lib/types';
+import { cn } from '@/lib/utils';
 import { V1Empty, V1Badge, V1Button, V1ConfirmDialog } from '../primitives';
 import { MachineActionButton } from './machine-action-button';
 import { MachineManagement } from './machine-management';
-import { blockingReasonsForMachine, machineLabel } from './machine-status';
+import { blockingReasonsForMachine, isDestroyedMachine, machineLabel } from './machine-status';
 import type { MachineActions } from './machine-actions';
 
 export function MachineList({ accountsPage, fleet, actions, unverified, onIsolation }: {
@@ -23,7 +24,7 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
 }) {
   const { t } = useI18n();
   const { busyKey, clearError, perform, refreshAll } = actions;
-  const permanentMachines = accountsPage.machines.filter(machine => !machine.pool_id);
+  const permanentMachines = accountsPage.machines.filter(machine => !machine.pool_id && !isDestroyedMachine(machine));
   const [removeMachine, setRemoveMachine] = useState<Machine | null>(null);
   const [signInTarget, setSignInTarget] = useState<{ machine: Machine; executor: string } | null>(null);
   const [checks, setChecks] = useState<Record<string, { at: string; text: string }>>({});
@@ -50,37 +51,49 @@ export function MachineList({ accountsPage, fleet, actions, unverified, onIsolat
 
   return (
     <>
-      <section data-slot="v1-permanent-machines" className="flex flex-col gap-3 py-6">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[var(--fg-primary)]">{t('v1b3.compute.machinesTitle')}</h2>
-          <span className="font-mono text-xs text-[var(--fg-tertiary)] tabular-nums">
-            {permanentMachines.filter((m) => m.node.connected).length} / {permanentMachines.length}
-          </span>
-        </div>
-
+      <section data-slot="v1-permanent-machines" className="flex flex-col gap-3 py-5">
         {permanentMachines.length === 0 ? (
-          <V1Empty className="py-4" title={t('v1b3.compute.machinesEmpty')} />
+          <V1Empty className="py-8" title={t('v1b3.compute.machinesEmpty')} />
         ) : (
-          <div className="flex flex-col divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+          <div className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-primary)] divide-y divide-[var(--border-subtle)]">
             {permanentMachines.map((machine) => {
               const executorProps = { machine, logins: accountsPage.account_logins, busy: Boolean(busyKey),
                 onSignIn: (executor: string) => setSignInTarget({ machine, executor }) };
+              const active = blockingReasonsForMachine(machine).active;
 
               return (
-                <div key={machine.uid} data-machine-id={machine.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 py-3 text-xs">
-                  <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
-                      <Server className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
-                      <span className="font-medium text-[var(--fg-primary)] wrap-anywhere">{machineLabel(machine)}</span>
-                      <V1Badge tone={machine.node.connected ? 'success' : 'ended'}>
-                        {machine.node.connected
-                          ? t('v1b3.compute.machineOnline')
-                          : machine.node.last_seen_at
-                            ? t('v1b3.compute.machineOffline', { at: formatTime(machine.node.last_seen_at) })
-                            : t('v1b3.compute.machineOfflineNever')}
-                      </V1Badge>
-                      <span className="font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums">
-                        {t('v1b3.compute.machineConcurrency', { active: blockingReasonsForMachine(machine).active })}
-                      </span>
+                <div
+                  key={machine.uid}
+                  data-machine-id={machine.id}
+                  className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 px-4 py-3.5 text-xs transition-colors duration-[75ms] hover:bg-[var(--bg-hover)]"
+                >
+                  <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-2 flex-none rounded-full',
+                          machine.node.connected ? 'bg-[var(--state-ok)]' : 'bg-[var(--state-ended-mark)]',
+                        )}
+                      />
+                      <Server className="size-3.5 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
+                      <span className="font-semibold text-[var(--fg-primary)] wrap-anywhere">{machineLabel(machine)}</span>
+                    </div>
+                    <V1Badge tone={machine.node.connected ? 'success' : 'ended'}>
+                      {machine.node.connected
+                        ? t('v1b3.compute.machineOnline')
+                        : machine.node.last_seen_at
+                          ? t('v1b3.compute.machineOffline', { at: formatTime(machine.node.last_seen_at) })
+                          : t('v1b3.compute.machineOfflineNever')}
+                    </V1Badge>
+                    <span
+                      className={cn(
+                        'font-mono text-[11px] tabular-nums',
+                        active > 0 ? 'font-medium text-[var(--state-running)]' : 'text-[var(--fg-tertiary)]',
+                      )}
+                    >
+                      {t('v1b3.compute.machineConcurrency', { active })}
+                    </span>
                   </div>
                   <MachineManagement executors={expanded => <MachineExecutors {...executorProps} manage={expanded} />} machine={machine} fleet={fleet} refresh={refreshAll}>
                     <div className="flex flex-wrap items-center gap-2">

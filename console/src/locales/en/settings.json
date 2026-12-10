@@ -2,6 +2,7 @@
   "compute.workspace.accountTab": "Accounts",
   "compute.workspace.slotTab": "Slots",
   "compute.workspace.machineTab": "Machines",
+  "compute.workspace.poolTab": "Pools",
   "compute.workspace.usageTab": "Usage",
   "compute.workspace.limit": "Run limit",
   "compute.workspace.accounts": "{n} accounts",

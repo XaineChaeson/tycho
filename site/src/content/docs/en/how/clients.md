@@ -23,7 +23,7 @@ Scroll up while the reply streams. On a phone, touch and hold a passage to selec
 
 Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.
 
-Click an agent’s avatar card in Settings—or choose **Icon & color** from the sidebar `...` menu—to pick a curated minimal icon, a single emoji, or a 1–2 character monogram paired with 8 WCAG-verified OKLCH badge colors. Groups, collapse state, custom order, and badge appearance persist on the host and stay in sync across desktop and phone.
+Click an agent’s avatar card under **General & Appearance** in Settings—or choose **Icon & color** from the sidebar `...` menu—to pick a curated minimal icon, a single emoji, or a 1–2 character monogram paired with 8 WCAG-verified OKLCH badge colors. Agent Settings shares the same left-navigation + single-column layout as **System** (adapting to a horizontally scrollable pill bar on phones), keeping unsaved drafts and dirty indicators intact as you move between sections. Groups, collapse state, custom order, and badge appearance persist on the host and stay in sync across desktop and phone.
 
 ## Read a long skill
 

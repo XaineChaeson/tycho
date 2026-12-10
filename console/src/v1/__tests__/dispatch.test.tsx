@@ -473,7 +473,7 @@ test('global dispatch shows restrained Wave 3B pool sleep/verify hints when pool
   expect(poolHint).toHaveTextContent('1 待核实');
 
   const verifyAnomaly = await screen.findByRole('link', { name: '1 台算力池实例待核实' });
-  expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=machines');
+  expect(verifyAnomaly).toHaveAttribute('href', '#/compute?tab=pools');
 });
 
 test('past date window is shared by list and timeline and global pause keeps running work', async () => {

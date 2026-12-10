@@ -35,8 +35,8 @@ async function inspectLayout(page: Page, panel: Locator, surface: string) {
       if (surface === 'inspector' && size.width >= 1440) {
         const system = (await panel.getByRole('heading', { name: '系统提示与角色约束' }).boundingBox())!;
         const skills = (await panel.getByRole('heading', { name: '技能如何交付' }).boundingBox())!;
-        expect(skills.x).toBeGreaterThanOrEqual(system.x + system.width);
-        expect(Math.abs(skills.y - system.y)).toBeLessThan(4);
+        expect(skills.y).toBeGreaterThanOrEqual(system.y + system.height);
+        expect(Math.abs(skills.x - system.x)).toBeLessThanOrEqual(4);
       }
       if (surface === 'wiki-access') {
         const vaultPicker = (await page.getByRole('combobox', { name: '切换记忆库' }).boundingBox())!;
@@ -65,7 +65,7 @@ async function inspectLayout(page: Page, panel: Locator, surface: string) {
 
 test('inspect the assembled prompt and persist shared-directory grants on an isolated Host', async ({ playwright }) => {
   test.setTimeout(240_000);
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+  const browser = await playwright.chromium.launch(!process.env.CI && ['win32', 'darwin'].includes(process.platform) ? { channel: 'msedge' } : {});
   const service = spawn(process.execPath, ['tests/console-stage.ts'], { cwd: repo, stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1', TYCHO_WAVE3A_STAGE: '1', TYCHO_WIDE_STAGE: '1' } });
   try {

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { DispatchSlotName, TierDispatchSlots } from '@shared/dispatch-slots.ts';
 import type { TierId } from '@shared/tiers.ts';
 import { put } from '@/lib/api';
@@ -61,42 +61,85 @@ export function InlineSlot({ account, accounts, page, tier }: PolicyProps & { ti
   </div>;
 }
 
-export function MemberLimits({ account, page }: Pick<PolicyProps, 'account' | 'page'>) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const members = accountMembers(account);
-  if (members.length === 1) return <InlineCap member={members[0]!} page={page} />;
-  return <details onToggle={e => setExpanded(e.currentTarget.open)}>
-    <summary className="cursor-pointer">{t('w3b.compute.members')} · {members.length}</summary>
-    {expanded && members.map(member => <label key={member.id} className="grid gap-1 py-1">
-      {humanizeDisplayPath(member.name)}<InlineCap member={member} page={page} />
-    </label>)}
-  </details>;
-}
-
 export function InlineCap({ member, page }: { member: ReturnType<typeof accountMembers>[number]; page: AccountsAndMachines }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [draft, setDraft] = useState<string | null>(null);
+  const nextCapRef = useRef<number | null>(member.cap ?? null);
+  const displayName = humanizeDisplayPath(member.name);
   const edit = useInlineMutation({
     queryKey: accountsQuery.queryKey, value: page,
     save: async () => {
-      const cap = draft ? Number(draft) : null;
+      const cap = nextCapRef.current;
       const reply = await put<{ login_id: string; max_runs: number | null }>('/api/logins/' + encodeURIComponent(member.id) + '/max-runs', { max_runs: cap });
       if (reply.login_id !== member.id || reply.max_runs !== cap) throw new Error(t('w3b.compute.readback'));
       return accountsQuery.queryFn({ client });
     },
   });
-  return <div data-dirty={edit.pending}>
-    <input className="compute-cap" type="number" min={1} max={64} step={1} placeholder="∞" aria-label={t('w3b.compute.cap') + ' · ' + humanizeDisplayPath(member.name)}
-      value={draft ?? member.cap ?? ''} disabled={edit.pending} onChange={e => setDraft(e.target.value)}
-      onBlur={e => {
-        if (draft !== null && draft !== String(member.cap ?? '') && e.currentTarget.checkValidity()) {
-          edit.commit(page, { onSettled: () => setDraft(null) });
-        } else if (e.currentTarget.validity.valid) setDraft(null);
-        else e.currentTarget.reportValidity();
-      }}
-      onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-    {edit.error && <p role="alert" className="text-xs text-destructive">{edit.error}</p>}
+  const currentCap = draft !== null ? (draft === '' ? null : Number(draft)) : (member.cap ?? null);
+
+  function commitCap(cap: number | null) {
+    nextCapRef.current = cap;
+    edit.commit(page, { onSettled: () => setDraft(null) });
+  }
+
+  function stepCap(delta: -1 | 1) {
+    if (edit.pending) return;
+    let next: number | null;
+    if (delta === 1) {
+      next = currentCap === null || !Number.isFinite(currentCap) ? 1 : Math.min(64, currentCap + 1);
+    } else {
+      if (currentCap === null || !Number.isFinite(currentCap) || currentCap <= 1) next = null;
+      else next = currentCap - 1;
+    }
+    if (next === (member.cap ?? null)) {
+      setDraft(null);
+      return;
+    }
+    setDraft(next === null ? '' : String(next));
+    commitCap(next);
+  }
+
+  return <div data-dirty={edit.pending} className="inline-flex flex-col items-end">
+    <div className="compute-cap-stepper">
+      <button
+        type="button"
+        className="compute-cap-step"
+        disabled={edit.pending || currentCap === null}
+        aria-label={t('v1b3.compute.capDecrease', { name: displayName })}
+        onClick={() => stepCap(-1)}
+      >
+        −
+      </button>
+      <input
+        className="compute-cap"
+        type="number"
+        min={1}
+        max={64}
+        step={1}
+        placeholder="∞"
+        aria-label={t('w3b.compute.cap') + ' · ' + displayName}
+        value={draft ?? member.cap ?? ''}
+        disabled={edit.pending}
+        onChange={e => setDraft(e.target.value)}
+        onBlur={e => {
+          if (draft !== null && draft !== String(member.cap ?? '') && e.currentTarget.checkValidity()) {
+            commitCap(draft ? Number(draft) : null);
+          } else if (e.currentTarget.validity.valid) setDraft(null);
+          else e.currentTarget.reportValidity();
+        }}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+      />
+      <button
+        type="button"
+        className="compute-cap-step"
+        disabled={edit.pending || (currentCap !== null && currentCap >= 64)}
+        aria-label={t('v1b3.compute.capIncrease', { name: displayName })}
+        onClick={() => stepCap(1)}
+      >
+        +
+      </button>
+    </div>
+    {edit.error && <p role="alert" className="mt-1 text-xs text-destructive">{edit.error}</p>}
   </div>;
 }

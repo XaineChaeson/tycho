@@ -28,8 +28,13 @@ test('shared quota window selector pairs tightest % with its own resets_at and u
   assert.equal(primary.remaining_pct, 8);
   assert.equal(primary.resets_at, sevenDayReset, 'reset timestamp MUST match the tightest window (7d, never 5h)');
   assert.equal(quotaSeverityTone(8), 'failed');
-  assert.equal(quotaSeverityTone(15), 'waiting');
-  assert.equal(quotaSeverityTone(25), 'success');
+  assert.equal(quotaSeverityTone(13), 'failed');
+  assert.equal(quotaSeverityTone(16), 'failed');
+  assert.equal(quotaSeverityTone(20), 'waiting');
+  assert.equal(quotaSeverityTone(35), 'waiting');
+  assert.equal(quotaSeverityTone(40), 'waiting');
+  assert.equal(quotaSeverityTone(41), 'success');
+  assert.equal(quotaSeverityTone(97), 'success');
 
   // PAYG recognition includes bonus_balance: and api_balance:.
   assert.equal(quotaPressureOf([{ window: 'bonus_balance:CNY:50.00', used: 0 }], now).kind, 'payg');

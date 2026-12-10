@@ -13,10 +13,10 @@ import { projectsQuery } from '@/lib/queries';
 import { formatDuration, RANGES, type Range } from '@/lib/usage';
 
 const PHASE_COLORS: Record<PerformancePhase, string> = {
-  draft: 'bg-series-5', queued: 'bg-series-3', launch_or_unconfirmed: 'bg-series-2',
-  execute: 'bg-series-1', review: 'bg-series-4', ready_wait: 'bg-series-2',
+  draft: 'bg-series-5', queued: 'bg-series-2', launch_or_unconfirmed: 'bg-series-3',
+  execute: 'bg-series-1', review: 'bg-series-4', ready_wait: 'bg-series-6',
   held: 'bg-waiting', stopping: 'bg-ended', needs_verification: 'bg-series-3',
-  waiting_person: 'bg-series-5', waiting_timer: 'bg-series-4', unknown: 'bg-faint',
+  waiting_person: 'bg-series-5', waiting_timer: 'bg-series-6', unknown: 'bg-faint',
 };
 export function PerformancePanel({ days, onDays }: { days: Range; onDays(days: Range): void }) {
   const { t } = useI18n();

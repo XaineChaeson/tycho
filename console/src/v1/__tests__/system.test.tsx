@@ -178,9 +178,11 @@ test('agent settings collapses advanced engineering for direct personal agent an
     return undefined;
   };
 
-  // 1. Direct personal agent (`养生小天才`): advanced section starts collapsed.
+  // 1. Direct personal agent (`养生小天才`): advanced engineering starts collapsed under Sources & Machines.
   const first = open('#/v1/agents/agent-direct/settings', handlers);
   expect(await screen.findByDisplayValue('养生小天才')).toBeInTheDocument();
+  const directNav = screen.getByRole('navigation', { name: '智能体设置分区' });
+  await first.user.click(within(directNav).getByRole('link', { name: /代码与机器/ }));
   const directAdv = document.querySelector('[data-slot="v1-agent-advanced-engineering"]') as HTMLDetailsElement;
   expect(directAdv).not.toBeNull();
   expect(directAdv.open).toBe(false);
@@ -191,9 +193,11 @@ test('agent settings collapses advanced engineering for direct personal agent an
   expect(settingsRoot.textContent).not.toContain('项目');
   first.unmount();
 
-  // 2. Orchestrated engineering agent (`量化研究组`): advanced section starts expanded.
-  open('#/v1/agents/agent-orch/settings', handlers);
+  // 2. Orchestrated engineering agent (`量化研究组`): advanced engineering starts expanded under Sources & Machines.
+  const second = open('#/v1/agents/agent-orch/settings', handlers);
   expect(await screen.findByDisplayValue('量化研究组')).toBeInTheDocument();
+  const orchNav = screen.getByRole('navigation', { name: '智能体设置分区' });
+  await second.user.click(within(orchNav).getByRole('link', { name: /代码与机器/ }));
   const orchAdv = document.querySelector('[data-slot="v1-agent-advanced-engineering"]') as HTMLDetailsElement;
   expect(orchAdv).not.toBeNull();
   expect(orchAdv.open).toBe(true);
