@@ -37,23 +37,23 @@ function classifyRoot(root: ProjectRootRuntime | null | undefined, rootBusy: boo
   return 'idle';
 }
 
-function PresenceDot({ kind }: { kind: CapsulePresence }) {
+function PresenceDot({ kind, selected = false }: { kind: CapsulePresence; selected?: boolean }) {
   if (kind === 'offline') {
-    return <ServerOff className="size-3 flex-none text-[var(--state-waiting)]" strokeWidth={1.75} aria-hidden="true" />;
+    return <ServerOff className={cn('size-3 flex-none', selected ? 'text-[var(--cta-fg)]' : 'text-[var(--state-waiting)]')} strokeWidth={1.75} aria-hidden="true" />;
   }
   if (kind === 'paused') {
-    return <Pause className="size-3 flex-none text-[var(--state-waiting)]" strokeWidth={1.75} aria-hidden="true" />;
+    return <Pause className={cn('size-3 flex-none', selected ? 'text-[var(--cta-fg)]' : 'text-[var(--state-waiting)]')} strokeWidth={1.75} aria-hidden="true" />;
   }
   if (kind === 'error') {
-    return <span className="size-2 flex-none rounded-full bg-[var(--state-failed)]" aria-hidden="true" />;
+    return <span className={cn('size-2 flex-none rounded-full', selected ? 'bg-[var(--cta-fg)]' : 'bg-[var(--state-failed)]')} aria-hidden="true" />;
   }
   if (kind === 'thinking' || kind === 'running') {
-    return <span className="size-2 flex-none rounded-full bg-[var(--state-running)] motion-safe:animate-pulse" aria-hidden="true" />;
+    return <span className={cn('size-2 flex-none rounded-full motion-safe:animate-pulse', selected ? 'bg-[var(--cta-fg)]' : 'bg-[var(--state-running)]')} aria-hidden="true" />;
   }
   if (kind === 'attention') {
-    return <span className="size-2 flex-none rounded-full bg-[var(--state-waiting)]" aria-hidden="true" />;
+    return <span className={cn('size-2 flex-none rounded-full', selected ? 'bg-[var(--cta-fg)]' : 'bg-[var(--state-waiting)]')} aria-hidden="true" />;
   }
-  return <span className="size-1.5 flex-none rounded-full bg-[var(--fg-faint)]" aria-hidden="true" />;
+  return <span className={cn('size-1.5 flex-none rounded-full', selected ? 'bg-[var(--cta-fg)]' : 'bg-[var(--fg-faint)]')} aria-hidden="true" />;
 }
 
 function CreateLeadDialog({
@@ -228,6 +228,7 @@ export function V1LeadCapsuleBar({
 
   const activeLeads = leads.filter((l) => l.state === 'active');
   const dormantLeads = leads.filter((l) => l.state === 'dormant');
+  const rootSelected = activeLeadId === null;
   const rootOpenDecisions = pendingByLead.get(null) ?? 0;
   const rootKind = classifyRoot(root, rootBusy, rootOpenDecisions);
   const rootUnread = rootOpenDecisions + (root?.pending_messages ?? 0);
@@ -245,16 +246,16 @@ export function V1LeadCapsuleBar({
         <button
           type="button"
           role="tab"
-          aria-selected={activeLeadId === null} tabIndex={activeLeadId === null ? 0 : -1}
+          aria-selected={rootSelected} tabIndex={rootSelected ? 0 : -1}
           onClick={() => onSelectLead(null)}
           className={cn(
             'inline-flex h-[26px] flex-none cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[75ms]',
-            activeLeadId === null
+            rootSelected
               ? 'border-transparent bg-[var(--cta-bg)] text-[var(--cta-fg)]'
               : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]',
           )}
         >
-          <PresenceDot kind={rootKind} />
+          <PresenceDot kind={rootKind} selected={rootSelected} />
           <span>{t('v1.chat.mainAgentPill')}</span>
           {rootRunning > 0 ? (
             <span className="font-mono text-[10px] tabular-nums opacity-85">
@@ -262,7 +263,15 @@ export function V1LeadCapsuleBar({
             </span>
           ) : null}
           {rootUnread > 0 ? (
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none text-[var(--state-waiting)] tabular-nums">
+            <span
+              data-slot="v1-lead-pending-badge"
+              className={cn(
+                'inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none tabular-nums',
+                rootSelected
+                  ? 'bg-[var(--cta-fg)] font-semibold text-[var(--cta-bg)]'
+                  : 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
+              )}
+            >
               {rootUnread}
             </span>
           ) : null}
@@ -293,17 +302,25 @@ export function V1LeadCapsuleBar({
                     : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] text-[var(--fg-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]',
               )}
             >
-              <PresenceDot kind={kind} />
+              <PresenceDot kind={kind} selected={selected} />
               <span className="min-w-0 truncate">{lead.name}</span>
               {kind === 'offline' ? (
-                <span className="text-[10px] text-[var(--state-waiting)]">{t('v1.chat.leadStatusOffline')}</span>
+                <span className={cn('text-[10px]', selected ? 'text-[var(--cta-fg)]' : 'text-[var(--state-waiting)]')}>{t('v1.chat.leadStatusOffline')}</span>
               ) : kind === 'paused' ? (
-                <span className="text-[10px] text-[var(--state-waiting)]">{t('v1.chat.leadStatusPaused')}</span>
+                <span className={cn('text-[10px]', selected ? 'text-[var(--cta-fg)]' : 'text-[var(--state-waiting)]')}>{t('v1.chat.leadStatusPaused')}</span>
               ) : running > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums opacity-85">{running}</span>
               ) : null}
               {unread > 0 ? (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--state-waiting-soft)] px-1 font-mono text-[10px] leading-none text-[var(--state-waiting)] tabular-nums">
+                <span
+                  data-slot="v1-lead-pending-badge"
+                  className={cn(
+                    'inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none tabular-nums',
+                    selected
+                      ? 'bg-[var(--cta-fg)] font-semibold text-[var(--cta-bg)]'
+                      : 'bg-[var(--state-waiting-soft)] text-[var(--state-waiting)]',
+                  )}
+                >
                   {unread}
                 </span>
               ) : null}
