@@ -1,0 +1,147 @@
+// Central aggregator & shared action types / readable-name resolver for Tycho's config registry.
+// Wave A registers the 6 legacy operational tuning actions; Waves B1/B2/B3 append their modules here.
+import type { ConfigDeliveryMode, ConfigDiffItem, ConfigDomain, ConfigProposalRecord, ConfigRiskLevel, ConfigRollbackMode, ConfigScope, Legacy6Kind } from '../../shared/config-parity.ts';
+import { logicalAccountKey } from '../../shared/dispatch-slots.ts';
+import { parsePoolLoginId } from '../../shared/node-pools.ts';
+import type { LoginStore } from '../../runner/snapshot.ts';
+import { ConfigConflict } from '../errors.ts';
+import type { Ctx, Ledger } from '../ledger.ts';
+import type { Settings } from '../settings.ts';
+import type { Schema } from '../tool-schema.ts';
+import { AGENT_TUNABLE_SETTINGS, createLegacy6Actions, type AgentTunableSettingKey } from './legacy6.ts';
+
+export { AGENT_TUNABLE_SETTINGS, type AgentTunableSettingKey };
+
+const BARE_ULID_RE = /\b[0-9A-HJKMNP-TV-Z]{26}\b/g;
+const IS_ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const STALE_REVERT_ERROR = '相关配置已被后续修改，无法一键回滚此提案';
+
+export class ProposalConfigConflict extends ConfigConflict {
+  constructor(message: string) {
+    super();
+    this.message = message;
+  }
+}
+
+export type ConfigRegistryLedger = Pick<
+  Ledger,
+  'getProject' | 'dispatchSlots' | 'setTierDispatchSlots' | 'projectDispatchSlots' | 'setProjectDispatchSlots'
+  | 'setProjectRouter' | 'setLoginMaxRuns' | 'noteAction' | 'dispatchConfigVersion' | 'transaction'
+  | 'getMachine' | 'projectMachines' | 'setProjectMachines'
+> & Partial<Pick<
+  Ledger,
+  'configStore' | 'readConfigProposalsJson' | 'writeConfigProposalsJson' | 'loginAliases'
+  | 'listProjects' | 'listMachines' | 'getTunables' | 'onChange' | 'nodePools'
+>>;
+
+export interface ConfigNameResolver {
+  readonly loginLabel: (id: string) => string;
+  readonly slotKeyLabel: (key: string) => string;
+  readonly projectLabel: (id: string | null, fallbackName?: string | null) => string | null;
+  readonly resolveText: (text: string, fallback: string) => string;
+  readonly hasLogin: (key: string) => boolean;
+}
+
+export interface ConfigActionContext {
+  readonly ledger: ConfigRegistryLedger;
+  readonly settings: Pick<Settings, 'get' | 'set'>;
+  readonly logins: Pick<LoginStore, 'get' | 'list'>;
+  readonly connected: (machineId: string) => boolean;
+  readonly onRouterChanged?: () => void;
+  readonly resolver: ConfigNameResolver;
+}
+
+export interface NormalizedActionOutcome<TParams = Record<string, unknown>> {
+  readonly params: TParams;
+  readonly scope: ConfigScope;
+  readonly projectId: string | null;
+  readonly projectName: string | null;
+  readonly before: unknown;
+  readonly diff: ConfigDiffItem[];
+  readonly summary: string;
+  readonly beforeText: string;
+  readonly afterText: string;
+  readonly requiresRestart?: boolean;
+}
+
+export interface ConfigActionSpec<TParams = Record<string, unknown>> {
+  readonly actionId: string;
+  readonly legacyKind?: Legacy6Kind;
+  readonly domain: ConfigDomain;
+  readonly riskLevel: ConfigRiskLevel;
+  readonly delivery: ConfigDeliveryMode;
+  readonly scope: ConfigScope;
+  readonly rollbackMode: ConfigRollbackMode;
+  readonly allowAgentAutoApply: boolean;
+  readonly requiresRestart?: boolean;
+  readonly title: string;
+  readonly summary: string;
+  readonly ulidFallback: string;
+  readonly transactional?: boolean;
+  readonly inputSchema: Schema;
+  readonly targetKey: (params: TParams) => string;
+  readonly readCurrent?: (ctx: ConfigActionContext, projectId: string | null) => unknown;
+  readonly readState: (params: TParams, ctx: ConfigActionContext) => { ok: false } | { ok: true; version: string; before: unknown };
+  readonly isStaleExtra?: (params: TParams, stateBefore: unknown, ctx: ConfigActionContext) => boolean;
+  readonly normalize: (raw: Record<string, unknown>, callerProjectId: string | null, ctx: ConfigActionContext) => NormalizedActionOutcome<TParams>;
+  readonly present?: (record: ConfigProposalRecord, resolver: ConfigNameResolver) => Partial<Pick<ConfigProposalRecord, 'summary' | 'before_text' | 'after_text'>>;
+  readonly apply: (params: TParams, ctx: ConfigActionContext, actorCtx: Ctx) => void;
+  readonly revert?: (params: TParams, before: unknown, ctx: ConfigActionContext, actorCtx: Ctx) => void;
+}
+
+export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: Pick<LoginStore, 'get' | 'list'>): ConfigNameResolver {
+  const aliases = typeof ledger.loginAliases === 'function' ? ledger.loginAliases() : {};
+  const allLogins = logins.list();
+  const loginById = new Map(allLogins.map((login) => [login.id, login]));
+  const logicalAliasByKey = new Map<string, string>();
+  for (const login of allLogins) {
+    const alias = aliases[login.id]?.trim();
+    if (!alias || (!login.machine && !login.poolId)) continue;
+    const logicalKey = logicalAccountKey(login);
+    if (!logicalAliasByKey.has(logicalKey)) logicalAliasByKey.set(logicalKey, alias);
+  }
+  const projectsById = new Map((ledger.listProjects?.() ?? []).map((p) => [p.id, p.name]));
+  const machinesByKey = new Map<string, string>();
+  for (const m of ledger.listMachines?.() ?? []) {
+    machinesByKey.set(m.uid, m.id);
+    machinesByKey.set(m.id, m.id);
+    if (m.nodeId) machinesByKey.set(m.nodeId, m.id);
+  }
+  const poolsById = new Map((ledger.nodePools?.listPools?.() ?? []).map((p) => [p.id, p.name]));
+  const tryProject = (id: string) => { try { return ledger.getProject(id); } catch { return undefined; } };
+
+  function lookupLogin(id: string): string | undefined {
+    const login = loginById.get(id) ?? logins.get(id);
+    if (login) {
+      const central = !login.machine && !login.poolId;
+      const name = central ? (login.name?.trim() || aliases[id]?.trim()) : (aliases[id]?.trim() || login.name?.trim());
+      if (name) return name;
+    }
+    const directAlias = aliases[id]?.trim();
+    if (directAlias) return directAlias;
+    const parsedPool = parsePoolLoginId(id);
+    if (!parsedPool) return undefined;
+    const poolName = poolsById.get(parsedPool.poolId);
+    return poolName ? `${poolName} (${parsedPool.executor})` : `已删除算力池 (${parsedPool.executor})`;
+  }
+
+  const resolveText = (text: string, fallback: string): string =>
+    text.replace(BARE_ULID_RE, (token) => lookupLogin(token) ?? projectsById.get(token) ?? machinesByKey.get(token) ?? poolsById.get(token) ?? fallback);
+
+  return {
+    hasLogin: (key) => lookupLogin(key) !== undefined || logicalAliasByKey.has(key),
+    loginLabel: (id) => lookupLogin(id) ?? (IS_ULID_RE.test(id) ? '已删除账号' : id),
+    slotKeyLabel: (key) => lookupLogin(key) ?? logicalAliasByKey.get(key) ?? (IS_ULID_RE.test(key) ? '已删除账号' : key),
+    projectLabel(id, fallbackName) {
+      const live = id ? (projectsById.get(id) ?? (projectsById.size === 0 ? tryProject(id)?.name : undefined)) : undefined;
+      if (live) return live;
+      if (fallbackName && !IS_ULID_RE.test(fallbackName.trim())) return resolveText(fallbackName, '已删除项目');
+      return id ? '已删除项目' : null;
+    },
+    resolveText,
+  };
+}
+
+export function createConfigActions(): readonly ConfigActionSpec<any>[] {
+  return [...createLegacy6Actions()];
+}

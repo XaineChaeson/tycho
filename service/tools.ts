@@ -71,7 +71,8 @@ import { described, json, object, problem, STRING, type Args, type Schema, type 
 import type { SourceView, TaskSource } from '../shared/sources.ts';
 import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
-import { AGENT_TUNABLE_SETTINGS, proposalChangeFromArgs, type ConfigProposals } from './config-proposals.ts';
+import { AGENT_TUNABLE_SETTINGS, buildConfigParityTools, type ConfigProposals } from './config-proposals.ts';
+import type { ActionCards } from './action-cards.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
 import { EXECUTOR_IDS } from '../adapters/all.ts';
@@ -108,6 +109,7 @@ export interface ToolDeclaration {
   readonly actionKind: ActionKind;
   readonly scope: 'both' | 'project_router' | 'lead';
   readonly crossProjectReadOnly: boolean;
+  readonly allowExternal?: boolean;
 }
 
 // Single authoritative declaration table for every MCP tool offered to Project Routers and Domain
@@ -125,7 +127,8 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   get_task: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   github_get_pr: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   github_list_prs: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_config_proposals: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_config_actions: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
+  list_config_proposals: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   list_decisions: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_leads: { actionKind: 'read_query', scope: 'project_router', crossProjectReadOnly: true },
   list_logins: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
@@ -161,13 +164,14 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   // Cross-project messaging is strictly `delegate_write` and never opens under read-only cross-agent auth.
   message_project: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
   post_group_update: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  propose_config_change: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  propose_config_change: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   propose_lead_retire: { actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
   release_task: { actionKind: 'release', scope: 'both', crossProjectReadOnly: false },
   // Direct external inbound turns may post a single public receipt reply (`actionKind: 'reply'`),
   // while cross-project external turns remain blocked (`crossProjectReadOnly: false`).
   reply_to_inbound_source: { actionKind: 'reply', scope: 'both', crossProjectReadOnly: false },
   report_to_project_router: { actionKind: 'delegate_write', scope: 'lead', crossProjectReadOnly: false },
+  request_action_card: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   resume_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   retire_pool_node: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   rework_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
@@ -270,6 +274,7 @@ interface ToolOptions {
   // Optional self-configuration proposal engine & live dispatch policy reader so Router can
   // inspect load-balancing policy and propose (or safely auto-apply) project/global tuning.
   configProposals?: ConfigProposals;
+  actionCards?: ActionCards;
   dispatchPolicy?: (projectId: string) => {
     warn_percent: number;
     max_runs_per_machine: number;
@@ -414,7 +419,7 @@ function stableArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
+export function createTools({ ledger, dataDir, github, runner, readReport, logins, machines, accept, release, nodes, nodeRelease, serviceManager, localSkills, inviteLimits, reported, routerExecutors = [], routerExecutorsFor, configProposals, actionCards, dispatchPolicy, openRequestsPage, maxProjectFiles, maxProjectFilesMb, dispatchPresets, onWakeScope }: ToolOptions) {
   const effectiveOpenRequestsPage = (): number => Math.max(1, Math.floor(openRequestsPage?.() ?? OPEN_REQUESTS_PAGE));
   const effectiveMaxProjectFiles = (): number => Math.max(1, Math.floor(maxProjectFiles?.() ?? TASK_PROJECT_FILES_LIMIT));
   const effectiveMaxProjectFilesBytes = (): number => Math.max(1, Math.floor(maxProjectFilesMb?.() ?? Math.floor(TASK_PROJECT_FILES_BYTES_LIMIT / (1024 * 1024)))) * 1024 * 1024;
@@ -1939,81 +1944,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         });
       },
     },
-    {
-      name: 'propose_config_change',
-      description: '提出一项项目级或全局级安全参数调优（如调整高额度切流阈值、单机或单账号最大并行会话数、P1/P2/停用派发槽位、或本项目负责人绑定）。默认生成待主人审批的变更提案卡；若主人已在设置页开启「允许 Tycho 自动应用安全调优」，则立即生效并记录可一键回滚的审计记录。项目机器范围（project_machines）始终由主人批准。禁止修改凭据、端口或外部放行等安全红线项。',
-      inputSchema: object({
-        reason: described('调整原因（例如：Codex 7天额度仅剩 9% 且 3.7 天后才重置，建议先切流至 Gemini）'),
-        kind: {
-          type: 'string',
-          enum: ['global_setting', 'global_dispatch_slots', 'project_dispatch_slots', 'project_router', 'project_machines', 'login_max_runs'],
-          description: '配置变更类型',
-        },
-        key: described('kind=global_setting 时填写白名单内的设置键名，如 quota.warnPercent、dispatch.maxRunsPerMachine'),
-        value: described('kind=global_setting 时的目标值（以字符串传入，如 "85"、"2"、"true"、"09:00"）'),
-        tier: { type: 'string', enum: [...TIER_IDS], nullable: true, description: 'kind=global_dispatch_slots / project_dispatch_slots / project_router 时的档位' },
-        slots: {
-          type: 'object',
-          nullable: true,
-          properties: {
-            p1: { type: 'array', items: STRING },
-            p2: { type: 'array', items: STRING },
-            off: { type: 'array', items: STRING },
-          },
-          description: '槽位对象 { p1, p2, off }；project_dispatch_slots 填 null 表示恢复沿用全局',
-        },
-        account: { type: 'string', nullable: true, description: 'kind=project_router 时的目标负责人账号 ID，null 表示沿用全局' },
-        machine_id: described('kind=project_machines 时填写要加入或移出的在线常驻机器名'),
-        action: { type: 'string', enum: ['add', 'remove'], description: 'kind=project_machines 时指定加入或移出' },
-        login_id: described('kind=login_max_runs 时的目标登录 ID（可从 get_dispatch_policy 获取）'),
-        max_runs: { type: 'integer', nullable: true, description: 'kind=login_max_runs 时的最大并行会话数（1..64），null 表示不限' },
-      }, ['reason', 'kind']),
-      run(args: Args, ctx: Ctx, here: Scope) {
-        if (!configProposals) throw new InputError('配置调优服务未启用');
-        const change = proposalChangeFromArgs(args, here.projectId);
-        const result = configProposals.propose({
-          projectId: here.projectId,
-          actor: ctx.actor || `router:${here.projectId}`,
-          reason: String(args.reason ?? ''),
-          change,
-        });
-        return json({
-          id: result.proposal.id,
-          status: result.proposal.status,
-          auto_applied: result.auto_applied,
-          deduped: result.deduped,
-          summary: result.proposal.summary,
-          before: result.proposal.before_text,
-          after: result.proposal.after_text,
-        });
-      },
-    },
-    {
-      name: 'list_config_proposals',
-      description: '查看当前待审批及近期已处理/自动生效的配置调优提案，避免重复提交。',
-      inputSchema: object({
-        status: { type: 'string', enum: ['pending', 'applied', 'auto_applied', 'rejected', 'reverted'], description: '可选状态过滤' },
-      }),
-      run(args: Args, _ctx: Ctx, here: Scope) {
-        const items = configProposals?.list({
-          projectId: here.projectId,
-          ...(typeof args.status === 'string' ? { status: args.status as never } : {}),
-        }) ?? [];
-        return json({
-          proposals: items.slice(0, 20).map((p) => ({
-            id: p.id,
-            created_at: p.created_at,
-            scope: p.scope,
-            status: p.status,
-            summary: p.summary,
-            before: p.before_text,
-            after: p.after_text,
-            reason: p.reason,
-            decided_at: p.decided_at,
-          })),
-        });
-      },
-    },
+    ...buildConfigParityTools({ ledger, configProposals, actionCards }),
     // ---- Domain Leads (2-level bounded hierarchy: docs/design/domain-leads.md) ----
     {
       name: 'list_leads',
@@ -2303,6 +2234,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     if (isLead && decl.scope === 'project_router') return false;
     if (!isLead && decl.scope === 'lead') return false;
     const { origin, eventConstraints, rootEventId } = resolveScopePolicy(here);
+    if (origin === 'external' && decl.allowExternal === false) return false;
     if (origin === 'external') {
       const auth = ledger.policy.authorizeActionFor({
         projectId: here.projectId,
@@ -2374,6 +2306,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       }
 
       const { origin, eventConstraints, rootEventId } = resolveScopePolicy(here, ctx);
+      if (origin === 'external' && decl.allowExternal === false) {
+        return refused(`本回合在只读模式下处理外部来源消息，配置与安全卡工具 ${name} 已被机械隔离禁止访问。`);
+      }
       const auth = ledger.policy.authorizeActionFor({
         projectId: here.projectId,
         leadId: here.leadId ?? null,

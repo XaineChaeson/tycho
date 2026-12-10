@@ -29,7 +29,7 @@ The host records incoming work, its instructions and results in SQLite. A projec
 | Decision | Where to look |
 | --- | --- |
 | Prefer an executor | Set `prefer_executor` to try healthy matching logins in P1, then P2. If none qualify, dispatch follows the usual slot order. Disabled entries stay excluded. |
-| Change a project’s machines | Ask the lead to add or remove a connected permanent machine. Review the structured before → after diff in the proposal card, then approve. Removing the last entry allows any eligible permanent machine. You can revert an applied change from the collapsed summary card. |
+| Change a project’s machines & settings | Ask the lead to discover available configuration actions, submit a structured before → after proposal, or open a zero-secret owner action card for credentials and interactive sign-in flows. Review and approve proposals in chat or Inbox (removing the last machine allows any eligible permanent machine), and revert applied changes from the collapsed summary card. |
 | Set a budget | Tasks default to `standard`. Choose `light` for routine work. |
 | Adjust account scheduling | Edit the standard and light slots or concurrency in the account row. Open Dispatch Slots to apply several changes together. |
 | Verify delivery | Cross-executor review is off by default. Enable it for a revision or artifact that needs an independent verdict. |

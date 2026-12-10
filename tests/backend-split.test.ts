@@ -24,6 +24,11 @@ test('every route retains its position, method, path, audience and authenticatio
     { method: 'GET', path: '/api/inbox/history', outside: true, auth: 'login' },
     { method: 'GET', path: '/api/wiki/vaults/:id/tree', outside: true, auth: 'login' },
     { method: 'PUT', path: '/api/projects/sidebar-groups', outside: true, auth: 'login' },
+    { method: 'GET', path: '/api/action-cards', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/action-cards/:id/begin', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/action-cards/:id/submit', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/action-cards/:id/complete', outside: true, auth: 'login' },
+    { method: 'POST', path: '/api/action-cards/:id/cancel', outside: true, auth: 'login' },
   ];
   const addedPaths = new Set(additions.map(route => route.path));
   assert.deepEqual(http.routes.filter(route => addedPaths.has(route.path)), additions);

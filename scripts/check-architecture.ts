@@ -12,9 +12,12 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { API } from 'typescript/unstable/sync';
 import {
-  isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText, isLiteralExpression,
-  isIdentifier, isStringLiteralLikeNode, isTemplateLiteralToken, SyntaxKind, type Node as AstNode, type SourceFile,
+  isArrayLiteralExpression, isCallExpression, isExportDeclaration, isImportDeclaration, isJsxText,
+  isLiteralExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression,
+  isPropertyAssignment, isStringLiteralLikeNode, isTemplateExpression, isTemplateLiteralToken,
+  isVariableDeclaration, SyntaxKind, type Node as AstNode, type SourceFile,
 } from 'typescript/unstable/ast';
+import { ACTION_CARD_KINDS, LEGACY6_KIND_TO_ACTION_ID } from '../shared/config-parity.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -87,8 +90,8 @@ const CORE_ORCHESTRATION_FILES = new Set([
 // The facade and its extracted readers share the same orchestration rules. A runtime path
 // from any reader back to itself or its facade would reintroduce initialization-order coupling.
 const SPLIT_DOMAINS: Record<string, readonly string[]> = {
-  'service/ledger.ts': ['service/run-summary.ts', 'service/run-state.ts', 'service/ledger-run-queries.ts'],
-  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts'],
+  'service/ledger.ts': ['service/run-summary.ts', 'service/run-state.ts', 'service/ledger-run-queries.ts', 'service/ledger-config-store.ts'],
+  'service/http.ts': ['service/http-stream.ts', 'service/http-response.ts', 'service/http-task-views.ts', 'service/http-file-views.ts', 'service/http-config-routes.ts'],
   'node/client.ts': ['node/client-identity.ts', 'node/client-transport.ts', 'node/run-survey.ts'],
 };
 const splitFiles = new Set([...Object.keys(SPLIT_DOMAINS), ...Object.values(SPLIT_DOMAINS).flat()]);
@@ -205,6 +208,302 @@ function baselineHistory(current: Record<string, number>): Hit[] {
   return [];
 }
 
+const CONFIG_ROUTE_RULE = 'require-config-route-registration';
+const KNOWN_HTTP_CONSTS: Readonly<Record<string, string>> = {
+  NODE_LEAD_TOOLS_PREFIX: '/api/node/lead-tools',
+  NODE_RELEASE_PATH: '/api/node/release',
+  NODE_RELEASE_PACKAGE_PATH: '/api/node/release/package',
+  NODE_SKILLS_PACKAGE_PREFIX: '/api/node/skills',
+  DIRECTORY_FEED_PATH: '/api/project-directory/feed',
+};
+const EXTERNAL_LOCKED_CONFIG_TOOLS = [
+  'list_config_actions',
+  'propose_config_change',
+  'request_action_card',
+  'list_config_proposals',
+] as const;
+const VALID_CARD_KINDS: ReadonlySet<string> = new Set(ACTION_CARD_KINDS);
+
+function lineOf(file: SourceFile, pos: number): number {
+  let line = 1;
+  for (let i = 0; i < pos && i < file.text.length; i += 1) {
+    if (file.text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function propKeyName(node: AstNode): string | null {
+  if (isIdentifier(node) || isStringLiteralLikeNode(node)) return node.text;
+  return null;
+}
+
+function evalConstString(node: AstNode, consts: Readonly<Record<string, string>>): string | null {
+  if (isStringLiteralLikeNode(node)) return node.text;
+  if (isIdentifier(node) && Object.hasOwn(consts, node.text)) return consts[node.text]!;
+  if (isPropertyAccessExpression(node) && isIdentifier(node.expression) && node.expression.text === 'LEGACY6_KIND_TO_ACTION_ID') {
+    const key = node.name.text as keyof typeof LEGACY6_KIND_TO_ACTION_ID;
+    if (Object.hasOwn(LEGACY6_KIND_TO_ACTION_ID, key)) return LEGACY6_KIND_TO_ACTION_ID[key];
+  }
+  if (isTemplateExpression(node)) {
+    let out = node.head.text;
+    for (const span of node.templateSpans) {
+      const val = evalConstString(span.expression, consts);
+      if (val === null) return null;
+      out += val + span.literal.text;
+    }
+    return out;
+  }
+  return null;
+}
+
+function evalStringArray(node: AstNode, consts: Readonly<Record<string, string>>): string[] | null {
+  if (!isArrayLiteralExpression(node)) return null;
+  const out: string[] = [];
+  for (const el of node.elements) {
+    const val = evalConstString(el, consts);
+    if (val === null) return null;
+    out.push(val);
+  }
+  return out;
+}
+
+function collectStringConsts(file: SourceFile): Record<string, string> {
+  const consts: Record<string, string> = { ...KNOWN_HTTP_CONSTS };
+  function visit(node: AstNode): void {
+    if (isVariableDeclaration(node) && isIdentifier(node.name) && node.initializer && isStringLiteralLikeNode(node.initializer)) {
+      consts[node.name.text] = node.initializer.text;
+    }
+    node.forEachChild(visit);
+  }
+  visit(file);
+  return consts;
+}
+
+export interface ConfigRouteGateInput {
+  readonly httpFile: SourceFile;
+  readonly manifestFile: SourceFile;
+  readonly toolsFile: SourceFile;
+  readonly actionFiles: readonly { readonly relPath: string; readonly source: SourceFile }[];
+}
+
+// Mechanically verifies 100% browser write-route parity, zero zombie manifest entries, zero fake
+// MCP tools / actionIds, L2 + `project.machines` auto-apply prohibition, and external isolation
+// on all 4 config-parity MCP tools.
+export function checkConfigRouteRegistration(input: ConfigRouteGateInput): Hit[] {
+  const hits: Hit[] = [];
+  const httpConsts = collectStringConsts(input.httpFile);
+
+  // 1. Extract all browser write routes (`auth === 'login' && method !== 'GET'`) from `service/http.ts`.
+  const browserWriteRoutes = new Map<string, number>();
+  let foundRoutesArray = false;
+  function visitHttp(node: AstNode): void {
+    if (isVariableDeclaration(node) && isIdentifier(node.name) && node.name.text === 'routes'
+      && node.initializer && isArrayLiteralExpression(node.initializer)) {
+      foundRoutesArray = true;
+      for (const el of node.initializer.elements) {
+        if (!isObjectLiteralExpression(el)) continue;
+        let method: string | null = null;
+        let routePath: string | null = null;
+        let auth = 'login';
+        for (const prop of el.properties) {
+          if (!isPropertyAssignment(prop)) continue;
+          const k = propKeyName(prop.name);
+          if (k === 'method') method = evalConstString(prop.initializer, httpConsts);
+          else if (k === 'path') routePath = evalConstString(prop.initializer, httpConsts);
+          else if (k === 'token') auth = 'token';
+          else if (k === 'anonymous' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'anonymous';
+          else if (k === 'node' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'node';
+          else if (k === 'nodeRelease' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'nodeRelease';
+          else if (k === 'wiki' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'wiki';
+          else if (k === 'inbound' && prop.initializer.kind === SyntaxKind.TrueKeyword) auth = 'inbound';
+        }
+        if (auth === 'login' && method && method !== 'GET' && routePath) {
+          browserWriteRoutes.set(`${method} ${routePath}`, lineOf(input.httpFile, el.getStart(input.httpFile)));
+        }
+      }
+    }
+    node.forEachChild(visitHttp);
+  }
+  visitHttp(input.httpFile);
+  if (!foundRoutesArray) {
+    hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/http.ts', line: 1, snippet: 'cannot locate routes[] declaration in service/http.ts' });
+  }
+
+  // 2. Extract all registered `ConfigActionSpec` entries from `service/config-actions/*.ts`
+  //    and enforce L2 + `project.machines` auto-apply prohibition.
+  const registeredActions = new Set<string>();
+  for (const { relPath, source } of input.actionFiles) {
+    const actionConsts = collectStringConsts(source);
+    function visitAction(node: AstNode): void {
+      if (isObjectLiteralExpression(node)) {
+        let actionId: string | null = null;
+        let riskLevel: string | null = null;
+        let allowAutoApply: boolean | null = null;
+        let hasAllowProp = false;
+        for (const prop of node.properties) {
+          if (!isPropertyAssignment(prop)) continue;
+          const k = propKeyName(prop.name);
+          if (k === 'actionId') actionId = evalConstString(prop.initializer, actionConsts);
+          else if (k === 'riskLevel') riskLevel = evalConstString(prop.initializer, actionConsts);
+          else if (k === 'allowAgentAutoApply') {
+            hasAllowProp = true;
+            if (prop.initializer.kind === SyntaxKind.TrueKeyword) allowAutoApply = true;
+            else if (prop.initializer.kind === SyntaxKind.FalseKeyword) allowAutoApply = false;
+          }
+        }
+        if (actionId && riskLevel) {
+          registeredActions.add(actionId);
+          if ((riskLevel === 'L2' || actionId === 'project.machines') && (!hasAllowProp || allowAutoApply !== false)) {
+            hits.push({
+              rule: CONFIG_ROUTE_RULE,
+              file: relPath,
+              line: lineOf(source, node.getStart(source)),
+              snippet: `forbidden auto-apply on ${actionId} (${riskLevel}): must declare allowAgentAutoApply: false`,
+            });
+          }
+        }
+      }
+      node.forEachChild(visitAction);
+    }
+    visitAction(source);
+  }
+
+  // 3. Extract `TOOL_DECLARATIONS` from `service/tools.ts` and lock external isolation on the 4 config tools.
+  const declaredTools = new Map<string, { crossProjectReadOnly: boolean | null; allowExternal: boolean | null; line: number }>();
+  let foundToolDecls = false;
+  function visitTools(node: AstNode): void {
+    if (isVariableDeclaration(node) && isIdentifier(node.name) && node.name.text === 'TOOL_DECLARATIONS'
+      && node.initializer && isObjectLiteralExpression(node.initializer)) {
+      foundToolDecls = true;
+      for (const prop of node.initializer.properties) {
+        if (!isPropertyAssignment(prop)) continue;
+        const toolName = propKeyName(prop.name);
+        if (!toolName || !isObjectLiteralExpression(prop.initializer)) continue;
+        let crossRO: boolean | null = null;
+        let allowExt: boolean | null = null;
+        for (const inner of prop.initializer.properties) {
+          if (!isPropertyAssignment(inner)) continue;
+          const k = propKeyName(inner.name);
+          if (k === 'crossProjectReadOnly') {
+            crossRO = inner.initializer.kind === SyntaxKind.TrueKeyword ? true : inner.initializer.kind === SyntaxKind.FalseKeyword ? false : null;
+          } else if (k === 'allowExternal') {
+            allowExt = inner.initializer.kind === SyntaxKind.TrueKeyword ? true : inner.initializer.kind === SyntaxKind.FalseKeyword ? false : null;
+          }
+        }
+        declaredTools.set(toolName, { crossProjectReadOnly: crossRO, allowExternal: allowExt, line: lineOf(input.toolsFile, prop.getStart(input.toolsFile)) });
+      }
+    }
+    node.forEachChild(visitTools);
+  }
+  visitTools(input.toolsFile);
+  if (!foundToolDecls) {
+    hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/tools.ts', line: 1, snippet: 'cannot locate TOOL_DECLARATIONS in service/tools.ts' });
+  }
+  for (const toolName of EXTERNAL_LOCKED_CONFIG_TOOLS) {
+    const decl = declaredTools.get(toolName);
+    if (!decl) {
+      hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/tools.ts', line: 1, snippet: `missing required config MCP tool in TOOL_DECLARATIONS: ${toolName}` });
+    } else if (decl.allowExternal !== false || decl.crossProjectReadOnly !== false) {
+      hits.push({
+        rule: CONFIG_ROUTE_RULE,
+        file: 'service/tools.ts',
+        line: decl.line,
+        snippet: `config MCP tool ${toolName} must lock allowExternal: false and crossProjectReadOnly: false`,
+      });
+    }
+  }
+
+  // 4. Parse `CONFIG_ROUTE_MANIFEST` and cross-check completeness, zombies, fake tools, and actionIds.
+  const manifestConsts = collectStringConsts(input.manifestFile);
+  const manifestRoutes = new Map<string, number>();
+  let foundManifest = false;
+  function visitManifest(node: AstNode): void {
+    if (isVariableDeclaration(node) && isIdentifier(node.name) && node.name.text === 'CONFIG_ROUTE_MANIFEST'
+      && node.initializer && isObjectLiteralExpression(node.initializer)) {
+      foundManifest = true;
+      for (const prop of node.initializer.properties) {
+        if (!isPropertyAssignment(prop)) continue;
+        const routeKey = propKeyName(prop.name);
+        const line = lineOf(input.manifestFile, prop.getStart(input.manifestFile));
+        if (!routeKey || !isObjectLiteralExpression(prop.initializer)) continue;
+        if (manifestRoutes.has(routeKey)) {
+          hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `duplicate manifest entry: ${routeKey}` });
+        }
+        manifestRoutes.set(routeKey, line);
+
+        let kind: string | null = null;
+        let actionIds: string[] | null = null;
+        let tools: string[] | null = null;
+        let cardKind: string | null = null;
+        let actionCardKind: string | null = null;
+        let reason: string | null = null;
+        for (const inner of prop.initializer.properties) {
+          if (!isPropertyAssignment(inner)) continue;
+          const k = propKeyName(inner.name);
+          if (k === 'kind') kind = evalConstString(inner.initializer, manifestConsts);
+          else if (k === 'actionIds') actionIds = evalStringArray(inner.initializer, manifestConsts);
+          else if (k === 'tools') tools = evalStringArray(inner.initializer, manifestConsts);
+          else if (k === 'cardKind') cardKind = evalConstString(inner.initializer, manifestConsts);
+          else if (k === 'actionCardKind') actionCardKind = evalConstString(inner.initializer, manifestConsts);
+          else if (k === 'reason') reason = evalConstString(inner.initializer, manifestConsts);
+        }
+        if (kind === 'registered') {
+          if (!actionIds || actionIds.length === 0) {
+            hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `registered route missing actionIds: ${routeKey}` });
+          } else {
+            for (const aid of actionIds) {
+              if (!registeredActions.has(aid)) {
+                hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} references unregistered actionId: ${aid}` });
+              }
+            }
+          }
+        } else if (kind === 'dedicated_mcp') {
+          if (!tools || tools.length === 0) {
+            hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `dedicated_mcp route missing tools: ${routeKey}` });
+          } else {
+            for (const tName of tools) {
+              if (!declaredTools.has(tName)) {
+                hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} references non-existent MCP tool: ${tName}` });
+              }
+            }
+          }
+        } else if (kind === 'action_card') {
+          if (!cardKind || !VALID_CARD_KINDS.has(cardKind)) {
+            hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} references unknown action_card kind: ${String(cardKind)}` });
+          }
+        } else if (kind === 'exempt') {
+          if (!reason || reason.trim() === '') {
+            hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `exempt route missing reason: ${routeKey}` });
+          }
+        } else if (kind !== 'pending_wave_b') {
+          hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} has invalid kind: ${String(kind)}` });
+        }
+        if (actionCardKind && !VALID_CARD_KINDS.has(actionCardKind)) {
+          hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `route ${routeKey} references unknown actionCardKind: ${actionCardKind}` });
+        }
+      }
+    }
+    node.forEachChild(visitManifest);
+  }
+  visitManifest(input.manifestFile);
+  if (!foundManifest) {
+    hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line: 1, snippet: 'cannot locate CONFIG_ROUTE_MANIFEST' });
+  }
+
+  for (const [routeKey, line] of browserWriteRoutes) {
+    if (!manifestRoutes.has(routeKey)) {
+      hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/http.ts', line, snippet: `unregistered browser write route: ${routeKey}` });
+    }
+  }
+  for (const [routeKey, line] of manifestRoutes) {
+    if (!browserWriteRoutes.has(routeKey)) {
+      hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line, snippet: `zombie manifest route not found in service/http.ts: ${routeKey}` });
+    }
+  }
+
+  return hits;
+}
+
 function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] {
   const scratch = mkdtempSync(join(tmpdir(), 'tycho-architecture-'));
   const api = new API();
@@ -236,6 +535,18 @@ function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] 
       for (const dep of deps) readEdges(dep);
     }
     for (const leaf of Object.values(SPLIT_DOMAINS).flat()) readEdges(leaf);
+    const httpFile = program.getSourceFile(resolve(ROOT, 'service/http.ts'));
+    const manifestFile = program.getSourceFile(resolve(ROOT, 'service/config-route-manifest.ts'));
+    const toolsFile = program.getSourceFile(resolve(ROOT, 'service/tools.ts'));
+    const actionFiles = files
+      .filter((f) => /^service\/config-actions\/.+\.ts$/.test(rel(f)))
+      .map((f) => ({ relPath: rel(f), source: program.getSourceFile(f)! }))
+      .filter((entry) => Boolean(entry.source));
+    if (httpFile && manifestFile && toolsFile) {
+      hits.push(...checkConfigRouteRegistration({ httpFile, manifestFile, toolsFile, actionFiles }));
+    } else {
+      hits.push({ rule: CONFIG_ROUTE_RULE, file: 'service/config-route-manifest.ts', line: 1, snippet: 'missing http.ts, config-route-manifest.ts, or tools.ts for AST route gate' });
+    }
     return hits.concat(checkSplitCycles(graph));
   } finally {
     api.close();
@@ -567,10 +878,10 @@ if (import.meta.main) {
 
   const baseline: Record<string, number> = JSON.parse(readFileSync(join(ROOT, BASELINE_PATH), 'utf8'));
   const findings = [...baselineHistory(baseline), ...sourceChecks(files, baseline)];
-  for (const id of ['runtime-sloc', 'split-runtime-cycle']) {
+  for (const id of ['runtime-sloc', 'split-runtime-cycle', CONFIG_ROUTE_RULE]) {
     const hits = findings.filter(hit => hit.rule === id);
     summary.push(`${id}=${hits.length}/0`);
-    for (const hit of hits) console.error(`[ARCH FAIL] ${id}: ${hit.file}: ${hit.snippet}`);
+    for (const hit of hits) console.error(`[ARCH FAIL] ${id}: ${hit.file}:${hit.line}: ${hit.snippet}`);
   }
   failed ||= findings.length > 0;
   if (failed) {

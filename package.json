@@ -32,10 +32,10 @@
     "node": ">=24.3.0"
   },
   "tycho": {
-    "ledger": 68,
+    "ledger": 69,
     "project_home": 1,
     "node_run_pool_args": 1,
-    "basis": "账本 67 → 68 原地增量升级：复用 compute_instance、compute_operation 持久化表及每资源唯一未决操作部分唯一索引（idx_compute_operation_open_resource），为 node_pool 增可空列 provider_binding_json（仅经 describeBinding 脱敏输出），保持所有存量表、run 窄列布局与 PRAGMA user_version = 0 不变；tycho wiki migrate-v66 支持 v68 并拒绝 v69+。回退须停服并恢复升级前留存的 ledger.before-v68.db（或从 v66 跨级升级时的 ledger.before-v67.db）。"
+    "basis": "账本 68 → 69 原地增量升级：新增 config_proposal 与 action_card 专用 STRICT 索引表（含状态/作用域/段落/幂等及活动安全卡去重部分唯一索引），在同一 BEGIN IMMEDIATE 事务内无损回填既有 setting.config_proposals_v1 的 6 类配置提案并删除旧键，保持所有存量表、run 窄列布局与 PRAGMA user_version = 0 不变；tycho wiki migrate-v66 支持 v69 并拒绝 v70+。回退须停服并恢复升级前留存的 ledger.before-v69.db（或跨级升级前的对应备份）。"
   },
   "scripts": {
     "start": "node service/main.ts",

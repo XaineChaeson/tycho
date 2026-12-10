@@ -9,7 +9,7 @@ Use the inbox badge to find work that needs a person. Review an AI decision sepa
 
 ## Answer a pending item
 
-Open Needs you and inspect the request. Blocking questions and configuration proposals share the same card language across chat, Inbox, and Dispatch Slots: pick an option row or open **Other** on demand to enter a custom note, or inspect a structured before → after diff before approving. Detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed or settled card collapses into a compact read-only summary in chat and rejects a late answer.
+Open Needs you and inspect the request. Blocking questions, configuration proposals, and zero-secret action cards share the same card language across chat, Inbox, and Dispatch Slots: pick an option row or open **Other** on demand to enter a custom note, inspect a structured before → after diff before approving a configuration change, or complete a secret-bearing sign-in directly in your browser without exposing credentials to the agent. Detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed or settled card collapses into a compact read-only summary in chat and rejects a late answer.
 
 <span id="step-batch"></span>
 
