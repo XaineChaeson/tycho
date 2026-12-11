@@ -159,7 +159,11 @@ for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['ligh
           expect(box!.width).toBeGreaterThanOrEqual(40);
         }
       }
-      if (width>1024) await page.locator('[data-slot="v1-inbox-detail"] summary').click();
+      if (width>1024) {
+        const detail=page.locator('[data-slot="v1-inbox-detail"]');
+        await detail.locator('summary').click();
+        await expect(detail.locator('.action-disclosure-body')).toBeVisible();
+      }
       await capture(page,'inbox-'+theme+'-'+width);
       await page.goto(stage.url+'/#/inbox?filter=pending');
       await page.getByRole('button',{name:new RegExp(title)}).first().click();
