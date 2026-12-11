@@ -38,12 +38,12 @@ function OpenInspector({ title, children, dirty, busy, error, saveFeedback, save
   }, [dirty]);
 
   const saveBar = (dirty || saveFeedback) && <>
-    <span role="status" className="me-auto min-w-0 text-xs text-muted-foreground">
+    <span role="status" className="me-auto min-w-0 text-xs leading-6 text-muted-foreground">
       {saveFeedback ?? (dirty && !busy ? t('proj.settings.unsavedBarText') : null)}
     </span>
     {dirty && <>
-      <Button disabled={busy} onClick={onDiscard}>{t('common.cancel')}</Button>
-      <Button variant="primary" disabled={busy} onClick={onSave}>
+      <Button className="pointer-coarse:min-h-10" disabled={busy} onClick={onDiscard}>{t('common.cancel')}</Button>
+      <Button className="pointer-coarse:min-h-10" variant="primary" disabled={busy} onClick={onSave}>
         {busy ? pendingLabel ?? t('common.saving') : saveLabel ?? t('common.save')}
       </Button>
     </>}
