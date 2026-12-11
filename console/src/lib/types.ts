@@ -795,9 +795,9 @@ export interface Setting {
   tier?: TierId;
   choices?: string[];
   empty?: string;
-  // A list of logins for an item of type 'logins'.
-  default: string | number | boolean | string[];
-  value: string | number | boolean | string[];
+  // A list of logins for an item of type 'logins'; an object for 'presets'.
+  default: string | number | boolean | string[] | Record<string, unknown>;
+  value: string | number | boolean | string[] | Record<string, unknown>;
   restart: boolean;
   advanced?: boolean;
   visibility?: 'standard' | 'advanced' | 'internal';

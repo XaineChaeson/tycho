@@ -373,9 +373,8 @@ export const SETTINGS = {
   },
   ...DISPATCH_ORDER,
   [DISPATCH_PRESETS_KEY]: {
-    // Advanced, not internal: the console reads it through its ordinary `GET /api/settings`, so
-    // a slot saved on the compute page is what the chat page's dispatch intent sees at once.
-    // The settings page skips this key by name; its own editor is the slots tab.
+    // Advanced, not internal: an ordinary settings row in the console, and the value the chat
+    // page's dispatch intent reads through the same `GET /api/settings`.
     group: RUNS, title: '派发预设', type: 'presets', visibility: 'advanced',
     help: '按名字登记的一组派发档位与偏好执行器：负责人调用 create_task 时只写 preset 名，就按这里的映射展开 tier 与 prefer_executor；同一次调用里显式传的 tier 或 prefer_executor 覆盖预设对应的字段。默认一条都没有，名字报错时会列出已配置的那些。',
     default: {},
@@ -759,8 +758,8 @@ export const SETTINGS = {
   },
   'retention.poolHistoryDays': {
     group: RETENTION, title: '历史算力池节点保留天数', type: 'integer',
-    help: '已经退役、替换或确认销毁的算力池节点，其登记行在这么多天后清理掉；手动接入的常驻机器、还有未收口任务或待核实轮次的节点一律不清理。设为 0 表示不自动清理。',
-    default: 30, min: 0, max: 3650,
+    help: '已经退役、替换、确认销毁或随算力池一起删掉的池节点，其登记行在这么多天后清理掉；同一期限也清理算力池里已结束的操作与确认销毁的实例台账。手动接入的常驻机器、还有未收口任务或待核实轮次的节点一律不清理。设为 0 表示不自动清理。',
+    default: 3, min: 0, max: 3650,
   },
   // ---- Phase 0 & Domain Leads: user-tunable advanced policy settings ----
   'thread.routerPinLimit': {

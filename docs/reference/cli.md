@@ -93,6 +93,7 @@ tycho node：让这台机器自己连回主机
                              [--data-dir <目录>] [--workdir-root <目录>] [--home-projection manage|none]
                              加入算力池：从文件描述符 n 读池令牌（不要写在命令行上），免放行。
                              --ephemeral 默认 --home-projection=none（不改写 ~/.claude 等全局配置）；
+                             --one-shot 隐含 --ephemeral：单次容器的登记归主机按期清理，不会留成常驻机器；
                              --sync-release-before-join 在接入前凭池令牌只读核对并校验 SHA-256，
                              若版本落后则解包到独立目录并一次性切换至主机版本后再接入（默认关闭）
   tycho node bridge --to <主机地址> --ssh <user@host[:port]> [--pool <池名> --token-fd <n>]

@@ -104,7 +104,7 @@
 
 微信私聊入口见 [weixin.md](weixin.md)：`channels/weixin-api.ts` 只适配官方 iLink 协议，`service/weixin.ts` 保管私有收发恢复记录；项目分流复用 `front-desk.ts`，通知复用既有 Outbox。配置只在控制台「设置 → 微信」。微信和企微按渠道隔离白名单与消息，bot 命名空间隔离会话。发送未确认不得盲重发，断开或换号也保留发送结果摘要。
 
-任务反馈只写既有 `change` 的 `task.feedback`，保存原任务及轮次修订，`get_task` 可按原项目权限读取，不启动新轮次或直接发布知识。定义在 `shared/task-feedback.ts`，写入在 `service/task-feedback.ts`。事实查阅、录制事件回放、冻结规则隔离评测各自独立：Console 回放只读已保存事件，评测只经 `service/replay-console.ts` 接受冻结案例；CLI 与服务共用 `service/replay-ready-notice.ts`，不得另实现一套或接受外部代码路径。
+任务反馈只写既有 `change` 的 `task.feedback`，保存原任务及轮次修订，`get_task` 可按原项目权限读取，不启动新轮次或直接发布知识。定义在 `shared/task-feedback.ts`，写入在 `service/task-feedback.ts`。事实查阅、录制事件回放、冻结规则隔离评测各自独立：回放只读已保存事件，评测只经 `service/replay-console.ts` 接受冻结案例；CLI 与服务共用 `service/replay-ready-notice.ts`，不得另实现一套或接受外部代码路径。
 
 Worker 诊断正文保留按 `site.diagnosticEvents`、`site.diagnosticLimitKb` 和 `retention.endedDays` 控制。Runner 的 `diagnosticsPolicy` 是数量及字节预算的唯一来源，硬解析安全界独立保留。裁剪留下缺口和持久游标，任务回执、摘要和状态仍由账本保存。发送结果未确认经 `DeliveryUncertainError` 立即停止自动重试；主人确认收到只记通知审计，不重发、不验收任务。
 

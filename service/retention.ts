@@ -6,6 +6,11 @@
 // The ledger keeps every record — Tasks, Runs, registrations, changes — and says when each
 // copy was cleared; only the bytes go.
 //
+// The same pass also clears the ledger rows that are bookkeeping rather than history: the
+// registrations of pool nodes that ended long ago (service/machine-retention.ts), and the compute
+// pool's terminal operations and confirmed-destroyed instances (service/pool-lifecycle-store.ts).
+// Rounds, tasks, changes and usage are not touched by either.
+//
 // The two kinds are recorded in opposite orders, because the party that owns the bytes is
 // not the same:
 //
@@ -36,7 +41,7 @@
 import type { Ledger } from './ledger.ts';
 
 export interface RetentionOptions {
-  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine' | 'dropPoolMachineHistory'>
+  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine' | 'dropPoolMachineHistory' | 'dropComputeHistory'>
     & Partial<Pick<Ledger, 'listActiveRunsMeta'>>;
   // What this host knows of the machines: whether a client is here now, and whether it said
   // it can drop a Task's code copy (service/nodes.ts).
@@ -83,6 +88,16 @@ export function createRetention(options: RetentionOptions): Retention {
   function dropPoolHistory(at: Date): void {
     const removed = ledger.dropPoolMachineHistory(at);
     if (removed.length > 0) options.log(`历史算力池节点：账本清掉了 ${removed.length} 条已经结束很久的登记行`);
+  }
+
+  // The compute ledger of pools that ended long ago: terminal operations and confirmed-destroyed
+  // instances no operation names any more, both past the same period (node-pools.md §7). The
+  // ledger holds the period in force and does the write in one transaction.
+  function dropComputeHistory(at: Date): void {
+    const removed = ledger.dropComputeHistory(at);
+    if (removed.operations > 0 || removed.instances > 0) {
+      options.log(`历史算力池台账：清掉了 ${removed.operations} 条已结束操作与 ${removed.instances} 条已销毁实例`);
+    }
   }
 
   // One code copy / managed thread worktree set per (Task, machine): every due round of a Task
@@ -148,6 +163,12 @@ export function createRetention(options: RetentionOptions): Retention {
       dropPoolHistory(at);
     } catch (err) {
       options.log(`按保留期清理历史算力池节点这一遍没有做完：${(err as Error).message}`);
+    }
+    if (blocked()) return;
+    try {
+      dropComputeHistory(at);
+    } catch (err) {
+      options.log(`按保留期清理历史算力池台账这一遍没有做完：${(err as Error).message}`);
     }
     if (blocked()) return;
     try {

@@ -38,6 +38,8 @@ test('every route retains its position, method, path, audience and authenticatio
   const addedKeys = new Set(additions.map(route => `${route.method} ${route.path}`));
   assert.deepEqual(http.routes.filter(route => addedKeys.has(`${route.method} ${route.path}`)), additions);
   const previousRoutes = http.routes.filter(route => !addedKeys.has(`${route.method} ${route.path}`));
-  // Fingerprint of createHttp().routes on d1580055, including duplicate paths.
-  assert.equal(createHash('sha256').update(JSON.stringify(previousRoutes)).digest('hex'), '9098b062c13aeb78bf2641d62231bd7cc035e36f7a1604192c850d12d1cefa77');
+  // Fingerprint of createHttp().routes, including duplicate paths. This value moved once, for
+  // v1.4.1's removal of the two routes nothing reads (GET /api/themes, GET /api/locales/template);
+  // every other change to the table must be in `additions` above.
+  assert.equal(createHash('sha256').update(JSON.stringify(previousRoutes)).digest('hex'), '548302636e4848c0c5204ec6a17cbd4c3b70f0f858eac1364b25b768584fac14');
 });

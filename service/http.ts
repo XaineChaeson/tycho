@@ -30,10 +30,9 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join, relative, sep } from 'node:path';
 import { createSkillsManifestCache, packAuthorizedSkillBundle, type SkillsManifestCacheOps } from './skill-bundles.ts';
-import { deleteDirectoryTheme, listDirectoryThemes, saveDirectoryTheme, themesDirOf } from './themes.ts';
+import { deleteDirectoryTheme, saveDirectoryTheme, themesDirOf } from './themes.ts';
 import { deleteDirectoryLocale, localesDirOf, saveDirectoryLocale, syncDirectoryLocales } from './locales.ts';
 import {
-  exportLocaleTemplate,
   getActiveLocale,
   getLocalePack,
   getResolvedMessages,
@@ -163,6 +162,7 @@ import { buildRunDiagnostics } from './run-diagnostics.ts';
 import { extractTaskFacts } from './run-facts.ts';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { readRunReport } from './reports.ts';
+import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkIso, watermarkMs } from './host-job-watermarks.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch, strictGitHubRepo } from '../shared/github-remote.ts';
@@ -5370,12 +5370,20 @@ export function createHttp(options: HttpOptions) {
   // Nothing here is a second way to write a Wiki.
   const wikiPage = async ({ response }: Asked) => {
     await ledger.wiki.ensureDefaultVault();
+    const vaults = ledger.wiki.listVaults();
+    const patrolLastRunAt = lastPatrolRunAt(vaults, ledger.jobWatermark(PATROL_WATERMARK_KEY));
     sendJson(response, 200, {
-      vaults: ledger.wiki.listVaults(),
+      vaults,
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
       patrol: {
         interval_ms: options.settings.get('wiki.patrolIntervalMs'),
         sync_remote: options.settings.get('wiki.patrolSyncRemote'),
+        last_run_at: watermarkIso(patrolLastRunAt),
+      },
+      consolidation: {
+        interval_ms: options.settings.get('wiki.consolidationIntervalMs'),
+        batch_limit: options.settings.get('wiki.consolidationBatchLimit'),
+        last_run_at: watermarkIso(watermarkMs(ledger.jobWatermark(NIGHTLY_CONSOLIDATION_WATERMARK_KEY))),
       },
     });
   };
@@ -5538,14 +5546,6 @@ export function createHttp(options: HttpOptions) {
       handle: async ({ request, response, url }) => sendJson(response, 200, await settingsPage(url.searchParams.get('include_internal') === '1')),
     },
     {
-      method: 'GET', path: '/api/themes', outside: true,
-      handle({ response }) {
-        const dir = options.dataDir ?? options.releases?.dataDir;
-        if (!dir) return sendJson(response, 200, { dir: null, themes: [] });
-        sendJson(response, 200, { dir: themesDirOf(dir), themes: listDirectoryThemes(dir) });
-      },
-    },
-    {
       method: 'POST', path: '/api/themes', outside: true,
       async handle({ request, response }) {
         const dir = requireDataDir();
@@ -5574,15 +5574,6 @@ export function createHttp(options: HttpOptions) {
           active: getActiveLocale(),
           locales: listLocalePackSummaries(),
         });
-      },
-    },
-    {
-      method: 'GET', path: '/api/locales/template', outside: true,
-      handle({ url, response }) {
-        const dir = options.dataDir ?? options.releases?.dataDir;
-        if (dir) syncDirectoryLocales(dir);
-        const base = url.searchParams.get('base') ?? 'en';
-        sendJson(response, 200, exportLocaleTemplate(normalizeLocale(base)));
       },
     },
     {

@@ -1801,9 +1801,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   function requireState(task: TaskRow, allowed: TaskState[], what: string): void {
-    if (!allowed.includes(task.state)) {
-      throw new InputError(`任务 ${task.id} 状态为 ${taskStateLabels[task.state]}，不能${what}`);
-    }
+    if (!allowed.includes(task.state)) throw new InputError(`任务 ${task.id} 状态为 ${taskStateLabels[task.state]}，不能${what}`);
   }
 
   function activeRun(task: TaskRow): { id: string } | undefined {
@@ -2886,9 +2884,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     return projectDispatchConfig(projectId).slots;
   }
   function effectiveProjectDispatchOrder(projectId: string): Partial<Record<TierId, string[]>> {
-    if (!db.get('SELECT 1 FROM project WHERE id = ?', projectId)) {
-      throw new InputError(`项目不存在：${projectId}`);
-    }
+    if (!db.get('SELECT 1 FROM project WHERE id = ?', projectId)) throw new InputError(`项目不存在：${projectId}`);
     const allowed = new Set(loginPool({ project_id: projectId }).ids);
     return Object.fromEntries(
       TIER_IDS.map((tier) => [tier, loginOrder(tier, projectId).filter((id) => allowed.has(id))]),
@@ -4288,6 +4284,10 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // over them, and the cleanup of registrations whose history has run out
     // (`service/pool-lifecycle-store.ts`).
     ...poolLifecycle,
+    // When the Host's own background jobs last ran, by key (service/host-job-watermarks.ts):
+    // one `setting` row each, so a restart resumes the cadence instead of starting it over.
+    jobWatermark: (key: string): unknown => readSetting<unknown>(key, null),
+    noteJobWatermark: (key: string, atIso: string): void => write(() => writeSetting(key, atIso)),
     runReport,
     reportsOfRuns(runs: readonly Pick<RunRow, 'id' | 'task_id'>[]): Map<string, RunReport> {
       const result = new Map<string, RunReport>();
