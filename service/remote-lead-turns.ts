@@ -1,3 +1,4 @@
+import type { LoginStore } from '../runner/snapshot.ts';
 import { readRouterMachine } from './router-target-reader.ts';
 import { machineRouterCwd } from './router-placement.ts';
 export { pickRemoteFallbackExecutor } from './router-placement.ts';
@@ -58,6 +59,7 @@ export interface CreateRemoteLeadTurnsOptions {
   ledger: Ledger;
   nodes: Nodes;
   leadTurnAuth: LeadTurnAuth;
+  logins?: LoginStore;
   toolNamesFor: (projectId: string, leadId: string | null) => string[];
   resolveLaunch?: (projectId: string, leadId: string | null, machineId: string) => Promise<RouterLaunch>;
   pollIntervalMs?: number;
@@ -82,7 +84,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const activeTurns = new Map<string, ActiveRemoteTurn>();
 
   function shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement {
-    return readRouterMachine(ledger, nodes, projectId, leadId);
+    return readRouterMachine(ledger, nodes, projectId, leadId, undefined, options.logins);
   }
 
   function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {

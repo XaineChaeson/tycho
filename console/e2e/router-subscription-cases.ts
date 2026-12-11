@@ -39,7 +39,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await expect(members).toBeVisible();
       await shot('accounts-' + width);
       await members.click();
-      await expect(page.getByText('xaineubuntu',{exact:false}).first()).toBeVisible();
+      await page.getByText('xaineubuntu',{exact:true}).last().scrollIntoViewIfNeeded();
       await shot('members-' + width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     }
@@ -53,6 +53,11 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     await expect(field).toHaveValue(ref!);
     await expect(page.locator('[data-slot="v1-agent-effective-runtime"]')).toContainText('xaineubuntu/gemini');
     await shot('saved-runtime');
+    for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await field.focus();
+      await shot('selected-' + width);
+    }
     await page.goto(url + '/#/agents/' + project + '/chat');
     for (const state of ['新会话','续接']) {
       const input = page.locator('[data-slot="v1-chat-composer"] textarea');

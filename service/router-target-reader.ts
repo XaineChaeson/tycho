@@ -14,7 +14,15 @@ import { resolveRouterBinding, type RouterBindingChoice } from './router-binding
 
 type NodeFacts = Partial<Pick<Nodes, 'connected' | 'supportsLeadTurns' | 'reportedCapabilities' | 'reportedExecutors'>>;
 
-export function usableMember(ledger: Ledger, nodes: NodeFacts | undefined, projectId: string | null, group: RouterSubscription | undefined,
+export function routerScopeChoice(ledger: Ledger, projectId?: string, leadId?: string | null) {
+  const settings = ledger.getTunables();
+  return resolveRouterBinding({
+    project: projectId ? ledger.getProject(projectId) : undefined, lead: leadId ? ledger.findLead(leadId) : null,
+    globalAccount: inForce(settings, 'router.account'), globalTier: inForce(settings, 'router.tier'),
+  });
+}
+
+export function usableMember(ledger: Ledger, store: LoginStore, nodes: NodeFacts | undefined, projectId: string | null, group: RouterSubscription | undefined,
   tier: string, machine: string | null | undefined, remote: boolean) {
   if (!group) return;
   const target = machine ? ledger.getMachine(machine) : undefined;
@@ -23,18 +31,19 @@ export function usableMember(ledger: Ledger, nodes: NodeFacts | undefined, proje
   const status = machine ? nodes?.reportedExecutors?.(machine)?.executors.find(e => e.executor === group.executor) : undefined;
   if (status?.unusable || (remote && !status?.installed) || status?.installed === false) return;
   const now = Date.now();
-  const members = group.members.filter(login => (!login.machine || login.machine === machine)
+  const ids = new Set(group.members.map(login => login.id));
+  const members = store.list().filter(login => ids.has(login.id) && !login.poolId && (!login.machine || login.machine === machine)
     && (login.machine ? !quotaUsedUp((status?.quota?.windows ?? []).filter(w => !w.resets_at || Date.parse(w.resets_at) > now))
       : status?.credential?.adopted !== false)
     && subscriptionMemberFits(ledger, login, group.id, tier, status));
   if (!members.length) return;
-  const store = { list: () => [...ledger.listAccounts(), ...ledger.listMachineLogins()], get: (id: string) => ledger.getAccount(id) ?? ledger.getMachineLoginById(id) };
   const key = isTierId(tier) ? tier : 'standard';
   const standings = loginStandings(ledger, store, members, projectId, now, key, ledger.taskDispatchPolicy(key, projectId).slots);
-  return standings.find(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows))?.login;
+  const usable = standings.filter(row => row.match.slot !== 'off' && !blockedBy(row, now) && !quotaUsedUp(row.quota.windows));
+  return (usable.find(row => row.slot === 1) ?? usable[0])?.login;
 }
 
-export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, projectId: string, leadId: string | null, choice?: RouterBindingChoice) {
+export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, projectId: string, leadId: string | null, choice?: RouterBindingChoice, logins?: LoginStore) {
   const placement = ledger.agentPlacement(projectId, leadId);
   if (placement.placement_mode === 'host') return { mode: 'host' } as const;
   const explicit = leadId ? ledger.findLead(leadId)?.router_account : ledger.getProject(projectId).router_account;
@@ -48,12 +57,11 @@ export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, 
       controller: placement.local_access === 'controller' && nodes?.reportedCapabilities?.(m.id)?.controller_turns === true }];
   });
   if (pinned && !pool.length) return { mode: 'queue', reason: '负责人显式绑定的机器 ' + pinned + ' 不在候选机器中' } as const;
-  const binding = choice ?? resolveRouterBinding({ project: ledger.getProject(projectId), lead: leadId ? ledger.findLead(leadId) : null,
-    globalAccount: inForce(ledger.getTunables(), 'router.account'), globalTier: inForce(ledger.getTunables(), 'router.tier') });
-  if (isSubscription(binding.account)) {
+  const binding = choice ?? (logins && routerScopeChoice(ledger, projectId, leadId));
+  if (binding && logins && isSubscription(binding.account)) {
     const group = routerSubscriptions(ledger, projectId, binding.tier).get(binding.account);
     const available = pool.filter(m => m.connected && m.supportsTurns && (placement.local_access !== 'controller' || m.controller)
-      && usableMember(ledger, nodes, projectId, group, binding.tier, m.id, true));
+      && usableMember(ledger, logins, nodes, projectId, group, binding.tier, m.id, true));
     if (available.length) return chooseRouterMachine(placement, available, ledger.currentContext(projectId, leadId)?.host_machine_uid);
   }
   return chooseRouterMachine(placement, pool, ledger.currentContext(projectId, leadId)?.host_machine_uid);
@@ -61,7 +69,7 @@ export function readRouterMachine(ledger: Ledger, nodes: NodeFacts | undefined, 
 
 export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: NodeFacts) {
   return (projectId: string, leadId: string | null, choice: RouterBindingChoice) => {
-    const location = readRouterMachine(ledger, nodes, projectId, leadId, choice);
+    const location = readRouterMachine(ledger, nodes, projectId, leadId, choice, logins);
     const login = choice.account ? logins.get(choice.account) : undefined;
     const facts = { location, leadId, choice, login,
       deletedAccountName: choice.account && !login ? ledger.deletedAccountName(choice.account) : null, hostId: ledger.hostMachine(), hostUid: ledger.hostMachineUid(),
@@ -69,10 +77,10 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const machine = location.mode === 'machine' ? location.machineId : facts.hostId;
     if (isSubscription(choice.account)) {
       const group = routerSubscriptions(ledger, projectId, choice.tier).get(choice.account);
-      const member = location.mode === 'queue' ? undefined : usableMember(ledger, nodes, projectId, group, choice.tier, machine, location.mode === 'machine');
+      const member = location.mode === 'queue' ? undefined : usableMember(ledger, logins, nodes, projectId, group, choice.tier, machine, location.mode === 'machine');
       const result = resolveRouterTarget({ ...facts, login: member, exhausted: false });
       return { ...result, account_id: member?.id ?? null, account_name: member?.name ?? group?.name ?? '已选订阅',
-        executor: group?.executor ?? null, problem: location.mode === 'queue' ? location.reason : member ? null : '当前运行位置没有已获授权、身份已核实且支持所选档位的可用订阅成员' };
+        executor: group?.executor ?? null, problem: location.mode === 'queue' ? location.reason : member ? result.problem : '当前运行位置没有已获授权、身份已核实且支持所选档位的可用订阅成员' };
     }
     const report = machine ? nodes?.reportedExecutors?.(machine) : undefined;
     const reportedExhausted = (executor: string) => quotaUsedUp((report?.executors.find(item => item.executor === executor)?.quota?.windows ?? [])

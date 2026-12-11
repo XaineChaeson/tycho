@@ -43,6 +43,12 @@ test('seven endpoints, one subscription choice, one authorized login on the chos
   }
   const choice = {account:ref, tier:'standard', source:'project'} as const;
   const next = () => read(projectId, null, choice);
+  ledger.setProjectPlacement(projectId, { placement_mode:'machine', placement_machines:['east', 'xaineubuntu'] }, USER);
+  ledger.setProjectLogins(projectId, [ids[0]!, ids[1]!], USER);
+  assert.equal(next().account_id, ids[1]);
+  report.executors[0]!.identity = {...identity, quotaOwner:'different-live-owner'};
+  assert.equal(next().account_id, null);
+  report.executors[0]!.identity = identity;
   ledger.setProjectPlacement(projectId, { placement_mode:'host' }, USER);
   assert.equal(next().account_id, ids[0]);
   ledger.setProjectPlacement(projectId, place, USER);
@@ -57,4 +63,27 @@ test('seven endpoints, one subscription choice, one authorized login on the chos
   report.executors[0]!.models!.list = [{id:'fixture-model'}];
   ledger.setProjectRouter(projectId, ids[0]!, 'standard', USER);
   assert.match(read(projectId, null, {...choice, account:ids[0]!}).problem ?? '', /显式绑定/);
+});
+
+test('a missing managed credential cannot mask a usable peer and disjoint routes or weak labels never match', t => {
+  const {ledger, projectId} = fixture(t, {}, false);
+  const identity = {quotaOwner:'fixture-owner', accountLabel:'same label', routeLabel:'verified'};
+  const ids = ['missing', 'ready', 'other-route', 'label-only', 'worker'];
+  for (const id of ids) {
+    ledger.putAccount({id, name:id, executor:id === 'worker' ? 'dsh' : 'gemini', tiers:{}}, USER, 'fixture-' + id);
+    ledger.noteIdentity(id, id === 'label-only' ? {accountLabel:identity.accountLabel}
+      : id === 'other-route' ? {...identity, routeLabel:'other'} : identity);
+  }
+  const list = () => ledger.listAccounts().map(login => ({...login, credential:login.id === 'missing' ? 'missing' as const : 'set' as const}));
+  const store = {list, get:(id:string) => list().find(login => login.id === id)};
+  const candidates = projectRouterCandidates(ledger, store, projectId);
+  assert.equal(candidates.filter(row => row.subscription).length, 2);
+  const ref = candidates.find(row => row.subscription && row.name.endsWith('verified'))!.id;
+  const read = routerTargetReader(ledger, store, {reportedExecutors:() => ({at:new Date().toISOString(),
+    executors:[{executor:'gemini', installed:true, logged_in:true, version:null}]})});
+  const target = () => read(projectId, null, {account:ref, tier:'', source:'global'});
+  assert.equal(target().account_id, 'ready');
+  ledger.setProjectLogins(projectId, ids.filter(id => id !== 'ready'), USER);
+  assert.ok(target().problem);
+  assert.equal(target().account_id, null);
 });
