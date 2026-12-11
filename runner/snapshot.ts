@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { ExecutorDeclarations, ExecutorIsolationCapability, Executors, Provider, Tier, Turn } from '../adapters/types.ts';
-import { dshTierOverlayText } from '../adapters/dsh-routes.ts';
+import { ADAPTERS } from '../adapters/all.ts';
+export { withoutSettingsKeys } from '../adapters/gemini-tier-file.ts';
 import { safeWorkspaceKey } from '../node/thread-worktree.ts';
 import {
   authorizeExecution,
@@ -832,15 +833,6 @@ function tierValueOf(task: TaskRow, login: Login, executors: Executors): TierVal
 
 
 // A settings file's text as an object, when it is one.
-function settingsObject(text: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 // Native harness runs without hidden instruction-file exclusion overlays.
 export function instructionsOf(_executor: string, _settingsText: string, _version: string | null): MachineInputs['instructions'] {
   return { reads: '按执行器原生配置运行' };
@@ -906,24 +898,6 @@ export function machineInputsHere(
   const independent = snapshot.review_of != null;
   const declared = executors[snapshot.executor];
   return machineInputsOf(snapshot.executor, declared, snapshot.tier_value, report, independent, undefined);
-}
-
-export function withoutSettingsKeys(text: string, keys: readonly string[]): string {
-  const object = settingsObject(text);
-  if (object === undefined || !keys.some((key) => Object.hasOwn(object, key))) return text;
-  for (const key of keys) delete object[key];
-  return `${JSON.stringify(object, null, 2)}\n`;
-}
-
-function geminiTierFileText(text: string, managedAccount: boolean): string {
-  const withoutEffort = withoutSettingsKeys(text, ['effort']);
-  if (!managedAccount) return withoutEffort;
-  const object = withoutEffort.trim() === '' ? {} : settingsObject(withoutEffort);
-  if (object === undefined) return withoutEffort;
-  if (Object.hasOwn(object, 'modelProvider') && object.modelProvider !== undefined && object.modelProvider !== '') {
-    return withoutEffort;
-  }
-  return `${JSON.stringify({ ...object, modelProvider: 'gemini' }, null, 2)}\n`;
 }
 
 function pendingInputTexts(snapshot: Snapshot): string[] {
@@ -1180,14 +1154,8 @@ export function snapshotFiles(snapshot: Snapshot, reviewFiles: readonly Snapshot
   const tier = snapshot.tier_value;
   const tierFile = tierFileName(snapshot.executor);
   if (tierFile !== undefined) {
-    let text = tier.text;
-    if (snapshot.executor === 'gemini') {
-      const managedAccount = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
-      text = geminiTierFileText(text, managedAccount);
-    } else if (snapshot.executor === 'dsh') {
-      const managedAccount = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
-      text = dshTierOverlayText(text, managedAccount);
-    }
+    const managed = snapshot.credential_ref !== undefined || (snapshot.login?.machine === null && !snapshot.login?.pool);
+    const text = ADAPTERS[snapshot.executor!]?.tierFileText?.(tier.text, managed) ?? tier.text;
     files.push({ path: tierFile, text });
   }
   if (snapshot.line) files.push({ path: snapshot.line.file, text: snapshot.line.text });

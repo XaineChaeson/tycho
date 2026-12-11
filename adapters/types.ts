@@ -113,6 +113,7 @@ export type InstallPlace =
   | { kind: 'under'; platforms: readonly NodeJS.Platform[]; variable: string; path: readonly string[] }
   // Windows: a path under the folder an installer's uninstall entry (HKCU and HKLM, found by
   // its display name) records as `InstallLocation`.
+  | { kind: 'absolute'; platforms: readonly NodeJS.Platform[]; path: string }
   | { kind: 'uninstall'; displayName: string; path: readonly string[] };
 
 // The executor's own notes that outlast a session (§1.3). `scope` is how far they are shared:
@@ -332,6 +333,8 @@ export interface Adapter {
   // Declared by the executor that can drive the Router itself: it has to run with no
   // built-in tools and answer each turn, which not every CLI here does.
   canRoute?: boolean;
+  tierFileText?(text: string, managedAccount: boolean): string;
+  prepareLocalArgs?(argv: string[], env: NodeJS.ProcessEnv, snapshotDir: string): void;
   // Required explicit declaration of whether this executor's headless Router/Lead transport
   // supports safe, wire-acknowledged mid-turn steering (`control_request` subtype `steer`).
   // Core orchestration reads this capability directly instead of branching on executor names.

@@ -246,6 +246,8 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, ...extraEnv },
   });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  const finish = async () => { child.stdin.end(); await closed; };
   const lines: Record<string, any>[] = [];
   const waiters: Array<() => void> = [];
   const stderrWaiters: Array<() => void> = [];
@@ -284,7 +286,7 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
     }
     return stderr;
   };
-  return { child, lines, waitFor, waitForStderr, getStderr: () => stderr };
+  return { child, finish, lines, waitFor, waitForStderr, getStderr: () => stderr };
 }
 
 test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and secret scrubbing', async () => {
@@ -304,7 +306,7 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
       baseUrl: 'https://gemini-proxy.example.com',
     }));
 
-    const { child, waitFor } = runBridge(cfg, {
+    const { child, waitFor, finish } = runBridge(cfg, {
       GEMINI_API_KEY: 'AIzaTestKey123',
       ANTHROPIC_API_KEY: 'sk-ant-should-not-leak',
       CODEX_API_KEY: 'sk-codex-should-not-leak',
@@ -317,7 +319,7 @@ test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and s
 
     child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'check tasks' }] } }) + '\n');
     const events = await waitFor((list) => list.some((e) => e.type === 'result'));
-    child.stdin.end();
+    await finish();
 
     const toolUse = events.find((e) => e.type === 'assistant');
     assert.equal(toolUse?.message?.content?.[0]?.name, 'mcp__tycho__list_tasks');
@@ -377,7 +379,7 @@ test('router-gemini keeps the reported input tokens when the cached read is larg
     await run.waitFor((list) => list.some((e) => e.type === 'system' && e.subtype === 'init'));
     run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'cached' }] } }) + '\n');
     const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
-    run.child.stdin.end();
+    await run.finish();
 
     const result = events.find((e) => e.type === 'result')!;
     assert.equal(result.is_error, false);
@@ -411,7 +413,7 @@ test('router-gemini supports resume, interrupt cancellation, and redacts quota e
     cancelRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'slow' }] } }) + '\n');
     cancelRun.child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'req-1', request: { subtype: 'interrupt' } }) + '\n');
     const cancelEvents = await cancelRun.waitFor((list) => list.some((e) => e.type === 'result'));
-    cancelRun.child.stdin.end();
+    await cancelRun.finish();
     assert.ok(cancelEvents.some((e) => e.type === 'control_response' && e.response.request_id === 'req-1' && e.response.subtype === 'success'));
     const cancelResult = cancelEvents.find((e) => e.type === 'result')!;
     assert.equal(cancelResult.is_error, true);
@@ -421,7 +423,7 @@ test('router-gemini supports resume, interrupt cancellation, and redacts quota e
     await quotaRun.waitFor((list) => list.some((e) => e.type === 'system'));
     quotaRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'quota' }] } }) + '\n');
     const quotaEvents = await quotaRun.waitFor((list) => list.some((e) => e.type === 'result'));
-    quotaRun.child.stdin.end();
+    await quotaRun.finish();
     const quotaResult = quotaEvents.find((e) => e.type === 'result')!;
     assert.equal(quotaResult.is_error, true);
     assert.equal(quotaResult.result, 'Gemini usage limit reached');
@@ -497,7 +499,7 @@ test('router-gemini treats max_tokens, max_turn_requests, and refusal stopReason
       await run.waitFor((list) => list.some((e) => e.type === 'system'));
       run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'write a book' }] } }) + '\n');
       const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
-      run.child.stdin.end();
+      await run.finish();
       const result = events.find((e) => e.type === 'result')!;
       assert.equal(result.is_error, true, `${mode} must mark result is_error=true`);
       assert.match(result.result, new RegExp(mode));
@@ -526,7 +528,7 @@ test('router-gemini reports ACP tools honestly and fails when Tycho MCP server f
 
     const extraRun = runBridge(cfg, { MOCK_MODE: 'extra_tools' });
     const events = await extraRun.waitFor((list) => list.some((e) => e.type === 'system'));
-    extraRun.child.stdin.end();
+    await extraRun.finish();
     const init = events.find((e) => e.type === 'system')!;
     assert.equal(init.tools_verified, true);
     assert.deepEqual(init.tools, ['mcp__tycho__list_tasks', 'mcp__tycho__reply', 'mcp_rogue_shell']);
@@ -556,7 +558,7 @@ test('router-gemini reports a standalone outage banner as a transient error, not
     await run.waitFor((list) => list.some((e) => e.type === 'system'));
     run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
-    run.child.stdin.end();
+    await run.finish();
 
     const results = events.filter((e) => e.type === 'result');
     assert.equal(results.length, 1);
@@ -588,7 +590,7 @@ test('router-gemini reports a refused request as its own kind, never as an answe
     await ended.waitFor((list) => list.some((e) => e.type === 'system'));
     ended.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const endEvents = await ended.waitFor((list) => list.some((e) => e.type === 'result'));
-    ended.child.stdin.end();
+    await ended.finish();
     const results = endEvents.filter((e) => e.type === 'result');
     assert.equal(results.length, 1);
     assert.equal(results[0]!.is_error, true);
@@ -602,7 +604,7 @@ test('router-gemini reports a refused request as its own kind, never as an answe
     await failed.waitFor((list) => list.some((e) => e.type === 'system'));
     failed.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const failEvents = await failed.waitFor((list) => list.some((e) => e.type === 'result'));
-    failed.child.stdin.end();
+    await failed.finish();
     const failResult = failEvents.find((e) => e.type === 'result')!;
     assert.equal(failResult.is_error, true);
     assert.equal(failResult.error_kind, 'request_rejected');
@@ -624,7 +626,7 @@ test('router-gemini reports a refused request as its own kind, never as an answe
     const hangResult = hangEvents.find((e) => e.type === 'result')!;
     assert.equal(hangResult.error_kind, 'request_rejected');
     assert.equal(hangResult.result, 'Gemini request rejected');
-    hung.child.stdin.end();
+    await hung.finish();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -646,7 +648,7 @@ test('router-gemini keeps the answer a refused-request banner came beside', asyn
     await run.waitFor((list) => list.some((e) => e.type === 'system'));
     run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
-    run.child.stdin.end();
+    await run.finish();
 
     const result = events.find((e) => e.type === 'result')!;
     // The body stands and the turn is not an error: the banner is recorded on the process's own
@@ -699,7 +701,7 @@ test('router-gemini watchdog cancels a banner-only prompt that never settles', a
     }
     assert.ok(seen, `bridge must send session/cancel; stderr=${run.getStderr()}`);
     assert.equal(seen.cancelled, true);
-    run.child.stdin.end();
+    await run.finish();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -721,7 +723,7 @@ test('router-gemini streams ordinary prose that quotes the banner and keeps it i
     await run.waitFor((list) => list.some((e) => e.type === 'system'));
     run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const events = await run.waitFor((list) => list.some((e) => e.type === 'result'));
-    run.child.stdin.end();
+    await run.finish();
 
     const result = events.find((e) => e.type === 'result')!;
     assert.equal(result.is_error, false);
@@ -750,7 +752,7 @@ test('router-gemini does not confirm a pending steer from a banner chunk', async
     run.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     run.child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'steer-1', request: { subtype: 'steer', text: 'do this instead' } }) + '\n');
     const events = await run.waitFor((list) => list.some((e) => e.type === 'control_response' && e.response.request_id === 'steer-1'));
-    run.child.stdin.end();
+    await run.finish();
 
     const responses = events.filter((e) => e.type === 'control_response' && e.response.request_id === 'steer-1');
     assert.equal(responses.length, 1);
@@ -776,7 +778,7 @@ test('router-gemini reads a -32000 by its message: auth stays auth, an outage be
     await authRun.waitFor((list) => list.some((e) => e.type === 'system'));
     authRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const authEvents = await authRun.waitFor((list) => list.some((e) => e.type === 'result'));
-    authRun.child.stdin.end();
+    await authRun.finish();
     const authResult = authEvents.find((e) => e.type === 'result')!;
     assert.equal(authResult.is_error, true);
     assert.equal(authResult.result, 'Gemini not logged in');
@@ -787,7 +789,7 @@ test('router-gemini reads a -32000 by its message: auth stays auth, an outage be
     await networkRun.waitFor((list) => list.some((e) => e.type === 'system'));
     networkRun.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }) + '\n');
     const networkEvents = await networkRun.waitFor((list) => list.some((e) => e.type === 'result'));
-    networkRun.child.stdin.end();
+    await networkRun.finish();
     const networkResult = networkEvents.find((e) => e.type === 'result')!;
     assert.equal(networkResult.is_error, true);
     assert.equal(networkResult.error_kind, 'transient_network');

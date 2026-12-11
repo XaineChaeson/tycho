@@ -205,6 +205,7 @@ export function createLeads(
   db: Db,
   write: <T>(fn: () => T) => T,
   options: {
+    validateRouter(id: string, mode: LeadPlacementMode, refs: string[]): void;
     tuned: <K extends SettingKey>(key: K) => SettingValue<K>;
     closeScopeContext: (projectId: string, leadId: string, reason: string, ctx: Ctx) => void;
   },
@@ -476,6 +477,7 @@ export function createLeads(
           }
         }
         const routerAccount = normalizeOptionalString(input.router_account);
+        if (routerAccount) options.validateRouter(routerAccount, placementMode, placementMachines);
         const routerTier = normalizeTier(input.router_tier);
         const grantsOverride = normalizeGrantsOverride(input.grants_override);
         const wikiPrefixes = normalizeStringList(input.wiki_prefixes, 'Wiki 页面路径前缀');
@@ -549,6 +551,7 @@ export function createLeads(
           }
         }
         const routerAccount = patch.router_account !== undefined ? normalizeOptionalString(patch.router_account) : existing.router_account;
+        if (routerAccount && (patch.router_account !== undefined || patch.placement_mode !== undefined || patch.placement_machines !== undefined)) options.validateRouter(routerAccount, placementMode, placementMachines);
         const routerTier = patch.router_tier === undefined ? undefined : normalizeTier(patch.router_tier);
         const grantsOverrideJson = patch.grants_override !== undefined
           ? (normalizeGrantsOverride(patch.grants_override) === null ? null : JSON.stringify(normalizeGrantsOverride(patch.grants_override)))

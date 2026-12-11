@@ -72,6 +72,7 @@ import { parseGitHubRepo, type GitHubService } from './github.ts';
 import { IM_CHANNELS, type ImChannel } from '../shared/im.ts';
 import { AGENT_TUNABLE_SETTINGS, buildConfigParityTools, proposalChangeFromArgs, type ConfigProposals } from './config-proposals.ts';
 import type { ActionCards } from './action-cards.ts';
+import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, type EffectiveRuntime } from './router-binding.ts';
 import { createFleetViews } from './tool-fleet.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
@@ -2186,12 +2187,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
   // projection: the one reader (service/router-binding.ts) and that scope's own visibility rule for
   // the tool count. The caller says which scope: the turn's own, or one lead's.
   const effectiveRouterOf = (here: Scope, leadId: string | null): EffectiveRuntime => createEffectiveRouterReader({
+    target: routerTargetReader(ledger, logins, nodes),
     project: (projectId) => ledger.getProject(projectId),
     lead: (id) => ledger.findLead(id),
-    login: (id) => logins.get(id),
     globalRouter: (projectId) => dispatchPolicy?.(projectId)?.global_router ?? { account: '', tier: '' },
-    hostMachineUid: () => ledger.hostMachineUid(),
-    defaultSource: (projectId) => ledger.projectSources(projectId)[0],
     toolCount: (projectId, scopeLeadId) => tools.filter(({ name }) => allowedInScope(name, (here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId })).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
   })(here.projectId, leadId);
 

@@ -474,3 +474,15 @@ test('wiki patrol localizes lint issue enum codes to readable Chinese labels whi
   expect(screen.queryByText('broken_link')).toBeNull();
   expect(screen.queryByText('stale_page')).toBeNull();
 });
+
+test('巡检和沉淀各自展示 Host 的周期、批上限和上次运行', async () => {
+  open('#/wiki?vault='+VAULT_ID+'&tab=patrol', call => {
+    if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [],
+      patrol: { interval_ms: 3600000, sync_remote: true, last_run_at: null },
+      consolidation: { interval_ms: 86400000, batch_limit: 7, last_run_at: null } };
+    if (call.path.endsWith('/lint')) return { checked_pages: 0, issues: [] };
+    if (call.path.endsWith('/pages')) return { pages: [] };
+  });
+  expect(await screen.findByText('Host 自动巡检：每 1 小时')).toBeVisible();
+  expect(await screen.findByText(/每批最多 7/)).toBeVisible();
+});

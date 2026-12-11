@@ -564,6 +564,7 @@ test('a account with no machine keeps its Task queued and does not hold the queu
   const starved = queued({ priority: 5 });
   const other = queued({ loginId: 't2' });
   await dispatcher.tick();
+  assert.match(f.task(starved.id).reason ?? '', /机器.*claude|claude.*机器/);
   assert.equal(f.task(starved.id).state, 'queued', '没有机器不是出错，不进已停住');
   assert.equal(f.count('run'), 1);
   assert.deepEqual(launched.map((run) => [run.task_id, run.host]), [[other.id, 'g1']]);

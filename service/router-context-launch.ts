@@ -8,6 +8,8 @@ import type { ContextRow } from './messages.ts';
 
 export interface HeldLaunch {
   cwd?: unknown;
+  router_cwd?: unknown;
+  substituted?: unknown;
   code_dir?: unknown;
   executor?: unknown;
   login_generation?: unknown;

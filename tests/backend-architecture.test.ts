@@ -21,6 +21,8 @@ test('800 SLOC is inclusive and legacy ceilings must follow reductions', () => {
 });
 
 test('new helpers inherit the orchestration branch gate and cannot return through an intermediate module', () => {
+  assert.equal(checkOrchestrationExecutorBranches('node/watch.ts', ["if (argv[0] === 'dsh') patch();"]).length, 1);
+  assert.equal(checkOrchestrationExecutorBranches('runner/snapshot.ts', ["if (snapshot.executor === 'gemini') patch();"]).length, 1);
   assert.equal(checkOrchestrationExecutorBranches('node/run-survey.ts', ["if (executor === 'codex') return;"]).length, 1);
   const graph = new Map([
     ['service/run-state.ts', ['service/helper.ts']],

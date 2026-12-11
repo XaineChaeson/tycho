@@ -119,7 +119,6 @@ function AgentSettings({ agent }: { agent: Project }) {
     () => (accountsPage ? resolveLogicalAccounts(accountsPage, { projectId: agentId }) : []),
     [accountsPage, agentId],
   );
-  const routerAccounts = useMemo(() => projectRouterAccounts(accountsPage), [accountsPage]);
   const permanentMachines = useMemo(
     () => (accountsPage?.machines ?? []).filter(isPermanentActiveMachine).map((m) => ({
       uid: m.uid,
@@ -131,6 +130,7 @@ function AgentSettings({ agent }: { agent: Project }) {
 
   const saved = draftOf(agent);
   const shown = { ...saved, ...draft.fields };
+  const routerAccounts = projectRouterAccounts(agent, shown);
   const effectiveSlots = useMemo(() => (accountsPage ? {
     standard: effectiveTierSlots(logicalAccounts, accountsPage, 'standard', agent.dispatch_slots, agent.dispatch_order),
     light: effectiveTierSlots(logicalAccounts, accountsPage, 'light', agent.dispatch_slots, agent.dispatch_order),
@@ -457,7 +457,7 @@ function AgentSettings({ agent }: { agent: Project }) {
             ) : null}
 
             {activeSection === 'preferences' ? (
-              <PersonalSettings agent={agent} accounts={routerAccounts} onDraftChange={setPrefDirty} />
+              <PersonalSettings agent={agent} accounts={routerAccounts.filter(a => !a.reason)} onDraftChange={setPrefDirty} />
             ) : null}
 
             {activeSection === 'sources' ? (

@@ -111,7 +111,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }),
   });
 
-  const start = await mgr.start({
+  const command = {
     id: 'cmd-reject-1',
     kind: 'lead_turn_start',
     turn_id: 'turn-reject-1',
@@ -123,9 +123,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     cwd: undefined,
     system_prompt: 'sys',
     input_text: 'hello',
-    tools_names: [],
+    tools_names: [] as string[],
     timeout_ms: 20_000,
-  }, { tools_token: 'ephemeral-tools-token' });
+  } as const;
+  for (const value of ['dsh', 'unknown']) {
+    const refused = await mgr.start({ ...command, executor: value as typeof command.executor }, { tools_token: 'ephemeral' });
+    assert.equal(refused.started, false);
+    assert.match(refused.error ?? '', /不支持的负责人执行器/);
+  }
+  const start = await mgr.start(command, { tools_token: 'ephemeral-tools-token' });
   assert.equal(start.started, true, start.error ?? '机器应当接纳这一次启动');
   await waitUntil(() => mgr.status('turn-reject-1').state !== 'running', 20_000);
   const status = mgr.status('turn-reject-1');

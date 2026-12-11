@@ -20,7 +20,7 @@ import { WIKI_FORK_CONFLICT_MARK, type WikiLintIssue, type WikiLintReport } from
 import { api, del, messageOf, patch, post } from '@/lib/api';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
-import type { WikiVaultSummary } from '@/lib/types';
+import type { WikiVaultSummary, WikiConsolePage } from '@/lib/types';
 import {
   humanizeDisplayPath,
   V1Badge,
@@ -39,12 +39,14 @@ const WIKI_LINT_CODE_KEY: Record<WikiLintIssue['code'], MessageKey> = {
 };
 
 export function WikiPatrolPane({
-  vault,
+  vault, patrol, consolidation,
   onJumpToPage,
   onMutated,
   onRemoved,
 }: {
   vault: WikiVaultSummary;
+  patrol?: WikiConsolePage['patrol'];
+  consolidation?: WikiConsolePage['consolidation'];
   onJumpToPage: (pageId: string) => void;
   onMutated: () => Promise<void>;
   onRemoved: () => Promise<void>;
@@ -175,6 +177,21 @@ export function WikiPatrolPane({
             {notice}
           </p>
         ) : null}
+
+        {(patrol || consolidation) && <div data-slot="wiki-patrol-schedule" className="flex flex-wrap gap-x-8 gap-y-3 rounded-[var(--radius-v1-md)] border border-[var(--border-section)] px-4 py-3 text-xs text-[var(--fg-secondary)]">
+          {patrol && <div className="grid gap-1">
+            <strong className="text-[var(--fg-primary)]">{patrol.interval_ms <= 0 ? t('know.wiki.patrolBarOff') : patrol.interval_ms % 3600000 === 0
+              ? t('know.wiki.patrolBarEveryHours', { hours: patrol.interval_ms / 3600000 })
+              : t('know.wiki.patrolBarEveryMinutes', { minutes: patrol.interval_ms / 60000 })}</strong>
+            <span>{t('know.wiki.patrolLastRun')}{patrol.last_run_at ? formatTime(patrol.last_run_at) : t('know.wiki.patrolNever')}</span>
+          </div>}
+          {consolidation && <div className="grid gap-1">
+            <strong className="text-[var(--fg-primary)]">{consolidation.interval_ms <= 0 ? t('know.wiki.consolidationOff') : consolidation.interval_ms % 3600000 === 0
+              ? t('know.wiki.consolidationHours', { hours: consolidation.interval_ms / 3600000 })
+              : t('know.wiki.consolidationMinutes', { minutes: consolidation.interval_ms / 60000 })}</strong>
+            <span>{t('know.wiki.consolidationLimit', { count: consolidation.batch_limit })} · {t('know.wiki.consolidationLast', { time: consolidation.last_run_at ? formatTime(consolidation.last_run_at) : t('know.wiki.consolidationNever') })}</span>
+          </div>}
+        </div>}
 
         {/* Band 1: Compact two-strip sync & health summary bar */}
         <section

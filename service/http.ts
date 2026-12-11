@@ -1,3 +1,4 @@
+import { projectRouterCandidates, validateProjectRouter } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
@@ -11,6 +12,7 @@ import type { ActionCards } from './action-cards.ts';
 import { hider } from '../runner/redact.ts';
 import { effectiveProjectIdentity, type AgentIdentity } from '../shared/agent-identity.ts';
 import { auditLimit, historyLimit } from '../shared/history-page.ts';
+import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, scopeOwnAccount } from './router-binding.ts';
 import { leadFields, projectPlacementPatch } from './placement-form.ts';
 import { createHttpHistoryHandlers } from './http-history.ts';
@@ -2540,6 +2542,7 @@ export function createHttp(options: HttpOptions) {
       // The effective Router, not the stored preference: which login it would run as, on which
       // tier, in which directory, with how many tools. Read-only.
       effective_runtime: effectiveRuntimeOf(id, null),
+      router_candidates: projectRouterCandidates(ledger, options.logins, id),
       home: ledger.projectHome(id),
       logins: JSON.parse(logins_json) as string[],
       login_mode,
@@ -2564,12 +2567,10 @@ export function createHttp(options: HttpOptions) {
   // directory rule a launch follows (service/router-binding.ts), and the tools this scope would
   // be handed. A page reads the answer instead of deciding any of it.
   const effectiveRuntimeOf = createEffectiveRouterReader({
+    target: routerTargetReader(ledger, options.logins, options.nodes),
     project: (projectId) => ledger.getProject(projectId),
     lead: (leadId) => ledger.findLead(leadId),
-    login: (id) => options.logins.get(id),
     globalRouter: () => ({ account: options.settings.get('router.account'), tier: options.settings.get('router.tier') }),
-    hostMachineUid: () => ledger.hostMachineUid(),
-    defaultSource: (projectId) => ledger.projectSources(projectId)[0],
     toolCount: (projectId, leadId) => (options.tools.namesFor ? options.tools.namesFor({ projectId, leadId }).length : options.tools.names.length),
     placement: (projectId, leadId) => ledger.agentPlacement(projectId, leadId),
   });
@@ -3335,14 +3336,7 @@ export function createHttp(options: HttpOptions) {
       const { account, tier } = raw as Record<string, unknown>;
       if (account !== null && (typeof account !== 'string' || account === '')) throw new InputError('请选择负责人账号');
       if (tier !== null && (typeof tier !== 'string' || !isTierId(tier))) throw new InputError('请选择有效的负责人档位');
-      if (account !== null) {
-        const held = options.logins.get(account);
-        if (!held || !(options.accounts.canRoute?.(held.executor) ?? options.accounts.get(account)?.canRoute) ||
-          (held.machine && held.machine !== ledger.hostMachine())) {
-          throw new InputError('请选择支持负责人的账号或本机登录');
-        }
-        if (tier !== null && !resolveTier(tier, held)) throw new InputError('这个登录没有所选档位');
-      }
+      if (account && tier && !resolveTier(tier, options.logins.get(account) ?? { tiers: {} })) throw new InputError('这个登录没有所选档位');
       router = { account, tier };
     }
     let dispatchOrder: ProjectDispatchOrder | null | undefined;
@@ -3404,8 +3398,11 @@ export function createHttp(options: HttpOptions) {
       if (sources !== undefined) ledger.setProjectSources(id, sources, { actor: CONSOLE_ACTOR });
       if (typeof body.spawn_machines === 'boolean') ledger.setProjectSpawnMachines(id, body.spawn_machines, { actor: CONSOLE_ACTOR });
       if (Array.isArray(body.grants)) ledger.setProjectGrants(id, body.grants as string[], { actor: CONSOLE_ACTOR });
-      if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
       if (Object.keys(placement).length > 0) ledger.setProjectPlacement(id, placement, { actor: CONSOLE_ACTOR });
+      if (router || Object.keys(placement).length > 0) {
+        validateProjectRouter(ledger, options.logins, id, router ? router.account : ledger.getProject(id).router_account);
+        if (router) ledger.setProjectRouter(id, router.account, router.tier, { actor: CONSOLE_ACTOR });
+      }
     });
     if (router || Object.keys(placement).length > 0) session.kick();
     sendJson(response, 200, { project: shownProject(ledger.getProject(id)) });
@@ -3841,8 +3838,8 @@ export function createHttp(options: HttpOptions) {
       route_label: identity?.routeLabel ?? null,
       routes: identity?.routes ?? [],
       configured: held !== undefined,
-      can_route: (options.accounts.canRoute?.(executor) ?? false) && machine.id === ledger.hostMachine(),
-      router_reason: machine.id !== ledger.hostMachine() ? '不在主机上' : null,
+      can_route: options.accounts.canRoute?.(executor) ?? false,
+      router_reason: options.accounts.canRoute?.(executor) ? null : '仅 Worker，暂不支持总控/分管',
       ...(held ? { ...tierView(held), config_version: ledger.loginConfigVersion(held.id) } : { tiers: {} }),
       permission_mode: held?.permissionMode ?? null,
       timeout_ms: held?.timeoutMs ?? null,

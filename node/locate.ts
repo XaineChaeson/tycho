@@ -365,7 +365,11 @@ export function locate(name: string, options: LocateOptions): Lookup {
   const listDirs = options.listDirs ?? dirsOnDisk;
   const absolute = (path: string): boolean => (windows ? fullyQualified(path) : posix.isAbsolute(path));
   for (const place of options.places ?? placesOf(name)) {
-    if (place.kind === 'under') {
+    if (place.kind === 'absolute') {
+      if (!place.platforms.includes(platform) || !absolute(place.path)) continue;
+      searched.push(place.path);
+      if (take(place.path)) return { path: place.path, searched };
+    } else if (place.kind === 'under') {
       if (!place.platforms.includes(platform)) continue;
       const base = envOf(env, place.variable, platform);
       const shown = place.path.map((segment) => (segment === VERSION_SEGMENT ? '<版本>' : segment));

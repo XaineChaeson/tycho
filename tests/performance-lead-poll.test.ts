@@ -56,7 +56,7 @@ test('status telemetry classifies valid replies, protocol damage and preflight s
   const result = await remote.runner.runTurn({
     projectId: f.projectId, leadId: lead.id, machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly',
     context, message: f.ledger.getMessage(message.id), attached: [], material: null,
-    knowledgeCatalog: '', inputText: 'secret input', prompt: 'secret prompt', spec: { claude: ['claude'] },
+    knowledgeCatalog: '', inputText: 'secret input', prompt: 'secret prompt', spec: { claude: ['claude'], executor: 'claude' as const },
     turnTimeoutMs: 3_000, onDraft() {},
   });
   assert.equal(result.ok, false);

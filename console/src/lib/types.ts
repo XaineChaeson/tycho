@@ -1099,13 +1099,20 @@ export interface EffectiveRuntime extends Partial<Placement> {
   executor: string | null;
   tier: string | null;
   source: 'project' | 'global' | 'default';
-  cwd_mode: 'host_folder' | 'router_empty';
+  mode?: 'host' | 'machine' | 'queue';
+  machineId?: string;
+  substituted?: { configured: string; used: string; why: string } | null;
+  problem?: string | null;
+  cwd_mode: 'host_folder' | 'machine_folder' | 'router_empty';
   cwd_path: string | null;
   cwd_fallback_reason: 'no_source' | 'repo_source' | 'remote_machine_folder' | null;
   tool_count: number;
 }
 
+export type { RouterCandidate } from '@shared/router-candidates.ts';
+
 export interface Project extends Partial<Placement> {
+  router_candidates?: import('@shared/router-candidates.ts').RouterCandidate[];
   home?: ProjectHome | null;
   id: string;
   name: string;
@@ -1501,7 +1508,9 @@ export interface WikiConsolePage {
   patrol?: {
     interval_ms: number;
     sync_remote: boolean;
+    last_run_at?: string | null;
   };
+  consolidation?: { interval_ms: number; batch_limit: number; last_run_at: string | null };
 }
 
 export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';

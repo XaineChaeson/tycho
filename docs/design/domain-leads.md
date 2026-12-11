@@ -225,6 +225,8 @@ sequenceDiagram
 
 词表、默认值、校验与「这一轮到底用哪个值」只有一处：`service/agent-placement.ts`（`placementOf` 读一行、`localAccessForTurn` 读一轮）。两个写入者 —— `service/agent-placement.ts` 的 `setProjectPlacement`（项目总控）与 `service/leads.ts`（分管）—— 调同一个校验，所以同一个词不会在两处得到两个答案。没有 `work_mode` 之类的第二个开关，也没有隐藏分管：`leadId === null` 就是项目总控自己的作用域。
 
+`resolveRouterTarget` 根据作用域显式账号、继承链、在线候选机和代码来源决定运行位置、身份及目录。项目总控和分管显式指定的机器登录只在原机使用。继承账号需要替换时，控制台和本轮上下文保存配置身份、实际身份与原因。托管机优先使用其上的默认来源目录，否则取该机的第一个项目目录，再否则使用空目录。
+
 **总控与分管共用同一条反向通道。** `service/remote-lead-turns.ts` 的 `shouldHandle(projectId, leadId)` 对 `leadId === null` 读 `project` 行、对分管读 `project_lead` 行，之后的路由、`queue` / `fallback_host`、机器侧 folder cwd、事件流、插话、取消与结算完全一致。`node/lead-turn.ts` 亦然：`NodeLeadTurnStart.lead_id` 可以是 `null`，`lead_id` 只用来在节点日志与令牌作用域里区分是谁的回合。
 
 **本机执行权是主人的授权，不是智能体的开关。** `local_access = 'controller'`：在 `controller` 时，节点能力 `capabilities.controller_turns: true` 是硬前提 —— 目标节点没声明它，这一轮就 Fail-Closed 在账本里排队等待（附明确原因），绝不静默降级为只读，也绝不改跑到主人没点名的机器上。本机执行权在提示词与节点 `--disallowedTools` 两侧对称落实：`readonly` 维持既有只读编排约束零放松，`controller` 去掉自相矛盾的「改代码改机器统一派发」约束并写清授权边界，Tycho 编排工具一个不少。

@@ -14,14 +14,14 @@ export function machineDisplayLabel(machine: { id: string; host?: string | null;
 }
 
 const inputClass = 'min-h-10 min-w-0 w-full rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 text-xs text-[var(--fg-primary)]';
-type Choice = {id:string; name:string};
+type Choice = {id:string; name:string; disabled?:boolean};
 export function SelectField({label, value, options, onChange}: {label:string; value:string | null | undefined; options:Choice[]; onChange:(value:string)=>void}) {
   const {t} = useI18n();
   return <label className="grid gap-1.5 text-xs text-[var(--fg-secondary)]">
     <span>{label}</span>
     <select className={inputClass} value={value ?? ''} onChange={e=>onChange(e.target.value)}>
       {value && !options.some(o=>o.id===value) && <option value={value}>{t('w3b.agent.unavailable')}</option>}
-      {options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+      {options.map(o=><option key={o.id} value={o.id} disabled={o.disabled}>{o.name}</option>)}
     </select>
   </label>;
 }

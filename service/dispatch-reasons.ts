@@ -1,0 +1,39 @@
+import type { Login, Machine } from '../runner/snapshot.ts';
+import { otherOutText } from '../shared/review.ts';
+import type { ReportedStatus } from '../shared/node-protocol.ts';
+import { blockedBy, outReason, type Candidate } from './pick.ts';
+
+type Standing = Candidate & { login: Login };
+
+export function reviewerReasons(rows: Standing[], at: number) {
+  const reasons: string[] = [];
+  for (const row of rows) {
+    const reason = outReason(row, at);
+    if (reason === undefined) return undefined;
+    reasons.push(otherOutText(row.login.name, reason,
+      row.restUntil === undefined ? undefined : new Date(row.restUntil).toISOString(), new Date(at)));
+  }
+  return reasons;
+}
+
+export function queuedReason(rows: Standing[], at: number, machines: (login: Login) => Machine[],
+  connected: ((id: string) => boolean) | undefined, reported: (machine: Machine, executor: string) => ReportedStatus | null) {
+  const reasons = rows.map(row => {
+    const label = row.login.name;
+    switch (blockedBy(row, at)) {
+      case 'missing_credential': return label + ' 缺少登录凭据';
+      case 'rejected': return label + ' 的凭据已被拒绝';
+      case 'resting': return label + ' 正在歇息，等待冷却结束';
+      case 'full': return label + ' 已达到并发上限';
+    }
+    const pool = machines(row.login);
+    const executor = row.login.executor;
+    if (!pool.length) return '当前允许的机器范围内没有可运行 ' + executor + ' 的节点';
+    return pool.map(m => {
+      if (connected?.(m.id) === false) return '机器 ' + m.id + ' 已离线';
+      if (reported(m, executor)?.installed === false) return '机器 ' + m.id + ' 未检测到 ' + executor;
+      return '等待机器 ' + m.id + ' 提供可用的 ' + executor + ' 执行环境';
+    }).join('、');
+  });
+  return [...new Set(reasons)].join('；');
+}

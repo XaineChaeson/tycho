@@ -10,7 +10,7 @@ import { lstat, opendir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ADAPTERS, routerSteerCapability } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor, routerSteerCapability } from '../adapters/all.ts';
 import { claudeAdapter, claudeAmbientEnv, claudeRouterArgs } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { codexSettings } from '../adapters/tier.ts';
@@ -304,6 +304,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
     }
     const abort = new AbortController();
     const executor = command.executor;
+    if (!isRouterExecutor(executor)) return { started: false, turn_id: command.turn_id, pid: null, error: '不支持的负责人执行器：' + executor };
     const redact = hider([secrets.credential_value, secrets.tools_token], '[REDACTED]');
     const turn: ManagedTurn = {
       turnId: command.turn_id,
@@ -452,7 +453,6 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
         },
       };
 
-      const executor = command.executor === 'codex' || command.executor === 'gemini' ? command.executor : 'claude';
 
       if (executor === 'codex') {
         if (!existsSync(CODEX_BRIDGE_PATH)) throw new Error('节点缺少 Codex 负责人桥接脚本');
