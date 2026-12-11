@@ -21,6 +21,8 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 
 ## What the Router runs on
 
+DeepSeek Harness (dsh) is available for Worker tasks only. A login failure, exhausted quota and temporary rate limit can yield the same ACP error. Choose a lead-capable executor for project and delegated lead conversations on the Host or on managed machines.
+
 In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
 
 <span id="step-place"></span>
@@ -44,4 +46,4 @@ A measured zero, a missing reading and a cooling login mean different things. In
 
 A project lead can call `list_logins({include_models:true})` and supply an ordered `route` to `create_task`. Each entry names an account from that project, with an optional model and effort. The dispatcher checks readiness when assigning the run. A task without a route retains its existing slot policy.
 
-Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. DeepSeek Harness (dsh) is available for Worker tasks only. Its ACP conversation interface can resume a session, but a login failure, exhausted quota and temporary rate limit can yield the same error. Choose a lead-capable executor for project and delegated lead conversations on either the Host or a managed machine. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
+Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.
