@@ -48,6 +48,8 @@ test('read earlier messages, organize agents and repair unavailable logins', asy
       await expect(text(topic,1)).toHaveCount(0);
       await scroller.focus();
       await page.keyboard.press('Home');
+      // The button can enter the viewport before the native Home scroll finishes.
+      await expect.poll(() => scroller.evaluate(box => box.scrollTop)).toBe(0);
       await expect(earlier).toBeInViewport();
       const anchor = text(topic,11);
       if (topic === '上线') await shot('v141-chat-load-earlier');

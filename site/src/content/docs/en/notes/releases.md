@@ -13,11 +13,23 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
-Upgrading from v1.4.0 to **v1.4.1** reuses ledger schema 71 and node protocol 7. Chat keeps pending actions in the footer. Find a settled proposal or secure card receipt at its closing time in the original conversation or in Inbox history. Wiki links show page titles and open the cited section. Patrol and consolidation show their last run even after a restart.
+## v1.4.2
+
+v1.4.2 is the first public maintenance release after v1.4.0. Upgrade directly using the same ledger (schema 71) and node protocol (7). It includes everything prepared for the unpublished v1.4.1 (PRs #153–#159) and the fixes in PRs #160–#162.
+
+Scroll up in the main chat or a past conversation to load older messages without losing your place. Drag agents to reorder them in the sidebar, where the create-group control stays visible. Project and lead settings now flag a saved login that is no longer available.
+
+Nodes skip ordinary hidden files at the output root and desktop metadata such as `.DS_Store` during output inventory. If the check fails, the machine page and node log show a redacted reason. Cleanup preserves sessions for resumable cold threads by pruning only disposable Codex caches. Archived, abandoned or non-resumable tasks can release their whole task-specific `codex-home` once safe. The retention sweep uses the host clock, including at the default three-day boundary. [Read the v1.4.2 changelog](https://github.com/XaineChaeson/tycho/blob/main/CHANGELOG.md#142---2026-12-11)
+
+### Also included from v1.4.1
+
+Chat keeps pending actions in the footer. Find a settled proposal or secure card receipt at its closing time in the original conversation or in Inbox history. Wiki links show page titles and open the cited section. Patrol and consolidation show their last run even after a restart.
 
 The quick quota panel shows quota, dispatch priority for each tier and running work. Open an account or adjust its slots from the panel. The Router, leads and Console use the same machine, login and working directory, and a queued task shows what is holding it up. macOS nodes discover `dsh` inside DeepSeek Harness.app, and long offline machine names wrap in the account status column.
 
 The host automatically checks one-shot container state with the provider. Eligible retired registrations, settled operations and destroyed-instance records have a default three-day retention period. Maintenance adds a v71 upgrade rehearsal, and the Gemini test waits for the diagnostic banner on stderr. [Read the full changelog entry](https://github.com/XaineChaeson/tycho/blob/main/CHANGELOG.md#141---2026-12-11)
+
+## Earlier releases
 
 v1.4.0 puts every configuration change on one registry behind three agent primitives: `list_config_actions` answers the directory or one action's exact schema and current value, `propose_config_change` submits a structured before → after proposal, and `request_action_card` opens a zero-secret owner card for credentials and interactive sign-in flows. All 17 cards now have real backends — a minted pool token or inbound signing key is shown once and stored nowhere — a raw credential is refused and redirected to the card that takes it, and L2 changes never apply by themselves. The Router and each sub-lead now place the same way, from the four fields the project itself carries, with the owner's `controller` grant always L2 and an internet inbound turn read-only whatever the placement says. A pool instance holds one live registration per `(pool_id, external_id)`, enforced by the ledger, and reconciliation asks the provider about every instance that has not been destroyed, writing `destroyed` only when nothing is unfinished and reporting `unknown` otherwise. Upgrading from 1.3.3 runs `v68 → v71` step by step, converging the duplicate registrations it finds; each step keeps its own pre-upgrade copy to roll back to. Console work lands with it: the configuration card and secure card renderers, the shared placement fields, and pool observations beside each instance. [Trace a run](../../how/trace-run/)
 
