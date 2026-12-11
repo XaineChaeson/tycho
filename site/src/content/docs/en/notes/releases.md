@@ -13,6 +13,15 @@ Use `tycho version` to read the installed version, then `tycho status` to inspec
 
 [View all GitHub releases and checksums](https://github.com/XaineChaeson/tycho/releases)
 
+## v1.5.0
+
+Upgrade the Host from v1.4.2 using the verified release archive with `tycho update --from <archive>`. Run `tycho version` and `tycho status`, open the Console, then let managed nodes follow the Host. Both versions use ledger schema 71 and node protocol 7. Your existing ledger opens directly. The desktop shell version is 0.2.5.
+
+- **Choose accounts for one task.** Ask the lead to list permitted logins and expand their models and efforts. Specify the logins in fallback order. Dispatch checks the route again and queues the task if none qualifies. Tasks without a route keep their usual dispatch slots. The chat sidebar shows the recorded reason a task is waiting.
+- **Continue a quota-limited chat.** With an inherited login and an eligible independent backup, a lead can continue the same input once in the same chat using a new native session. This includes existing Host Gemini chats with a confirmed model quota reset. A pinned login waits for its quota. A brief rate limit alone triggers no transfer. If the turn may already have acted, inspect its history before retrying.
+- **Discover tools in context.** The lead sees tools available for the project's configured capabilities and its permissions. It can ask for a login's model catalog or a machine's local skills when needed.
+- **Review Wiki writes after upgrading.** Automatic consolidation starts disabled. To allow periodic, context-rebuild and pre-archive writes, open **Wiki → Patrol & Remote → Configure consolidation**. Structural patrol has its own settings. A project can keep its retention policy in its Wiki room and run it from chat or a scheduled prompt. [Wiki guide](../../how/share-knowledge/)
+
 ## v1.4.2
 
 v1.4.2 is the first public maintenance release after v1.4.0. Upgrade directly using the same ledger (schema 71) and node protocol (7). It includes everything prepared for the unpublished v1.4.1 (PRs #153–#159) and the fixes in PRs #160–#162.
