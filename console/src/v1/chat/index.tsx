@@ -9,7 +9,7 @@ import { formatAutoProceedRemaining } from '@/components/approval-card';
 import { PageScroll, usePreserveReading } from '@/components/page-scroll';
 import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/selection-quote-popover';
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
-import { messageOf, post } from '@/lib/api';
+import { ApiError, messageOf, post } from '@/lib/api';
 import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
@@ -29,6 +29,7 @@ import { ChatAttachment } from './attachment';
 import { RouterActivity } from './router-activity.tsx';
 import { Sheet, SheetContent } from '@/components/ui/dialog';
 import { V1ChatCompanionRail } from './companion-rail.tsx';
+import { CurrentChatLink } from './current-chat-link.tsx';
 import { SegmentSelect, V1ChatComposer } from './composer.tsx';
 import { V1LeadCapsuleBar } from './lead-capsule-bar.tsx';
 import { V1MessageItem } from './message-item.tsx';
@@ -102,7 +103,6 @@ function AgentConversation() {
   const [params, setParams] = useSearchParams();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(1200);
-  const [segmentChoice, setSegmentChoice] = useState<{ agentId: string; lead: string | null; segment: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [railChoice, setRailChoice] = useState<boolean | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -126,7 +126,10 @@ function AgentConversation() {
 
   const rawLead = params.get('lead');
   const activeLeadId = rawLead && rawLead !== 'root' ? rawLead : null;
-  const askedSegment = segmentChoice?.agentId === agentId && segmentChoice.lead === activeLeadId ? segmentChoice.segment : null;
+  const askedSegment = params.get('segment') || null;
+  const currentParams = new URLSearchParams(params);
+  currentParams.delete('segment');
+  const currentChat = `/agents/${encodeURIComponent(agentId)}/chat` + (currentParams.size ? '?' + currentParams : '');
   const selectedTaskId = params.get('thread') || params.get('task') || null;
 
   useEffect(() => {
@@ -152,12 +155,12 @@ function AgentConversation() {
   );
 
   const selectLead = useCallback((nextLeadId: string | null) => {
-    setSegmentChoice(null);
     setSideAskOpen(false);
     setSideAskQuote(null);
     setProblem(null);
     setParams((prev) => {
       const next = new URLSearchParams(prev);
+      next.delete('segment');
       next.delete('task');
       next.delete('thread');
       if (nextLeadId) next.set('lead', nextLeadId);
@@ -180,7 +183,14 @@ function AgentConversation() {
   const meta = useQuery(conversationMetaQuery(agentId, activeLeadId, askedSegment));
 
   const shownSegment = meta.data?.segment ?? null;
-  const writable = meta.data?.writable ?? false;
+  const writable = !askedSegment && (meta.data?.writable ?? false);
+  function selectSegment(segment: string | null) {
+    const next = new URLSearchParams(currentParams);
+    if (segment && !meta.data?.segments.some(item => item.id === segment && item.state === 'current')) {
+      next.set('segment', segment);
+    }
+    setParams(next, { state: next.has('segment') ? { fromTopicPicker: true } : { focusTopicPicker: true } });
+  }
   const archived = agent !== undefined ? agent.archived_at != null : meta.data?.project.archived_at != null;
 
   useEffect(() => {
@@ -301,7 +311,6 @@ function AgentConversation() {
         segments: [...previous.segments.filter(item => item.id !== segment.id).map(item =>
           item.state === 'current' ? { ...item, state: 'closed' as const } : item), segment],
       }));
-      setSegmentChoice(null);
       setConfirmNewTopic(false);
       await client.invalidateQueries({ queryKey: [PAGE, 'conversation', agentId] });
     } catch (err) {
@@ -491,6 +500,17 @@ function AgentConversation() {
           onSelectLead={selectLead}
         />
 
+        {(askedSegment || (meta.data && !writable && activeLead?.state !== 'retired')) && (
+          <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 sm:px-5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
+              <span>{t('v1.chat.readOnlyNotice')}</span>
+              {meta.data && <SegmentSelect agentId={agentId} legacyCount={meta.data.legacy} segments={meta.data.segments}
+                currentSegmentId={shownSegment} onSelectSegment={selectSegment} />}
+            </div>
+            {askedSegment && <CurrentChatLink to={currentChat} />}
+          </div>
+        )}
+
         {/* Pinned Pending Decisions Strip (compact single-row utility bar on desktop and mobile) */}
         {openApprovals.length > 0 ? (
           <div
@@ -539,7 +559,8 @@ function AgentConversation() {
             ) : null}
             {meta.error ? (
               <p role="alert" className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)]">
-                {t(meta.data ? 'w2.stale' : 'w2.loadError')} · {meta.error.message}
+                {askedSegment && meta.error instanceof ApiError && meta.error.status === 404
+                  ? t('v1.chat.segmentMissing') : <>{t(meta.data ? 'w2.stale' : 'w2.loadError')} · {meta.error.message}</>}
                 <V1Button size="xs" className="ml-2" onClick={() => void meta.refetch()}>{t('common.retry')}</V1Button>
               </p>
             ) : null}
@@ -572,12 +593,6 @@ function AgentConversation() {
               <p className="mb-4 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
                 {t('v1.chat.leadRetiredNotice', { name: activeLead.name })}
               </p>
-            ) : !writable && meta.data ? (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-v1-sm)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs text-[var(--fg-secondary)]">
-                <span>{t('v1.chat.readOnlyNotice')}</span>
-                <SegmentSelect agentId={agentId} legacyCount={meta.data.legacy} segments={meta.data.segments} currentSegmentId={shownSegment}
-                  onSelectSegment={segment => setSegmentChoice({ agentId, lead: activeLeadId, segment })} />
-              </div>
             ) : null}
 
             {focused && ready && <EarlierMessages />}
@@ -642,7 +657,7 @@ function AgentConversation() {
           <div className="flex-none border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3 text-center text-xs text-[var(--fg-secondary)]">
             {t('v1.chat.archivedNotice')}
           </div>
-        ) : meta.data?.writable !== false ? (
+        ) : !askedSegment && meta.data?.writable !== false ? (
           <>
             {writable && fatalRouterError ? (
               <div
@@ -749,12 +764,12 @@ function AgentConversation() {
               currentSegmentId={shownSegment}
               canStartNewTopic={canStartNewTopic}
               sideAskOpen={sideAskOpen}
-              onSelectSegment={(seg) => setSegmentChoice({ agentId, lead: activeLeadId, segment: seg })}
+              onSelectSegment={selectSegment}
               onRequestNewTopic={() => setConfirmNewTopic(true)}
               onToggleSideAsk={() => setSideAskOpen((prev) => !prev)}
             />
           </>
-        ) : focused && (draft || attachments.length || references.length || quotes.length) ? (
+        ) : meta.data && focused && (draft || attachments.length || references.length || quotes.length) ? (
           <details className="max-h-[34dvh] shrink-0 overflow-y-auto border-t border-[var(--border-subtle)] px-4 py-2 text-xs">
             <summary className="cursor-pointer">{t('v1.chat.historicalDraft')}</summary>
             <p className="my-2 whitespace-pre-wrap break-words">{draft}</p>

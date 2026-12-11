@@ -585,7 +585,9 @@
   "v1.chat.routerRestartBtn": "重启驱动",
   "v1.chat.routerSettingsLink": "检查设置",
   "v1.chat.archivedNotice": "该智能体已归档，当前仅可浏览历史对话。",
-  "v1.chat.readOnlyNotice": "当前正在浏览只读历史对话，切回当前对话后可继续交流。",
+  "v1.chat.readOnlyNotice": "只读",
+  "v1.chat.segmentMissing": "找不到这段历史对话。",
+  "v1.chat.returnCurrent": "返回当前对话",
 
   "v1.inbox.outboxUnknownGuardBadge": "未确认 · 防重发",
   "v1.inbox.outboxBreakerKind": "熔断告警",
