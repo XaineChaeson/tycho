@@ -56,6 +56,8 @@
   "accountName": "Account name",
   "executor": "Executor",
   "createAccount": "Create account",
+  "dshStarterTiers": "Both tiers start with the first model in the list. You can change them in account settings.",
+  "accountKeyHint": "Tycho stores the key and hands it to the executor when a run starts.",
   "setting": "Security setting",
   "chooseSetting": "Choose setting",
   "newValue": "New value",

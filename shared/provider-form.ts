@@ -4,7 +4,7 @@
 // name. Pure data, so what the service tells the console is the declaration itself.
 
 export type ProviderField =
-  | { name: string; kind: 'text'; label: string; placeholder?: string; hint?: string }
+  | { name: string; kind: 'text'; label: string; inputType?: 'url'; placeholder?: string; hint?: string }
   | { name: string; kind: 'choice'; label: string; options: readonly { value: string; label: string }[]; hint?: string }
   // The models the line serves, one row each: the name a tier calls it by, and the strengths
   // it takes out of `efforts` (none ticked: it takes no strength at all). `image`, when the

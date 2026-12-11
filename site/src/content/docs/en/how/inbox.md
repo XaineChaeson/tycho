@@ -17,6 +17,8 @@ Every action a card can offer is declared once in the configuration registry, so
 
 To delete an object, enter its displayed name exactly, including case and spaces. Start Claude, Codex, and machine sign-in from the card. WeChat and GitHub authorization opens in a new tab. Keep the card open and return to verify completion. If the server is still waiting, continue authorization and verify again before the ticket expires.
 
+To add a dsh account, ask your agent in chat to open an account card. Start the card, name the account and choose **DeepSeek Official** or **Custom route**. For a custom gateway, enter its base URL, protocol and at least one model. Both tiers start with the first listed model. Enter the API key in the card, then choose **Create account**. You can reopen the account in **Accounts** to adjust the tiers and other route settings. When dispatching, choose the account and a node that can reach the gateway.
+
 <span id="step-batch"></span>
 
 ## Select and undo

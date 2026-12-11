@@ -1,6 +1,7 @@
 // A missing card, a lost ticket after a rejected completion, a name mismatch or replayed
 // plaintext must fail through the same browser entry points used by the owner.
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,7 +10,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { ACTION_CARD_KINDS } from '../../shared/config-parity';
 
 const shots = process.env.TYCHO_C2_SHOTS;
-type Stage = {url:string;projectId:string;code:string;command:(command:Record<string,unknown>)=>Promise<{title:string;id:string}>};
+type Stage = {url:string;projectId:string;code:string;command:(command:Record<string,unknown>)=>Promise<{title:string;id:string;count?:number;safe?:boolean;stored?:boolean}>};
 const test = base.extend<{stage:Stage}>({
   stage:async ({page},use)=>{
     const host = spawn(process.execPath,['console/e2e/config-parity-stage.mjs'],{
@@ -41,6 +42,90 @@ test.use({launchOptions:{args:['--blink-settings=minimumFontSize=20']}});
 async function capture(page: Page,name:string) {
   if (shots) await page.screenshot({path:join(shots,name+'.png'),animations:'disabled'});
 }
+
+test('chat account card saves a custom dsh gateway and reopens the saved configuration', async ({ page, stage }) => {
+  const key = `sk-${randomBytes(18).toString('hex')}`;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stage.command({ denseChat: true });
+  await page.goto(stage.url + '/#/agents/' + stage.projectId + '/chat');
+  const composer = page.getByRole('textbox').last();
+  const sent = page.waitForResponse((response) => response.url().endsWith('/api/messages') && response.request().method() === 'POST');
+  await composer.fill('请为 dsh 添加自定义网关');
+  await composer.press('Enter');
+  expect((await sent).ok()).toBe(true);
+  const { id } = await stage.command({ accountCard: true });
+  const card = page.locator('[data-slot="secure-action-card"][data-state="open"]');
+  await card.getByRole('button', { name: '开始办理' }).click();
+  const form = page.locator('[data-slot="secure-action-card"][data-state="in_progress"]');
+  const address = form.getByRole('textbox', { name: '地址' });
+  const model = form.getByRole('textbox', { name: '第 1 个模型的名字' });
+  const submit = form.getByRole('button', { name: '创建账号' });
+  await expect(form.getByRole('radio', { name: /DeepSeek 官方/ })).toBeChecked();
+  await expect(address).toHaveCount(0);
+  await form.getByRole('radio', { name: /自定义线路/ }).check();
+  await form.getByLabel('账号名称').fill('隔离测试网关');
+  await address.fill('http://127.0.0.1:31459/v1');
+  await form.getByRole('combobox', { name: '协议', exact: true }).selectOption('openai-completions');
+  await submit.click();
+  await expect(model).toBeFocused();
+  await model.fill('fixture-model');
+  await form.getByText('能看图', { exact: true }).click();
+  await form.getByRole('button', { name: '再加一个模型' }).click();
+  await form.getByRole('textbox', { name: '第 2 个模型的名字' }).fill('fixture-vision-fallback');
+  await address.fill('http://127.0.0.1:31459/v1?mode=test');
+  await form.getByLabel('API Key').fill(key);
+  const refused = page.waitForResponse((response) => response.url().endsWith(`/${id}/submit`));
+  await submit.click();
+  const invalid = await refused;
+  expect(invalid.status()).toBe(400);
+  expect((await invalid.text()).includes(key)).toBe(false);
+  await expect(form.getByRole('alert')).toContainText('线路地址请去掉查询参数和片段');
+  await address.fill('http://127.0.0.1:31459/v1');
+  if (shots) {
+    await form.getByLabel('API Key').clear();
+    await form.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+    await capture(page, 'dsh-custom-1440x900');
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await address.press('Tab');
+    await capture(page, 'dsh-custom-1920x1080');
+    await form.getByLabel('API Key').fill(key);
+  }
+  const saved = page.waitForResponse((response) => response.url().endsWith(`/${id}/submit`));
+  await submit.click();
+  const result = await saved;
+  expect(result.status()).toBe(200);
+  expect((await result.text()).includes(key)).toBe(false);
+  const ticket = (await result.request().allHeaders())['x-tycho-card-ticket'];
+  const replay = await page.request.post(stage.url + `/api/action-cards/${id}/submit`, {
+    data: result.request().postDataJSON(), headers: { Origin: stage.url, 'X-Tycho-Card-Ticket': ticket },
+  });
+  expect(replay.status()).toBe(409);
+  await page.reload();
+  await expect(page.locator('[data-slot="secure-action-card"][data-state="completed"]')).toBeVisible();
+  expect((await page.locator('body').innerText()).includes(key)).toBe(false);
+  const response = await page.request.get(stage.url + '/api/accounts');
+  expect(response.ok()).toBe(true);
+  const raw = await response.text();
+  expect(raw.includes(key)).toBe(false);
+  expect(JSON.parse(raw).accounts).toContainEqual(expect.objectContaining({
+    name: '隔离测试网关', provider: { line: 'custom', baseURL: 'http://127.0.0.1:31459/v1', api: 'openai-completions',
+      models: [{ id: 'fixture-model', image: true }, { id: 'fixture-vision-fallback' }] },
+  }));
+  expect(await stage.command({ checkCredential: key })).toEqual({ count: 1, safe: true, stored: true });
+
+  await stage.command({ seed: 'account_create_api_key' });
+  const oldCard = page.locator('[data-slot="secure-action-card"][data-state="open"]');
+  await oldCard.getByRole('button', { name: '开始办理' }).click();
+  await form.getByLabel('执行器').selectOption('dsh');
+  await expect(form.getByRole('radio', { name: /DeepSeek 官方/ })).toBeChecked();
+  await expect(address).toHaveCount(0);
+  await form.getByLabel('账号名称').fill('隔离官方线路');
+  await form.getByLabel('API Key').fill(key);
+  await submit.click();
+  await expect(page.locator('[data-slot="secure-action-card"][data-state="completed"]')).toHaveCount(2);
+  const accounts = await (await page.request.get(stage.url + '/api/accounts')).json();
+  expect(accounts.accounts).toContainEqual(expect.objectContaining({ name: '隔离官方线路', provider: { line: 'official' } }));
+});
 
 for (const kind of ACTION_CARD_KINDS) {
   test(kind,async ({page,stage,context})=>{

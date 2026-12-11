@@ -25,7 +25,7 @@ export function targetParam(card: ActionCardRecord, ...keys: string[]) {
 export function CardForm({children, send, action, disabled}: {
   children: ReactNode; send: (data: FormData) => void; action: string; disabled?: boolean;
 }) {
-  return <form className={form} autoComplete="off" onSubmit={e => {
+  return <form className={form} method="post" autoComplete="off" onSubmit={e => {
     e.preventDefault();
     if (!disabled && e.currentTarget.reportValidity()) send(new FormData(e.currentTarget));
   }}>{children}<button type="submit" disabled={disabled}>{action}</button></form>;

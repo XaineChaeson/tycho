@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ACTION_CARD_TICKET_HEADER, type ActionCardRecord } from '@shared/config-parity.ts';
 import { useI18n } from '@/lib/i18n';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { PAGE } from '@/lib/queries';
 import { humanizeDisplayPath, V1Button } from '@/v1/primitives';
 import { ConnectionFlow, NativeFlow } from './action-card-flow';
@@ -51,6 +51,11 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState('');
+  const validation = useRef<HTMLParagraphElement>(null);
+  const createsAccount = card.card_kind === 'account_create_api_key';
+  useEffect(() => {
+    if (error && createsAccount) validation.current?.focus();
+  }, [error, createsAccount]);
   useEffect(() => {
     if (!ticket) return;
     const timer = window.setTimeout(() => { setTicket(null); setError(copy('ticketExpired')); }, Math.max(0, Date.parse(ticket.expires) - Date.now()));
@@ -80,7 +85,10 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
       }
       client.setQueriesData<{cards: ActionCardRecord[]}>({queryKey:[PAGE,'action-cards']}, data =>
         data && {...data, cards:data.cards.map(row => row.id === card.id ? response.card : row)});
-    } catch { setError(copy(verb === 'complete' ? 'verifyFailed' : 'actionFailed')); }
+    } catch (refused) {
+      const accountValidation = createsAccount && verb === 'submit' && refused instanceof ApiError && refused.status === 400;
+      setError(accountValidation ? refused.message : copy(verb === 'complete' ? 'verifyFailed' : 'actionFailed'));
+    }
     finally {
       void client.invalidateQueries({queryKey:[PAGE,'action-cards']});
       lock.current = false; setBusy(false);
@@ -110,11 +118,12 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
     footer={active && !readOnly && !flow && actions(card.status === 'open' &&
       <V1Button variant="primary" disabled={busy} onClick={() => void act('begin')}>{copy('begin')}</V1Button>)}>
     {active ? <Markdown text={humanizeDisplayPath(card.reason)}/> : receipt}
-    {active && !readOnly && ticket && <fieldset disabled={busy} className="grid min-w-0 gap-3">
+    {active && !readOnly && ticket && <fieldset disabled={busy} className="grid min-w-0 gap-3"
+      onChange={createsAccount && error ? () => setError('') : undefined}>
       <Renderer card={card} submit={body => void act('submit', body)} complete={body => void act('complete', body)} actions={actions}/>
     </fieldset>}
     {active && !readOnly && card.status === 'in_progress' && !ticket && <p>{copy('otherWindow')}</p>}
-    {error && <p role="alert" className="action-card-error">{error}</p>}
+    {error && <p ref={validation} tabIndex={createsAccount ? -1 : undefined} role="alert" className="action-card-error">{error}</p>}
     {reveal ?? (secret && <OneTimeSecretReveal secret={secret} onClose={() => setSecret('')}/>)}
   </ActionCardShell>;
 }

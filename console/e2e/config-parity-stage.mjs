@@ -4,7 +4,7 @@ import { ACTION_CARD_KINDS } from '../../shared/config-parity.ts';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
-import { consoleApp } from '../../tests/console-helpers.ts';
+import { consoleApp, TOOL_TOKEN } from '../../tests/console-helpers.ts';
 import { fixture, USER, NODES_TUNED } from '../../tests/helpers.ts';
 import { createConfigProposals } from '../../service/config-proposals.ts';
 import { createActionCards } from '../../service/action-cards.ts';
@@ -70,7 +70,35 @@ try {
   const output = value=>console.log(JSON.stringify(value));
   output({url:app.url,login:await app.newLink(),projectId,code});
   for await (const line of createInterface({input:process.stdin})) {
-    const {seed,finish,history,chatHistory,pendingProposal,finishChat} = JSON.parse(line);
+    const {seed,finish,history,chatHistory,pendingProposal,finishChat,accountCard,denseChat,checkCredential} = JSON.parse(line);
+    if (denseChat) {
+      for (let i = 1; i <= 32; i++) {
+        ledger.receiveMessage({ projectId, segmentId, channel: 'console', actor: 'console',
+          externalId: randomUUID(), text: `核对第 ${i} 项构建任务的执行记录与线路状态。NightlyBuildIntegrationVerification${i}` });
+        const message = ledger.takeNextTurn(projectId, segmentId).message;
+        ledger.writeOutbound({ channel: 'console', replyTo: message.id, final: true, text: '执行记录和使用的线路已核对。' });
+        ledger.finishMessage(message.id, 'processed');
+      }
+      output({ ok: true }); continue;
+    }
+    if (accountCard) {
+      app.state.current = ledger.takeNextTurn(projectId, segmentId)?.message.id;
+      const response = await app.post('/tools/call', {
+        name: 'request_action_card',
+        arguments: { card_kind: 'account_create_api_key', reason: '请在安全卡里填写线路和 API 密钥。', target: { executor: 'dsh' } },
+      }, { Authorization: `Bearer ${TOOL_TOKEN}` });
+      const tool = await response.json();
+      if (tool.isError) throw Error('Could not request the account card');
+      if (app.state.current) ledger.finishMessage(app.state.current, 'processed');
+      const card = JSON.parse(tool.content[0].text);
+      output({ id: card.card_id, title: card.summary }); continue;
+    }
+    if (checkCredential) {
+      const accounts = app.accounts.list().filter((account) => account.executor === 'dsh');
+      output({ count: accounts.length, safe: !JSON.stringify(f.dump()).includes(checkCredential),
+        stored: accounts.some((account) => app.accounts.credentialOf(account.id)?.value === checkCredential) });
+      continue;
+    }
     if (finishChat) {
       for (let turn = ledger.takeNextTurn(projectId,segmentId); turn; turn = ledger.takeNextTurn(projectId,segmentId)) {
         ledger.finishMessage(turn.message.id,'processed');
