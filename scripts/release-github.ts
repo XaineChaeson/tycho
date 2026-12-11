@@ -75,8 +75,8 @@ async function candidate(work: string, auth: Authorization): Promise<Candidate> 
     gh('workflow', 'run', workflow, '--ref', 'main', '-f', 'version=' + auth.version, '-f', 'commit=' + auth.commit);
     for (let i = 0; i < 30 && !found.length; i++) { await sleep(2000); found = runs(); }
   }
-  assert.equal(found.length, 1, 'expected exactly one matching candidate run');
-  const run = found[0]!;
+  assert(found.length, 'candidate dispatch has not appeared; repeat the same authorization');
+  const run = found.sort((a, b) => a.id - b.id)[0]!;
   if (run.status !== 'completed') gh('run', 'watch', String(run.id), '--exit-status', '--compact', '--interval', '15');
   const completed = api('actions/runs/' + run.id) as Run;
   assert(trusted(completed, auth) && completed.workflow_id === run.workflow_id && completed.conclusion === 'success', 'candidate gates failed; inspect and re-run failed jobs on this run');
@@ -89,10 +89,13 @@ async function candidate(work: string, auth: Authorization): Promise<Candidate> 
   const assets = join(dir, 'dist-release');
   const hashes = assetHashes(assets);
   const sums = readFileSync(join(assets, 'SHA256SUMS'), 'utf8').trim().split('\n');
+  const listed = new Set<string>();
   for (const line of sums) {
     const match = /^([a-f0-9]{64})  ([A-Za-z0-9._-]+)$/.exec(line);
-    assert(match && hashes[match[2]!] === match[1], 'frozen checksum disagrees with asset');
+    assert(match && hashes[match[2]!] === match[1] && !listed.has(match[2]!), 'invalid frozen checksum entry');
+    listed.add(match[2]!);
   }
+  assert.equal(sums.length, Object.keys(hashes).length - 2, 'checksum inventory differs from staged files');
   assert.equal(hashes.SHA256SUMS, hashes['SHA256SUMS.txt']);
   for (const name of ['tycho.tar.gz', 'desktop-manifest.json', 'install.sh', 'install.ps1']) assert(hashes[name]);
   return { id: run.id, hashes };
@@ -119,6 +122,7 @@ async function publish(work: string, auth: Authorization, candidate: Candidate) 
   let remote = findRelease(tag);
   let ref = lookup('git/ref/tags/' + tag);
   if (!remote) {
+    await gates(auth);
     assert(!ref, 'unowned tag exists');
     const body = readFileSync(join(work, 'candidate', 'RELEASE_BODY.md'), 'utf8');
     remote = api('releases', '-f', 'tag_name=' + tag, '-f', 'target_commitish=' + auth.commit,
@@ -138,8 +142,9 @@ async function publish(work: string, auth: Authorization, candidate: Candidate) 
     api('releases/' + remote.id, '-X', 'PATCH', '-F', 'draft=false', '-f', 'make_latest=true');
   }
   ref = api('git/ref/tags/' + tag);
-  assert.equal(ref.object.type, 'commit');
-  assert.equal(ref.object.sha, auth.commit);
+  const object = ref.object.type === 'tag' ? api('git/tags/' + ref.object.sha).object : ref.object;
+  assert.equal(object.type, 'commit');
+  assert.equal(object.sha, auth.commit);
   const published = api('releases/tags/' + tag);
   assert(!published.draft && published.id === remote.id, 'release has not been published');
   checkAssets(published.assets, candidate.hashes, false);

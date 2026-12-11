@@ -43,22 +43,24 @@ export async function promote(state: string, auth: Authorization, ports: Promoti
     const work = join(state, auth.version);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     const journal = join(work, 'release.json');
-    const held: { commit: string; candidate?: Candidate; published?: boolean; stages: { stage: string; ms: number }[] } =
+    const held: { commit: string; candidate?: Candidate; stages: { stage: string; ms: number; ok: boolean }[] } =
       existsSync(journal) ? JSON.parse(readFileSync(journal, 'utf8')) : { commit: auth.commit, stages: [] };
     assert.equal(held.commit, auth.commit, 'version already bound to another commit');
     writeRecord(journal, held);
     async function stage<T>(name: string, fn: () => Promise<T>) {
       const start = performance.now();
-      try { return await fn(); }
-      finally { held.stages.push({ stage: name, ms: Math.round(performance.now() - start) }); writeRecord(journal, held); }
+      let ok = false;
+      try {
+        const result = await fn();
+        ok = true;
+        return result;
+      } finally { held.stages.push({ stage: name, ok, ms: Math.round(performance.now() - start) }); writeRecord(journal, held); }
     }
     held.candidate ??= await stage('candidate', () => ports.candidate(work, auth));
     writeRecord(journal, held);
     const frozen = held.candidate;
     // The remote release (including every asset) is reconciled on every invocation.
     await stage('publish', () => ports.publish(work, auth, frozen));
-    held.published = true;
-    writeRecord(journal, held);
     const archive = await stage('download', () => ports.download(work, auth, frozen));
     const digest = frozen.hashes['tycho.tar.gz'];
     assert.equal(hashFile(archive), digest, 'official download SHA-256 mismatch');
@@ -79,7 +81,9 @@ export async function promote(state: string, auth: Authorization, ports: Promoti
       });
     }
     const observed = host ? await ports.observe(auth) : undefined;
-    return { ...auth, observed, candidate: frozen.id, sha256: digest, host, stages: held.stages };
+    const result = { ...auth, observed, candidate: frozen.id, sha256: digest, host, stages: held.stages };
+    writeRecord(join(work, 'last-result.json'), result);
+    return result;
   });
 }
 

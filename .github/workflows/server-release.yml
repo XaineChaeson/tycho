@@ -19,6 +19,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: server-release-${{ inputs.version || github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -37,6 +41,10 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == XaineChaeson/tycho && "$GITHUB_REF" == refs/heads/main ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$VERSION" != 1.5.0 ]]
           [[ "$COMMIT" == "$GITHUB_SHA" ]]
+          # Only the first dispatch for these bytes may build them. A retry uses its existing run.
+          first=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/server-release.yml/runs?event=workflow_dispatch&branch=main&head_sha=$COMMIT&per_page=100" |
+            jq -sr --arg title "Candidate v$VERSION $COMMIT" '[.[].workflow_runs[] | select(.display_title == $title)] | min_by(.id).id')
+          [[ "$first" == "$GITHUB_RUN_ID" ]]
           for workflow in ci.yml docs-pages.yml; do
             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$COMMIT&per_page=1" \
               --jq '.workflow_runs[0].conclusion' | grep -Fx success

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { autostartManages } from '../cli/install.ts';
+import { checkRelease } from '../cli/release.ts';
 import { launcherPath } from '../cli/launcher.ts';
 import { prefixOf, readCurrent } from '../cli/paths.ts';
 import { consoleSession, releaseFacts, serviceSettings, serviceState, type Running } from '../cli/service-client.ts';
@@ -54,10 +55,11 @@ export async function observeHost(auth: Authorization) {
   assert(state.state === 'running' && state.version === auth.version && realpathSync(state.dataDir) === auth.target, 'live Host identity differs from authorization');
   const facts = await releaseFacts(state);
   assert(!facts.degraded && !facts.recovering && facts.ledger === 'ok', 'Host health requires review');
-  const fleet = await localApi(state, '/api/machines') as { machines: { id: string; node?: {
+  const fleet = await localApi(state, '/api/machines') as { machines: { id: string; lifecycle: string; node?: {
     connected: boolean; release?: { version: string; upgrade?: { state: string } }; auto_update?: boolean } }[] };
   const nodes = { synced: [] as string[], pending: [] as string[], offline: [] as string[], manual: [] as string[], failed: [] as string[] };
-  for (const { id, node } of fleet.machines) {
+  for (const { id, node, lifecycle } of fleet.machines) {
+    if (lifecycle === 'retired') continue;
     if (!node?.connected) nodes.offline.push(id);
     else if (node.release?.version === auth.version) nodes.synced.push(id);
     else if (node.release?.upgrade?.state === 'failed') nodes.failed.push(id);
@@ -69,6 +71,16 @@ export async function observeHost(auth: Authorization) {
 
 export async function deployHost(dir: string, auth: Authorization, archive: string, digest: string) {
   const file = join(dir, auth.version + '.attempt.json');
+  const active = join(dir, 'active.json');
+  if (existsSync(active)) {
+    const previous = JSON.parse(readFileSync(active, 'utf8')) as Attempt;
+    if (previous.auth.version !== auth.version) {
+      const last = readReleaseResult(auth.target);
+      const completed = join(dir, previous.auth.version + '.json');
+      assert(existsSync(completed) || (last?.task_release?.attempt_id === previous.id && last.rolled_back &&
+        last.in_use === readCurrent(previous.prefix) && !upgradeRunning(previous.prefix)), 'another Host attempt is unresolved');
+    }
+  }
   let attempt: Attempt;
   if (existsSync(file)) {
     attempt = JSON.parse(readFileSync(file, 'utf8'));
@@ -116,6 +128,7 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
       name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(packageFile).size, file: packageFile });
     // From this point an interrupted launch is ambiguous. Never issue another install or rollback on replay.
     attempt.launch = new Date().toISOString();
+    writeRecord(active, attempt);
     writeRecord(file, attempt);
     const system = realSystem();
     const error = upgradeStarter(system, console.error)({ launcher: launcherPath(attempt.prefix, system.platform), dataDir: auth.target,
@@ -126,8 +139,13 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
   for (;;) {
     const result = readReleaseResult(auth.target);
     if (result?.task_release?.attempt_id === attempt.id && result.task_release.run_id === taskRelease.run_id) {
-      assert(result.to === auth.version && result.from === attempt.before && result.verified && result.ok && !result.rolled_back &&
+      assert(result.to === auth.version && result.from === attempt.before && !result.rolled_back &&
         result.in_use === auth.version && readCurrent(attempt.prefix) === auth.version, 'installer verdict: ' + result.lines.join('\n'));
+      if (!result.verified && result.pending?.length) {
+        const check = await checkRelease({ pollMs: 500, startWaitMs: 60_000, stopWaitMs: 60_000 },
+          { dataDir: auth.target, version: auth.version, programDir: join(attempt.prefix, 'versions', auth.version) });
+        assert(check.ok, check.lines.join('\n'));
+      } else assert(result.verified && result.ok, 'installer verdict: ' + result.lines.join('\n'));
       return { healthy: true, attempt: attempt.id, backup: attempt.backup, oldRows: oldData(auth.target, attempt.backup) };
     }
     assert(Date.now() < deadline && (upgradeRunning(attempt.prefix) || Date.now() - Date.parse(attempt.launch) < 120_000),

@@ -959,9 +959,8 @@ export function createNodes(options: NodeOptions) {
 
   // A timeout records the furthest observed delivery stage. Once the last caller gives up,
   // the command is removed from the queue and any later report is diagnostic only.
-  function draining(machineId: string): boolean {
-    return awaitingRelease(options.hostRelease, online.get(machineId)?.facts, releases.get(machineId)?.report);
-  }
+  const draining = (machineId: string) => connected(machineId) &&
+    awaitingRelease(options.hostRelease, online.get(machineId)?.facts, releases.get(machineId)?.report);
 
   function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
     if (!steady()) {
@@ -1708,6 +1707,7 @@ export function createNodes(options: NodeOptions) {
       return held;
     },
 
+    releaseDraining: draining,
     reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId)?.report ?? null,
 
     // Whether the client that is here now said it can drop a Task's code copy. False for a

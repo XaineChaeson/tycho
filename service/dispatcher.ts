@@ -3,7 +3,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createDispatchLoop } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
-import { queuedReason, reviewerReasons, upgradeWait } from './dispatch-reasons.ts';
+import { admissionWait, queuedReason, reviewerReasons } from './dispatch-reasons.ts';
 import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
@@ -98,6 +98,7 @@ export interface DispatcherOptions {
   // upgraded; both are said on the Task page (docs/design/code-sources.md §2).
   connected?: (machineId: string) => boolean;
   outputReady?: (machineId:string)=>boolean;
+  releaseDraining?: (machineId: string) => boolean;
   protocolRefusal?: (machineId: string) => { version: number | null } | null;
   intervalMs?: number;
   watchIntervalMs?: number;
@@ -1188,6 +1189,8 @@ export function createDispatcher(options: DispatcherOptions) {
         : `没有可用的登录：${logins.get(task.login_id)?.name ?? '指定的登录已删除，请重新选择'}`;
       return hold(`派发失败：${reason}`);
     }
+    const awaiting = readers.flatMap(login => offeredMachines(login, task, false));
+    if (awaiting.length && awaiting.every(m => options.releaseDraining?.(m.id))) return wait('等待机器换到主机版本');
     if (preRequest.origin === 'external' && preRequest.nativeReadonlyTools === true) {
       const hasIsolatedMachine = readers.some((login) => fittingMachines(login, task).length > 0);
       if (!hasIsolatedMachine) {
@@ -1520,11 +1523,8 @@ export function createDispatcher(options: DispatcherOptions) {
       // login restriction when comparing paths; choice still keeps its no_machine reason.
       const open = new Set(statuses.filter(candidate => usable({ ...candidate, noMachine: false }, pick.now)).map(candidate => candidate.id));
       const available = pool.filter(login => open.has(login.id));
-      const outdated = upgradeWait(available.flatMap(login => offeredMachines(login, task)), options.protocolRefusal);
-      const paths = available.flatMap(login => fittingMachines(login, task, false))
-        .filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id));
-      const outputWaiting = paths.length > 0 && paths.every(machine => options.outputReady?.(machine.id) !== true)
-        ? [...new Set(paths.map(machine => machine.id))] : [];
+      const { outdated, outputWaiting } = admissionWait(available.flatMap(login => offeredMachines(login, task, false)),
+        available.flatMap(login => fittingMachines(login, task, false)), options);
       const choice = pickLogin(statuses, pick);
       if (!('wait' in choice)) {
         return offline === undefined && outdated.length === 0 && outputWaiting.length === 0

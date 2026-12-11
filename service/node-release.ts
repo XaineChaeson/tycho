@@ -120,8 +120,8 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
     if (prefix === null) return null;
     const intent = readReleaseIntent(options.dataDir);
     const archive = join(options.dataDir, 'host-updates', version, `tycho-${version}.tar.gz`);
-    if (intent?.run_id === 'host-update' && intent.attempt_id && intent.version === version && intent.file === archive && existsSync(archive)) {
-      if (statSync(archive).size !== intent.bytes || sha256Of(archive) !== intent.sha256) {
+    if (intent?.run_id === 'host-update' && intent.attempt_id && intent.version === version && intent.file === archive) {
+      if (!existsSync(archive) || statSync(archive).size !== intent.bytes || sha256Of(archive) !== intent.sha256) {
         why = '主机已授权的发布包 SHA-256 或大小不符';
         return null;
       }
