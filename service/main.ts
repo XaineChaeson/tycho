@@ -819,10 +819,10 @@ export async function startService(options: ServiceOptions) {
     // What a service that stopped in the middle of a taking left behind is nobody's: no
     // registration names it. Nothing is being taken over yet.
     accept.sweep();
+    const nowMs = (): number => (options.now ? options.now() : Date.now());
     // A finished work's copies on disk, cleared once its retention period has passed
     // (docs/design/phase1-design.md "已结束的工作"): the host's registered directories through
     // the acceptor's sweep, and each machine's code copy through that machine's own client.
-    const nowMs = options.now ?? Date.now;
     const retention = createRetention({
       ledger, nodes,
       now: () => new Date(nowMs()),
@@ -856,7 +856,7 @@ export async function startService(options: ServiceOptions) {
       if (!stopping() && !recovering && !ledger.dispatchConditions().degraded) {
         void poolReconciler.runOnce(stopRequest.signal).catch((err: unknown) => log(`算力池定期核实这一遍没有做完：${String(err)}`));
         try {
-          const slept = ledger.dormantSweepLeads(new Date(nowMs()));
+          const slept = ledger.dormantSweepLeads(new Date(options.now ? options.now() : Date.now()));
           if (slept.length > 0) {
             log(`分管负责人自动休眠巡检：${slept.map((each) => each.name).join('、')} 已转入休眠`);
             publishChanged({ domains: ['projects', 'leads'] });
@@ -2203,7 +2203,7 @@ export async function startService(options: ServiceOptions) {
       // Degraded: every write here would fail the same way until recovery.
       if (recovering || stopping() || ledger.dispatchConditions().degraded) return;
       try {
-        const now = new Date(nowMs());
+        const now = new Date(options.now ? options.now() : Date.now());
         ledger.pushTick(now);
         // A login whose token is expected to run out enters the owner's reminder window once
         // per credential (docs/design/native-login.md §2): scanned by this same timer, and
