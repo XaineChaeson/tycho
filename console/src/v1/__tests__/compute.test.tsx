@@ -1,4 +1,5 @@
 // Guards Compute & Models (`#/v1/compute`) Batch 3 contracts:
+// - Account edits must leave the save state on the write receipt even if machine reads stall.
 // - Accounts & Quota: 5h/7d remaining % (`未读到` when absent), `gateway_unlimited`, 401 re-login,
 //   and 429 distinguishing with vs without retry window.
 // - Dispatch Slots: `standard`/`light` × `P1`/`P2`/`off` matrix (`PUT /api/dispatch/slots`),
@@ -8,7 +9,7 @@
 //   `已退池 · 外部实例已保留` vs `已销毁`, and Retire native `<dialog>` passing `keep_external: true`.
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
-import { open, refusal, shellStream } from '@/test/harness';
+import { deferred, open, refusal, shellStream } from '@/test/harness';
 // Load the lazy compute route during collection so cold module transforms don't consume findBy's DOM timeout.
 import '../compute/index.tsx';
 
@@ -271,6 +272,107 @@ test('account details restore the opener or the account filters when the row dis
   act(() => shellStream().emit('changed', { domain: 'accounts' }));
   await screen.findByText('主力 Codex', { selector: 'tr button' });
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('a confirmed account save updates the drawer and survives reopening while fleet refresh is pending', async () => {
+  const data = accountsFixture();
+  const fleetRead = deferred();
+  const original = { ...data.accounts[0]!, config_version: 'a'.repeat(64) };
+  const saved = { ...original, name: '交付账号', config_version: 'b'.repeat(64) };
+  data.accounts[0] = original;
+  let wrote = false;
+  const { user, calls, waiting } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return structuredClone(data);
+    if (call.path === '/api/machines') return wrote ? fleetRead.promise : { machines: [], pools: [], invites: [] };
+    if (call.path === `/api/accounts/${LOGIN_1}` && call.method === 'PUT') {
+      wrote = true;
+      data.accounts[0] = saved;
+      return { account: saved, created: false };
+    }
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: original.name }));
+  const name = await screen.findByLabelText('名字');
+  await user.clear(name);
+  await user.type(name, saved.name);
+  await user.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: '保存' }).at(-1)!);
+  try {
+    await waitFor(() => expect(waiting('/api/machines')).toBeGreaterThan(0));
+    expect(await screen.findByText('已保存', { selector: '[role=status]' })).toBeVisible();
+    expect(screen.queryByText('有改动还没保存')).toBeNull();
+    expect(calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('button', { name: saved.name }));
+    expect(await screen.findByLabelText('名字')).toHaveValue(saved.name);
+  } finally {
+    fleetRead.resolve({ machines: [], pools: [], invites: [] });
+  }
+});
+
+test('an unreadable save reply keeps the draft and a successful read confirms it without a second write', async () => {
+  const data = accountsFixture();
+  const saved = { ...data.accounts[0]!, max_runs: 3, config_version: 'b'.repeat(64) };
+  const verifyRead = deferred();
+  let wrote = false;
+  let checks = 0;
+  const { user, calls } = open('#/compute', call => {
+    if (call.path === '/api/accounts') {
+      if (!wrote) return data;
+      if (++checks === 1) throw refusal('读不到账号', 503);
+      return verifyRead.promise;
+    }
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === `/api/accounts/${LOGIN_1}` && call.method === 'PUT') {
+      wrote = true;
+      return {};
+    }
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: saved.name }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await user.click(dialog.getByRole('button', { name: '3 并行' }));
+  await user.click(dialog.getAllByRole('button', { name: '保存' }).at(-1)!);
+  expect(await dialog.findByText(/暂时无法确认是否保存/)).toBeVisible();
+  expect(dialog.getByRole('button', { name: '3 并行' })).toHaveAttribute('aria-pressed', 'true');
+  await user.click(dialog.getByRole('button', { name: '核对保存结果' }));
+  expect(await dialog.findByText(/暂时读不到主机上的账号设置/)).toBeVisible();
+  expect(dialog.getByRole('button', { name: '3 并行' })).toHaveAttribute('aria-pressed', 'true');
+  await user.click(dialog.getByRole('button', { name: '核对保存结果' }));
+  const pending = await dialog.findByRole('button', { name: '核对中…' });
+  expect(pending).toBeDisabled();
+  verifyRead.resolve({ ...data, accounts: [saved, ...data.accounts.slice(1)] });
+  expect(await dialog.findByText('已保存', { selector: '[role=status]' })).toBeVisible();
+  expect(calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+});
+
+test('a refused write keeps the tier editor draft available to correct and save again', async () => {
+  const data = accountsFixture();
+  const original = data.accounts[0]!;
+  const saved = { ...original, name: '修正后的账号' };
+  let attempt = 0;
+  const { user } = open('#/compute', call => {
+    if (call.path === '/api/accounts') return data;
+    if (call.path === '/api/machines') return { machines: [], pools: [], invites: [] };
+    if (call.path === `/api/accounts/${LOGIN_1}` && call.method === 'PUT') {
+      if (++attempt === 1) throw refusal('账号名字已被使用');
+      data.accounts[0] = saved;
+      return { account: saved, created: false };
+    }
+    return undefined;
+  });
+  await user.click(await screen.findByRole('button', { name: original.name }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const name = dialog.getByLabelText('名字');
+  await user.clear(name);
+  await user.type(name, '已存在的账号');
+  const save = () => user.click(dialog.getAllByRole('button', { name: '保存' }).at(-1)!);
+  await save();
+  expect(await dialog.findByText('未保存。账号名字已被使用')).toBeVisible();
+  expect(name).toHaveValue('已存在的账号');
+  await user.clear(name);
+  await user.type(name, saved.name);
+  await save();
+  expect(await dialog.findByText('已保存', { selector: '[role=status]' })).toBeVisible();
 });
 
 test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, and 429 without retry window; slots tab omits dispatch.presets UI', async () => {

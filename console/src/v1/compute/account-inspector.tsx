@@ -12,15 +12,16 @@ import { CodexLoginSteps } from '@/components/codex-login';
 import { LoginEditor } from '@/components/login-form';
 import { LineFields, sendableLine } from '@/components/provider-steps';
 import { Input } from '@/components/ui/input';
-import { accountBody, formOf, tierEditorOf, tierRefusal, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
+import { accountBody, formOf, tierEditorOf, tierRefusal, withAccount, withField, type AccountForm, type TierProblem, type TierRow } from '@/lib/accounts';
 import { ApiError, del, messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { ResolvedLogicalAccount, UsageFigure } from '@/lib/logical-accounts';
-import { accountsQuery } from '@/lib/queries';
+import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
 import type { Account, AccountsAndMachines } from '@/lib/types';
 import { Inspector } from '../inspector';
 import { humanizeDisplayPath, V1Button, V1ConfirmDialog } from '../primitives.tsx';
 import { AccountMembers } from './account-members';
+import { matchesSavedAccount, readSavedAccount, saveAccount, type AccountSaveBody } from './account-save';
 import { InlineSlot } from './inline-policy';
 import { QuotaCell } from './quota-meter';
 
@@ -63,6 +64,7 @@ export function AccountDetailInspector({
   const { t } = useI18n();
   const client = useQueryClient();
   const editorPanel = useRef<HTMLDivElement>(null);
+  const savingAccount = useRef(false);
   const claudeSession = useRef<LoginView | undefined>(undefined);
   const codexSession = useRef<CodexLoginView | undefined>(undefined);
 
@@ -71,16 +73,18 @@ export function AccountDetailInspector({
   const [confirmRelogin, setConfirmRelogin] = useState(false);
   const [reloginPageTarget, setReloginPageTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
   const [reloginDeviceTarget, setReloginDeviceTarget] = useState<Extract<LoginTarget, { mode: 'relogin' }> | null>(null);
-  const [editingAccount, setEditingAccount] = useState<{ account: Account; form: AccountForm; line?: ProviderDraft; error: string | null; tierProblem: TierProblem | null } | null>(() => {
+  const [editingAccount, setEditingAccount] = useState<{ account: Account; form: AccountForm; line?: ProviderDraft; tierProblem: TierProblem | null } | null>(() => {
     const central = detail.centralAccount;
-    return central ? { account: central, form: formOf(central), line: central.provider ?? undefined, error: null, tierProblem: null } : null;
+    return central ? { account: central, form: formOf(central), line: central.provider ?? undefined, tierProblem: null } : null;
   });
+  const [saveToVerify, setSaveToVerify] = useState<AccountSaveBody | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [tokenAccount, setTokenAccount] = useState<{ account: Account; value: string; error: string | null } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; forceInfo?: { queued: number; active: number } } | null>(null);
 
   useEffect(() => {
     const central = detail.centralAccount;
-    setEditingAccount(central ? { account: central, form: formOf(central), line: central.provider ?? undefined, error: null, tierProblem: null } : null);
+    setEditingAccount(central ? { account: central, form: formOf(central), line: central.provider ?? undefined, tierProblem: null } : null);
     setAliasDraft(null);
     setCheckResult(null);
     setConfirmRelogin(false);
@@ -88,6 +92,8 @@ export function AccountDetailInspector({
     setReloginPageTarget(null);
     setTokenAccount(null);
     setRemoveTarget(null);
+    setSaveToVerify(null);
+    setSaveFeedback(null);
   }, [detail.key]);
 
   const editDirty = (aliasDraft !== null && aliasDraft !== detail.name) || Boolean(editingAccount && (
@@ -96,8 +102,47 @@ export function AccountDetailInspector({
 
   function discardEdit() {
     setAliasDraft(null);
+    setSaveToVerify(null);
+    setSaveFeedback(null);
     const central = detail.centralAccount;
-    if (central) setEditingAccount({ account: central, form: formOf(central), line: central.provider ?? undefined, error: null, tierProblem: null });
+    if (central) setEditingAccount({ account: central, form: formOf(central), line: central.provider ?? undefined, tierProblem: null });
+  }
+
+  function cacheConfirmedAccount(account: Account) {
+    for (const { queryKey } of [accountsQuery, accountsOnlyQuery]) {
+      // A pre-save read may still be waiting for the fleet and carry an older account.
+      void client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData<AccountsAndMachines>(queryKey, page => page && ({
+        ...page, accounts: withAccount(page.accounts, account),
+      }));
+    }
+  }
+
+  function confirmSave(account: Account) {
+    cacheConfirmedAccount(account);
+    setEditingAccount({ account, form: formOf(account), line: account.provider ?? undefined, tierProblem: null });
+    setSaveToVerify(null);
+    setSaveFeedback(t('common.saved'));
+    void onRefreshCaches();
+  }
+
+  async function verifySave(account: Account, body: AccountSaveBody) {
+    setBusyKey(`verify:${account.id}`);
+    setSaveFeedback(null);
+    try {
+      const fresh = await readSavedAccount(account.id);
+      if (matchesSavedAccount(fresh, body)) {
+        confirmSave(fresh);
+      } else if (body.config_version !== undefined && fresh.config_version === body.config_version) {
+        setSaveToVerify(null);
+        setSaveFeedback(t('acct.save.canRetry'));
+      } else {
+        cacheConfirmedAccount(fresh);
+        setSaveFeedback(t('acct.save.conflict'));
+      }
+    } catch {
+      setSaveFeedback(t('acct.save.readFailed'));
+    }
   }
 
   async function handleRetryEarly(acc: ResolvedLogicalAccount): Promise<void> {
@@ -135,7 +180,7 @@ export function AccountDetailInspector({
   }
 
   async function handleSaveEditAccount(): Promise<void> {
-    if (busyKey) return;
+    if (busyKey || savingAccount.current || !editDirty) return;
     if (!editingAccount) {
       if (aliasDraft === null) return;
       setBusyKey('alias');
@@ -149,6 +194,16 @@ export function AccountDetailInspector({
       return;
     }
     const { account, form, line } = editingAccount;
+    if (saveToVerify) {
+      savingAccount.current = true;
+      try {
+        await verifySave(account, saveToVerify);
+      } finally {
+        savingAccount.current = false;
+        setBusyKey(null);
+      }
+      return;
+    }
     const providerForm = accountsPage.provider_forms?.[account.executor];
     const providerDraft = line && providerForm ? sendableLine(line, providerForm) : undefined;
     const lineRoute = providerDraft && providerForm
@@ -160,23 +215,28 @@ export function AccountDetailInspector({
       : form.tiers;
     const problem = tierRefusal(tiers, editor);
     if (problem) {
-      setEditingAccount((prev) => (prev ? { ...prev, tierProblem: problem, error: null } : null));
+      setEditingAccount((prev) => (prev ? { ...prev, tierProblem: problem } : null));
       return;
     }
-    const nextForm: AccountForm = { ...form, tiers };
+    const body = {
+      ...accountBody({ ...form, tiers }, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft),
+      config_version: account.config_version,
+    };
+    savingAccount.current = true;
     setBusyKey(`edit:${account.id}`);
-    setEditingAccount((prev) => (prev ? { ...prev, error: null, tierProblem: null } : null));
+    setSaveFeedback(null);
+    setEditingAccount((prev) => (prev ? { ...prev, tierProblem: null } : null));
     try {
-      await put(
-        `/api/accounts/${encodeURIComponent(account.id)}`,
-        { ...accountBody(nextForm, accountsPage.permission_modes?.[account.executor] ?? [], providerDraft), config_version: account.config_version },
-      );
-      await onRefreshCaches();
-      const fresh = client.getQueryData<AccountsAndMachines>(accountsQuery.queryKey)?.accounts.find(a => a.id === account.id);
-      if (fresh) setEditingAccount({ account: fresh, form: formOf(fresh), line: fresh.provider ?? undefined, error: null, tierProblem: null });
+      confirmSave(await saveAccount(account.id, body));
     } catch (err) {
-      setEditingAccount((prev) => (prev ? { ...prev, error: messageOf(err) } : null));
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409) {
+        setSaveFeedback(t('acct.save.rejected', { reason: humanizeDisplayPath(err.message) }));
+      } else {
+        setSaveToVerify(body);
+        setSaveFeedback(t(err instanceof ApiError && err.status === 409 ? 'acct.save.versionChanged' : 'acct.save.unknown'));
+      }
     } finally {
+      savingAccount.current = false;
       setBusyKey(null);
     }
   }
@@ -264,7 +324,9 @@ export function AccountDetailInspector({
       onClose={onClose}
       onDiscard={discardEdit}
       onSave={() => { if (editorPanel.current?.querySelector('form')?.reportValidity() !== false) void handleSaveEditAccount(); }}
-      error={editingAccount?.error}
+      saveFeedback={saveFeedback}
+      saveLabel={saveToVerify ? t('acct.save.verify') : undefined}
+      pendingLabel={busyKey?.startsWith('verify:') ? t('acct.save.verifying') : undefined}
     >
       <div data-account-inspector>
         {reloginPageTarget || reloginDeviceTarget ? (
@@ -305,7 +367,7 @@ export function AccountDetailInspector({
                 <LoginEditor
                   account={editingAccount.account}
                   form={editingAccount.form}
-                  saving={busyKey === `edit:${editingAccount.account.id}`}
+                  saving={busyKey === `edit:${editingAccount.account.id}` || saveToVerify !== null}
                   busy={Boolean(busyKey)}
                   page={accountsPage}
                   problem={editingAccount.tierProblem}
@@ -315,19 +377,22 @@ export function AccountDetailInspector({
                       <LineFields
                         form={accountsPage.provider_forms[editingAccount.account.executor]!}
                         draft={editingAccount.line}
-                        disabled={Boolean(busyKey)}
-                        onChange={(next) => setEditingAccount((prev) => (prev ? { ...prev, line: next } : null))}
+                        disabled={Boolean(busyKey) || saveToVerify !== null}
+                        onChange={(next) => {
+                          setSaveFeedback(null);
+                          setEditingAccount((prev) => (prev ? { ...prev, line: next } : null));
+                        }}
                       />
                     ),
                   } : {})}
-                  onEdit={(name, value) => setEditingAccount((prev) => {
-                    if (!prev) return null;
-                    return {
+                  onEdit={(name, value) => {
+                    setSaveFeedback(null);
+                    setEditingAccount((prev) => prev && ({
                       ...prev,
                       form: { ...prev.form, [name]: value as string & TierRow[] },
                       ...(name === 'tiers' ? { tierProblem: null } : {}),
-                    };
-                  })}
+                    }));
+                  }}
                   onSave={() => void handleSaveEditAccount()}
                   onCancel={discardEdit}
                 />
