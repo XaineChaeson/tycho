@@ -143,7 +143,7 @@ for (const kind of ACTION_CARD_KINDS) {
   });
 }
 
-for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['light',390,844]] as const) {
+for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['light',1024,768],['light',390,844],['dark',390,844]] as const) {
   test.describe(theme+' '+width,()=>{
     test.use({colorScheme:theme,viewport:{width,height},isMobile:width===390,hasTouch:width===390});
     test('dense history and active confirmation fit the viewport',async({page,stage})=>{
@@ -152,7 +152,14 @@ for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['ligh
       await page.goto(stage.url+'/#/inbox?filter=history');
       const queue=page.locator('[data-slot="v1-inbox-queue"]');
       await expect(queue.getByRole('button').first()).toBeVisible();
-      if (width>390) await page.locator('[data-slot="v1-inbox-detail"] summary').click();
+      if (width===390) {
+        for (const field of await page.locator('.triage-top button:visible,.triage-tools :is(select,input):visible').all()) {
+          const box=await field.boundingBox();
+          expect(box!.height).toBeGreaterThanOrEqual(40);
+          expect(box!.width).toBeGreaterThanOrEqual(40);
+        }
+      }
+      if (width>1024) await page.locator('[data-slot="v1-inbox-detail"] summary').click();
       await capture(page,'inbox-'+theme+'-'+width);
       await page.goto(stage.url+'/#/inbox?filter=pending');
       await page.getByRole('button',{name:new RegExp(title)}).first().click();

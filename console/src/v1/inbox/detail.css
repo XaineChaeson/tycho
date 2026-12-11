@@ -85,3 +85,8 @@
   .triage-tabs button { font-size: .75rem; padding-inline: .45rem; }
   .triage-group { min-height: 2.75rem; }
 }
+
+@media (pointer: coarse), (max-width: 640px) {
+  .triage-top button { min-width: 40px; min-height: 40px; }
+  .triage-search, .triage-select { min-height: 42px; }
+}
