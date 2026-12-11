@@ -23,6 +23,10 @@ Read the login’s quota window, cooldown and last authentication result. Restor
 
 Check **Machine Nodes** or **Compute Pools** for connectivity, version, active runs and pending output. Let the host reconcile an uncertain run before reassigning it. Open the blocked task or inspect the node’s retained files for unknown output. Preserve the matching report and run evidence while investigating.
 
+The full self-check in System Overview distinguishes enrollment history, live node connections and probes recorded since the service started. Reconnect a previously enrolled offline node when you need it. An online node can still have no probe result. An on-demand pool keeps a login for each trusted executor and can remain empty while idle.
+
+When dispatch reports a login waiting for a machine, read the task’s wait reason, then check the node or pool members and their executors. Failed probes appear under issues. Candidates with no probe result are counted separately.
+
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
 Open a queued task to see its latest dispatch reason, including an offline machine, missing executor, cooling login or concurrency limit. The reason clears when the run starts.

@@ -37,7 +37,7 @@ export interface DoctorInput {
   claude: ClaudeInspection;
   // Every login a round can run as: the accounts and the machines' own logins, with the tiers
   // each holds in a shape no round can be given.
-  logins: { id: string; name: string; machine?: string; executor?: string; credential?: 'set' | 'rejected' | 'missing' }[];
+  logins: { id: string; name: string; machine?: string; poolId?: string; executor?: string; credential?: 'set' | 'rejected' | 'missing' }[];
   // The login the next start of the Router would use, resolved by the caller from the
   // account it is bound to: an account name, or empty for this machine's own login.
   routerLogin?: RouterLogin;
@@ -56,6 +56,10 @@ export interface DoctorInput {
   router?: { alive: boolean; error: string | null; error_detail?: string | null; launched?: RouterLaunch | null };
   listening?: { host: string; port: number; reverseProxyPort?: number };
   machines?: MachineFact[];
+  // Current node channels and durable evidence of an earlier enrollment or heartbeat.
+  nodes?: ReadonlyMap<string, { connected: boolean; seen: boolean }>;
+  // The dispatcher's actual shortage observations, keyed by the login it tried.
+  waitingLogins?: ReadonlySet<string>;
   // Logins that unfinished executions name and the ledger never held.
   missingLogins?: string[];
   // Null means the running host cannot identify its own current machine registration.
@@ -66,6 +70,21 @@ export interface DoctorInput {
   // How this machine's answer about a private key's permissions is read. The self-check
   // reads it itself; a caller that already knows hands it in instead.
   keyAccess?: typeof keyAccess;
+}
+
+export function doctorResources(
+  machines: MachineFact[],
+  registrations: readonly { id: string; joinedAt?: string; lastSeenAt?: string | null }[],
+  connected: (id: string) => boolean,
+  waiting: readonly { login_id: string }[],
+) {
+  return {
+    machines,
+    nodes: new Map(registrations.map(node => [node.id, {
+      connected: connected(node.id), seen: Boolean(node.lastSeenAt || node.joinedAt),
+    }])),
+    waitingLogins: new Set(waiting.map(row => row.login_id)),
+  };
 }
 
 const setting = (key: string, label = '去设置'): DoctorCheck['fix'] => ({ label, href: `#/settings/${key}` });
@@ -217,7 +236,46 @@ function routerCheck(router: DoctorInput['router']): DoctorCheck {
   return { ...base, level: 'ok', text: '空闲：哪个项目有消息就起哪个项目的负责人', fix: null };
 }
 
-function loginChecks(logins: DoctorInput['logins'], machines: MachineFact[] | undefined, missing: string[] = []): DoctorCheck[] {
+function loginMachineCheck(login: DoctorInput['logins'][number], input: DoctorInput): DoctorCheck {
+  const pool = login.poolId;
+  const title = pool !== undefined ? login.name : login.machine !== undefined ? loginLabel(login) : `${loginLabel(login)} 的机器`;
+  const base = { id: `login:${login.id}`, title };
+  const fix = pool !== undefined ? { label: '去算力池', href: '#/compute?tab=pools&pool=' + encodeURIComponent(pool) } : loginPlace(login).fix;
+  const where = pool !== undefined ? '算力池' : login.machine !== undefined ? '机器节点' : '账号与额度';
+  const report = (level: Level, text: string): DoctorCheck => ({ ...base, level, text, fix: level === 'ok' ? null : fix });
+  if (!input.machines) return report('warn', '服务未提供机器连接状态');
+  const facts = input.machines.filter(fact => fact.login_id === login.id);
+  const node = login.machine === undefined ? undefined : input.nodes?.get(login.machine);
+  const answered = facts.filter(fact => fact.up === true && input.nodes?.get(fact.machine_id)?.connected !== false).length;
+  const failed = facts.filter(fact => fact.up === false).length;
+  const untried = facts.filter(fact => fact.up === null).length;
+  if (!answered && failed) {
+    const remaining = untried ? `，另有 ${untried} 台尚未验证` : '';
+    return report('fail', `${failed} 台机器最近一次探测失败${remaining}。到「${where}」查看连接状态`);
+  }
+  if (input.waitingLogins?.has(login.id)) {
+    return report('warn', `有任务正在等待可用机器。到「${where}」核对节点和执行器状态`);
+  }
+  if (node && !node.connected) {
+    return node.seen || facts.some(fact => fact.last_ok_at !== null)
+      ? report('ok', '机器曾接入，当前离线。需要使用这台机器时再连接节点客户端')
+      : report('warn', '机器当前离线，尚无接入记录。到「机器节点」核对节点客户端');
+  }
+  if (answered) return report('ok', `${answered}/${facts.length} 台连得上`);
+  if (pool !== undefined) {
+    if (!facts.length) return report('ok', '当前没有成员，算力池可按需接入节点');
+    const online = facts.filter(fact => input.nodes?.get(fact.machine_id)?.connected).length;
+    if (input.nodes && !online) return report('ok', '当前没有在线成员，需要使用算力池时再核对节点');
+    return report('ok', '池成员尚无连接探测结果，需要使用时可在「算力池」查看成员状态');
+  }
+  if (node?.connected) return report('ok', '机器当前在线，本次服务运行期间尚无连接探测结果');
+  if (facts.some(fact => fact.up === true)) return report('warn', '曾有机器通过探测，当前这些机器均已离线。需要使用时请核对机器节点');
+  if (!facts.length) return report('warn', `当前没有匹配的机器。到「${where}」核对可用节点`);
+  return report('warn', `本次服务运行期间尚无可用机器的探测结果。到「${where}」核对连接状态`);
+}
+
+function loginChecks(input: DoctorInput): DoctorCheck[] {
+  const { logins, missingLogins: missing = [] } = input;
   // Executions the ledger holds for a login it never held: left unknown, and said so.
   const unknown = missing.map((id): DoctorCheck => ({
     id: `login-missing:${id}`, level: 'fail', title: loginLabel(id), text: missingLoginText(id), fix: loginPlace(id).fix,
@@ -234,17 +292,7 @@ function loginChecks(logins: DoctorInput['logins'], machines: MachineFact[] | un
   // A tier left in a shape no round can be given: the same words the login's page shows.
   const credentials = logins.flatMap((login): DoctorCheck[] => login.credential === 'missing'
     ? [{ id: `login-credential:${login.id}`, level: 'fail', title: `${loginLabel(login)} 的凭据`, text: '凭据缺失，到账号页重新登录或更换密钥', fix: ACCOUNTS }] : []);
-  return [count, ...unknown, ...credentials, ...logins.map((login): DoctorCheck => {
-    const { id } = login;
-    const { fix, page } = loginPlace(login);
-    const base = { id: `login:${id}`, title: `${loginLabel(login)} 的机器` };
-    const facts = (machines ?? []).filter((fact) => fact.login_id === id);
-    if (facts.some(({ up }) => up === true)) return { ...base, level: 'ok', text: `${facts.filter(({ up }) => up).length}/${facts.length} 台连得上`, fix: null };
-    if (!machines || facts.every(({ up }) => up === null)) {
-      return { ...base, level: 'warn', text: `还没有连过它能用的机器。到${page}点“测试连接”`, fix };
-    }
-    return { ...base, level: 'fail', text: `${facts.length} 台机器都连不上。到${page}点“测试连接”看原因`, fix };
-  })];
+  return [count, ...unknown, ...credentials, ...logins.map(login => loginMachineCheck(login, input))];
 }
 
 function wecomCheck({ settings, wecomSecretSet, wecom }: DoctorInput): DoctorCheck {
@@ -463,7 +511,7 @@ export function doctor(input: DoctorInput): DoctorCheck[] {
     ...claudeChecks(input),
     routerCheck(input.router),
     ...(input.hostMachine === null ? [{ id: 'host-machine', level: 'warn' as const, title: '主机的机器登记', text: HOST_MACHINE_UNKNOWN_TEXT, fix: MACHINES }] : []),
-    ...loginChecks(input.logins, input.machines, input.missingLogins),
+    ...loginChecks(input),
     ...projectLoginChecks(input.projectsWithoutLogins),
     ...expiryChecks(input.expiringLogins),
     wecomCheck(input),

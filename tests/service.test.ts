@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import type { DoctorCheck } from '../service/doctor.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
 import { hostProcesses, type Processes } from '../service/processes.ts';
@@ -319,6 +320,31 @@ test('/api/doctor answers the token in service.json as it answers a signed-in br
   assert.equal(answer.status, 200);
   const { checks } = (await answer.json()) as { checks: { id: string }[] };
   assert.ok(checks.some(({ id }) => id === 'router'), '运行中才有的事实由服务自己回答');
+});
+
+test('/api/doctor reads eight idle resource checks from enrollment and pool declarations', options, async t => {
+  const { start, dataDir } = setup(t);
+  const ledger = openLedger(join(dataDir, 'ledger.db'));
+  const ctx = { actor: 'test' };
+  try {
+    ledger.joinMachine({ id: 'lab', host: 'lab', nodeId: 'node-lab', tokenHash: 'sample', platform: 'test', source: null, ephemeral: false }, ctx);
+    for (const executor of ['gemini', 'dsh']) ledger.putMachineLogin({ machine: 'lab', executor, tiers: {} }, ctx);
+    for (const id of ['research', 'work']) {
+      ledger.nodePools.createPool({ id, name: id, max_nodes: null, trust_local_executors: ['codex', 'dsh', 'gemini'] }, ctx);
+    }
+  } finally {
+    ledger.close();
+  }
+  const service = await start();
+  const { token } = JSON.parse(readFileSync(join(dataDir, 'service.json'), 'utf8'));
+  const res = await fetch(`http://127.0.0.1:${service.port}/api/doctor`, { headers: { Authorization: 'Bearer ' + token } });
+  assert.equal(res.status, 200);
+  const { checks } = await res.json() as { checks: DoctorCheck[] };
+  const resources = checks.filter(check => check.id.startsWith('login:'));
+  assert.equal(resources.length, 8);
+  assert.equal(resources.filter(check => check.text.includes('曾接入')).length, 2);
+  assert.equal(resources.filter(check => check.text.includes('没有成员')).length, 6);
+  assert.ok(resources.every(check => check.level === 'ok' && check.fix === null));
 });
 
 test('a stop asked for while the service is still starting ends the start cleanly', options, async (t) => {
