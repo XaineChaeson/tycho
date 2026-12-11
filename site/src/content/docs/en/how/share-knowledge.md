@@ -28,3 +28,5 @@ In Skills open the directory entry or registered Git source. Enable it, select p
 ![Shared directory grants and their coverage.](/tycho/screens/v1.3/en/wiki-access.webp)
 
 Open **Patrol & Remote** in the Wiki to see the host patrol and consolidation intervals, the consolidation batch limit and the last run of each job.
+
+Use **Configure patrol** to set the interval or choose remote sync. **Configure consolidation** controls automatic writes from periodic scans, context rebuild and thread archive. These writes start disabled. To retain findings by project, put the evidence requirements in the project room. In its Schedule, add a recurring prompt that cites that page, identifies the reviewed work and writes accepted findings to a granted path. The same prompt works in chat. Review the commit in the Wiki change feed.

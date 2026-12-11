@@ -44,7 +44,7 @@ import type { Ctx, Db } from './db.ts';
 import { writeChange } from './db.ts';
 import { DegradedError, InputError } from './errors.ts';
 import { ulid } from './ids.ts';
-import { firstNonEmptyLine, parseJsonObject, safePathSegment } from './consolidation-utils.ts';
+import { renderConsolidatedPageMarkdown, firstNonEmptyLine, parseJsonObject, safePathSegment } from './consolidation-utils.ts';
 import {
   REVERTED_DIGEST_SETTING_PREFIX,
   createLedgerConsolidationSourceReader,
@@ -124,6 +124,7 @@ export interface WikiConsolidationOptions {
   >;
   readonly clock?: Clock;
   readonly distill?: LedgerDistiller;
+  readonly enabled: () => boolean;
   readonly batchLimit?: () => number;
   readonly log?: (line: string) => void;
   readonly testHooks?: WikiConsolidationTestHooks;
@@ -752,37 +753,6 @@ export function createStructuredLedgerDistiller(db: Pick<Db, 'get' | 'all'>): Le
 // Markdown rendering & error classification for live `wiki.submitUpdate`
 // ------------------------------------------------------------------------------------------------
 
-function renderConsolidatedPageMarkdown(
-  request: WikiCommitRequest,
-  scope: { readonly projectId: string; readonly leadId: string | null },
-): string {
-  const body = request.body.trim();
-  const h1 = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
-  const title = h1 && h1.length > 0
-    ? h1.slice(0, 160)
-    : request.targetPath.replace(/\.md$/i, '').split('/').at(-1) ?? 'Consolidation';
-  const summaryLines = body
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('#'));
-  const summary = (summaryLines[0] ?? title).slice(0, 200);
-  const owner = scope.leadId ? `consolidation:${scope.leadId}` : CONSOLIDATION_ACTOR;
-
-  const fmLines = [
-    '---',
-    `title: ${JSON.stringify(title)}`,
-    `summary: ${JSON.stringify(summary)}`,
-    `owner: ${JSON.stringify(owner)}`,
-    `scope: ${JSON.stringify(scope.projectId)}`,
-    'status: active',
-    ...(request.sourceRefKeys.length > 0
-      ? ['sources:', ...request.sourceRefKeys.map((ref) => `  - ${JSON.stringify(ref)}`)]
-      : []),
-    '---',
-  ];
-  return `${fmLines.join('\n')}\n\n${body}\n`;
-}
-
 // ------------------------------------------------------------------------------------------------
 // Live Wiki consolidation coordinator
 // ------------------------------------------------------------------------------------------------
@@ -951,7 +921,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
             request.vaultId,
             request.targetPath,
           );
-          const markdown = renderConsolidatedPageMarkdown(request, scope);
+          const markdown = renderConsolidatedPageMarkdown(request, scope, CONSOLIDATION_ACTOR);
           const rationale = `wiki consolidation (${request.kind}): ${request.sourceRefKeys.join(', ')}`;
 
           let appliedCommit: string;
@@ -977,6 +947,9 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
                     }),
               },
               { actor: CONSOLIDATION_ACTOR },
+              () => {
+                if (!options.enabled()) throw new InputError('Wiki 自动整理已关闭');
+              },
             );
             appliedCommit = applied.commit;
           } catch (err) {
@@ -1118,7 +1091,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
     const limit = input.limit ?? batchLimit();
     let vaultIds: string[] = [];
     try {
-      if (!stopped && db.isOpen && db.mayWriteProject(input.projectId)) {
+      if (!stopped && db.isOpen && options.enabled() && db.mayWriteProject(input.projectId)) {
         vaultIds = writableVaultIdsForProject(input.projectId, input.vaultIds);
       }
     } catch (err) {
@@ -1156,7 +1129,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
         limit,
       }));
     }
-    const allTerminal = !stopped && runs.every((run) => run.error === null && run.result?.pending === null);
+    const allTerminal = !stopped && db.isOpen && options.enabled() && runs.every((run) => run.error === null && run.result?.pending === null);
     return {
       mode: input.mode,
       agentId,
@@ -1208,7 +1181,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
   async function drainPreArchiveIntents(opts: { readonly limit?: number } = {}): Promise<PreArchiveDrainReport> {
     if (drainInFlight) return drainInFlight;
     const work = trackOp((async (): Promise<PreArchiveDrainReport> => {
-      if (stopped || !db.isOpen || db.sqlite.isTransaction) {
+      if (stopped || !db.isOpen || !options.enabled() || db.sqlite.isTransaction) {
         return { processed: 0, cleared: 0, deferred: 0, reports: [] };
       }
       const entries = listPendingPreArchiveIntents(opts.limit ?? DEFAULT_DRAIN_BATCH);
@@ -1308,7 +1281,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
     return trackOp((async (): Promise<NightlyConsolidationReport> => {
       const at = clock();
       const drainedPreArchive = await drainPreArchiveIntents();
-      if (stopped || !db.isOpen) {
+      if (stopped || !db.isOpen || !options.enabled()) {
         return { at, drainedPreArchive, runs: [] };
       }
 
@@ -1318,7 +1291,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
       const runs: AgentVaultConsolidationRun[] = [];
 
       for (const scope of scopes) {
-        if (stopped || !db.isOpen) break;
+        if (stopped || !db.isOpen || !options.enabled()) break;
         const agentId = agentIdForScope(scope.projectId, scope.leadId);
         if (allowedAgents !== null && !allowedAgents.has(agentId)) continue;
         let vaultIds: string[];
@@ -1340,7 +1313,7 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
           continue;
         }
         for (const vaultId of vaultIds) {
-          if (stopped || !db.isOpen) break;
+          if (stopped || !db.isOpen || !options.enabled()) break;
           runs.push(await runOneScopeVault({
             mode: 'nightly',
             projectId: scope.projectId,
@@ -1357,10 +1330,10 @@ export function createWikiConsolidation(options: WikiConsolidationOptions) {
   }
 
   function kickPreArchive(): void {
-    if (stopped || pendingKick !== null) return;
+    if (stopped || pendingKick !== null || !db.isOpen || !options.enabled()) return;
     pendingKick = setImmediate(() => {
       pendingKick = null;
-      if (stopped || !db.isOpen || db.sqlite.isTransaction) return;
+      if (stopped || !db.isOpen || !options.enabled() || db.sqlite.isTransaction) return;
       void drainPreArchiveIntents().catch((err: unknown) => {
         if (!stopped) log(`归档前 Wiki 整理排水失败（已隔离）：${String(err)}`);
       });

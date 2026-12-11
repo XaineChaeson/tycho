@@ -165,7 +165,7 @@ test('a remote Domain Lead turn streams router_step with its own scope and marks
   // A structurally refused call ends with isError and still carries no result.
   const before = client.mark();
   const refused = await fetch(`${app.url}${NODE_LEAD_TOOLS_PREFIX}/call`, {
-    method: 'POST', headers, body: JSON.stringify({ name: 'ensure_lead', arguments: { name: '非法三级', charter: '禁止' } }),
+    method: 'POST', headers, body: JSON.stringify({ name: 'route_to_lead', arguments: { lead_id: lead.id, instruction: '禁止互调' } }),
   });
   assert.equal(refused.status, 200);
   const refusedBody = await refused.json() as { isError?: boolean };

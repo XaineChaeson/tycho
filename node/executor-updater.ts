@@ -1,3 +1,4 @@
+import type { NodeExecutorReport, NodeExecutorStatus, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 // Node-local executor CLI updater with zero-cache-accumulation hygiene and open-source
 // local override support (~/.tycho/executor-updaters.json).
 //
@@ -576,4 +577,49 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
       } catch { /* best-effort cleanup of temp cache */ }
     }
   }
+}
+
+export async function verifyExecutorUpdate(
+  executor: string, beforeStatus: NodeExecutorStatus | null, outcome: RunExecutorUpdateOutcome, look: () => Promise<NodeExecutorReport>,
+): Promise<NodeUpdateExecutorResult> {
+  const beforeVersion = beforeStatus?.version ?? null;
+  if (!outcome.ok) {
+    return {
+      ok: false,
+      executor,
+      method: outcome.method,
+      before_version: beforeVersion,
+      after_version: beforeVersion,
+      updated: false,
+      ...(outcome.error ? { error: outcome.error } : {}),
+      ...(outcome.output ? { output: outcome.output } : {}),
+    } satisfies NodeUpdateExecutorResult;
+  }
+  // Immediately re-probe executors so the host receives the new version and refreshed model catalog.
+  const freshReport = await look();
+  const afterStatus = freshReport.executors.find((each) => each.executor === executor) ?? null;
+  const afterVersion = afterStatus?.version ?? null;
+  if (!beforeStatus?.installed && !afterStatus?.installed) {
+    return {
+      ok: false,
+      executor,
+      method: outcome.method,
+      before_version: beforeVersion,
+      after_version: afterVersion,
+      updated: false,
+      error: `安装命令已结束但仍未检测到 ${executor}（请展开日志确认网络、代理或安装目录）`,
+      ...(outcome.output ? { output: outcome.output } : {}),
+      report: freshReport,
+    } satisfies NodeUpdateExecutorResult;
+  }
+  return {
+    ok: true,
+    executor,
+    method: outcome.method,
+    before_version: beforeVersion,
+    after_version: afterVersion,
+    updated: afterStatus?.installed === true && (!beforeStatus?.installed || (afterVersion !== null && afterVersion !== beforeVersion)),
+    ...(outcome.output ? { output: outcome.output } : {}),
+    report: freshReport,
+  } satisfies NodeUpdateExecutorResult;
 }

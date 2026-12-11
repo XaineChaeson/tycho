@@ -905,6 +905,8 @@ export interface NodeExecutorStatus {
   // the places its adapter declares (node/locate.ts). Absent when it was not found, or an
   // older client did not say.
   path?: string;
+  // The node resolved a usable local update plan. Older nodes omit this capability.
+  update_supported?: boolean;
   // Why nothing could be read, in the owner's words: the command is not there (and every place
   // that was looked in), it did not answer in time, it could not be run.
   error?: string;
@@ -923,7 +925,7 @@ export interface NodeExecutorStatus {
   // (a configuration dump may hold secrets). `error` is why nothing was read, in the owner's
   // words. Absent when it was not asked — not installed, a version that cannot be used, an
   // adapter that declares no command — or the client is older than this field.
-  models?: { list: ModelInfo[]; error?: string };
+  models?: { list: ModelInfo[]; by_route?: Record<string, ModelInfo[]>; error?: string };
   // What the executor's own commands list of its configuration here, kind by kind, as the
   // adapter's declaration parses them on the machine: the names, or why none were read (in the
   // owner's words). Only the kinds that were asked: absent altogether when nothing was — not

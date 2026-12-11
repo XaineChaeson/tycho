@@ -266,7 +266,7 @@ export function AccountDetailInspector({
       onSave={() => { if (editorPanel.current?.querySelector('form')?.reportValidity() !== false) void handleSaveEditAccount(); }}
       error={editingAccount?.error}
     >
-      <div>
+      <div data-account-inspector>
         {reloginPageTarget || reloginDeviceTarget ? (
           <section className="grid gap-4">
             <h3 className="font-semibold">{t('acct.oauth.reloginTitle', { name: detail.name })}</h3>

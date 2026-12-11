@@ -1,3 +1,4 @@
+import { gatewayIdentityKey } from './gateway-identity.ts';
 import { geminiTierFileText } from './gemini-tier-file.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -591,6 +592,8 @@ function jwtEmailClaim(jwt: unknown): string | undefined {
 // Read non-secret Google account identity from local `agy` / Gemini CLI auth metadata on this machine.
 // Only the masked display label and one-way SHA-256 `quotaOwner` ever leave the node — never raw tokens or emails.
 export function readGeminiLocalIdentity(env: NodeJS.ProcessEnv = process.env): ExecutorIdentity | undefined {
+  const gateway = gatewayIdentityKey('gemini', env.GOOGLE_GEMINI_BASE_URL, env.GEMINI_API_KEY);
+  if (gateway) return { quotaOwner: gateway, routeLabel: 'gemini-custom' };
   const home = env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
   const geminiHome = env.GEMINI_HOME?.trim() || join(home, '.gemini');
   const tokenCandidates = [

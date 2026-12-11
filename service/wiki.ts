@@ -19,7 +19,7 @@ import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { runGitProcess } from './git-process.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
-import { assertNoWikiSecrets } from './wiki-secrets.ts';
+import { assertNoWikiSecrets, redactToken } from './wiki-secrets.ts';
 export { assertNoWikiSecrets } from './wiki-secrets.ts';
 import { wikiTree } from './wiki-tree.ts';
 import { InputError, WikiPageMissingError } from './errors.ts';
@@ -108,11 +108,6 @@ function sha256(text: string): string {
 // spells the same two steps), by the pinned-commit page index and by the completion menu, so the
 // three agree on which path is which (`shared/wiki.ts` `wikiPathMatchesPrefixes` does the same).
 export const normalizeRepoPath = (path: string): string => path.replace(/\\/g, '/').replace(/^\/+/, '');
-
-function redactToken(text: string, token: string | null | undefined): string {
-  if (!token) return text;
-  return text.split(token).join('[REDACTED]');
-}
 
 async function withWikiGitEnv<T>(
   remoteUrl: string | null | undefined,
@@ -1536,7 +1531,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
   // Writes one page's bytes into the worktree and commits exactly that path. A failure puts the
   // worktree back the way it was, so a refused write leaves no half-applied state behind.
-  async function commitPage(vault: VaultRow, path: string, prepared: PreparedWrite, rationale: string, fields: UpdateInput, operationKey: string | null): Promise<{ commit: string; parent: string | null }> {
+  async function commitPage(vault: VaultRow, path: string, prepared: PreparedWrite, rationale: string, fields: UpdateInput, operationKey: string | null, beforeWrite?: () => void): Promise<{ commit: string; parent: string | null }> {
     const repo = vault.repo_path;
     await requireCleanBranch(vault, path);
     let target = repo;
@@ -1548,6 +1543,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
     const existed = existsSync(target);
     if (existed && await pageBlob(repo, 'HEAD', path) === null) throw new InputError('stale_snapshot：新页面路径已存在：' + path);
     const parent = await resolveCommit(repo, 'HEAD');
+    beforeWrite?.();
     const temporary = target + '.' + randomUUID() + '.tmp';
     mkdirSync(dirname(target), { recursive: true });
     try {
@@ -1574,7 +1570,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
 
   // The one write path. It always commits: no proposal row, no queue, no approval, and the page
   // index, the `wiki_commit` row and the audit row are written in one SQLite transaction.
-  async function submitUpdate(fields: UpdateInput, ctx: Ctx): Promise<WikiWriteResult> {
+  async function submitUpdate(fields: UpdateInput, ctx: Ctx, beforeWrite?: () => void): Promise<WikiWriteResult> {
     const vault = requireVault(String(fields.vault_id).trim());
     // Who asked: a caller that names the actor keeps its name, a console or CLI call is the actor
     // the entrance recorded. One normalization, so the commit trailer and the page boundary agree.
@@ -1610,7 +1606,7 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
         page_id: prepared.parsed.page_id, path, title: prepared.parsed.title, operation_key: operationKey,
         ...(prepared.warnings ? { warnings: prepared.warnings } : {}) };
     }
-    const { commit, parent } = await commitPage(vault, path, prepared, rationale, fields, operationKey);
+    const { commit, parent } = await commitPage(vault, path, prepared, rationale, fields, operationKey, beforeWrite);
     await syncVault(vault.id, ctx, commit, { skipFetch: true, incremental: true, onPublished: () => {
       const summary = 'wiki(' + prepared.parsed.page_id + '): ' + prepared.parsed.title;
       db.run(
@@ -1985,8 +1981,8 @@ export function createWiki(db: Db, write: <T>(fn: () => T) => T, options: WikiOp
       });
     },
 
-    submitUpdate(fields: UpdateInput, ctx: Ctx) {
-      return serialized(String(fields.vault_id), () => submitUpdate(fields, ctx));
+    submitUpdate(fields: UpdateInput, ctx: Ctx, beforeWrite?: () => void) {
+      return serialized(String(fields.vault_id), () => submitUpdate(fields, ctx, beforeWrite));
     },
 
     // Reconciles an already-landed `operation_key` from `wiki_commit` or its Git commit trailer

@@ -36,7 +36,7 @@ export const SYSTEM_SECTIONS = [
 ];
 
 export const SETUP_PLACES: readonly Place[] = [
-  place('/compute?tab=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
+  place('/compute?edit=slots', 'v1b3.compute.tabSlots', SlidersHorizontal),
   place('/compute?tab=machines', 'v1b3.compute.tabMachines', Server),
   place('/compute?tab=pools', 'v1b3.compute.tabPools', Layers),
   ...SYSTEM_SECTIONS.slice(1),

@@ -1,5 +1,5 @@
-// Guards the v1.3.2 Accounts & Nodes single-focus 5-tab overhaul with production-scale dirty data:
-// - Zero 50/50 side-by-side cramming across all 5 tabs (Accounts & Quota, Dispatch Slots, Machine Nodes, Compute Pools, Usage & Performance)
+// Guards the Accounts & Nodes single-focus workspace with production-scale dirty data:
+// - Zero 50/50 side-by-side cramming across all four tabs (Accounts & Slots, Machine Nodes, Compute Pools, Usage & Performance)
 // - Semantic colored 5h/7d quota health bars (>40% emerald, 20-40% amber, <20% coral red)
 // - Full-width colSpan sub-row grid for 7-endpoint merged accounts with unbroken hostnames
 // - Corrected online machine denominator excluding destroyed pool tombstones
@@ -20,6 +20,14 @@ const uid = (n: number) => '01M9DGGHPYEVSH4XMGZE' + String(n).padStart(6, '0');
 const bareId = /\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 const preferEdge = !process.env.CI && (process.platform === 'darwin' || process.platform === 'win32');
 test.use({ channel: preferEdge ? 'msedge' : undefined });
+
+async function authenticate(page: Page, stage: { url: string; login: string }) {
+  const link = new URL(stage.login, stage.url);
+  const response = await page.request.post(new URL('/login', stage.url).href, {
+    headers: { Origin: link.origin }, form: { credential: link.hash.slice(1) }, maxRedirects: 0,
+  });
+  expect(response.status()).toBe(303);
+}
 
 const MEMBER_HOSTS = [
   'WS-OFFICE-ALPHA',
@@ -312,10 +320,18 @@ async function denseDirtyData(page: Page) {
     },
   }));
 
+  await page.route('**/api/executors/updates', route => route.fulfill({ json: {
+    policy: { enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: {} },
+    upstream: {}, jobs: [], active_by_key: {},
+  } }));
+  // The transport, authentication and initial shape come from the running service. Subsequent
+  // SSE invalidations reuse the same fixture instead of racing an upstream GET with teardown.
+  let machineFixture: Promise<{ machines: Record<string, any>[]; pools: Record<string, any>[] }> | undefined;
   await page.route('**/api/machines', async (route) => {
-    const original = await (await route.fetch()).json();
-    const base = original.machines[0];
-    const basePool = original.pools[0];
+    machineFixture ??= route.fetch().then(response => response.json());
+    const original = await machineFixture;
+    const base = original.machines[0]!;
+    const basePool = original.pools[0]!;
 
     const permanent = MEMBER_HOSTS.map((host, i) => ({
       ...base,
@@ -341,10 +357,10 @@ async function denseDirtyData(page: Page) {
         ends: null,
         executors: {
           executors: [
-            { executor: 'codex', installed: true, version: 'codex-cli 0.172.0', logged_in: true },
-            { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true },
-            { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true },
-            { executor: 'dsh', installed: i === 3, version: 'dsh 0.2.2-rc.5', logged_in: i === 3 },
+            { executor: 'codex', installed: true, version: i === 0 ? 'codex-cli 0.170.0' : 'codex-cli 0.172.0', logged_in: true, update_supported: true },
+            { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true, update_supported: true },
+            { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true, update_supported: true },
+            { executor: 'dsh', installed: i === 3, version: 'dsh 0.2.2-rc.5', logged_in: i === 3, update_supported: false },
           ],
         },
       },
@@ -577,8 +593,8 @@ async function denseDirtyData(page: Page) {
 
 for (const [width, height] of widths) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`v1.3.2 Compute 5-tab single-focus gate at ${width} × ${height} in ${theme}`, async ({ page }) => {
-      const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+    test(`v1.3.2 Compute merged-accounts gate at ${width} × ${height} in ${theme}`, async ({ page }) => {
+      const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
         cwd: fileURLToPath(new URL('../..', import.meta.url)),
         stdio: ['pipe', 'pipe', 'inherit'],
       });
@@ -593,14 +609,12 @@ for (const [width, height] of widths) {
         await page.setViewportSize({ width, height });
         await page.addInitScript((mode) => localStorage.setItem('tycho.theme', mode), theme);
         await denseDirtyData(page);
-        await page.goto(new URL(stage.login, stage.url).href);
-        await page.locator('#enter button').click();
-        await page.waitForURL('**/#/dispatch');
+        await authenticate(page, stage);
         await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
 
-        // 1. 5 single-focus tabs, zero 50/50 side-by-side cramming, corrected online denominator.
+        // 1. Four single-focus tabs, zero 50/50 side-by-side cramming, corrected online denominator.
         const tabs = page.getByRole('tab');
-        await expect(tabs).toHaveCount(5);
+        await expect(tabs).toHaveCount(4);
         await expect(page.locator('[data-slot="slot-matrix"]')).toHaveCount(0);
 
         const rows = page.locator('tr[data-account-key]');
@@ -687,13 +701,16 @@ for (const [width, height] of widths) {
         await expect(inspector).toHaveCount(0);
 
         // 4. Dispatch Slots tab: full-width orchestration, 3-lane strip, pending proposal, dirty-draft leave guard.
-        await tabs.filter({ hasText: '调度槽位' }).click();
-        await expect(page).toHaveURL(/tab=slots/);
+        await page.getByRole('link', { name: '编辑调度槽位' }).click();
+        await expect(page).toHaveURL(/edit=slots/);
+        await expect(page.locator('.compute-slot-strip')).toBeHidden();
+        await page.getByText('按槽位查看账号', { exact: true }).click();
         await expect(page.locator('.compute-slot-strip')).toBeVisible();
+        await page.getByText('按槽位查看账号', { exact: true }).click();
         await expect(page.locator('[data-slot="v1-compute-proposals"]')).toContainText('标准档将主力 Codex 设为首选');
         await expect(page.locator('[data-slot="v1-compute-presets"]')).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-        if (width === 1920 && theme === 'light') await shot('1920-slots-fullwidth-after.png');
+        if ((width === 1440 || width === 1920) && theme === 'light') await shot(width + '-account-slots.png');
 
         const policy = page.getByRole('radiogroup', { name: '主力 Codex standard' });
         const change = policy.getByRole('radio', { name: '后备' });
@@ -711,7 +728,41 @@ for (const [width, height] of widths) {
         await expect(page.locator('[data-pool-id]')).toHaveCount(0);
         await expect(page.locator('body')).not.toContainText(bareId);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-        if (width === 1920 && theme === 'light') await shot('1920-machines-fullwidth-after.png');
+        const matrix = page.getByRole('table', { name: '机器与执行器版本' });
+        await expect(matrix.getByRole('button', { name: '升级落后节点（1）' })).toBeEnabled();
+        if ((width === 1440 || width === 1920) && theme === 'light') {
+          await shot(width + '-machines.png');
+          await matrix.getByRole('button', { name: '升级落后节点（1）' }).click();
+          await expect(page.getByRole('dialog')).toContainText('WS-OFFICE-ALPHA');
+          await expect(page.getByRole('dialog')).not.toContainText('devubuntu-node');
+          await shot(width + '-update-scope.png');
+          const writes: unknown[] = [];
+          await page.route('**/api/executors/updates/run', route => {
+            writes.push(route.request().postDataJSON());
+            return route.fulfill({ json: { queued: [{}] } });
+          });
+          await page.getByRole('dialog').getByRole('button', { name: '确认升级' }).click();
+          await expect(page.getByRole('status').filter({ hasText: '已提交 1 个升级任务' })).toBeVisible();
+          expect(writes).toEqual([{ executor: 'codex', machine_ids: ['WS-OFFICE-ALPHA'], outdated_only: true }]);
+          let savedPolicy = { enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: {} };
+          await page.route('**/api/executors/updates', route => route.fulfill({ json: {
+            policy: savedPolicy, upstream: {}, jobs: [], active_by_key: {},
+          } }));
+          await page.route('**/api/executors/updates/policy', route => {
+            savedPolicy = route.request().postDataJSON();
+            return route.fulfill({ json: { policy: savedPolicy } });
+          });
+          const fleet = page.locator('[data-slot="v1-executor-fleet"]');
+          await fleet.locator('summary').click();
+          const autoCodex = fleet.getByRole('checkbox', { name: '自动更新 Codex' });
+          await autoCodex.click();
+          await expect(autoCodex).toBeChecked();
+          await expect.poll(() => savedPolicy).toEqual({
+            enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: { codex: true },
+          });
+          await expect(fleet.getByRole('checkbox', { name: '自动更新 DSH' })).toBeDisabled();
+
+        }
 
         // 6. Compute Pools tab: 28 destroyed tombstones collapsed by default, zero raw UUID prefix noise on scan rows.
         await tabs.filter({ hasText: '算力池' }).click();
@@ -756,6 +807,7 @@ for (const [width, height] of widths) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         if (width === 1920 && theme === 'light') await shot('1920-usage-multicolor-charts-after.png');
       } finally {
+        await page.close();
         if (service.exitCode === null) {
           const ended = once(service, 'exit');
           service.stdin.end();
@@ -856,7 +908,7 @@ async function assertAccountsRowGeometry(page: Page, viewportWidth: number) {
 
 for (const width of [1060, 1100] as const) {
   test(`v1.3.2 P1-1 critical desktop width ${width} × 1000 has zero overlap, zero internal overflow and exact edge hit-testing`, async ({ page }) => {
-    const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+    const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
       cwd: fileURLToPath(new URL('../..', import.meta.url)),
       stdio: ['pipe', 'pipe', 'inherit'],
     });
@@ -866,9 +918,7 @@ for (const width of [1060, 1100] as const) {
       await page.setViewportSize({ width, height: 1000 });
       await page.addInitScript(() => localStorage.setItem('tycho.theme', 'light'));
       await denseDirtyData(page);
-      await page.goto(new URL(stage.login, stage.url).href);
-      await page.locator('#enter button').click();
-      await page.waitForURL('**/#/dispatch');
+      await authenticate(page, stage);
       await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
 
       const rows = page.locator('tr[data-account-key]');
@@ -920,6 +970,7 @@ for (const width of [1060, 1100] as const) {
         });
       }
     } finally {
+      await page.close();
       if (service.exitCode === null) {
         const ended = once(service, 'exit');
         service.stdin.end();
@@ -930,7 +981,7 @@ for (const width of [1060, 1100] as const) {
 }
 
 test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero overlap, full 7 member names and >=40x40px steppers', async () => {
-  const service = spawn(process.execPath, ['tests/console-stage.ts'], {
+  const service = spawn(process.execPath, ['console/e2e/config-parity-stage.mjs'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -958,9 +1009,7 @@ test('v1.3.2 P1-1/P1-2/P1-3 mobile dark coarse-pointer + minFont=20 keeps zero o
       await route.fulfill({ json: { login_id: loginId, max_runs: body.max_runs } });
     });
 
-    await page.goto(new URL(stage.login, stage.url).href);
-    await page.locator('#enter button').click();
-    await page.waitForURL('**/#/dispatch');
+    await authenticate(page, stage);
     await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
 
     const rows = page.locator('tr[data-account-key]');

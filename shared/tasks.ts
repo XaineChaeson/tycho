@@ -2,7 +2,10 @@
 // Router preference named first, and the executor the owner asks to try first. Neither is a
 // pin: the project limits eligible logins, and disabled entries are always excluded.
 // Referenced by ledger id; names belong only to the tool boundary and the pages.
+export interface TaskRouteEntry { account: string; model?: string; effort?: string }
+
 export interface TaskPrefer {
+  route?: TaskRouteEntry[];
   // The retired Router list, kept as it was written. Read for display; the pick ignores it.
   login_ids: string[];
   reason: string;
@@ -16,12 +19,16 @@ export interface TaskPrefer {
 export function parseTaskPrefer(json: string | null | undefined): TaskPrefer | null {
   if (json === null || json === undefined || json === '') return null;
   try {
-    const raw = JSON.parse(json) as { login_ids?: unknown; reason?: unknown; executor?: unknown };
+    const raw = JSON.parse(json) as { login_ids?: unknown; reason?: unknown; executor?: unknown; route?: unknown };
     const ids = raw.login_ids === undefined ? [] : readIds(raw.login_ids);
     if (ids === null) return null;
     const executor = typeof raw.executor === 'string' && raw.executor.trim() !== '' ? raw.executor.trim() : undefined;
-    if (ids.length === 0 && executor === undefined) return null;
-    return { login_ids: ids, reason: typeof raw.reason === 'string' ? raw.reason : '', ...(executor === undefined ? {} : { executor }) };
+    // Malformed route data is an empty allowlist, so damaged tasks cannot escape their route.
+    const route = raw.route === undefined ? undefined : Array.isArray(raw.route) ? raw.route.filter((entry): entry is TaskRouteEntry =>
+      entry !== null && typeof entry === 'object' && typeof entry.account === 'string'
+      && (entry.model === undefined || typeof entry.model === 'string') && (entry.effort === undefined || typeof entry.effort === 'string')) : [];
+    if (ids.length === 0 && executor === undefined && route === undefined) return null;
+    return { ...(route === undefined ? {} : { route }), login_ids: ids, reason: typeof raw.reason === 'string' ? raw.reason : '', ...(executor === undefined ? {} : { executor }) };
   } catch {
     return null;
   }
@@ -36,3 +43,5 @@ function readIds(value: unknown): string[] | null {
 // Which of the three groups placed a Run (roles-and-tiers.md). `same_executor` is a
 // review's degraded fallback; it is not one of the ordinary groups.
 export type PlacedBy = 'prefer' | 'spread' | 'order' | 'pinned' | 'same_executor';
+
+export const preferredExecutorOf = (task: { prefer_json?: string | null }): string | undefined => parseTaskPrefer(task.prefer_json)?.executor;

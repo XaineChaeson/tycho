@@ -43,6 +43,10 @@ async function until<T>(read: () => T | undefined | false | null, what: string, 
   }
 }
 
+function reportMountedTools(names: readonly string[]) {
+  process.env.FAKE_CLAUDE_TOOLS = JSON.stringify(names.map(name => `mcp__tycho__${name}`));
+}
+
 type Barriers = { degraded: boolean; recovering: boolean };
 
 function setup(t: TestContext, overrides: Partial<SessionHostOptions> = {}, barriers?: Barriers) {
@@ -59,7 +63,8 @@ function setup(t: TestContext, overrides: Partial<SessionHostOptions> = {}, barr
   const f = fixture(t);
   const other = f.ledger.createProject({ name: '乙', loginMode: 'all' }, USER);
   const logFile = join(f.dir, 'fake.log');
-  Object.assign(process.env, { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_TOOLS: JSON.stringify(TOOLS.map((name) => `mcp__tycho__${name}`)), CLAUDECODE: '1' });
+  Object.assign(process.env, { FAKE_CLAUDE_LOG: logFile, CLAUDECODE: '1' });
+  reportMountedTools(TOOLS);
   const events: { event: string; data: any }[] = [];
   const host = createSessionHost({ ...ROUTER_TUNED,
     ledger: barriers ? { ...f.ledger, dispatchConditions: () => ({ ...f.ledger.dispatchConditions(), ...barriers }) } : f.ledger,
@@ -122,7 +127,9 @@ test('the recorded catalog is the actual trusted project-scoped tools.list defin
   tools = createTools({ ledger: f.ledger, logins: memoryLogins({ own: f.login.login }),
     machines: { list: f.ledger.listMachines }, accept: accepting(f.ledger),
     runner: { events: () => [], interrupt: async () => 'ended', abandon: async () => {} } });
-  const definitions = JSON.parse(JSON.stringify(tools.list({ projectId: f.projectId })));
+  const mounted = tools.list({ projectId: f.projectId });
+  reportMountedTools(mounted.map(tool => tool.name));
+  const definitions = JSON.parse(JSON.stringify(mounted));
   assert.ok(definitions.some((tool: { name: string }) => tool.name === 'create_task'));
   await host.start(1);
   const request = say(f.projectId, '核对工具目录');
@@ -141,6 +148,7 @@ test('a turn keeps its project tool definitions at exchange start, without claim
       type: 'object', properties: { choice: { type: 'string', enum: [projectId, version] }, token: { type: 'string', description: 'ordinary token parameter' } },
     } }],
   });
+  reportMountedTools(['project_choice']);
   await host.start(1);
   const first = say(f.projectId, '第一轮');
   host.kick(first);

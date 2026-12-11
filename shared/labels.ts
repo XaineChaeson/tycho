@@ -331,6 +331,15 @@ export function waitLine(wait: Wait | null | undefined, now: number = Date.now()
   return parts.length ? parts.join(t('sh.labels.wait.orJoiner')) : null;
 }
 
+// Prefer current, specific dispatch evidence. A generic lack of candidates or machines
+// adds less information than the dispatcher's recorded reason for this queued task.
+export function queuedWaitReason(task: { waiting?: Wait | null; reason?: string | null }, now = Date.now()): string | null {
+  const reason = task.reason?.trim();
+  if (!reason) return waitLine(task.waiting, now);
+  const specific = task.waiting && { ...task.waiting, no_candidate: false, no_machine: [] };
+  return waitLine(specific, now) ?? reason;
+}
+
 // A project the owner paused (docs/design/project-sessions.md §5): the console, the server and
 // WeCom say it the same way.
 export let PROJECT_PAUSED_LABEL: string = t('sh.labels.projectPausedLabel');
@@ -412,7 +421,7 @@ export function taskLine(
     : null;
   const detail = shown === 'needs_verification' ? lostLine(lost, now)
     : shown === 'waiting_timer' ? wakeDetail
-      : shown !== state ? null : state === 'queued' ? waitLine(waiting, now) ?? reason : reason;
+      : shown !== state ? null : state === 'queued' ? queuedWaitReason({ waiting, reason }, now) : reason;
   return detail ? t('sh.labels.colonPair', { label, detail }) : label;
 }
 

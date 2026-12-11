@@ -33,6 +33,7 @@ import {
   consolidationOperationKey,
 } from '../service/consolidation.ts';
 import { SCHEMA_VERSION } from '../service/db.ts';
+import { createSettings } from '../service/settings.ts';
 import { type Ledger } from '../service/ledger.ts';
 import { REVERTED_DIGEST_SETTING_PREFIX } from '../service/ledger-consolidation-store.ts';
 import { PRE_ARCHIVE_INTENT_PREFIX, preArchiveIntentKey } from '../service/wiki-consolidation.ts';
@@ -153,6 +154,7 @@ function answerOwnerApproval(
 test('structured consolidation extracts owner approvals, corroborated adopted runs, and task-feedback while gating single/unadopted/external facts', async (t) => {
   assert.ok(SCHEMA_VERSION >= 67, 'consolidation requires ledger schema v67 or newer');
   const f = fixture(t);
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
 
   // (a) Owner approval -> owner_decision commits with 1 owner original.
@@ -359,6 +361,7 @@ test('structured consolidation extracts owner approvals, corroborated adopted ru
 
 test('concurrent consolidation under the same (vaultId, operationKey) commits exactly once in Git and wiki_commit', async (t) => {
   const f = fixture(t);
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const task = createQueuedTask(f, 'Concurrent idempotency task');
   const apId = answerOwnerApproval(f.ledger, f.dir, f.projectId, {
@@ -401,6 +404,7 @@ test('concurrent consolidation under the same (vaultId, operationKey) commits ex
 
 test('crash between Git commit and DB writeback reconciles by operation_key without duplicate commits, and indeterminate refuses blind retry', async (t) => {
   const f = fixture(t);
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const apCrashA = answerOwnerApproval(f.ledger, f.dir, f.projectId, {
     title: 'Crash window A decision',
@@ -532,6 +536,7 @@ test('crash between Git commit and DB writeback reconciles by operation_key with
 
 test('wiki.revertCommit links reverted consolidation digest and blocks revival across all modes and restarts', async (t) => {
   const f = fixture(t);
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const task = createQueuedTask(f, 'Revert protection task');
   const apId = answerOwnerApproval(f.ledger, f.dir, f.projectId, {
@@ -619,6 +624,7 @@ test('wiki.revertCommit links reverted consolidation digest and blocks revival a
 test('CAS conflict holds nightly cursor cleanly and succeeds once vault index syncs', async (t) => {
   const logs: string[] = [];
   const f = fixture(t, { log: (msg) => logs.push(msg) });
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const apId = answerOwnerApproval(f.ledger, f.dir, f.projectId, {
     title: 'Deploy window',
@@ -678,6 +684,7 @@ test('CAS conflict holds nightly cursor cleanly and succeeds once vault index sy
 test('human-locked regions (in candidates and existing Git pages) and cross-room paths are strictly protected', async (t) => {
   const logs: string[] = [];
   const f = fixture(t, { log: (msg) => logs.push(msg) });
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const otherProject = f.ledger.createProject({ name: 'Other Project', loginMode: 'all' }, USER);
 
@@ -777,6 +784,7 @@ test('nightly cursor resumes across restarts, single-thread modes never move it,
   const f = fixture(t);
   const dbFile = dbPathOf(f.dir);
   const projectId = f.projectId;
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   const vaultId = vault.id;
   const repoPath = vault.repo_path;
@@ -910,6 +918,7 @@ test('SessionHost triggers pre_compact consolidation before context rebuild with
     },
   });
 
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
   await host.start(1);
   assert.equal(await settled(send('开头一句')), 'processed');
@@ -981,6 +990,7 @@ test('consolidation survives Db.reopen() via degraded recovery and preserves two
       },
     },
   });
+  createSettings({ ledger: f.ledger }).set('wiki.consolidationEnabled', true, USER);
   const vault = await f.ledger.wiki.ensureDefaultVault();
 
   // Seed 20 ended runs with 64 KB `snapshot_json` payloads (>1.2 MB total) to verify two-phase SQL pagination.
@@ -1043,4 +1053,48 @@ test('consolidation survives Db.reopen() via degraded recovery and preserves two
   // Even revertCommit works seamlessly after reopen and blocks revival.
   await f.ledger.wiki.revertCommit(vault.id, reopenOut!.commitSha!, USER);
   assert.ok(f.ledger.consolidation.store.findRevertedDigest(reopenOut!.digest));
+});
+
+test('patrol and disabled consolidation leave the Git tree intact across archive, rebuild and the nightly clock', async (t) => {
+  const f = fixture(t);
+  const settings = createSettings({ ledger: f.ledger });
+  // A saved v1.4 interval remains available after the switch is enabled.
+  settings.set('wiki.consolidationIntervalMs', 2 * 3_600_000, USER);
+  const restarted = f.open();
+  t.after(() => restarted.close());
+  assert.equal(createSettings({ ledger: restarted }).get('wiki.consolidationEnabled'), false);
+  const vault = await f.ledger.wiki.ensureDefaultVault();
+  const initialHead = git(vault.repo_path, 'rev-parse', 'HEAD');
+  const task = createQueuedTask(f, 'Project scope decision');
+  answerOwnerApproval(f.ledger, f.dir, f.projectId, {
+    taskId: task.id, title: 'Storage', question: 'Retention period?', answer: 'Keep for 21 days.',
+  });
+  createDoneRun(f, task.id, 'Recorded decision');
+  f.ledger.acceptTask(task.id, 'accepted', USER, { withoutReview: true });
+  f.ledger.concludeThread(task.id, 'archived', USER);
+  const jobs = f.ledger.consolidation;
+  assert.equal(jobs.listPendingPreArchiveIntents().length, 0);
+  assert.deepEqual((await jobs.consolidatePreCompact({ projectId: f.projectId, segmentId: 'first' })).runs, []);
+  assert.deepEqual((await jobs.consolidatePreArchive({ projectId: f.projectId, taskId: task.id })).runs, []);
+  assert.deepEqual((await jobs.runNightly()).runs, []);
+  await f.ledger.wiki.patrolVault(vault.id, USER, { syncRemote: false });
+  assert.equal(git(vault.repo_path, 'rev-parse', 'HEAD'), initialHead);
+  assert.equal(git(vault.repo_path, 'status', '--porcelain'), '');
+
+  settings.set('wiki.consolidationEnabled', true, USER);
+  assert.equal(settings.get('wiki.consolidationIntervalMs'), 2 * 3_600_000);
+  // Disable after candidates have been read, while the write is waiting on Git.
+  const inFlight = f.open({ consolidationTestHooks: {
+    beforeWikiCommit: () => { settings.set('wiki.consolidationEnabled', false, USER); },
+  } });
+  try {
+    await inFlight.consolidation.runNightly();
+    assert.equal(settings.get('wiki.consolidationEnabled'), false);
+    assert.equal(git(vault.repo_path, 'rev-parse', 'HEAD'), initialHead);
+  } finally {
+    inFlight.close();
+  }
+  settings.set('wiki.consolidationEnabled', true, USER);
+  await jobs.runNightly();
+  assert.notEqual(git(vault.repo_path, 'rev-parse', 'HEAD'), initialHead);
 });

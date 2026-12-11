@@ -2,6 +2,8 @@
 // Single-column top-to-bottom rhythm: compact remote sync & health summary bar at top
 // (with one-click sync/push/patrol actions and remote binding), full-width lint issue list below,
 // and native `<dialog>` vault removal footer.
+import { Link } from 'react-router';
+import { settingDestination } from '@/lib/setting-destination';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -186,11 +188,15 @@ export function WikiPatrolPane({
             <span>{t('know.wiki.patrolLastRun')}{patrol.last_run_at ? formatTime(patrol.last_run_at) : t('know.wiki.patrolNever')}</span>
           </div>}
           {consolidation && <div className="grid gap-1">
-            <strong className="text-[var(--fg-primary)]">{consolidation.interval_ms <= 0 ? t('know.wiki.consolidationOff') : consolidation.interval_ms % 3600000 === 0
+            <strong className="text-[var(--fg-primary)]">{consolidation.enabled === false ? t('know.wiki.consolidationDisabled') : consolidation.interval_ms <= 0 ? t('know.wiki.consolidationOff') : consolidation.interval_ms % 3600000 === 0
               ? t('know.wiki.consolidationHours', { hours: consolidation.interval_ms / 3600000 })
               : t('know.wiki.consolidationMinutes', { minutes: consolidation.interval_ms / 60000 })}</strong>
             <span>{t('know.wiki.consolidationLimit', { count: consolidation.batch_limit })} · {t('know.wiki.consolidationLast', { time: consolidation.last_run_at ? formatTime(consolidation.last_run_at) : t('know.wiki.consolidationNever') })}</span>
           </div>}
+          <div className="flex flex-wrap items-center gap-x-4">
+            {patrol && <Link className="inline-flex min-h-10 items-center underline underline-offset-4" to={settingDestination('wiki.patrolIntervalMs')}>{t('know.wiki.configurePatrol')}</Link>}
+            {consolidation && <Link className="inline-flex min-h-10 items-center underline underline-offset-4" to={settingDestination('wiki.consolidationEnabled')}>{t('know.wiki.configureConsolidation')}</Link>}
+          </div>
         </div>}
 
         {/* Band 1: Compact two-strip sync & health summary bar */}

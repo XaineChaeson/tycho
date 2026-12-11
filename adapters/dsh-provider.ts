@@ -1,3 +1,4 @@
+import { gatewayIdentityKey } from './gateway-identity.ts';
 // A dsh account is a line to a model service and that line's key (docs/design/native-login.md):
 // what the console asks for it, how what it gathered is checked, and the patch a round on it
 // is started with after its tier. Everything dsh-shaped about a line is here and nowhere else.
@@ -235,7 +236,7 @@ function tierProblem(_provider: Provider, _tier: Tier): string | undefined {
 function models(provider: Provider): ModelInfo[] | undefined {
   const line = lineOf(provider);
   if (line.line !== 'custom') return undefined;
-  return line.models.map(({ id, efforts }) => ({ id, efforts: efforts ?? [] }));
+  return line.models.map(({ id, efforts, image }) => ({ id, efforts: efforts ?? [], ...(image ? { multimodal: true } : {}) }));
 }
 
 // The ids a model listing names: OpenAI's `data` list, which DeepSeek's and Anthropic's own
@@ -269,7 +270,8 @@ function discover(provider: Provider, key: string): ReturnType<ProviderDeclarati
   return { url: `${base}/models`, headers: { authorization: `Bearer ${key}` }, parse: parseListing };
 }
 
-export const dshProvider: ProviderDeclaration = { form: FORM, check, config, tierProblem, route, models, discover };
+export const dshProvider: ProviderDeclaration = {
+  identityKey: (provider, key) => provider.line === 'custom' ? gatewayIdentityKey('dsh', provider.baseURL, key) : undefined, form: FORM, check, config, tierProblem, route, models, discover };
 
 // The variable a round reads its account's key from. dsh takes a key from its environment and
 // nowhere else once the stored-credential services are off; no `credentialCheck` is declared

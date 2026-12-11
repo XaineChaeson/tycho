@@ -9,7 +9,7 @@
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
-- 派发只认 light/standard × P1/P2/停用矩阵：`prefer_executor` 在本档启用的槽位里按 P1→P2 依次匹配登录，挑不出退回常规挑选。策略回读保留完整停用清单。消息按整批 external > owner > internal 授权；直接 message_project 的回执与原结算同事务。核验 pause_epoch、双硬熔断、Host 单次结算；远程瞬态与通知按投递证据处理。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 任务可传有序账号、模型与强度路由，派发复验授权及硬限制。默认沿用两档 P1/P2/停用矩阵和执行器偏好。按整批 external > owner > internal 授权，核验 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
@@ -55,7 +55,7 @@
 
 - **总控调用与已提交操作分开记录。** 工具 HTTP 入口记录当前项目、回合和经过处理的参数与返回。账本变更携带调用编号，在原业务事务里提交。可重试的建任务在同一事务中登记项目内操作编号、参数摘要和结果。一批合并事件共享同一个回合，可从任一条已记录的事件查到。提交和模型收讫各有证据。见 [终态架构 §4](docs/design/terminal-architecture.md#4-一条可展开的工作轨迹)。
 
-- 页级 CAS、元数据继承、授权与提交幂等在库内统一判定。自动整理只向项目房间提交有证据的结论，回滚后不复活；列表与 MCP schema 共用约束。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
+- Wiki 写入统一校验授权、页级 CAS 与幂等。机械整理需显式开启，覆盖定时、重建及归档，撤回后不复活。项目沉淀规范由房间页与可见定时承载。 [完整约束](docs/design/maintenance-contracts.md#wiki-与技能维护)
 
 聊天图片复用附件视觉输入，助手轨迹与回复左对齐。聊天引用可见性、分页和固定提交读取见 [控制台设计](docs/design/console.md)。补全与发送共用项目机器范围和条目绑定规则。历史 Wiki 页面按授权的 Git 提交读取。
 

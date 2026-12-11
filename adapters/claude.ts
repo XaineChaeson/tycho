@@ -280,7 +280,9 @@ function parseModels(body: string): ModelInfo[] {
     if (!model || typeof id !== 'string' || id === '') return [];
     const name = typeof model.display_name === 'string' && model.display_name !== '' ? model.display_name : undefined;
     const efforts = effortsOf(model);
-    return [{ id, ...(name === undefined ? {} : { name }), ...(efforts === undefined ? {} : { efforts }) }];
+    const image = model.capabilities?.image_input?.supported;
+    return [{ id, ...(name === undefined ? {} : { name }), ...(efforts === undefined ? {} : { efforts }),
+      ...(typeof image === 'boolean' ? { multimodal: image } : {}) }];
   });
 }
 
@@ -667,6 +669,7 @@ function createClaudeResultReader(limits?: ResultLimits): ResultReader {
 }
 
 export const claudeAdapter: Adapter = {
+  upstreamNpmPackage: '@anthropic-ai/claude-code',
   // A long-lived token from `claude setup-token` is about a year (docs/design/native-login.md
   // §2, ruling L). The vendor gives no exact date, so this is what an estimate rests on.
   credentialLifetimeDays: 365,

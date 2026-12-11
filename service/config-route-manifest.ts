@@ -164,7 +164,7 @@ export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestE
   'POST /api/machines/:id/destroyed': { kind: 'dedicated_mcp', tools: ['confirm_machine_destroyed'] },
   'POST /api/machines/:id/retained': { kind: 'dedicated_mcp', tools: ['confirm_machine_retained'] },
   'POST /api/wiki/vaults/:id/pages': { kind: 'dedicated_mcp', tools: ['write_wiki'] },
-  'POST /api/projects/:id/leads': { kind: 'dedicated_mcp', tools: ['ensure_lead'] },
+  'POST /api/projects/:id/leads': { kind: 'exempt', reason: '主人显式新建分管' },
   'POST /api/projects/:id/files': { kind: 'dedicated_mcp', tools: ['write_project_file'] },
   'POST /api/projects/:id/triggers': { kind: 'dedicated_mcp', tools: ['create_trigger'] },
   'PUT /api/triggers/:id': { kind: 'dedicated_mcp', tools: ['update_trigger'] },

@@ -164,7 +164,7 @@ import { buildRunDiagnostics } from './run-diagnostics.ts';
 import { extractTaskFacts } from './run-facts.ts';
 import type { NormalizedEvent } from '../adapters/types.ts';
 import { readRunReport } from './reports.ts';
-import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkIso, watermarkMs } from './host-job-watermarks.ts';
+import { wikiJobStatus } from './host-job-watermarks.ts';
 import type { Weixin } from './weixin.ts';
 import type { ImGroupBindingInput, ImGroupBindingPatch, ImGroupBindingView } from '../shared/im.ts';
 import { GITHUB_FETCH_UPGRADE_REQUIRED, requiresGitHubHttpsFetch, strictGitHubRepo } from '../shared/github-remote.ts';
@@ -902,7 +902,7 @@ export function createHttp(options: HttpOptions) {
         sendJson(response, 200, { content: [{ type: 'text', text: late }], isError: true });
         return;
       }
-      const { messageId, messageIds, projectId, leadId, contextId, origin, eventConstraints, rootEventId, pauseEpoch, crossProject, redact } = admission;
+      const { messageId, messageIds, projectId, leadId, contextId, origin, eventConstraints, rootEventId, pauseEpoch, crossProject, redact, mountedTools } = admission;
       const toolCallId = ulid();
       const knownTool = tools.names.includes(name);
       ledger.startRouterCall({
@@ -926,7 +926,7 @@ export function createHttp(options: HttpOptions) {
           { actor: 'router', messageId, messageIds, toolCallId },
           {
             projectId,
-            leadId,
+            leadId, mountedTools,
             origin,
             ...(eventConstraints === undefined ? {} : { eventConstraints }),
             ...(rootEventId === undefined ? {} : { rootEventId }),
@@ -957,17 +957,7 @@ export function createHttp(options: HttpOptions) {
     const scope = session.scopeOfToken?.(token);
     const projectId = scope?.projectId ?? session.projectOfToken(token);
     if (projectId === undefined) throw new HttpError(401, '这个负责人进程已经不在了');
-    sendJson(response, 200, {
-      tools: tools.list({
-        projectId,
-        ...(scope?.leadId ? { leadId: scope.leadId } : {}),
-        ...(scope?.origin === undefined ? {} : { origin: scope.origin }),
-        ...(scope?.eventConstraints === undefined ? {} : { eventConstraints: scope.eventConstraints }),
-        ...(scope?.rootEventId === undefined ? {} : { rootEventId: scope.rootEventId }),
-        ...(scope?.pauseEpoch === undefined ? {} : { pauseEpoch: scope.pauseEpoch }),
-        ...(scope?.crossProject === undefined ? {} : { crossProject: scope.crossProject }),
-      }),
-    });
+    sendJson(response, 200, { tools: tools.list({ ...scope, projectId }) });
   }
 
   function requireDataDir(): string {
@@ -2023,7 +2013,8 @@ export function createHttp(options: HttpOptions) {
     for (const row of rows) {
       const match = explicitKey(row);
       if (match !== undefined) {
-        const key = personal.has(match) ? match : row.login_id;
+        const identity = ledger.loginState(row.login_id).identity;
+        const key = personal.has(match) || identity.quotaOwner || identity.organizationId ? match : row.login_id;
         registerRow(key, row, true);
       } else if (!isScoped(row) || row.identityMixed) {
         registerRow(row.login_id, row, false);
@@ -2364,7 +2355,7 @@ export function createHttp(options: HttpOptions) {
           route: quotaRouteOf(login, ledger.loginState(login.id)),
         };
       }),
-    ], now).filter((group) => group.length > 1).map((group) => group.map((row) => row.login_id));
+    ], now).map((group) => group.map((row) => row.login_id));
     // Decoupled from `machineView()`: logical-account resolution only needs machine lifecycle,
     // connection status, and configured machine-login status — zero per-machine `run` scans.
     const machineLoginsByMachine = new Map<string, Login[]>();
@@ -2423,7 +2414,7 @@ export function createHttp(options: HttpOptions) {
     logical_accounts: logicalAccounts,
     login_aliases: loginAliases,
     login_telemetry: loginTelemetry,
-    login_groups: loginGroups,
+    login_groups: loginGroups.filter(group => group.length > 1),
     // Each tier's dispatch order as it stands now (roles-and-tiers.md): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
@@ -4439,7 +4430,7 @@ export function createHttp(options: HttpOptions) {
     sendJson(response, 200, {
       tools: tools.list({
         projectId: turnSession.projectId,
-        leadId: turnSession.leadId,
+        leadId: turnSession.leadId, mountedTools: turnSession.mountedTools,
         origin: batch.origin,
         eventConstraints: batch.eventConstraints,
         rootEventId: batch.rootEventId,
@@ -4505,7 +4496,7 @@ export function createHttp(options: HttpOptions) {
         {
           projectId,
           leadId,
-          origin: batch.origin,
+          origin: batch.origin, mountedTools: stillValid.mountedTools,
           eventConstraints: batch.eventConstraints,
           rootEventId: batch.rootEventId,
           ...(pauseEpoch ? { pauseEpoch } : {}),
@@ -5368,20 +5359,10 @@ export function createHttp(options: HttpOptions) {
   const wikiPage = async ({ response }: Asked) => {
     await ledger.wiki.ensureDefaultVault();
     const vaults = ledger.wiki.listVaults();
-    const patrolLastRunAt = lastPatrolRunAt(vaults, ledger.jobWatermark(PATROL_WATERMARK_KEY));
     sendJson(response, 200, {
       vaults,
       projects: ledger.listProjects().map(({ id, name }) => ({ id, name })),
-      patrol: {
-        interval_ms: options.settings.get('wiki.patrolIntervalMs'),
-        sync_remote: options.settings.get('wiki.patrolSyncRemote'),
-        last_run_at: watermarkIso(patrolLastRunAt),
-      },
-      consolidation: {
-        interval_ms: options.settings.get('wiki.consolidationIntervalMs'),
-        batch_limit: options.settings.get('wiki.consolidationBatchLimit'),
-        last_run_at: watermarkIso(watermarkMs(ledger.jobWatermark(NIGHTLY_CONSOLIDATION_WATERMARK_KEY))),
-      },
+      ...wikiJobStatus(vaults, ledger, options.settings),
     });
   };
   const wikiVaultPatch = (actor: string) => async ({ request, response, params: [id] }: Asked) => {
@@ -5972,12 +5953,12 @@ export function createHttp(options: HttpOptions) {
         const body = await readJson(request);
         const executor = typeof body.executor === 'string' ? body.executor.trim() : '';
         if (!executor) throw new InputError('请指定要更新的执行器');
-        const machineIds = Array.isArray(body.machine_ids)
-          ? body.machine_ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-          : undefined;
+        if (body.machine_ids !== undefined && (!Array.isArray(body.machine_ids) ||
+          !body.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
         const queued = options.executorUpdates.triggerUpdate({
           executor,
-          ...(machineIds && machineIds.length > 0 ? { machineIds } : {}),
+          machineIds: body.machine_ids as string[] | undefined,
+          outdatedOnly: body.outdated_only === true,
           trigger: 'manual',
         });
         sendJson(response, 200, { queued, status: options.executorUpdates.status() });

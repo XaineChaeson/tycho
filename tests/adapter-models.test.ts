@@ -190,3 +190,13 @@ test('gemini parses agy models TSV recording and dynamic --help efforts, ignorin
   assert.deepEqual(query.parse(''), []);
   assert.deepEqual(query.parse('\n  \n\tmissing-id\n'), []);
 });
+
+test('image input comes from the model response, including false and unreported', () => {
+  const claude = query(claudeAdapter, { token: 'fake' });
+  assert.ok(claude.kind === 'http');
+  assert.equal(claude.parse(read(join(CLAUDE, 'models.json')))[0]!.multimodal, true);
+  const codex = query(codexAdapter, {});
+  assert.ok(codex.kind === 'command');
+  const rows = [{ slug: 'image', input_modalities: ['image', 'text'] }, { slug: 'text', input_modalities: ['text'] }, { slug: 'unknown' }];
+  assert.deepEqual(codex.parse(JSON.stringify({ models: rows })).map(m => m.multimodal), [true, false, undefined]);
+});

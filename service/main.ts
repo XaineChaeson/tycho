@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
-import { compareVersions, versionOf } from '../adapters/version.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
@@ -101,6 +100,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere } from './executor-status.ts';
+import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
@@ -395,12 +395,14 @@ export async function startService(options: ServiceOptions) {
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
     let github: GitHubService | undefined;
+    let localRouteModels: LedgerOptions['localRouteModels'];
     let healthyHistoryFallback: LedgerOptions['healthyHistoryFallback'];
     let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
     let computeLiveMachineFacts: LedgerOptions['computeLiveMachineFacts'];
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: LedgerOptions['onOAuthLeaseAuthFailure'];
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
+      localRouteModels: (login, tier) => localRouteModels?.(login, tier) ?? [],
       healthyHistoryFallback: (...args) => healthyHistoryFallback?.(...args) ?? false,
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       computeLiveMachineFacts: (machineId) => computeLiveMachineFacts?.(machineId) ?? null,
@@ -645,13 +647,10 @@ export async function startService(options: ServiceOptions) {
     };
     // What a machine last said of one of its executors (nodes.md §1.2): where new work may go,
     // is judged against the executor’s installation and credential status.
-    const reported = (machineId: string, executor: string): ReportedStatus | null => {
-      const report = (options.reportedExecutors ?? nodes.reportedExecutors)(machineId);
-      const status = report?.executors.find((each) => each.executor === executor);
-      return report && status ? { ...status, asked_at: report.at } : null;
-    };
+    const reported = machineReporter(options.reportedExecutors ?? nodes.reportedExecutors);
     // One wait for a machine to answer a question: a connection test, and what an
     // executor reports about itself.
+    localRouteModels = (login, tier) => localRouteCatalog(login, tier ?? 'standard', machines.list(), nodes.connected, reported, adapters);
     const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
     const reviewFiles = (run: RunRow) => {
       if (run.state !== 'launching') return [];
@@ -994,47 +993,8 @@ export async function startService(options: ServiceOptions) {
     // taught the service. Never dispatch: a query that cannot be made holds nothing up. For
     // executors whose model catalog is queried locally by CLI (e.g. Codex), centralized accounts
     // sync from the freshest catalog reported by an online machine (preferring newer CLI versions).
-    const machineModels = (executor: string) => {
-      let best: {
-        connected: boolean;
-        semver: string | undefined;
-        atMs: number;
-        at: string;
-        models: NonNullable<ReportedStatus['models']>['list'];
-      } | null = null;
-      for (const machine of machines.list()) {
-        const report = (options.reportedExecutors ?? nodes.reportedExecutors)(machine.id);
-        const status = report?.executors.find((each) => each.executor === executor);
-        if (!report || !status?.installed || !status.models || status.models.list.length === 0) continue;
-        const candidate = {
-          connected: nodes.connected(machine.id),
-          semver: status.version ? versionOf(status.version) : undefined,
-          atMs: Number.isFinite(Date.parse(report.at)) ? Date.parse(report.at) : 0,
-          at: report.at,
-          models: status.models.list,
-        };
-        if (best === null) {
-          best = candidate;
-          continue;
-        }
-        if (candidate.connected !== best.connected) {
-          if (candidate.connected) best = candidate;
-          continue;
-        }
-        if (candidate.semver && best.semver) {
-          const cmp = compareVersions(candidate.semver, best.semver);
-          if (cmp !== 0) {
-            if (cmp > 0) best = candidate;
-            continue;
-          }
-        } else if (candidate.semver && !best.semver) {
-          best = candidate;
-          continue;
-        }
-        if (candidate.atMs > best.atMs) best = candidate;
-      }
-      return best === null ? null : { models: best.models, at: best.at };
-    };
+    const machineModels = (executor: string, loginId?: string) => accountMachineCatalog(executor, loginId ? ledger.loginState(loginId).identity : undefined,
+      machines.list(), options.reportedExecutors ?? nodes.reportedExecutors, nodes.connected);
     const models = createModels({
       ledger,
       logins: () => logins.accounts(),
@@ -1426,7 +1386,7 @@ export async function startService(options: ServiceOptions) {
       stopGraceMs: () => settings.get('router.stopGraceMs'),
       toolNames: tools.names,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
-      toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
+      toolDefinitions: (projectId, leadId, scope) => tools.list({ ...scope, projectId, leadId }),
       // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
       // prefixes read, and the directory skills it may name in a Task. The prefixes order the
       // reading; the vault's grant decides it.
@@ -1493,7 +1453,7 @@ export async function startService(options: ServiceOptions) {
         const machine = machines.get(machineId);
         return machine !== undefined && connect(machine).connected();
       },
-      refusedProtocol: (machineId) => nodes.refusesProtocol(machineId),
+      protocolRefusal: (machineId) => nodes.protocolRefusal(machineId),
       lostGraceMs,
       frontLead: () => settings.get('dispatch.frontLead'),
       usageWarnAt: () => settings.get('quota.warnPercent') / 100,
@@ -2273,7 +2233,7 @@ export async function startService(options: ServiceOptions) {
       ledger.consolidation.kickPreArchive();
     }
     const stopWikiConsolidation = startGitSyncTimer('领域 Wiki 定期整理', () => {
-      if (stopping() || recovering || ledger.dispatchConditions().degraded) return false;
+      if (stopping() || recovering || ledger.dispatchConditions().degraded || !settings.get('wiki.consolidationEnabled')) return false;
       if (watermarkDue(nightlyRunAt(), nightlyInterval(), nowMs())) return true;
       return ledger.consolidation.listPendingPreArchiveIntents(1).length > 0;
     }, async () => {

@@ -201,7 +201,6 @@ test('the list is the orchestration tools and nothing that controls the service'
       'continue_task',
       'create_task',
       'create_trigger',
-      'ensure_lead',
       'get_dispatch_policy',
       'get_project',
       'get_run_log',
@@ -534,10 +533,10 @@ test('list_logins says what each login runs with, of both kinds, whether a machi
   const ownId = f.ledger.getMachineLogin('h1', 'claude')!.id;
   f.ledger.setProjectLogins(projectId, ['t1', 't2', ownId], USER);
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
-    { id: 't1', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
-    { id: 't2', kind: 'account', executor: 'claude', tiers: ['light', 'standard'], order: { light: 2, standard: 2 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
+    { id: 't1', kind: 'account', executor: 'claude', can_route: true, default_model: '/tiers/execute.json', tiers: ['light', 'standard'], order: { light: 1, standard: 1 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
+    { id: 't2', kind: 'account', executor: 'claude', can_route: true, default_model: '/tiers/execute.json', tiers: ['light', 'standard'], order: { light: 2, standard: 2 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
     // The fixture's own: h1's Claude Code, which h1 has not reported on yet.
-    { id: 'h1/claude', kind: 'machine', executor: 'claude', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], order: { light: 3, standard: 3 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
+    { id: 'h1/claude', kind: 'machine', executor: 'claude', can_route: true, default_model: '/tiers/execute.json', machine: 'h1', signed_in: null, tiers: ['light', 'standard'], order: { light: 3, standard: 3 }, active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用' },
   ]);
   reports['h1/claude'] = { executor: 'claude', installed: true, version: 'v', logged_in: false };
   assert.equal((JSON.parse((await call('list_logins')).text) as { signed_in?: boolean | null }[])[2]!.signed_in, false);
@@ -561,12 +560,12 @@ test('list_logins reports when a light task will use standard content', async (t
   // Both orders name the accounts in the order they were added: t1, t2, t3.
   assert.deepEqual(JSON.parse((await call('list_logins')).text), [
     {
-      id: 't2', kind: 'account', executor: 'claude',
+      id: 't2', kind: 'account', executor: 'claude', can_route: true, default_model: '/tiers/execute.json',
       tiers: ['light', 'standard'], tier_from: { light: 'standard' }, order: { light: 2, standard: 2 },
       active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用',
     },
     {
-      id: 't3', kind: 'account', executor: 'claude',
+      id: 't3', kind: 'account', executor: 'claude', can_route: true, default_model: '/tiers/execute.json',
       tiers: ['light', 'standard'], order: { light: 3, standard: 3 },
       active_runs: 0, active_runs_global: 0, active_runs_project: 0, max_runs: null, status: '可用',
     },
@@ -631,7 +630,9 @@ test('the Router prompt keeps core authority and untrusted-data boundaries conci
 });
 
 test('invite_machine tool documents ephemeral machine join materials and host URL env vars', (t) => {
-  const { tools, here } = setup(t);
+  const { f, tools, here } = setup(t);
+  assert.ok(!tools.namesFor(here).includes('invite_machine'));
+  f.ledger.setProjectSpawnMachines(here.projectId, true, USER);
   const invite = tools.list(here).find((tool) => tool.name === 'invite_machine')!;
   assert.match(invite.description, /临时机器接入名额/);
   assert.match(invite.description, /TYCHO_JOIN_MATERIALS/);
@@ -873,7 +874,8 @@ test('the Router prompt keeps project-scoped orchestration and omits deprecated 
 // --- what one project's Router can reach (docs/design/project-sessions.md §4) ---
 
 test('a Task or Run of another project reads as one that is not there, to every tool that takes one', async (t) => {
-  const { f, call, newTask } = setup(t);
+  const { f, call, newTask, here } = setup(t);
+  f.ledger.setProjectSpawnMachines(here.projectId, true, USER);
   const mine = await newTask();
   const other = f.ledger.createProject({ name: '别的项目', logins: ['t1'] }, USER);
   const theirs = f.ledger.createTask({ projectId: other, title: '别人的', goal: '目标', acceptance: '验收' }, USER);

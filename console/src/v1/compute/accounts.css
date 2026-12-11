@@ -529,3 +529,56 @@
     min-height: var(--hit-sm, 40px);
   }
 }
+
+.fleet-matrix th, .fleet-matrix td {
+  min-inline-size: 7rem;
+  padding: .65rem .75rem;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--border-subtle);
+}
+.fleet-matrix thead { background: var(--surface-subtle); }
+.fleet-matrix th:first-child { max-inline-size: 15rem; }
+.fleet-matrix tr:last-child td, .fleet-matrix tbody tr:last-child th { border-block-end: 0; }
+
+@media (pointer: coarse) {
+  [data-slot="v1-compute-page"] :is(button, a[href], select, summary),
+  [data-slot="v1-compute-page"] .compute-position label {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule) {
+    display: inline-flex;
+    align-items: center;
+  }
+  .fleet-matrix th:first-child { position: sticky; inset-inline-start: 0; background: var(--surface-primary); }
+}
+
+@media (max-width: 40rem) {
+  [data-slot="sheet"]:has([data-account-inspector]) {
+    inline-size: 100%;
+    max-inline-size: 100dvi;
+    animation: none;
+  }
+}
+@media (pointer: coarse) {
+  [data-slot="sheet"]:has([data-account-inspector]) :is(button, select, summary, .compute-position label) {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+  [data-slot="sheet"]:has([data-account-inspector]) .compute-position span,
+  [data-slot="v1-compute-page"] .compute-position span {
+    display: grid;
+    min-block-size: 40px;
+    place-items: center;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-slot="v1-compute-page"] label:has(input[type="checkbox"]) {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+    cursor: pointer;
+    padding-inline: .25rem;
+  }
+}

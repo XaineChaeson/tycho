@@ -238,7 +238,7 @@ export function AgentRuntimeSection({
             <ArrowUpRight className="size-3.5 text-[var(--fg-tertiary)]" aria-hidden="true" />
           </Link>
           <Link
-            to="/compute?tab=slots"
+            to="/compute?edit=slots"
             className="inline-flex min-h-[40px] items-center gap-1 rounded-[var(--radius-v1-sm)] px-2 text-xs font-medium text-[var(--accent)] no-underline hover:underline sm:min-h-7 pointer-coarse:min-h-[40px]"
           >
             <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>

@@ -361,5 +361,5 @@ export async function consoleApp(
     fetch(`${url}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
   return { f, url, port, http, stream, state, auth, settings, accounts, machines, inbounds, cookie, browser, origin, newLink, exchange, signIn, get, post, send,
-    emitRun, runListeners, runner, accept };
+    emitRun, runListeners, runner, accept, tools };
 }

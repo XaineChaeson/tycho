@@ -14,7 +14,7 @@ import { ComputePoolsTab } from './pools-tab.tsx';
 import { ComputeSlotsTab } from './slots-tab.tsx';
 
 const UsageTab = lazy(() => import('./usage-tab'));
-export type ComputeTabId = 'accounts' | 'slots' | 'machines' | 'pools' | 'usage';
+export type ComputeTabId = 'accounts' | 'machines' | 'pools' | 'usage';
 
 export default function V1ComputePage() {
   const { t } = useI18n();
@@ -33,7 +33,7 @@ export default function V1ComputePage() {
     ? 'pools'
     : params.has('machine') || rawTab === 'machines'
       ? 'machines'
-      : rawTab === 'slots' || rawTab === 'usage'
+      : rawTab === 'usage'
         ? rawTab
         : 'accounts';
 
@@ -46,7 +46,6 @@ export default function V1ComputePage() {
 
   const tabs: readonly { id: ComputeTabId; label: string }[] = [
     { id: 'accounts', label: t('v1b3.compute.tabAccounts') },
-    { id: 'slots', label: t('v1b3.compute.tabSlots') },
     { id: 'machines', label: t('v1b3.compute.tabMachines') },
     { id: 'pools', label: t('v1b3.compute.tabPools') },
     { id: 'usage', label: t('v1b3.compute.tabUsage') },
@@ -54,7 +53,6 @@ export default function V1ComputePage() {
 
   const shortKeys: Record<ComputeTabId, 'compute.workspace.accountTab' | 'compute.workspace.slotTab' | 'compute.workspace.machineTab' | 'compute.workspace.poolTab' | 'compute.workspace.usageTab'> = {
     accounts: 'compute.workspace.accountTab',
-    slots: 'compute.workspace.slotTab',
     machines: 'compute.workspace.machineTab',
     pools: 'compute.workspace.poolTab',
     usage: 'compute.workspace.usageTab',
@@ -113,9 +111,9 @@ export default function V1ComputePage() {
       </header>
 
       {activeTab === 'accounts' ? (
-        <ComputeAccountsTab accountsPage={accountsPage} />
-      ) : activeTab === 'slots' ? (
-        <ComputeSlotsTab accountsPage={accountsPage} />
+        rawTab === 'slots' || params.get('edit') === 'slots'
+          ? <ComputeSlotsTab accountsPage={accountsPage} />
+          : <ComputeAccountsTab accountsPage={accountsPage} />
       ) : activeTab === 'machines' ? (
         <ComputeMachinesTab accounts={accounts} />
       ) : activeTab === 'pools' ? (

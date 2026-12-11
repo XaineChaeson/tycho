@@ -24,7 +24,7 @@
 
 1. **账本权威永远唯一在 Host**：身份、对话、任务、决策和配置在归属服务的 `ledger.db` 维护单一事实源；知识正文由 Host 的 Git Wiki 维护。机器节点不持有分账本。
 2. **弹性深度（0~N 个常驻「分管负责人」），严格封顶 2 级**：项目内可按需声明 `0~N` 个分管负责人。配 0 个时 100% 退化为现行 1 级架构（对 `Home` 等轻量项目零侵入、零开销）；配 N 个时自然展开为 `项目负责人 → 分管负责人 → 叶子 Worker`，协议层硬禁止分管再派子分管。
-3. **演进式涌现 + 完整生命周期**：逻辑身份（`project_lead`）与运行上下文（`router_context`）解耦。新项目以 0 分管起步，由项目负责人在演进中**自发涌现**（低风险常规分管可自主成立并进决策看板报备，可一键撤回归并；扩权或超软上限则升级 `blocking` 拍板），同时支持主人随时显式指定，并具备 `active ↔ dormant → retired` 完整闭环（默认 **14 天**无活动自动休眠）；运行上下文空闲即退出、0 进程 0 Token。
+3. **主人按需创建分管**。分管身份和原生会话分别管理。主人在项目页建立分管，默认 14 天无活动后自动休眠。
 4. **控制面权威与运行时放置（Placement）解耦**：每个分管负责人可独立配置运行位置 `host`（默认，24/7 在线）或 `machine`（指定内网机器或机器池，经现有 `tycho node` 反向 HTTPS 通道运行、零入站端口），并配置离线策略（`queue` / `fallback_host`）。修改代码或机器由分管派发 Worker 线程。
 5. **分管负责人拥有领域自治权，且严禁点对点网状互调**：分管负责人可自主调用 3 档 `ask_user`（`advisory` / `default_timeout` / `blocking`）与 `answer_approval`，结论统一汇入 Master-Detail 决策看板供主人复核或随时改选；跨方向协作统一经项目负责人中心化协调，压制去中心化协作的错误放大。
 6. **全域参数配置化但不侵入客户端 UI**：所有业务行为与策略参数统一收归 [settings.ts](../../service/settings.ts) 单一事实源（消除代码散落魔数），并引入 `standard / advanced / internal` 三级可见性——底层工程与策略调优参数标记为 `internal`，仅经 CLI/部署配置覆写，绝不把复杂参数倾倒进控制台设置页。
@@ -138,18 +138,9 @@ stateDiagram-v2
     retired --> [*]: "只读归档（历史消息/任务永久可查）"
 ```
 
-### 4.1 演进式自发涌现与防泛滥护栏
+### 4.1 主人创建分管
 
-分管负责人**不要求主人事前手动配置**，而是通过三条路径自然形成，并受结构性护栏约束：
-
-1. **演进中自发涌现（主力，零事前负担）**：
-   - 新项目默认以 **0 个分管负责人** 起步；当项目负责人在真实工作演进中识别出持续出现的异构条线（例如同一方向连续派生多轮任务、接入独立 Webhook、或需长期绑定某套内网环境上下文），可调用 `ensure_lead`：
-     - **常规可逆分管（`advisory` 自主成立）**：当项目 `active` 分管数低于软上限（内部配置 `lead.softMaxActive`，默认 `5`）时，服务端直接原子落账创建并立刻投入使用，同时生成一条 `mode = 'advisory'` 记录进入 **Master-Detail 决策看板**——完全不阻塞推进；主人事后可一键「确认无误」，若觉得拆细了可一键「撤回并归并回项目负责人」。
-     - **超限分管（主人拍板）**：当前 `active` 分管数已达 `lead.softMaxActive` 软上限仍要新增，服务端结构性拦截并自动转为 `mode = 'blocking'` 决策卡，须主人拍板后才生效。
-2. **主人随时一句话 / 设置页直接定型**：
-   - 主人在对话中明确指定（如“分出告警值守、门户开发、集群研究三个分管”）时，项目负责人按主人最新明确指令直接创建，不再二次弹窗；控制台项目设置页亦支持随时手动增删改。
-3. **强制查重与复用休眠分管（防重复派生）**：
-   - `ensure_lead` 在创建前必须先核对现有 `active` 与 `dormant` 分管清单；若已有同方向 `dormant` 分管，直接原地唤醒复用而非新建第二个。一次性单点任务直接 1 级派叶子 Worker，不得为此建常驻分管。
+项目从零分管起步。主人在控制台显式创建分管并设置职责与运行位置。项目有活跃分管时，项目负责人的下一轮可查询、路由、更新或提议退役分管。历史分管和决策仍可查看。
 
 ### 4.2 活跃与自动休眠（`active ↔ dormant`）
 
@@ -244,7 +235,7 @@ sequenceDiagram
 | 能力域 | 项目负责人（总控） | 分管负责人 | 结构性约束 |
 | :--- | :---: | :---: | :--- |
 | 查看/分诊分管 (`list_leads`, `route_to_lead`) | ✅ | ❌ | **物理锁死 2 级上限**，分管无法创建或路由下级分管 |
-| 成立/唤醒/提议退役分管 (`ensure_lead`, `propose_lead_retire`) | ✅（常规自主成立报备；扩权/超软上限须拍板；退役须拍板） | ❌ | 防泛滥软上限 + 优先唤醒休眠分管 + 决策看板一键撤回归并 |
+| 创建与退役分管 | 主人在项目页创建；总控可用 `propose_lead_retire` 提议退役 | ❌ | 退役需拍板 |
 | 派发与管理叶子任务 (`create_task` / `continue_task` / `conclude_thread` 等) | ✅（本项目全范围） | ✅（仅限自身 `lead_id` 名下） | 写操作自动打 `lead_id`，不可越界改其他分管任务 |
 | 独立决策自治 (`ask_user` 三档 + `answer_approval`) | ✅ | ✅（本方向 Worker 提问） | 统一进决策看板；审阅二次打回升级仍硬锁仅限主人 |
 | 项目动作授权 (`accept` / `integrate` / `release`) | 按项目 `grants` | 与项目 `grants` 取交集（`effectiveAgentGrants`），`internal` 回合再与冻结事件约束取交集 | 分管级只能收窄不能越过项目授权，例如 `告警值守` 可关闭 `release` |
@@ -293,7 +284,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | [ledger.ts](../../service/ledger.ts#L312) | `WARM_THREAD_TTL_MS = 36h` | `thread.warmTtlHours` (默认 `36`) | `advanced` |
 | [ledger.ts](../../service/ledger.ts#L783-L785) | `DEFAULT_AUTO_PROCEED_MINUTES = 30` (`min 5, max 720`) | `decision.defaultTimeoutMinutes` (默认 `30`) | `advanced` |
-| 新增（分管生命周期） | 默认休眠天数 `14d` / 活跃软上限 `5` | `lead.dormantAfterDays` (默认 `14`) / `lead.softMaxActive` (默认 `5`) | `advanced` / `internal` |
+| 新增（分管生命周期） | 默认休眠天数 `14d` | `lead.dormantAfterDays` (默认 `14`) | `advanced` / `internal` |
 | 新增（上下文瘦身） | 回执/分管摘要截断上限 | `context.receiptSummaryMaxChars` / `context.leadSummaryMaxChars` | `internal` |
 | [router-material.ts](../../service/router-material.ts#L17-L95) | `OPEN_REQUESTS_PAGE = 50`, `POINTER_ROOM = 1200`, `recentResumable = 8` | `router.openRequestsPage`, `router.materialRecentResumableLimit` | `internal` |
 | [messages.ts](../../service/messages.ts#L238) | `INTERNAL_PER_TURN_MAX = 10` | `router.internalEventsPerTurnMax` | `internal` |
@@ -343,7 +334,7 @@ sequenceDiagram
 ### Phase 1：账本 `v56` + Host 托管型「分管负责人」完整闭环（预计 1~2 个版本）
 - **交付**：
   1. 账本迁移 `v55 → v56`（`project_lead` 表 + 现有表 nullable `lead_id` 扩展与索引升级）；
-  2. 推广 `session-host.ts`、`router-material.ts`、`tools.ts` 至 `ScopeKey = (projectId, leadId)`，实现并行回合、硬锁 2 级工具作用域、`route_to_lead`、`ensure_lead`（常规 `advisory` 自主涌现 + 扩权/超限 `blocking` 拍板 + 看板一键撤回归并）、`propose_lead_retire`、分管自治决策与精确唤醒；
+  2. 推广 `session-host.ts`、`router-material.ts`、`tools.ts` 至 `ScopeKey = (projectId, leadId)`，实现并行回合、硬锁 2 级工具作用域、`route_to_lead`、`propose_lead_retire`、分管自治决策与精确唤醒；
   3. 落地 14 天自动休眠（`lead.dormantAfterDays`）与退役状态机；
   4. 触发器与入站 Webhook 支持确定性绑定 `lead_id`；
   5. 控制台项目页分管频道条、项目设置分管管理、决策看板分管归因。

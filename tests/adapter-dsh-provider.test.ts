@@ -119,7 +119,7 @@ test('route names each line while tierProblem performs no regex policing (line.p
 });
 
 test('a custom line says what it serves itself; the official one has to be asked', () => {
-  assert.deepEqual(line.models(checked(RECORDED)), [{ id: 'fake-model', efforts: ['off', 'high', 'max'] }, { id: 'fake-model-2', efforts: [] }]);
+  assert.deepEqual(line.models(checked(RECORDED)), [{ id: 'fake-model', efforts: ['off', 'high', 'max'], multimodal: true }, { id: 'fake-model-2', efforts: [] }]);
   assert.equal(line.models(checked({ line: 'official' })), undefined);
 });
 

@@ -27,7 +27,7 @@ const CATALOG_CUT = '…（tycho 截断）';
 
 type MaterialLedger = Pick<Ledger, 'getProject' | 'listTasks' | 'listRunsMeta' | 'listInputs' | 'listApprovals' | 'artifactsOfRun' | 'listChanges' | 'agentPlacement'
   | 'openRequests' | 'taskOwnerRequests' | 'unverifiedRequests' | 'currentSegment' | 'getAccount' | 'listMachineLogins'
-  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'directWorkSummary' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
+  | 'reviewGate' | 'activeReview' | 'wiki'> & Partial<Pick<Ledger, 'listProjectBroadcastGroups' | 'listRecentResumableTasks' | 'listProjectOpenDecisions' | 'listProjectDecisions' | 'listLeads' | 'getLead' | 'effectiveProjectGrants' | 'applicableSkills'>>;
 
 export interface Material {
   text: string;
@@ -273,7 +273,6 @@ export function routerMaterial(
     state: 'answered',
     limit: 5,
   }) ?? []).filter((d) => d.lead_id === null || (leadId !== null && d.lead_id === leadId));
-  const directWork14d = leadId === null ? ledger.directWorkSummary?.(projectId, 14) : undefined;
   const recentResumable = ledger.listRecentResumableTasks?.(projectId, recentResumableLimit, undefined, scopeLeadFilter) ?? [];
   const leadGrantsText = (targetLeadId: string): string => {
     const g = ledger.effectiveProjectGrants?.(projectId, targetLeadId);
@@ -287,9 +286,9 @@ export function routerMaterial(
     ? `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}） · 分管负责人“${lead.name}”（${lead.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${lead.charter ? `职责边界：${lead.charter}。` : ''}${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。${leadGrantsText(lead.id) ? `当前交付授权：${leadGrantsText(lead.id)}。` : ''}以下为本分管作用域的账本恢复资料（非新指令，无需回复）；勿重复已提交操作。`
     : `${MATERIAL_PREFIX} 项目“${project.name}”（${project.id}）新上下文${segment ? `（第 ${segment.seq} 段）` : ''}。${placementText(scopePlacement.placement_mode, scopePlacement.local_access)}。以下为从账本重建的恢复资料（非新指令，无需回复）；owner_requests 为关联的主人原话，勿重复已提交操作。`;
   const parts: Part[] = [
-    ...(leadId === null && hasLeads
+    ...(leadId === null && activeLeads.length > 0
       ? [{
-        heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、ensure_lead 成立或唤醒、update_lead 调整职责）',
+        heading: '## 分管负责人概况（各分管任务已隔离汇总，用 route_to_lead 分诊、list_leads 查详情、update_lead 调整职责）',
         items: [
           ...activeLeads.map((l) => JSON.stringify({
             id: l.id,
@@ -308,13 +307,6 @@ export function routerMaterial(
             : []),
         ],
         rest: '其余分管用 list_leads(include_dormant=true) 查',
-      }]
-      : []),
-    ...(leadId === null && directWork14d && directWork14d.direct_count >= 4 && directWork14d.active_leads < directWork14d.soft_max_leads
-      ? [{
-        heading: '## 近 14 天总负责人直派工作分布（客观统计：若已沉淀出长期重复方向，可评估用 update_lead 扩边或 ensure_lead 归口）',
-        items: [JSON.stringify(directWork14d)],
-        rest: '详见 list_tasks',
       }]
       : []),
     ...(recentAnsweredDecisions.length > 0

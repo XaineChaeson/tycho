@@ -13,6 +13,7 @@ export interface HeldLaunch {
   code_dir?: unknown;
   executor?: unknown;
   login_generation?: unknown;
+  catalog_digest?: unknown;
   privilege_domain?: unknown;
   execution_decision?: unknown;
   execution_origin?: unknown;

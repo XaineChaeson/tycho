@@ -5,7 +5,7 @@
 //   `waiting_timer` / `needs_verification`) beneath the blocked stage without overwriting the rail.
 // - Live ball ownership, real-time execution pulse, round/rework loop capsules, deliverable anchors,
 //   and compact overview micro-projections shared across Agent Work, Companion Rail, and Dispatch List.
-import { lostLine, taskLine, waitLine } from '@shared/labels.ts';
+import { lostLine, queuedWaitReason, taskLine } from '@shared/labels.ts';
 import { pullRequestReading } from '@shared/pull-request.ts';
 import {
   isTaskDelegatedReady,
@@ -301,7 +301,7 @@ export function deriveThreadLifecycle(
     // draft / queued
     activeStageId = 'queued';
     activeTone = 'running';
-    const waitReason = cleanReason(waitLine(task.waiting, nowMs));
+    const waitReason = task.state === 'queued' ? cleanReason(queuedWaitReason(task, nowMs)) : null;
     if (waitReason) {
       blocked = true;
       activeTone = 'waiting';
@@ -780,10 +780,11 @@ export function deriveTaskMicroProjection(task: Task, copy: WorkCopyFn): TaskMic
     };
   }
   if (task.state === 'queued' || task.state === 'draft') {
+    const reason = task.state === 'queued' ? cleanReason(queuedWaitReason(task)) : null;
     return {
       stage: copy('stage.queued'),
-      owner: copy('micro.queued'),
-      tone: task.waiting ? 'waiting' : 'ended',
+      owner: reason ?? copy('micro.queued'),
+      tone: reason ? 'waiting' : 'ended',
     };
   }
   if (task.state === 'waiting_timer') {

@@ -176,7 +176,9 @@ import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
-import { parseTaskPrefer, type PlacedBy, type TaskPrefer } from '../shared/tasks.ts';
+import { catalogVerifiedForRoute, storeModelCatalog } from './models.ts';
+import { type CatalogFor, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
+import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
   bindProjectFiles,
@@ -1038,6 +1040,7 @@ export interface LedgerOptions {
   // What each executor declares — here, whether it has a read-only way at all. The program's
   // own adapters unless a test stands in others.
   executors?: Executors;
+  localRouteModels?: CatalogFor;
   // The byte budgets one round's Wiki input is fitted to (docs/design/knowledge-and-skills.md
   // §4.1), read at each use. Absent means the defaults.
   // The logins a knowledge Task may run as; empty is every login (knowledge §3). Only which
@@ -1540,6 +1543,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     wiki,
     ...(options.clock ? { clock: options.clock } : {}),
     ...(options.consolidationDistill ? { distill: options.consolidationDistill } : {}),
+    enabled: () => tuned('wiki.consolidationEnabled'),
     batchLimit: () => tuned('wiki.consolidationBatchLimit'),
     ...(options.log ? { log: options.log } : {}),
     ...(options.consolidationTestHooks ? { testHooks: options.consolidationTestHooks } : {}),
@@ -1823,6 +1827,13 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   const executors = options.executors ?? ADAPTERS;
+  const routeCatalog: CatalogFor = (login, tier = 'standard') => {
+    const state = api.loginState(login.id);
+    const verified = catalogVerifiedForRoute(db, login, executors, state.models);
+    return projectLoginCatalog(login, executors, state.models_at && verified ? state.models : [], options.localRouteModels?.(login, tier) ?? []);
+  };
+  const routeLogins = (task: TaskRow, candidates: Login[]): Login[] =>
+    orderedRouteLogins(parseTaskPrefer(task.prefer_json)?.route, candidates, task.tier, executors, routeCatalog);
   // The model a round's tier asked for, read the way its executor writes a tier: what an
   // executor that does not name its model ran is that one, and recorded as the tier's word.
   function tierModelOf(snapshotJson: string): string | undefined {
@@ -1837,32 +1848,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   // first, and the retired Router list with its reason. `held` is the preference the Task
   // carries now, so that naming only one of the two keeps the other. Both fields left empty:
   // nothing to prefer, which is what clears it.
-  function preferOf(
-    prefer: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null | undefined,
-    held: TaskPrefer | null = null,
-  ): TaskPrefer | null {
-    if (prefer === undefined || prefer === null) return null;
-    const given = prefer.loginIds;
-    if (given !== undefined && !Array.isArray(given)) throw new InputError('优先名单里的登录编号不对');
-    const ids = given === undefined ? [...(held?.login_ids ?? [])] : [...new Set(given)];
-    for (const id of ids) {
-      if (typeof id !== 'string' || id === '') throw new InputError('优先名单里的登录编号不对');
-      if (!loginExists(id)) throw new InputError(`${loginName(id)} 不存在`);
-    }
-    const reason = prefer.reason === undefined
-      ? (given === undefined ? held?.reason ?? '' : '')
-      : (typeof prefer.reason === 'string' ? prefer.reason.trim() : '');
-    const executor = prefer.executor === undefined
-      ? held?.executor
-      : (typeof prefer.executor === 'string' && prefer.executor.trim() !== '' ? prefer.executor.trim() : undefined);
-    if (ids.length === 0 && executor === undefined) {
-      // Naming neither leaves nothing to prefer. A caller that sent an empty list asked for
-      // something; a bare clear of a preference that was never set is nothing to do.
-      if (given !== undefined || prefer.executor === undefined) throw new InputError('优先名单至少要有一个登录，或指定一个偏好执行器');
-      return null;
-    }
-    return { login_ids: ids, reason, ...(executor === undefined ? {} : { executor }) };
-  }
+  const preferOf = (prefer: Parameters<typeof taskPreference>[0], held: TaskPrefer | null = null) =>
+    taskPreference(prefer, held, loginExists, loginName);
 
   // The one way back from 待验收 to the queue: a note for the next round, as an input, and
   // the revision unmoved. Whoever sends a Task back — the owner, the Router, a review's
@@ -4342,6 +4329,17 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     describePoolProviders,
     listPoolLocalLogins: poolLocalLogins,
 
+    setContextCatalog(id: string, sessionRef: string, digest: string): void {
+      write(() => db.run(`UPDATE router_context SET launch_json = json_set(COALESCE(launch_json, '{}'), '$.catalog_digest', ?)
+        WHERE id = ? AND session_ref = ?`, digest, id, sessionRef));
+    },
+
+    hasInboundReplySource(projectId: string): boolean {
+      return db.get(`SELECT 1 FROM inbound_source s WHERE s.kind = 'tycho-v1'
+        AND s.enabled = 1 AND s.deleted_at IS NULL AND s.result_reply = 1
+        AND EXISTS (SELECT 1 FROM json_each(s.projects_json) p WHERE p.value = ?) LIMIT 1`, projectId) !== undefined;
+    },
+
     // Effective delivery grants for a project or a domain lead.
     // When `grants_override` is null, the lead inherits the project's default grants;
     // when customized by the owner in the Console, the override replaces it directly
@@ -4353,88 +4351,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       const lead = leads.findLead(leadId);
       if (!lead || lead.project_id !== projectId || lead.grants_override === null) return base;
       return [...lead.grants_override];
-    },
-
-    // Emergent domain-lead formation with anti-sprawl guardrail (docs/design/domain-leads.md §4.1):
-    // 1. Deduplicates against active + dormant leads (wakes dormant in place).
-    // 2. Routine lead under `lead.softMaxActive` auto-creates + posts an `advisory` card
-    //    on the Decision Board with one-click revoke-and-merge.
-    // 3. Exceeding `lead.softMaxActive` escalates to a `blocking` owner approval card
-    //    (unless `ownerExplicit: true`). The lead's `local_access` is whatever the caller named,
-    //    defaulting to `readonly`; the owner's own controller grant is escalated to L2 by the
-    //    config registry (`agent.placement.set`), never handed out here.
-    ensureLead(
-      projectId: string,
-      input: CreateLeadInput & { ownerExplicit?: boolean; reason?: string },
-      ctx: Ctx,
-    ):
-      | { outcome: 'existing'; lead: ProjectLeadView }
-      | { outcome: 'reactivated'; lead: ProjectLeadView }
-      | { outcome: 'created'; lead: ProjectLeadView; advisory_approval_id: string | null }
-      | { outcome: 'pending_approval'; approval_id: string; reason: string } {
-      return write(() => {
-        messages.getProject(projectId);
-        const safeInput: CreateLeadInput = { ...input };
-        const existing = leads.findLeadByName(projectId, input.name);
-        if (existing) {
-          if (existing.state === 'dormant') {
-            const woke = leads.activateLead(existing.id, ctx);
-            if (input.charter && input.charter.trim() !== '' && input.charter.trim() !== woke.charter) {
-              return { outcome: 'reactivated' as const, lead: leads.updateLead(woke.id, { charter: input.charter }, ctx) };
-            }
-            return { outcome: 'reactivated' as const, lead: woke };
-          }
-          return { outcome: 'existing' as const, lead: existing };
-        }
-        const activeCount = leads.countActiveLeads(projectId);
-        const softMax = tuned('lead.softMaxActive');
-        const exceedsCap = activeCount >= softMax;
-        if (!input.ownerExplicit && exceedsCap) {
-          const reason = `当前项目活跃分管负责人已达软上限（${activeCount}/${softMax}），新增分管需主人拍板`;
-          const { ownerExplicit: _oe, reason: _r, ...spec } = safeInput as CreateLeadInput & { ownerExplicit?: boolean; reason?: string };
-          const decision = api.openProjectDecision(
-            projectId,
-            {
-              title: `新建分管负责人：${spec.name}`,
-              mode: 'blocking',
-              questions: [{
-                question: `项目负责人提议新建分管负责人「${spec.name}」`
-                  + `${spec.charter ? `（职责：${spec.charter}）` : ''}。`
-                  + `触发拍板原因：${reason}${input.reason ? `；业务理由：${input.reason}` : ''}。是否同意新建？`,
-                options: ['同意新建该分管负责人', '暂不拆分，保留由项目总负责人处理'],
-                recommend: 0,
-              }],
-              action: { kind: 'create_lead', spec },
-            },
-            ctx,
-          );
-          return { outcome: 'pending_approval' as const, approval_id: decision.id, reason };
-        }
-        const lead = leads.createLead(projectId, safeInput, ctx);
-        let advisoryApprovalId: string | null = null;
-        if (!input.ownerExplicit) {
-          const decision = api.openProjectDecision(
-            projectId,
-            {
-              title: `已自主成立分管负责人：${lead.name}`,
-              mode: 'advisory',
-              leadId: lead.id,
-              questions: [{
-                question: `项目负责人在演进中识别出独立条线，已自主成立分管负责人「${lead.name}」`
-                  + `${lead.charter ? `（职责：${lead.charter}）` : ''}`
-                  + `${input.reason ? `。依据：${input.reason}` : ''}。如觉得拆得过细，可一键撤回并归并回项目总负责人。`,
-                options: ['保留该分管负责人', '撤回并归并回项目总负责人'],
-                recommend: 0,
-              }],
-              defaultAnswers: ['保留该分管负责人'],
-              action: { kind: 'emergent_lead_created', lead_id: lead.id, lead_name: lead.name },
-            },
-            ctx,
-          );
-          advisoryApprovalId = decision.id;
-        }
-        return { outcome: 'created' as const, lead, advisory_approval_id: advisoryApprovalId };
-      });
     },
 
     // In-place Domain Lead metadata update by the Project Router lives in `service/leads.ts`
@@ -4875,50 +4791,6 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    directWorkSummary(projectId: string, days = 14): {
-      window_days: number;
-      direct_count: number;
-      active_leads: number;
-      soft_max_leads: number;
-      by_source: { source: string; count: number }[];
-      recent_titles: string[];
-    } {
-      const cutoff = new Date(Date.now() - Math.max(1, days) * 86_400_000).toISOString();
-      const rows = db.all<{ title: string; source_json: string | null }>(
-        `SELECT title, source_json FROM task
-         WHERE project_id = ? AND lead_id IS NULL AND review_of_json IS NULL
-           AND state != 'abandoned' AND created_at >= ?
-         ORDER BY created_at DESC, rowid DESC`,
-        projectId,
-        cutoff,
-      );
-      const sourceCounts = new Map<string, number>();
-      for (const row of rows) {
-        let label = '无代码源';
-        if (row.source_json) {
-          try {
-            const parsed = JSON.parse(row.source_json) as { kind?: string; url?: string; path?: string; id?: string };
-            label = parsed.url || parsed.path || parsed.id || parsed.kind || label;
-          } catch {
-            // Keep default label.
-          }
-        }
-        sourceCounts.set(label, (sourceCounts.get(label) ?? 0) + 1);
-      }
-      const bySource = [...sourceCounts.entries()]
-        .map(([source, count]) => ({ source, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 6);
-      return {
-        window_days: days,
-        direct_count: rows.length,
-        active_leads: leads.countActiveLeads(projectId),
-        soft_max_leads: tuned('lead.softMaxActive'),
-        by_source: bySource,
-        recent_titles: rows.slice(0, 6).map((r) => r.title),
-      };
-    },
-
     reportLeadToProjectRouter(
       projectId: string,
       leadId: string,
@@ -5240,6 +5112,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         reviewFocus?: string | null;
         ownerAcceptRequired?: boolean;
         // The executor its next rounds try first, and the retired Router login list with why.
+        route?: TaskRouteEntry[];
         prefer?: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null;
         priority?: number;
         // For a review: the Task under review, the round and revision the service took its
@@ -5341,7 +5214,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         const ownerTier = placementIntents.findLast(each => each.tier !== undefined)?.tier;
         const ownerExecutor = placementIntents.findLast(each => each.prefer_executor !== undefined)?.prefer_executor;
         const tier = ownerTier ?? fields.tier ?? binding?.tier ?? 'standard';
-        const prefer = preferOf(ownerExecutor === undefined ? fields.prefer : { ...fields.prefer, executor: ownerExecutor });
+        const basePrefer = preferOf(ownerExecutor === undefined ? fields.prefer : { ...fields.prefer, executor: ownerExecutor });
+        const prefer = withTaskRoute(basePrefer, fields.route, fields.loginId, tier, currentLogin,
+          id => requireLoginAllowed({ project_id: fields.projectId, pool_id: fields.poolId }, id), executors, routeCatalog);
         const id = ulid();
         const origin = originOf(ctx, parentTask ? parentTask.trigger_fire_id : null);
         db.run(
@@ -7195,7 +7070,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
             ...(reason && reason.trim() !== '' ? { reason: reason.trim().slice(0, 200) } : {}),
             archived_at: archivedAt,
           });
-          if (task.project_id !== null) {
+          if (task.project_id !== null && tuned('wiki.consolidationEnabled')) {
             // Persist archive consolidation intent inside the archive transaction; all Git writes
             // happen strictly asynchronously outside SQLite locks via `consolidation.kickPreArchive()`.
             registerPreArchiveIntent(db, {
@@ -7272,8 +7147,11 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         if (fields.expectedRevision !== task.revision) throw new InputError('快照按修订 ' + fields.expectedRevision + ' 准备，任务已是修订 ' + task.revision);
         const loginId = fields.login.id;
-        const held = currentConfig(loginId);
-        if (!held) throw new InputError(displayLogin(fields.login) + ' 已经不在了，不能派发');
+        const current = currentLogin(loginId);
+        if (!current) throw new InputError(displayLogin(fields.login) + ' 已经不在了，不能派发');
+        const routed = routeLogins(task, [current])[0];
+        if (!routed || (parseTaskPrefer(task.prefer_json)?.route && !fields.snapshot.tier_origin_key)) throw new InputError('当前任务的账号或模型路由已不可用');
+        const held = loginConfig(routed);
         if (!sameConfig(held, loginConfig(fields.login))) throw new InputError(loginName(loginId) + ' 在挑机器、准备快照的这段时间里改过，不能按旧的配置派发');
         const machine = currentMachine(fields.machine.id);
         if (!machine || machine.uid !== fields.machine.uid || !sameConfig(machineConfig(machine), machineConfig(fields.machine))) throw new InputError('机器 ' + fields.machine.id + ' 在挑机器、准备快照的这段时间里改过或已删，不能派发');
@@ -7345,8 +7223,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
         }
         if (fields.snapshot.tier_origin_key !== undefined) {
           const dispatchTier = task.tier;
-          const current = currentLogin(loginId)!;
-          const effective = resolveTaskTier(task, current);
+          const effective = resolveTaskTier(task, routed);
           if (!effective || fields.snapshot.tier_origin_key !== effective.from || !sameConfig(fields.snapshot.tier_value, effective.value)) {
             throw new InputError('有效档位内容在准备快照期间变更');
           }
@@ -9933,6 +9810,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
 
     // What using the logins has taught the service, by login. A login nothing is known about
     // has no entry.
+    routeCatalog, routeLogins,
     loginStates: (): Map<string, LoginState> =>
       new Map(db.all<LoginStateRow & { executor: string | null }>(LOGIN_STATE_SELECT).map((row) => [row.id, stateOf(row, row.executor ?? parsePoolLoginId(row.id)?.executor ?? undefined)])),
 
@@ -10017,19 +9895,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // What the login's executor reported about the models it may use, and when that was
     // read. Learned state like the usage figures: no change row, and the caller writes it
     // in the transaction that queues whatever it has to tell the owner about the change.
-    noteModels(loginId: string, models: readonly ModelInfo[], at: string): void {
-      write(() => {
-        if (!loginExists(loginId)) return;
-        const held = JSON.stringify(models);
-        const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
-        if (row && row.models_json === held && row.models_at === at) return;
-        if (row?.models_json !== held) db.noteNews();
-        db.run(
-          `INSERT INTO login_state (id, created_at, models_json, models_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET models_json = excluded.models_json, models_at = excluded.models_at`,
-          loginId, at, held, at,
-        );
-      });
+    noteModels(loginId: string, models: readonly ModelInfo[], at: string, verified = true): void {
+      write(() => { if (loginExists(loginId)) storeModelCatalog(db, loginId, models, at, verified); });
     },
 
     // An account API answer that names no identity leaves the last known one standing.
@@ -10051,6 +9918,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (value === null) delete next[key];
           else next[key] = value;
         }
+        const changed = (['quotaOwner', 'organizationId'] as const).some(k => old[k] && old[k] !== next[k]);
+        if (!changed && typeof old.verifiedCatalog === 'string') next.verifiedCatalog = old.verifiedCatalog;
         const held = JSON.stringify(next);
         if (held === row?.identity_json) return;
         db.noteNews();

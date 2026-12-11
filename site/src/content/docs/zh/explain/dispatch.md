@@ -41,3 +41,7 @@ description: "机器提供原生执行器，登录提供身份与额度。主机
 实际读到 0%、没有读数和登录正在冷却是三种状态。在「账号与机器」核对读数所属的订阅与线路。额度用完可等待恢复或换可用账号；认证失效需要重新登录。
 
 [接入机器](/tycho/zh/how/connect-machine/) · [排查等待](/tycho/zh/how/diagnose/)
+
+项目负责人可用 `list_logins({include_models:true})` 展开合法模型与强度，并向 `create_task` 传有序的 `route`。每项填写本项目可用账号名，按需指定模型和强度。派发时再次核对可用性。旧任务和省略路由的任务沿用槽位策略。
+
+可传 `tier` 查询指定档，默认 `standard`。`can_route` 表示该登录能否主持负责人会话。dsh 可作为符合条件的 Worker 执行任务。模型缺少图片输入能力证据时，`multimodal` 返回未知。

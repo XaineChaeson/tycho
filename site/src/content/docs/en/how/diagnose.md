@@ -29,4 +29,4 @@ If a disconnected node holds unfinished runs, inspect their tasks and the node c
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
-Open a queued task to see its latest dispatch reason, including an offline machine, missing executor, cooling login or concurrency limit. The reason clears when the run starts.
+The task card in the chat sidebar and its detail view show the dispatch reason, such as a missing executor, an offline machine or a concurrency limit. Ordinary waits keep a short queue label. An upgrade appears only when a node reports an older protocol version.

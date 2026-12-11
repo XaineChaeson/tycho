@@ -3,7 +3,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createDispatchLoop } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
-import { queuedReason, reviewerReasons } from './dispatch-reasons.ts';
+import { queuedReason, reviewerReasons, upgradeWait } from './dispatch-reasons.ts';
 import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
@@ -43,7 +43,7 @@ import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
-import { parseTaskPrefer } from '../shared/tasks.ts';
+import { parseTaskPrefer, preferredExecutorOf } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
@@ -98,7 +98,7 @@ export interface DispatcherOptions {
   // upgraded; both are said on the Task page (docs/design/code-sources.md §2).
   connected?: (machineId: string) => boolean;
   outputReady?: (machineId:string)=>boolean;
-  refusedProtocol?: (machineId: string) => boolean;
+  protocolRefusal?: (machineId: string) => { version: number | null } | null;
   intervalMs?: number;
   watchIntervalMs?: number;
   // The same grace period the Runner judges lost Runs by. Read when used.
@@ -770,7 +770,7 @@ export function createDispatcher(options: DispatcherOptions) {
     const login = candidatesOf(task).find(candidate => candidate.id === loginId);
     return login !== undefined && fittingMachines(login, task).some(machine =>
       machine.poolId === poolId && machine.uid !== failedMachineUid && options.connected?.(machine.id) === true
-      && options.refusedProtocol?.(machine.id) !== true);
+      && !options.protocolRefusal?.(machine.id));
   }
 
   async function machineFor(login: Login, task: TaskRow, forContinuation = false): Promise<Machine | undefined> {
@@ -844,11 +844,6 @@ export function createDispatcher(options: DispatcherOptions) {
     warnAt: options.usageWarnAt(),
     ...(preferExecutor === undefined ? {} : { preferExecutor }),
   });
-
-  // The executor a Task asks to try first, as it stored it (docs/design/roles-and-tiers.md):
-  // a soft preference the pick drops in silence when no eligible login matches.
-  const preferredExecutorOf = (task: Pick<TaskRow, 'prefer_json'>): string | undefined =>
-    parseTaskPrefer(task.prefer_json)?.executor;
 
   // Logical-account priority slots for this task's tier: project-level slot override first,
   // legacy linear project dispatch_order falls back to linear mode, otherwise global slots.
@@ -962,10 +957,11 @@ export function createDispatcher(options: DispatcherOptions) {
   function nextChoice(task: TaskRow, candidates: readonly Login[], statuses: ReturnType<typeof standing>,
     at: number, tryAffinity = true, grouped = true) {
     const pick = picking(preferredExecutorOf(task), at);
+    const route = parseTaskPrefer(task.prefer_json)?.route;
     const groups = grouped ? groupsOf(task, candidates) : [{ logins: candidates, placedBy: 'order' as const }];
     const byId = new Map(statuses.map(row => [row.id, row]));
     for (const group of groups) {
-      const pool = group.logins.map(login => byId.get(login.id)!);
+      const pool = group.logins.map(login => byId.get(login.id)!).filter(row => !route || (row.usage ?? 0) < 1);
       const choice = pickLogin(pool, pick);
       if ('wait' in choice) continue;
       const winner = byId.get(choice.pick)!;
@@ -1182,6 +1178,7 @@ export function createDispatcher(options: DispatcherOptions) {
     }
     const readers = [...candidates, ...fallback];
     if (readers.length === 0) {
+      if (parseTaskPrefer(task.prefer_json)?.route) return wait('任务路由中暂时没有获准且支持所选模型和档位的登录');
       const fix = fixOf(task, pin);
       if (failover) return hold(failover.failureReason ?? '启动失败，同一算力池内没有可换用的合格登录');
       const reason = task.login_id === null
@@ -1247,7 +1244,7 @@ export function createDispatcher(options: DispatcherOptions) {
     // Its logins rest, are at their ceiling or have no machine: it waits in the queue,
     // and Tasks behind it that can go elsewhere still go.
     if (!place && failover?.excludeMachineUids && !readers.some(login =>
-      fittingMachines(login, task).some(machine => options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)))) {
+      fittingMachines(login, task).some(machine => options.connected?.(machine.id) === true && !options.protocolRefusal?.(machine.id)))) {
       return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
     }
     if (!place) return wait(queuedReason(standing(task, readers, without), now(),
@@ -1489,7 +1486,7 @@ export function createDispatcher(options: DispatcherOptions) {
       return standing(task, candidates, new Set(), endingRunId, at).some(row => usable(row, at)
         && !nearQuotaLimit(row, options.usageWarnAt())
         && fittingMachines(row.login, task).some(machine => (!placement || (machine.poolId ?? null) === placement.poolId)
-          && options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)));
+          && options.connected?.(machine.id) === true && !options.protocolRefusal?.(machine.id)));
     },
     wake: loop.wake,
     watchActive,
@@ -1517,15 +1514,15 @@ export function createDispatcher(options: DispatcherOptions) {
       // waits while the machines it could go to speak another protocol (shared/node-protocol.ts).
       const fix = fixOf(task, pinOf(task));
       const offline = fix.kind === 'machine' && options.connected !== undefined && !options.connected(fix.machine.id) ? fix.machine.id : undefined;
-      const outdated = [...new Set(pool.flatMap((login) => offeredMachines(login, task)
-        .filter((machine) => options.refusedProtocol?.(machine.id) ?? false).map((machine) => machine.id)))];
       const statuses = standing(task, pool, without, held);
       const pick = picking(preferredExecutorOf(task));
       // A remembered machine shortage may itself be output admission. Keep every other
       // login restriction when comparing paths; choice still keeps its no_machine reason.
       const open = new Set(statuses.filter(candidate => usable({ ...candidate, noMachine: false }, pick.now)).map(candidate => candidate.id));
-      const paths = pool.filter(login => open.has(login.id)).flatMap(login => fittingMachines(login, task, false))
-        .filter(machine => options.connected?.(machine.id) !== false && options.refusedProtocol?.(machine.id) !== true);
+      const available = pool.filter(login => open.has(login.id));
+      const outdated = upgradeWait(available.flatMap(login => offeredMachines(login, task)), options.protocolRefusal);
+      const paths = available.flatMap(login => fittingMachines(login, task, false))
+        .filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id));
       const outputWaiting = paths.length > 0 && paths.every(machine => options.outputReady?.(machine.id) !== true)
         ? [...new Set(paths.map(machine => machine.id))] : [];
       const choice = pickLogin(statuses, pick);

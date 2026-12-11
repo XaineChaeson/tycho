@@ -150,8 +150,8 @@ export function V1ChatCompanionRail({
                 {elapsed}
               </span>
             </span>
-            <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
-              <span className={cn('flex-none font-medium', COMPANION_TONE[micro.tone])}>
+            <span data-slot="v1-micro-projection" className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11px]">
+              <span className={cn('min-w-0 max-w-full font-medium [overflow-wrap:anywhere]', COMPANION_TONE[micro.tone])}>
                 {micro.stage}{micro.owner ? ` · ${micro.owner}` : ''}
               </span>
               {identity ? <span className="min-w-0 truncate text-[var(--fg-tertiary)]" title={identity}>· {identity}</span> : null}

@@ -1,3 +1,4 @@
+import { asModels } from './node-model-report.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
 import { serviceManagerReport, type ServiceManagerReport } from '../shared/service-manager.ts';
@@ -21,14 +22,14 @@ import { compareVersions, versionOf } from '../shared/version.ts';
 import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
 import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import type { ModelInfo, QuotaWindow, Tier } from '../adapters/types.ts';
+import type { QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
 import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeReleaseReport, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
-import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_MODEL_EFFORTS_MAX, NODE_MODELS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
+import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
 import { isNodeTransport, normalizeExternalId, normalizeLabels, normalizePoolId, poolLoginId } from '../shared/node-pools.ts';
 import { InputError } from './errors.ts';
 import { assertSteady } from './degraded.ts';
@@ -318,7 +319,6 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
     if (held.version != null && typeof held.version !== 'string') throw new InputError(`${executor} 的版本不是文字`);
     if (held.logged_in != null && typeof held.logged_in !== 'boolean') throw new InputError(`${executor} 登录了没有不是一个是或否`);
     if (held.error != null && typeof held.error !== 'string') throw new InputError(`${executor} 的说明不是文字`);
-    if (held.path != null && typeof held.path !== 'string') throw new InputError(`${executor} 在哪里找到的不是文字`);
     if (held.unusable != null && typeof held.unusable !== 'string') throw new InputError(`${executor} 用不了的原因不是文字`);
     const config = held.config == null ? undefined : asConfig(held.config, executor, line, log);
     const identity = held.identity == null ? undefined : asIdentity(held.identity, executor);
@@ -328,6 +328,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       version: held.version == null ? null : line(held.version, '版本'),
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
+      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
       ...(held.credential == null ? {} : { credential: asCredential(held.credential, executor) }),
@@ -434,33 +435,6 @@ function asIdentity(value: unknown, executor: string): ExecutorIdentity {
     ...(route === undefined ? {} : { routeLabel: route }),
     ...(routes === undefined ? {} : { routes }),
   };
-}
-
-// The models part of one executor's report: the list its own command gave on that machine, or
-// why there is none. Rebuilt field by field, so that only what the protocol names is kept and
-// shown, whatever else an entry carried.
-function asModels(value: unknown, executor: string, line: (text: unknown, what: string) => string): NonNullable<NodeExecutorStatus['models']> {
-  const held = value as Partial<NonNullable<NodeExecutorStatus['models']>> | undefined;
-  if (held === null || typeof held !== 'object') throw new InputError(`${executor} 的模型报告不是一份记录`);
-  if (!Array.isArray(held.list)) throw new InputError(`${executor} 的模型报告不是一张清单`);
-  if (held.list.length > NODE_MODELS_MAX) throw new InputError(`${executor} 报告的模型太多（超过 ${NODE_MODELS_MAX} 个）`);
-  const list = held.list.map((each: unknown): ModelInfo => {
-    const model = each as Partial<ModelInfo> | undefined;
-    if (model === null || typeof model !== 'object') throw new InputError(`${executor} 报告的一个模型不是一份记录`);
-    const id = line(model.id, '模型名');
-    if (id.trim() === '') throw new InputError(`${executor} 报告的一个模型没有名字`);
-    if (model.efforts != null && !Array.isArray(model.efforts)) throw new InputError(`${executor} 的模型 ${id} 的推理强度不是一张清单`);
-    if (model.efforts != null && model.efforts.length > NODE_MODEL_EFFORTS_MAX) throw new InputError(`${executor} 的模型 ${id} 的推理强度太多（超过 ${NODE_MODEL_EFFORTS_MAX} 个）`);
-    if (model.hidden != null && typeof model.hidden !== 'boolean') throw new InputError(`${executor} 的模型 ${id} 藏没藏起来不是一个是或否`);
-    return {
-      id,
-      ...(model.name == null ? {} : { name: line(model.name, '模型的显示名') }),
-      ...(model.efforts == null ? {} : { efforts: model.efforts.map((effort) => line(effort, '模型的推理强度')) }),
-      ...(model.defaultEffort == null ? {} : { defaultEffort: line(model.defaultEffort, '模型的默认推理强度') }),
-      ...(model.hidden == null ? {} : { hidden: model.hidden }),
-    };
-  });
-  return { list, ...(held.error == null ? {} : { error: line(held.error, '模型的说明') }) };
 }
 
 // The quota part of one executor's report (docs/design/usage.md §3): the windows the machine

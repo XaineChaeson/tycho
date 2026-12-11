@@ -640,7 +640,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
           <button type="button" disabled={isPending || logins.length === 0 || Object.keys(refreshing).length > 0} onClick={() => void refreshAccount()} className="text-xs font-medium disabled:opacity-50">
             {t('acct.quota.refreshAll')}
           </button>
-          <Link to="/compute?tab=slots" onClick={closeForNavigation} className="text-xs font-medium text-link">
+          <Link to="/compute?edit=slots" onClick={closeForNavigation} className="text-xs font-medium text-link">
             {t('acct.quota.adjustSlots')}
           </Link>
           <Link

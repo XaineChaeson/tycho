@@ -301,10 +301,10 @@ test('list_decisions shares project-level decisions read-only with leads, route_
     assert.match(joined, /\[异步契约\]/);
     if (i === 6) sixthAllText = joined;
   }
-  assert.match(sixthAllText, /\[组织负载\] 近 14 天总负责人已累计直派 6 条/);
+  assert.doesNotMatch(sixthAllText, /组织负载/);
   const rootMat = routerMaterial(f.ledger, pid, 64 * 1024, { leadId: null }).text;
-  assert.match(rootMat, /近 14 天总负责人直派工作分布/);
+  assert.doesNotMatch(rootMat, /近 14 天总负责人直派工作分布/);
   const projRes = await tools.call('get_project', {}, USER, { projectId: pid, leadId: null });
   const projJson = JSON.parse(projRes.content[0]!.text) as { direct_work_14d?: { direct_count: number } };
-  assert.equal(projJson.direct_work_14d?.direct_count, 6);
+  assert.equal('direct_work_14d' in projJson, false);
 });

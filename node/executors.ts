@@ -771,8 +771,10 @@ async function listModels(query: NonNullable<ExecutorQuestion['models']>, run: C
   let models: NonNullable<NodeExecutorStatus['models']>;
   try {
     const list = query.parse(answer.stdout, extraStdout);
-    const problem = list.length === 0 ? '没有列出任何模型' : unfit(list);
-    models = problem === undefined ? { list } : { list: [], error: `${asked} ${problem}` };
+    const byRoute = query.byRoute?.(answer.stdout, extraStdout);
+    const nested = Object.values(byRoute ?? {}).flat();
+    const problem = list.length === 0 ? '没有列出任何模型' : unfit(list) ?? unfit(nested);
+    models = problem === undefined ? { list, ...(byRoute ? { by_route: byRoute } : {}) } : { list: [], error: `${asked} ${problem}` };
   } catch {
     // What the parser choked on may quote the answer.
     models = { list: [], error: `${asked} 的回答读不出来` };

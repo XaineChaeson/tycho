@@ -236,7 +236,7 @@ export type ModelQuery =
   // A command run on a machine, as that machine's own login would run it. Optional `extraArgv`
   // supplies a second read-only local probe (e.g. `--dump-config-schema` or `--help`) whose
   // stdout is passed into `parse` so supported models and reasoning efforts come straight from the CLI.
-  | { kind: 'command'; argv: string[]; extraArgv?: string[]; requiresLogin?: RequiresLogin; parse(stdout: string, extraStdout?: string): ModelInfo[]; identity?: (stdout: string) => ExecutorIdentity };
+  | { kind: 'command'; argv: string[]; extraArgv?: string[]; requiresLogin?: RequiresLogin; byRoute?(stdout: string, schema?: string): Record<string, ModelInfo[]>; parse(stdout: string, extraStdout?: string): ModelInfo[]; identity?: (stdout: string) => ExecutorIdentity };
 
 // How a login tycho keeps reaches the process of a round (docs/design/native-login.md): as the
 // value of the variable named here, which is where every executor here reads its key. What the
@@ -279,6 +279,7 @@ export interface MachineSignIn {
 export type Provider = Readonly<Record<string, unknown>>;
 
 export interface ProviderDeclaration {
+  identityKey?(provider: Provider, credential: string): string | undefined;
   // What the console's form asks, by line (shared/provider-form.ts).
   form: ProviderForm;
   // The definition as it is kept, from what someone wrote: every field a claim until checked.
@@ -299,6 +300,8 @@ export interface ProviderDeclaration {
 }
 
 export interface Adapter {
+  // Public version authority for the CLI installed by this adapter, when available.
+  upstreamNpmPackage?: string;
   // Roughly how many days a token this executor's account holds lasts, where the vendor says
   // so and gives no exact date (docs/design/native-login.md §2, ruling L). Absent: no expiry
   // is expected, and nothing is shown or reminded about. Shared/credential.ts does the adding.

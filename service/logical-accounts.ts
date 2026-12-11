@@ -2,6 +2,7 @@
 // Feeds `/api/accounts` (`logical_accounts`), `/api/machines` (`fleet_counts`), and
 // `/api/usage/competence` (logical-account grouping) so every backend & frontend surface
 // reads the exact same account identity, primary quota window, standing, and compute coverage.
+import { isRouterExecutor } from '../adapters/all.ts';
 import { effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey } from '../shared/dispatch-slots.ts';
 import { quotaUsedUp, type LoginStatus } from '../shared/labels.ts';
 import {
@@ -132,6 +133,7 @@ export function resolveBackendLogicalAccounts(input: {
     key: string;
     executor: string;
     central: BackendAccountInput | null;
+    additionalCentral: BackendAccountInput[];
     machines: { machine: BackendMachineInput; login: BackendMachineLoginInput }[];
     pools: BackendPoolLoginInput[];
     route: string | null;
@@ -146,10 +148,13 @@ export function resolveBackendLogicalAccounts(input: {
   // Pass 1: Centralized accounts anchor their own cluster.
   for (const acc of input.accounts) {
     const route = normalizeRouteKey(effectiveRouteOfLogin(acc) ?? acc.provider?.line);
+    const group = groupIndexById.get(acc.id);
+    const existing = group === undefined ? undefined : clusters.find(c => c.executor === acc.executor && c.serverGroup === group);
+    if (existing) { existing.additionalCentral.push(acc); continue; }
     clusters.push({
       key: acc.id,
       executor: acc.executor,
-      central: acc,
+      central: acc, additionalCentral: [],
       machines: [],
       pools: [],
       route,
@@ -170,7 +175,7 @@ export function resolveBackendLogicalAccounts(input: {
     const sg = groupIndexById.get(loginId);
     if (sg !== undefined) {
       const byGroup = clusters.find((c) => c.executor === executor && c.serverGroup === sg && !c.identityMixed);
-      if (byGroup) return byGroup;
+      return byGroup;
     }
     if (identityMixed) return undefined;
     const normLabel = normalizeLabel(accountLabel);
@@ -212,7 +217,7 @@ export function resolveBackendLogicalAccounts(input: {
         clusters.push({
           key: login.id,
           executor: login.executor,
-          central: null,
+          central: null, additionalCentral: [],
           machines: [{ machine, login }],
           pools: [],
           route,
@@ -231,7 +236,7 @@ export function resolveBackendLogicalAccounts(input: {
     if (!poolHasEvidence(pl)) continue;
     const route = effectiveRouteOfLogin({ routeLabel: pl.route_label, tiers: pl.tiers });
     let existing = findMatchingCluster(pl.executor, pl.id, pl.account_label, route, pl.identity_mixed);
-    if (!existing && !pl.identity_mixed && !normalizeLabel(pl.account_label) && route) {
+    if (!existing && !groupIndexById.has(pl.id) && !pl.identity_mixed && !normalizeLabel(pl.account_label) && route) {
       const sameRoute = clusters.filter((c) =>
         c.executor === pl.executor
         && !c.identityMixed
@@ -248,7 +253,7 @@ export function resolveBackendLogicalAccounts(input: {
       clusters.push({
         key: pl.id,
         executor: pl.executor,
-        central: null,
+        central: null, additionalCentral: [],
         machines: [],
         pools: [pl],
         route,
@@ -262,7 +267,7 @@ export function resolveBackendLogicalAccounts(input: {
 
   return clusters.map((c): LogicalAccountSummary => {
     const memberIds: string[] = [
-      ...(c.central ? [c.central.id] : []),
+      ...(c.central ? [c.central.id] : []), ...c.additionalCentral.map(a => a.id),
       ...c.machines.map((m) => m.login.id!).filter(Boolean),
       ...c.pools.map((p) => p.id),
     ];
@@ -291,6 +296,7 @@ export function resolveBackendLogicalAccounts(input: {
 
     // Merge freshest usage windows across all surfaces.
     const usageSources: QuotaWindowFigure[][] = [
+      ...c.additionalCentral.map(a => a.status?.usage ?? []),
       ...(c.central?.status?.usage ? [c.central.status.usage] : []),
       ...c.machines.map((m) => m.login.status?.usage ?? []),
       ...c.pools.map((p) => p.status?.usage ?? []),
@@ -307,17 +313,17 @@ export function resolveBackendLogicalAccounts(input: {
     let anyUsable = false;
     let canRoute = false;
 
-    if (c.central) {
-      if (c.central.status?.rejected) needsRelogin = true;
+    for (const account of [...(c.central ? [c.central] : []), ...c.additionalCentral]) {
+      if (account.status?.rejected) needsRelogin = true;
       else anyUsable = true;
-      if (c.central.can_route) canRoute = true;
-      if (c.central.status?.rest?.until) restCandidates.push(c.central.status.rest.until);
+      if (account.can_route) canRoute = true;
+      if (account.status?.rest?.until) restCandidates.push(account.status.rest.until);
     }
     for (const { machine, login } of c.machines) {
       if (login.refused || login.status?.rejected) needsRelogin = true;
       if (machine.node.connected && login.usable_here && !login.refused) {
         anyUsable = true;
-        canRoute = true;
+        if (isRouterExecutor(login.executor)) canRoute = true;
       }
       if (login.status?.rest?.until) restCandidates.push(login.status.rest.until);
     }

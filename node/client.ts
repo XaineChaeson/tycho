@@ -39,7 +39,7 @@ import {
 import { defaultExecutorSkillDirs, nativeExecutorSkillDirs, scanLocalNonMirrorSkills, syncNodeSkills } from './skill-sync.ts';
 import type { CommandRun, ExecutorQuestion, TalkRun } from './executors.ts';
 import { MODEL_LIST_TIMEOUT_MS, probeExecutors, QUOTA_READ_TIMEOUT_MS, readQuota, shippedQuestions } from './executors.ts';
-import { runExecutorUpdate } from './executor-updater.ts';
+import { resolveExecutorUpdaterPlan, runExecutorUpdate, verifyExecutorUpdate } from './executor-updater.ts';
 import { findQuotaPlugin } from './quota-plugins.ts';
 import { roundDirs } from './launch.ts';
 import { createMachineSignIns } from './sign-in.ts';
@@ -434,6 +434,7 @@ export function createClient(options: ClientOptions) {
   function look(): Promise<NodeExecutorReport> {
     if (options.backend) {
       looking ??= options.backend.probe().then((report) => {
+        for (const item of report.executors) item.update_supported = false;
         executors = report;
         return report;
       }).catch((error: unknown) => {
@@ -455,6 +456,9 @@ export function createClient(options: ClientOptions) {
       modelsTimeoutMs: options.executors?.modelsTimeoutMs ?? modelsTimeout ?? MODEL_LIST_TIMEOUT_MS,
       ...(options.executors?.now === undefined ? {} : { now: options.executors.now }),
     }).then((report) => {
+      for (const item of report.executors) {
+        item.update_supported = item.installed && resolveExecutorUpdaterPlan(item.executor, item.path, read.env).kind === 'run';
+      }
       executors = report;
       // Beside the report, never in front of it: what a read of a login's own quota learns
       // rides a later report (startQuotaReads).
@@ -1073,6 +1077,10 @@ export function createClient(options: ClientOptions) {
         if (!executor) throw new Error('缺少要更新的执行器名称');
         const beforeStatus = executors?.executors.find((each) => each.executor === executor) ?? null;
         const beforeVersion = beforeStatus?.version ?? null;
+        if (options.backend) return {
+          ok: false, executor, method: 'unsupported', before_version: beforeVersion, after_version: beforeVersion,
+          updated: false, error: '远端桥接不支持执行器升级，请在目标机器上更新',
+        } satisfies NodeUpdateExecutorResult;
         // Idle-safe gate: never upgrade an executor CLI while any Worker round, sign-in, or concurrent update is active.
         const busyState = await releaseBusy();
         if (busyState.runs > 0 || busyState.signIns > 0 || updatingExecutors.has(executor)) {
@@ -1103,45 +1111,7 @@ export function createClient(options: ClientOptions) {
             signal: leaving.signal,
             ...(options.executors?.run === undefined ? {} : { run: options.executors.run }),
           });
-          if (!outcome.ok) {
-            return {
-              ok: false,
-              executor,
-              method: outcome.method,
-              before_version: beforeVersion,
-              after_version: beforeVersion,
-              updated: false,
-              ...(outcome.error ? { error: outcome.error } : {}),
-              ...(outcome.output ? { output: outcome.output } : {}),
-            } satisfies NodeUpdateExecutorResult;
-          }
-          // Immediately re-probe executors so the host receives the new version and refreshed model catalog.
-          const freshReport = await look();
-          const afterStatus = freshReport.executors.find((each) => each.executor === executor) ?? null;
-          const afterVersion = afterStatus?.version ?? null;
-          if (!beforeStatus?.installed && !afterStatus?.installed) {
-            return {
-              ok: false,
-              executor,
-              method: outcome.method,
-              before_version: beforeVersion,
-              after_version: afterVersion,
-              updated: false,
-              error: `安装命令已结束但仍未检测到 ${executor}（请展开日志确认网络、代理或安装目录）`,
-              ...(outcome.output ? { output: outcome.output } : {}),
-              report: freshReport,
-            } satisfies NodeUpdateExecutorResult;
-          }
-          return {
-            ok: true,
-            executor,
-            method: outcome.method,
-            before_version: beforeVersion,
-            after_version: afterVersion,
-            updated: afterStatus?.installed === true && (!beforeStatus?.installed || (afterVersion !== null && afterVersion !== beforeVersion)),
-            ...(outcome.output ? { output: outcome.output } : {}),
-            report: freshReport,
-          } satisfies NodeUpdateExecutorResult;
+          return await verifyExecutorUpdate(executor, beforeStatus, outcome, look);
         } finally {
           updatingExecutors.delete(executor);
         }

@@ -1,3 +1,6 @@
+import type { Ledger } from './ledger.ts';
+import type { Settings } from './settings.ts';
+
 // When the Host's own background jobs last ran, as the ledger remembers it (service/main.ts's Wiki
 // clocks).
 //
@@ -53,4 +56,21 @@ export function watermarkDue(lastMs: number | null, intervalMs: number, nowMs: n
   if (!Number.isFinite(intervalMs) || intervalMs <= 0) return false;
   if (lastMs === null) return true;
   return nowMs - lastMs >= intervalMs;
+}
+
+export function wikiJobStatus(vaults: readonly { last_patrol_at: string | null }[], ledger: Pick<Ledger, 'jobWatermark'>, settings: Pick<Settings, 'get'>) {
+  const patrolLastRunAt = lastPatrolRunAt(vaults, ledger.jobWatermark(PATROL_WATERMARK_KEY));
+  return {
+    patrol: {
+      interval_ms: settings.get('wiki.patrolIntervalMs'),
+      sync_remote: settings.get('wiki.patrolSyncRemote'),
+      last_run_at: watermarkIso(patrolLastRunAt),
+    },
+    consolidation: {
+      enabled: settings.get('wiki.consolidationEnabled'),
+      interval_ms: settings.get('wiki.consolidationIntervalMs'),
+      batch_limit: settings.get('wiki.consolidationBatchLimit'),
+      last_run_at: watermarkIso(watermarkMs(ledger.jobWatermark(NIGHTLY_CONSOLIDATION_WATERMARK_KEY))),
+    },
+  };
 }

@@ -420,7 +420,7 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   await nodes.poll(joined.machine_id, { facts, runs: [], output_ready: true });
   assert.equal(nodes.supportsGitHubHttpsFetch(joined.machine_id), true, 'legacy followers can report only via /release');
   await poll('0.2.61');
-  // Tools integration: list_pools, create_task with pool_id + target_labels, ensure_lead with default_pool_id, retire_pool_node, confirm_machine_destroyed
+  // Tools integration: list_pools, create_task with pool_id + target_labels, owner-created lead with default_pool_id, retire_pool_node, confirm_machine_destroyed
   const tools = createTools({
     ledger: f.ledger,
     runner: { interrupt: async () => 'ended', events: () => [], abandon: async () => {} },
@@ -464,13 +464,7 @@ test('pool nodes NEVER auto-drain in dispatcher even when idle, and tools expose
   assert.equal(stored.prefer_machine_id, joined.machine_id);
 
   // Domain lead supports default_pool_id
-  const leadRes = await tools.call('ensure_lead', {
-    name: '训练分管',
-    charter: '负责模型训练与评测',
-    default_pool_id: 'gpu-east',
-  }, USER, here);
-  assert.equal(leadRes.isError, undefined);
-  const createdLead = f.ledger.listLeads(f.projectId).find((l) => l.name === '训练分管')!;
+  const createdLead = f.ledger.createLead(f.projectId, { name: '训练分管', charter: '负责模型训练与评测', default_pool_id: 'gpu-east' }, USER);
   assert.equal(createdLead.default_pool_id, 'gpu-east');
 
   nodes.leave(joined.machine_id);

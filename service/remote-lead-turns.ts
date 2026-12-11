@@ -357,6 +357,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         messageIds,
         contextId: args.context.id,
         pauseEpoch,
+        mountedTools: args.mountedTools,
         ttlMs: args.turnTimeoutMs,
       });
 
@@ -432,7 +433,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
             marker: args.context.marker,
             ...(cwd ? { cwd } : {}),
             ...(args.spec.tier?.text ? { tier_text: args.spec.tier.text } : {}),
-            tools_names: options.toolNamesFor(args.projectId, args.leadId),
+            tools_names: args.mountedTools?.map(tool => tool.name) ?? options.toolNamesFor(args.projectId, args.leadId),
             timeout_ms: args.turnTimeoutMs,
           },
           Math.max(1, Math.min(commandTimeout(60_000), deadline - startAskedAt)),

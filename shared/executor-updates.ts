@@ -99,6 +99,8 @@ export interface ExecutorUpdateJobView {
   machine_id: string;
   executor: string;
   trigger: ExecutorUpdateTrigger;
+  // Frozen comparator for an outdated-only request, rechecked after waiting for idle.
+  target_version?: string;
   state: ExecutorUpdateState;
   method: string | null;
   before_version: string | null;

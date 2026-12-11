@@ -24,7 +24,7 @@ export function projectTools() {
   try {
     const projectId = ledger.createProject({ name: 'Manual' }, { actor: 'owner' });
     const api = createTools({ ledger, dataDir: dir, machines: createMachines({ ledger }), logins: { get: () => undefined } });
-    const rows = new Map([...api.list({ projectId }), ...api.list({ projectId, leadId: 'reference' })]
+    const rows = new Map(api.catalog({ projectId })
       .map(tool => [tool.name, tool.inputSchema.required ?? []]));
     return Object.entries(TOOL_DECLARATIONS).map(([name, decl]) => {
       if (!rows.has(name)) throw Error('Missing tool schema: ' + name);

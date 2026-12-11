@@ -13,7 +13,7 @@
   "thread.warmTtlHours": "Hours to keep a completed session available for continuation. Pinned threads are exempt from expiration.",
   "decision.defaultTimeoutMinutes": "Default countdown for newly created default_timeout decisions when the lead omits an explicit timeout.",
   "lead.dormantAfterDays": "Idle days before a domain lead with no open tasks goes dormant on a maintenance scan. Excludes pinned leads.",
-  "lead.softMaxActive": "Above this active-lead threshold, creating a domain lead through ensure_lead requires an owner decision.",
+  "lead.softMaxActive": "Compatibility threshold for historic lead-creation decisions. The owner creates new leads in project settings.",
   "context.receiptSummaryMaxChars": "Character limit for the internal Worker receipt that wakes the lead. A truncated receipt points to the full report.",
   "context.leadSummaryMaxChars": "Character limit for a domain lead’s milestone or blocker summary. Truncated summaries include a pointer to details.",
   "router.openRequestsPage": "Owner requests per page in recovery material and in list_open_requests and list_unverified_requests.",

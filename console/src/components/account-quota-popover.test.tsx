@@ -593,5 +593,5 @@ test('keeps executor tags beside names and uses effective tier slots and live ru
   expect(dialog.getAllByText('P2', { exact: true })).toHaveLength(2);
   expect(dialog.getByText('标准 P1')).toBeVisible();
   expect(dialog.getByText('轻量 停用')).toBeVisible();
-  expect(dialog.getByRole('link', { name: '调槽位' })).toHaveAttribute('href', '/compute?tab=slots');
+  expect(dialog.getByRole('link', { name: '调槽位' })).toHaveAttribute('href', '/compute?edit=slots');
 });

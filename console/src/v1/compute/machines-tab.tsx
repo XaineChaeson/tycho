@@ -39,6 +39,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: ReadQuery<AccountsA
         ) : null}
 
         <RecoveryBanner state={recoveryState} />
+        <MachineFleet accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} />
         <MachineJoin accountsPage={accounts.data} actions={actions} unverified={unverified} />
         {accounts.data ? (
           <MachineList
@@ -49,7 +50,7 @@ export function ComputeMachinesTab({ accounts }: { accounts: ReadQuery<AccountsA
             onIsolation={setIsolationMachine}
           />
         ) : null}
-        <MachineFleet accountsPage={accounts.data} fleet={fleet} actions={actions} unverified={unverified} />
+
       </div>
       <IsolationTrustDialog
         machine={isolationMachine}
