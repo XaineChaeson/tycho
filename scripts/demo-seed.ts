@@ -195,6 +195,13 @@ export async function collectSeed(lang: 'en' | 'zh'): Promise<{ projectId: strin
     ledger.dormantSweepLeads(new Date(Date.now() + 2 * 86_400_000));
     const p3 = ledger.createProject({ name: s('养生小天才', "Daily companion"), logins: [primaryLogin.id], pinned: true }, USER);
     ledger.transaction(() => {
+      const yesterday = ledger.receiveMessage({
+        projectId: p3, channel: 'console', actor: 'console', externalId: 'demo-wellness-yesterday',
+        text: s('昨天散步了半小时。', 'Yesterday I walked for half an hour.'),
+      });
+      ledger.takeNextTurn(p3);
+      ledger.finishMessage(yesterday.id, 'processed');
+      ledger.newTopic(p3, USER);
       const wellnessMsg = ledger.receiveMessage({
         channel: 'console',
         externalId: 'demo-wellness-1',

@@ -585,7 +585,9 @@
   "v1.chat.routerRestartBtn": "Restart Controller",
   "v1.chat.routerSettingsLink": "Check Settings",
   "v1.chat.archivedNotice": "This agent is archived; history is read-only.",
-  "v1.chat.readOnlyNotice": "Viewing a read-only past chat. Switch back to the current chat to reply.",
+  "v1.chat.readOnlyNotice": "Read-only",
+  "v1.chat.segmentMissing": "This past chat could not be found.",
+  "v1.chat.returnCurrent": "Back to current chat",
 
   "v1.inbox.outboxUnknownGuardBadge": "Unknown · No auto-retry",
   "v1.inbox.outboxBreakerKind": "Circuit breaker alert",
