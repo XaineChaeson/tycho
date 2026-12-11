@@ -15,9 +15,9 @@ import { localUrl } from '../service/config.ts';
 import { verifySnapshot } from '../service/db.ts';
 import { createPreUpgradeLedgerBackup, inspectTarballPackage } from '../service/host-update.ts';
 import { readReleaseResult, writeReleaseIntent } from '../service/releases.ts';
-import { hashFile } from './release-github.ts';
+import { hashFile, writeRecord } from './release-state.ts';
 import { compareVersions } from '../shared/version.ts';
-import { writeRecord, type Authorization } from './promote-release.ts';
+import type { Authorization } from './promote-release.ts';
 
 async function localApi(state: Running, path: string, method = 'GET') {
   const session = await consoleSession(state.dataDir, state);

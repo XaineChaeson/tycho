@@ -28,6 +28,8 @@ permissions:
 
 jobs:
   authorize:
+    permissions:
+      actions: read
     runs-on: ubuntu-latest
     steps:
       - name: Check candidate identity and mainline gates

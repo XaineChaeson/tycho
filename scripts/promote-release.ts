@@ -1,13 +1,13 @@
 // Owner-run from a trusted checkout on the deployment machine. The CI runner never connects to it.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { isEntry } from '../service/entry.ts';
 import { compareVersions } from '../shared/version.ts';
-import { githubPromotion, hashFile } from './release-github.ts';
+import { exclusive, hashFile, writeRecord } from './release-state.ts';
+import { githubPromotion } from './release-github.ts';
 import { deployHost, observeHost } from './release-deploy.ts';
 
 export interface Authorization { version: string; commit: string; scope: string; target: string; migrate: boolean }
@@ -18,20 +18,6 @@ export interface PromotionPorts {
   download(work: string, auth: Authorization, candidate: Candidate): Promise<string>;
   observe(auth: Authorization): Promise<object>;
   deploy(work: string, auth: Authorization, archive: string, digest: string): Promise<object>;
-}
-
-export function writeRecord(path: string, value: unknown): void {
-  const temp = path + '.' + process.pid + '.tmp';
-  writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flush: true });
-  renameSync(temp, path);
-}
-
-export async function exclusive<T>(dir: string, action: () => Promise<T>): Promise<T> {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // The OS releases SQLite's writer lock even on SIGKILL. Journal files are committed separately.
-  const db = new DatabaseSync(join(dir, 'operation.lock.db'));
-  try { db.exec('BEGIN IMMEDIATE'); return await action(); }
-  finally { db.close(); }
 }
 
 export async function promote(state: string, auth: Authorization, ports: PromotionPorts) {

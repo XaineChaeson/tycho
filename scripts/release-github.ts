@@ -1,11 +1,12 @@
 // Transport for the one upstream Server Release workflow. No URL, repo or branch comes from a caller.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { compareVersions } from '../shared/version.ts';
+import { hashFile } from './release-state.ts';
 import type { Authorization, Candidate, PromotionPorts } from './promote-release.ts';
 
 const repo = 'XaineChaeson/tycho';
@@ -22,7 +23,6 @@ function lookup(path: string) {
     throw err;
   }
 }
-export const hashFile = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const assetHashes = (dir: string) => Object.fromEntries(readdirSync(dir).sort().map(name => {
   assert(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name), 'unexpected asset name');
   return [name, hashFile(join(dir, name))];
@@ -77,8 +77,13 @@ async function candidate(work: string, auth: Authorization): Promise<Candidate> 
   }
   assert(found.length, 'candidate dispatch has not appeared; repeat the same authorization');
   const run = found.sort((a, b) => a.id - b.id)[0]!;
-  if (run.status !== 'completed') gh('run', 'watch', String(run.id), '--exit-status', '--compact', '--interval', '15');
-  const completed = api('actions/runs/' + run.id) as Run;
+  const deadline = Date.now() + 3 * 60 * 60_000;
+  let completed = api('actions/runs/' + run.id) as Run;
+  while (completed.status !== 'completed') {
+    assert(Date.now() < deadline, 'candidate is still running; resume to observe the same workflow run');
+    await sleep(15_000);
+    completed = api('actions/runs/' + run.id) as Run;
+  }
   assert(trusted(completed, auth) && completed.workflow_id === run.workflow_id && completed.conclusion === 'success', 'candidate gates failed; inspect and re-run failed jobs on this run');
   const dir = join(work, 'candidate');
   if (!existsSync(dir)) {
@@ -122,7 +127,6 @@ async function publish(work: string, auth: Authorization, candidate: Candidate) 
   let remote = findRelease(tag);
   let ref = lookup('git/ref/tags/' + tag);
   if (!remote) {
-    await gates(auth);
     assert(!ref, 'unowned tag exists');
     const body = readFileSync(join(work, 'candidate', 'RELEASE_BODY.md'), 'utf8');
     remote = api('releases', '-f', 'tag_name=' + tag, '-f', 'target_commitish=' + auth.commit,
@@ -136,6 +140,7 @@ async function publish(work: string, auth: Authorization, candidate: Candidate) 
       if (!seen.has(name)) gh('release', 'upload', tag, join(assets, name)); // never clobber
     }
     checkAssets(api('releases/' + remote.id).assets, candidate.hashes, false);
+    await gates(auth);
     assert(!lookup('git/ref/tags/' + tag), 'tag appeared during upload');
     const latest = api('releases/latest').tag_name;
     assert(compareVersions(auth.version, latest.slice(1)) > 0, 'a newer version was released during staging');

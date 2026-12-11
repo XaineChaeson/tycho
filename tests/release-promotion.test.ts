@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './cli-helpers.ts';
 import { promote, type Authorization, type PromotionPorts } from '../scripts/promote-release.ts';
-import { hashFile } from '../scripts/release-github.ts';
+import { hashFile } from '../scripts/release-state.ts';
 
 test('authorization, interrupted publication, same-target exclusion, corrupt download, durable result', async t => {
   const state = tempDir(t);
