@@ -33,3 +33,19 @@
 用 Nginx 代理 Tycho 时，在转发到 Tycho 的 `location` 中设置 `client_max_body_size 0;`。如果需要保留代理层上限，请设为至少 `16m`。其他代理也应允许至少 16 MiB 的请求体。Nginx 默认的 `1m` 会在请求到达 Tycho 前拒绝大于 1 MiB 的截图并返回 413。[Nginx 指令参考](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
 
 Tycho Host 限制常规 API 请求体为 1 MiB、单张图片为 10 MiB、单个文件为 15 MiB。以 JSON 上传项目文件时，包含文件内容和元数据的请求体最多 16 MiB。完整配置见 [部署拓扑与远程访问](guide/remote-access.md)。
+
+## 授权发布与生产升级
+
+在受信任部署机的 Tycho 源码检出中，以管理目标 Host 的系统用户运行下面的命令。填入一次授权的版本、完整主线提交、操作范围和目标。仅发布可在固定发布机运行。
+
+```sh
+node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope publish --target github
+# 发布并升级本机指定的 Host
+node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope publish-deploy --target "$ABSOLUTE_HOST_DATA"
+```
+
+目标须是已由服务管理器托管的 Host 的真实绝对数据目录。账本版本前进还须在同一次授权加上 `--allow-ledger-migration`。部署机使用已有 GitHub CLI 登录，需能读取 Actions、派发 Server Release 和写入发行版。地址、数据路径和 Host 登录凭据只留在部署机。
+
+程序等待指定主线提交的 CI、Docs Pages 通过，在 Server Release 构建候选包，用上一稳定版和全新安装验证它。它核验桌面资产，将相同字节发布到正式下载地址，再下载复核 SHA-256。部署前验证备份，安装器排空、换版并观察健康，最后核对历史项目、任务、消息和运行回执。终端 JSON 和数据目录下的 `host-updates/promotion/` 记录这次上线。跟版中的托管节点暂停接新任务，旧任务继续报告；节点报出目标版本后恢复派发。离线、手动跟版及失败节点在结果中单列。
+
+中断后在同一操作机、同一用户下重跑原命令。保留 `~/.tycho-release/`（冻结资产和发布检查点）及 Host 的尝试记录。仅当冻结运行的检查失败且原因已排除时，在该运行重跑失败作业。已回退、同名资产冲突或安装意图缺少对应结果时，按具体错误核对 Host 的 `release.json` 和安装锁。已通过的发布可再用同一候选授权部署。

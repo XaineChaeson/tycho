@@ -573,7 +573,7 @@ export async function startService(options: ServiceOptions) {
     // Set just below, once the nodes exist: a machine with a sign-in under way polls quickly.
     let hurried: (machineId: string) => boolean = () => false;
     const nodes = createNodes({
-      ledger,
+      hostRelease: prefixOf(PROGRAM_DIR) ? programVersion() : undefined, ledger,
       pollHoldMs: (machineId) => hurried(machineId)
         ? Math.min(settings.get('node.pollHoldMs'), settings.get('accounts.signInPollMs'))
         : settings.get('node.pollHoldMs'),
@@ -1453,7 +1453,7 @@ export async function startService(options: ServiceOptions) {
         const machine = machines.get(machineId);
         return machine !== undefined && connect(machine).connected();
       },
-      protocolRefusal: (machineId) => nodes.protocolRefusal(machineId),
+      releaseDraining: nodes.releaseDraining, protocolRefusal: nodes.protocolRefusal,
       lostGraceMs,
       frontLead: () => settings.get('dispatch.frontLead'),
       usageWarnAt: () => settings.get('quota.warnPercent') / 100,

@@ -626,3 +626,29 @@ test('machine quota refresh notification', async (t) => {
   await nodes.poll('h1', { runs: [], facts: FACTS, executors: report });
   assert.equal(changes, 0);
 });
+
+test('managed version drain preserves running surveys and receipts and opens on the new poll', async (t) => {
+  const f = fixture(t, {}, false);
+  const nodes = createNodes({ ...NODES_TUNED, ledger: f.ledger, hostRelease: '1.6.1' });
+  const machine = nodes.approve(nodes.register(FACTS).code, USER)!;
+  const runs = [{ task_id: 'existing', run_id: '1', alive: true }];
+  const poll = (version: string, cursor: string | null = null) => nodes.poll(machine.id, {
+    facts: { ...FACTS, tycho_version: version, auto_update: true }, runs, cursor, output_ready: true,
+  });
+  await poll('1.6.1');
+  const queued = nodes.send(machine.id, { kind: 'prepare', run_dir: 'tasks/new/runs/2' });
+  const read = nodes.send(machine.id, { kind: 'list', alive_only: false });
+  const command = await poll('1.5.9');
+  assert.equal(command?.kind, 'list');
+  assert.deepEqual(nodes.reportedRuns(machine.id), runs);
+  nodes.report(machine.id, command!.id, true, runs);
+  assert.deepEqual(await read, runs);
+  await assert.rejects(queued, /换版/);
+  await assert.rejects(nodes.send(machine.id, { kind: 'prepare', run_dir: 'tasks/new/runs/2' }), /换版/);
+  await poll('1.6.1', command!.id);
+  const next = nodes.send(machine.id, { kind: 'prepare', run_dir: 'tasks/new/runs/2' });
+  const start = await poll('1.6.1');
+  assert.equal(start?.kind, 'prepare');
+  nodes.report(machine.id, start!.id, true, {});
+  await next;
+});
