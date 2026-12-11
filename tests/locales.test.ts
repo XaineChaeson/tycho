@@ -42,7 +42,7 @@ test('validateLocalePack enforces BCP-47 id, required metadata, non-empty messag
   }
 });
 
-test('hot-pluggable /api/locales supports upload, directory drop-in, template export, switching ui.locale, and deletion', async (tCtx) => {
+test('hot-pluggable /api/locales supports upload, directory drop-in, switching ui.locale, and deletion', async (tCtx) => {
   tCtx.after(() => {
     replaceDirectoryLocalePacks([]);
     setActiveLocale(DEFAULT_LOCALE);
@@ -56,12 +56,7 @@ test('hot-pluggable /api/locales supports upload, directory drop-in, template ex
   assert.ok(initial.locales.some((item: any) => item.id === 'zh-CN' && item.builtin === true));
   assert.ok(initial.locales.some((item: any) => item.id === 'en' && item.builtin === true));
 
-  // 2. Template endpoint exports all canonical keys ready for translation.
-  const template = await json(await get('/api/locales/template?base=en'));
-  assert.equal(template.id, 'xx');
-  assert.equal(template.messages['nav.overview'], 'Overview');
-
-  // 3. POST /api/locales hot-plugs a brand-new Japanese pack into <dataDir>/locales/ja.json with zero restart.
+  // 2. POST /api/locales hot-plugs a brand-new Japanese pack into <dataDir>/locales/ja.json with zero restart.
   const uploaded = await send('POST', '/api/locales', {
     id: 'ja',
     name: 'Japanese',
@@ -78,19 +73,19 @@ test('hot-pluggable /api/locales supports upload, directory drop-in, template ex
   assert.equal(uploadBody.locale.id, 'ja');
   assert.equal(existsSync(join(localesDirOf(f.dir), 'ja.json')), true);
 
-  // 4. GET /api/locales/ja resolves missing keys via fallback ('en').
+  // 3. GET /api/locales/ja resolves missing keys via fallback ('en').
   const jaDetail = await json(await get('/api/locales/ja'));
   assert.equal(jaDetail.resolved_messages['nav.overview'], '概要');
   assert.equal(jaDetail.resolved_messages['nav.machines'], 'Machines');
 
-  // 5. PUT /api/settings/ui.locale accepts the hot-plugged locale ID and switches active runtime locale.
+  // 4. PUT /api/settings/ui.locale accepts the hot-plugged locale ID and switches active runtime locale.
   const switched = await send('PUT', '/api/settings/ui.locale', { value: 'ja' });
   assert.equal(switched.status, 200);
   assert.equal(getActiveLocale(), 'ja');
   assert.equal(t('nav.overview'), '概要');
   assert.equal(t('nav.machines'), 'Machines');
 
-  // 6. Direct filesystem drop-in into <dataDir>/locales/ko.json is immediately discovered by GET /api/locales.
+  // 5. Direct filesystem drop-in into <dataDir>/locales/ko.json is immediately discovered by GET /api/locales.
   mkdirSync(localesDirOf(f.dir), { recursive: true });
   writeFileSync(
     join(localesDirOf(f.dir), 'ko.json'),
@@ -106,7 +101,7 @@ test('hot-pluggable /api/locales supports upload, directory drop-in, template ex
   const afterDrop = await json(await get('/api/locales'));
   assert.ok(afterDrop.locales.some((item: any) => item.id === 'ko' && item.builtin === false));
 
-  // 7. Deleting an active custom pack removes the file and gracefully falls back.
+  // 6. Deleting an active custom pack removes the file and gracefully falls back.
   const removed = await send('DELETE', '/api/locales/ja');
   assert.equal(removed.status, 200);
   assert.equal(existsSync(join(localesDirOf(f.dir), 'ja.json')), false);

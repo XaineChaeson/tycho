@@ -146,7 +146,7 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
    - `confirmed` 分支经 `store.settleOperation` 在同一 SQLite 事务内原子校验 `current.revision === saved.expectedRevision`、单步推进 `revision` 并提交操作终态，任意一侧失败整体回滚；
    - 同 `operationId` + 同意图幂等返回原结果（含已确认态重放），异意图显式抛 `OPERATION_CONFLICT`；`unknown` 仅按提供方能力（`idempotentOps` / `authoritativeStatus`）经 `provider.status()` 核实，绝不猜测或盲重发；
    - `service/compute-provider-factory.ts` 统一解析与校验 `provider_binding_json`，对尚未注册真实云厂商实现的 `kind` 诚实返回 `unsupported_kind` 并拒绝写操作，绝不伪造成功或硬编码凭据；
-   - Host 启动与降级恢复期间，`inventory()` 仅通过只读 `provider.status()` 对齐未决操作（`reconcilePool`），按资源隔离错误且零副作用重发。
+   - Host 启动与降级恢复期间，`inventory()` 通过只读 `provider.status()` 对齐未决操作与整池实例（`reconcilePool`），按资源隔离错误且零副作用重发。
 3. **真实双门禁、既有退池保真与 Console API（`service/ledger.ts` + `service/http.ts`）**：
    - `requestPark` 与 `requestDestroy` 共用真实账本与在线节点占用探测（`computeGuardFacts`）：必须同时满足无在跑 Run（账本 + 在线节点上报）、无依赖现场的未收口任务或远端 `router_context`、无未读/待核实/节点未释放输出、无近期待用调度（含队列中或窗口内到期的 `waiting_timer` 任务及分管 `default_pool_id`）；`requestPark` 另校验 `idleParkMs` 阈值，`requestDestroy` 另校验显式销毁授权与非空可重建证据；
    - `ledger.retirePoolNode`、`keep_external`、`confirm_machine_retained` 与 `confirm_machine_destroyed` 语义保持完全独立：节点注销或机器名复用绝不充当 `ComputeProvider` 资源状态确认；
@@ -176,16 +176,24 @@ tycho node bridge --to <主机地址> --pool <pool-id> --ssh <user@host[:port]> 
 
 按台隔离：一台失败不影响同池其他台。`GET /api/machines` 与 MCP `list_pools` 的成员带上 `last_remote_state` / `last_remote_confirmed_at`，`GET /api/state` 用 `remote_instances` 汇总同一份事实；从没被问过的机器没有这两个字段——「没问过」不等于「未知」。
 
+**谁在什么时候发起。** 三处：主人在「核对远端状态」按一次；Host 启动与降级恢复的 `inventory()`；以及每个保留期巡检（`retentionPass`，默认每小时的同一趟）。后两处对所有**配置了 provider** 的池都发起，即使一个未决操作都没有——旧行为只在池里有未决操作时才进池，等于没发过操作的实例永远不会被核实。没配 provider 的池不发任何外部请求；一个池的失败只记一行日志，下一个照跑，单池内部再按台隔离。所以当前生产路径以「观察 + `park`/`wake` + 周期自动实例对账收敛」为主：tycho 不代替提供方创建实例，也不猜它的状态，人工的「核对远端状态」只是提前看一次同一份判决。
+
 ### 8.3 历史池节点登记的受控清理
 
-退役、替换或确认销毁的池节点登记不会永远留着。设置项 `retention.poolHistoryDays`（默认 30 天，`0` 关闭）到期后清掉登记行本身，四道护栏**全部**满足才清，任一不满足就留给下一遍：
+退役、替换或确认销毁的池节点登记不会永远留着。设置项 `retention.poolHistoryDays`（默认 3 天，`0` 关闭）到期后清掉登记行本身，四道护栏**全部**满足才清，任一不满足就留给下一遍：
 
-1. `pool_id IS NOT NULL AND ephemeral = 1`——主人手动接进来的机器永远不在候选里；
-2. 已达历史终态：`left_at IS NOT NULL` 且已确认销毁、已被同一实例的新登记取代、或已确认保留外部实例；
+1. 它来自算力池：还写着 `pool_id IS NOT NULL`，或者池被删掉后留下 `machine.pool_retired` 审计。主人手动 `join` 进来的常驻机器两样都没有，永远不在候选里——`ephemeral` 不再是这道护栏的条件：旧脚本用 `--ephemeral=false` 接进来的池节点同样是提供方造的，也该走；
+2. 已达历史终态：`left_at IS NOT NULL` 且已确认销毁、已被同一实例的新登记取代、已确认保留外部实例，或随它的池一起删掉；
 3. 它上面没有任何未闭合的东西：没有未结束的轮次、没有被判失联且输出未处置的轮次、没有未收口任务、没有未决的 `compute_operation`；
 4. 终态时刻（`left_at` 与 `destroyed_at` 里较晚的一个）早于保留期。
 
-清理在账本自己的事务里完成（`ledger.dropPoolMachineHistory`，SQL 与护栏在 `service/machine-retention.ts`），随行清掉的是这条登记自己的东西：`machine_login` 与它们学到的 `login_state`、`machine_login_refusal`、项目机器清单里的这一条、技能绑定里的这台机器。**不删**轮次、任务与 `change` 审计：被清掉的登记仍可从审计与历史轮次读到，清理本身也留一条 `machine.delete`（`reason='pool_history_retention'`）。`tests/pool-lifecycle-v140.test.ts` 对每道护栏与 `PRAGMA foreign_key_check` 都有断言。
+**删池不搁浅。** `ledger.nodePools.deletePool` 在 `ON DELETE SET NULL` 把 `pool_id` 置空之前，先给每个成员写一条 `machine.pool_retired` 审计（带不会复用的 `machine_uid`、池名与时刻），并把成员标成临时、补 `left_at`、吊销令牌。没有这条审计，池一删，那些行就再也说不清自己从哪来，护栏 1 和 2 都不会再认它们。
+
+清理在账本自己的事务里完成（`ledger.dropPoolMachineHistory`，SQL 与护栏在 `service/machine-retention.ts`），随行清掉的是这条登记自己的东西：`machine_login` 与它们学到的 `login_state`、`machine_login_refusal`、项目机器清单里的这一条、技能绑定里的这台机器。**不删**轮次、任务与 `change` 审计：被清掉的登记仍可从审计与历史轮次读到，清理本身也留一条 `machine.delete`（`reason='pool_history_retention'`）。`tests/pool-lifecycle-v140.test.ts` 与 `tests/pool-retention-v141.test.ts` 对每道护栏、删池审计与 `PRAGMA foreign_key_check` 都有断言。
+
+**运行台账同期限清理。** 同一个保留期巡检按同一期限清掉算力池的纯记账行（`ledger.dropComputeHistory`，在 `service/retention.ts` 的一趟里）：已经是终态（`confirmed` / `refused` / `cancelled`）且 `updated_at` 早于期限的 `compute_operation`，以及已 `destroyed`、`observed_at` 早于期限、且没有任何 `compute_operation` 再指向它的 `compute_instance`。`queued` / `pending` / `unknown` 的操作永远不会被当记账行清掉——它们是「还没核实」；`destroyed` 但没有过期、或者尚有操作引用的实例也留着。`run`、`task`、`change`、`usage` 一律不动，期限为 0 时这半边同样不清。`tests/pool-retention-v141.test.ts` 对这些边界有断言。
+
+`--one-shot` 的容器登记同样走这条路：`node/cli.ts` 在 `join`/`bridge` 上让 `--one-shot` 默认就是 `--ephemeral`，所以单次容器不会被记成常驻机器。
 
 ### 8.4 内置 provider 的注册接通
 

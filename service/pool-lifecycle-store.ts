@@ -7,6 +7,7 @@
 // `service/pool-lifecycle-reconcile.ts`, the guards for the cleanup in `service/machine-retention.ts`,
 // and this module only reads and writes the ledger rows those two decide about.
 import type { ComputeProvider, RemoteInstanceState } from '../shared/compute-provider.ts';
+import { TERMINAL_COMPUTE_OP_STATES } from '../shared/compute-provider.ts';
 import type { NodeTransport } from '../shared/node-pools.ts';
 import { machineConfig } from '../runner/snapshot.ts';
 import { nowIso, writeChange, type Ctx, type Db } from './db.ts';
@@ -280,6 +281,31 @@ export function createPoolLifecycleStore(db: Db, deps: PoolLifecycleStoreDeps) {
           removed.push({ machine_id: row.id, pool_id: row.pool_id, ended_at: row.ended_at, days });
         }
         return removed;
+      });
+    },
+
+    // The compute ledger is bookkeeping, not audit history: a terminal operation that ended before
+    // the period in force, and an instance the provider confirmed destroyed with no operation left
+    // naming it, are cleared. The same period decides both (a period of 0 keeps them), read inside
+    // the transaction that applies it. Runs, tasks, changes and usage are never touched here — the
+    // story of a round is not in these two tables.
+    dropComputeHistory(now: Date = new Date()): { operations: number; instances: number; days: number } {
+      return deps.write(() => {
+        const days = deps.poolHistoryDays();
+        if (!Number.isFinite(days) || days <= 0) return { operations: 0, instances: 0, days };
+        const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
+        const terminal = TERMINAL_COMPUTE_OP_STATES.map(state => `'${state}'`).join(', ');
+        const operations = db.all<{ id: string }>(
+          `SELECT id FROM compute_operation WHERE state IN (${terminal}) AND updated_at <= ?`, cutoff,
+        );
+        for (const operation of operations) db.run('DELETE FROM compute_operation WHERE id = ?', operation.id);
+        const instances = db.all<{ resource_uid: string }>(
+          `SELECT i.resource_uid FROM compute_instance i
+           WHERE i.state = 'destroyed' AND i.observed_at <= ?
+             AND NOT EXISTS (SELECT 1 FROM compute_operation o WHERE o.resource_uid = i.resource_uid)`, cutoff,
+        );
+        for (const instance of instances) db.run('DELETE FROM compute_instance WHERE resource_uid = ?', instance.resource_uid);
+        return { operations: operations.length, instances: instances.length, days };
       });
     },
 

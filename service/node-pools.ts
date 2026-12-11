@@ -23,6 +23,7 @@ import type { Ctx, Db } from './db.ts';
 import { nowIso, writeChange } from './db.ts';
 import { InputError } from './errors.ts';
 import { ulid } from './ids.ts';
+import { MACHINE_POOL_RETIRED_ACTION } from './machine-retention.ts';
 
 interface NodePoolRow {
   id: string;
@@ -412,10 +413,22 @@ export function createNodePools(
       ]);
       // Mark any remaining pool members as ephemeral + left BEFORE deleting the pool row so
       // `ON DELETE SET NULL` on `machine.pool_id` never leaks retired pool pods into permanent Pets.
+      // Each member also gets its own ending on the record first: after the pool is gone the row
+      // no longer names a pool, and this audit is what the history cleanup recognises it by
+      // (service/machine-retention.ts), instead of it staying behind forever.
+      const members = db.all<{ id: string; uid: string }>('SELECT id, uid FROM machine WHERE pool_id = ? ORDER BY rowid', id);
       db.run(
         'UPDATE machine SET ephemeral = 1, left_at = COALESCE(left_at, ?), token_hash = NULL, updated_at = ? WHERE pool_id = ?',
         at, at, id,
       );
+      for (const member of members) {
+        writeChange(db, MACHINE_POOL_RETIRED_ACTION, ctx, {}, {
+          machine_id: member.id,
+          machine_uid: member.uid,
+          pool_id: id,
+          at,
+        });
+      }
       db.run('DELETE FROM login_state WHERE id LIKE ?', `${loginPrefix}%`);
       db.run('DELETE FROM node_pool WHERE id = ?', id);
       options.onDeletePool?.(id, removedLogins);

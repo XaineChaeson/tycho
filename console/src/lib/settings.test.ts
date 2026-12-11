@@ -38,3 +38,20 @@ test('two equal lists are the same value', () => {
   expect(sameSetting(['a', 'b'], ['b', 'a'])).toBe(false);
   expect(sameSetting(3, 3)).toBe(true);
 });
+
+// A presets value is an object the settings page edits as JSON: it must round-trip, an empty
+// mapping must read as "off" rather than `[object Object]`, and unreadable JSON must go to the
+// service as typed (whose refusal names the problem) instead of breaking the page.
+test('a presets mapping is edited as JSON and read back as an object', () => {
+  const presets: Setting = {
+    key: 'dispatch.presets', group: '执行', title: '派发预设', help: '', type: 'presets',
+    default: {}, value: { nightly: { tier: 'light', prefer_executor: 'codex' } },
+    restart: false, stored: true, overridden: true, updated_at: null, updated_by: null,
+  };
+  const text = settingField(presets, presets.value);
+  expect(text).toContain('"nightly"');
+  expect(settingValue(presets, text)).toEqual({ nightly: { tier: 'light', prefer_executor: 'codex' } });
+  expect(settingValue(presets, '{ not json')).toBe('{ not json');
+  expect(settingShown(presets, {})).toBe('空（关闭）');
+});
+

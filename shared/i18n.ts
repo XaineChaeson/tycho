@@ -385,20 +385,7 @@ export function getResolvedMessages(localeId: string = activeLocale): Record<str
   return out;
 }
 
-export function exportLocaleTemplate(baseLocale: string = 'en'): LocalePack {
-  const messages = getResolvedMessages(baseLocale);
-  return {
-    id: 'xx',
-    name: 'Your Language',
-    nativeName: 'Your Language (Native)',
-    shortLabel: 'XX',
-    direction: 'ltr',
-    fallback: baseLocale,
-    messages,
-  };
-}
-
-// Dynamic Proxy wrapper for shared label dictionaries so existing `map[code]` call sites
+// Shared label dictionaries read through a Proxy so existing `map[code]` call sites
 // always reflect the currently active hot-plugged language pack without freezing strings at import time.
 export function localeMap<K extends string>(keyMap: Record<K, string>): Readonly<Record<K, string>> {
   return new Proxy(keyMap, {

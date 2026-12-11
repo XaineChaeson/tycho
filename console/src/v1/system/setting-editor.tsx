@@ -3,7 +3,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { TIER_IDS, tierDecl } from '@shared/tiers.ts';
 import { loginName } from '@shared/logins.ts';
 import { TierRowEditor } from '@/components/login-form';
-import { Input } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { tierEditorOf } from '@/lib/accounts';
 import { del, messageOf, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -110,7 +110,8 @@ export function SettingEditor({ setting, inline = false, logins = [], tierForms 
         <option value="">{t('w3b.system.inherit')}</option>
         <option value="standard">{t('v1.dispatch.tierStandard')}</option>
         <option value="light">{t('v1.dispatch.tierLight')}</option>
-      </select> : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} name={setting.key} type={isNumber(setting) ? 'number' : setting.type === 'clock' ? 'time' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
+      </select> : setting.type === 'presets' ? <Textarea aria-label={label} value={String(field)} onChange={e => setDraft(e.target.value)} rows={6} spellCheck={false} className="min-w-0 flex-1 font-mono text-xs" />
+      : <label className="flex min-w-0 max-w-full items-center gap-2"><Input aria-label={label} name={setting.key} type={isNumber(setting) ? 'number' : setting.type === 'clock' ? 'time' : 'text'} step={setting.type === 'duration' ? 'any' : undefined}
         value={String(field)} onChange={e => setDraft(e.target.value)} className="h-8 min-w-0 flex-1" /><span className="shrink-0 whitespace-nowrap">{remainingPercent ? '%' : unitLabel(setting)}</span></label>}
       {dirty && <V1Button variant="primary" size="xs" disabled={busy || numberMissing} onClick={() => void save()}>{t('common.save')}</V1Button>}
       {dirty && <V1Button size="xs" disabled={busy} onClick={() => setDraft(null)}>{t('common.cancel')}</V1Button>}
