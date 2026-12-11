@@ -248,8 +248,12 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
   });
   const lines: Record<string, any>[] = [];
   const waiters: Array<() => void> = [];
+  const stderrWaiters: Array<() => void> = [];
   let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+    for (const fn of stderrWaiters.splice(0)) fn();
+  });
   createInterface({ input: child.stdout }).on('line', (line) => {
     lines.push(JSON.parse(line));
     for (const fn of waiters.splice(0)) fn();
@@ -265,7 +269,22 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
     }
     return lines;
   };
-  return { child, lines, waitFor, getStderr: () => stderr };
+  // stderr is its own pipe: a line landing on stdout says nothing about whether the diagnostic the
+  // bridge wrote beside it has been read into `stderr` yet, so a test that asserts on stderr waits
+  // for the chunk instead of reading the buffer in the tick the stdout event arrives. The deadline
+  // only bounds the failure; the wait itself ends on the chunk.
+  const waitForStderr = async (pattern: RegExp): Promise<string> => {
+    const deadline = Date.now() + 5000;
+    while (!pattern.test(stderr)) {
+      if (Date.now() > deadline) throw new Error(`timeout waiting for bridge stderr ${pattern}; stderr=${JSON.stringify(stderr)}`);
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 50);
+        stderrWaiters.push(() => { clearTimeout(t); resolve(); });
+      });
+    }
+    return stderr;
+  };
+  return { child, lines, waitFor, waitForStderr, getStderr: () => stderr };
 }
 
 test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and secret scrubbing', async () => {
@@ -636,7 +655,10 @@ test('router-gemini keeps the answer a refused-request banner came beside', asyn
     assert.equal(result.result, '这是正文');
     const streamed = events.filter((e) => e.type === 'stream_event').map((e) => e.event.delta.text).join('');
     assert.equal(streamed, '这是正文');
-    assert.match(run.getStderr(), /provider banner \(request_rejected\)/);
+    // The banner's diagnostic lands on the bridge's other stream, which the result on stdout does
+    // not order with: wait for that chunk instead of reading the buffer the moment the result does.
+    const bannerDiagnostic = /provider banner \(request_rejected\)/;
+    assert.match(await run.waitForStderr(bannerDiagnostic), bannerDiagnostic);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
