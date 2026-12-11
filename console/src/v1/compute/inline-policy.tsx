@@ -5,17 +5,13 @@ import type { TierId } from '@shared/tiers.ts';
 import { put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { useInlineMutation } from '@/lib/inline-edit';
-import { accountMembers, effectiveSlots, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, slotOf, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { accountsQuery } from '@/lib/queries';
 import type { AccountsAndMachines } from '@/lib/types';
 import { humanizeDisplayPath } from '../primitives';
 
 export const SEARCH_THRESHOLD = 5;
 const positions = ['p1', 'p2', 'off'] as const;
-
-export function slotOf(groups: TierDispatchSlots, key: string): DispatchSlotName {
-  return groups.off.includes(key) ? 'off' : groups.p1.includes(key) ? 'p1' : 'p2';
-}
 
 export function writableSlots(accounts: ResolvedLogicalAccount[], page: AccountsAndMachines, tier: TierId) {
   const groups = effectiveSlots(accounts, page, tier);

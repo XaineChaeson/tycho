@@ -74,7 +74,7 @@ function coalesceSameTick<T>(fn: () => Promise<T>): () => Promise<T> {
 }
 
 const fetchRawAccounts = coalesceSameTick(() => api<RawAccountsPayload>('/api/accounts'));
-const fetchRawMachines = coalesceSameTick(() => api<RawMachinesPayload>('/api/machines'));
+export const fetchRawMachines = coalesceSameTick(() => api<RawMachinesPayload>('/api/machines'));
 
 // The console's two pages of logins and machines (账号 and 机器) read the same service
 // answer: one query, so a page come to from the other one is already answered.

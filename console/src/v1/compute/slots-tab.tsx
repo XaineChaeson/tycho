@@ -1,4 +1,4 @@
-import { slotOf, moveSlot, writableSlots } from './inline-policy';
+import { moveSlot, writableSlots } from './inline-policy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +8,7 @@ import type { TierId } from '@shared/tiers.ts';
 import { messageOf, post, put } from '@/lib/api';
 import { ConfigProposalCard } from '@/components/config-proposal-card';
 import { useI18n } from '@/lib/i18n';
-import { accountMembers, effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import { accountsQuery, configProposalsQuery, settingsQuery } from '@/lib/queries';
 import type { AccountsAndMachines, ConfigProposalRecord } from '@/lib/types';

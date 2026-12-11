@@ -1,4 +1,5 @@
 // Guards the visible quota and machine recovery claims under a real cooldown and a failed state read.
+import "./quota-popover-cases";
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ test('a cooldown keeps its unknown reading and a failed host state cannot confir
     const trigger = page.getByRole('button', { name: /账号额度：.*限流冷却/ });
     await trigger.click();
     const dialog = page.getByRole('dialog', { name: '账号与额度' });
-    await expect(dialog.getByText('限流冷却', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('冷却中', { exact: true })).toBeVisible();
     await expect(trigger).not.toContainText('0%');
     if (process.env.TYCHO_WAVE2B_SHOTS) {
       await page.screenshot({ animations: 'disabled', path: join(process.env.TYCHO_WAVE2B_SHOTS, '01-cooling-quota-1440.png') });

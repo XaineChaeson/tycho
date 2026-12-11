@@ -64,7 +64,7 @@ test('the owner can inspect a draft or sent file and check quota without losing 
     const quota = page.locator('[data-slot="v1-sidebar"]').getByRole('button', { name: /账号额度/ });
     await quota.click();
     const readings = page.getByRole('dialog', { name: '账号与额度' });
-    await expect(readings.getByRole('button', { name: '刷新全部额度' })).toBeEnabled();
+    await expect(readings.getByRole('button', { name: '刷新全部' })).toBeEnabled();
     await expect(readings.getByText('剩 72%')).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     const output = process.env.TYCHO_WAVE3A_SHOTS;

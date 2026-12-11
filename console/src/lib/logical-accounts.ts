@@ -14,7 +14,7 @@ import { mergeAccountTelemetry } from '@shared/logical-accounts.ts';
 //      NEVER phantom billing accounts; they are surfaced separately via `unsignedPoolsForExecutor()`.
 //   3. Two genuinely distinct identities (different email/org/route, mixed-identity pool, or two
 //      unverified route-less machines) NEVER silently collapse into one row.
-import { deriveEffectiveTierSlots, type DispatchSlotsConfig, effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
+import { deriveEffectiveTierSlots, type DispatchSlotName, type TierDispatchSlots, type DispatchSlotsConfig, effectiveRouteOfLogin, logicalAccountKey, normalizeRouteKey, quotaWindowsForRoute } from '@shared/dispatch-slots.ts';
 import { t as translate } from '@shared/i18n.ts';
 import { quotaUsedUp, type LoginStatus } from '@shared/labels.ts';
 import { loginName } from '@shared/logins.ts';
@@ -112,6 +112,10 @@ export function accountMembers(account: ResolvedLogicalAccount) {
 }
 
 type SlotAccount = Pick<ResolvedLogicalAccount, 'slotKey' | 'memberLoginIds' | 'fallbackSlotKeys'>;
+
+export function slotOf(groups: TierDispatchSlots, key: string): DispatchSlotName {
+  return groups.off.includes(key) ? 'off' : groups.p1.includes(key) ? 'p1' : 'p2';
+}
 
 export function effectiveSlots(accounts: readonly SlotAccount[], page: AccountsAndMachines | undefined, tier: TierId,
   overrideSlots?: DispatchSlotsConfig | null, overrideLegacyOrder?: Partial<Record<TierId, string[]>> | null) {

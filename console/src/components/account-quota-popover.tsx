@@ -1,3 +1,4 @@
+import './account-quota-popover.css';
 // Compact multi-account quota chip for the Shell footer, with an upward popover showing
 // per-account status, 5h/7d remaining bars, reset countdowns, and 1-click refresh.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,14 +10,15 @@ import { quotaUsedUp, remainingPercent, type LoginStatus } from '@shared/labels.
 import { QUOTA_LOW_PCT, quotaSeverityTone, type LogicalAccountSummary } from '@shared/logical-accounts.ts';
 import { formatTime } from '@shared/time.ts';
 import { latestQuota } from '@shared/usage.ts';
-import { Dot, Mono } from '@/components/bits';
-import { Badge, type BadgeTone } from '@/components/ui/badge';
+import { Dot, type Tone } from '@/components/bits';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menu';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { providerLabelOf, resolveLogicalAccounts } from '@/lib/logical-accounts';
-import { accountsOnlyQuery, accountsQuery } from '@/lib/queries';
+import { effectiveSlots, providerLabelOf, resolveLogicalAccounts, slotOf } from '@/lib/logical-accounts';
+import { accountsOnlyQuery, accountsQuery, fetchRawMachines, PAGE } from '@/lib/queries';
 import type { AccountsAndMachines, LoginTelemetry, PoolLoginView } from '@/lib/types';
+import { quotaQuery } from '@/v1/queries';
+import type { QuotaLogin } from '@shared/usage.ts';
 import { cn } from '@/lib/utils';
 
 type UsageFigure = LoginStatus['usage'][number];
@@ -25,7 +27,7 @@ function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
   if (tokens < 1_000) return String(Math.round(tokens));
   if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(1)}k`;
-  return `${(tokens / 1_000_000).toFixed(2)}M`;
+  return `${(tokens / 1_000_000).toFixed(1)}M`;
 }
 
 export function formatSpecialQuotaLabel(windowName: string): { label: string; value: string; isUnlimited?: boolean } | null {
@@ -72,24 +74,14 @@ export function formatSpecialQuotaLabel(windowName: string): { label: string; va
 interface QuotaLoginItem {
   id: string;
   key: string;
-  kind: 'account' | 'machine' | 'group' | 'pool';
   name: string;
   executor: string;
   providerLabel: string;
-  machine: string | null;
-  machines?: readonly string[];
-  coverageChip?: { label: string; title: string };
-  pool?: {
-    id: string;
-    name: string;
-    memberCount: number;
-    onlineMembers: number;
-    signedInMembers: number;
-    accountLabel: string | null;
-    identityMixed: boolean;
-  };
-  canRoute: boolean;
-  status: LoginStatus | undefined;
+  slotKey: string;
+  fallbackSlotKeys: string[];
+  memberLoginIds: string[];
+  scope: string;
+  gateway: string | null;
   usage: readonly UsageFigure[];
   telemetry: LoginTelemetry | null;
   unavailable?: boolean;
@@ -191,9 +183,11 @@ function summarizeWindows(usage: readonly UsageFigure[]): {
   return { fiveHour, sevenDay, tightestRemaining: tightest };
 }
 
-function titleMentionsProvider(name: string, providerLabel: string, executor: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.includes(providerLabel.toLowerCase()) || lower.includes(executor.toLowerCase());
+function gatewayLabel(route: string | null, usage: readonly UsageFigure[]): string | null {
+  const named = usage.find(w => /^gateway_(?:unlimited|budget):[^:$]+:/.test(w.window));
+  if (named) return formatSpecialQuotaLabel(named.window)?.label ?? null;
+  return route && !['official', 'deepseek-official'].includes(route.toLowerCase())
+    ? translate('acct.quota.gatewayNamed', { name: route }) : null;
 }
 
 function collectQuotaLoginsFromBackendSummary(
@@ -201,8 +195,11 @@ function collectQuotaLoginsFromBackendSummary(
   summaries: readonly LogicalAccountSummary[],
 ): QuotaLoginItem[] {
   const aliases = data.login_aliases ?? {};
-  const accountsById = new Map((data.accounts ?? []).map((acc) => [acc.id, acc]));
   const poolLogins = data.pool_logins ?? [];
+  const slotMultiplicity = new Map<string, number>();
+  for (const account of summaries) {
+    slotMultiplicity.set(account.slot_key, (slotMultiplicity.get(account.slot_key) ?? 0) + 1);
+  }
 
   return summaries.map((acct): QuotaLoginItem => {
     const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(acct.usage);
@@ -212,16 +209,8 @@ function collectQuotaLoginsFromBackendSummary(
     const machineCount = acct.covered_machines.length;
     const poolCount = acct.covered_pools.length;
 
-    const kind: QuotaLoginItem['kind'] = acct.has_central_account
-      ? 'account'
-      : machineCount === 0 && poolCount === 1
-        ? 'pool'
-        : machineCount === 1 && poolCount === 0
-          ? 'machine'
-          : 'group';
-
-    const singlePool = kind === 'pool' && matchedPools.length === 1 ? matchedPools[0]! : null;
-    const singleMachine = kind === 'machine' && machineCount === 1 ? acct.covered_machines[0]! : null;
+    const singlePool = !acct.has_central_account && !machineCount && poolCount === 1 ? matchedPools[0] : null;
+    const singleMachine = !acct.has_central_account && machineCount === 1 && !poolCount ? acct.covered_machines[0] : null;
 
     let displayTitle = acct.name;
     if (singlePool) {
@@ -232,48 +221,29 @@ function collectQuotaLoginsFromBackendSummary(
       displayTitle = customAlias ?? (identity ? `${singlePool.pool_name} · ${identity}` : singlePool.pool_name);
     }
 
-    const poolTitles = matchedPools.map((p) => `${p.pool_name} (${p.signed_in_members}/${p.online_members})`);
-    const coverageBadge = acct.has_central_account
-      ? translate('acct.scope.allAndPools', { pools: poolCount })
-      : machineCount > 0
-        ? translate('acct.scope.machinesAndPools', { machines: machineCount, pools: poolCount })
-        : translate('acct.scope.poolsCount', { count: poolCount });
-    const coverageChip = !singlePool && poolCount > 0
-      ? {
-          label: coverageBadge,
-          title: [...acct.covered_machines, ...poolTitles].join(' · ') || coverageBadge,
-        }
-      : undefined;
+    const scope = singlePool
+      ? translate('acct.pool.popoverChip', { signedIn: singlePool.signed_in_members, online: singlePool.online_members })
+      : acct.has_central_account
+        ? poolCount ? translate('acct.scope.allAndPools', { pools: poolCount }) : translate('acct.scope.allMachines')
+        : poolCount ? translate('acct.scope.machinesAndPools', { machines: machineCount, pools: poolCount })
+          : singleMachine ?? translate('acct.quota.machinesChip', { count: machineCount });
 
+    // Separate subscriptions on the same gateway inherit the broad route until individually placed.
+    const splitSlot = slotMultiplicity.get(acct.slot_key)! > 1 && !acct.has_central_account;
     const needsRelogin = acct.needs_relogin;
     const resting = !needsRelogin && (acct.resting || quotaUsedUp(acct.usage));
-    const centralAccount = acct.has_central_account ? accountsById.get(acct.key) : undefined;
 
     return {
       id: acct.has_central_account ? acct.key : acct.refresh_login_id,
       key: acct.key,
-      kind,
       name: displayTitle,
       executor: acct.executor,
       providerLabel: providerLabelOf(acct.executor),
-      machine: singleMachine,
-      ...(machineCount > 1 ? { machines: acct.covered_machines } : {}),
-      ...(coverageChip ? { coverageChip } : {}),
-      ...(singlePool
-        ? {
-            pool: {
-              id: singlePool.pool_id,
-              name: singlePool.pool_name,
-              memberCount: singlePool.member_count,
-              onlineMembers: singlePool.online_members,
-              signedInMembers: singlePool.signed_in_members,
-              accountLabel: singlePool.account_label,
-              identityMixed: singlePool.identity_mixed,
-            },
-          }
-        : {}),
-      canRoute: acct.can_route,
-      status: centralAccount?.status ?? singlePool?.status,
+      slotKey: splitSlot ? acct.key : acct.slot_key,
+      memberLoginIds: acct.member_login_ids,
+      fallbackSlotKeys: splitSlot ? [acct.slot_key, ...acct.fallback_slot_keys] : acct.fallback_slot_keys,
+      scope,
+      gateway: gatewayLabel(acct.route, acct.usage),
       usage: acct.usage,
       telemetry: acct.telemetry,
       unavailable: acct.standing === 'unavailable',
@@ -289,9 +259,8 @@ function collectQuotaLoginsFromBackendSummary(
 
 export function collectQuotaLogins(data: AccountsAndMachines | undefined): QuotaLoginItem[] {
   if (!data) return [];
-  // When loaded via lightweight `/api/accounts` without `/api/machines`, project directly from
-  // the backend SSOT `logical_accounts` so permanent machines and pools stay 100% accurate.
-  if (Array.isArray(data.logical_accounts) && (!data.machines || data.machines.length === 0)) {
+  // The shared cache may also hold machines. Their arrival must not regroup the server’s account rows.
+  if (Array.isArray(data.logical_accounts)) {
     return collectQuotaLoginsFromBackendSummary(data, data.logical_accounts);
   }
   const groupedUsage = resolveGroupedUsage(data);
@@ -300,14 +269,6 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
 
   return resolved.map((acct): QuotaLoginItem => {
     const { fiveHour, sevenDay, tightestRemaining } = summarizeWindows(acct.usage);
-    const kind: QuotaLoginItem['kind'] = acct.uiKind === 'central'
-      ? 'account'
-      : acct.uiKind === 'pool'
-        ? 'pool'
-        : acct.uiKind === 'machine'
-          ? 'machine'
-          : 'group';
-
     const singlePool = acct.uiKind === 'pool' && acct.pools.length === 1 ? acct.pools[0]! : null;
     const singleMachine = acct.uiKind === 'machine' && acct.machines.length === 1 ? acct.machines[0]! : null;
 
@@ -324,40 +285,22 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
       displayTitle = customAlias ?? identity ?? singleMachine.machine.id;
     }
 
-    const machineNames = acct.machines.map((m) => m.machine.id);
-    const poolTitles = acct.pools.map((p) => `${p.pool_name} (${p.signed_in_members}/${p.online_members})`);
-    const coverageChip = !singlePool && acct.pools.length > 0
-      ? {
-          label: acct.coverageBadge,
-          title: [...machineNames, ...poolTitles].join(' · ') || acct.coverageBadge,
-        }
-      : undefined;
+    const scope = singlePool
+      ? translate('acct.pool.popoverChip', { signedIn: singlePool.signed_in_members, online: singlePool.online_members })
+      : singleMachine?.machine.id ?? (acct.machines.length && !acct.centralAccount && !acct.pools.length
+        ? translate('acct.quota.machinesChip', { count: acct.machines.length }) : acct.coverageBadge);
 
     return {
       id: acct.centralAccount ? acct.centralAccount.id : acct.refreshLoginId,
       key: acct.key,
-      kind,
       name: displayTitle,
       executor: acct.executor,
       providerLabel: acct.providerLabel,
-      machine: singleMachine ? singleMachine.machine.id : null,
-      ...(machineNames.length > 1 ? { machines: machineNames } : {}),
-      ...(coverageChip ? { coverageChip } : {}),
-      ...(singlePool
-        ? {
-            pool: {
-              id: singlePool.pool_id,
-              name: singlePool.pool_name,
-              memberCount: singlePool.member_count,
-              onlineMembers: singlePool.online_members,
-              signedInMembers: singlePool.signed_in_members,
-              accountLabel: singlePool.account_label,
-              identityMixed: singlePool.identity_mixed,
-            },
-          }
-        : {}),
-      canRoute: acct.canRoute,
-      status: acct.status,
+      slotKey: acct.slotKey,
+      memberLoginIds: acct.memberLoginIds,
+      fallbackSlotKeys: acct.fallbackSlotKeys,
+      scope,
+      gateway: gatewayLabel(acct.route, acct.usage),
       usage: acct.usage,
       telemetry: acct.telemetry,
       needsRelogin: acct.needsRelogin,
@@ -370,9 +313,9 @@ export function collectQuotaLogins(data: AccountsAndMachines | undefined): Quota
   });
 }
 
-function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: BadgeTone } {
+function standingBadgeOf(item: QuotaLoginItem): { label: string; tone: Tone } {
   if (item.needsRelogin) return { label: translate('acct.quota.badgeRelogin'), tone: 'failed' };
-  if (item.resting) return { label: translate('acct.quota.badgeResting'), tone: 'waiting' };
+  if (item.resting) return { label: translate(item.restUntil ? 'acct.status.resting' : 'acct.usage.quotaExhausted'), tone: 'waiting' };
   if (item.unavailable) return { label: translate('w3a.chat.unavailableLogin'), tone: 'ended' };
   return { label: translate('acct.status.available'), tone: 'success' };
 }
@@ -384,158 +327,84 @@ function barColorClass(remaining: number): string {
   return 'bg-[var(--state-ok)]';
 }
 
+function QuotaReading({ text }: { text: string }) {
+  return text.split(/([$¥€£]?\d+(?:[.,]\d+)*(?:[%kMhdm])?)/g).map((part, i) =>
+    i % 2 ? <span key={i} className="tabular-nums">{part}</span> : part);
+}
+
 function WindowBar({ label, figure }: { label: string; figure: UsageFigure }) {
   const { t } = useI18n();
   const rem = remainingPercent(figure.used);
   const tone = quotaSeverityTone(rem);
   const countdown = formatResetCountdown(figure.resets_at);
-  const exactReset = figure.resets_at ? t('acct.quota.resetsAt', { time: formatTime(figure.resets_at) }) : undefined;
   return (
-    <div className="grid gap-0.5">
-      <div className="flex items-center justify-between gap-2 text-2xs leading-4">
-        <span className="font-mono text-muted-foreground">{label}</span>
-        <span className="flex items-center gap-1.5 tabular-nums">
-          <span className={cn('font-medium', tone === 'failed' ? 'text-[var(--state-failed)]' : tone === 'waiting' ? 'text-[var(--state-waiting)]' : 'text-[var(--state-success)]')}>
-            {t('acct.quota.remainingPct', { pct: rem })}
-          </span>
-          {countdown ? (
-            <span className="text-faint" title={exactReset}>
-              · {countdown}
-            </span>
-          ) : null}
-        </span>
-      </div>
-      <span aria-hidden="true" className="block h-1.5 overflow-hidden rounded-full bg-[var(--surface-muted)]">
-        <span
-          className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(rem))}
-          style={{ width: `${rem}%` }}
-        />
+    <div className="quota-window">
+      <span>{label}</span>
+      <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted">
+        <span className={cn('block h-full rounded-full', barColorClass(rem))} style={{ width: rem + '%' }} />
       </span>
+      <span className={cn('font-medium', tone === 'failed' ? 'text-failed-foreground' : tone === 'waiting' ? 'text-waiting-foreground' : 'text-success-foreground')}>
+        <QuotaReading text={t('acct.quota.remainingPct', { pct: rem })} />
+      </span>
+      {countdown && <span className="tabular-nums">{countdown}</span>}
     </div>
   );
 }
 
-function QuotaMiniBars({
-  item,
-  compact = false,
-  compactTelemetry = false,
-}: {
-  item: QuotaLoginItem;
-  compact?: boolean;
-  compactTelemetry?: boolean;
-}) {
+function QuotaMiniBars({ item }: { item: QuotaLoginItem }) {
   const { t } = useI18n();
-  const windows: { label: string; figure: UsageFigure }[] = [];
-  const special = item.usage
-    .map((figure) => ({ figure, parsed: formatSpecialQuotaLabel(figure.window) }))
-    .filter((entry): entry is { figure: UsageFigure; parsed: NonNullable<ReturnType<typeof formatSpecialQuotaLabel>> } => entry.parsed !== null);
-
+  const windows = [];
   if (item.fiveHour) windows.push({ label: '5h', figure: item.fiveHour });
   if (item.sevenDay) windows.push({ label: '7d', figure: item.sevenDay });
-  if (windows.length === 0 && special.length === 0 && item.usage.length > 0) {
-    windows.push({ label: item.usage[0]!.window, figure: item.usage[0]! });
+  const special = item.usage.flatMap(figure => {
+    const parsed = formatSpecialQuotaLabel(figure.window);
+    return parsed ? [{ figure, parsed }] : [];
+  });
+  if (!windows.length && !special.length && item.usage[0]) {
+    windows.push({ label: item.usage[0].window, figure: item.usage[0] });
   }
-
-  const fullTelemetryLine = (() => {
-    const tel = item.telemetry;
-    if (!tel) return null;
-    const week = tel.week_tokens ?? tel.day_tokens;
-    const total = tel.total_tokens ?? week;
-    if (tel.day_tokens > 0 || tel.day_runs > 0) {
-      const base = t('acct.quota.tel5h24h', {
-        tokens5h: formatCompactTokens(tel.five_hour_tokens),
-        runs5h: tel.five_hour_runs,
-        tokens24h: formatCompactTokens(tel.day_tokens),
-      });
-      return week > tel.day_tokens ? t('acct.quota.telWith7d', { base, tokens7d: formatCompactTokens(week) }) : base;
-    }
-    if (week > 0) return t('acct.quota.tel7d', { tokens: formatCompactTokens(week), runs: tel.week_runs ?? 0 });
-    if (total > 0) return t('acct.quota.telTotal', { tokens: formatCompactTokens(total), runs: tel.total_runs ?? 0 });
-    return null;
-  })();
-
-  const compactTelemetryLine = (() => {
-    const tel = item.telemetry;
-    if (!tel) return null;
-    const week = tel.week_tokens ?? tel.day_tokens;
-    if (tel.day_tokens > 0 || tel.day_runs > 0) {
-      return t('acct.quota.telCompact24h', { tokens: formatCompactTokens(tel.day_tokens), runs: tel.day_runs });
-    }
-    if (tel.five_hour_tokens > 0 || tel.five_hour_runs > 0) {
-      return t('acct.quota.telCompact5h', { tokens: formatCompactTokens(tel.five_hour_tokens), runs: tel.five_hour_runs });
-    }
-    if (week > 0) {
-      return t('acct.quota.telCompact7d', { tokens: formatCompactTokens(week), runs: tel.week_runs ?? 0 });
-    }
-    return fullTelemetryLine;
-  })();
-
-  const shownTelemetry = compactTelemetry ? compactTelemetryLine : fullTelemetryLine;
-
-  if (windows.length === 0 && special.length === 0) {
-    const restCountdown = item.restUntil ? formatResetCountdown(item.restUntil) : null;
-    return (
-      <div className="grid min-w-0 gap-0.5">
-        {item.restUntil ? (
-          <p className="truncate text-2xs text-waiting-foreground tabular-nums">
-            {t('acct.quota.restingUntil', { time: formatTime(item.restUntil) })}
-            {restCountdown ? t('acct.paren', { text: restCountdown }) : ''}
-          </p>
-        ) : null}
-        {!compactTelemetry && item.machines && item.machines.length > 0 ? (
-          <p className="truncate font-mono text-2xs text-faint" title={item.machines.join(' · ')}>
-            {item.machines.join(' · ')}
-          </p>
-        ) : null}
-        {shownTelemetry ? (
-          <p
-            className="truncate font-mono text-2xs text-muted-foreground tabular-nums"
-            title={fullTelemetryLine ?? undefined}
-          >
-            {shownTelemetry}
-          </p>
-        ) : (
-          <p className="text-2xs text-faint">{t('w3a.chat.unknownQuota')} · {t('acct.quota.noTelemetry')}</p>
-        )}
+  const tel = item.telemetry;
+  const telemetry = tel && [
+    { key: 'acct.quota.telCompact24h', tokens: tel.day_tokens, runs: tel.day_runs },
+    { key: 'acct.quota.telCompact5h', tokens: tel.five_hour_tokens, runs: tel.five_hour_runs },
+    { key: 'acct.quota.telCompact7d', tokens: tel.week_tokens ?? 0, runs: tel.week_runs ?? 0 },
+    { key: 'acct.quota.telTotal', tokens: tel.total_tokens ?? 0, runs: tel.total_runs ?? 0 },
+  ].find(period => period.tokens > 0 || period.runs > 0);
+  return <>
+    {windows.map(({label, figure}) => <WindowBar key={figure.window} label={label} figure={figure} />)}
+    {special.map(({figure, parsed}) => <div key={figure.window}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        {parsed.label !== item.gateway && <span>{parsed.label}</span>}
+        <span className="font-medium text-foreground"><QuotaReading text={parsed.value} /></span>
       </div>
-    );
-  }
+      {!parsed.isUnlimited && <div aria-hidden="true" className="mt-1 h-1 rounded-full bg-muted">
+        <div className={cn('h-full rounded-full', barColorClass(remainingPercent(figure.used)))} style={{ width: remainingPercent(figure.used) + '%' }} />
+      </div>}
+    </div>)}
+    {item.restUntil && <p>{t('acct.quota.restingUntil', { time: formatTime(item.restUntil) })}</p>}
+    {telemetry ? <p><QuotaReading text={t(telemetry.key, { tokens: formatCompactTokens(telemetry.tokens), runs: telemetry.runs })} /></p>
+      : !windows.length && !special.length && <p>{t('w3a.chat.unknownQuota')} · {t('acct.quota.noTelemetry')}</p>}
+  </>;
+}
 
-  return (
-    <div className="grid min-w-0 gap-1.5">
-      {special.map(({ figure, parsed }) => (
-        <div key={figure.window} className="grid min-w-0 gap-0.5">
-          <div className="flex min-w-0 items-center justify-between gap-2 text-2xs leading-4">
-            <span className="min-w-0 truncate font-mono text-muted-foreground" title={parsed.label}>{parsed.label}</span>
-            <span className="flex-none whitespace-nowrap font-mono font-medium text-foreground tabular-nums">{parsed.value}</span>
-          </div>
-          {!parsed.isUnlimited ? (
-            <span aria-hidden="true" className="block h-1 overflow-hidden rounded-full bg-muted">
-              <span
-                className={cn('block h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none', barColorClass(remainingPercent(figure.used)))}
-                style={{ width: `${remainingPercent(figure.used)}%` }}
-              />
-            </span>
-          ) : null}
-        </div>
-      ))}
-      {windows.length > 0 ? (
-        <div className={cn('grid min-w-0 gap-1.5', compact && windows.length > 1 && 'grid-cols-2 gap-2.5')}>
-          {windows.map(({ label, figure }) => (
-            <WindowBar key={figure.window} label={label} figure={figure} />
-          ))}
-        </div>
-      ) : null}
-      {shownTelemetry ? (
-        <p
-          className="truncate font-mono text-2xs text-faint tabular-nums"
-          title={fullTelemetryLine ?? undefined}
-        >
-          {shownTelemetry}
-        </p>
-      ) : null}
-    </div>
-  );
+// Quota rows can already include several logins. Only apply a grouped count when
+// all of its aliases belong to the same logical account.
+function liveRuns(ids: string[], counts: Map<string, number>, groups?: readonly QuotaLogin[]): number | null {
+  if (ids.every(id => counts.has(id))) return ids.reduce((sum, id) => sum + counts.get(id)!, 0);
+  const missing = new Set(ids);
+  let total = 0;
+  for (const group of groups ?? []) {
+    const members = [group.login_id, ...(group.aliases ?? []).map(a => a.login_id)];
+    if (!members.every(id => missing.has(id))) continue;
+    total += group.status.active_runs;
+    for (const id of members) missing.delete(id);
+  }
+  for (const id of missing) {
+    const count = counts.get(id);
+    if (count === undefined) return null;
+    total += count;
+  }
+  return total;
 }
 
 function selectPillQuota(item: QuotaLoginItem): { remaining: number; windowTag: '5h' | '7d' | null } | null {
@@ -571,6 +440,30 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
   const inflightRef = useRef(new Set<string>());
 
   const logins = useMemo(() => collectQuotaLogins(data), [data, locale]);
+
+  const counts = useMemo(() => {
+    const byId = new Map<string, number>();
+    const members = [...(data?.accounts ?? []), ...(data?.pool_logins ?? []),
+      ...(data?.machines ?? []).flatMap(m => m.logins ?? [])];
+    for (const m of members) if (m.id && m.status) byId.set(m.id, m.status.active_runs);
+    return byId;
+  }, [data]);
+  const needsCounts = open && logins.some(item => item.memberLoginIds.some(id => !counts.has(id)));
+  const quota = useQuery({ ...quotaQuery, enabled: needsCounts, retry: false });
+  const partialGroups = needsCounts && (quota.isError || (quota.isSuccess && logins.some(item =>
+    liveRuns(item.memberLoginIds, counts, quota.data.logins) === null)));
+  const fallback = useQuery({
+    queryKey: [PAGE, 'quota-member-counts'], queryFn: fetchRawMachines, enabled: partialGroups,
+    refetchInterval: accountsOnlyQuery.refetchInterval, retry: false,
+  });
+  const memberCounts = new Map(counts);
+  if (partialGroups) for (const machine of fallback.data?.machines ?? []) {
+    for (const login of machine.logins ?? []) {
+      if (login.id && login.status) memberCounts.set(login.id, login.status.active_runs);
+    }
+  }
+  const standard = effectiveSlots(logins, data, 'standard');
+  const light = effectiveSlots(logins, data, 'light');
 
   const summary = useMemo(() => {
     type Provider = { label: string; quota: ReturnType<typeof selectPillQuota>; coolingWithoutReading: boolean; groups: Set<string> };
@@ -631,6 +524,7 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
       // refreshes its quota via the single canonical `/api/quota/refresh` endpoint.
       await post('/api/quota/refresh', item ? { login_id: item.id } : { all: true });
       await Promise.all([
+        client.invalidateQueries({ queryKey: quotaQuery.queryKey }),
         client.invalidateQueries({ queryKey: accountsOnlyQuery.queryKey }),
         client.invalidateQueries({ queryKey: accountsQuery.queryKey }),
       ]);
@@ -678,7 +572,8 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         align="start"
         sideOffset={8}
         aria-label={t('acct.quota.popoverTitle')}
-        className="w-[340px] max-w-[calc(100vw-1.5rem)] overflow-hidden p-0"
+        collisionPadding={8}
+        className="quota-popover flex w-[400px] max-w-[calc(100vw-16px)] flex-col overflow-hidden p-0 font-sans"
       >
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <span className="text-xs font-semibold text-foreground">{t('acct.quota.popoverTitle')}</span>
@@ -688,80 +583,48 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         </div>
 
         {error && <p role="status" className="px-3 py-2 text-xs">{messageOf(error)}</p>}
-        <div className="max-h-[340px] divide-y divide-border/70 overflow-x-hidden overflow-y-auto overscroll-contain">
+        <div className="min-h-0 divide-y divide-border overflow-y-auto overscroll-contain" data-slot="quota-list">
           {logins.map((item) => {
             const standing = standingBadgeOf(item);
             const busy = Boolean(refreshing[item.key]);
             const rowError = errors[item.key];
-            const restCountdown = formatResetCountdown(item.restUntil);
-            const isAlert = item.needsRelogin || item.resting || item.unavailable;
-            const showProviderTag = !titleMentionsProvider(item.name, item.providerLabel, item.executor);
-            const machineChip = item.coverageChip
-              ? item.coverageChip
-              : item.pool
-                ? {
-                    label: t('acct.pool.popoverChip', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers }),
-                    title: t('acct.pool.readyDetail', { signedIn: item.pool.signedInMembers, online: item.pool.onlineMembers, total: item.pool.memberCount }),
-                  }
-                : item.machines && item.machines.length > 1
-                  ? { label: t('acct.quota.machinesChip', { count: item.machines.length }), title: item.machines.join(' · ') }
-                  : item.machine && item.machine !== item.name
-                    ? { label: item.machine, title: item.machine }
-                    : null;
+            const runs = liveRuns(item.memberLoginIds, memberCounts, needsCounts ? quota.data?.logins : undefined);
+            const role = (tier: typeof standard) => {
+              const slot = slotOf(tier, item.slotKey);
+              return slot === 'off' ? t('v1.dispatch.slotOff') : slot.toUpperCase();
+            };
+            const std = role(standard);
+            const lite = role(light);
             return (
-              <div key={item.key} className="grid min-w-0 gap-1.5 px-3 py-2.5">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Dot
-                    tone={item.needsRelogin ? 'failed' : item.resting ? 'waiting' : item.unavailable ? 'ended' : 'success'}
-                    pulse={false}
-                    title={standing.label}
-                    className="size-1.5"
-                  />
-                  <Link to={`/compute?tab=accounts&account=${encodeURIComponent(item.id)}`} onClick={closeForNavigation} className="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline" title={item.name}>
+              <div key={item.key} className="quota-account grid min-w-0 gap-0.5 px-3.5 py-1.5 text-xs text-muted-foreground">
+                <div className="quota-heading">
+                  <span role="img" aria-label={standing.label} className="inline-flex">
+                    <Dot tone={standing.tone} pulse={false} className="size-1.5" />
+                  </span>
+                  <Link to={`/compute?tab=accounts&account=${encodeURIComponent(item.id)}`} state={{ inspectQuotaAccount: item.id }}
+                    onClick={closeForNavigation} className="quota-name min-w-0 rounded-sm text-sm font-semibold text-foreground">
                     {item.name}
                   </Link>
-                  {showProviderTag ? (
-                    <Mono className="flex-none rounded bg-hover px-1 py-px text-2xs text-muted-foreground">
-                      {item.providerLabel}
-                    </Mono>
-                  ) : null}
-                  {machineChip ? (
-                    <span
-                      className="max-w-[84px] flex-none truncate rounded bg-muted px-1 py-px font-mono text-2xs text-muted-foreground tabular-nums"
-                      title={machineChip.title}
-                    >
-                      {machineChip.label}
-                    </span>
-                  ) : null}
-                  {isAlert ? (
-                    <Badge tone={standing.tone} className="min-h-4 flex-none px-1.5 py-0 text-2xs leading-4">
-                      {standing.label}
-                    </Badge>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label={t('acct.quota.refreshAria', { name: item.name })}
-                    title={t('acct.quota.refreshTitle')}
-                    disabled={busy || refreshing.all}
-                    onClick={() => void refreshAccount(item)}
-                    className="inline-flex size-6 flex-none items-center justify-center rounded-sm text-faint transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      aria-hidden="true"
-                      className={cn('size-3', busy && 'animate-spin motion-reduce:animate-none')}
-                    />
+                  <span className="justify-self-start whitespace-nowrap rounded bg-muted px-1.5 font-medium" data-slot="quota-provider">{item.providerLabel}</span>
+                  <span className="grid justify-items-end whitespace-nowrap font-medium text-muted-foreground">
+                    {std === lite ? std : <>
+                      <span>{t('acct.quota.standardSlot', { slot: std })}</span>
+                      <span>{t('acct.quota.lightSlot', { slot: lite })}</span>
+                    </>}
+                  </span>
+                  <button type="button" aria-label={t('acct.quota.refreshAria', { name: item.name })}
+                    disabled={busy || refreshing.all} onClick={() => void refreshAccount(item)}
+                    className="quota-refresh grid size-6 shrink-0 place-items-center rounded hover:bg-hover hover:text-foreground disabled:opacity-50">
+                    <RefreshCw aria-hidden="true" className={cn('size-3.5', busy && 'animate-spin motion-reduce:animate-none')} />
                   </button>
                 </div>
-
-                {item.resting && item.restUntil && (item.fiveHour || item.sevenDay) ? (
-                  <p className="truncate text-2xs text-waiting-foreground tabular-nums">
-                    {t('acct.quota.restingUntil', { time: formatTime(item.restUntil) })}
-                    {restCountdown ? t('acct.paren', { text: restCountdown }) : ''}
-                  </p>
-                ) : null}
-
-                <QuotaMiniBars item={item} compactTelemetry />
-
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span>{[item.gateway, item.scope].filter(Boolean).join(' · ')}</span>
+                  {runs === null && (quota.isError || fallback.isError) && <span>{t('acct.quota.runsUnknown')}</span>}
+                  {runs !== null && runs > 0 && <span className="font-medium text-running-foreground"><QuotaReading text={t('acct.usage.runningRounds', { count: runs })} /></span>}
+                  {(item.needsRelogin || item.resting || item.unavailable) && <span className="font-medium text-foreground">{standing.label}</span>}
+                </div>
+                <QuotaMiniBars item={item} />
                 {rowError ? (
                   <p role="alert" className="text-2xs text-destructive wrap-anywhere">
                     {rowError}
@@ -773,10 +636,13 @@ export function AccountQuotaPopover({ className, container, onNavigate, compact 
         </div>
 
         {errors.all && <p role="alert" className="px-3 text-xs">{errors.all}</p>}
-        <div className="flex items-center justify-between border-t border-border bg-muted/40 px-3 py-2">
+        <div className="quota-actions flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-t border-border bg-muted/40 px-3 py-1.5">
           <button type="button" disabled={isPending || logins.length === 0 || Object.keys(refreshing).length > 0} onClick={() => void refreshAccount()} className="text-xs font-medium disabled:opacity-50">
-            {t('v1b3.compute.refreshAllBtn')}
+            {t('acct.quota.refreshAll')}
           </button>
+          <Link to="/compute?tab=slots" onClick={closeForNavigation} className="text-xs font-medium text-link">
+            {t('acct.quota.adjustSlots')}
+          </Link>
           <Link
             to="/compute?tab=accounts"
             onClick={closeForNavigation}

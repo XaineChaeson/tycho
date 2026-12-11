@@ -7,7 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
 import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
 import { quotaSeverityTone } from '@shared/logical-accounts.ts';
@@ -19,7 +19,7 @@ import { Input } from '@/components/ui/input';
 import { accountBody, type AccountForm } from '@/lib/accounts';
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { accountMembers, effectiveSlots, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
+import { accountMembers, effectiveSlots, slotOf, resolveLogicalAccounts, type ResolvedLogicalAccount, type UsageFigure } from '@/lib/logical-accounts';
 import { invalidateDomains } from '@/lib/query-bus';
 import type { AccountsAndMachines } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -33,7 +33,7 @@ import { quotaQuery } from '../queries.ts';
 import { AccountDetailInspector } from './account-inspector';
 import './accounts.css';
 import { useComputeCopy } from './copy';
-import { InlineCap, SEARCH_THRESHOLD, slotOf } from './inline-policy';
+import { InlineCap, SEARCH_THRESHOLD } from './inline-policy';
 import { liveMachineCounts } from './machine-status';
 import { AccountMembersSubRow } from './member-subrow';
 import { QuotaCell, quotaTextClass } from './quota-meter';
@@ -126,6 +126,13 @@ export function ComputeAccountsTab({
       (!search || [a.name, ...a.machines.map(m => m.machine.host), ...a.pools.map(p => p.pool_name)].join(' ').toLowerCase().includes(search.toLowerCase()))),
     [logicalAccounts, executorFilter, search],
   );
+
+  const location = useLocation();
+  const requestedLogin = location.state?.inspectQuotaAccount;
+  const requestedKey = requestedLogin && logicalAccounts.find(account => account.memberLoginIds.includes(requestedLogin))?.key;
+  useEffect(() => {
+    if (requestedKey) setDetailKey(requestedKey);
+  }, [location.key, requestedKey]);
 
   const detail = logicalAccounts.find(account => account.key === detailKey);
 

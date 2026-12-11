@@ -19,6 +19,8 @@ Choose the machine and open its executor row to sign in locally, or select a man
 
 <span id="step-pool"></span>
 
+Open the quota control in the sidebar or mobile navigation to see each account’s executor, coverage, dispatch slot and active runs. When tiers differ, both slots appear. Select an account name for details or **Adjust slots** to edit global priorities.
+
 ## Park or wake a pool
 
 In **Accounts & Nodes → Compute Pools**, inspect active or retiring instances, pending operations and the redacted provider binding; retained, superseded, and destroyed historical instances stay collapsed under **Historical instances (N)** at the bottom of each pool. One remote instance (`--external-id`) has one live registration, so a container that restarts keeps its readable name instead of piling up ghosts. Reconciling asks the provider about every instance of the pool and shows what it last confirmed; an instance is recorded as destroyed only when the provider says it is gone and nothing on that node is still open — a provider that cannot be reached or does not answer is left as unknown, never as destroyed. The host also does this on its own: at startup and on every retention pass it reconciles each pool that has a provider configured, even when no operation is pending, and a pool without one is never asked. If a state is unknown, reconcile it first. Parking requires idle work, cleared dependencies and outputs, and no imminent scheduled need. An idle compatible node can stay quiet. Retiring a node and confirming an external instance was destroyed are separate records. A one-shot container (`--one-shot`) enrolls as ephemeral by default, and deleting a pool leaves its former members an ending the cleanup can still find.
