@@ -572,6 +572,9 @@ test('the retention pass clears the history and leaves the ledger usable when th
       dropDueReleases: () => [],
       retentionDue: () => [],
       noteTaskCodeDropped: () => [],
+      getTunables: f.ledger.getTunables,
+      getTask: f.ledger.getTask,
+      isTaskResumable: f.ledger.isTaskResumable,
       getMachine: (id) => f.ledger.getMachine(id),
       dropPoolMachineHistory: (now) => {
         sent.push('pool-history');

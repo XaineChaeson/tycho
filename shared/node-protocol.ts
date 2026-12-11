@@ -358,7 +358,7 @@ interface NodeDropRun {
 // directory and nothing here reaches it.
 interface NodeDropTaskCode {
   id: string;
-  kind: 'drop_task_code';
+  kind: 'drop_task_code' | 'prune_task_cache';
   task_dir: string;
 }
 
@@ -697,6 +697,7 @@ export interface NodeIsolatedLaunchSpec {
 }
 
 export interface NodeCapabilities {
+  task_cache_prune?: boolean;
   github_https_fetch?: boolean;
   lead_turns?: boolean;
   // The node can host a turn the owner granted direct local access to (`local_access =

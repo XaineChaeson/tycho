@@ -38,16 +38,18 @@
 // send its next command, while the service is stopping, degraded, or running its recovery
 // inventory: the caller says so through `blocked`, and a pass that meets it stops where it is.
 // Nothing is pushed and nobody is told: this is housekeeping, not an event.
+import { threadLifecycleOf } from './run-state.ts';
+import { inForce } from './settings.ts';
 import type { Ledger } from './ledger.ts';
 
 export interface RetentionOptions {
-  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getMachine' | 'dropPoolMachineHistory' | 'dropComputeHistory'>
+  ledger: Pick<Ledger, 'dropDueReleases' | 'retentionDue' | 'noteTaskCodeDropped' | 'getTunables' | 'getTask' | 'isTaskResumable' | 'getMachine' | 'dropPoolMachineHistory' | 'dropComputeHistory'>
     & Partial<Pick<Ledger, 'listActiveRunsMeta'>>;
   // What this host knows of the machines: whether a client is here now, and whether it said
   // it can drop a Task's code copy (service/nodes.ts).
-  nodes: { connected(machineId: string): boolean; reportedDropTaskCode(machineId: string): boolean };
+  nodes: { connected(machineId: string): boolean; reportedDropTaskCode(machineId: string): boolean; reportedCapabilities?(machineId: string): { task_cache_prune?: boolean } };
   // The closed-set command that removes one Task's code copy on a machine.
-  channel: { dropTaskCode(machineId: string, taskDir: string): Promise<void> };
+  channel: { dropTaskCode(machineId: string, taskDir: string, cacheOnly?: boolean): Promise<void> };
   // What the ledger marked is removed by the acceptor's sweep, which also leaves alone what a
   // taking is writing right now. Called on every pass, not only one that marked something.
   sweep: () => void;
@@ -107,15 +109,15 @@ export function createRetention(options: RetentionOptions): Retention {
   // A refusal from the node (active run, active worktree lease, or workspace identity mismatch)
   // leaves `code_dropped_at` unset so the next pass retries safely.
   async function dropMachineCopies(at: Date): Promise<void> {
-    const groups = new Map<string, { taskId: string; machineId: string; nodeId: string }>();
+    const groups = new Map<string, { taskId: string; machineId: string; nodeId: string; deleted: boolean }>();
     for (const due of ledger.retentionDue(at)) {
       if (due.code_dropped_at !== null || due.machine_id === null || due.node_id === null) continue;
       const machine = ledger.getMachine(due.machine_id);
       if (machine === undefined || machine.leftAt !== undefined || machine.nodeId !== due.node_id) continue;
       if (!nodes.connected(due.machine_id) || !nodes.reportedDropTaskCode(due.machine_id)) continue;
-      groups.set(`${due.task_id}\u0000${due.machine_id}\u0000${due.node_id}`, { taskId: due.task_id, machineId: due.machine_id, nodeId: due.node_id });
+      groups.set(`${due.task_id}\u0000${due.machine_id}\u0000${due.node_id}`, { taskId: due.task_id, machineId: due.machine_id, nodeId: due.node_id, deleted: due.days === 0 });
     }
-    for (const { taskId, machineId, nodeId } of groups.values()) {
+    for (const { taskId, machineId, nodeId, deleted } of groups.values()) {
       // A stop or a degraded ledger in the middle of a pass: send nothing more. What was
       // already confirmed and recorded stands.
       if (blocked()) return;
@@ -127,8 +129,19 @@ export function createRetention(options: RetentionOptions): Retention {
         options.log(`机器 ${machineId} 上任务 ${taskId} 仍有活跃轮次，跳过代码副本与受管工作区清理，下次再试`);
         continue;
       }
+      let cacheOnly = false;
+      if (!deleted) {
+        const task = ledger.getTask(taskId);
+        const resumable = ledger.isTaskResumable(taskId);
+        const warmMs = inForce(ledger.getTunables(), 'thread.warmTtlHours') * 3_600_000;
+        if (threadLifecycleOf(task, resumable, at.getTime(), warmMs) !== 'archived') continue;
+        cacheOnly = task.state === 'done' && !task.thread_archived_at && resumable;
+        if (cacheOnly && !nodes.reportedCapabilities?.(machineId).task_cache_prune) continue;
+      }
       try {
-        await channel.dropTaskCode(machineId, `tasks/${taskId}`);
+        await channel.dropTaskCode(machineId, `tasks/${taskId}`, cacheOnly);
+        // The session and its checkout are still present. A later explicit archive can reclaim both.
+        if (cacheOnly) continue;
       } catch (err) {
         // A refusal (active run, active worktree lease, workspace identity mismatch, or
         // unreadable state) and a machine that went away are the same here: nothing is recorded,

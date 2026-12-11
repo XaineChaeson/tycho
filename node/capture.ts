@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {ADAPTERS} from '../adapters/all.ts';
 import {normalizeCaptureSpec,normalizeOutputPolicy} from '../shared/node-output.ts';
 import type { CaptureSpec, OutputCapacity, OutputExternalUsage, OutputPolicy, OutputReference } from '../shared/node-output.ts';
+import {inventoryIssue} from './output-inventory.ts';
 import {createOutputPool} from './output-pool.ts';
 import {openOutputWriter} from './output-store.ts';
 import {aliveOf,boxOf,confirmStoppedExit,quietStoppedExit,readExit,gateTaken,scanRuns,machineScope,runState,readWatchEvidence} from './runbox.ts';
@@ -45,7 +46,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  let legacyStarts = 0;
  const confirmedClosed = new Set<string>();
  const startedWithoutOutput = new Set<string>();
- let surveyFailed = false;
+ let surveyIssue: string | undefined;
  let reportedReferences: { items: OutputReference[]; next?: string } | undefined;
  let latest: {
   started: number;
@@ -99,7 +100,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
  }
 
  function fresh(): boolean {
-  return latest !== undefined && latest.revision === revision && !surveyFailed && legacyStarts === 0
+  return latest !== undefined && latest.revision === revision && !surveyIssue && legacyStarts === 0
    && performance.now() - latest.started <= SURVEY_MAX_AGE_MS;
  }
 
@@ -111,7 +112,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    external_bytes: latest?.usage.bytes ?? 0,
    free_bytes: 0,
    available_runs: 0,
-   issue: surveyFailed ? '输出存储无法核实，容量计数待确认' : '节点输出容量清点待完成，暂停新预留',
+   issue: surveyIssue ?? '节点输出容量清点待完成，暂停新预留',
   };
  }
 
@@ -124,9 +125,12 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   const scanPolicy = policy;
   const scanAfter = after;
   let ok = false;
+  let stage = 'tasks 旧输出清点';
   survey = (async () => {
    const old = await legacy();
+   stage = 'output 预留回收';
    await pool.reap(scanPolicy);
+   stage = 'output 来源核对';
    const references = await pool.references({ after: scanAfter, limit: PAGE_SIZE });
    for (const ref of references.items) {
     if (ref.phase !== 'writing' && ref.phase !== 'release_pending') continue;
@@ -144,7 +148,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     started, revision: scanRevision, after: scanAfter, usage: old.usage, legacy: old.refs, capacity,
     references: { ...references, items: references.items.filter(({ phase }) => phase !== 'released' && phase !== 'release_pending') },
    };
-   surveyFailed = false;
+   surveyIssue = undefined;
    ok = true;
    // When the node holds no active/legacy output references and no capacity issues, relax
    // periodic disk surveys from 5s to 30s (still well under SURVEY_MAX_AGE_MS=120s); any
@@ -158,11 +162,12 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
    ) {
     nextSurveyAt = performance.now() + IDLE_SURVEY_INTERVAL_MS;
    }
-  })().catch(() => {
-   surveyFailed = true;
+  })().catch(error => {
+   surveyIssue = inventoryIssue(error, stage);
   }).finally(() => {
    survey = undefined;
-   log(`${new Date().toISOString()} node_output phase=inventory elapsed_ms=${Math.round(performance.now() - started)} published=${ok}`);
+   const issue = surveyIssue ?? (ok ? latest?.capacity.issue : undefined);
+   log(`${new Date().toISOString()} node_output phase=inventory elapsed_ms=${Math.round(performance.now() - started)} published=${ok}${issue ? ` issue=${issue}` : ''}`);
   });
   return survey;
  }
@@ -171,13 +176,43 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   nextSurveyAt = 0;
  }
 
+ async function releaseOne(release:OutputRelease){
+   if(release.kind==='capture'){if(!/^[a-f0-9]{64}$/.test(release.source))throw new Error('输出释放来源无效');await pool.release(release.source);changed();return;}
+   const box=boxOf(dataDir,release.run_dir);
+   if(outputMetadata(dataDir,box.relative))throw new Error('有界输出不能当旧文件释放');
+   const ownership=lstatSync(box.procDir,{throwIfNoEntry:false});
+   if(!ownership?.isDirectory()||ownership.isSymbolicLink())throw new Error('旧输出缺本机过程归属证据，未删除');
+   await confirmStoppedExit(box, procs);
+   const state=await runState(box,procs);
+   if(aliveOf(state).alive!==false)throw new Error('旧输出仍在写或未核实，未删除');
+   // A lost watch may leave no exit file. Only its own recorded start and a complete
+   // process check can replace that ending; a bare gate or a stop flag proves nothing.
+   if(state.exit===null){
+    const watch=readWatchEvidence(box);
+    if(!state.started||watch.pid===undefined||!watch.at)throw new Error('旧输出缺本轮启动归属证据，未删除');
+   }
+   for(const name of ['stdout.ndjson','stderr.log']){const file=join(box.runDir,name),st=lstatSync(file,{throwIfNoEntry:false});if(!st)continue;if(!st.isFile()||st.isSymbolicLink())throw new Error('旧输出不是普通文件');rmSync(file);}
+   changed();
+ }
+  const releasing = new Map<string, Promise<void>>();
+  function releaseOutputs(releases: readonly OutputRelease[]): void {
+    for (const release of releases) {
+      const key = release.kind === 'capture' ? release.source : release.run_dir;
+      if (releasing.has(key)) continue;
+      const job = Promise.resolve().then(() => releaseOne(release))
+        .catch(() => log(`${new Date().toISOString()} node_output phase=release_failed kind=${release.kind}`))
+        .finally(() => releasing.delete(key));
+      releasing.set(key, job);
+    }
+  }
  return {
-  pool, refresh,
+  pool, refresh, releaseOutputs,
   confirmClosed(dirs: string[]) {
    for (const dir of dirs) confirmedClosed.add(dir);
    if (dirs.length) changed();
   },
   async drain() {
+   await Promise.allSettled(releasing.values());
    await Promise.all([survey, policyWrite]);
   },
   takePolicy(given: unknown): Promise<void> {
@@ -243,24 +278,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     },
    };
   },
-  async release(release:OutputRelease){
-   if(release.kind==='capture'){if(!/^[a-f0-9]{64}$/.test(release.source))throw new Error('输出释放来源无效');await pool.release(release.source);changed();return;}
-   const box=boxOf(dataDir,release.run_dir);
-   if(outputMetadata(dataDir,box.relative))throw new Error('有界输出不能当旧文件释放');
-   const ownership=lstatSync(box.procDir,{throwIfNoEntry:false});
-   if(!ownership?.isDirectory()||ownership.isSymbolicLink())throw new Error('旧输出缺本机过程归属证据，未删除');
-   await confirmStoppedExit(box, procs);
-   const state=await runState(box,procs);
-   if(aliveOf(state).alive!==false)throw new Error('旧输出仍在写或未核实，未删除');
-   // A lost watch may leave no exit file. Only its own recorded start and a complete
-   // process check can replace that ending; a bare gate or a stop flag proves nothing.
-   if(state.exit===null){
-    const watch=readWatchEvidence(box);
-    if(!state.started||watch.pid===undefined||!watch.at)throw new Error('旧输出缺本轮启动归属证据，未删除');
-   }
-   for(const name of ['stdout.ndjson','stderr.log']){const file=join(box.runDir,name),st=lstatSync(file,{throwIfNoEntry:false});if(!st)continue;if(!st.isFile()||st.isSymbolicLink())throw new Error('旧输出不是普通文件');rmSync(file);}
-   changed();
-  },
+  release: releaseOne,
  };
 }
 export async function openCapture(dataDir:string,nodeId:string,runDir:string,source:string|undefined){
