@@ -244,20 +244,3 @@ for (const width of [1440, 390]) {
     } finally { await page.close(); }
   });
 }
-
-test('switching between two scrollable inbox queues opens the first row', async ({browser}) => {
-  const page = await browser.newPage({storageState:session, viewport:{width:1024,height:420}});
-  try {
-    await page.goto(stage.url + '/#/inbox?filter=history');
-    const queue = page.locator('.triage-scroll');
-    for (const name of [/待你处理/, /历史/]) {
-      await expect(queue.locator('.triage-row').first()).toBeVisible();
-      expect(await queue.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
-      const tab = page.getByRole('tab',{name});
-      await tab.click();
-      await expect(tab).toHaveAttribute('aria-selected', 'true');
-      await expect.poll(() => queue.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
-      await expect(queue).toHaveJSProperty('scrollTop', 0);
-    }
-  } finally { await page.close(); }
-});

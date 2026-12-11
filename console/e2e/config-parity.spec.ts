@@ -240,3 +240,22 @@ test('inbox keeps a newly minted key available when its pending row is removed',
   expect((await page.content()).includes(key)).toBe(false);
   await expect(row).toHaveCount(0);
 });
+
+test('switching between two scrollable inbox queues opens the first row', async ({page,stage}) => {
+  await page.setViewportSize({width:1024,height:360});
+  await stage.command({history:true});
+  for (const kind of ['github_auth','weixin_auth','destructive_delete','passphrase_manage','account_create_api_key']) {
+    await stage.command({seed:kind});
+  }
+  await page.goto(stage.url + '/#/inbox?filter=history');
+  const queue = page.locator('.triage-scroll');
+  for (const name of [/待你处理/, /历史/]) {
+    await expect(queue.locator('.triage-row').first()).toBeVisible();
+    expect(await queue.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
+    const tab = page.getByRole('tab',{name});
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => queue.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await expect(queue).toHaveJSProperty('scrollTop', 0);
+  }
+});
