@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { poolLoginId } from '../shared/node-pools.ts';
 import type { DoctorCheck } from '../service/doctor.ts';
 import { openLedger } from '../service/ledger.ts';
 import { startService } from '../service/main.ts';
@@ -337,14 +338,27 @@ test('/api/doctor reads eight idle resource checks from enrollment and pool decl
   }
   const service = await start();
   const { token } = JSON.parse(readFileSync(join(dataDir, 'service.json'), 'utf8'));
-  const res = await fetch(`http://127.0.0.1:${service.port}/api/doctor`, { headers: { Authorization: 'Bearer ' + token } });
-  assert.equal(res.status, 200);
-  const { checks } = await res.json() as { checks: DoctorCheck[] };
-  const resources = checks.filter(check => check.id.startsWith('login:'));
+  const readResources = async () => {
+    const res = await fetch(`http://127.0.0.1:${service.port}/api/doctor`, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(res.status, 200);
+    const { checks } = await res.json() as { checks: DoctorCheck[] };
+    return checks.filter(check => check.id.startsWith('login:'));
+  };
+  const resources = await readResources();
   assert.equal(resources.length, 8);
   assert.equal(resources.filter(check => check.text.includes('曾接入')).length, 2);
   assert.equal(resources.filter(check => check.text.includes('没有成员')).length, 6);
   assert.ok(resources.every(check => check.level === 'ok' && check.fix === null));
+
+  const loginId = poolLoginId('research', 'codex');
+  const projectId = service.ledger.createProject({ name: 'sample', loginMode: 'all' }, ctx);
+  const task = service.ledger.createTask({ projectId, title: 'sample', goal: 'sample', loginId, poolId: 'research', tier: 'standard' }, ctx);
+  service.ledger.queueTask(task.id, ctx);
+  await until(() => service.ledger.getTask(task.id).reason || false, 'dispatcher to record the wait');
+  const blocked = (await readResources()).filter(check => check.level !== 'ok');
+  assert.deepEqual(blocked.map(check => [check.id, check.level, check.fix?.href]), [
+    ['login:' + loginId, 'warn', '#/compute?tab=pools&pool=research'],
+  ]);
 });
 
 test('a stop asked for while the service is still starting ends the start cleanly', options, async (t) => {
