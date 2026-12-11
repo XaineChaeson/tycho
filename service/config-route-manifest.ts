@@ -22,7 +22,7 @@ export type ConfigRouteManifestEntry =
 
 export const CONFIG_ROUTE_MANIFEST: Readonly<Record<string, ConfigRouteManifestEntry>> = {
   // ---- Migrated into `service/config-registry.ts` (Wave A legacy6 + Wave B1 settings/appearance/host ops) ----
-  'PUT /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['setting.update'], actionCardKind: 'security_setting_change', note: 'All 167 settings through one policy-routed action; 17 security keys redirect to security_setting_change' },
+  'PUT /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['setting.update'], actionCardKind: 'security_setting_change', note: 'All 168 settings through one policy-routed action; 17 security keys redirect to security_setting_change' },
   'DELETE /api/settings/:key([\\w.]+)': { kind: 'registered', actionIds: ['setting.update'], actionCardKind: 'security_setting_change', note: 'reset: true restores the default; the same 17 security keys redirect to the card' },
   // ---- Wave B1: appearance directory packs (L0 direct, snapshot rollback) ----
   'POST /api/themes': { kind: 'registered', actionIds: ['ui.theme.save'] },

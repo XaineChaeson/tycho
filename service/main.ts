@@ -81,6 +81,8 @@ import { createInbounds } from './inbound.ts';
 import { discardSecret, passphraseSecretFile, readSecret, replaceSecret, wecomSecretFile, writeOwnerOnly } from './secrets.ts';
 import { serviceSettings, wikiLimits } from './service-settings.ts';
 import { startGitSyncTimer } from './git-sync-timer.ts';
+import { NIGHTLY_CONSOLIDATION_WATERMARK_KEY, PATROL_WATERMARK_KEY, lastPatrolRunAt, watermarkDue, watermarkMs } from './host-job-watermarks.ts';
+import { createPoolReconciler } from './pool-reconcile.ts';
 import { routerKnowledgeMaterial, routerMaterial, routerWikiCitations } from './router-material.ts';
 import type { Processes, RouterLaunch, TurnObserver } from './session-host.ts';
 import { createSessionHost, routerEnv, RouterUnavailable } from './session-host.ts';
@@ -835,11 +837,25 @@ export async function startService(options: ServiceOptions) {
       blocked: () => stopping() || recovering || ledger.dispatchConditions().degraded,
       log,
     });
+    // Every configured pool, on the same slow clock as the retention pass: the instances the
+    // provider should still be holding, and the operations this host issued and never heard back
+    // about (service/pool-reconcile.ts). One pass at a time; the start-up inventory shares it.
+    const nowMs = (): number => (options.now ? options.now() : Date.now());
+    const poolReconciler = createPoolReconciler({
+      ledger,
+      blocked: () => stopping() || ledger.dispatchConditions().degraded,
+      log,
+      // The pool's own clock is the retention tick: the start-up inventory and a project-delete
+      // pass in between must not ask the providers again.
+      intervalMs: () => options.retentionIntervalMs ?? settings.get('service.retentionTickMs'),
+      now: nowMs,
+    });
     // A pass that fails in a way it did not catch is said and left for the next one: nothing
     // here may take the service down.
     const retentionPass = (): void => {
       void retention.runOnce().catch((err: unknown) => log(`按保留期清理这一遍没有做完：${String(err)}`));
       if (!stopping() && !recovering && !ledger.dispatchConditions().degraded) {
+        void poolReconciler.runOnce(stopRequest.signal).catch((err: unknown) => log(`算力池定期核实这一遍没有做完：${String(err)}`));
         try {
           const slept = ledger.dormantSweepLeads(new Date(options.now ? options.now() : Date.now()));
           if (slept.length > 0) {
@@ -2148,30 +2164,13 @@ export async function startService(options: ServiceOptions) {
       });
       if (unfinished.length > 0) log(`${unfinished.length} 条消息处理中断，已置为待核实`);
     }
-    async function reconcileOpenComputeOperations(signal: AbortSignal): Promise<void> {
-      if (stopping() || ledger.dispatchConditions().degraded) return;
-      const open = ledger.computePool.listOperations({ openOnly: true });
-      if (open.length === 0) return;
-      const poolIds = [...new Set(open.map((op) => op.poolId))];
-      for (const poolId of poolIds) {
-        if (stopping()) return;
-        try {
-          const outcomes = await ledger.computePool.reconcilePool(poolId, signal);
-          for (const outcome of outcomes) {
-            if (outcome.error) {
-              log(`算力池 ${poolId} 操作 ${outcome.operationId} 恢复核实失败：${outcome.error.message}`);
-            }
-          }
-        } catch (err) {
-          log(`算力池 ${poolId} 恢复核实异常：${String(err)}`);
-        }
-      }
-    }
     async function inventory(): Promise<void> {
       for (const result of await runner.recover(stopRequest.signal)) {
         if ('error' in result) log(`Run ${result.runId} 核实失败：${result.error}`);
       }
-      await reconcileOpenComputeOperations(stopRequest.signal);
+      // The pools are part of the inventory: an instance may have gone while this host was down,
+      // and an operation left open is asked about even when no instance is configured for it.
+      await poolReconciler.runOnce(stopRequest.signal);
       if (!stopping() && ledger.getRestore()) orphans = await runner.inventoryOrphans();
       if (!stopping()) dispatcher.watchActive();
     }
@@ -2365,15 +2364,21 @@ export async function startService(options: ServiceOptions) {
       log(`Wiki 初始化失败：${String(err)}`);
     }
     if (stopping()) return handle();
+    // Both Wiki clocks are read from the ledger, not from when this process started
+    // (service/host-job-watermarks.ts): a process that restarts every few minutes must not starve
+    // either job, and a failed attempt must not be retried every minute. The patrol's successful
+    // runs are also on `wiki_vault.last_patrol_at`; the newest of the two is what it waits on.
+    const patrolRunAt = (): number | null => lastPatrolRunAt(ledger.wiki.listVaults(), ledger.jobWatermark(PATROL_WATERMARK_KEY));
+    const nightlyRunAt = (): number | null => watermarkMs(ledger.jobWatermark(NIGHTLY_CONSOLIDATION_WATERMARK_KEY));
+    const nightlyInterval = (): number => options.consolidationIntervalMs ?? settings.get('wiki.consolidationIntervalMs');
     // Built-in Host-level Domain Wiki patrol: zero-token periodic sync + lint across all
     // vaults, decoupled from business projects and immediately responsive to setting changes.
-    let wikiPatrolledAt = Date.now();
     const stopWikiPatrol = startGitSyncTimer('领域 Wiki 定期巡检', () => {
       if (stopping() || recovering) return false;
-      const intervalMs = settings.get('wiki.patrolIntervalMs');
-      return intervalMs > 0 && Date.now() - wikiPatrolledAt >= intervalMs;
+      return watermarkDue(patrolRunAt(), settings.get('wiki.patrolIntervalMs'), nowMs());
     }, async () => {
-      wikiPatrolledAt = Date.now();
+      // An attempt, not a success: a vault that cannot be read must not be patrolled every minute.
+      ledger.noteJobWatermark(PATROL_WATERMARK_KEY, new Date(nowMs()).toISOString());
       const report = await ledger.wiki.patrolAll({ actor: 'timer' }, { syncRemote: settings.get('wiki.patrolSyncRemote') });
       if (report.vaults.length > 0 && report.total_issues > 0) {
         log(`领域 Wiki 定期巡检完成（${report.vaults.length} 个知识库）：发现 ${report.total_issues} 项待处理问题`);
@@ -2395,21 +2400,19 @@ export async function startService(options: ServiceOptions) {
     // Built-in Host-level evidence-backed Wiki consolidation maintenance clock: runs bounded
     // per-(agent, vault) nightly scans and drains any pending pre_archive intents outside SQLite
     // transactions. Strictly separate from the read-only Wiki patrol worker above.
-    const nowMs = (): number => (options.now ? options.now() : Date.now());
-    let wikiConsolidatedAt = nowMs();
     if (!stopping() && !recovering && !ledger.dispatchConditions().degraded) {
       ledger.consolidation.kickPreArchive();
     }
     const stopWikiConsolidation = startGitSyncTimer('领域 Wiki 定期整理', () => {
       if (stopping() || recovering || ledger.dispatchConditions().degraded) return false;
-      const intervalMs = options.consolidationIntervalMs ?? settings.get('wiki.consolidationIntervalMs');
-      if (intervalMs > 0 && nowMs() - wikiConsolidatedAt >= intervalMs) return true;
+      if (watermarkDue(nightlyRunAt(), nightlyInterval(), nowMs())) return true;
       return ledger.consolidation.listPendingPreArchiveIntents(1).length > 0;
     }, async () => {
-      const intervalMs = options.consolidationIntervalMs ?? settings.get('wiki.consolidationIntervalMs');
-      const nightlyDue = intervalMs > 0 && nowMs() - wikiConsolidatedAt >= intervalMs;
+      const nightlyDue = watermarkDue(nightlyRunAt(), nightlyInterval(), nowMs());
       if (nightlyDue) {
-        wikiConsolidatedAt = nowMs();
+        // Written when the run starts: a crash or a failing vault waits out the interval instead
+        // of being retried every minute; a restart reads it back and does not re-run.
+        ledger.noteJobWatermark(NIGHTLY_CONSOLIDATION_WATERMARK_KEY, new Date(nowMs()).toISOString());
         const report = await ledger.consolidation.runNightly({ limit: settings.get('wiki.consolidationBatchLimit') });
         const committed = report.runs.reduce(
           (sum, run) => sum + (run.result?.outcomes.filter((o) => o.disposition === 'committed').length ?? 0),

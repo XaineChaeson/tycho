@@ -685,7 +685,7 @@
   "set.item.retention.endedDays.title": "Cleanup after work ends (days)",
   "set.item.retention.endedDays.help": "Prune machine code copies and host artifacts after work ends, and worker diagnostics after each round ends. Ledger tasks, receipts, summaries, and statuses are always kept.",
   "set.item.retention.poolHistoryDays.title": "Retired pool node history (days)",
-  "set.item.retention.poolHistoryDays.help": "Retired, replaced, or confirmed-destroyed pool nodes have their registration row removed after this many days. Manually joined machines and nodes with unfinished tasks or unverified rounds are never removed. Zero keeps them forever.",
+  "set.item.retention.poolHistoryDays.help": "Retired, replaced, confirmed-destroyed, or delete-with-their-pool pool nodes have their registration row removed after this many days; the same period clears the pool's ended compute operations and confirmed-destroyed instances. Manually joined machines and nodes with unfinished tasks or unverified rounds are never removed. Zero keeps them forever.",
   "set.advancedHeading": "Advanced / low-level engine parameters ({count})",
   "set.advancedHint": "Polling intervals, buffer budgets, and protocol timings. Defaults work for almost all setups; expands automatically when overridden or matched by search.",
   "set.advancedOverriddenCount": "{count} customized",

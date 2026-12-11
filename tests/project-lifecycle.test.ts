@@ -326,6 +326,7 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
       retentionDue: (now) => f.ledger.retentionDue(now),
       getMachine: (id) => f.ledger.getMachine(id),
       dropPoolMachineHistory: (now) => f.ledger.dropPoolMachineHistory(now),
+      dropComputeHistory: (now) => f.ledger.dropComputeHistory(now),
       noteTaskCodeDropped: (taskId, machineId, nodeId) => f.ledger.noteTaskCodeDropped(taskId, machineId, nodeId),
     },
     nodes: { connected: () => true, reportedDropTaskCode: () => declared },

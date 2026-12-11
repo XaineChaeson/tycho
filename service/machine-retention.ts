@@ -7,11 +7,13 @@
 // keeping forever is the registration row itself, and this module is the one place that decides
 // when it may go. Four guards, all of them necessary, and none of them is "the row looks old":
 //
-//   1. it is a pool node the provider made (`pool_id IS NOT NULL AND ephemeral = 1`) — a machine
-//      the owner let in by hand is never touched, however old it is;
-//   2. its enrollment really ended (`left_at IS NOT NULL`) and it reached one of the three
+//   1. it came from a pool — it still names one (`pool_id IS NOT NULL`), or it named one until the
+//      owner deleted the pool and the `machine.pool_retired` audit recorded that ending. A machine
+//      the owner let in by hand never carries either, so it is never touched, however old it is;
+//   2. its enrollment really ended (`left_at IS NOT NULL`) and it reached one of the four
 //      historical endings: its instance was confirmed destroyed, it was replaced by the same
-//      instance's newer registration, or the owner confirmed the external instance was kept;
+//      instance's newer registration, the owner confirmed the external instance was kept, or its
+//      pool was deleted (`machine.pool_retired`);
 //   3. nothing on it is still open: no round that has not ended, no lost round whose output was
 //      never dispositioned, no unfinished task whose latest round ran there, and no unresolved
 //      compute operation on the instance bound to it;
@@ -21,6 +23,11 @@
 // The SQL is here; the transaction, the setting it reads and the cascading writes are the
 // ledger's, so this module never writes on its own.
 import type { Db } from './db.ts';
+
+// A pool was deleted while this registration was still one of its members (node-pools.md §8.3).
+// The audit is what lets this module recognise the row after `ON DELETE SET NULL` took the
+// `pool_id` it used to be found by, and what keeps the ending a real fact rather than an age.
+export const MACHINE_POOL_RETIRED_ACTION = 'machine.pool_retired';
 
 // Everything the four guards say about one registration, in the words the SQL uses. Kept as a
 // shape so the ledger's deletion loop and the tests name the same rows.
@@ -42,14 +49,19 @@ const HISTORY_SQL = `
 SELECT m.id AS id, m.uid AS uid, m.pool_id AS pool_id, m.external_id AS external_id,
        CASE WHEN m.destroyed_at IS NOT NULL AND m.destroyed_at > m.left_at THEN m.destroyed_at ELSE m.left_at END AS ended_at
 FROM machine m
-WHERE m.pool_id IS NOT NULL
-  AND m.ephemeral = 1
+WHERE (
+    m.pool_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM change c WHERE c.action = '${MACHINE_POOL_RETIRED_ACTION}'
+                 AND json_valid(c.detail_json) AND json_extract(c.detail_json, '$.machine_uid') = m.uid)
+  )
   AND m.left_at IS NOT NULL
   AND (
     m.destroyed_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM change c WHERE c.action = 'machine.external_superseded'
                  AND json_valid(c.detail_json) AND json_extract(c.detail_json, '$.machine_uid') = m.uid)
     OR EXISTS (SELECT 1 FROM change c WHERE c.action = 'machine.external_retained'
+                 AND json_valid(c.detail_json) AND json_extract(c.detail_json, '$.machine_uid') = m.uid)
+    OR EXISTS (SELECT 1 FROM change c WHERE c.action = '${MACHINE_POOL_RETIRED_ACTION}'
                  AND json_valid(c.detail_json) AND json_extract(c.detail_json, '$.machine_uid') = m.uid)
   )
   AND NOT EXISTS (SELECT 1 FROM run r WHERE r.machine_id = m.id AND r.state != 'ended')
@@ -88,9 +100,4 @@ export function dueHistoricalPoolMachines(
   if (!Number.isFinite(days) || days <= 0) return [];
   const cutoff = new Date(at.getTime() - days * 86_400_000).toISOString();
   return db.all<HistoricalPoolMachine>(HISTORY_SQL, cutoff);
-}
-
-// The one deletion, for a row the guards already cleared.
-export function deleteHistoricalPoolMachine(db: Db, id: string): void {
-  db.run('DELETE FROM machine WHERE id = ?', id);
 }

@@ -521,7 +521,7 @@ test('retired pool registrations are cleared on the setting, and only when nothi
   const audit = f.peek<{ detail_json: string }>("SELECT detail_json FROM change WHERE action = 'machine.delete'")[0]!;
   const detail = JSON.parse(audit.detail_json) as { machine_id: string; reason: string; days: number };
   assert.equal(detail.reason, 'pool_history_retention');
-  assert.equal(detail.days, 30);
+  assert.equal(detail.days, 3);
 
   // ④ Two guards that only the ledger can answer, each isolated: a round of the machine judged lost
   // with its output never dispositioned (its Task closed), and a Task whose latest round ran there
@@ -577,6 +577,7 @@ test('the retention pass clears the history and leaves the ledger usable when th
         sent.push('pool-history');
         return f.ledger.dropPoolMachineHistory(now);
       },
+      dropComputeHistory: (now) => f.ledger.dropComputeHistory(now),
     },
     nodes: { connected: () => true, reportedDropTaskCode: () => false },
     channel: { async dropTaskCode() {} },
