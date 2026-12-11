@@ -37,7 +37,7 @@ import {
 import { createPastedLogFile, LARGE_PASTE_THRESHOLD } from '@/components/composer-triggers';
 import { AttachmentPreviewGroup } from '@/components/attachment-preview-group';
 import { ChatAttachment } from './attachment.tsx';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { QuoteTray } from '@/components/quote-tray';
 import { messageOf, post, uploadProjectFile } from '@/lib/api';
 import { useConsoleCopy } from '@/lib/console-copy';
@@ -78,16 +78,21 @@ export interface V1ChatComposerProps {
 export function SegmentSelect({ agentId, segments, currentSegmentId, onSelectSegment, legacyCount = 0 }: Pick<V1ChatComposerProps, 'agentId' | 'legacyCount' | 'segments' | 'currentSegmentId' | 'onSelectSegment'>) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const { key, state } = useLocation();
+  const ref = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (state?.focusTopicPicker) ref.current?.focus({ preventScroll: true });
+  }, [key, state]);
   if (!legacyCount && segments.length < 2) return null;
   return (
-    <select
+    <select ref={ref}
       aria-label={t('v1.chat.composerSegmentSelect')}
       value={currentSegmentId ?? ''}
       onChange={(event) => {
-        if (event.target.value === 'legacy') void navigate(`/legacy?project=${encodeURIComponent(agentId)}`);
+        if (event.target.value === 'legacy') void navigate(`/legacy?project=${encodeURIComponent(agentId)}`, { state: { fromTopicPicker: true } });
         else onSelectSegment(event.target.value || null);
       }}
-      className="h-6 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-1.5 text-[11px] text-[var(--fg-secondary)]"
+      className="h-7 max-w-full min-w-0 rounded-[var(--radius-v1-xs)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-1.5 text-xs text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-focus)] pointer-coarse:min-h-10"
     >
       {segments.map((seg, idx) => (
         <option key={seg.id} value={seg.id}>

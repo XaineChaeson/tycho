@@ -21,6 +21,14 @@ Scroll up while the reply streams. On a phone, touch and hold a passage to selec
 
 In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
 
+<span id="step-chat-history"></span>
+
+## Resume your draft after reading history
+
+Use the picker beneath the composer to open **Past chat #1** or the read-only unsegmented history. Choose **Back to current chat** above the messages to return to #2 and continue your draft. Refresh keeps the history view open. Browser Back and Forward retrace the chats you visited.
+
+To start a separate topic, choose **New chat** beside the current composer and confirm. The previous conversation then appears in the history picker.
+
 ## Organize sidebar groups and agent icons
 
 Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.

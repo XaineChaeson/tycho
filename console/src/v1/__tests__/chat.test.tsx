@@ -11,7 +11,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import { PROJECT_MESSAGE_CHANNEL, projectMessageText } from '@shared/triggers.ts';
-import { IDLE_STATE, open, sources } from '@/test/harness';
+import { deferred, IDLE_STATE, open, refusal, sources } from '@/test/harness';
 // Load the lazy chat route during collection so cold module transforms don't consume findBy's DOM timeout.
 import '../chat/index.tsx';
 
@@ -432,6 +432,22 @@ test('closed segments keep the companion control and can return to the writable 
   expect(await screen.findByRole('textbox')).toBeEnabled();
 });
 
+test('a history bookmark keeps its lead and offers a return while its segment is loading or missing', async () => {
+  const unavailable = deferred();
+  const { user } = open('#/agents/reader/chat?lead=assistant&segment=removed', baseMocks({ id: 'reader', name: 'Reader' }, [], [], call => {
+    if (call.path.includes('segment=removed')) return unavailable.promise;
+    return undefined;
+  }));
+  const resume = await screen.findByRole('link', { name: '返回当前对话' });
+  expect(resume).toHaveAttribute('href', '#/agents/reader/chat?lead=assistant');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  await act(async () => unavailable.reject(refusal('Segment unavailable', 404)));
+  await screen.findByText('找不到这段历史对话。');
+  await user.click(resume);
+  expect(await screen.findByRole('textbox')).toBeEnabled();
+  expect(window.location.hash).toBe('#/agents/reader/chat?lead=assistant');
+});
+
 test.each([
   ['in', 'brief.md', 'text/markdown'], ['out', 'table.csv', 'text/csv'],
   ['out', 'settings.json', 'application/json'], ['in', 'print.pdf', 'application/pdf'],
@@ -545,7 +561,7 @@ test('a legacy segment opens the read-only record for its agent and the response
   expect(identity).toHaveAttribute('href', '#/agents/reader/settings');
   await user.selectOptions(screen.getByRole('combobox', { name: /切换历史对话/ }), 'legacy');
   await waitFor(() => expect(window.location.hash).toBe('#/legacy?project=reader'));
-  expect(await screen.findByRole('heading', { name: '旧全局记录' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: '未分段的历史对话（只读）' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox')).toBeNull();
 });
 
