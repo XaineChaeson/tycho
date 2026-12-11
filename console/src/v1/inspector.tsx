@@ -11,6 +11,9 @@ interface InspectorProps {
   dirty: boolean;
   busy?: boolean;
   error?: string | null;
+  saveFeedback?: string | null;
+  saveLabel?: string | undefined;
+  pendingLabel?: string | undefined;
   onClose: () => void;
   onSave: () => void;
   onDiscard: () => void;
@@ -20,7 +23,7 @@ export function Inspector({ open, ...props }: InspectorProps) {
   return open ? <OpenInspector {...props} /> : null;
 }
 
-function OpenInspector({ title, children, dirty, busy, error, onClose, onSave, onDiscard }: Omit<InspectorProps, 'open'>) {
+function OpenInspector({ title, children, dirty, busy, error, saveFeedback, saveLabel, pendingLabel, onClose, onSave, onDiscard }: Omit<InspectorProps, 'open'>) {
   const { t } = useI18n();
   const [closing, setClosing] = useState(false);
   const blocker = useBlocker(dirty);
@@ -34,10 +37,16 @@ function OpenInspector({ title, children, dirty, busy, error, onClose, onSave, o
     return () => window.removeEventListener('beforeunload', protect);
   }, [dirty]);
 
-  const saveBar = dirty && <>
-    <span className="me-auto text-xs text-muted-foreground">{t('proj.settings.unsavedBarText')}</span>
-    <Button disabled={busy} onClick={onDiscard}>{t('common.cancel')}</Button>
-    <Button variant="primary" disabled={busy} onClick={onSave}>{t(busy ? 'common.saving' : 'common.save')}</Button>
+  const saveBar = (dirty || saveFeedback) && <>
+    <span role="status" className="me-auto min-w-0 text-xs text-muted-foreground">
+      {saveFeedback ?? (dirty && !busy ? t('proj.settings.unsavedBarText') : null)}
+    </span>
+    {dirty && <>
+      <Button disabled={busy} onClick={onDiscard}>{t('common.cancel')}</Button>
+      <Button variant="primary" disabled={busy} onClick={onSave}>
+        {busy ? pendingLabel ?? t('common.saving') : saveLabel ?? t('common.save')}
+      </Button>
+    </>}
   </>;
   return <Sheet open onOpenChange={next => {
     if (!next && !busy) {

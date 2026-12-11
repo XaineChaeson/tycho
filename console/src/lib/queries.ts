@@ -80,10 +80,10 @@ export const fetchRawMachines = coalesceSameTick(() => api<RawMachinesPayload>('
 // answer: one query, so a page come to from the other one is already answered.
 export const accountsQuery = {
   queryKey: [PAGE, 'accounts-and-machines'],
-  queryFn: async ({ client }: { client: QueryClient }): Promise<AccountsAndMachines> => {
+  queryFn: async ({ client, signal }: { client: QueryClient; signal?: AbortSignal }): Promise<AccountsAndMachines> => {
     const [accounts, machines] = await Promise.all([fetchRawAccounts(), fetchRawMachines()]);
     const merged: AccountsAndMachines = { ...accounts, ...machines };
-    client.setQueryData(accountsOnlyQuery.queryKey, merged);
+    if (!signal?.aborted) client.setQueryData(accountsOnlyQuery.queryKey, merged);
     return merged;
   },
   refetchInterval: POLL_MS,

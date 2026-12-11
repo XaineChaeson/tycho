@@ -21,6 +21,12 @@ Choose the machine and open its executor row to sign in locally, or select a man
 
 Open the quota control in the sidebar or mobile navigation to see each account’s executor, coverage, dispatch slot and active runs. When tiers differ, both slots appear. Select an account name for details or **Adjust slots** to edit global priorities.
 
+### Change a managed account’s model and reasoning effort
+
+In **Accounts & Nodes → Accounts**, open the managed account. Under **Tiers**, choose the model and reasoning effort for the light and standard tiers, then select **Save**. **Saved** means the host confirmed the settings. Machine and quota details refresh in the background. New runs use the new tiers at dispatch, and active runs keep their recorded settings.
+
+If the host rejects the save, use the message at the bottom of the drawer to correct your draft. If the outcome is unclear, choose **Check save result**. You can retry when the host still shows the previous settings. If the settings have since changed, review the current settings before editing again.
+
 ## Diagnose zero output capacity
 
 In **Accounts & Nodes → Machines**, read the output warning. Nodes running as a service record the same cause on the `node_output phase=inventory` line in `node.log`. For example, `ENOTDIR` means a component of the scanned path is a file. Capacity returns after the next successful scan. Ordinary Finder and Windows desktop metadata can stay in place. A damaged lease or legacy output without ownership evidence still needs investigation.
