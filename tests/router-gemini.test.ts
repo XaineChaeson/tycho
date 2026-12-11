@@ -150,7 +150,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return;
     }
     if (mode === 'quota_fail') {
-      write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED key=AIzaSecretLeak' } });
+      write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'usage limit reached key=AIzaSecretLeak' } });
       return;
     }
     if (mode === 'max_tokens' || mode === 'max_turn_requests') {

@@ -1,3 +1,4 @@
+import { hardQuotaError } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,7 +33,7 @@ function stringContent(value: unknown): string[] {
 // Codex reports a failure either as a `codexErrorInfo` variant (a bare name, or an object keyed by
 // the variant) or, on the `turn/start` rejection path, as the bridge's own Error. Quota and auth
 // outrank the network reading so a rate-limited or logged-out turn is never retried as an outage.
-function codexErrorKind(info: unknown): 'quota' | 'auth' | 'transient_network' | undefined {
+function codexErrorKind(info: unknown, message?: unknown): 'rate_limited' | 'quota' | 'auth' | 'transient_network' | undefined {
   const record = info && typeof info === 'object' && !Array.isArray(info) && !(info instanceof Error)
     ? (info as Record<string, any>)
     : undefined;
@@ -49,15 +50,17 @@ function codexErrorKind(info: unknown): 'quota' | 'auth' | 'transient_network' |
     ...(key ? [key] : []),
     ...(record ? Object.values(record).flatMap(stringContent) : []),
   ].join('\n');
-  if (status === 429 || status === 402 || key === 'usageLimitExceeded' || key === 'rateLimitExceeded' || key === 'insufficientCredits' || /\b429\b|\b402\b/.test(text)) return 'quota';
   if (status === 401 || status === 403 || key === 'unauthorized' || key === 'authenticationFailed' || /\b401\b|\b403\b/.test(text)) return 'auth';
+  if (hardQuotaError(key, text) || hardQuotaError(key, message)) return 'quota';
+  if (status === 429 || key === 'rateLimitExceeded' || /\b429\b/.test(text)) return 'rate_limited';
   if (status === 500 || status === 502 || status === 503 || status === 504) return 'transient_network';
   return isTransientNetworkError(text) ? 'transient_network' : undefined;
 }
 
 // Only structured error categories leave the bridge; server error text may contain secrets.
-function errorText(info: unknown): string {
-  switch (codexErrorKind(info)) {
+function errorText(kind: ReturnType<typeof codexErrorKind>): string {
+  switch (kind) {
+    case 'rate_limited': return 'Codex temporarily rate limited';
     case 'quota': return 'Codex usage limit reached';
     case 'auth': return 'Codex not logged in';
     case 'transient_network': return 'Codex transient network error';
@@ -102,6 +105,7 @@ async function main(): Promise<void> {
     const id = ++next; pending.set(id, { method, resolve, reject }); write({ id, method, params });
   });
   const emit = (value: unknown): void => { process.stdout.write(JSON.stringify(value) + '\n'); };
+  let toolActivity = false;
   let threadId = '', turnId: string | undefined, starting = false, interrupting = false, finalText = '', model = config.model;
   let total: Json | undefined, baseline: Json | undefined, last: Json | undefined;
   const queued: Json[] = [];
@@ -174,6 +178,8 @@ async function main(): Promise<void> {
     }
     const item = p.item;
     if (msg.method === 'item/completed' && item?.type === 'agentMessage') finalText = item.text ?? '';
+    if (item && ['item/started', 'item/completed'].includes(msg.method)
+      && !['userMessage', 'agentMessage', 'reasoning', 'plan'].includes(item.type)) toolActivity = true;
     if (item?.type === 'mcpToolCall' && msg.method === 'item/started') emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments }] } });
     if (item?.type === 'mcpToolCall' && msg.method === 'item/completed') emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: item.id, content: item.result, is_error: !!item.error }] } });
     if (msg.method === 'turn/completed') {
@@ -201,8 +207,8 @@ async function main(): Promise<void> {
       const counts = total && baseline ? Object.fromEntries(['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'].map(k => [k, Math.max(0, (total![k] ?? 0) - (baseline![k] ?? 0))])) : (!config.resume ? total : undefined);
       const usage = counts ? { input_tokens: Math.max(0, counts.inputTokens - counts.cachedInputTokens), output_tokens: counts.outputTokens, cache_read_input_tokens: counts.cachedInputTokens, cache_creation_input_tokens: counts.cacheWriteInputTokens } : undefined;
       const failed = p.turn.status !== 'completed';
-      const kind = failed ? codexErrorKind(p.turn.error?.codexErrorInfo) : undefined;
-      emit({ type: 'result', is_error: failed, ...(kind === 'transient_network' ? { error_kind: 'transient_network' as const } : {}), result: failed ? errorText(p.turn.error?.codexErrorInfo) : finalText, ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
+      const kind = failed ? codexErrorKind(p.turn.error?.codexErrorInfo, p.turn.error?.message) : undefined;
+      emit({ type: 'result', is_error: failed, ...(toolActivity ? { tool_activity: true } : {}), ...(kind === 'transient_network' || kind === 'quota' ? { error_kind: kind } : {}), result: failed ? errorText(kind) : finalText, ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}) });
       baseline = total; last = undefined; turnId = undefined; starting = false; interrupting = false; finalText = '';
       for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
       for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn completed' } });
@@ -213,7 +219,8 @@ async function main(): Promise<void> {
     if (msg.method && msg.id !== undefined) { write({ id: msg.id, error: { code: -32600, message: 'Request rejected' } }); return; }
     if (msg.method) { note(msg); return; }
     const entry = pending.get(msg.id); if (!entry) return; pending.delete(msg.id);
-    if (msg.error) entry.reject(new Error(`app-server request rejected: ${entry.method}${typeof msg.error.code === 'number' && Number.isFinite(msg.error.code) ? ` (${msg.error.code})` : ''}`)); else entry.resolve(msg.result);
+    if (msg.error && codexErrorKind(msg.error.data?.codexErrorInfo, msg.error.message) === 'quota') entry.reject(new Error('usage limit reached'));
+    else if (msg.error) entry.reject(new Error(`app-server request rejected: ${entry.method}${typeof msg.error.code === 'number' && Number.isFinite(msg.error.code) ? ` (${msg.error.code})` : ''}`)); else entry.resolve(msg.result);
   });
   child.on('error', () => { cleanupTurnTempFiles(); closed = true; for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'app-server failed to start' } }); for (const p of pending.values()) p.reject(new Error('app-server failed to start')); pending.clear(); });
   child.on('close', () => { cleanupTurnTempFiles(); closed = true; for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'app-server closed' } }); for (const p of pending.values()) p.reject(new Error('app-server closed')); pending.clear(); if (initialized) process.exitCode = 1; process.stdin.destroy(); });
@@ -315,8 +322,28 @@ async function main(): Promise<void> {
       if (turnInput.length === 0) {
         turnInput.push({ type: 'text', text: '', text_elements: [] });
       }
+      toolActivity = false;
       starting = true; interrupting = false; baseline = total; last = undefined; finalText = '';
-      void call('turn/start', { threadId, input: turnInput }).then(result => { if (!starting) return; turnId = result.turn?.id; if (!turnId) throw new Error('missing turn id'); flushInterrupts(); flushSteers(); for (const event of queued.splice(0)) note(event); }).catch((error: unknown) => { cleanupTurnTempFiles(); starting = false; interrupting = false; queued.length = 0; emit({ type: 'result', is_error: true, ...(codexErrorKind(error) === 'transient_network' ? { error_kind: 'transient_network' as const } : {}), result: 'Codex turn could not start' }); for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } }); for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } }); });
+      void call('turn/start', { threadId, input: turnInput }).then(result => {
+        if (!starting) return;
+        turnId = result.turn?.id;
+        if (!turnId) throw new Error('missing turn id');
+        flushInterrupts();
+        flushSteers();
+        for (const event of queued.splice(0)) note(event);
+      }).catch((error: unknown) => {
+        cleanupTurnTempFiles();
+        starting = false;
+        interrupting = false;
+        const uncertainActivity = queued.length > 0;
+        queued.length = 0;
+        const kind = codexErrorKind(error);
+        emit({ type: 'result', is_error: true, ...(kind ? { error_kind: kind } : {}),
+          ...(uncertainActivity ? { tool_activity: true } : {}),
+          result: kind === 'quota' || kind === 'rate_limited' ? errorText(kind) : 'Codex turn could not start' });
+        for (const id of interrupts.splice(0)) emit({ type: 'control_response', response: { request_id: id, subtype: 'error' } });
+        for (const item of pendingSteers.splice(0)) emit({ type: 'control_response', response: { request_id: item.id, subtype: 'error', error: 'turn start failed' } });
+      });
     };
     for (const line of buffered.splice(0)) handleInput(line);
   } catch (error) {

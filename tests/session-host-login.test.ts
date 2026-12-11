@@ -87,7 +87,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (msg.method === 'session/new' || msg.method === 'session/load') { write({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'gem-auth-1' } }); return; }
   if (msg.method === 'session/prompt') {
     const text = msg.params.prompt.map((b) => b.text || '').join('');
-    if (text.includes('额度')) { write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED' } }); return; }
+    if (text.includes('额度')) { write({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'usage limit reached' } }); return; }
     if (text.includes('失效')) { write({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'UNAUTHENTICATED' } }); return; }
     write({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
   }

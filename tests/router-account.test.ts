@@ -1,3 +1,4 @@
+import { claudeAdapter } from '../adapters/claude.ts';
 // Guards the Router bound to an account, against: an upgrade from a real version 8 ledger
 // failing, or losing what the two settings it replaces named, or moving anything at all
 // when they were never set; the account's login directory or token not reaching the Router
@@ -746,4 +747,54 @@ test('a token the CLI writes back reaches no log, page or notice, and the accoun
   const rejection = row<{ credential_rejected_ref: string | null }>('login_state');
   assert.notEqual(held.credential_ref, null, '账号有一个登录令牌');
   assert.equal(rejection.credential_rejected_ref, held.credential_ref, '账号在账本里被记为要重新填');
+});
+
+test('an existing console chat continues the same message on an authorized second Claude login', options, async t => {
+  const { start, project, greet, dataDir } = stage(t, {});
+  process.env.FAKE_CLAUDE_QUOTA_TOKEN = TOKEN;
+  const marker = join(dataDir, 'actions');
+  process.env.FAKE_CLAUDE_ACTION_LOG = marker;
+  const service = await start({ adapters: { claude: { ...claudeAdapter, listModels: undefined } } }, {
+    logins: { one: accountOn('one'), two: accountOn('two') },
+    credentials: { one: TOKEN, two: 'fixture-second-login' },
+    settings: { 'router.account': 'one', 'router.tier': TIER },
+  });
+  const ui = await client(service);
+  const earlier = (await json(await ui.post('/api/messages', { text: '写一次标记' }))).id;
+  await until(() => service.ledger.getMessage(earlier).state === 'processed', '先前动作完成');
+  const pid = project(service);
+  const old = service.ledger.currentContext(pid)!;
+  const message = (await json(await ui.post('/api/messages', { text: '额度用完，继续本轮' }))).id;
+  await until(() => ['processed', 'unverified'].includes(service.ledger.getMessage(message).state ?? ''), '额度结算');
+  assert.equal(service.ledger.getMessage(message).state, 'processed');
+  const next = service.ledger.currentContext(pid)!;
+  assert.equal(next.segment_id, old.segment_id);
+  assert.notEqual(next.id, old.id);
+  assert.equal(next.login_id, 'two');
+  assert.ok(!startsOf(dataDir).at(-1)!.includes('--resume'));
+
+  assert.equal(service.ledger.getMessage(message).text, '额度用完，继续本轮');
+  assert.ok(service.ledger.quotaRetryUsed(message));
+  const topic = service.ledger.newTopic(pid, { actor: 'user' });
+  await greet(service);
+  assert.equal(service.ledger.currentContext(pid)?.segment_id, topic.id);
+  assert.equal(service.ledger.currentContext(pid)?.login_id, 'two');
+  assert.equal(readFileSync(marker, 'utf8'), 'action\n');
+});
+
+test('quota after a native action keeps the original input for inspection and does not repeat the action', options, async t => {
+  const { start, greet, say, dataDir } = stage(t, {});
+  const marker = join(dataDir, 'actions');
+  process.env.FAKE_CLAUDE_ACTION_LOG = marker;
+  const service = await start({ adapters: { claude: { ...claudeAdapter, listModels: undefined } } }, {
+    logins: { one: accountOn('one'), two: accountOn('two') },
+    credentials: { one: TOKEN, two: 'fixture-backup' },
+    settings: { 'router.account': 'one', 'router.tier': TIER },
+  });
+  await greet(service);
+  const id = say(service, '写一次标记后额度用完');
+  await until(() => service.ledger.getMessage(id).state === 'unverified', '本轮保留待核实');
+  assert.equal(service.ledger.quotaRetryUsed(id), false);
+  assert.equal(readFileSync(marker, 'utf8'), 'action\n');
+  assert.equal(service.ledger.getMessage(id).text, '写一次标记后额度用完');
 });

@@ -60,7 +60,8 @@ export interface RemoteLeadTurnRunner {
     executionSuspended?: boolean;
     // The machine's own reading of its executor's result line, passed home as it stands. Absent
     // for a machine that does not report one, and absent for a turn that did not fail.
-    errorKind?: NodeLeadTurnErrorKind;
+    errorKind?: NodeLeadTurnErrorKind | 'quota';
+    toolActivity?: boolean;
   }>;
   stopTurn?(projectId: string, leadId: string | null): Promise<void>;
   steerTurn?(

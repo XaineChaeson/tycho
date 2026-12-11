@@ -36,7 +36,7 @@ export function pickRemoteFallbackExecutor(
   candidates: readonly RemoteFallbackCandidate[],
   inheritedExecutor: RemoteRouterExecutor | null,
 ): RemoteRouterExecutor | null {
-  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false);
+  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false && !c.exhausted && c.slotRank !== 2);
   if (eligible.length === 0) return null;
   const sorted = [...eligible].sort((a, b) => {
     const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);

@@ -1,3 +1,4 @@
+import { geminiHardQuota } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -32,14 +33,13 @@ const AUTH_ERROR_MESSAGE = /UNAUTHENTICATED|API_KEY_INVALID|invalid_api_key|not 
 // retrying. `INVALID_ARGUMENT` with `400` (or the provider's words for the same) is the request
 // itself being refused: the credentials are fine and the quota is not the question, but the session
 // it was asked in need not survive it, so the Host closes that context (service/session-host.ts).
-function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 'request_rejected' | 'other' {
+function errorKind(error: unknown): 'rate_limited' | 'quota' | 'auth' | 'transient_network' | 'request_rejected' | 'other' {
   const obj = error && typeof error === 'object' ? (error as Json) : {};
   const code = typeof obj.code === 'number' ? obj.code : undefined;
   const message = typeof obj.message === 'string' ? obj.message : error instanceof Error ? error.message : '';
-  if (code === 429 || code === 402 || /\b429\b|\b402\b|RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|usage limit|insufficient/i.test(message)) {
-    return 'quota';
-  }
   if (code === 401 || code === 403 || AUTH_ERROR_MESSAGE.test(message)) return 'auth';
+  if (geminiHardQuota(code, message)) return 'quota';
+  if (code === 429 || /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit/i.test(message)) return 'rate_limited';
   if (isTransientNetworkError(message)) return 'transient_network';
   if (/INVALID_ARGUMENT|InvalidArgument|BAD_REQUEST|BadRequest|(?:code|status|http)[\s:=-]*400\b|\b400\b[^0-9]{0,12}Bad Request/i.test(message)) return 'request_rejected';
   return 'other';
@@ -47,7 +47,7 @@ function errorKind(error: unknown): 'quota' | 'auth' | 'transient_network' | 're
 
 // Only structured error categories leave the bridge; server error text may contain secrets.
 const FAILURE_TEXTS: Record<string, string> = {
-  quota: 'Gemini usage limit reached', transient_network: 'Gemini transient network error',
+  rate_limited: 'Gemini temporarily rate limited', quota: 'Gemini usage limit reached', transient_network: 'Gemini transient network error',
   auth: 'Gemini not logged in', request_rejected: 'Gemini request rejected',
 };
 const errorText = (kind: ReturnType<typeof errorKind>): string => FAILURE_TEXTS[kind] ?? 'Gemini turn did not complete';
@@ -529,7 +529,7 @@ async function main(): Promise<void> {
       emit({
         type: 'result',
         is_error: true,
-        ...(kind === 'transient_network' || kind === 'request_rejected' ? { error_kind: kind } : {}),
+        ...(kind === 'quota' || kind === 'rate_limited' || kind === 'transient_network' || kind === 'request_rejected' ? { error_kind: kind } : {}),
         result: errorText(kind),
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });

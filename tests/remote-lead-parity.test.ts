@@ -448,7 +448,7 @@ test('pickRemoteFallbackExecutor prefers healthy > inherited executor > configur
   );
 });
 
-test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once, poison-context close + scope-local error, and quota failover on internal messages', async (t) => {
+test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once, poison-context close + scope-local error, and quota failover on an owner chat message', async (t) => {
   const f = fixture(t);
   f.ledger.setWhitelist({ console: ['console'] }, USER);
   const lead = f.ledger.createLead(f.projectId, {
@@ -494,7 +494,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
       if (mode === 'quota_failover' && args.spec.executor === 'codex') {
         // Simulate resolveLaunch switching to healthy gemini once codex rests.
         launchExec = 'gemini';
-        return { ok: false, replied: false, error: '429 usage limit reached', initSeen: true, resumed: false, toolsAdmitted: 0 };
+        return { ok: false, replied: false, error: '429 usage limit reached', errorKind: 'quota', toolActivity: false, initSeen: true, resumed: false, toolsAdmitted: 0 };
       }
       return {
         ok: true,
@@ -514,6 +514,7 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
     ledger: f.ledger,
     dataDir: f.dir,
     launchWith: async () => ({ claude: ['claude'], executor: 'claude' }),
+    quotaTarget: () => launchExec === 'gemini' ? { account_id: 'ml-gemini', problem: null } : undefined,
     remoteLeadTurn: remoteRunner,
     toolNames: [],
     turnTimeoutMs: () => 15_000,
@@ -616,13 +617,13 @@ test('SessionHost remote lead parity: tooLong rotation, resumeRefused retry once
   assert.equal(session.status().error, null, 'remote lead error must NOT poison root/global error');
   assert.ok(logs.some((line) => line.includes('fatal model error')), 'remote lead failure must be logged');
 
-  // --- Scenario 4: Remote quota exhaustion on internal message requeues & immediately fails over to healthy gemini ---
+  // --- Scenario 4: Remote quota exhaustion on the owner’s chat message requeues & immediately fails over to healthy gemini ---
   mode = 'quota_failover';
   launchExec = 'codex';
   const m5 = f.ledger.receiveMessage({
-    channel: 'internal',
+    channel: 'console',
     externalId: 'run:ready-quota-failover',
-    actor: 'runner',
+    actor: 'console',
     text: '任务已结算，转为 待验收（额度故障转移测试）',
     projectId: f.projectId,
     leadId: lead.id,

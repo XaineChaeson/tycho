@@ -1,11 +1,11 @@
+import { hostExecutorAvailable, quotaTarget } from './router-quota-target.ts';
 import { EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
-import type { LoginStore } from '../runner/snapshot.ts';
+import type { Login, LoginStore } from '../runner/snapshot.ts';
 import { slotForLogin } from '../shared/dispatch-slots.ts';
 import { quotaUsedUp } from '../shared/labels.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
-import { loginRefused, restingUntil, usageNow, type Ledger } from './ledger.ts';
+import { loginRefused, type Ledger } from './ledger.ts';
 import type { Nodes } from './nodes.ts';
-import { ownerKeysOf } from './quota-group.ts';
 import { chooseRouterMachine, pickRemoteFallbackExecutor, resolveRouterTarget, type RemoteFallbackCandidate } from './router-placement.ts';
 import type { RouterBindingChoice } from './router-binding.ts';
 
@@ -35,47 +35,36 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
     const facts = { location, leadId, choice, login,
       deletedAccountName: choice.account && !login ? ledger.deletedAccountName(choice.account) : null, hostId: ledger.hostMachine(), hostUid: ledger.hostMachineUid(),
       sources: ledger.projectSources(projectId), defaultId: leadId ? ledger.findLead(leadId)?.default_source_id : null };
-    if (location.mode !== 'machine') return resolveRouterTarget({ ...facts, exhausted: false });
-    const machineId = location.machineId;
-    const now = Date.now();
-    const allStates = ledger.loginStates();
-    const allLogins = logins.list();
-    const exhaustedOwnerKeys = new Set<string>();
-    const executorTotals = new Map<string, { total: number; exhausted: number }>();
-    for (const each of allLogins) {
-      const st = allStates.get(each.id);
-      const refused = loginRefused(st, ledger.accountCredentialRef(each.id));
-      const resting = restingUntil(st, now) !== undefined;
-      const usedUp = quotaUsedUp(usageNow(st, now));
-      const bad = refused || resting || usedUp;
-      const counter = executorTotals.get(each.executor) ?? { total: 0, exhausted: 0 };
-      counter.total += 1;
-      if (bad) counter.exhausted += 1;
-      executorTotals.set(each.executor, counter);
-      if (resting || usedUp) {
-        for (const key of ownerKeysOf(each.executor, st?.identity)) exhaustedOwnerKeys.add(key);
-      }
-    }
-    const isLoginExhausted = (loginId: string, exec: string): boolean => {
-      const st = allStates.get(loginId);
-      if (loginRefused(st, ledger.accountCredentialRef(loginId))) return true;
-      if (restingUntil(st, now) !== undefined) return true;
-      if (quotaUsedUp(usageNow(st, now))) return true;
-      return ownerKeysOf(exec, st?.identity).some((key) => exhaustedOwnerKeys.has(key));
+    const machine = location.mode === 'machine' ? location.machineId : facts.hostId;
+    const report = machine ? nodes?.reportedExecutors?.(machine) : undefined;
+    const reportedExhausted = (executor: string) => quotaUsedUp((report?.executors.find(item => item.executor === executor)?.quota?.windows ?? [])
+      .filter(window => !window.resets_at || Date.parse(window.resets_at) > Date.now()));
+    const compatible = (candidate: Login) => {
+      if (candidate.machine && candidate.machine !== machine) return false;
+      const status = report?.executors.find(item => item.executor === candidate.executor);
+      if ((location.mode === 'machine' || report) && !status?.installed) return false;
+      if (!report && location.mode === 'host' && candidate.executor !== (login?.executor ?? 'claude')
+        && !hostExecutorAvailable(candidate.executor, ledger)) return false;
+      return !status?.unusable && !(!candidate.machine && status?.credential?.adopted === false) && !(candidate.machine && (status?.logged_in === false || reportedExhausted(candidate.executor)));
     };
-    const report = nodes?.reportedExecutors?.(machineId);
+    const withQuota = (original: ReturnType<typeof resolveRouterTarget>, primary?: Login) =>
+      quotaTarget(ledger, logins, projectId, leadId, choice, original, primary, compatible,
+        !!primary?.machine && reportedExhausted(primary.executor)) ?? original;
+    if (location.mode !== 'machine') {
+      const own = !choice.account && machine ? ledger.getMachineLogin(machine, 'claude') : undefined;
+      return withQuota(resolveRouterTarget({ ...facts, exhausted: false }), login ?? (own && logins.get(own.id)));
+    }
+    const machineId = location.machineId;
     const installed = report?.executors.find(e => e.executor === login?.executor);
     const installationProblem = installed?.installed === false ? machineId + ' 未检测到 ' + installed.executor : undefined;
     const tierKey = isTierId(choice.tier) ? choice.tier : 'standard';
     const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
+    const allowed = new Set(ledger.loginPool({ project_id: projectId }, true).ids);
+    const allowAmbient = ledger.getProject(projectId).login_mode === 'all';
     const candidates: RemoteFallbackCandidate[] = EXECUTOR_IDS.filter(isRouterExecutor).map((exec) => {
       const st = report?.executors.find((each) => each.executor === exec);
       const local = ledger.getMachineLogin(machineId, exec);
-      const reportQuotaUsedUp = Boolean(st?.quota?.windows && quotaUsedUp(st.quota.windows));
-      const execTotals = executorTotals.get(exec);
-      const allKnownExecExhausted = !local && execTotals !== undefined && execTotals.total > 0 && execTotals.exhausted === execTotals.total;
-      const exhausted = reportQuotaUsedUp
-        || (local ? isLoginExhausted(local.id, exec) : allKnownExecExhausted);
+      const reportQuotaUsedUp = reportedExhausted(exec);
       const slot = local && tierSlots
         ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: { [tierKey]: resolveTier(tierKey, local)?.value } }, tierSlots, [], tierKey)
         : tierSlots
@@ -85,16 +74,19 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
       return {
         executor: exec,
         installed: Boolean(st?.installed),
-        usable: !st?.unusable,
+        usable: !st?.unusable && (local ? allowed.has(local.id) && !loginRefused(ledger.loginState(local.id),
+          ledger.accountCredentialRef(local.id)) : allowAmbient),
         loggedIn: st?.logged_in ?? null,
         configured: local !== undefined,
-        exhausted,
+        exhausted: !local && reportQuotaUsedUp,
         slotRank,
       };
     });
     const preferred = pickRemoteFallbackExecutor(candidates, isRouterExecutor(login?.executor) ? login.executor : null);
     const local = preferred ? ledger.getMachineLogin(machineId, preferred) : undefined;
     const fallback = local ?? (preferred ? { id: null, name: machineId + '/' + preferred, executor: preferred } : undefined);
-    return resolveRouterTarget({ ...facts, fallback, installationProblem, exhausted: !!login && isLoginExhausted(login.id, login.executor) });
+    const target = resolveRouterTarget({ ...facts, fallback, installationProblem,
+      exhausted: !!login && loginRefused(ledger.loginState(login.id), ledger.accountCredentialRef(login.id)) });
+    return withQuota(target, target.account_id ? logins.get(target.account_id) : undefined);
   };
 }

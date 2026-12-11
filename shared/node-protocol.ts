@@ -614,6 +614,8 @@ export interface NodeLeadTurnStatusResult {
   // Added within protocol 7 the same way `usage` was: absent from every earlier client, and
   // absent for a turn that ended well.
   error_kind?: NodeLeadTurnErrorKind;
+  // Present only for a confirmed hard quota result on a node that observed native tool activity.
+  quota_tool_activity?: boolean;
 }
 
 export interface NodeLeadTurnCredentialAnswer {

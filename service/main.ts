@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
-import { codexSettings, ownLoginTiersOf } from '../adapters/tier.ts';
+import { ownLoginTiersOf } from '../adapters/tier.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import { geminiAdapter } from '../adapters/gemini.ts';
 import { geminiBaseUrl } from '../adapters/gemini-provider.ts';
@@ -27,6 +27,7 @@ import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
+import { routerTierProblem } from './router-quota-target.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
@@ -54,7 +55,7 @@ import { createActionCards } from './action-cards.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
 import type { DoctorCheck, RouterSetup } from './doctor.ts';
-import { deploymentFacts, doctor } from './doctor.ts';
+import { deploymentFacts, doctor, doctorResources } from './doctor.ts';
 import { InputError } from './errors.ts';
 import { createGateway, gatewayMarker } from './gateway.ts';
 import { loginLinkPath, createHttp, createStream, hydrateMessageEvent } from './http.ts';
@@ -1067,6 +1068,7 @@ export async function startService(options: ServiceOptions) {
     // account's; it goes to a process environment and nowhere else.
     interface Binding {
       account: string;
+      target?: RouterLaunch['target'];
       executor: string;
       // The tier the settings name, as the account can run it: a place on the machine, or
       // the executor's own text. Null when no tier is named, or the account cannot run that
@@ -1084,13 +1086,23 @@ export async function startService(options: ServiceOptions) {
     // deletedAccountName); only when even that cannot be read does the sentence say so, and
     // an internal id never reaches a page, a reason or a check.
     const shownAccount = (id: string): string => logins.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
+    const readTarget = routerTargetReader(ledger, logins, nodes);
+    const scopeChoice = (projectId?: string, leadId?: string | null) => resolveRouterBinding({
+      project: projectId ? ledger.getProject(projectId) : undefined, lead: leadId ? ledger.findLead(leadId) : undefined,
+      globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
+    });
+    const scopeQuota = (id: string, leadId: string | null) => {
+      const target = readTarget(id, leadId, scopeChoice(id, leadId));
+      return 'quotaBlocked' in target ? target : undefined;
+    };
     function binding(projectId?: string, leadId?: string | null): Binding {
-      const project = projectId === undefined ? undefined : ledger.getProject(projectId);
-      const lead = projectId !== undefined && leadId ? ledger.findLead(leadId) : undefined;
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
       // The one place the lead/project/global chain is written: service/router-binding.ts. The
       // tier comes from the same level as the account, never from another one.
-      const { account, tier } = resolveRouterBinding({ lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier') });
+      const choice = scopeChoice(projectId, leadId);
+      const quota = projectId && scopeQuota(projectId, leadId ?? null);
+      const account = quota && quota.mode === 'host' && !quota.problem ? quota.account_id ?? choice.account : choice.account;
+      const tier = choice.tier;
       if (account === '') return none;
       const held = logins.get(account);
       if (!held) return { ...none, account, problem: ledger.accountFolded(account) ? foldedRouterText(account) : `负责人绑定的账号 ${shownAccount(account)} 已经删了` };
@@ -1101,7 +1113,7 @@ export async function startService(options: ServiceOptions) {
       // A light router can use the account’s standard content.
       const named = (tier === '' ? undefined : resolveTier(tier, held)?.value) ?? null;
       const token = accounts.credentialOf(account);
-      const bound: Binding = { account, executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
+      const bound: Binding = { account, ...(quota && !quota.problem && quota.mode === 'host' ? { target: quota } : {}), executor: held.executor, tier: named, token: token?.value ?? '', credentialRef: token?.ref ?? null, problem: null };
       if (!held.machine && held.credential === 'missing') return { ...bound, problem: `账号 ${held.name} 的登录凭据缺失。请到账号页重新登录或更换密钥` };
       // A name the system no longer uses is not a missing tier of this account: it is said
       // as what it is, so the owner knows to pick one of the names in shared/tiers.ts.
@@ -1109,20 +1121,8 @@ export async function startService(options: ServiceOptions) {
       if (tier !== '' && named === null) return { ...bound, problem: `账号 ${held.name} 没有档位 ${tier}` };
       // The executor's own reading of the value: a tier the CLI would drop without a word is
       // refused here rather than started on the CLI's own default one.
-      if (named !== null) {
-        if (held.executor === 'codex' && codexSettings(named.text).some(({ key }) => !['model', 'model_reasoning_effort'].includes(key.trim()))) return { ...bound, problem: 'Codex 负责人目前只支持档位中的 model 和 model_reasoning_effort' };
-        if (held.executor === 'gemini' && named.text.trim() !== '') {
-          try {
-            const parsed: unknown = JSON.parse(named.text);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-                && Object.keys(parsed as Record<string, unknown>).some((key) => !['model', 'effort'].includes(key))) {
-              return { ...bound, problem: 'Gemini 负责人目前只支持档位中的 model 和 effort' };
-            }
-          } catch { /* checkTier below reports invalid JSON */ }
-        }
-        const why = adapters[held.executor]?.checkTier?.(named);
-        if (why) return { ...bound, problem: `负责人的档位 ${tier} 用不了：${why}` };
-      }
+      const why = named && routerTierProblem(held.executor, tier, named);
+      if (why) return { ...bound, problem: why };
       return bound;
     }
     const bindingKey = ({ account, tier, credentialRef, problem }: Binding): string =>
@@ -1232,7 +1232,7 @@ export async function startService(options: ServiceOptions) {
       const { account, executor, tier, token, credentialRef, problem } = selected;
       const leadOverride = projectId !== undefined && Boolean(leadId) && ledger.findLead(leadId!)?.router_account !== null;
       const projectOverride = leadOverride || (projectId !== undefined && ledger.getProject(projectId).router_account !== null);
-      const identity = projectOverride ? { loginGeneration: ledger.quotaGeneration(account) } : {};
+      const identity = projectOverride || selected.target ? { loginGeneration: ledger.quotaGeneration(account), target: selected.target } : {};
       const fix = projectOverride
         ? '在项目设置中换一个负责人账号，或到账号页恢复登录'
         : ROUTER_FIX;
@@ -1331,16 +1331,9 @@ export async function startService(options: ServiceOptions) {
     };
     // Resolve the launch spec for a scope hosted by a machine. `leadId === null` is the Project
     // Router's own turn, which since v1.4.0 Wave B4 goes through this same reverse channel.
-    const readTarget = routerTargetReader(ledger, logins, nodes);
+
     async function remoteLeadLaunch(projectId: string, leadId: string | null, machineId: string): Promise<RouterLaunch> {
-      const lead = leadId === null ? undefined : ledger.findLead(leadId);
-      const project = ledger.getProject(projectId);
-      // The same chain as binding(), and the same rule that the tier follows the level that
-      // supplied the account; the lead's own level is what `explicitLeadAccount` distinguishes.
-      const bindingChoice = resolveRouterBinding({
-        lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
-      });
-      const target = readTarget(projectId, leadId, bindingChoice);
+      const target = readTarget(projectId, leadId, scopeChoice(projectId, leadId));
       if (target.problem || target.mode !== 'machine' || target.machineId !== machineId || !isRouterExecutor(target.executor)) {
         throw new RouterUnavailable(target.problem ?? '负责人运行位置或执行器已变化，请重新核实');
       }
@@ -1378,15 +1371,9 @@ export async function startService(options: ServiceOptions) {
       remoteLeadTurn: remoteLeadTurns.runner,
       reportedIsolation: nodes.reportedIsolation,
       ...clock,
+      quotaTarget: scopeQuota,
       projectBinding: (id, leadId) => {
-        const project = ledger.getProject(id);
-        const lead = leadId ? ledger.findLead(leadId) : undefined;
-        // Global means neither this project nor this lead binds an account of its own: such a
-        // Router runs on the host's own login and is not bound by a launch.
-        const choice = resolveRouterBinding({
-          lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
-        });
-        if (choice.source === 'global') return null;
+        if (scopeChoice(id, leadId).source === 'global' && !scopeQuota(id, leadId ?? null)) return null;
         const selected = binding(id, leadId);
         return JSON.stringify([bindingKey(selected), selected.executor, ledger.quotaGeneration(selected.account)]);
       },
@@ -1762,7 +1749,7 @@ export async function startService(options: ServiceOptions) {
         projectsWithoutLogins: ledger.projectsWithoutLogins(),
         listening: { host, port, reverseProxyPort },
         logins: logins.list(),
-        machines: runner.machines(),
+        ...doctorResources(runner.machines(), machines.list(), nodes.connected, dispatcher.waitingLogins()),
         missingLogins: [...new Set(ledger.listActiveRuns().filter(loginMissing).map((run) => run.login_name ?? '已删除的登录'))],
         hostMachine: ledger.hostMachine(),
         wecomSecretSet: wecomSecret.isSet(),

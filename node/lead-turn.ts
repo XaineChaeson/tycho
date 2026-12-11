@@ -2,6 +2,7 @@
 // Each turn runs one bounded turn of Claude / Codex / Gemini locally on the node (gaining direct
 // intranet/cluster visibility), with its Tycho MCP orchestration tools proxied back to Host over
 // the turn's ephemeral bearer token (`POST /api/node/lead-tools/{list,call}`).
+import { hardQuotaResult } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -118,7 +119,8 @@ interface ManagedTurn {
   error?: string;
   // What the bridge's own result line said the failure was, taken as it stands and passed home
   // with the turn's status (shared/node-protocol.ts).
-  errorKind?: NodeLeadTurnErrorKind;
+  errorKind?: NodeLeadTurnErrorKind | 'quota';
+  toolActivity?: boolean;
   pid: number | null;
   finishedAt?: number;
   abort: AbortController;
@@ -577,11 +579,13 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
             turn.executorVersion = event.executor_version.trim();
           }
         } else if (event.type === 'stream_event') {
+          if (event.event?.content_block?.type === 'tool_use') turn.toolActivity = true;
           const delta = event.event?.type === 'content_block_delta' ? event.event.delta : undefined;
           if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
             turn.draft += delta.text;
           }
         } else if (event.type === 'assistant') {
+          if (Array.isArray(event.message?.content) && event.message.content.some((b: {type?: string}) => b?.type === 'tool_use')) turn.toolActivity = true;
           const size = contextSizeOf(event.message?.usage);
           if (size !== undefined) {
             turn.contextTokens = size;
@@ -592,6 +596,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           if (Array.isArray(blocks)) {
             for (const block of blocks) {
               if (!block || typeof block !== 'object') continue;
+              if (block.type === 'tool_result') turn.toolActivity = true;
               const content = (block as { content?: unknown }).content;
               const meta = content && typeof content === 'object' ? (content as { _meta?: Record<string, unknown> })._meta : undefined;
               const receipt = meta?.[ROUTER_RECEIPT];
@@ -622,6 +627,7 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
             }
           }
         } else if (event.type === 'result') {
+          if (event.tool_activity === true) turn.toolActivity = true;
           const size = contextSizeOf(event.usage);
           if (size !== undefined && !turn.assistantUsageSeen) turn.contextTokens = size;
           const used = turnUsage(line);
@@ -629,7 +635,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
           const resultText = typeof event.result === 'string' ? event.result : turn.draft;
           // What the bridge's own field says about the failure, kept as it stands: the Host reads
           // it back by that name, not out of the sentence (service/session-host.ts).
-          if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
+          if (hardQuotaResult(event)) turn.errorKind = 'quota';
+          else if (event.error_kind === 'transient_network' || event.error_kind === 'request_rejected') {
             turn.errorKind = event.error_kind;
           }
           if (event.is_error === true) {
@@ -702,7 +709,8 @@ export function createLeadTurnManager(options: LeadTurnManagerOptions) {
       ...(steerOutcomes.length > 0 ? { steer_outcomes: steerOutcomes } : {}),
       ...(turn.usage.length > 0 ? { usage: turn.usage } : {}),
       ...(turn.error ? { error: turn.error } : {}),
-      ...(turn.errorKind ? { error_kind: turn.errorKind } : {}),
+      ...(turn.errorKind === 'quota' ? { quota_tool_activity: turn.toolActivity === true }
+        : turn.errorKind ? { error_kind: turn.errorKind } : {}),
     };
   }
 
