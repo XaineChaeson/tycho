@@ -6,7 +6,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import type { DispatchSlotName } from '@shared/dispatch-slots.ts';
 import { formatSpecialQuotaWindow, remainingPercent } from '@shared/labels.ts';
@@ -65,8 +65,10 @@ function shortSlotLabel(slot: DispatchSlotName, offLabel: string): string {
 }
 
 export function ComputeAccountsTab({
-  accountsPage,
+  accountsPage, slotControl, capControl,
 }: {
+  slotControl?: (account: ResolvedLogicalAccount) => ReactNode;
+  capControl?: (account: ResolvedLogicalAccount) => ReactNode;
   accountsPage: AccountsAndMachines | undefined;
 }) {
   const { t } = useI18n();
@@ -204,8 +206,8 @@ export function ComputeAccountsTab({
   }
 
   return (
-    <div data-slot="v1-compute-accounts" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]">
-      <div className="mx-auto w-full min-w-0 max-w-[var(--content-max)] px-4 pb-6 sm:px-6 wide:px-8">
+    <div data-slot="v1-compute-accounts" className={slotControl ? "min-w-0" : "min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] bg-[var(--surface-primary)]"}>
+      <div className={slotControl ? "min-w-0" : "mx-auto w-full min-w-0 max-w-[var(--content-max)] px-4 pb-6 sm:px-6 wide:px-8"}>
         <div className="compute-summary">
           <strong>{copy('compute.workspace.accounts', { n: logicalAccounts.length })}</strong>
           <span className={cn(reloginCount > 0 && 'font-medium text-[var(--state-failed)]')}>
@@ -246,7 +248,10 @@ export function ComputeAccountsTab({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link className="text-xs font-medium text-link underline" to={slotControl ? '/compute' : '/compute?edit=slots'}>
+                {t(slotControl ? 'v1b3.compute.finishEditing' : 'v1b3.compute.editSlots')}
+              </Link>
               <V1Button
                 size="sm"
                 variant="secondary"
@@ -410,8 +415,8 @@ export function ComputeAccountsTab({
                           )}
 
                           <td data-cell="slots" data-label={t('v1b3.compute.colSlots')}>
-                            <Link
-                              to="/compute?tab=slots"
+                            {slotControl ? slotControl(acc) : <Link
+                              to="/compute?edit=slots"
                               data-slot-capsule={acc.key}
                               data-slot-emphasis={slotEmphasis}
                               title={t('v1b3.compute.slotSummaryHint')}
@@ -421,11 +426,11 @@ export function ComputeAccountsTab({
                                 standard: shortSlotLabel(stdSlot, offText),
                                 light: shortSlotLabel(ltSlot, offText),
                               })}
-                            </Link>
+                            </Link>}
                           </td>
 
                           <td data-cell="limit" data-label={copy('compute.workspace.limit')}>
-                            {isMultiMember ? (
+                            {capControl ? capControl(acc) : isMultiMember ? (
                               <button
                                 type="button"
                                 data-members-toggle={acc.key}

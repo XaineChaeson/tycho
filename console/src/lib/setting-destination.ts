@@ -24,7 +24,8 @@ export function settingDestination(key: string, search?: string | URLSearchParam
   if (owner === 'slots') {
     params.delete('pool');
     params.delete('machine');
-    params.set('tab', owner);
+    params.delete('tab');
+    params.set('edit', owner);
     return '/compute?' + params;
   }
   return '/system/' + owner + '?' + params;

@@ -529,3 +529,14 @@
     min-height: var(--hit-sm, 40px);
   }
 }
+
+.fleet-matrix th, .fleet-matrix td {
+  min-inline-size: 7rem;
+  padding: .65rem .75rem;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--border-subtle);
+}
+.fleet-matrix thead { background: var(--surface-subtle); }
+.fleet-matrix th:first-child { max-inline-size: 15rem; }
+.fleet-matrix tr:last-child td, .fleet-matrix tbody tr:last-child th { border-block-end: 0; }

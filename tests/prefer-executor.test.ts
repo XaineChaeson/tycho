@@ -352,3 +352,59 @@ test('create_task and update_task take prefer_executor into the one preference t
   assert.equal(detail.task.prefer.executor, 'dsh');
   assert.deepEqual(detail.task.prefer.login_ids, []);
 });
+
+test('an ordered task route reaches the run snapshot, falls back on a failed machine and preserves the login defaults', async t => {
+  const { f, dispatcher, slots, nowhere } = setup(t);
+  slots([A.id, B.id]);
+  f.ledger.noteModels(B.id, [{ id: 'probe', efforts: ['high'] }], new Date().toISOString());
+  const route = [{ account: B.id, model: 'probe', effort: 'high' }, { account: A.id }];
+  for (const expected of [B.id, A.id]) {
+    const task = f.ledger.createTask({ projectId: f.projectId, title: 'route', goal: 'route', route }, USER);
+    f.ledger.queueTask(task.id, USER);
+    await dispatcher.tick();
+    const run = f.ledger.listRuns(task.id)[0]!;
+    assert.ok(run, f.ledger.getTask(task.id).reason ?? expected);
+    assert.equal(run.login_id, expected);
+    if (expected === B.id) {
+      const snapshot = JSON.parse(run.snapshot_json);
+      assert.equal(ADAPTERS.codex!.tierForm!.parse(snapshot.tier_value.text)?.effort, 'high');
+      assert.equal(ADAPTERS.codex!.tierForm!.parse(snapshot.tier_value.text)?.model, 'probe');
+      assert.doesNotMatch(f.ledger.getAccount(B.id)!.tiers.standard!.text, /probe/);
+    }
+    f.ledger.markRunRunning(run.id);
+    f.ledger.settleRun(run.id, 0, DONE);
+    nowhere.add(B.id);
+  }
+});
+
+test('list_logins expands the verified model and strength catalog on request, and invalid routes cannot create tasks', async t => {
+  const { f, call } = toolSetup(t);
+  const models = [{ id: 'probe', efforts: ['high'] }];
+  f.ledger.noteModels(B.id, models, new Date().toISOString());
+  const listed = await call('list_logins', { include_models: true });
+  assert.equal(listed.isError, false, listed.text);
+  assert.deepEqual(JSON.parse(listed.text).find((x: {id: string}) => x.id === B.name).models, models);
+  assert.doesNotMatch((await call('list_logins', {})).text, /"models":/);
+  for (const route of [[], [{ account: B.name, model: 'unknown' }], [{ account: B.name, model: 'probe', effort: 'unknown' }], [{ account: 'not allowed' }]]) {
+    const made = await call('create_task', { title: 'route', goal: 'route', route });
+    assert.equal(made.isError, true, made.text);
+  }
+});
+
+test('the service refuses a real login outside the grant, and rechecks a revoked grant and a changed model catalog at dispatch', async t => {
+  const { f, dispatcher, slots } = setup(t);
+  slots([A.id, B.id, C.id]);
+  f.ledger.setProjectLogins(f.projectId, [A.id, B.id], USER, 'selected');
+  const create = (route: Array<{ account: string; model?: string }>) =>
+    f.ledger.createTask({ projectId: f.projectId, title: 'route', goal: 'route', route }, USER);
+  assert.throws(() => create([{ account: C.id }]), /不在/);
+  f.ledger.noteModels(B.id, [{ id: 'first' }, { id: 'second' }], new Date().toISOString());
+  const repeated = create([{ account: B.id, model: 'first' }, { account: A.id }, { account: B.id, model: 'second' }]);
+  f.ledger.setProjectLogins(f.projectId, [B.id], USER, 'selected');
+  f.ledger.noteModels(B.id, [{ id: 'second' }], new Date().toISOString());
+  f.ledger.queueTask(repeated.id, USER);
+  await dispatcher.tick();
+  const run = f.ledger.listRuns(repeated.id)[0]!;
+  assert.equal(run.login_id, B.id);
+  assert.equal(ADAPTERS.codex!.tierForm!.parse(JSON.parse(run.snapshot_json).tier_value.text)?.model, 'second');
+});

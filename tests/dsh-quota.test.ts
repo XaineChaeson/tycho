@@ -158,7 +158,7 @@ test('dsh machine quota probe reads ~/.dsh profile gateway (unlimited & budgeted
 
     const idA = readDshLocalIdentity({ DSH_HOME: dir });
     assert.equal(idA?.routeLabel, 'customgw');
-    assert.match(idA?.quotaOwner ?? '', /^v1:[0-9a-f]{64}$/);
+    assert.match(idA?.quotaOwner ?? '', /^gateway-v2:[0-9a-f]{64}$/);
     assert.ok(!JSON.stringify(idA).includes('sk-gateway-live'));
     assert.ok(!JSON.stringify(idA).includes('dsh-platform-grant-test'));
 
@@ -169,4 +169,14 @@ test('dsh machine quota probe reads ~/.dsh profile gateway (unlimited & budgeted
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the gateway identity includes its normalized endpoint and physical credential independently of its display route', async () => {
+  const { gatewayIdentityKey } = await import('../adapters/gateway-identity.ts');
+  const key = gatewayIdentityKey('dsh', 'https://GATEWAY.example:443/a/v1/', 'test-key');
+  assert.ok(key);
+  assert.equal(key, gatewayIdentityKey('dsh', 'https://gateway.example/a/v1', 'test-key'));
+  assert.notEqual(key, gatewayIdentityKey('dsh', 'https://gateway.example/b/v1', 'test-key'));
+  assert.notEqual(key, gatewayIdentityKey('dsh', 'https://gateway.example/a/v1', 'other'));
+  assert.notEqual(key, gatewayIdentityKey('gemini', 'https://gateway.example/a/v1', 'test-key'));
 });

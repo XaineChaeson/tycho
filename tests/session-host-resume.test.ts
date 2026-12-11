@@ -29,6 +29,31 @@ test('a stored session is resumed, without an overview, and stays findable by ma
   assert.equal((await hostProcesses.find(ref)).length, 1);
 });
 
+test('changed project tools rotate on the next turn and resume the delivered Wiki and native history', options, async t => {
+  let names = [...TOOLS];
+  let catalog = '[tycho Wiki] 目录：甲';
+  const { f, host, send, settled, starts, users } = setup(t, {}, {
+    toolNamesFor: () => [...names],
+    knowledge: () => ({ resident: [], residentText: '', catalog }),
+  });
+  await host.start(1);
+  assert.equal(await settled(send('第一轮')), 'processed');
+  const original = f.ledger.currentContext(f.projectId)!;
+  const token = host.toolTokens()[0];
+  assert.equal(await settled(send('相同配置')), 'processed');
+  assert.equal(starts().length, 1);
+  names = TOOLS.slice(0, 1);
+  assert.equal(await settled(send('权限已变')), 'processed');
+  assert.equal(starts().length, 2);
+  assert.equal(starts()[1]!.argv!.at(starts()[1]!.argv!.indexOf('--resume') + 1), original.session_ref);
+  assert.ok(!host.toolTokens().includes(token!));
+  assert.equal(f.ledger.currentContext(f.projectId)!.id, original.id);
+  assert.equal(users().filter(text => text.includes(catalog)).length, 1);
+  catalog += '、乙';
+  assert.equal(await settled(send('新目录')), 'processed');
+  assert.equal(users().filter(text => text.includes(catalog)).length, 1);
+});
+
 test('a resume whose first turn fails marks that message and opens a new session with the overview', options, async (t) => {
   const { f, host, send, settled, users, starts } = setup(t, { FAKE_CLAUDE_RESUME: 'error' });
   const ref = existingSession(f);

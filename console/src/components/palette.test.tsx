@@ -165,7 +165,7 @@ test('a config.agentAutoApply bookmark focuses the auto-apply toggle and dispatc
   first.unmount();
 
   open('#/settings/dispatch_slots', () => undefined);
-  await waitFor(() => expect(window.location.hash).toBe('#/compute?setting=dispatch_slots&tab=slots'));
+  await waitFor(() => expect(window.location.hash).toBe('#/compute?setting=dispatch_slots&edit=slots'));
 });
 
 test('opening from the sidebar puts actions ahead of cold history and Escape returns to the opener', async () => {

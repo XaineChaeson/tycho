@@ -8,7 +8,7 @@ import type { Login, LoginStore } from '../runner/snapshot.ts';
 import type { Wait } from '../shared/labels.ts';
 import { parseReviewOf } from './review.ts';
 import type { OutReason } from '../shared/review.ts';
-import type { PlacedBy } from '../shared/tasks.ts';
+import { parseTaskPrefer, type PlacedBy } from '../shared/tasks.ts';
 import type { Ledger, TaskRow } from './ledger.ts';
 import { loginRefused } from './ledger.ts';
 import { quotaPeersOf, quotaRouteOf } from './quota-group.ts';
@@ -48,7 +48,7 @@ export function taskCandidates(ledger: Ledger, store: LoginStore, task: TaskRow)
   const failover = ledger.earlyFailoverPlacement(task);
   const allowed = failover?.loginIds ?? ledger.loginPool(task).ids;
   if (task.login_id !== null && !allowed.includes(task.login_id)) return [];
-  const raw = candidateLogins(task, allowed, store, ledger.loginOrder(task.tier, task.project_id));
+  const raw = ledger.routeLogins(task, candidateLogins(task, allowed, store, ledger.loginOrder(task.tier, task.project_id)));
   if (task.login_id !== null || !task.tier) return raw;
   const slots = ledger.taskDispatchPolicy(task.tier, task.project_id).slots;
   if (!slots) return raw;
@@ -235,6 +235,7 @@ export function placementGroups(
   if (task.login_id !== null) {
     return [{ logins: candidates.filter((login) => login.id === task.login_id), placedBy: 'pinned' }];
   }
+  if (parseTaskPrefer(task.prefer_json)?.route) return candidates.map(login => ({ logins: [login], placedBy: 'prefer' }));
   const spread = task.review_of_json == null || reviewed.length === 0
     ? []
     : candidates.filter((login) => !reviewed.includes(login.executor));

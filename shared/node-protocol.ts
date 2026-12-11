@@ -903,6 +903,8 @@ export interface NodeExecutorStatus {
   // the places its adapter declares (node/locate.ts). Absent when it was not found, or an
   // older client did not say.
   path?: string;
+  // The node resolved a usable local update plan. Older nodes omit this capability.
+  update_supported?: boolean;
   // Why nothing could be read, in the owner's words: the command is not there (and every place
   // that was looked in), it did not answer in time, it could not be run.
   error?: string;

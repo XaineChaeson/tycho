@@ -459,13 +459,18 @@ export const SETTINGS = {
     help: '开启后，Host 定期巡检前会自动对配置了 GitHub / 远端地址的 Wiki 执行拉取与增量索引；关闭则仅对本地已有快照运行健康检查。',
     default: true,
   },
+  'wiki.consolidationEnabled': {
+    group: KNOWLEDGE, title: '允许 Host 自动整理 Wiki', type: 'boolean',
+    help: '开启后，维护时钟、上下文重建和线程归档可以把有账本证据的结论提交到项目房间。关闭后暂停这三种写入，项目仍可通过对话或定时任务按自己的沉淀规范写入。',
+    default: false,
+  },
   'wiki.consolidationIntervalMs': {
-    group: KNOWLEDGE, title: '领域 Wiki 自动整理周期', type: 'duration', unit: 'hours', visibility: 'internal',
+    group: KNOWLEDGE, title: '领域 Wiki 自动整理周期', type: 'duration', unit: 'hours',
     help: 'Host 维护时钟按作用域与可写知识库限量扫描已采纳结论与决策并写入智能体房间的周期。填 0 关闭定时整理；单线程重建与归档整理仍按各自边界触发。',
     default: 24 * HOUR_MS, min: 0, max: 7 * DAY_MS,
   },
   'wiki.consolidationBatchLimit': {
-    group: KNOWLEDGE, title: '单次 Wiki 整理扫描上限', type: 'integer', visibility: 'internal',
+    group: KNOWLEDGE, title: '单次 Wiki 整理扫描上限', type: 'integer',
     help: '维护时钟单次按作用域与知识库扫描账本原件的最大条数，仅在整页结果全部确定后才推进游标。',
     default: 50, min: 1, max: 500,
   },
@@ -785,7 +790,7 @@ export const SETTINGS = {
   // ---- Phase 0 internal engineering & policy settings (CLI / ops API only; never rendered in Console UI) ----
   'lead.softMaxActive': {
     group: ROUTER, title: '单智能体活跃分管负责人软上限', type: 'integer', visibility: 'internal',
-    help: '单个智能体活跃分管数达到此上限后，智能体负责人调用 ensure_lead 申请新建分管将自动升级为阻塞审批，需主人拍板。',
+    help: '历史配置兼容项。主人在项目设置中显式创建分管。',
     default: 5, min: 1, max: 50,
   },
   'context.receiptSummaryMaxChars': {
@@ -994,7 +999,7 @@ const ESSENTIAL_SETTING_KEYS: ReadonlySet<SettingKey> = new Set<SettingKey>([
   // MACHINES
   'node.executorRefreshMs', 'node.releaseCheckMs',
   // KNOWLEDGE
-  'wiki.patrolIntervalMs', 'wiki.patrolSyncRemote',
+  'wiki.patrolIntervalMs', 'wiki.patrolSyncRemote', 'wiki.consolidationEnabled',
   // IM (all managed inside ImChannelsPanel)
   'wecom.botId', 'wecom.owner', 'wecom.url',
   'im.wecom.chat', 'im.wecom.notify', 'im.wecom.approveLogin',

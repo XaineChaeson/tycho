@@ -292,7 +292,8 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     ulidFallback: '已删除执行器',
     inputSchema: object({
       executor: described('要更新的执行器编号'),
-      machine_ids: { type: 'array', items: STRING, description: '可选：只更新这几台常驻机器；留空按在线且已安装的机器' },
+      machine_ids: { type: 'array', items: STRING, description: '只更新这些常驻机器；空清单不会派发，省略时按在线且已安装的机器' },
+      outdated_only: { type: 'boolean', description: '只派发到版本落后且已报告更新能力的在线节点' },
     }, ['executor']),
     targetKey: (p) => `executor_updates_run:${p.executor}`,
     readState: () => ({ ok: true, version: 'fleet', before: {} }),
@@ -303,11 +304,11 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
         ? (raw.machine_ids as unknown[]).map((id) => String(id).trim()).filter((id) => id !== '')
         : undefined;
       const scope = globalScope(callerProjectId, ctx);
-      const where = machineIds && machineIds.length > 0
-        ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、')
+      const where = machineIds
+        ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、') || '无'
         : '在线且已安装的常驻机器';
       return {
-        ...scope, params: { executor, ...(machineIds && machineIds.length > 0 ? { machine_ids: machineIds } : {}) }, before: {},
+        ...scope, params: { executor, ...(machineIds ? { machine_ids: machineIds } : {}), ...(raw.outdated_only === true ? { outdated_only: true } : {}) }, before: {},
         diff: [changeItem('更新范围', null, executor, '未下发', `${executor} · ${where}`)],
         summary: `下发「${executor}」更新到 ${where}`, beforeText: '未下发', afterText: where,
       };
@@ -315,7 +316,8 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     apply(params, ctx) {
       updatesOf(ctx).triggerUpdate({
         executor: params.executor,
-        ...(Array.isArray(params.machine_ids) && params.machine_ids.length > 0 ? { machineIds: params.machine_ids as string[] } : {}),
+        ...(Array.isArray(params.machine_ids) ? { machineIds: params.machine_ids as string[] } : {}),
+        ...(params.outdated_only === true ? { outdatedOnly: true } : {}),
         trigger: 'manual',
       });
     },

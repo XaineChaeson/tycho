@@ -1,3 +1,4 @@
+import { gatewayIdentityKey } from './gateway-identity.ts';
 // Machine-local quota & balance probe for `dsh` (DeepSeek Harness).
 // Runs exclusively on the machine where `~/.dsh` lives so:
 //   1) Local API keys never leave the machine; only normalized quota/balance windows travel to the host.
@@ -465,11 +466,11 @@ export function readDshLocalIdentity(env: NodeJS.ProcessEnv = process.env): Exec
     ? profile.providers.find((p) => p.id === profile.defaultProvider)
     : undefined;
 
+  let gatewayKey: string | undefined;
   let fingerprintSource: string | undefined;
   if (activeCustom) {
-    const origin = gatewayOriginOf(activeCustom.baseURL);
     const token = resolveSecret(activeCustom.apiKeyEnv, activeCustom.apiKey);
-    if (origin && token) fingerprintSource = `dsh-gw\0${origin}\0${token}`;
+    gatewayKey = gatewayIdentityKey('dsh', activeCustom.baseURL, token);
   } else {
     const officialKey = resolveSecret('DEEPSEEK_API_KEY');
     if (platformGrant) {
@@ -478,15 +479,14 @@ export function readDshLocalIdentity(env: NodeJS.ProcessEnv = process.env): Exec
       fingerprintSource = `dsh-api\0${officialKey}`;
     } else if (profile.providers.length === 1) {
       const only = profile.providers[0]!;
-      const origin = gatewayOriginOf(only.baseURL);
       const token = resolveSecret(only.apiKeyEnv, only.apiKey);
-      if (origin && token) fingerprintSource = `dsh-gw\0${origin}\0${token}`;
+      gatewayKey = gatewayIdentityKey('dsh', only.baseURL, token);
     }
   }
 
-  const quotaOwner = fingerprintSource
+  const quotaOwner = gatewayKey ?? (fingerprintSource
     ? `v1:${createHash('sha256').update(fingerprintSource).digest('hex')}`
-    : undefined;
+    : undefined);
   if (!quotaOwner && !routeLabel) return undefined;
   return {
     ...(routeLabel ? { routeLabel } : {}),

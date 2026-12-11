@@ -30,7 +30,7 @@ export interface FleetPorts {
 export function createFleetViews(ports: FleetPorts) {
   const { ledger } = ports;
 
-  function listMachines(here: Scope): string {
+  function listMachines(here: Scope, includeLocalSkills = false): string {
     const allowed = ports.allowedMachines(here);
     const roundsMap = typeof ledger.roundsByMachine === 'function' ? ledger.roundsByMachine() : undefined;
     const unfinishedMap = typeof ledger.nodePools?.unfinishedTasksByMachine === 'function' ? ledger.nodePools.unfinishedTasksByMachine() : undefined;
@@ -41,7 +41,7 @@ export function createFleetViews(ports: FleetPorts) {
       const ends = machine.ephemeral === true
         ? machineEnds(machine, machine.inviteId === undefined ? undefined : ledger.getInvite(machine.inviteId), rounds.unread, retainedMap?.get(machine.uid) ?? null)
         : undefined;
-      const nodeLocalSkills = ports.localSkills?.(machine.id);
+      const nodeLocalSkills = includeLocalSkills ? ports.localSkills?.(machine.id) : undefined;
       const unfinished = unfinishedMap ? (unfinishedMap.get(machine.id) ?? []) : (ledger.nodePools?.unfinishedTasksOnMachine(machine.id) ?? []);
       const lastActivity = lastActivityMap ? (lastActivityMap.get(machine.id) ?? null) : (ledger.nodePools?.lastActivityOnMachine(machine.id) ?? null);
       return {

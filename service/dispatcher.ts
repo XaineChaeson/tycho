@@ -962,10 +962,11 @@ export function createDispatcher(options: DispatcherOptions) {
   function nextChoice(task: TaskRow, candidates: readonly Login[], statuses: ReturnType<typeof standing>,
     at: number, tryAffinity = true, grouped = true) {
     const pick = picking(preferredExecutorOf(task), at);
+    const route = parseTaskPrefer(task.prefer_json)?.route;
     const groups = grouped ? groupsOf(task, candidates) : [{ logins: candidates, placedBy: 'order' as const }];
     const byId = new Map(statuses.map(row => [row.id, row]));
     for (const group of groups) {
-      const pool = group.logins.map(login => byId.get(login.id)!);
+      const pool = group.logins.map(login => byId.get(login.id)!).filter(row => !route || (row.usage ?? 0) < 1);
       const choice = pickLogin(pool, pick);
       if ('wait' in choice) continue;
       const winner = byId.get(choice.pick)!;
@@ -1182,6 +1183,7 @@ export function createDispatcher(options: DispatcherOptions) {
     }
     const readers = [...candidates, ...fallback];
     if (readers.length === 0) {
+      if (parseTaskPrefer(task.prefer_json)?.route) return wait('任务路由中暂时没有获准且支持所选模型和档位的登录');
       const fix = fixOf(task, pin);
       if (failover) return hold(failover.failureReason ?? '启动失败，同一算力池内没有可换用的合格登录');
       const reason = task.login_id === null

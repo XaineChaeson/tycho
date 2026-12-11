@@ -328,28 +328,28 @@ export function createExecutorUpdates({
     executor: string;
     machineIds?: string[];
     trigger?: ExecutorUpdateTrigger;
+    outdatedOnly?: boolean;
   }): ExecutorUpdateJobView[] {
     const executor = input.executor.trim();
     if (!executor) return [];
     const trigger: ExecutorUpdateTrigger = input.trigger ?? 'manual';
     const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
-    const candidateIds = input.machineIds && input.machineIds.length > 0
-      ? input.machineIds.filter((id) => allMachines.some((m) => m.id === id))
-      : allMachines
-        .filter((m) => {
-          if (m.poolId !== undefined || m.ephemeral || m.leftAt !== undefined) return false;
-          if (!nodes.connected(m.id)) return false;
-          const status = nodes.reportedExecutors(m.id)?.executors.find((e) => e.executor === executor);
-          return status?.installed === true;
-        })
-        .map((m) => m.id);
-    const targetIds = candidateIds.filter((machineId) => {
-      const status = nodes.reportedExecutors(machineId)?.executors.find((e) => e.executor === executor);
-      if (trigger === 'auto' && activeByKey.get(jobKey(machineId, executor))?.state === 'unsupported') return false;
-      if (trigger === 'auto' && isLikelyManualUpdate(executor, status?.path)) return false;
-      if ((!input.machineIds || input.machineIds.length === 0) && activeByKey.get(jobKey(machineId, executor))?.state === 'unsupported') return false;
-      return true;
-    });
+    const selected = input.machineIds === undefined ? null : new Set(input.machineIds);
+    const reference = cliReference(upstream.get(executor)?.latest, allMachines.map(machine =>
+      nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor && item.installed)?.version,
+    )).ref;
+    const targetIds = allMachines.filter(machine => {
+      if (selected && !selected.has(machine.id)) return false;
+      const status = nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor);
+      if (input.outdatedOnly) {
+        return nodes.connected(machine.id) && status?.installed && status.update_supported === true
+          && isVersionBehind(status.version, reference);
+      }
+      if (!selected && (!nodes.connected(machine.id) || !status?.installed)) return false;
+      if (status?.update_supported === false) return false;
+      if (trigger === 'auto' && status?.update_supported === undefined && isLikelyManualUpdate(executor, status?.path)) return false;
+      return selected && trigger === 'manual' || activeByKey.get(jobKey(machine.id, executor))?.state !== 'unsupported';
+    }).map(machine => machine.id);
 
     const queued: ExecutorUpdateJobView[] = [];
     for (const machineId of targetIds) {
@@ -419,7 +419,7 @@ export function createExecutorUpdates({
 
       if (outdatedMachines.length > 0) {
         log(`定时 CLI 更新：为 ${executor} 排队更新 ${outdatedMachines.length} 台落后机器（目标版本 ${reference}）`);
-        triggerUpdate({ executor, machineIds: outdatedMachines, trigger: 'auto' });
+        triggerUpdate({ executor, machineIds: outdatedMachines, trigger: 'auto', outdatedOnly: true });
       }
     }
   }

@@ -479,10 +479,13 @@ test('巡检和沉淀各自展示 Host 的周期、批上限和上次运行', as
   open('#/wiki?vault='+VAULT_ID+'&tab=patrol', call => {
     if (call.path === '/api/wiki') return { vaults: [baseVault()], projects: [],
       patrol: { interval_ms: 3600000, sync_remote: true, last_run_at: null },
-      consolidation: { interval_ms: 86400000, batch_limit: 7, last_run_at: null } };
+      consolidation: { enabled: false, interval_ms: 86400000, batch_limit: 7, last_run_at: null } };
     if (call.path.endsWith('/lint')) return { checked_pages: 0, issues: [] };
     if (call.path.endsWith('/pages')) return { pages: [] };
   });
   expect(await screen.findByText('Host 自动巡检：每 1 小时')).toBeVisible();
   expect(await screen.findByText(/每批最多 7/)).toBeVisible();
+  expect(screen.getByText('自动整理写入已关闭')).toBeVisible();
+  expect(screen.getByRole('link', { name: '设置自动整理' })).toHaveAttribute('href', '#/system/settings?setting=wiki.consolidationEnabled');
+  expect(screen.getByRole('link', { name: '设置巡检周期' })).toHaveAttribute('href', '#/system/settings?setting=wiki.patrolIntervalMs');
 });

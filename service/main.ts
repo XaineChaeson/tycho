@@ -100,6 +100,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere } from './executor-status.ts';
+import { localRouteCatalog } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
@@ -394,12 +395,14 @@ export async function startService(options: ServiceOptions) {
     let weixin: Weixin | undefined;
     let weixinLoaded = false;
     let github: GitHubService | undefined;
+    let localRouteModels: LedgerOptions['localRouteModels'];
     let healthyHistoryFallback: LedgerOptions['healthyHistoryFallback'];
     let sourceFailoverAvailable: LedgerOptions['sourceFailoverAvailable'];
     let computeLiveMachineFacts: LedgerOptions['computeLiveMachineFacts'];
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: LedgerOptions['onOAuthLeaseAuthFailure'];
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
+      localRouteModels: login => localRouteModels?.(login) ?? [],
       healthyHistoryFallback: (...args) => healthyHistoryFallback?.(...args) ?? false,
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       computeLiveMachineFacts: (machineId) => computeLiveMachineFacts?.(machineId) ?? null,
@@ -651,6 +654,7 @@ export async function startService(options: ServiceOptions) {
     };
     // One wait for a machine to answer a question: a connection test, and what an
     // executor reports about itself.
+    localRouteModels = login => localRouteCatalog(login, machines.list(), nodes.connected, reported);
     const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
     const reviewFiles = (run: RunRow) => {
       if (run.state !== 'launching') return [];
@@ -1439,7 +1443,7 @@ export async function startService(options: ServiceOptions) {
       stopGraceMs: () => settings.get('router.stopGraceMs'),
       toolNames: tools.names,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),
-      toolDefinitions: (projectId, leadId) => tools.list({ projectId, leadId }),
+      toolDefinitions: (projectId, leadId, scope) => tools.list({ ...scope, projectId, leadId }),
       // A project's Router or Domain Lead: the Wiki pages its grants and the lead's own
       // prefixes read, and the directory skills it may name in a Task. The prefixes order the
       // reading; the vault's grant decides it.
@@ -2286,7 +2290,7 @@ export async function startService(options: ServiceOptions) {
       ledger.consolidation.kickPreArchive();
     }
     const stopWikiConsolidation = startGitSyncTimer('领域 Wiki 定期整理', () => {
-      if (stopping() || recovering || ledger.dispatchConditions().degraded) return false;
+      if (stopping() || recovering || ledger.dispatchConditions().degraded || !settings.get('wiki.consolidationEnabled')) return false;
       if (watermarkDue(nightlyRunAt(), nightlyInterval(), nowMs())) return true;
       return ledger.consolidation.listPendingPreArchiveIntents(1).length > 0;
     }, async () => {

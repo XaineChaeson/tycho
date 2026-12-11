@@ -7,6 +7,7 @@
 //   suspends authentication while the original turn may still recover.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PauseEpochToken } from './execution-policy.ts';
+import type { ToolDefinition } from './tools.ts';
 import { scopeKey } from './leads.ts';
 
 export interface LeadTurnSession {
@@ -22,6 +23,7 @@ export interface LeadTurnSession {
   readonly contextId: string;
   readonly pauseEpoch?: PauseEpochToken | null;
   readonly expiresAt: number;
+  readonly mountedTools?: readonly ToolDefinition[];
 }
 
 interface StoredTurnGrant extends Omit<LeadTurnSession, 'messageIds'> {
@@ -88,6 +90,7 @@ export function createLeadTurnAuth(options: {
         machineUid: input.machineUid,
         messageId: input.messageId,
         messageIds: [...input.messageIds],
+        mountedTools: input.mountedTools,
         contextId: input.contextId,
         pauseEpoch: input.pauseEpoch ?? null,
         expiresAt: now() + ttl,
@@ -122,6 +125,7 @@ export function createLeadTurnAuth(options: {
         machineUid: grant.machineUid,
         messageId: grant.messageId,
         messageIds: grant.messageIds,
+        mountedTools: grant.mountedTools,
         contextId: grant.contextId,
         pauseEpoch: grant.pauseEpoch ?? null,
         expiresAt: grant.expiresAt,

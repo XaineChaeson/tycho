@@ -53,6 +53,8 @@ export async function readModels({ executor, token, provider, executors, timeout
     const line = provider === undefined ? undefined : declaration.provider;
     if (provider !== undefined && line === undefined) throw new Error(`执行器 ${executor} 的账号没有线路这一说`);
     if (line !== undefined) {
+      const owner = token && line.identityKey?.(provider!, token);
+      if (owner) identity.quotaOwner = owner;
       const listed = line.models(provider!);
       if (listed !== undefined) {
         return { ok: true, models: listed, at: new Date(now()).toISOString(), identity };

@@ -207,7 +207,7 @@ export function checkAccount(input: AccountInput, executors: Executors, held?: P
 }
 
 interface AccountsOptions {
-  ledger: Pick<Ledger, 'listAccounts' | 'getAccount' | 'putAccount' | 'renameAccount' | 'deleteAccount' | 'loginState' | 'accountCredentialRef' | 'recordAccountCredential'>;
+  ledger: Pick<Ledger, 'listAccounts' | 'getAccount' | 'putAccount' | 'renameAccount' | 'deleteAccount' | 'loginState' | 'accountCredentialRef' | 'recordAccountCredential' | 'noteIdentity' | 'transaction'>;
   // The executors that have an adapter, by name, with what each of them declares. Read at
   // each check, so nothing here has to be told about an executor separately.
   executors: Executors;
@@ -291,6 +291,14 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
       log(`${whose}的旧凭据文件没删掉，下次启动再清理`);
     }
   };
+  function recordGatewayIdentity(account: Pick<Account, 'id' | 'provider' | 'executor'>, ref: string | null): void {
+    if (!account.provider || !dataDir || !ref) return;
+    const identify = executors[account.executor]?.provider?.identityKey;
+    if (!identify) return;
+    const key = identify(account.provider, readSecret(fileOf(ref)));
+    if (key) ledger.noteIdentity(account.id, { quotaOwner: key });
+    else if (ledger.loginState(account.id).identity.quotaOwner?.startsWith('gateway-v2:')) ledger.noteIdentity(account.id, { quotaOwner: null });
+  }
   // The token written to a file of its own, before any ledger write names it.
   const stage = (executor: string, value: unknown): string => {
     if (!credentialExecutors.includes(executor)) {
@@ -367,7 +375,7 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
       if (!account) throw new InputError('账号不存在：' + id);
       const ref = stage(account.executor, value);
       const before = ledger.accountCredentialRef(id);
-      ledger.recordAccountCredential(id, ref, ctx);
+      ledger.transaction(() => { ledger.recordAccountCredential(id, ref, ctx); recordGatewayIdentity(account, ref); });
       if (before !== null && before !== ref) dropFile(before, `账号 ${id}`);
     },
 
@@ -379,6 +387,7 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
       if (!existsSync(dir)) return;
       const retained = new Set(ledger.listAccounts().flatMap((account) => {
         const ref = ledger.accountCredentialRef(account.id);
+        recordGatewayIdentity(account, ref);
         return ref === null ? [] : [ref];
       }));
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -445,7 +454,11 @@ export function createAccounts({ ledger, executors, credentialExecutors = [], ro
       const before = existing ? ledger.accountCredentialRef(existing.id) : null;
       if (!existing && absent(input.credential)) throw new InputError(NO_CREDENTIAL_TEXT);
       const ref = absent(input.credential) ? undefined : stage(account.executor, input.credential);
-      const { created } = ledger.putAccount(account, ctx, ref, resetTiers);
+      const { created } = ledger.transaction(() => {
+        const result = ledger.putAccount(account, ctx, ref, resetTiers);
+        recordGatewayIdentity(account, ref ?? before);
+        return result;
+      });
       if (before !== null && ref !== undefined && before !== ref) dropFile(before, `账号 ${account.name ?? account.id}`);
       return { account: view(ledger.getAccount(account.id)!), created };
     },

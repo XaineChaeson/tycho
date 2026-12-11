@@ -1,3 +1,4 @@
+import { gatewayIdentityKey } from './gateway-identity.ts';
 import type { ModelInfo, Provider, ProviderDeclaration } from './types.ts';
 import type { ProviderForm } from '../shared/provider-form.ts';
 
@@ -155,6 +156,7 @@ function discover(provider: Provider, key: string): ReturnType<ProviderDeclarati
 }
 
 export const geminiProvider: ProviderDeclaration = {
+  identityKey: (provider, key) => provider.line === 'custom' ? gatewayIdentityKey('gemini', provider.baseURL, key) : undefined,
   form: FORM,
   check,
   config: (provider) => ({ file: 'line.json', text: `${JSON.stringify(provider, null, 2)}\n` }),

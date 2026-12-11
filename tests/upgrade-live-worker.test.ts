@@ -1375,9 +1375,7 @@ test('§11 故障 6：全局/项目/分管暂停代次与开路熔断跨重启�
     const ledger = openLedger(ledgerPath);
     try {
       projectId = ledger.createProject({ name: '暂停熔断跨重启', loginMode: 'all' }, USER);
-      const ensured = ledger.ensureLead(projectId, { name: 'ops', charter: '运维', ownerExplicit: true }, USER);
-      assert.equal(ensured.outcome, 'created');
-      leadId = ensured.lead.id;
+      leadId = ledger.createLead(projectId, { name: 'ops', charter: '运维' }, USER).id;
       account = { id: 'a-pause', name: 'a-pause', executor: 'claude', tiers: { standard: content('{}') } };
       ledger.putAccount(account, USER, testCredentialRef('a-pause'));
       holdMachine(ledger, machine);

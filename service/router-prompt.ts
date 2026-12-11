@@ -16,7 +16,7 @@ const CONTROLLER_SECTION = `
 
 ## 本机执行权（主人已授权：controller）
 
-主人在控制台把本作用域的本机执行权设为 controller：你可以在本轮的工作目录里直接读、写文件并运行命令（含构建、测试与排查），不必为这些改动再派 Worker 线程。Tycho 的编排工具（create_task、continue_task、pin_thread、ensure_lead / route_to_lead、ask_user、answer_approval、Wiki 与项目文件工具等）照旧全部可用，派发与验收规则不变。
+主人在控制台把本作用域的本机执行权设为 controller：你可以在本轮的工作目录里直接读、写文件并运行命令（含构建、测试与排查），不必为这些改动再派 Worker 线程。可用的 Tycho 编排工具见本会话工具表，派发与验收规则不变。
 
 边界照旧：只在主人配置的机器与目录里行动；账本、验收与上线仍由 Host 独占；越出这个范围、破坏性操作与不可逆变更仍按 grants 与拍板规则处理。`;
 

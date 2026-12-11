@@ -116,7 +116,7 @@ export function equivalentSlotKeys(
     const sameOwner = Boolean(ownOwner && candId.quotaOwner?.trim() === ownOwner);
     const candRoute = effectiveRouteOfLogin({ routeLabel: candId.routeLabel, tiers: candidate.tiers }, tier)?.toLowerCase() || null;
     const sameLabel = Boolean(
-      !sameOrg && !sameOwner && ownLabel
+      !(ownOwner && candId.quotaOwner) && !(ownOrg && candId.organizationId) && ownLabel
       && candId.accountLabel?.trim().toLowerCase() === ownLabel
       && ownRoute === candRoute,
     );

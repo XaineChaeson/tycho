@@ -2,7 +2,7 @@ import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapte
 import { hider } from '../runner/redact.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { routerTurnText } from './router-call-text.ts';
 import { ulid } from './ids.ts';
 import { once } from 'node:events';
@@ -64,7 +64,9 @@ import { localAccessForTurn, type AgentLocalAccess } from './agent-placement.ts'
 import { heldLaunch as heldDir } from './router-context-launch.ts';
 import { ROUTER_RECEIPT } from '../shared/trajectory.ts';
 import { hostname } from 'node:os';
-import type { CrossProjectTurn, Tools } from './tools.ts';
+import type { RemoteLeadTurnRunner } from './remote-lead-contract.ts';
+export type { RemoteLeadPlacement, RemoteLeadTurnRunner } from './remote-lead-contract.ts';
+import type { CrossProjectTurn, Scope, ToolDefinition, Tools } from './tools.ts';
 import { resolveRouterCwd } from './router-binding.ts';
 import {
   isRasterImageMime,
@@ -187,70 +189,6 @@ export class RouterUnavailable extends Error {
 // once it is over.
 type Barrier = 'degraded' | 'recovering';
 
-export type RemoteLeadPlacement =
-  | { mode: 'host'; fallbackReason?: string }
-  | { mode: 'queue'; reason: string }
-  | { mode: 'machine'; machineId: string; machineUid: string; localAccess: 'readonly' | 'controller' };
-
-export interface RemoteLeadTurnRunner {
-  shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement;
-  resolveLaunch?(projectId: string, leadId: string | null, machineId: string): Promise<RouterLaunch>;
-  runTurn(args: {
-    projectId: string;
-    leadId: string | null;
-    machineId: string;
-    machineUid: string;
-    localAccess: 'readonly' | 'controller';
-    context: ContextRow;
-    message: MessageRow;
-    attached: MessageRow[];
-    prompt: string;
-    material: Material | null;
-    knowledgeCatalog: string;
-    inputText: string;
-    spec: RouterLaunch;
-    turnTimeoutMs: number;
-    executionRequest?: ExecutionRequestSnapshot;
-    executionDecision?: ExecutionDecision;
-    isolatedLaunch?: IsolatedLaunchSpec | null;
-    onDraft: (text: string) => void;
-    onStatusUnknown?: (unknown: boolean) => void;
-    onSteerOutcomes?: (outcomes: readonly NodeLeadTurnSteerSettlement[]) => void;
-    onSteerReady?: () => void;
-  }): Promise<{
-    ok: boolean;
-    replied: boolean;
-    finalText?: string;
-    sessionRef?: string;
-    contextTokens?: number;
-    initSeen?: boolean;
-    resumed?: boolean;
-    exitCode?: number | null;
-    toolsAdmitted?: number;
-    // The machine's own name for this turn, and what it reported using: the host writes the
-    // use once per turn, so a settlement that somehow arrives twice cannot count twice
-    // (docs/design/usage.md §2).
-    turnId?: string;
-    usage?: Usage[];
-    error?: string;
-    interrupted?: boolean;
-    notDelivered?: boolean;
-    outcomeUnknown?: boolean;
-    executionDenied?: boolean;
-    executionSuspended?: boolean;
-    // The machine's own reading of its executor's result line, passed home as it stands. Absent
-    // for a machine that does not report one, and absent for a turn that did not fail.
-    errorKind?: NodeLeadTurnErrorKind;
-  }>;
-  stopTurn?(projectId: string, leadId: string | null): Promise<void>;
-  steerTurn?(
-    projectId: string,
-    leadId: string | null,
-    text: string,
-    messageIds: readonly string[],
-  ): Promise<{ steered: boolean; outcome?: LeadTurnSteerOutcome; requestId?: string; reason?: string }>;
-}
-
 export interface SessionHostOptions {
   ledger: Ledger;
   dataDir: string;
@@ -266,7 +204,7 @@ export interface SessionHostOptions {
   toolNamesFor?: (projectId: string, leadId?: string | null) => string[];
   // The same scope-filtered definitions the service can return from MCP tools/list.
   // Observed at exchange start; availability is not an executor receipt.
-  toolDefinitions?: (projectId: string, leadId?: string | null) => ReturnType<Tools['list']>;
+  toolDefinitions?: (projectId: string, leadId?: string | null, scope?: Partial<Scope>) => ReturnType<Tools['list']>;
   // What a scope's Router/Lead is given of the Wiki in force (§3): read before each message, to
   // tell a context whose resident pages no longer hold and the catalog a turn carries.
   knowledge?: (projectId: string, leadId?: string | null) => RouterMaterial;
@@ -340,6 +278,7 @@ type ToolAdmission =
     leadId?: string | null;
     contextId?: string;
     origin: ProjectMessageOrigin;
+    mountedTools?: readonly ToolDefinition[];
     eventConstraints?: readonly ActionKind[];
     rootEventId?: string | null;
     pauseEpoch?: PauseEpochToken | null;
@@ -400,8 +339,6 @@ interface Driver {
   acceptingTools: boolean;
   // A new context's material goes before the first message it takes.
   materialDue: boolean;
-  // The catalog the process was last given; a turn carries it again when it changed.
-  sentCatalog?: string;
   idleTimer?: NodeJS.Timeout;
   restTimer?: NodeJS.Timeout;
   lastLoginId?: string | null;
@@ -432,6 +369,9 @@ interface LocalSteerEntry {
 
 interface Proc {
   driver: Driver;
+  mountedTools?: ToolDefinition[];
+  mountedNames: string[];
+  toolset_hash: string;
   child: ChildProcessWithoutNullStreams;
   context: ContextRow;
   launch: RouterLaunch;
@@ -763,7 +703,24 @@ export function createSessionHost(options: SessionHostOptions) {
   const routerDir = join(options.dataDir, 'router');
   const toolNamesOf = (d?: Driver): string[] =>
     d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
-  const tychoToolsOf = (d?: Driver): string[] => toolNamesOf(d).map((name) => `mcp__${MCP_SERVER}__${name}`);
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const toolMount = (d: Driver) => {
+    const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId);
+    const mountedNames = mountedTools?.map(tool => tool.name) ?? toolNamesOf(d);
+    return { mountedTools, mountedNames, toolset_hash: digest(JSON.stringify(mountedTools ?? mountedNames)) };
+  };
+  // A native session keeps its delivered catalog across process and Host restarts.
+  const catalogKey = (session: string, catalog: string) => digest(JSON.stringify([session, catalog]));
+  function hasCatalog(context: ContextRow, catalog: string): boolean {
+    return !!context.session_ref && heldDir(context).catalog_digest === catalogKey(context.session_ref, catalog);
+  }
+  function rememberCatalog(context: ContextRow, catalog: string): void {
+    if (!context.session_ref || hasCatalog(context, catalog)) return;
+    const key = catalogKey(context.session_ref, catalog);
+    ledger.setContextCatalog(context.id, context.session_ref, key);
+    context.launch_json = JSON.stringify({ ...heldDir(context), catalog_digest: key });
+  }
+
   // With no code directory, or one that is gone, the Router reads nothing: none of its own files
   // are in reach of its file tools.
   const emptyDir = join(options.dataDir, 'router-empty');
@@ -1178,7 +1135,11 @@ export function createSessionHost(options: SessionHostOptions) {
     if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
       current.executorVersion = event.executor_version.trim();
     }
-    const expectedTools = tychoToolsOf(d);
+    const batch = d.turn ? turnBatchPolicyOf(d.turn) : undefined;
+    const discovered = current.mountedTools && options.toolDefinitions
+      ? options.toolDefinitions(d.projectId, d.leadId, { mountedTools: current.mountedTools, ...batch }).map(tool => tool.name)
+      : current.mountedNames;
+    const expectedTools = discovered.map(name => `mcp__${MCP_SERVER}__${name}`);
     if (!hasTychoTools(event.tools, expectedTools)) {
       bindingUnavailable(formatRouterToolsMismatch(event.tools, expectedTools), d, `actual=${JSON.stringify(event.tools)}`);
       // Now, not after the turn unwinds: this one is already on its way to the model.
@@ -1458,7 +1419,8 @@ export function createSessionHost(options: SessionHostOptions) {
       const geminiModel = typeof geminiTier.model === 'string' && geminiTier.model.trim() !== '' ? geminiTier.model.trim() : undefined;
       const geminiEffort = typeof geminiTier.effort === 'string' && geminiTier.effort.trim() !== '' ? geminiTier.effort.trim() : undefined;
       const routerPrompt = routerPromptForLocale(d.leadId, heldLocalAccess(context));
-      const scopeTools = toolNamesOf(d);
+      const mount = toolMount(d);
+      const scopeTools = mount.mountedNames;
       const config = codex ? {
         argv: claude, prompt: routerPrompt, ...(resume ? { resume: context.session_ref! } : {}),
         tools: scopeTools,
@@ -1492,6 +1454,7 @@ export function createSessionHost(options: SessionHostOptions) {
       });
       const current: Proc = {
         driver: d,
+        ...mount,
         child,
         context,
         launch: heldLaunch(spec),
@@ -1774,12 +1737,10 @@ export function createSessionHost(options: SessionHostOptions) {
       resident = 'failed' in knowledge ? [] : knowledge.resident;
     }
     if (context) {
-      d.sentCatalog = undefined;
       await launch(d, context, true, spec, effectiveWorkDir.dir);
       return;
     }
     d.materialDue = true;
-    d.sentCatalog = undefined;
     const marker = randomUUID();
     const { credentialRef } = spec;
     const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
@@ -1995,7 +1956,7 @@ export function createSessionHost(options: SessionHostOptions) {
     quietly('记录负责人输入', () => ledger.startRouterExchange({
       id, messageId: turn.message.id, contextId: proc.context.id, phase,
       input: routerTurnText(exchangeAuditText(input), hide), template: basePromptForScope(d.leadId),
-      tools: options.toolDefinitions === undefined ? undefined : JSON.parse(JSON.stringify(options.toolDefinitions(d.projectId, d.leadId)),
+      tools: proc.mountedTools === undefined ? undefined : JSON.parse(JSON.stringify(options.toolDefinitions?.(d.projectId, d.leadId, { ...turnBatchPolicyOf(turn), mountedTools: proc.mountedTools })),
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
     const result = await exchange(d, input, handlers);
@@ -2093,6 +2054,7 @@ export function createSessionHost(options: SessionHostOptions) {
   }
 
   async function converse(d: Driver, current: Turn): Promise<Outcome> {
+    let deliveredMaterial: string | undefined;
     if (d.materialDue && d.proc) {
       // Kept before it is sent: the context's actual input (§3).
       let material: Material;
@@ -2107,6 +2069,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const outcome = await recordedExchange(d, current, 'material', material.text);
       if (outcome.kind !== 'result' || outcome.isError) return outcome;
       d.materialDue = false;
+      deliveredMaterial = material.text;
     }
     if (current.interrupted) return { kind: 'not_sent' };
     current.sent = true;
@@ -2117,19 +2080,22 @@ export function createSessionHost(options: SessionHostOptions) {
     const knowledge = knowledgeOf(d.projectId, d.leadId);
     let prefix = '';
     if ('failed' in knowledge) prefix = `[tycho 知识] 知识服务不可用，这一回合没有带上知识目录：${knowledge.failed}\n`;
-    else if (knowledge.catalog !== '' && knowledge.catalog !== d.sentCatalog) {
+    else if (d.proc && knowledge.catalog !== '' && deliveredMaterial?.includes(knowledge.catalog)) {
+      rememberCatalog(d.proc.context, knowledge.catalog);
+    } else if (!('failed' in knowledge) && d.proc && knowledge.catalog !== '' && !hasCatalog(d.proc.context, knowledge.catalog)) {
       prefix = `${knowledge.catalog}\n`;
-      d.sentCatalog = knowledge.catalog;
     }
     // The Local Lead runs beside the host's files, so it is the one that may get image bytes.
     const { text: turnText, imageBlocks } = renderTurnBody(current, { prefix, images: true });
     const turnInput: string | UserContentBlock[] = imageBlocks.length === 0
       ? turnText
       : [{ type: 'text', text: turnText }, ...imageBlocks];
-    return recordedExchange(d, current, 'request', turnInput, {
+    const outcome = await recordedExchange(d, current, 'request', turnInput, {
       onDelta: (each) => onDelta(current, each),
       onBlock: (block) => onBlock(current, block),
     });
+    if (outcome.kind === 'result' && !outcome.isError && d.proc && !('failed' in knowledge)) rememberCatalog(d.proc.context, knowledge.catalog);
+    return outcome;
   }
 
   // When the login a process runs as stops resting: the ledger's, one for every project and the
@@ -2518,7 +2484,6 @@ export function createSessionHost(options: SessionHostOptions) {
           let needsMaterial = false;
           if (!context) {
             needsMaterial = true;
-            d.sentCatalog = undefined;
             const marker = randomUUID();
             const privilegeDomain = nextMessageDomain(d.projectId, d.leadId) ?? 'trusted';
             context = ledger.openContext({
@@ -2559,7 +2524,7 @@ export function createSessionHost(options: SessionHostOptions) {
           const catalog = 'failed' in knowledge
             ? `${INTERNAL_PREFIX} 知识目录没有读出来（${knowledge.failed}），这一轮按没有知识库继续，别把没读到的当成不存在。`
             : knowledge.catalog;
-          const catalogPrefix = catalog !== '' && catalog !== d.sentCatalog ? catalog : '';
+          const catalogPrefix = catalog !== '' && !material?.text.includes(catalog) && !hasCatalog(context, catalog) ? catalog : '';
           // The same body a Local Lead is handed: the owner's message, the files the message
           // carries by id, mime and size, and the owner's `/` and `@` references by their exact
           // identifiers. `images: false`: the bytes are here, not on the machine running this
@@ -2588,6 +2553,7 @@ export function createSessionHost(options: SessionHostOptions) {
           for (const each of taken.attached) observe((o) => o.onTurnStart(each.id));
 
           const exchangeId = ulid();
+          const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, turnBatchPolicyOf(taken));
           const auditInput = material ? `${material.text}\n\n${inputText}` : inputText;
           quietly('记录远程负责人输入', () => ledger.startRouterExchange({
             id: exchangeId,
@@ -2596,8 +2562,8 @@ export function createSessionHost(options: SessionHostOptions) {
             phase: 'request',
             input: routerTurnText(auditInput, hide),
             template: basePromptForScope(d.leadId),
-            tools: options.toolDefinitions === undefined ? undefined : JSON.parse(
-              JSON.stringify(options.toolDefinitions(d.projectId, d.leadId)),
+            tools: mountedTools === undefined ? undefined : JSON.parse(
+              JSON.stringify(mountedTools),
               (_key, value: unknown) => typeof value === 'string' ? hide(value) : value,
             ),
           }));
@@ -2621,6 +2587,7 @@ export function createSessionHost(options: SessionHostOptions) {
               prompt: routerPromptForLocale(d.leadId, remoteLocalAccess),
               material,
               knowledgeCatalog: catalogPrefix,
+              mountedTools,
               inputText,
               spec,
               turnTimeoutMs: options.turnTimeoutMs(),
@@ -2670,6 +2637,7 @@ export function createSessionHost(options: SessionHostOptions) {
             recordRemoteUsage(remoteTurn, context.id, res);
             if (res.sessionRef && res.sessionRef !== context.session_ref) {
               ledger.setContextRef(context.id, res.sessionRef);
+              context.session_ref = res.sessionRef;
             }
             if (!wasResumed && !contextOpening.has(context.id) && res.ok) {
               contextOpening.set(context.id, res.contextTokens ?? null);
@@ -2677,7 +2645,7 @@ export function createSessionHost(options: SessionHostOptions) {
             if (!res.notDelivered) ledger.touchContext(context.id, res.contextTokens);
             const finalBody = (res.finalText ?? draftText).trim();
             if (res.ok) {
-              d.sentCatalog = catalog;
+              if (!('failed' in knowledge)) rememberCatalog(context, catalog);
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
               remoteQuotaRetried.delete(taken.message.id);
@@ -2876,6 +2844,11 @@ export function createSessionHost(options: SessionHostOptions) {
           d.acceptingTools = false;
           log(`项目 ${d.projectId} 的负责人租约即将到期，换新租约续接上下文`);
           await reap(live);
+          continue;
+        }
+        if (ledger.hasReceivedMessage(d.projectId, d.leadId) && toolMount(d).toolset_hash !== d.proc.toolset_hash) {
+          d.acceptingTools = false;
+          await reap(d.proc);
           continue;
         }
         const stale = staleContext(d.proc);
@@ -3334,6 +3307,7 @@ export function createSessionHost(options: SessionHostOptions) {
     const crossProject = crossProjectTurnOf(current, batch);
     return {
       messageId: current.message.id,
+      mountedTools: owner.mountedTools,
       // What the turn is about, in the order it was sent: a merged turn's trigger source may sit
       // on any of them.
       messageIds: [current.message.id, ...current.attached.map(({ id }) => id)],
@@ -3466,6 +3440,7 @@ export function createSessionHost(options: SessionHostOptions) {
     projectOfToken: (token: string | undefined): string | undefined =>
       token === undefined ? undefined : procs().find((proc) => proc.token === token)?.driver.projectId,
     scopeOfToken: (token: string | undefined): {
+      mountedTools?: readonly ToolDefinition[];
       projectId: string;
       leadId: string | null;
       origin: ProjectMessageOrigin;
@@ -3481,6 +3456,7 @@ export function createSessionHost(options: SessionHostOptions) {
       const batch = turn === undefined ? undefined : turnBatchPolicyOf(turn);
       const crossProject = turn === undefined || batch === undefined ? undefined : crossProjectTurnOf(turn, batch);
       return {
+        mountedTools: proc.mountedTools,
         projectId: proc.driver.projectId,
         leadId: proc.driver.leadId,
         origin: batch === undefined ? 'internal' : batch.origin,

@@ -71,74 +71,32 @@ test('v55 -> v56 migration preserves existing rows with null lead_id and enables
   assert.equal(ledger.currentSegment('p1', lead.id)?.id, leadSeg.id);
 });
 
-test('emergent ensure_lead: routine advisory auto-creation, one-click revoke-merge, dormant wake, and blocking escalation', async (t) => {
+test('owner-created leads mount routing in this project, and revocation refuses stale calls', async t => {
   const { f, post } = await consoleApp(t);
-  const pid = f.projectId;
-  createSettings({ ledger: f.ledger }).set('lead.softMaxActive', 2, USER);
-
-  // 1. Routine advisory emergence under softMaxActive -> auto-created immediately with advisory card.
-  const first = f.ledger.ensureLead(pid, { name: '告警值守', charter: '处理线上告警与巡检' }, { actor: 'router' });
-  assert.equal(first.outcome, 'created');
-  assert.ok(first.advisory_approval_id);
-  const firstApproval = f.ledger.getApprovalCard(first.advisory_approval_id)!;
-  assert.equal(firstApproval.mode, 'advisory');
-  assert.equal(firstApproval.state, 'answered');
-  const firstAction = JSON.parse(firstApproval.action_json!) as { kind: string; lead_id: string };
-  assert.equal(firstAction.kind, 'emergent_lead_created');
-  assert.equal(firstAction.lead_id, first.lead.id);
-
-  // Assign a task & queued message to the emergent lead, then owner clicks one-click "撤回并归并".
-  const task = f.ledger.createTask({ projectId: pid, leadId: first.lead.id, title: '查告警', goal: '排查' }, USER);
-  const msg = f.ledger.receiveMessage({ channel: 'console', externalId: 'lead-q1', actor: 'console', text: '继续查', projectId: pid, leadId: first.lead.id });
-  const revokeRes = await post(`/api/projects/${encodeURIComponent(pid)}/leads/${encodeURIComponent(first.lead.id)}/revoke-merge`, {});
-  assert.equal(revokeRes.status, 200);
-  const revokeBody = await revokeRes.json() as { lead: { state: string }; migrated_tasks: number; migrated_messages: number };
-  assert.equal(revokeBody.lead.state, 'retired');
-  assert.equal(revokeBody.migrated_tasks, 1);
-  assert.equal(revokeBody.migrated_messages, 1);
-  assert.equal(f.ledger.getTask(task.id).lead_id, null, '撤回归并后任务回到项目总负责人名下');
-  assert.equal(f.ledger.getMessage(msg.id).lead_id, null, '撤回归并后排队消息回到项目总负责人名下');
-
-  // 2. Deduplication + dormant wake.
-  const ops = f.ledger.ensureLead(pid, { name: '门户研发', charter: '研发门户前端和后端' }, { actor: 'router' });
-  assert.equal(ops.outcome, 'created');
-  const dup = f.ledger.ensureLead(pid, { name: '门户研发', charter: '重复创建' }, { actor: 'router' });
-  assert.equal(dup.outcome, 'existing');
-  assert.equal(dup.lead.id, ops.lead.id);
-
-  // Put ops into dormant via sweep 15 days later, then ensure_lead wakes it in place!
-  const future = new Date(Date.now() + 15 * 86_400_000);
-  const swept = f.ledger.dormantSweepLeads(future);
-  assert.equal(swept.length, 1);
-  assert.equal(f.ledger.getLead(ops.lead.id).state, 'dormant');
-  const woken = f.ledger.ensureLead(pid, { name: '门户研发', charter: '继续研发' }, { actor: 'router' });
-  assert.equal(woken.outcome, 'reactivated');
-  assert.equal(woken.lead.state, 'active');
-
-  // 3. Routine second lead under softMaxActive = 2 creates directly (machine-hosted stays readonly).
-  holdMachine(f.ledger, testMachine('win-box'));
-  const second = f.ledger.ensureLead(pid, {
-    name: '集群研究',
-    charter: '通过公司节点调度集群',
-    placement_mode: 'machine',
-    placement_machines: ['win-box'],
-  }, { actor: 'router' });
-  assert.equal(second.outcome, 'created');
-  assert.equal(second.lead.local_access, 'readonly');
-  assert.equal(second.lead.placement_mode, 'machine');
-
-  // 4. Active leads now == 2 (reached softMaxActive = 2) -> next ensure_lead escalates to blocking approval!
-  const overCap = f.ledger.ensureLead(pid, { name: '数据监控', charter: '看数据质量' }, { actor: 'router' });
-  assert.equal(overCap.outcome, 'pending_approval');
-  const overCapApproval = f.ledger.getApprovalCard(overCap.approval_id)!;
-  assert.equal(overCapApproval.mode, 'blocking');
-  assert.equal(f.ledger.findLeadByName(pid, '数据监控'), undefined);
-
-  // Owner approves -> lead is automatically created!
-  f.ledger.answerApproval(overCap.approval_id, ['同意新建该分管负责人'], 'console', 'console');
-  const createdByApproval = f.ledger.findLeadByName(pid, '数据监控');
-  assert.ok(createdByApproval);
-  assert.equal(createdByApproval.local_access, 'readonly');
+  const projectId = f.projectId;
+  const tools = makeTools(f);
+  const scope = { projectId };
+  const before = tools.list(scope);
+  assert.ok(!before.some(tool => tool.name === 'route_to_lead'));
+  for (const name of ['list_config_actions', 'propose_config_change', 'request_action_card']) {
+    assert.ok(before.some(tool => tool.name === name));
+  }
+  const attempted = await tools.call('ensure_lead', { name: '运维', charter: '值守', owner_explicit: true }, USER, scope);
+  assert.equal(attempted.isError, true);
+  assert.equal(f.ledger.listLeads(projectId).length, 0);
+  const created = await post(`/api/projects/${projectId}/leads`, { name: '运维', charter: '值守' });
+  assert.equal(created.status, 201);
+  const { lead } = await created.json() as { lead: { id: string } };
+  const active = tools.list(scope);
+  assert.ok(active.some(tool => tool.name === 'route_to_lead'));
+  const route = { lead_id: lead.id, instruction: '请核对状态' };
+  assert.equal((await tools.call('route_to_lead', route, USER, { ...scope, mountedTools: before })).isError, true);
+  assert.deepEqual(tools.list({ ...scope, mountedTools: before }), before);
+  const removed = await post(`/api/projects/${projectId}/leads/${lead.id}/revoke-merge`, {});
+  assert.equal(removed.status, 200);
+  assert.deepEqual(tools.list({ ...scope, mountedTools: active }), active);
+  assert.equal((await tools.call('route_to_lead', route, USER, { ...scope, mountedTools: active })).isError, true);
+  assert.ok(!tools.namesFor(scope).includes('list_leads'));
 });
 
 test('dormantSweepLeads respects pinned, open tasks, and open decisions; retireLead enforces migration', (t) => {
@@ -183,7 +141,7 @@ test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grant
   // Tool visibility matrix:
   const rootNames = tools.namesFor({ projectId: pid, leadId: null });
   const leadNames = tools.namesFor({ projectId: pid, leadId: leadA.id });
-  for (const name of ['list_leads', 'ensure_lead', 'update_lead', 'route_to_lead', 'propose_lead_retire']) {
+  for (const name of ['list_leads', 'update_lead', 'route_to_lead', 'propose_lead_retire']) {
     assert.ok(rootNames.includes(name), `项目总负责人可见 ${name}`);
     assert.equal(leadNames.includes(name), false, `分管负责人不可见 ${name}`);
   }
@@ -191,7 +149,7 @@ test('structural 2-level tool ceiling, cross-lead task isolation, narrowed grant
   assert.ok(leadNames.includes('report_to_project_router'));
 
   // Calling root-only tools from a Domain Lead scope is structurally rejected.
-  const forbidden = await tools.call('ensure_lead', { name: '三级分管', charter: '禁止嵌套' }, USER, { projectId: pid, leadId: leadA.id });
+  const forbidden = await tools.call('route_to_lead', { lead_id: leadB.id, instruction: '禁止分管互调' }, USER, { projectId: pid, leadId: leadA.id });
   assert.equal(forbidden.isError, true);
   assert.match(forbidden.content[0]!.text, /分管负责人不能调用/);
 
@@ -308,7 +266,7 @@ test('routerMaterial aggregates leads for Project Router and scopes tasks + wiki
   assert.equal(opsMat.text.includes('总控直派任务'), false);
 });
 
-test('list_leads returns the configuration accepted by ensure_lead and update_lead', async (t) => {
+test('list_leads returns the configuration accepted by the console and update_lead', async (t) => {
   const f = fixture(t);
   const tools = makeTools(f);
   const here = { projectId: f.projectId };
@@ -329,7 +287,7 @@ test('list_leads returns the configuration accepted by ensure_lead and update_le
     for (const [key, value] of Object.entries(expected)) assert.deepEqual(row[key], value, key);
   }
 
-  const { lead } = await call('ensure_lead', { name: '运维', charter: '负责运维', ...settings });
+  const lead = f.ledger.createLead(f.projectId, { name: '运维', charter: '负责运维', ...settings, offline_policy: 'fallback_host' }, USER);
   await check({ ...settings, default_machine_id: null, dormant_after_days: null, pinned: false });
 
   const changed = { wiki_prefixes: ['global/alerts/'], default_pool_id: null, default_machine_id: 'h1', dormant_after_days: 21, pinned: true };

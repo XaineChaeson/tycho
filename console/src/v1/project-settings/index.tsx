@@ -538,7 +538,7 @@ function AgentSettings({ agent }: { agent: Project }) {
                       <p className="text-xs text-[var(--fg-secondary)]">{t('w3b.agent.slotDescription')}</p>
                     </div>
                     <Link
-                      to="/compute?tab=slots"
+                      to="/compute?edit=slots"
                       className="inline-flex min-h-[32px] items-center gap-1 text-xs text-[var(--fg-secondary)] no-underline hover:text-[var(--fg-primary)]"
                     >
                       <span>{t('v1b3.agentSettings.manageGlobalSlots')}</span>

@@ -113,7 +113,7 @@ export const SETTING_RISK_POLICIES = {
   'updates.upstreamTtlHours': L1_MANUAL, 'wecom.botId': L2_DIFF,
   'wecom.owner': L2_DIFF, 'wecom.url': L2_DIFF,
   'wiki.briefLimitKb': L1_MANUAL, 'wiki.catalogTriggerMaxChars': L1_MANUAL,
-  'wiki.consolidationBatchLimit': L1_MANUAL, 'wiki.consolidationIntervalMs': L1_MANUAL,
+  'wiki.consolidationEnabled': L1_MANUAL, 'wiki.consolidationBatchLimit': L1_MANUAL, 'wiki.consolidationIntervalMs': L1_MANUAL,
   'wiki.entryLimitKb': L1_MANUAL, 'wiki.patrolIntervalMs': L1_AUTO,
   'wiki.patrolSyncRemote': L1_AUTO, 'wiki.snapshotLimitKb': L1_MANUAL,
   'work.recentEndedPreviewLimit': L1_MANUAL,

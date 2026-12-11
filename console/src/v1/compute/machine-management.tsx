@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import type { ExecutorFleetStatus, ExecutorUpdateJobView } from '@shared/executor-updates.ts';
+import type { ExecutorFleetStatus } from '@shared/executor-updates.ts';
 import { formatTime } from '@shared/time.ts';
 import { messageOf, post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -44,11 +44,7 @@ export function MachineManagement({ machine, fleet, refresh, children, executors
       <div className="flex flex-wrap gap-2">
         {manager?.installed && manager.running === false && <V1Button size="xs" disabled={busy || !machine.node.connected || Boolean(machine.active_runs)} onClick={() => void run(async () =>
           JSON.stringify(await post('/api/machines/' + encodeURIComponent(machine.id) + '/handover-service', {}), null, 2))}>{t('w3b.compute.handover')}</V1Button>}
-        {machine.node.executors?.executors.filter(ex => ex.installed).map(({ executor }) =>
-          <V1Button key={executor} size="xs" disabled={busy || !machine.node.connected} onClick={() => void run(async () => {
-            const reply = await post<{ queued: ExecutorUpdateJobView[] }>('/api/executors/updates/run', { executor, machine_ids: [machine.id] });
-            return t('w3b.compute.requested', { n: reply.queued.length });
-          })}>{t('w3b.compute.upgrade', { executor })}</V1Button>)}
+
       </div>
       {fleet?.jobs?.filter(j => j.machine_id === machine.id).map(job =>
         <details key={job.id}><summary>{job.executor} · {t('w3b.compute.' + job.state)} · {formatTime(job.finished_at ?? job.started_at)}</summary>

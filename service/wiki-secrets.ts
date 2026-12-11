@@ -16,3 +16,8 @@ export function assertNoWikiSecrets(text: string, where: string): void {
 export function hasWikiSecret(text: string): boolean {
   return SECRET_PATTERNS.some(({ pattern }) => pattern.test(text));
 }
+
+export function redactToken(text: string, token: string | null | undefined): string {
+  if (!token) return text;
+  return text.split(token).join('[REDACTED]');
+}

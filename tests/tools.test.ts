@@ -201,7 +201,6 @@ test('the list is the orchestration tools and nothing that controls the service'
       'continue_task',
       'create_task',
       'create_trigger',
-      'ensure_lead',
       'get_dispatch_policy',
       'get_project',
       'get_run_log',

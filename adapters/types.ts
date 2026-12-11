@@ -279,6 +279,7 @@ export interface MachineSignIn {
 export type Provider = Readonly<Record<string, unknown>>;
 
 export interface ProviderDeclaration {
+  identityKey?(provider: Provider, credential: string): string | undefined;
   // What the console's form asks, by line (shared/provider-form.ts).
   form: ProviderForm;
   // The definition as it is kept, from what someone wrote: every field a claim until checked.

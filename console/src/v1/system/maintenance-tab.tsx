@@ -155,6 +155,7 @@ export function SystemMaintenanceTab() {
             </div>
 
             <div className="flex items-center gap-2">
+              <Link to="/compute?tab=machines" className="text-xs font-medium text-link underline">{t('v1b3.compute.versionMatrix')}</Link>
               <V1Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={() => void handleCheckUpdate()}>
                 <RefreshCw className="size-3.5" aria-hidden="true" />
                 <span>{t('v1b3.system.upgradeCheckBtn')}</span>

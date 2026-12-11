@@ -1,0 +1,108 @@
+// A task route carries physical grant IDs. Logical-account grouping never confers a grant.
+import type { Executors, ModelInfo } from '../adapters/types.ts';
+import type { Login } from '../runner/snapshot.ts';
+import type { Reported } from './executor-status.ts';
+import type { Machine } from '../runner/snapshot.ts';
+import { resolveTier } from '../shared/tiers.ts';
+import type { TaskPrefer, TaskRouteEntry } from '../shared/tasks.ts';
+import { InputError } from './errors.ts';
+import { described, object, type Schema } from './tool-schema.ts';
+
+export const TASK_ROUTE_SCHEMA: Schema = {
+  type: 'array', description: '按顺序尝试本项目已启用的账号。account 取 list_logins 返回的 id，model 和 effort 取 include_models 目录。全部不可用时排队。',
+  items: object({ account: described('登录名称'), model: described('单任务模型'), effort: described('该模型支持的强度') }, ['account']),
+};
+
+export type CatalogFor = (login: Login) => ModelInfo[];
+
+export function projectLoginCatalog(login: Login, executors: Executors, learned: ModelInfo[], local: ModelInfo[]): ModelInfo[] {
+  if (login.machine || login.poolId) return local;
+  const declared = login.provider && executors[login.executor]?.provider?.models(login.provider);
+  return declared ?? learned;
+}
+
+export function localRouteCatalog(login: Login, machines: Machine[], connected: (id: string) => boolean, reported: Reported): ModelInfo[] {
+  if (login.machine) return reported(login.machine, login.executor)?.models?.list ?? [];
+  if (!login.poolId) return [];
+  const members = machines.filter(m => m.poolId === login.poolId && !m.leftAt && connected(m.id));
+  return commonCatalog(members.map(m => reported(m.id, login.executor)).filter(r => r?.installed && r.logged_in)
+    .map(r => r?.models?.list ?? []));
+}
+
+// A pool can send the same physical login to any eligible member. Only advertise the intersection.
+function commonCatalog(lists: ModelInfo[][]): ModelInfo[] {
+  if (lists.length < 2) return lists[0] ?? [];
+  return lists[0]!.flatMap(model => {
+    const peers = lists.slice(1).map(items => items.find(item => item.id === model.id));
+    if (peers.some(peer => !peer)) return [];
+    return [{ ...model, efforts: (model.efforts ?? []).filter(effort => peers.every(peer => peer?.efforts?.includes(effort))) }];
+  });
+}
+
+export function routedLogin(login: Login, entry: TaskRouteEntry, tier: string | null, executors: Executors, catalog: CatalogFor): Login | undefined {
+  const held = resolveTier(tier, login);
+  if (!held) return undefined;
+  if (entry.model === undefined && entry.effort === undefined) return login;
+  const adapter = executors[login.executor];
+  const form = adapter?.tierForm;
+  const before = form?.parse(held.value.text);
+  if (!form || !before) return undefined;
+  const model = entry.model ?? before.model;
+  const selected = catalog(login).find(item => item.id === model);
+  if (!selected || (entry.effort !== undefined && !selected.efforts?.includes(entry.effort))) return undefined;
+  const effort = entry.effort ?? (before.model === model ? before.effort : '');
+  const value = { ...held.value, text: form.render({ ...before, model, effort }, held.value.text) };
+  if (adapter.checkTier?.(value) || (login.provider && adapter.provider?.tierProblem(login.provider, value))) return undefined;
+  return { ...login, tiers: { ...login.tiers, [held.from]: value } };
+}
+
+export function orderedRouteLogins(route: TaskRouteEntry[] | undefined, candidates: Login[], tier: string | null, executors: Executors, catalog: CatalogFor): Login[] {
+  if (!route) return candidates;
+  const byId = new Map(candidates.map(login => [login.id, login]));
+  return route.flatMap(entry => {
+    const candidate = byId.get(entry.account);
+    const effective = candidate && routedLogin(candidate, entry, tier, executors, catalog);
+    if (!effective) return [];
+    byId.delete(entry.account);
+    return [effective];
+  });
+}
+
+export function withTaskRoute(prefer: TaskPrefer | null, route: TaskRouteEntry[] | undefined, pin: string | null | undefined,
+  tier: string, lookup: (id: string) => Login | undefined, authorize: (id: string) => void, executors: Executors, catalog: CatalogFor): TaskPrefer | null {
+  if (route === undefined) return prefer;
+  if (!Array.isArray(route) || !route.length || pin) throw new InputError('route 需要至少一个账号，并与固定登录分开指定');
+  for (const entry of route) {
+    authorize(entry.account);
+    const login = lookup(entry.account);
+    if (!login || !routedLogin(login, entry, tier, executors, catalog)) throw new InputError('路由账号、模型或强度在本档不可用');
+  }
+  return { ...prefer, login_ids: prefer?.login_ids ?? [], reason: prefer?.reason ?? '', route };
+}
+
+export function taskPreference(
+    prefer: { loginIds?: readonly string[]; reason?: string | null; executor?: string | null } | null | undefined,
+    held: TaskPrefer | null, loginExists: (id: string) => boolean, loginName: (id: string) => string,
+  ): TaskPrefer | null {
+    if (prefer === undefined || prefer === null) return null;
+    const given = prefer.loginIds;
+    if (given !== undefined && !Array.isArray(given)) throw new InputError('优先名单里的登录编号不对');
+    const ids = given === undefined ? [...(held?.login_ids ?? [])] : [...new Set(given)];
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '') throw new InputError('优先名单里的登录编号不对');
+      if (!loginExists(id)) throw new InputError(`${loginName(id)} 不存在`);
+    }
+    const reason = prefer.reason === undefined
+      ? (given === undefined ? held?.reason ?? '' : '')
+      : (typeof prefer.reason === 'string' ? prefer.reason.trim() : '');
+    const executor = prefer.executor === undefined
+      ? held?.executor
+      : (typeof prefer.executor === 'string' && prefer.executor.trim() !== '' ? prefer.executor.trim() : undefined);
+    if (ids.length === 0 && executor === undefined && !held?.route) {
+      // Naming neither leaves nothing to prefer. A caller that sent an empty list asked for
+      // something; a bare clear of a preference that was never set is nothing to do.
+      if (given !== undefined || prefer.executor === undefined) throw new InputError('优先名单至少要有一个登录，或指定一个偏好执行器');
+      return null;
+    }
+    return { ...(held?.route ? { route: held.route } : {}), login_ids: ids, reason, ...(executor === undefined ? {} : { executor }) };
+}

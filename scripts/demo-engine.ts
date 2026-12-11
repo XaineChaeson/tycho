@@ -402,6 +402,7 @@ export default function activateDemo(INITIAL, locale) {
           issues: lint.issues || [],
         };
       });
+      if (wikiBox?.patrol && results.length) wikiBox.patrol.last_run_at = nowIso;
       const totalIssues = results.reduce((acc, item) => acc + (item.issues?.length || 0), 0);
       emitSSE('changed', { at: Date.now() });
       return jsonRes({ patrolled_at: nowIso, total_issues: totalIssues, vaults: results });

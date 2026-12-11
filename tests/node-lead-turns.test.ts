@@ -287,7 +287,7 @@ test('HTTP /api/node/lead-tools/{list,call} enforces ephemeral token auth, 2-lev
   const refusedRes = await fetch(`${url}${NODE_LEAD_TOOLS_PREFIX}/call`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'ensure_lead', arguments: { name: '非法三级', charter: '禁止' } }),
+    body: JSON.stringify({ name: 'route_to_lead', arguments: { lead_id: lead.id, instruction: '禁止互调' } }),
   });
   assert.equal(refusedRes.status, 200);
   const refusedBody = await refusedRes.json() as { isError?: boolean; content: { text: string }[] };

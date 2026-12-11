@@ -17,7 +17,7 @@ export type QuotaOwnerKind = 'owner' | 'org';
 // subscription, whichever machine or pool holds them. JSON rather than a separator, so a
 // login id can never be mistaken for one of these.
 export function quotaOwnerKey(executor: string, kind: QuotaOwnerKind, value: string, route?: string | null): string {
-  const provider = normalizeRouteKey(route);
+  const provider = kind === 'owner' && /^gateway-v2:[0-9a-f]{64}$/.test(value) ? null : normalizeRouteKey(route);
   return JSON.stringify(provider === null ? [executor, kind, value] : [executor, kind, value, provider]);
 }
 

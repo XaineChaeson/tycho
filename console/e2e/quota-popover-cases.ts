@@ -117,7 +117,7 @@ for (const [width, height, theme, filename] of [
       await rows.last().scrollIntoViewIfNeeded();
       await expect(rows.last().getByRole('button')).toBeInViewport({ratio:1});
       await dialog.getByRole('link', { name: '调槽位' }).click();
-      await expect(page).toHaveURL(/#\/compute\?tab=slots$/);
+      await expect(page).toHaveURL(/#\/compute\?edit=slots$/);
       await expect(dialog).toHaveCount(0);
       await trigger.click();
       await page.getByRole('link', { name: names[0], exact: true }).click();

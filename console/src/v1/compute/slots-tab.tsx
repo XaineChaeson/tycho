@@ -1,3 +1,4 @@
+import { ComputeAccountsTab } from './accounts-tab';
 import { moveSlot, writableSlots } from './inline-policy';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
@@ -333,67 +334,30 @@ export function ComputeSlotsTab({
 
           <SlotLaneStrip accounts={logicalAccounts} page={accountsPage} tier={activeTier} changes={changes} resets={resets} />
 
-          <div
-            data-slot="v1-compute-slot-rows"
-            className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)] divide-y divide-[var(--border-subtle)]"
-          >
-            {logicalAccounts.map((acc) => {
+          <ComputeAccountsTab accountsPage={accountsPage}
+            slotControl={acc => {
               const assigned = changes[activeTier]?.[acc.slotKey] ?? slotOf(effective, acc.slotKey);
-              return (
-                <div
-                  key={acc.key}
-                  data-slot-row={acc.key}
-                  className="grid grid-cols-1 items-start gap-3 px-4 py-3 text-xs transition-colors duration-[75ms] hover:bg-[var(--bg-hover)] sm:grid-cols-[minmax(0,1fr)_auto_12.5rem]"
-                >
-                  <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-2">
-                    <span className="font-medium text-[var(--fg-primary)]">{humanizeDisplayPath(acc.slotTitle || acc.name)}</span>
-                    <span className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--fg-secondary)]">
-                      {acc.providerLabel}
-                    </span>
-                    <span className="text-[11px] text-[var(--fg-tertiary)]">{humanizeDisplayPath(acc.slotScopeShort)}</span>
-                  </div>
-
-                  <div
-                    role="radiogroup"
-                    aria-label={`${acc.name} ${activeTier}`}
-                    data-slot="slot-position-group"
-                    className="inline-flex h-7 w-fit items-center rounded-[var(--radius-v1-sm)] bg-[var(--surface-muted)] p-0.5"
-                  >
-                    {(['p1', 'p2', 'off'] as const).map((slot) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        role="radio"
-                        aria-checked={assigned === slot}
-                        disabled={Boolean(busy)}
-                        onClick={() => {
-                          setResets(prev => ({ ...prev, [activeTier]: false }));
-                          setChanges(prev => {
-                            const next = { ...prev[activeTier], [acc.slotKey]: slot };
-                            if (slot === slotOf(saved, acc.slotKey)) delete next[acc.slotKey];
-                            return { ...prev, [activeTier]: next };
-                          });
-                        }}
-                        className={cn(
-                          'h-6 cursor-pointer rounded-[var(--radius-v1-xs)] px-2.5 text-[11px] font-medium transition-[background-color,color] duration-[75ms]',
-                          assigned === slot
-                            ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)]'
-                            : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
-                        )}
-                      >
-                        {slot === 'p1' ? t('w3b.compute.p1') : slot === 'p2' ? t('w3b.compute.p2') : t('v1.dispatch.slotOff')}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="w-full sm:w-[12.5rem]">
-                    <MemberCaps account={acc} disabled={Boolean(busy)} draft={caps}
-                      onEdit={(ids, cap) => setCaps(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, cap])) }))} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+              return <fieldset aria-label={acc.name + ' ' + activeTier} role="radiogroup" className="compute-position">
+                {(['p1', 'p2', 'off'] as const).map(slot => (
+                  <label key={slot}>
+                    <input type="radio" name={acc.key + activeTier} checked={assigned === slot} disabled={Boolean(busy)}
+                      aria-label={t(slot === 'off' ? 'v1.dispatch.slotOff' : 'w3b.compute.' + slot)}
+                      onChange={() => {
+                        setResets(prev => ({ ...prev, [activeTier]: false }));
+                        setChanges(prev => {
+                          const next = { ...prev[activeTier], [acc.slotKey]: slot };
+                          if (slot === slotOf(saved, acc.slotKey)) delete next[acc.slotKey];
+                          return { ...prev, [activeTier]: next };
+                        });
+                      }} />
+                    <span>{slot === 'off' ? t('v1.dispatch.slotOff') : slot.toUpperCase()}</span>
+                  </label>
+                ))}
+              </fieldset>;
+            }}
+            capControl={acc => <MemberCaps account={acc} disabled={Boolean(busy)} draft={caps}
+              onEdit={(ids, cap) => setCaps(prev => ({ ...prev, ...Object.fromEntries(ids.map(id => [id, cap])) }))} />}
+          />
 
           {/* Threshold & per-machine cap strip */}
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1 text-xs text-[var(--fg-secondary)]">

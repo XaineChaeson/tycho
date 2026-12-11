@@ -326,7 +326,9 @@ test('list_machines distinguishes scanned empty local_skills ([]) from unreporte
   const { call } = runTools(f, {
     localSkills: (id) => (id === 'scanned-empty' ? [] : null),
   });
-  const rows = JSON.parse(await call('list_machines')) as Array<{ id: string; local_skills?: unknown[] }>;
+  const summary = JSON.parse(await call('list_machines')) as Array<Record<string, unknown>>;
+  assert.ok(summary.length > 0 && summary.every(row => !('local_skills' in row)));
+  const rows = JSON.parse(await call('list_machines', { include_local_skills: true })) as Array<{ id: string; local_skills?: unknown[] }>;
   const emptyRow = rows.find((row) => row.id === 'scanned-empty')!;
   const oldRow = rows.find((row) => row.id === 'unreported')!;
   assert.deepEqual(emptyRow.local_skills, []);

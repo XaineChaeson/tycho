@@ -427,3 +427,27 @@ test('uninstalled gemini and claude resolve to official remote install commands 
     rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test('outdated-only fleet updates select connected, capable, outdated permanent nodes and never widen an empty scope', async (t) => {
+  const f = fixture(t, {}, false);
+  const ids = ['behind', 'current', 'offline', 'manual', 'pool', 'unknown'];
+  const manager = createExecutorUpdates({
+    ledger: f.ledger,
+    machines: { list: () => ids.map(id => ({ id, ...(id === 'pool' ? { poolId: 'elastic' } : {}) }) as never) },
+    nodes: {
+      connected: id => id !== 'offline',
+      reportedExecutors: id => ({
+        at: new Date().toISOString(),
+        executors: [{ executor: 'codex', version: id === 'current' ? '2.0.0' : '1.0.0',
+          installed: true, logged_in: null, ...(id === 'unknown' ? {} : { update_supported: id !== 'manual' }) }],
+      }),
+      reportedRuns: () => [{ task_id: 'task', run_id: 'run', alive: true }],
+      send: async () => { throw new Error('busy nodes must wait'); },
+      noteExecutors: (_id, raw) => raw as NodeExecutorReport,
+    },
+  });
+  t.after(() => manager.stop());
+  assert.deepEqual(manager.triggerUpdate({executor: 'codex', machineIds: [], outdatedOnly: true}), []);
+  const jobs = manager.triggerUpdate({executor: 'codex', machineIds: ids, outdatedOnly: true});
+  assert.deepEqual(jobs.map(job => job.machine_id), ['behind']);
+});

@@ -165,7 +165,9 @@
 
 ### 5.1 有证据的自动整理（Wave 2E-9）
 
-除人工与总控主动 `write_wiki` 外，Host 通过 `service/wiki-consolidation.ts` 把 `service/ledger-consolidation-store.ts`（`ConsolidationStore` / `ConsolidationSourceReader`，保留两阶段 SQL 分页下推，绝不退回全表扫描 `run.snapshot_json`）与 `service/consolidation.ts`（`runConsolidation`）接入实时服务；存储与读取器经 `Db` 句柄按需重绑透明兼容降级恢复（`Db.reopen()`）。既有只读巡检 Worker（`patrolVault` / `patrolAll`）保持只报告、零写入行为不变，账本维持 `SCHEMA_VERSION = 67`。
+各项目将值得保留的证据、复核标准和周期写入自己的 Wiki 房间。主人可在项目「定时」中维护提示与周期，也可在对话中明确提出写入。
+
+全局机械整理默认关闭。主人在记忆库「巡检与远端」打开自动整理设置，启用 `wiki.consolidationEnabled` 后，Host 通过 `service/wiki-consolidation.ts` 把 `service/ledger-consolidation-store.ts`（`ConsolidationStore` / `ConsolidationSourceReader`，保留两阶段 SQL 分页下推，绝不退回全表扫描 `run.snapshot_json`）与 `service/consolidation.ts`（`runConsolidation`）接入实时服务；存储与读取器经 `Db` 句柄按需重绑透明兼容降级恢复（`Db.reopen()`）。既有只读巡检 Worker（`patrolVault` / `patrolAll`）保持只报告、零写入行为不变，账本维持 `SCHEMA_VERSION = 67`。
 
 - **首版结构化提取边界。** 只提取具备明确 claim/正文与可复核出处的结构化结论：主人决策（`approval`，含修订覆盖）、已采纳 Run（含回执提交记录、运行报告与独立通过复核印证，自动剔除未采纳/失败轮次、`run.settle_late` 及 `tellRouter` 生命周期通知回声）与显式任务反馈（`task.feedback` 的 `reuse` → `procedure`、`slow`/`incorrect` → `pitfall`，标记 `incorrect` 的轮次不再产出正向事实）。普通聊天消息首版不单独建页，仅作证据与主人确认原件。普通事实须 ≥2 份不同非外部证据，主人决策须主人原件，外部来源污染的结论须同证据集绑定确认过的主人原件才可放行。
 - **三大触发边界与故障隔离。**

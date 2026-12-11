@@ -765,9 +765,7 @@ test('project handoff and project-home guard handle all v67 tables and columns w
   dstLedger.setWhitelist({ console: ['owner'] }, USER);
   const P = srcLedger.createProject({ name: 'Wave 2E-4 Handoff', loginMode: 'all' }, USER);
   const Q = srcLedger.createProject({ name: 'Staying Sibling', loginMode: 'all' }, USER);
-  const ensured = srcLedger.ensureLead(P, { name: 'kernel', charter: '内核治理', ownerExplicit: true }, USER);
-  assert.equal(ensured.outcome, 'created');
-  const lead = ensured.lead;
+  const lead = srcLedger.createLead(P, { name: 'kernel', charter: '内核治理' }, USER);
   const msg = srcLedger.receiveMessage({ channel: 'console', externalId: 'v67-handoff-msg', actor: 'owner', text: '移交核对', projectId: P, leadId: lead.id });
   assert.ok(srcLedger.takeNextTurn(P, undefined, lead.id));
   srcLedger.finishMessage(msg.id, 'processed');

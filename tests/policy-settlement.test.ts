@@ -968,18 +968,18 @@ test('legacy v66 Run without snapshot_json.policy settles cleanly without invent
 // 7. Single-row MCP tool registration (`TOOL_DECLARATIONS`) full-set audit
 // -----------------------------------------------------------------------------
 
-test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 59 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
+test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently across all 58 tools, project∩lead grants, narrowed internal constraints, and external read-only gates', async (t) => {
   const f = fixture(t);
   const tools = createMinimalTools(f);
 
-  // Exact 59-tool parity across every derived set.
-  assert.equal(tools.names.length, 59);
+  // Exact 58-tool parity across every derived set.
+  assert.equal(tools.names.length, 58);
   assert.deepEqual(Object.keys(TOOL_DECLARATIONS).toSorted(), tools.names.toSorted());
   assert.deepEqual(Object.keys(TOOL_ACTION_KINDS).toSorted(), tools.names.toSorted());
   assert.deepEqual([...CROSS_PROJECT_READ_ONLY_TOOLS, ...CROSS_PROJECT_WRITE_TOOLS].toSorted(), tools.names.toSorted());
   assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.size, 24);
-  assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 35);
-  assert.equal(PROJECT_ROUTER_ONLY_TOOLS.size, 5);
+  assert.equal(CROSS_PROJECT_WRITE_TOOLS.size, 34);
+  assert.equal(PROJECT_ROUTER_ONLY_TOOLS.size, 4);
   assert.equal(LEAD_ONLY_TOOLS.size, 1);
   assert.equal(TOOL_ACTION_KINDS.message_project, 'delegate_write');
   assert.equal(CROSS_PROJECT_READ_ONLY_TOOLS.has('message_project'), false);
@@ -1022,7 +1022,7 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   const directExtNames = tools.namesFor(directExtScope);
   assert.ok(directExtNames.includes('list_tasks'));
   assert.ok(directExtNames.includes('ask_user'));
-  assert.ok(directExtNames.includes('reply_to_inbound_source'));
+  assert.ok(!directExtNames.includes('reply_to_inbound_source'), 'no authorized inbound receipt source');
   assert.equal(directExtNames.includes('message_project'), false);
   assert.equal(directExtNames.includes('create_task'), false);
   assert.equal(directExtNames.includes('write_wiki'), false);
@@ -1039,8 +1039,8 @@ test('MCP single-row TOOL_DECLARATIONS drives namesFor/list/call consistently ac
   const crossExtNames = tools.namesFor(crossExtScope);
   assert.equal(crossExtNames.includes('reply_to_inbound_source'), false);
   assert.equal(crossExtNames.includes('message_project'), false);
-  assert.equal(crossExtNames.length, 24);
-  assert.deepEqual(crossExtNames.toSorted(), [...CROSS_PROJECT_READ_ONLY_TOOLS].toSorted());
+  const mounted = tools.namesFor({ projectId: f.projectId });
+  assert.deepEqual(crossExtNames.toSorted(), mounted.filter(name => CROSS_PROJECT_READ_ONLY_TOOLS.has(name)).toSorted());
 
   // Stale `pauseEpoch` passed in scope refuses gated writes while still allowing read queries.
   const capturedEpoch = f.ledger.policy.pauseEpochTokenFor(f.projectId, null);

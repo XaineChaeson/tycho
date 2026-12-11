@@ -255,9 +255,9 @@ test('account details restore the opener or the account filters when the row dis
   tabs[0]!.focus();
   await user.keyboard('{ArrowRight}');
   expect(tabs[1]).toHaveFocus();
-  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1, -1]);
   await user.keyboard('{End}');
-  expect(tabs[4]).toHaveFocus();
+  expect(tabs[3]).toHaveFocus();
   await user.keyboard('{Home}');
   expect(tabs[0]).toHaveFocus();
 
@@ -319,7 +319,7 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
   // Compact read-only slot capsule replaces duplicate inline P1/P2/off radio matrix.
   expect(within(cooling).queryAllByRole('radio')).toHaveLength(0);
   const capsule = within(cooling).getByRole('link', { name: /标 P1/ });
-  expect(capsule).toHaveAttribute('href', '#/compute?tab=slots');
+  expect(capsule).toHaveAttribute('href', '#/compute?edit=slots');
   expect(within(cooling).getByText(/歇到/)).toBeInTheDocument();
   expect(within(cooling).queryByText(/429/)).toBeNull();
   expect(screen.getByText('401 需重登')).toBeInTheDocument();
@@ -329,13 +329,12 @@ test('accounts tab shows remaining %, unread, gateway_unlimited, 401 relogin, an
 
   // 2. Switch to Dispatch Slots tab & verify dispatch.presets UI is removed while slot controls stay editable:
   expect(screen.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual([
-    '账号与额度',
-    '调度槽位',
+    '账号',
     '机器节点',
     '算力池',
     '用量与性能',
   ]);
-  await user.click(screen.getByRole('tab', { name: '调度槽位' }));
+  await user.click(screen.getByRole('link', { name: '编辑调度槽位' }));
   expect(await screen.findByRole('heading', { name: '配置调优提案' })).toBeInTheDocument();
   expect(screen.queryByText('派发预设')).toBeNull();
   expect(screen.queryByLabelText('预设标识')).toBeNull();
@@ -543,7 +542,7 @@ test('machines tab surfaces v7 isolation capability and Host trust state and sav
     return undefined;
   });
 
-  await screen.findByText('iso-stale');
+  await screen.findByRole('rowheader', { name: /iso-stale/ });
   expect(screen.queryByText('信任待核验')).toBeNull();
 
   // Open isolation config dialog on stale machine, adopt current boot ID, and save.
@@ -838,7 +837,7 @@ test.each([[0], [0, 3]])('concurrency targets only the selected member IDs %j wi
     }
     return undefined;
   });
-  await user.click(await screen.findByRole('tab', { name: '调度槽位' }));
+  await user.click(await screen.findByRole('link', { name: '编辑调度槽位' }));
   await user.click(await screen.findByRole('radio', { name: /首选/ }));
   await user.click(screen.getByText(/混合值.*7/));
   for (const i of indices) await user.click(screen.getByRole('checkbox', { name: 'h' + i }));
@@ -917,8 +916,8 @@ test('a local-only version does not claim to be the upstream stable release', as
     }] };
     if (call.path === '/api/executors/updates') return { policy: { enabled: false }, upstream: {}, jobs: [], active_by_key: {} };
   });
-  const fleet = (await screen.findByText('执行器升级状态')).closest('section')!;
-  expect(await within(fleet).findByText('v0.172.0')).toBeVisible();
+  const fleet = (await screen.findByRole('heading', { name: '机器与执行器版本' })).closest('section')!;
+  expect(await within(fleet).findByText('机群最高版本 · 0.172.0')).toBeVisible();
   expect(within(fleet).queryByText('已是最新稳定版')).toBeNull();
 });
 

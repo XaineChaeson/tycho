@@ -832,6 +832,7 @@ export interface SettingsPage {
 // line it printed, and whether it is signed in. `logged_in` is null when the executor has no
 // such command, or that command could not be run — `error` says which, in the owner's words.
 export interface MachineExecutor {
+  update_supported?: boolean;
   executor: string;
   installed: boolean;
   version: string | null;
@@ -1510,7 +1511,7 @@ export interface WikiConsolePage {
     sync_remote: boolean;
     last_run_at?: string | null;
   };
-  consolidation?: { interval_ms: number; batch_limit: number; last_run_at: string | null };
+  consolidation?: { enabled?: boolean; interval_ms: number; batch_limit: number; last_run_at: string | null };
 }
 
 export type { SkillSource, SkillSourceSyncResult, SkippedSkillItem } from '@shared/skill-sources.ts';

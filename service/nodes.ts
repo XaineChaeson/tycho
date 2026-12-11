@@ -318,7 +318,6 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
     if (held.version != null && typeof held.version !== 'string') throw new InputError(`${executor} 的版本不是文字`);
     if (held.logged_in != null && typeof held.logged_in !== 'boolean') throw new InputError(`${executor} 登录了没有不是一个是或否`);
     if (held.error != null && typeof held.error !== 'string') throw new InputError(`${executor} 的说明不是文字`);
-    if (held.path != null && typeof held.path !== 'string') throw new InputError(`${executor} 在哪里找到的不是文字`);
     if (held.unusable != null && typeof held.unusable !== 'string') throw new InputError(`${executor} 用不了的原因不是文字`);
     const config = held.config == null ? undefined : asConfig(held.config, executor, line, log);
     const identity = held.identity == null ? undefined : asIdentity(held.identity, executor);
@@ -328,6 +327,7 @@ function asExecutorReport(value: unknown, log: (line: string) => void): NodeExec
       version: held.version == null ? null : line(held.version, '版本'),
       logged_in: held.logged_in ?? null,
       ...(held.path == null ? {} : { path: line(held.path, '位置') }),
+      ...(typeof held.update_supported === 'boolean' ? { update_supported: held.update_supported } : {}),
       ...(held.error == null ? {} : { error: line(held.error, '说明') }),
       ...(held.unusable == null ? {} : { unusable: line(held.unusable, '用不了的原因') }),
       ...(held.credential == null ? {} : { credential: asCredential(held.credential, executor) }),

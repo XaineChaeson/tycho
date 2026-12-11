@@ -1,5 +1,5 @@
-// Guards the v1.3.2 Accounts & Nodes single-focus 5-tab overhaul with production-scale dirty data:
-// - Zero 50/50 side-by-side cramming across all 5 tabs (Accounts & Quota, Dispatch Slots, Machine Nodes, Compute Pools, Usage & Performance)
+// Guards the Accounts & Nodes single-focus workspace with production-scale dirty data:
+// - Zero 50/50 side-by-side cramming across all four tabs (Accounts & Slots, Machine Nodes, Compute Pools, Usage & Performance)
 // - Semantic colored 5h/7d quota health bars (>40% emerald, 20-40% amber, <20% coral red)
 // - Full-width colSpan sub-row grid for 7-endpoint merged accounts with unbroken hostnames
 // - Corrected online machine denominator excluding destroyed pool tombstones
@@ -312,6 +312,10 @@ async function denseDirtyData(page: Page) {
     },
   }));
 
+  await page.route('**/api/executors/updates', route => route.fulfill({ json: {
+    policy: { enabled: false, intervalHours: 24, windowStartHour: 1, windowEndHour: 5, executors: {} },
+    upstream: {}, jobs: [], active_by_key: {},
+  } }));
   await page.route('**/api/machines', async (route) => {
     const original = await (await route.fetch()).json();
     const base = original.machines[0];
@@ -341,10 +345,10 @@ async function denseDirtyData(page: Page) {
         ends: null,
         executors: {
           executors: [
-            { executor: 'codex', installed: true, version: 'codex-cli 0.172.0', logged_in: true },
-            { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true },
-            { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true },
-            { executor: 'dsh', installed: i === 3, version: 'dsh 0.2.2-rc.5', logged_in: i === 3 },
+            { executor: 'codex', installed: true, version: i === 0 ? 'codex-cli 0.170.0' : 'codex-cli 0.172.0', logged_in: true, update_supported: true },
+            { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true, update_supported: true },
+            { executor: 'gemini', installed: true, version: '1.5.27', logged_in: true, update_supported: true },
+            { executor: 'dsh', installed: i === 3, version: 'dsh 0.2.2-rc.5', logged_in: i === 3, update_supported: false },
           ],
         },
       },
@@ -577,7 +581,7 @@ async function denseDirtyData(page: Page) {
 
 for (const [width, height] of widths) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`v1.3.2 Compute 5-tab single-focus gate at ${width} × ${height} in ${theme}`, async ({ page }) => {
+    test(`v1.3.2 Compute merged-accounts gate at ${width} × ${height} in ${theme}`, async ({ page }) => {
       const service = spawn(process.execPath, ['tests/console-stage.ts'], {
         cwd: fileURLToPath(new URL('../..', import.meta.url)),
         stdio: ['pipe', 'pipe', 'inherit'],
@@ -598,9 +602,9 @@ for (const [width, height] of widths) {
         await page.waitForURL('**/#/dispatch');
         await page.goto(stage.url + '/#/compute', { waitUntil: 'domcontentloaded' });
 
-        // 1. 5 single-focus tabs, zero 50/50 side-by-side cramming, corrected online denominator.
+        // 1. Four single-focus tabs, zero 50/50 side-by-side cramming, corrected online denominator.
         const tabs = page.getByRole('tab');
-        await expect(tabs).toHaveCount(5);
+        await expect(tabs).toHaveCount(4);
         await expect(page.locator('[data-slot="slot-matrix"]')).toHaveCount(0);
 
         const rows = page.locator('tr[data-account-key]');
@@ -687,13 +691,13 @@ for (const [width, height] of widths) {
         await expect(inspector).toHaveCount(0);
 
         // 4. Dispatch Slots tab: full-width orchestration, 3-lane strip, pending proposal, dirty-draft leave guard.
-        await tabs.filter({ hasText: '调度槽位' }).click();
-        await expect(page).toHaveURL(/tab=slots/);
+        await page.getByRole('link', { name: '编辑调度槽位' }).click();
+        await expect(page).toHaveURL(/edit=slots/);
         await expect(page.locator('.compute-slot-strip')).toBeVisible();
         await expect(page.locator('[data-slot="v1-compute-proposals"]')).toContainText('标准档将主力 Codex 设为首选');
         await expect(page.locator('[data-slot="v1-compute-presets"]')).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-        if (width === 1920 && theme === 'light') await shot('1920-slots-fullwidth-after.png');
+        if ((width === 1440 || width === 1920) && theme === 'light') await shot(width + '-account-slots.png');
 
         const policy = page.getByRole('radiogroup', { name: '主力 Codex standard' });
         const change = policy.getByRole('radio', { name: '后备' });
@@ -711,7 +715,16 @@ for (const [width, height] of widths) {
         await expect(page.locator('[data-pool-id]')).toHaveCount(0);
         await expect(page.locator('body')).not.toContainText(bareId);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-        if (width === 1920 && theme === 'light') await shot('1920-machines-fullwidth-after.png');
+        const matrix = page.getByRole('table', { name: '机器与执行器版本' });
+        await expect(matrix.getByRole('button', { name: '升级落后节点（1）' })).toBeEnabled();
+        if ((width === 1440 || width === 1920) && theme === 'light') {
+          await shot(width + '-machines.png');
+          await matrix.getByRole('button', { name: '升级落后节点（1）' }).click();
+          await expect(page.getByRole('dialog')).toContainText('WS-OFFICE-ALPHA');
+          await expect(page.getByRole('dialog')).not.toContainText('devubuntu-node');
+          await shot(width + '-update-scope.png');
+          await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+        }
 
         // 6. Compute Pools tab: 28 destroyed tombstones collapsed by default, zero raw UUID prefix noise on scan rows.
         await tabs.filter({ hasText: '算力池' }).click();

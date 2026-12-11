@@ -71,9 +71,10 @@ test('GET /api/wiki projects when the patrol and the nightly consolidation last 
   const { f, get } = await consoleApp(t);
   const before = await (await get('/api/wiki')).json() as {
     patrol: { interval_ms: number; sync_remote: boolean; last_run_at: string | null };
-    consolidation: { interval_ms: number; batch_limit: number; last_run_at: string | null };
+    consolidation: { enabled: boolean; interval_ms: number; batch_limit: number; last_run_at: string | null };
   };
   assert.equal(before.patrol.last_run_at, null, 'nothing has patrolled yet');
+  assert.equal(before.consolidation.enabled, false);
   assert.equal(before.consolidation.last_run_at, null);
   assert.equal(typeof before.consolidation.interval_ms, 'number');
   assert.equal(typeof before.consolidation.batch_limit, 'number');

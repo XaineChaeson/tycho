@@ -33,6 +33,7 @@ import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { createLandingTask } from './land.ts';
 import { isPackageName, type ReleaseFile } from './releases.ts';
 import { GRANT_IDS, GRANTS, notGrantedText } from '../shared/grants.ts';
+import { TASK_ROUTE_SCHEMA } from './task-route.ts';
 import { loginStatus } from './accounts.ts';
 import { ConfirmationRequired, DegradedError, InputError } from './errors.ts';
 import {
@@ -74,10 +75,11 @@ import { AGENT_TUNABLE_SETTINGS, buildConfigParityTools, proposalChangeFromArgs,
 import type { ActionCards } from './action-cards.ts';
 import { routerTargetReader } from './router-target-reader.ts';
 import { createEffectiveRouterReader, type EffectiveRuntime } from './router-binding.ts';
+import { capabilityUnavailable, projectToolCapabilities, type ToolCapability } from './tool-capabilities.ts';
 import { createFleetViews } from './tool-fleet.ts';
 import { dispatchSlotIdentity, logicalAccountKey, type DispatchSlotsConfig } from '../shared/dispatch-slots.ts';
 import type { DispatchPresets } from './settings.ts';
-import { EXECUTOR_IDS } from '../adapters/all.ts';
+import { ADAPTERS, EXECUTOR_IDS, isRouterExecutor } from '../adapters/all.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 
 export type { ToolResult } from './tool-schema.ts';
@@ -90,7 +92,10 @@ export interface CrossProjectTurn {
   origin: ProjectMessageOrigin;
 }
 
+export interface ToolDefinition { name: string; description: string; inputSchema: Schema }
+
 export interface Scope {
+  mountedTools?: readonly ToolDefinition[];
   projectId: string;
   leadId?: string | null;
   crossProject?: CrossProjectTurn;
@@ -111,6 +116,8 @@ export interface ToolDeclaration {
   readonly scope: 'both' | 'project_router' | 'lead';
   readonly crossProjectReadOnly: boolean;
   readonly allowExternal?: boolean;
+  readonly capability?: ToolCapability;
+  readonly deliveryGrant?: 'integrate' | 'release' | 'accept';
 }
 
 // Single authoritative declaration table for every MCP tool offered to Project Routers and Domain
@@ -126,22 +133,22 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
   get_run_log: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   get_run_report: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   get_task: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  github_get_pr: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  github_list_prs: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  github_get_pr: { capability: 'github', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  github_list_prs: { capability: 'github', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_config_actions: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   list_config_proposals: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   list_decisions: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_leads: { actionKind: 'read_query', scope: 'project_router', crossProjectReadOnly: true },
+  list_leads: { capability: 'leads', actionKind: 'read_query', scope: 'project_router', crossProjectReadOnly: true },
   list_logins: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_machines: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_machines: { capability: 'machines', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_open_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  list_pools: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  list_pools: { capability: 'pool', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_project_files: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_tasks: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_triggers: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_unverified_requests: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   list_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
-  read_group_context: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
+  read_group_context: { capability: 'group', actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_project_file: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   read_wiki: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
   search_history_evidence: { actionKind: 'read_query', scope: 'both', crossProjectReadOnly: true },
@@ -149,37 +156,36 @@ export const TOOL_DECLARATIONS: Readonly<Record<string, ToolDeclaration>> = {
 
   // ---- Write, dispatch, delegation, reply, and scheduling tools ----
   abandon_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  accept_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  accept_task: { deliveryGrant: 'accept', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   answer_approval: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   conclude_thread: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  confirm_machine_destroyed: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  confirm_machine_retained: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  confirm_machine_destroyed: { capability: 'retirement', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  confirm_machine_retained: { capability: 'retirement', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   continue_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
   create_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
   create_trigger: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
-  ensure_lead: { actionKind: 'delegate_write', scope: 'project_router', crossProjectReadOnly: false },
   hold_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  integrate_task: { actionKind: 'merge', scope: 'both', crossProjectReadOnly: false },
+  integrate_task: { deliveryGrant: 'integrate', actionKind: 'merge', scope: 'both', crossProjectReadOnly: false },
   interrupt_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  invite_machine: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  invite_machine: { capability: 'spawn', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   // Cross-project messaging is strictly `delegate_write` and never opens under read-only cross-agent auth.
   message_project: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
-  post_group_update: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  post_group_update: { capability: 'broadcast', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   propose_config_change: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
-  propose_lead_retire: { actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
-  release_task: { actionKind: 'release', scope: 'both', crossProjectReadOnly: false },
+  propose_lead_retire: { capability: 'leads', actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
+  release_task: { deliveryGrant: 'release', actionKind: 'release', scope: 'both', crossProjectReadOnly: false },
   // Direct external inbound turns may post a single public receipt reply (`actionKind: 'reply'`),
   // while cross-project external turns remain blocked (`crossProjectReadOnly: false`).
-  reply_to_inbound_source: { actionKind: 'reply', scope: 'both', crossProjectReadOnly: false },
+  reply_to_inbound_source: { capability: 'inbound', actionKind: 'reply', scope: 'both', crossProjectReadOnly: false },
   report_to_project_router: { actionKind: 'delegate_write', scope: 'lead', crossProjectReadOnly: false },
   request_action_card: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false, allowExternal: false },
   resume_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
-  retire_pool_node: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
+  retire_pool_node: { capability: 'retirement', actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   rework_task: { actionKind: 'delegate_write', scope: 'both', crossProjectReadOnly: false },
-  route_to_lead: { actionKind: 'delegate_write', scope: 'project_router', crossProjectReadOnly: false },
+  route_to_lead: { capability: 'leads', actionKind: 'delegate_write', scope: 'project_router', crossProjectReadOnly: false },
   schedule_wake: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
   set_trigger_enabled: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
-  update_lead: { actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
+  update_lead: { capability: 'leads', actionKind: 'direct_write', scope: 'project_router', crossProjectReadOnly: false },
   update_task: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
   update_trigger: { actionKind: 'schedule_write', scope: 'both', crossProjectReadOnly: false },
   write_project_file: { actionKind: 'direct_write', scope: 'both', crossProjectReadOnly: false },
@@ -240,7 +246,7 @@ interface ToolOptions {
   readReport?: (run: RunRow, ref: string, range?: { offset?: number; limit?: number }) => ReturnType<typeof readRunReport>;
   ledger: Ledger;
   dataDir?: string;
-  github?: Pick<GitHubService, 'listPullRequests' | 'getPullRequest'>;
+  github?: Pick<GitHubService, 'listPullRequests' | 'getPullRequest'> & Partial<Pick<GitHubService, 'status'>>;
   runner: Pick<Runner, 'interrupt' | 'events' | 'abandon'>;
   // Every login a round can run as: the accounts and the machines' own logins.
   logins: LoginStore;
@@ -518,6 +524,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     const prefer = parseTaskPrefer(task.prefer_json);
     return prefer === null ? null : {
       ...(prefer.executor === undefined ? {} : { executor: prefer.executor }),
+      ...(prefer.route ? { route: prefer.route.map(entry => ({ ...entry, account: nameOf(entry.account) })) } : {}),
       login_ids: prefer.login_ids.map((id) => nameOf(id) ?? '（已删除的登录）'),
       reason: prefer.reason,
     };
@@ -785,7 +792,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'list_logins',
       description:
         '列出本项目可用的登录（托管账号 account 和机器自有登录 machine），含名称 id、执行器、支持档位与顺序、当前并发和额度状态。',
-      inputSchema: object({}),
+      inputSchema: object({ include_models: { type: 'boolean', description: '展开本登录的模型及其支持的强度' } }),
       run: (args, _ctx, here) => {
         const at = Date.now();
         const standings = projectStandings(here.projectId, at);
@@ -808,6 +815,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             const substitutes = takes.filter(({ tier, from }) => tier !== from);
             return {
               id: login.name,
+              can_route: !login.poolId && isRouterExecutor(login.executor),
+              default_model: ADAPTERS[login.executor]?.tierForm?.parse(resolveTier('standard', login)?.value.text ?? '')?.model || null,
+              ...(args.include_models ? { models: ledger.routeCatalog(login) } : {}),
               kind: login.poolId !== undefined ? 'pool' : own ? 'machine' : 'account',
               executor: login.executor,
               ...(login.poolId !== undefined ? { pool_id: login.poolId } : {}),
@@ -833,7 +843,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           pool_id: described('可选：目标算力池 ID（从 list_pools 获取，按池调度而非绑死单台机器）'),
           target_labels: { type: 'array', items: STRING, description: '可选：要求池节点具备的能力标签列表（如 ["gpu", "linux"]）' },
           prefer_machine_id: described('可选：软亲和优先机器 ID（该节点在线且空闲时优先复用热缓存，否则无缝回退同池其他节点）'),
-          source: sourceId(here), tier: TIER,
+          source: sourceId(here), tier: TIER, route: TASK_ROUTE_SCHEMA,
           preset: described('可选：设置里登记过的派发预设名。按它展开 tier 与 prefer_executor；同一次调用里显式传的 tier 或 prefer_executor 覆盖预设对应的字段。预设名没有登记过会直接报错并列出已配置的'),
           prefer_executor: { type: 'string', enum: [...EXECUTOR_IDS], nullable: true, description: `可选：软偏好优先使用的执行器（${EXECUTOR_IDS.join('、')}）。在本档 P1、P2 依次找可用且低于额度阈值的匹配登录，找不到就按常规顺序挑选；传 null 表示不偏好` },
           pin_thread: PIN_THREAD,
@@ -905,6 +915,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
           const created = ledger.createTask(
             {
               projectId: here.projectId, title, goal, acceptance, scope: effectiveScope, loginId: login_id, tier, independentReview: intent.independent_review, reviewFocus: intent.review_focus, ownerAcceptRequired: intent.owner_accept_required,
+              ...(args.route === undefined ? {} : { route: args.route.map((entry: { account: string; model?: string; effort?: string }) => {
+                const id = idOf(entry.account);
+                requireAllowed(here, id);
+                return { ...entry, account: id };
+              }) }),
               ...(here.leadId ? { leadId: here.leadId } : {}),
               ...(parent_id === undefined ? {} : { parentId: parent_id }),
               ...(resolvedMachineId === undefined ? {} : { machineId: resolvedMachineId }),
@@ -1014,7 +1029,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         const names = held.map(({ name }) => name);
         const sources = ledger.projectSourceViews(here.projectId);
         const lead = here.leadId ? ledger.findLead(here.leadId) : undefined;
-        const directWork = !here.leadId ? ledger.directWorkSummary(here.projectId, 14) : undefined;
         return json({
           id, name,
           ...(lead ? {
@@ -1029,7 +1043,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
               default_machine_id: lead.default_machine_id,
             },
           } : {}),
-          ...(directWork && directWork.direct_count >= 4 ? { direct_work_14d: directWork } : {}),
           sources: sources.sources,
           ...(sources.pending.length === 0 ? {} : { sources_pending_machine: `清单里有 ${sources.pending.length} 个来源还在等主人选机器：主人在项目页选好之前，这些来源上的活做不了` }),
           running_by_source: runningBySource(here.projectId),
@@ -1047,9 +1060,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     {
       name: 'list_machines',
       description:
-        '列出本项目可用的机器，含在线状态、主机名、环境备注、节点本地技能摘要及临时机器状态。',
-      inputSchema: object({}),
-      run: (_args, _ctx, here) => fleet.listMachines(here),
+        '列出本项目可用的机器，含在线状态、环境备注及临时机器状态。需要核对机器自有技能时传 include_local_skills。',
+      inputSchema: object({ include_local_skills: { type: 'boolean', description: '展开机器上报的本地技能清单' } }),
+      run: (args, _ctx, here) => fleet.listMachines(here, args.include_local_skills === true),
     },
     {
       name: 'list_pools',
@@ -1917,43 +1930,6 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       },
     },
     {
-      name: 'ensure_lead',
-      description: '按需成立或唤醒项目内分管负责人（先按名查重，命中休眠分管直接原地唤醒复用）。未超活跃软上限时直接生效并记一条 advisory 报备进决策看板（主人可一键撤回归并）；超过活跃软上限时自动转为 blocking 审批等待主人拍板。新建的分管默认只读编排（改代码/跑命令统一派发 Worker）；本机执行权（controller）只能由主人在控制台授权，不在这里设置。分管交付授权（验收/并入主线/上线）默认继承项目并由主人在控制台按分管独立配置。',
-      inputSchema: object({
-        name: described('分管负责人简短名片（如“告警值守”、“门户开发”、“集群研究”）'),
-        charter: described('职责边界说明：管什么、不管什么，用于分诊与防重复拆分'),
-        reason: described('成立该分管负责人的业务依据'),
-        placement_mode: { type: 'string', enum: ['host', 'machine'], description: '运行位置：host（默认，主机常驻）或 machine（指定内网机器/机器池）' },
-        placement_machines: { type: 'array', items: STRING, description: 'placement_mode=machine 时的候选 machine.uid 列表（按优先级排序）' },
-        offline_policy: { type: 'string', enum: ['queue', 'fallback_host'], description: '机器全离线策略：queue（默认入队等待）或 fallback_host（切回主机）' },
-        default_source_id: described('可选：该分管派发任务时的默认代码来源 ID'),
-        default_machine_id: described('可选：该分管派发任务时的默认目标机器 ID'),
-        default_pool_id: described('可选：该分管派发任务时的默认目标算力池 ID'),
-        wiki_prefixes: { type: 'array', items: STRING, description: '可选：优先加载的页面路径前缀' },
-        owner_explicit: { type: 'boolean', description: '仅当主人在本轮对话中明确要求创建该分管时设为 true' },
-      }, ['name', 'charter']),
-      run(args: Args, ctx: Ctx, here: Scope) {
-        const res = ledger.ensureLead(
-          here.projectId,
-          {
-            name: String(args.name),
-            charter: typeof args.charter === 'string' ? args.charter : '',
-            ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
-            ...(args.placement_mode === 'host' || args.placement_mode === 'machine' ? { placement_mode: args.placement_mode } : {}),
-            ...(Array.isArray(args.placement_machines) ? { placement_machines: args.placement_machines as string[] } : {}),
-            ...(args.offline_policy === 'queue' || args.offline_policy === 'fallback_host' ? { offline_policy: args.offline_policy } : {}),
-            ...(typeof args.default_source_id === 'string' ? { default_source_id: args.default_source_id } : {}),
-            ...(typeof args.default_machine_id === 'string' ? { default_machine_id: args.default_machine_id } : {}),
-            ...(typeof args.default_pool_id === 'string' ? { default_pool_id: args.default_pool_id } : {}),
-            ...(Array.isArray(args.wiki_prefixes) ? { wiki_prefixes: args.wiki_prefixes as string[] } : {}),
-            ownerExplicit: args.owner_explicit === true,
-          },
-          ctx,
-        );
-        return json(res);
-      },
-    },
-    {
       name: 'update_lead',
       description: '原地更新已有分管负责人的常规配置（名称、职责边界 charter、知识前缀、默认仓库/机器/算力池、休眠天数、置顶或运行位置），立即生效并落审计轨迹。交付授权（验收/并入主线/上线）与本机执行权（local_access）仅限主人在控制台调整，不可由本工具修改。',
       inputSchema: object({
@@ -1991,7 +1967,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'route_to_lead',
       description: '将命中的专业方向需求分诊路由给指定的分管负责人异步处理（若目标分管处于休眠状态会自动原地唤醒，并发执行不阻塞总负责人）。',
       inputSchema: object({
-        lead_id: described('目标分管负责人 ID（从 list_leads 或 ensure_lead 获取）'),
+        lead_id: described('目标分管负责人 ID（从 list_leads 获取）'),
         instruction: described('交给该分管负责人的清晰需求、上下文约束与期望交付物'),
         summary: described('可选：一句话主题摘要'),
         priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: '可选优先级' },
@@ -2155,6 +2131,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     const rootEventId = here.rootEventId ?? batch?.rootEventId ?? null;
     return { origin, eventConstraints, rootEventId };
   };
+  const capabilitiesOf = (here: Scope) => projectToolCapabilities(ledger, here.projectId,
+    () => allowedMachinesOf(here).length > 0, () => !!github && (github.status?.().connected ?? true));
   const allowedInScope = (name: string, here: Scope): boolean => {
     const decl = TOOL_DECLARATIONS[name];
     if (!decl) return false;
@@ -2183,6 +2161,19 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     return true;
   };
 
+  function visibleTools(here: Scope) {
+    const enabled = capabilitiesOf(here);
+    const grants = ledger.effectiveProjectGrants(here.projectId, here.leadId);
+    const actionGrants = ledger.policy.effectiveActionGrants(here.projectId, here.leadId ?? null, { allowSyntheticLead: true });
+    return tools.filter(({ name }) => {
+      const { capability, deliveryGrant } = TOOL_DECLARATIONS[name]!;
+      if (deliveryGrant && !grants.includes(deliveryGrant)) return false;
+      if (deliveryGrant === 'integrate' && !actionGrants.includes('merge')) return false;
+      if (deliveryGrant === 'release' && !actionGrants.includes('release')) return false;
+      return allowedInScope(name, here) && (!capability || enabled(capability));
+    });
+  }
+
   // The Router a scope actually runs as (docs/design/roles-and-tiers.md), for the Router's own read
   // projection: the one reader (service/router-binding.ts) and that scope's own visibility rule for
   // the tool count. The caller says which scope: the turn's own, or one lead's.
@@ -2191,7 +2182,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
     project: (projectId) => ledger.getProject(projectId),
     lead: (id) => ledger.findLead(id),
     globalRouter: (projectId) => dispatchPolicy?.(projectId)?.global_router ?? { account: '', tier: '' },
-    toolCount: (projectId, scopeLeadId) => tools.filter(({ name }) => allowedInScope(name, (here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId })).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
+    toolCount: (projectId, scopeLeadId) => visibleTools((here.leadId ?? null) === scopeLeadId ? here : { ...here, projectId, leadId: scopeLeadId }).length, placement: (projectId, scopeLeadId) => ledger.agentPlacement(projectId, scopeLeadId),
   })(here.projectId, leadId);
 
   // The project files one Task may carry: membership, the per-Task count, the bytes on disk and
@@ -2222,10 +2213,9 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
 
   return {
     names: tools.map(({ name }) => name),
-    namesFor: (here: Scope) => tools.filter(({ name }) => allowedInScope(name, here)).map(({ name }) => name),
+    namesFor: (here: Scope) => visibleTools(here).map(({ name }) => name),
     // As a project's Router or Domain Lead sees them: structurally enforces the 2-level ceiling.
-    list: (here: Scope) => tools
-      .filter(({ name }) => allowedInScope(name, here))
+    list: (here: Scope): ToolDefinition[] => here.mountedTools?.filter(({ name }) => allowedInScope(name, here)) ?? visibleTools(here)
       .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here) })),
 
     // A refusal is an answer: the Router reads the ledger's own words and adapts. `here` is the
@@ -2286,6 +2276,11 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
       }
 
+      if ((here.mountedTools && !here.mountedTools.some(tool => tool.name === name))
+        || (decl.capability && !capabilitiesOf(here)(decl.capability))) {
+        return refused(decl.capability ? capabilityUnavailable(decl.capability) : `本次会话未挂载工具：${name}`);
+      }
+
       const effectiveHere: Scope = {
         ...here,
         origin,
@@ -2314,14 +2309,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         if (name === 'message_project') blocks.push({ type: 'text', text: MESSAGE_PROJECT_ASYNC_HINT });
         // Attach protocol facts in additional MCP text blocks so content[0] stays strictly structured.
         if (name === 'create_task' || name === 'continue_task') {
-          const hints: string[] = [asyncHint];
-          if (name === 'create_task' && !here.leadId && !(args as Record<string, unknown> | undefined)?.review_of) {
-            const direct = ledger.directWorkSummary(here.projectId, 14);
-            if (direct.direct_count > 0 && direct.direct_count % 6 === 0 && direct.active_leads < direct.soft_max_leads) {
-              hints.push(`[组织负载] 近 14 天总负责人已累计直派 ${direct.direct_count} 条未归口任务（当前活跃分管 ${direct.active_leads}/${direct.soft_max_leads}）；如其中已演化出长期重复方向，可评估用 update_lead 扩边或 ensure_lead 归口。`);
-            }
-          }
-          blocks.push({ type: 'text', text: hints.join('\n') });
+          blocks.push({ type: 'text', text: asyncHint });
         }
         // Surface real inbox backlog (`state = 'received'`) as a separate MCP text block (never
         // mutating content[0] JSON). Steered messages on `routerSteer.supported === true` executors
