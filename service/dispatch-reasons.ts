@@ -39,10 +39,24 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
 }
 
 // An unrelated old client cannot explain a queued task when another offered node may take it.
-export function upgradeWait(machines: Machine[], refusal?: (id: string) => { version: number | null } | null): string[] {
+export function upgradeWait(machines: Machine[], refusal?: (id: string) => { version: number | null } | null, draining?: (id: string) => boolean): string[] {
   const ids = [...new Set(machines.map(machine => machine.id))];
   return ids.every(id => {
+    if (draining?.(id)) return true;
     const version = refusal?.(id)?.version;
     return typeof version === 'number' && version > 0 && version < NODE_PROTOCOL;
   }) ? ids : [];
+}
+
+export function admissionWait(offered: Machine[], fitting: Machine[], options: {
+  connected?: (id: string) => boolean;
+  protocolRefusal?: (id: string) => { version: number | null } | null;
+  releaseDraining?: (id: string) => boolean;
+  outputReady?: (id: string) => boolean;
+}) {
+  const outdated = upgradeWait(offered, options.protocolRefusal, options.releaseDraining);
+  const online = fitting.filter(machine => options.connected?.(machine.id) !== false && !options.protocolRefusal?.(machine.id));
+  const outputWaiting = !outdated.length && online.length && online.every(m => options.outputReady?.(m.id) !== true)
+    ? [...new Set(online.map(m => m.id))] : [];
+  return { outdated, outputWaiting };
 }
