@@ -87,6 +87,6 @@ xattr -dr com.apple.quarantine /Applications/Tycho.app
 主机、节点与桌面客户端随同一个主线标签 `v<主>.<次>.<补丁>` 发布。
 
 1. 对照最近正式发布的 `desktop-manifest.json` 核对 `desktop/` 的 Git 树。树有变化时，同步更新 `desktop/src-tauri/` 下的 `tauri.conf.json`、`Cargo.toml` 和 `Cargo.lock` 中的应用版本。
-2. 推送正式版本标签后，CI 先比较主、次、补丁三段数字。树有变化时，新壳号必须严格高于上次发布的壳号。只改预发布后缀也会被拒绝。
+2. 通过[部署机命令](deploy.md#授权发布与生产升级)授权指定主线提交后，CI 先比较主、次、补丁三段数字。树有变化时，新壳号必须严格高于上次发布的壳号。只改预发布后缀也会被拒绝。
 3. 检查通过后，CI 在 Windows、macOS 和 Linux 上测试并构建新的安装包。树和壳号均相同时，CI 可复用已有的五个安装包，逐一核对 SHA-256 后随主机包发布。
 4. 如需单独试跑桌面编译，可在 **Actions → Desktop Release (Manual Dry-Run) → Run workflow** 中手动触发。

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { autostartManages } from '../cli/install.ts';
@@ -14,6 +14,7 @@ import { localUrl } from '../service/config.ts';
 import { verifySnapshot } from '../service/db.ts';
 import { createPreUpgradeLedgerBackup, inspectTarballPackage } from '../service/host-update.ts';
 import { readReleaseResult, writeReleaseIntent } from '../service/releases.ts';
+import { hashFile } from './release-github.ts';
 import { compareVersions } from '../shared/version.ts';
 import { writeRecord, type Authorization } from './promote-release.ts';
 
@@ -102,14 +103,23 @@ export async function deployHost(dir: string, auth: Authorization, archive: stri
     const live = await serviceState(auth.target);
     assert(live.state === 'running' && live.version === attempt.before && prefixOf(live.programDir) === attempt.prefix && realpathSync(live.dataDir) === auth.target);
     verifySnapshot(attempt.backup);
+    const packageFile = join(auth.target, 'host-updates', auth.version, 'tycho-' + auth.version + '.tar.gz');
+    mkdirSync(dirname(packageFile), { recursive: true, mode: 0o700 });
+    if (!existsSync(packageFile)) {
+      const temp = packageFile + '.' + attempt.id + '.tmp';
+      copyFileSync(archive, temp);
+      assert.equal(hashFile(temp), digest);
+      renameSync(temp, packageFile);
+    }
+    assert.equal(hashFile(packageFile), digest, 'Host already has different bytes for this version');
     writeReleaseIntent(auth.target, { at: new Date().toISOString(), ...taskRelease, version: auth.version,
-      name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(archive).size, file: archive });
+      name: 'tycho-' + auth.version + '.tar.gz', sha256: digest, bytes: statSync(packageFile).size, file: packageFile });
     // From this point an interrupted launch is ambiguous. Never issue another install or rollback on replay.
     attempt.launch = new Date().toISOString();
     writeRecord(file, attempt);
     const system = realSystem();
     const error = upgradeStarter(system, console.error)({ launcher: launcherPath(attempt.prefix, system.platform), dataDir: auth.target,
-      packageFile: archive, version: auth.version, sha256: digest, taskRelease, allowLedgerMigration: auth.migrate });
+      packageFile, version: auth.version, sha256: digest, taskRelease, allowLedgerMigration: auth.migrate });
     assert.equal(error, null, 'upgrade launch failed: ' + error);
   }
   const deadline = Date.now() + 45 * 60_000;
