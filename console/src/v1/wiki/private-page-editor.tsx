@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Columns2, Eye, Pencil } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Markdown } from '@/components/markdown';
+import { Markdown, type WikiLinkResolver } from '@/components/markdown';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
 import { post, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -15,7 +15,7 @@ import { humanizeDisplayPath, V1Button } from '../primitives';
 type EditablePage = WikiPageDetail & {raw_frontmatter?: string};
 type EditorMode = 'write' | 'split' | 'preview';
 
-export function PrivatePageEditor({page, agentId}: {page: EditablePage; agentId: string}) {
+export function PrivatePageEditor({page, agentId, wikiLink}: {wikiLink:WikiLinkResolver; page: EditablePage; agentId: string}) {
   const [params] = useSearchParams();
   const {t} = useI18n();
   const copy = useWikiCopy();
@@ -137,7 +137,7 @@ export function PrivatePageEditor({page, agentId}: {page: EditablePage; agentId:
             )}
           >
             {draft.text.trim()
-              ? <Markdown text={draft.text} projectId={agentId} />
+              ? <Markdown wikiLink={link => ({...wikiLink(link), target:'_blank'})} text={draft.text} projectId={agentId} />
               : <p className="text-xs text-[var(--fg-tertiary)]">{copy('inspector.previewEmpty')}</p>}
           </div>
         )}

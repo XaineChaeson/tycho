@@ -25,7 +25,8 @@ import { useI18n } from '@/lib/i18n';
 import { projectFilesQuery, tasksQuery } from '@/lib/queries';
 import type { ProjectFileSummary, Task } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { slugifyWikiHeading, splitWikiLinks, type WikiLinkSegment } from '@shared/wiki.ts';
+import { wikiTextSegments, type WikiLink } from '@/lib/wiki-link';
+import { slugifyWikiHeading } from '@shared/wiki.ts';
 
 import { ProjectFilePreview } from './project-file-preview';
 
@@ -91,27 +92,28 @@ export interface WikiLinkView {
   label: string;
   // An address that opens it, when the reader has one; otherwise it opens in place.
   to?: string | undefined;
+  target?: '_blank';
   onOpen?: (() => void) | undefined;
   tone?: 'deprecated' | 'missing' | undefined;
   hint?: string | undefined;
 }
 
-export type WikiLinkResolver = (link: { target: string; label: string }) => WikiLinkView;
+export type WikiLinkResolver = (link: WikiLink) => WikiLinkView;
 
-function WikiLinkPill({ link, resolve }: { link: { target: string; label: string }; resolve: WikiLinkResolver }) {
+export function WikiLinkPill({ link, resolve }: { link: WikiLink; resolve: WikiLinkResolver }) {
   const inRouter = useInRouterContext();
   const view = resolve(link);
   const className = cn(
-    'mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded px-0.5 align-baseline font-medium no-underline transition-colors duration-100',
+    'mx-0.5 inline wrap-anywhere rounded px-0.5 align-baseline font-medium no-underline transition-colors duration-100',
     view.tone === 'missing'
       ? 'cursor-help border border-dashed border-border text-muted-foreground'
       : view.tone === 'deprecated'
         ? 'bg-muted/70 text-muted-foreground hover:text-foreground'
         : 'text-link hover:bg-brand-soft/60 hover:text-brand-foreground',
   );
-  const title = view.hint ?? link.target;
+  const title = view.hint;
   if (view.to !== undefined && inRouter) {
-    return <Link to={view.to} title={title} data-wiki-link={link.target} className={className}>{view.label}</Link>;
+    return <Link to={view.to} target={view.target} rel={view.target && 'noopener'} title={title} data-wiki-link={link.target} className={className}>{view.label}</Link>;
   }
   if (view.onOpen !== undefined) {
     return <button type="button" title={title} data-wiki-link={link.target} className={className} onClick={view.onOpen}>{view.label}</button>;
@@ -148,7 +150,7 @@ function linkifyTasks(text: string, taskMap: ReadonlyMap<string, Task>): ReactNo
 // written. Only text nodes come through here, so brackets and ULIDs inside a code fence or an
 // inline code span reach the page exactly as typed.
 function linkifyText(text: string, taskMap: ReadonlyMap<string, Task>, resolve: WikiLinkResolver | undefined): ReactNode {
-  const segments: WikiLinkSegment[] = resolve ? splitWikiLinks(text) : [{ text }];
+  const segments = resolve ? wikiTextSegments(text) : [{ text }];
   const parts: ReactNode[] = [];
   segments.forEach((segment, index) => {
     if ('text' in segment) {

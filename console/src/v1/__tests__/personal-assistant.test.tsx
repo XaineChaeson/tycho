@@ -44,6 +44,17 @@ test('creation asks for two fields and retries just the Wiki write on the origin
   });
 });
 
+test('a preferences page opens its Wiki references in the same project and revision', async () => {
+  open('#/agents/a/settings?section=preferences', call => {
+    if (call.path === '/api/projects') return {projects:[agent]};
+    if (call.path.endsWith('/collaboration')) return {wiki_vaults:[{...vault, resident:[row,
+      {...row, page_id:'walk', path:'projects/a/walk.md', title:'午后散步计划'}]}]};
+    if (call.path.includes('/page?')) return {...row, body:'参考 [[projects/a/walk]]', commit_sha:head};
+  });
+  expect(await screen.findByRole('link',{name:'午后散步计划'}))
+    .toHaveAttribute('href', '#/agents/a/wiki?vault=v&page=walk&commit=' + head);
+});
+
 test('an editor holds its original page CAS, preserves a conflicting draft, and lets its owner compare the latest text', async () => {
   let changed = false;
   const {user,calls} = open('#/agents/a/settings?section=preferences', call => {

@@ -1,3 +1,4 @@
+import { slugifyWikiHeading } from '@shared/wiki';
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import { Link, useLocation } from 'react-router';
 import { useI18n } from '@/lib/i18n';
@@ -27,10 +28,11 @@ export function WikiReadingOutline({ body, markdown, page, vault }: {
     node.focus({ preventScroll: true });
     node.scrollIntoView({ block: 'start' });
   }
+  const target = headings.find(node => '#' + node.id === hash ||
+    '#heading-' + encodeURIComponent(slugifyWikiHeading(node.textContent ?? '')) === hash);
   useLayoutEffect(() => {
-    const target = hash && headings.find(node => '#' + node.id === hash);
     if (target) jump(target);
-  }, [hash, headings]);
+  }, [hash, target]);
 
   if (!headings.length) return null;
   const params = new URLSearchParams(search);
@@ -42,7 +44,7 @@ export function WikiReadingOutline({ body, markdown, page, vault }: {
     <ul className="mt-2 border-s border-[var(--border-section)]">
       {headings.map(node => <li key={node.id}>
         <Link to={{ pathname, search: '?' + params, hash: '#' + node.id }}
-          aria-current={hash === '#' + node.id ? 'location' : undefined}
+          aria-current={target === node ? 'location' : undefined}
           onClick={event => { if (hash === '#' + node.id && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) jump(node); }}
           style={{ paddingInlineStart: 12 + 10 * (Number(node.tagName.slice(1)) - firstLevel) }}
           className="-ms-px block border-s border-transparent py-1.5 pe-1 text-[12.5px] leading-snug text-[var(--fg-secondary)] no-underline hover:text-[var(--accent)] aria-[current=location]:border-[var(--accent)] aria-[current=location]:text-[var(--accent)]">

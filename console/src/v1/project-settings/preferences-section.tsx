@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Markdown } from '@/components/markdown';
 import { Textarea } from '@/components/ui/input';
@@ -9,9 +9,18 @@ import {
   writePreferences, type PreferencePage,
 } from '@/lib/assistant-preferences';
 import { useI18n } from '@/lib/i18n';
+import { makeWikiLinkResolver, wikiPageIndex } from '../wiki/wiki-link-resolver';
 import { V1Button } from '../primitives';
 
 type Edit = { base: PreferencePage; text: string; key: string };
+
+function PreferenceBody({target, name}: {target:PreferencePage; name:string}) {
+  const resolve = useMemo(() => makeWikiLinkResolver({
+    index:wikiPageIndex(target.pages), vault:target.vaultId, commit:target.commit,
+    agentId:target.projectId, names:new Map([[target.projectId, name]]),
+  }), [target, name]);
+  return <Markdown text={target.page?.body ?? ''} projectId={target.projectId} wikiLink={resolve}/>;
+}
 
 export function PreferencesSection({projectId, name, onDraftChange}: {projectId:string; name:string; onDraftChange?: (dirty: boolean) => void}) {
   const {t} = useI18n();
@@ -79,7 +88,7 @@ export function PreferencesSection({projectId, name, onDraftChange}: {projectId:
     </div>}
     {target && <>
       {!edit && (target.page?.body
-        ? <div className="my-3 text-sm leading-relaxed"><Markdown text={target.page.body} projectId={projectId} /></div>
+        ? <div className="my-3 text-sm leading-relaxed"><PreferenceBody target={target} name={name}/></div>
         : <p className="my-3 text-sm text-muted-foreground">{t('proj.pref.empty')}</p>)}
       <p className="mt-2 text-xs text-muted-foreground">{target.vaultName}{target.page && <> · {t('proj.pref.revision',{
         rev: target.page.mutation_version == null ? target.commit.slice(0,8) : target.page.mutation_version + ' · ' + target.commit.slice(0,8),
@@ -90,7 +99,7 @@ export function PreferencesSection({projectId, name, onDraftChange}: {projectId:
     </>}
     {edit && <form aria-labelledby="assistant-pref-title" className="mt-3 grid gap-2" onSubmit={e=>{e.preventDefault();void save();}}>
       {comparing && (edit.base.page?.body
-        ? <div className="rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5 text-sm"><Markdown text={edit.base.page.body} projectId={projectId} /></div>
+        ? <div className="rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5 text-sm"><PreferenceBody target={edit.base} name={name}/></div>
         : <p className="text-sm text-muted-foreground">{t('proj.pref.empty')}</p>)}
       <label htmlFor="assistant-pref-text" className="text-xs font-medium">{t('proj.pref.draft')}</label>
       <Textarea id="assistant-pref-text" name="preference" rows={5} className="max-h-80 resize-y" readOnly={busy}
