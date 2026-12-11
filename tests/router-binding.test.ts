@@ -4,6 +4,7 @@
 // a folder source on another machine, or no source at all, read as if the folder were on this
 // host, and a read projection that shows a bare id where the owner reads a name: the raw tier id
 // or a machine ULID in a proposal card, and an empty-string account shown instead of null.
+// The owner-facing settings must reject Worker-only logins for both agent scopes.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -274,15 +275,25 @@ test('project and lead saves enforce the same own-machine scope and reject Worke
   const worker = f.ledger.getMachineLogin(machine.id, 'dsh')!;
   const endpoint = '/api/projects/' + f.projectId;
   const router = { account: login.id, tier: null };
+  const workerRouter = { account: worker.id, tier: null };
+  const rejected = await send('PUT', endpoint, { router: workerRouter });
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /Worker/);
   assert.equal((await send('PUT', endpoint, { router })).status, 400);
   const placement = { placement_mode: 'machine' as const, placement_machines: [machine.uid] };
   const saved = await send('PUT', endpoint, { ...placement, router });
   assert.equal(saved.status, 200, await saved.text());
+  const rejectedRemote = await send('PUT', endpoint, { router: workerRouter });
+  assert.equal(rejectedRemote.status, 400);
+  assert.match(await rejectedRemote.text(), /Worker/);
   const { project } = await (await get(endpoint)).json() as { project: { router_candidates: { id: string; reason: string }[] } };
   assert.equal(project.router_candidates.find((c: {id: string}) => c.id === login.id)!.reason, null);
   assert.match(project.router_candidates.find((c: {id: string}) => c.id === worker.id)!.reason, /Worker/);
   assert.equal((await send('PUT', endpoint, { placement_mode: 'host' })).status, 400);
   const lead = f.ledger.createLead(f.projectId, { ...placement, name: 'Build', charter: 'test', router_account: login.id }, owner);
   assert.throws(() => f.ledger.updateLead(lead.id, { placement_mode: 'host' }, owner), /候选机器/);
-  assert.throws(() => f.ledger.updateLead(lead.id, { router_account: worker.id }, owner), /Worker/);
+  const rejectedLead = await send('PUT', endpoint + '/leads/' + lead.id, { router_account: worker.id });
+  assert.equal(rejectedLead.status, 400);
+  assert.match(await rejectedLead.text(), /Worker/);
+  assert.equal(f.ledger.findLead(lead.id)?.router_account, login.id);
 });

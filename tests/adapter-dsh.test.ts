@@ -11,12 +11,14 @@
 // For the page: a call's input, title or file lost, and a result's output, reason or dsh's
 // own truncation mark lost. And classification: a recorded transient network wording read as
 // an ordinary failure, or a 401/403/quota code beside the same wording read as a network
-// error worth retrying.
+// error worth retrying. Also guards the lead capability against enabling ACP while the recorded
+// protocol still collapses distinct provider errors and the SDK cannot cancel a single turn.
 import './guard.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { isRouterExecutor } from '../adapters/all.ts';
 import { dshAdapter } from '../adapters/dsh.ts';
 import type { NormalizedEvent, Turn } from '../adapters/types.ts';
 
@@ -111,6 +113,29 @@ test('no login-status command is claimed', () => {
 test('the adapter declares that it continues a session, and the permission modes dsh takes', () => {
   assert.equal(dshAdapter.resumable, true, '同账号同机器上的下一轮可以用 --session-id 接着做');
   assert.deepEqual(dshAdapter.permissionModes, ['read-only', 'workspace-write', 'danger-full-access'], 'dsh-base 配的预设名就是全部可填的值');
+});
+
+test('rc.5 keeps lead routing disabled while headless separates auth, quota and rate limiting', () => {
+  const capture = JSON.parse(readFileSync(join(DIR, '..', '0.2.2-rc.5-macos', 'lead-protocol.json'), 'utf8'));
+  const acp = capture.acp.errors;
+  assert.equal(acp['401'].error.code, -32603);
+  assert.deepEqual(acp['401'], acp['402']);
+  assert.deepEqual(acp['402'], acp['429']);
+  for (const [status, code, kind] of [['401', 'AUTH', 'auth'], ['402', 'QUOTA', 'quota'], ['429', 'RATE_LIMIT', 'other']] as const) {
+    const { final, exit } = capture.headless.errors[status];
+    assert.equal(final.reason.error.code, code);
+    assert.equal(dshAdapter.result(JSON.stringify(final) + '\n', exit, '').error?.kind, kind);
+  }
+  assert.equal(capture.acp.cancel.stopReason, 'cancelled');
+  assert.equal(capture.acp.afterCancel.stopReason, 'end_turn');
+  for (const profile of ['sdk', 'sdk-minimal']) {
+    assert.equal(capture[profile].stillOpen, true);
+    assert.match(capture[profile].cancel.error.message, /unknown .* session\/cancel/);
+  }
+  assert.equal(dshAdapter.canRoute, false);
+  assert.equal(isRouterExecutor('dsh'), false);
+  assert.equal(dshAdapter.routerSteer.supported, false);
+  assert.equal(dshAdapter.resumable, true);
 });
 
 test('normal: tool calls and text arrive once each, the turn ends once, and the result reads as finished', () => {

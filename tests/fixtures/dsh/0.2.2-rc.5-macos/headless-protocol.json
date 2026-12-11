@@ -1,0 +1,455 @@
+{
+  "version": "0.2.2-rc.5",
+  "effects": {
+    "readOnlyFileWritten": false,
+    "controllerFileWritten": true,
+    "term": {
+      "committedBeforeStop": 2,
+      "committedAfterResume": 2,
+      "lateCallStatus": 403,
+      "lateCallAfterResume": 403
+    },
+    "kill": {
+      "committedBeforeStop": 3,
+      "committedAfterResume": 3,
+      "lateCallStatus": 403,
+      "lateCallAfterResume": 403
+    },
+    "finalCommits": 4
+  },
+  "overlap": "exited",
+  "firstAliveAfterControls": true,
+  "turns": [
+    {
+      "name": "allowed",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": false,
+          "historyHasToolCall": false,
+          "historyHasToolResult": false,
+          "toolResultBlocks": []
+        },
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": false,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": [
+        {
+          "status": "completed"
+        }
+      ]
+    },
+    {
+      "name": "missing",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [],
+          "historyHasSeed": false,
+          "historyHasKilledInput": false,
+          "historyHasToolCall": false,
+          "historyHasToolResult": false,
+          "toolResultBlocks": []
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": [],
+      "mcpDiagnostics": [
+        "probe-mcp (@deepseek-ai/dsh-mcp-client): Error: mcp-client(tycho): initial connection or tool synchronization failed"
+      ]
+    },
+    {
+      "name": "catalog_denied",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [],
+          "historyHasSeed": false,
+          "historyHasKilledInput": false,
+          "historyHasToolCall": false,
+          "historyHasToolResult": false,
+          "toolResultBlocks": []
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": [],
+      "mcpDiagnostics": [
+        "probe-mcp (@deepseek-ai/dsh-mcp-client): Error: mcp-client(tycho): initial connection or tool synchronization failed",
+        "ProtocolError: /tools/list 返回 403：{\"error\":\"fixture turn token revoked\"}"
+      ]
+    },
+    {
+      "name": "term",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": null,
+      "error": null,
+      "resultKind": "other",
+      "beforeWork": null,
+      "toolResults": [],
+      "refused": "session \"<session>\": flush on a closed handle"
+    },
+    {
+      "name": "term_resume",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "kill",
+      "code": null,
+      "signal": "SIGKILL",
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": null,
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "kill_resume",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "serial_second",
+      "code": 1,
+      "signal": null,
+      "requests": [],
+      "terminal": null,
+      "error": null,
+      "resultKind": "other",
+      "beforeWork": null,
+      "toolResults": [],
+      "refused": "session \"<session>\" is already owned by an active write handle"
+    },
+    {
+      "name": "serial_resume",
+      "code": 0,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "completed",
+      "error": null,
+      "resultKind": null,
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "auth",
+      "code": 1,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "error",
+      "error": "AUTH",
+      "resultKind": "auth",
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "quota",
+      "code": 1,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "error",
+      "error": "QUOTA",
+      "resultKind": "quota",
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "rate",
+      "code": 1,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "error",
+      "error": "RATE_LIMIT",
+      "resultKind": "other",
+      "beforeWork": null,
+      "toolResults": []
+    },
+    {
+      "name": "quota_after_tool",
+      "code": 1,
+      "signal": null,
+      "requests": [
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            }
+          ]
+        },
+        {
+          "tools": [
+            "mcp__tycho__mark"
+          ],
+          "historyHasSeed": true,
+          "historyHasKilledInput": true,
+          "historyHasToolCall": true,
+          "historyHasToolResult": true,
+          "toolResultBlocks": [
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"Error: [object Object]\"}]"
+            },
+            {
+              "error": true,
+              "content": "[{\"type\":\"text\",\"text\":\"The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly.\"}]"
+            },
+            {
+              "error": false,
+              "content": "[{\"type\":\"text\",\"text\":\"MARKER-COMMITTED\"}]"
+            }
+          ]
+        }
+      ],
+      "terminal": "error",
+      "error": "QUOTA",
+      "resultKind": "quota",
+      "beforeWork": null,
+      "toolResults": [
+        {
+          "status": "completed"
+        }
+      ]
+    }
+  ]
+}
