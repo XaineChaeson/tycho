@@ -1,5 +1,6 @@
 // Exercise production HTTP, ticket verification, ledger writes and token generation. Only
 // provider observations and the remote machine are fixtures, controlled through stdin.
+import { ACTION_CARD_KINDS } from '../../shared/config-parity.ts';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
@@ -51,7 +52,7 @@ const providers = {
 };
 let app;
 const settings = createSettings({ledger});
-const cards = createActionCards({ledger,...createCardHandlers({
+const cards = createActionCards({ledger,onChanged:()=>app?.stream.publish('changed',{}),...createCardHandlers({
   ledger,settings,...providers,nodes,auth:()=>app.auth,accounts:()=>app.accounts,inbounds:()=>app.inbounds,
   wecomSecret:{set:(value,ctx)=>replaceSecret(wecomSecretFile(f.dir),value,()=>ledger.noteAction('wecom.secret_set',ctx))},
 })});
@@ -69,7 +70,7 @@ try {
     if (finish) {finished.add(finish);output({ok:true});continue;}
     if (history) {
       for (let i=1;i<=34;i++) {
-        const row = cards.request({actor:'router',projectId,segmentId,cardKind:'passphrase_manage',title:'轮值交接 · 第 '+i+' 次访问复查',reason:'检查构建机器访问范围与值班交接记录。'});
+        const row = cards.request({actor:'router',projectId,segmentId,cardKind:ACTION_CARD_KINDS[(i-1)%ACTION_CARD_KINDS.length],reason:i%2 ? '发布前复查构建环境的访问范围。' : '交接后核对夜间构建的授权状态。'});
         cards.cancel(row.card_id,{actor:'console:fixture'});
       }
       output({ok:true});continue;

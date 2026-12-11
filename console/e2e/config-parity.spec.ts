@@ -148,12 +148,12 @@ for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['ligh
     test.use({colorScheme:theme,viewport:{width,height},isMobile:width===390,hasTouch:width===390});
     test('dense history and active confirmation fit the viewport',async({page,stage})=>{
       await stage.command({history:true});
+      const {title}=await stage.command({seed:'destructive_delete'});
       await page.goto(stage.url+'/#/inbox?filter=history');
       const queue=page.locator('[data-slot="v1-inbox-queue"]');
       await expect(queue.getByRole('button').first()).toBeVisible();
       if (width>390) await page.locator('[data-slot="v1-inbox-detail"] summary').click();
       await capture(page,'inbox-'+theme+'-'+width);
-      const {title}=await stage.command({seed:'destructive_delete'});
       await page.goto(stage.url+'/#/inbox?filter=pending');
       await page.getByRole('button',{name:new RegExp(title)}).first().click();
       const card=page.locator('[data-slot="secure-action-card"]').filter({hasText:title});
@@ -167,6 +167,29 @@ for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['ligh
         expect(box!.width).toBeGreaterThanOrEqual(40);expect(box!.height).toBeGreaterThanOrEqual(40);
       }
       expect(await card.innerText()).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+      const ratios=await card.evaluate(el=>{
+        const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true})!;
+        function luminance() {
+          const [r,g,b]=Array.from(ctx.getImageData(0,0,1,1).data).map(byte=>{
+            const channel=byte/255;
+            return channel<=0.04045 ? channel/12.92 : ((channel+0.055)/1.055)**2.4;
+          });
+          return 0.2126*r!+0.7152*g!+0.0722*b!;
+        }
+        return [...el.querySelectorAll('label,p,button:not(:disabled)')].map(node=>{
+          const ancestors=[];
+          for (let n:Element|null=node;n;n=n.parentElement) ancestors.unshift(n);
+          ctx.fillStyle='white';ctx.fillRect(0,0,1,1);
+          for (const n of ancestors) {
+            ctx.fillStyle=getComputedStyle(n).backgroundColor;ctx.fillRect(0,0,1,1);
+          }
+          const background=luminance();
+          ctx.fillStyle=getComputedStyle(node).color;ctx.fillRect(0,0,1,1);
+          const ink=luminance();
+          return (Math.max(ink,background)+0.05)/(Math.min(ink,background)+0.05);
+        });
+      });
+      expect(Math.min(...ratios)).toBeGreaterThanOrEqual(4.5);
       const geometry=await card.evaluate(el=>{
         const controls=Array.from(el.querySelectorAll('input,button,select'));
         const boxes=controls.map(c=>c.getBoundingClientRect());
