@@ -8,6 +8,8 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 从 v1.4.2 升级时，账号路由、聊天接续和 Wiki 默认设置的变化见 [v1.5.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v150)。
 
+维护者可一次授权指定主线提交的发布或发布加 Host 升级。[发布与生产升级指南](https://xainechaeson.github.io/tycho/zh/how/operate-host/#授权发布与生产升级)
+
 ## 快速上手
 
 以平时使用的普通用户安装。macOS 或 Linux 在终端运行：

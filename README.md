@@ -8,6 +8,8 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 Upgrading from v1.4.2? See the account routing, chat continuation and Wiki defaults in the [v1.5.0 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v150).
 
+Release maintainers can authorize one exact main commit for publication or publication and a managed Host upgrade. [Release and deployment guide](https://xainechaeson.github.io/tycho/en/how/operate-host/#authorize-a-release-and-host-upgrade)
+
 ## Quickstart
 
 Install as your usual user. On macOS or Linux run:
