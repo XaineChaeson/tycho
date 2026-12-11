@@ -7,6 +7,17 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-11
+
+Upgrades from v1.4.0 reuse ledger schema 71 and node protocol 7 without a migration.
+
+- **Chat and Inbox.** The chat footer keeps pending proposals and action cards within reach. Once settled, their receipts appear at the time they closed in the originating conversation and in Inbox history. [#153](https://github.com/XaineChaeson/tycho/pull/153)
+- **Gemini tests.** The Router bridge test now waits for the refused-request banner on stderr. Receiving a result on stdout can happen first. [#154](https://github.com/XaineChaeson/tycho/pull/154)
+- **Wiki links.** Links show the destination page title, preserve an explicit alias and jump to a cited section. [#155](https://github.com/XaineChaeson/tycho/pull/155)
+- **Pool and Wiki maintenance.** One-shot containers enroll as ephemeral by default. The host checks provider-backed instances at startup and during retention sweeps. Eligible retired registrations, settled operations and unreferenced destroyed instances age out after three days by default. Wiki patrol and consolidation keep their last-run times across restarts. A v71 upgrade rehearsal checks existing ledgers. Maintenance removed an unused pool cleanup helper and restored editing of dispatch presets in System settings. [#156](https://github.com/XaineChaeson/tycho/pull/156)
+- **Accounts and quota.** The quick quota panel shows account coverage, quota, dispatch priority by tier and running work together. Open an account or adjust its slots directly from the panel. [#157](https://github.com/XaineChaeson/tycho/pull/157)
+- **Accounts and machines.** The Router, leads and Console share one resolution of the execution machine, login and working directory. Queued tasks show what blocks dispatch. macOS nodes discover the bundled `dsh` in DeepSeek Harness.app. The Wiki status bar shows background job schedules and last runs, and long offline machine names wrap in the account status column. [#158](https://github.com/XaineChaeson/tycho/pull/158)
+
 ## [1.4.0] - 2026-12-11
 
 ### Unified configuration (ledger 69)
