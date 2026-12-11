@@ -110,6 +110,17 @@ describe('ConfigProposalCard', () => {
     expect(onReject).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    { diff: [{ field: 'tier', label: '档位', before: 'light', after: 'standard' }], preview: '优先选择 node_a' },
+    { diff: [], preview: '轻量 → node_b' },
+  ])('settled preview renders plain text: $preview', ({diff, preview}) => {
+    const {container} = render(<ConfigProposalCard proposal={makeProposal({
+      status: 'applied', diff, reason: '**优先选择** `node_a`',
+      before_text: '**轻量**', after_text: '`node_b`',
+    })}/>);
+    expect(container.querySelector('.action-disclosure-excerpt')).toHaveTextContent(preview);
+  });
+
   test('settled proposal card defaults to a compact collapsible summary with zero active decision buttons', async () => {
     const user = userEvent.setup();
     const onRevert = vi.fn();

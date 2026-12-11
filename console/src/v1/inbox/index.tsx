@@ -244,7 +244,7 @@ export default function V1InboxPage() {
   const detail = selected?.kind === 'decision' ? <InboxDecisionDetail key={selectedKey} card={selected.card} agentById={projects} historical={readOnly} />
     : selected?.kind === 'delivery' ? <InboxDeliveryDetail key={selectedKey} task={selected.task} agentById={projects} historical={readOnly} />
     : selected?.kind === 'outbox' ? <InboxOutboxDetail key={selectedKey} failure={selected.failure} historical={readOnly} onConfirmGroup={setConfirmation} failures={rows.flatMap(i => i.kind === 'outbox' ? [i.failure] : [])} />
-    : selected?.kind === 'action_card' ? <SecureActionCard onReveal={setSecret} key={selectedKey} card={selected.card} readOnly={readOnly}/>
+    : selected?.kind === 'action_card' ? <SecureActionCard variant="inspector" onReveal={setSecret} key={selectedKey} card={selected.card} readOnly={readOnly}/>
     : selected?.kind === 'join' || selected?.kind === 'proposal' ? <InboxOperationDetail key={selectedKey} item={selected} historical={readOnly} onDecided={() => update('item', null)} />
     : selected?.kind === 'unassigned' ? <InboxUnassignedDetail key={selectedKey} message={selected.message}
       allUnassigned={rows.flatMap(i => i.kind === 'unassigned' ? [i.message] : [])} agents={inbox.projects.filter(p => !p.archived_at)}
@@ -304,7 +304,7 @@ export default function V1InboxPage() {
             <CheckCheck aria-hidden="true" className="size-4" />{t('inbox.triage.readAll')}</V1Button>}
         </div>
         <div className="triage-body">
-          <div className="triage-scroll">
+          <div key={track} className="triage-scroll">
             {sections.map(({ group, items }) => <QueueRows key={group[0]} group={group} rows={items} projects={projects} track={track}
               selected={selectedKey} checked={checked} onChoose={choose} onToggle={toggle} onGroup={items => changeSelection(items, !items.every(i => checked.has(rowKey(i))))} />)}
             {track === 'history' && inbox.hasMoreHistory && (

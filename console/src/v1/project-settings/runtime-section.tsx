@@ -67,12 +67,20 @@ export function AgentRuntimeSection({
             {t('v1.agentSettings.runtimeEffectiveTitle')}
           </h3>
           {runtime ? (
-            <div className="flex flex-wrap gap-2">
-            {runtime.placement_mode && <V1Badge tone="neutral">{runtime.placement_mode === 'host' ? t('proj.leads.fieldPlacementHost') :
-              runtime.placement_machines?.map(ref => { const m = machines.find(m => m.id === ref || m.uid === ref); return m ? machineDisplayLabel(m) : humanizeDisplayPath(ref); }).join(' → ')}</V1Badge>}
-            <V1Badge tone={runtime.source === 'project' ? 'running' : 'neutral'}>
-              {t(sourceLabelKey(runtime.source))}
-            </V1Badge></div>
+            <div className="flex min-w-0 max-w-full flex-wrap items-start gap-2">
+              {runtime.placement_mode && (
+                <V1Badge wrap tone="neutral">
+                  {runtime.placement_mode === 'host' ? t('proj.leads.fieldPlacementHost') :
+                    runtime.placement_machines?.map(ref => {
+                      const machine = machines.find(m => m.id === ref || m.uid === ref);
+                      return machine ? machineDisplayLabel(machine) : humanizeDisplayPath(ref);
+                    }).join(' → ')}
+                </V1Badge>
+              )}
+              <V1Badge wrap tone={runtime.source === 'project' ? 'running' : 'neutral'}>
+                {t(sourceLabelKey(runtime.source))}
+              </V1Badge>
+            </div>
           ) : null}
         </div>
 

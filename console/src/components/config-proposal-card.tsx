@@ -1,3 +1,4 @@
+import { stripMarkdownToPreview } from '@/lib/markdown-preview';
 import { Markdown } from './markdown';
 // Unified Config Proposal Diff Card (Before -> After structured diff) shared by
 // Inbox (`InboxOperationDetail`) and Compute Dispatch Slots (`slots-tab.tsx`).
@@ -206,7 +207,7 @@ export function ConfigProposalCard({
         <span>{scopeNote}</span>
       </div>
       {error ? (
-        <p role="alert" className="rounded-[var(--radius-v1-sm)] bg-[var(--state-failed-soft)] px-3 py-2 text-xs text-[var(--state-failed)] wrap-anywhere">
+        <p role="alert" className="action-card-error">
           {error}
         </p>
       ) : null}
@@ -228,7 +229,7 @@ export function ConfigProposalCard({
         statusPill={statusPill}
         title={title}
         meta={meta}
-        summary={proposal.diff?.length ? reason : excerpt}
+        summary={stripMarkdownToPreview(proposal.diff?.length ? reason : excerpt)}
         className={className}
       >
         {diffBody}

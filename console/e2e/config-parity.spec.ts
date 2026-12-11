@@ -51,6 +51,7 @@ for (const kind of ACTION_CARD_KINDS) {
     await page.goto(inbox+'pending');
     await page.getByRole('button',{name:new RegExp(title)}).first().click();
     await expect(card).toHaveAttribute('data-state','open');
+    await expect(card.locator('footer').getByRole('button',{name:'开始办理'})).toHaveAttribute('data-v1-btn','primary');
     await page.goto(chat);
     await card.getByRole('button',{name:'开始办理'}).click();
     await expect(card).toHaveAttribute('data-state','in_progress');
@@ -97,7 +98,8 @@ for (const kind of ACTION_CARD_KINDS) {
         await card.getByRole('button',{name:'开始登录'}).click();
         if (kind==='machine_executor_sign_in') await primary.click();
       }
-      const verify = card.getByRole('button',{name:'核验并完成'});
+      const verify = card.locator('footer').getByRole('button',{name:'核验并完成'});
+      await expect(verify).toHaveAttribute('data-v1-btn','primary');
       const rejected=page.waitForResponse(r=>r.url().endsWith('/'+id+'/complete'));
       await verify.click();
       const first=await rejected;
@@ -123,6 +125,13 @@ for (const kind of ACTION_CARD_KINDS) {
         secret=(await response.json()).one_time_secret;
         expect(typeof secret==='string' && secret.length>20).toBe(true);
         await expect(card.locator('code')).toHaveText(secret);
+        const reveal = card.locator('section').filter({has:page.locator('code')});
+        const boxStyle = await reveal.evaluate(el => {
+          const {marginTop, borderTopWidth} = getComputedStyle(el);
+          return {marginTop, borderTopWidth};
+        });
+        expect(parseFloat(boxStyle.marginTop)).toBeGreaterThan(0);
+        expect(parseFloat(boxStyle.borderTopWidth)).toBeGreaterThan(0);
         await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:stage.url});
         await card.getByRole('button',{name:'复制密钥'}).click();
         expect(await page.evaluate(async s=>(await navigator.clipboard.readText())===s,secret)).toBe(true);
@@ -137,9 +146,8 @@ for (const kind of ACTION_CARD_KINDS) {
     if (secret) expect((await page.content()).includes(secret)).toBe(false);
     await page.goto(inbox+'history');
     await page.getByRole('button',{name:new RegExp(title)}).first().click();
-    await expect(card.locator('details')).toHaveJSProperty('open',false);
-    await card.locator('summary').click();
-    await expect(card).toContainText(/主人已完成|主人已创建/);
+    await expect(card.getByText(/主人已完成|主人已创建/)).toBeVisible();
+    await expect(card.getByRole('button')).toHaveCount(0);
   });
 }
 
@@ -161,11 +169,13 @@ for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['ligh
       }
       if (width>1024) {
         const detail=page.locator('[data-slot="v1-inbox-detail"]');
-        await detail.locator('summary').click();
-        await expect(detail.locator('.action-disclosure-body')).toBeVisible();
+        await expect(detail.getByText('主人已取消', {exact:true})).toBeVisible();
       }
       await capture(page,'inbox-'+theme+'-'+width);
-      await page.goto(stage.url+'/#/inbox?filter=pending');
+      const scroller = queue.locator('.triage-scroll');
+      expect(await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
+      await page.getByRole('tab',{name:/待你处理/}).click();
+      await expect(scroller).toHaveJSProperty('scrollTop', 0);
       await page.getByRole('button',{name:new RegExp(title)}).first().click();
       const card=page.locator('[data-slot="secure-action-card"]').filter({hasText:title});
       await card.getByRole('button',{name:'开始办理'}).click();
@@ -229,4 +239,23 @@ test('inbox keeps a newly minted key available when its pending row is removed',
   await expect(reveal).toHaveCount(0);
   expect((await page.content()).includes(key)).toBe(false);
   await expect(row).toHaveCount(0);
+});
+
+test('switching between two scrollable inbox queues opens the first row', async ({page,stage}) => {
+  await page.setViewportSize({width:1024,height:360});
+  await stage.command({history:true});
+  for (const kind of ['github_auth','weixin_auth','destructive_delete','passphrase_manage','account_create_api_key']) {
+    await stage.command({seed:kind});
+  }
+  await page.goto(stage.url + '/#/inbox?filter=history');
+  const queue = page.locator('.triage-scroll');
+  for (const name of [/待你处理/, /历史/]) {
+    await expect(queue.locator('.triage-row').first()).toBeVisible();
+    expect(await queue.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
+    const tab = page.getByRole('tab',{name});
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => queue.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await expect(queue).toHaveJSProperty('scrollTop', 0);
+  }
 });

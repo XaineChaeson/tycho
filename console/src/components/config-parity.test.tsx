@@ -17,7 +17,7 @@ function mount(kind: ActionCardKind, params: Record<string, unknown> = {}) {
   const Renderer = ACTION_CARD_RENDERERS[kind]!;
   const submit = vi.fn();
   const card = {id:'fixture',card_kind:kind,params} as ActionCardRecord;
-  const view = render(<QueryClientProvider client={new QueryClient()}><Renderer card={card} submit={submit} complete={vi.fn()}/></QueryClientProvider>);
+  const view = render(<QueryClientProvider client={new QueryClient()}><Renderer card={card} submit={submit} complete={vi.fn()} actions={primary => <footer>{primary}</footer>}/></QueryClientProvider>);
   return {...view,submit};
 }
 

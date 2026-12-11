@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ACTION_CARD_TICKET_HEADER, type ActionCardRecord } from '@shared/config-parity.ts';
 import { api } from '@/lib/api';
 import { PAGE } from '@/lib/queries';
 import { humanizeDisplayPath, V1Button } from '@/v1/primitives';
+import { ConnectionFlow, NativeFlow } from './action-card-flow';
 import { ActionCardShell, ActionStatusPill, SettledSummaryCard } from './action-card-shell';
 import { useActionCardCopy } from './action-card-copy';
 import { ACTION_CARD_RENDERERS } from './action-card-renderers';
@@ -22,7 +23,7 @@ export function useOneTimeSecret() {
 export function OneTimeSecretReveal({secret}: {secret: string}) {
   const copy = useActionCardCopy();
   const [result, setResult] = useState<'copied'|'copyFailed'|null>(null);
-  return <section className="grid min-w-0 gap-2 rounded-md bg-[var(--surface-subtle)] p-3">
+  return <section className="mt-2 grid min-w-0 gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
     <strong>{copy('secretTitle')}</strong><p>{copy('secretWarning')}</p>
     <code className="select-all wrap-anywhere">{secret}</code>
     <V1Button onClick={async () => {
@@ -36,8 +37,8 @@ export function OneTimeSecretReveal({secret}: {secret: string}) {
 type Verb = 'begin' | 'submit' | 'complete' | 'cancel';
 type CardResponse = {card: ActionCardRecord; ticket?: string; ticket_expires_at?: string; one_time_secret?: string};
 
-export function SecureActionCard({card, readOnly = false, onReveal}: {
-  card: ActionCardRecord; readOnly?: boolean; onReveal?: (secret: string) => void;
+export function SecureActionCard({card, readOnly = false, variant = 'card', onReveal}: {
+  card: ActionCardRecord; variant?: 'card' | 'inspector'; readOnly?: boolean; onReveal?: (secret: string) => void;
 }) {
   const copy = useActionCardCopy();
   const client = useQueryClient();
@@ -78,24 +79,35 @@ export function SecureActionCard({card, readOnly = false, onReveal}: {
       lock.current = false; setBusy(false);
     }
   }
-  if (!active) return <div data-slot="secure-action-card" data-state={card.status}>
-    <SettledSummaryCard dataSlot="secure-card-receipt" dataState={card.status} title={humanizeDisplayPath(card.title)}
-      statusPill={<ActionStatusPill tone={card.status === 'completed' ? 'success' : 'neutral'}>{copy(card.status)}</ActionStatusPill>}>
-      <Markdown text={humanizeDisplayPath(card.receipt_summary ?? card.reason)}/>
+  const title = humanizeDisplayPath(card.title);
+  const statusPill = <ActionStatusPill tone={active ? 'waiting' : card.status === 'completed' ? 'success' : 'neutral'}>{copy(card.status)}</ActionStatusPill>;
+  const receipt = <Markdown text={humanizeDisplayPath(card.receipt_summary ?? card.reason)}/>;
+  if (!active && variant === 'card') return <div data-slot="secure-action-card" data-state={card.status}>
+    <SettledSummaryCard dataSlot="secure-card-receipt" dataState={card.status} title={title} statusPill={statusPill}>
+      {receipt}
     </SettledSummaryCard>
     {secret && <OneTimeSecretReveal secret={secret}/>}
   </div>;
-  return <ActionCardShell dataSlot="secure-action-card" dataState={card.status} emphasis="active"
-    statusPill={<ActionStatusPill tone="waiting">{copy(card.status)}</ActionStatusPill>}
-    title={humanizeDisplayPath(card.title)}>
-    <Markdown text={humanizeDisplayPath(card.reason)}/>
-    {!readOnly && <fieldset disabled={busy} className="grid min-w-0 gap-3">
-      {card.status === 'open' && <V1Button onClick={() => void act('begin')}>{copy('begin')}</V1Button>}
-      {ticket && <Renderer card={card} submit={body => void act('submit', body)} complete={body => void act('complete', body)}/>}
-      {card.status === 'in_progress' && !ticket && <p>{copy('otherWindow')}</p>}
-      <V1Button variant="ghost" onClick={() => void act('cancel')}>{copy('cancel')}</V1Button>
+
+  function actions(primary?: ReactNode) {
+    return <footer className={variant === 'inspector' ? 'inbox-sticky-actions' : 'action-card-footer'}
+      data-slot={variant === 'inspector' ? 'inspector-actions' : undefined}>
+      {primary}
+      <V1Button variant="ghost" disabled={busy} onClick={() => void act('cancel')}>{copy('cancel')}</V1Button>
+    </footer>;
+  }
+  const flow = ticket && (Renderer === ConnectionFlow || Renderer === NativeFlow);
+  return <ActionCardShell variant={variant} dataSlot="secure-action-card" dataState={card.status}
+    emphasis={active ? 'active' : 'settled'} statusPill={statusPill}
+    title={variant === 'inspector' ? <h2 className="text-base font-semibold">{title}</h2> : title}
+    footer={active && !readOnly && !flow && actions(card.status === 'open' &&
+      <V1Button variant="primary" disabled={busy} onClick={() => void act('begin')}>{copy('begin')}</V1Button>)}>
+    {active ? <Markdown text={humanizeDisplayPath(card.reason)}/> : receipt}
+    {active && !readOnly && ticket && <fieldset disabled={busy} className="grid min-w-0 gap-3">
+      <Renderer card={card} submit={body => void act('submit', body)} complete={body => void act('complete', body)} actions={actions}/>
     </fieldset>}
-    {error && <p role="alert">{error}</p>}
+    {active && !readOnly && card.status === 'in_progress' && !ticket && <p>{copy('otherWindow')}</p>}
+    {error && <p role="alert" className="action-card-error">{error}</p>}
     {secret && <OneTimeSecretReveal secret={secret}/>}
   </ActionCardShell>;
 }

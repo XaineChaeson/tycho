@@ -27,7 +27,7 @@ Use J/K to move, X to select, Shift-click to extend a range and Enter to inspect
 
 ## Find a prior decision
 
-Search History by type, agent or keyword. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
+Each Inbox tab opens at the top of its queue. Search History by type, agent or keyword. Select a security card to read its receipt directly in the detail pane or phone drawer. For a recent AI decision open the recorded conclusion and correct it if needed. Verify the remaining badge reflects only pending owner actions.
 
 [Inspect a delivery](/tycho/en/how/trace-run/) · [Quiet hours](/tycho/en/how/operate-host/)
 
