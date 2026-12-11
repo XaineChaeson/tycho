@@ -230,7 +230,7 @@ export function AccountDetailInspector({
       confirmSave(await saveAccount(account.id, body));
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409) {
-        setSaveFeedback(t('acct.save.rejected', { reason: messageOf(err) }));
+        setSaveFeedback(t('acct.save.rejected', { reason: humanizeDisplayPath(err.message) }));
       } else {
         setSaveToVerify(body);
         setSaveFeedback(t(err instanceof ApiError && err.status === 409 ? 'acct.save.versionChanged' : 'acct.save.unknown'));
