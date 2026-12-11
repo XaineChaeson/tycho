@@ -15,12 +15,23 @@
 
 结论是保留 dsh 的 Worker 资格。总控和分管继续共用原有资格入口。本次没有在线上切换总控，也没有验证真实账号用完额度或在独立 Host 和托管 Mac 上运行 dsh 负责人。配额故障是受控注入，表中记录的是已安装 CLI 对这些响应的实际行为。
 
+## 按轮启动 headless 的补充实测
+
+同一台 macOS arm64 上，桌面内置 CLI 和在临时目录安装的官方 npm 包 `@deepseek-ai/dsh@0.2.2-rc.5` 得到一致结果。探测复用 Worker 的启动、续接和结果读取，stdio MCP 使用 Tycho 的工具代理。模型网关走回环，模拟 Host 只向临时文件登记操作。
+
+- 正常挂载时工具结果能回到模型。配置 `failOnStartupError: true` 后，MCP 程序缺失与工具目录返回 403 两组仍各发出一次零工具模型请求，退出码为 0，终态为 `completed`。负责人启动前仍需核实必需工具和实际权限。 [同版本启动规则](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/boot/app-boot/README.md)
+- 同会话的并发续接被原生写锁拒绝。工具操作提交后再中止，操作记录依然存在。SIGTERM 可退出 0 且缺少 `final`，SIGKILL 后的原生历史可显示工具结果未知。续接前需核对旧进程已退出，并向 Host 核对当轮已提交的操作。 [同版本 headless 接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/bundle/headless/README.md)
+- 首个模型请求就失败和工具提交后再失败均可得到 `QUOTA`，现有 Worker 读取器两次均未给出 `beforeWork`。负责人的自动额度接续仍需要 Host 核实当轮没有副作用。
+
 ## 复现
 
 从 Tycho 仓库根目录运行。可将参数替换为另一台 Mac 上已安装的 CLI 路径。
 
 ```sh
 node docs/spike/dsh-lead-probe.mjs '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+node docs/spike/dsh-headless-probe.mjs '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 ```
 
-脚本只输出协议结果、工具名、模型是否命中和历史标记是否到达，不输出请求头和消息正文。协议回执与 Worker 的最终记录摘录见 [测试实录](../../tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json)。CLI 源码核对使用同一版本标签。[ACP 回合结算](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/acp/acp/src/session.ts) · [SDK 协议类型](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/sdk/protocol/src/types.ts)
+第二条命令也可传入临时目录中安装的同版官方 npm CLI。记录保留协议结果、工具名、历史标记和脱敏错误。 [ACP、SDK 和 Worker 实录](../../tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json) · [按轮 headless 实录摘录](../../tests/fixtures/dsh/0.2.2-rc.5-macos/headless-protocol.json)
+
+CLI 源码核对使用同一版本标签。 [ACP 回合结算](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/acp/acp/src/session.ts) · [SDK 协议类型](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/sdk/protocol/src/types.ts)
