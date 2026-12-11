@@ -1,5 +1,6 @@
 // Ensures the saved node folder, both Wiki schedules and a long offline machine name remain readable.
 import './chat-history-sidebar-cases';
+import './router-subscription-cases';
 import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

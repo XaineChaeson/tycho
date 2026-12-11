@@ -402,6 +402,8 @@ function AgentConversation() {
   const defaultValue = (key: string) => String(defaults.data?.settings?.find(row => row.key === key)?.value ?? '');
   const accountId = explicitAccount ?? defaultValue('router.account');
   const accountName = (agent?.router?.account === accountId ? agent.router.account_name : null)
+    || agent?.router_candidates?.find(row => row.id === accountId)?.name
+    || quota.data?.router_subscriptions?.find(row => row.id === accountId)?.name
     || quota.data?.accounts?.find(row => row.id === accountId)?.name
     || quota.data?.logical_accounts?.find(row => row.member_login_ids.includes(accountId))?.name;
   const tier = activeLead?.router_account ? activeLead.router_tier : agent?.router?.account ? agent.router.tier : defaultValue('router.tier');

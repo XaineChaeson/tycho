@@ -1,3 +1,4 @@
+import { isSubscription, routerSubscriptions } from '../router-subscriptions.ts';
 // Central aggregator & shared action types / readable-name resolver for Tycho's config registry.
 // Wave A registers the 6 legacy operational tuning actions; Waves B1/B2/B3 append their modules here.
 import type { ConfigDeliveryMode, ConfigDiffItem, ConfigDomain, ConfigProposalRecord, ConfigRiskLevel, ConfigRollbackMode, ConfigScope, Legacy6Kind } from '../../shared/config-parity.ts';
@@ -43,6 +44,7 @@ export class ProposalConfigConflict extends ConfigConflict {
 export type ConfigRegistryLedger = Pick<
   Ledger,
   'getProject' | 'dispatchSlots' | 'setTierDispatchSlots' | 'projectDispatchSlots' | 'setProjectDispatchSlots'
+  | 'loginPool' | 'listAccounts' | 'listMachineLogins' | 'loginStates'
   | 'setProjectRouter' | 'setLoginMaxRuns' | 'noteAction' | 'dispatchConfigVersion' | 'transaction'
   | 'getMachine' | 'projectMachines' | 'setProjectMachines'
   | 'setPause' | 'dispatchConditions' | 'getRestore' | 'confirmRestore'
@@ -210,6 +212,7 @@ export function createConfigNameResolver(ledger: ConfigRegistryLedger, logins: P
   const tryProject = (id: string) => { try { return ledger.getProject(id); } catch { return undefined; } };
 
   function lookupLogin(id: string): string | undefined {
+    if (isSubscription(id)) return routerSubscriptions(ledger).get(id)?.name ?? '已选订阅';
     const login = loginById.get(id) ?? logins.get(id);
     if (login) {
       const central = !login.machine && !login.poolId;

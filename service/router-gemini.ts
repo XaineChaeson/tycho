@@ -866,9 +866,8 @@ async function main(): Promise<void> {
     }
     if (config.effort && !effortApplied) {
       const levels = configOptionValues(session, 'thought_level');
-      if (levels.length === 0 || levels.includes(config.effort)) {
-        await call('session/set_config_option', { sessionId, configId: 'thought_level', value: config.effort });
-      }
+      if (levels.length && !levels.includes(config.effort)) throw new Error('requested effort unavailable');
+      await call('session/set_config_option', { sessionId, configId: 'thought_level', value: config.effort });
     }
     model = config.model ?? session?.models?.currentModelId ?? model;
 
@@ -971,7 +970,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    const allowed = /^(acp authentication required|acp transient network error|session verification failed|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
+    const allowed = /^(acp authentication required|acp transient network error|session verification failed|requested effort unavailable|MCP verification failed|acp request rejected: [a-zA-Z/_-]+(?: \(-?[0-9]+\))?|acp server closed|acp server failed to start|missing bridge arguments|invalid bridge configuration)$/;
     process.stderr.write(`Gemini bridge: ${error instanceof Error && allowed.test(error.message) ? error.message : 'initialization failed'}\n`);
     process.exitCode = 1;
   });

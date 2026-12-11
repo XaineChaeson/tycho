@@ -167,7 +167,7 @@ export function AgentRuntimeSection({
             value={shownRouter?.account ?? null} savedName={agent.router?.account === shownRouter?.account ? agent.router?.account_name : null}
             onChange={account => onChangeRouter({account, tier:shownRouter?.tier ?? null})}
             options={routerAccounts.map(ra => ({id:ra.id, disabled:!!ra.reason,
-              name:humanizeDisplayPath(ra.name) + ' (' + ra.executor + ')' +
+              name:(ra.subscription ? t('v1.agentSettings.followSubscription', {name:ra.name}) : humanizeDisplayPath(ra.name)) + ' (' + ra.executor + ')' +
                 (ra.reason ? ' · ' + t(ra.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : '')}))}/>
 
           <div className="flex flex-col gap-1.5">

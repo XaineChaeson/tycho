@@ -289,6 +289,20 @@ function runBridge(configPath: string, extraEnv: Record<string, string>) {
   return { child, finish, lines, waitFor, waitForStderr, getStderr: () => stderr };
 }
 
+test('an unsupported requested effort must stop the bridge before the first prompt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tycho-gemini-effort-'));
+  try {
+    const cfg = join(dir, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ argv:[process.execPath, writeMockAcpServer(dir)], prompt:'fixture',
+      tools:[], mcp:{ command:process.execPath, args:[], env:{} }, effort:'unsupported' }));
+    const run = runBridge(cfg, {});
+    try {
+      await run.waitForStderr(/requested effort unavailable/);
+      assert.ok(!run.lines.some(event => event.subtype === 'init'));
+    } finally { await run.finish(); }
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
 test('router-gemini bridges ACP lifecycle, permissions, tool names, usage, and secret scrubbing', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tycho-router-gemini-'));
   try {
