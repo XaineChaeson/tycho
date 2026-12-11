@@ -620,3 +620,38 @@
 [data-slot="secure-action-card"] [data-v1-btn] {
   justify-self: start;
 }
+
+/* A chat receipt shares one line with its preview. The full diff is in the disclosure. */
+.chat-receipt {
+  container-type: inline-size;
+}
+.chat-receipt .action-disclosure-summary {
+  flex-direction: row;
+  align-items: center;
+}
+.chat-receipt .action-disclosure-head {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+.chat-receipt .action-card-title,
+.chat-receipt .action-disclosure-excerpt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-receipt .action-disclosure-excerpt {
+  display: block;
+  flex: 0 1 25%;
+}
+.chat-receipt details[open] .action-disclosure-head {
+  flex-wrap: wrap;
+}
+.chat-receipt details[open] .action-card-title {
+  white-space: normal;
+}
+@container (max-width: 38rem) {
+  .chat-receipt .action-disclosure-excerpt,
+  .chat-receipt details:not([open]) .action-card-meta {
+    display: none;
+  }
+}

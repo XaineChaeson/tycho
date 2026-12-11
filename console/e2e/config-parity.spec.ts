@@ -259,3 +259,72 @@ test('switching between two scrollable inbox queues opens the first row', async 
     await expect(queue).toHaveJSProperty('scrollTop', 0);
   }
 });
+
+test('old proposals stay in history while new receipts scroll with the conversation', async ({page,stage,context}) => {
+  await page.setViewportSize({width:1440,height:900});
+  const shots = process.env.TYCHO_CHAT_TIMELINE_SHOTS;
+  const old = await stage.command({chatHistory:true});
+  const chat = stage.url + '/#/agents/' + stage.projectId + '/chat';
+  const log = page.getByRole('log');
+  const proposal = log.locator('[data-slot="config-proposal-card"]');
+  const action = log.locator('[data-slot="secure-action-card"]');
+  await page.goto(chat);
+  await expect(log.locator(':scope > :last-child')).toContainText('今天的交接清单已核对完毕。');
+  await expect(proposal).toHaveCount(0);
+  if (shots) await page.screenshot({path:join(shots,'chat-clean-bottom-light.png')});
+
+  await page.goto(stage.url + '/#/inbox?filter=history&item=proposal:' + old.id);
+  let historyCard = page.locator('[data-slot="config-proposal-card"]');
+  await expect(historyCard).toContainText(old.title);
+  await expect(historyCard.getByRole('button',{name:'一键回滚'})).toBeVisible();
+  await page.goto(stage.url + '/#/compute?tab=slots');
+  const archive = page.locator('[data-slot="v1-compute-decided-proposals"]');
+  await archive.locator('> summary').click();
+  historyCard = archive.locator('[data-state="applied"]');
+  await historyCard.locator('summary').click();
+  await expect(historyCard.getByRole('button',{name:'一键回滚'})).toBeVisible();
+  await expect(archive.locator('[data-state="rejected"]')).toBeVisible();
+
+  await stage.command({pendingProposal:true});
+  await stage.command({seed:'inbound_key_rotate'});
+  await page.goto(chat);
+  await expect(proposal).toHaveAttribute('data-state','pending');
+  await expect(log.locator(':scope > :last-child')).toHaveAttribute('data-state','open');
+  await action.getByRole('button',{name:'开始办理'}).click();
+  await action.getByRole('button',{name:'轮换并查看新密钥'}).click();
+  await expect(action.locator('code')).toBeVisible();
+  await page.emulateMedia({colorScheme:'dark'});
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:stage.url});
+  await action.getByRole('button',{name:'复制密钥'}).click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied === await action.locator('code').innerText()).toBe(true);
+  if (shots) await page.screenshot({path:join(shots,'chat-pending-and-secret-dark.png'),animations:'disabled',
+    style:'[data-slot="secure-action-card"] code {color:transparent !important;position:relative} [data-slot="secure-action-card"] code::after {content:"•••• •••• ••••";position:absolute;inset:0;color:var(--fg-secondary)}'});
+  await action.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(action.locator('code')).toHaveCount(0);
+  await expect(log.locator(':scope > :last-child')).toHaveAttribute('data-state','pending');
+  await proposal.getByRole('button',{name:/批准/}).click();
+  await expect(proposal.locator('details')).toHaveJSProperty('open',false);
+  await expect(proposal).toHaveAttribute('data-state','applied');
+
+  const composer = page.locator('[data-slot="v1-chat-composer"]');
+  const next = '请把刚确认的运行时限写入今天的交接记录。';
+  await composer.locator('textarea').fill(next);
+  const delivered = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/messages') && r.ok());
+  await composer.locator('textarea').press('Enter');
+  await delivered;
+  await stage.command({finishChat:true});
+  await expect(log.locator(':scope > :last-child')).toContainText(next);
+  await expect(proposal).toBeVisible();
+  await expect(action).toHaveAttribute('data-state','completed');
+  await page.emulateMedia({colorScheme:'light'});
+  await page.setViewportSize({width:1920,height:1080});
+  if (shots) await page.screenshot({path:join(shots,'chat-timeline-settled-light.png')});
+  const topic = composer.getByRole('combobox',{name:'切换历史对话'});
+  await composer.getByRole('button',{name:'新对话',exact:true}).click();
+  await page.getByRole('button',{name:'开启新对话',exact:true}).click();
+  await expect(topic.locator('option:checked')).toContainText('#2');
+  await expect(log).not.toContainText('今天的交接清单已核对完毕。');
+  await expect(proposal).toHaveCount(0);
+  await expect(action).toHaveCount(0);
+});

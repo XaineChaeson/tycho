@@ -109,6 +109,7 @@ export function ConfigProposalCard({
   proposal,
   variant = 'card',
   historical = false,
+  compact = false,
   busy = false,
   error = null,
   onApprove,
@@ -119,6 +120,7 @@ export function ConfigProposalCard({
   proposal: ConfigProposalRecord;
   variant?: 'card' | 'inspector';
   historical?: boolean;
+  compact?: boolean;
   busy?: boolean;
   error?: string | null;
   onApprove?: () => void;
@@ -164,7 +166,7 @@ export function ConfigProposalCard({
     : proposal.decision_note
       ? humanizeDisplayPath(proposal.decision_note)
       : null;
-  const timestamp = proposal.decided_at ?? proposal.created_at;
+  const timestamp = proposal.reverted_at ?? proposal.decided_at ?? proposal.created_at;
   const rows = parseProposalDiff(proposal);
   const statusLabel = proposal.status === 'direct_applied' ? copy('directApplied') : isSystemExpired ? t('set.proposals.statusExpired') : t(STATUS_KEY[proposal.status]);
   const effectiveState = isSystemExpired ? 'expired' : proposal.status;
@@ -230,7 +232,7 @@ export function ConfigProposalCard({
         title={title}
         meta={meta}
         summary={stripMarkdownToPreview(proposal.diff?.length ? reason : excerpt)}
-        className={className}
+        className={cn(compact && 'chat-receipt', className)}
       >
         {diffBody}
         {canRevert ? (

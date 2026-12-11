@@ -11,8 +11,7 @@ type Stage = {
   wave2: { historyId: string; reportId: string; chatId: string; cardId: string };
 };
 
-test('a compact task brief separates the current revision from both frozen runs at desktop and 390px', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+test('a compact task brief separates the current revision from both frozen runs at desktop and 390px', async ({ browser }) => {
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1' },
@@ -43,6 +42,7 @@ test('a compact task brief separates the current revision from both frozen runs 
       await expect(page.locator('[data-slot="task-brief"]').getByText('核对版本切换前后的延迟分布', { exact: true })).toHaveCount(0);
 
       await page.goto(`/#/agents/${historyId}/work?task=${reportId}`);
+      await expect(page.locator('[data-slot="v1-work-inspector"]').getByText('核对周末上线清单',{exact:true}).first()).toBeVisible();
       const section = page.locator('[data-slot="task-brief"]');
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       if (width >= 1728) {
@@ -87,6 +87,5 @@ test('a compact task brief separates the current revision from both frozen runs 
   } finally {
     child.stdin.end();
     if (child.exitCode === null) await once(child, 'exit');
-    await browser.close();
   }
 });

@@ -24,8 +24,7 @@ async function checkDraft(box: Locator, send: Locator, viewportHeight: number) {
   await box.fill('等待确认'.repeat(140));
   expect(await height()).toBeGreaterThan(compact + 20);
   await box.fill(Array.from({ length: 40 }, (_, i) => '核对第' + i + '行').join('\n'));
-  await box.press('ControlOrMeta+End');
-  await box.press('End');
+  await box.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
   await box.press('x');
   const cap = Math.min(260, viewportHeight * 0.34);
   expect(Math.abs(await height() - cap)).toBeLessThan(1);
@@ -48,8 +47,7 @@ async function checkDraft(box: Locator, send: Locator, viewportHeight: number) {
   await expect.poll(height).toBe(compact);
 }
 
-test('chat and follow-up drafts grow to the viewport cap, keep the caret visible and collapse after sending', async ({ playwright }) => {
-  const browser = await playwright.chromium.launch(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {});
+test('chat and follow-up drafts grow to the viewport cap, keep the caret visible and collapse after sending', async ({ browser }) => {
   const child = spawn(process.execPath, ['tests/console-stage.ts'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: { ...process.env, TYCHO_WAVE2_STAGE: '1' },
@@ -93,6 +91,5 @@ test('chat and follow-up drafts grow to the viewport cap, keep the caret visible
   } finally {
     child.stdin.end();
     if (child.exitCode === null) await once(child, 'exit');
-    await browser.close();
   }
 });

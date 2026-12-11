@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { consoleApp } from '../../tests/console-helpers.ts';
 import { fixture, USER, NODES_TUNED } from '../../tests/helpers.ts';
+import { createConfigProposals } from '../../service/config-proposals.ts';
 import { createActionCards } from '../../service/action-cards.ts';
 import { createCardHandlers } from '../../service/config-actions/cards.ts';
 import { createNodes } from '../../service/nodes.ts';
@@ -56,8 +57,11 @@ const cards = createActionCards({ledger,onChanged:()=>app?.stream.publish('chang
   ledger,settings,...providers,nodes,auth:()=>app.auth,accounts:()=>app.accounts,inbounds:()=>app.inbounds,
   wecomSecret:{set:(value,ctx)=>replaceSecret(wecomSecretFile(f.dir),value,()=>ledger.noteAction('wecom.secret_set',ctx))},
 })});
+let proposalClock;
+const proposals = createConfigProposals({ledger, settings, connected:nodes.connected, logins:{list:()=>[],get:()=>undefined},
+  now:()=>proposalClock ?? Date.now(), onChanged:()=>app?.stream.publish('changed',{})});
 try {
-  app = await consoleApp(t,{f,consoleDir:resolve('console/dist'),dataDir:f.dir,actionCards:cards,nodes,...providers});
+  app = await consoleApp(t,{f,consoleDir:resolve('console/dist'),dataDir:f.dir,actionCards:cards,configProposals:proposals,nodes,...providers});
   const {account} = app.accounts.put({executor:'codex',name:'构建账号',credential:'sk-fixture-key-for-rotation'},USER);
   const targets = {account_credential_rotate:{account_id:account.id},security_setting_change:{key:'config.agentAutoApply'}, machine_isolation_trust:{machine_id:machineId},
     machine_executor_sign_in:{machine_id:machineId,executor:'codex'}, inbound_key_rotate:{source_id:source.id},
@@ -66,7 +70,40 @@ try {
   const output = value=>console.log(JSON.stringify(value));
   output({url:app.url,login:await app.newLink(),projectId,code});
   for await (const line of createInterface({input:process.stdin})) {
-    const {seed,finish,history} = JSON.parse(line);
+    const {seed,finish,history,chatHistory,pendingProposal,finishChat} = JSON.parse(line);
+    if (finishChat) {
+      for (let turn = ledger.takeNextTurn(projectId,segmentId); turn; turn = ledger.takeNextTurn(projectId,segmentId)) {
+        ledger.finishMessage(turn.message.id,'processed');
+      }
+      output({ok:true});continue;
+    }
+    if (chatHistory) {
+      proposalClock = Date.now() - 4 * 86400000;
+      const submit = change => proposals.propose({projectId,actor:'router',change,reason:'复核上周值班时的调度配置。'}).proposal;
+      const global = submit({kind:'global_setting',key:'run.timeoutMs',value:2400000});
+      proposals.approve(global.id, USER);
+      const scoped = submit({kind:'project_machines',project_id:projectId,action:'add',machine_id:machineId});
+      proposals.reject(scoped.id,USER);
+      proposalClock = undefined;
+      const turns = [
+        ['夜间构建完成了吗？','两轮回归均已完成，构建记录已归档。'],
+        ['昨晚调整的配置在哪里可以再看？','打开收件箱的历史记录，或在调度槽位展开已处理提案。'],
+        ['今天交接前需要核对哪些配置？','先看夜间构建的运行时限，再核对通知来源。上周的调整可以在收件箱历史查到。'],
+        ['现在还有待我处理的事项吗？','今天的交接清单已核对完毕。'],
+      ];
+      for (const [question,answer] of turns) {
+        ledger.receiveMessage({projectId,channel:'console',actor:'console',externalId:randomUUID(),text:question});
+        const turn = ledger.takeNextTurn(projectId).message.id;
+        ledger.writeOutbound({channel:'console',replyTo:turn,final:true,text:answer});
+        ledger.finishMessage(turn,'processed');
+      }
+      output({title:global.summary,id:global.id});continue;
+    }
+    if (pendingProposal) {
+      const {proposal} = proposals.propose({projectId,segmentId,actor:'router',reason:'为夜班构建保留充足的运行时间。',
+        change:{kind:'global_setting',key:'run.timeoutMs',value:3000000}});
+      output({title:proposal.summary,id:proposal.id});continue;
+    }
     if (finish) {finished.add(finish);output({ok:true});continue;}
     if (history) {
       for (let i=1;i<=34;i++) {

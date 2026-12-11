@@ -12,6 +12,7 @@ export async function completeDemoSnapshots(seedMap: Record<string, unknown>, ap
   await snapshot('/api/tasks/ended?limit=50');
   for (const project of projects) {
     await snapshot(`/api/config-proposals?project_id=${project}`);
+    await snapshot(`/api/action-cards?project_id=${project}`);
     const prefix = `/api/projects/${project}`;
     const { leads } = seedMap[`${prefix}/leads`] as { leads: { id: string }[] };
     for (const lead of [null, 'root', ...leads.map(({ id }) => id)]) {
