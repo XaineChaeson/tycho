@@ -423,5 +423,9 @@ test('each Worker adapter applies a per-run model and effort in its native tier 
     assert.equal(effective.effort, 'high', executor);
     if (form.fields.includes('provider')) assert.equal(effective.provider, 'local');
     assert.equal(form.parse(login.tiers.standard.text)!.model, 'original');
+    const refreshed = routedLogin(login, { account: executor, model: 'original' }, 'standard', ADAPTERS,
+      () => [{ id: 'original', efforts: ['high'] }]);
+    assert.ok(refreshed, executor);
+    assert.equal(form.parse(refreshed.tiers.standard!.text)!.effort, '', executor);
   }
 });

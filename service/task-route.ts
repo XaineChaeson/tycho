@@ -74,7 +74,8 @@ export function routedLogin(login: Login, entry: TaskRouteEntry, tier: string | 
   const model = entry.model ?? before.model;
   const selected = catalog(login, tier).find(item => item.id === model);
   if (!selected || (entry.effort !== undefined && !selected.efforts?.includes(entry.effort))) return undefined;
-  const effort = entry.effort ?? (before.model === model ? before.effort : '');
+  const inheritedEffort = before.model === model && selected.efforts?.includes(before.effort) ? before.effort : '';
+  const effort = entry.effort ?? inheritedEffort;
   const provider = login.provider && adapter.provider ? adapter.provider.route(login.provider) : selected.provider ?? before.provider;
   const value = { ...held.value, text: form.render({ ...before, provider, model, effort }, held.value.text) };
   if (adapter.checkTier?.(value) || (login.provider && adapter.provider?.tierProblem(login.provider, value))) return undefined;
