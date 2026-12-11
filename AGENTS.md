@@ -24,7 +24,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 项目、分管与工具的有效负责人共读 `service/router-binding.ts` 与 `resolveRouterTarget`。显式机器登录限原机；继承替换记双方和原因。额度接续须有零副作用证据，每条原输入最多一次。收件箱、问题、任务事实、消息变更和配置提案按 `shared/history-page.ts` 统一默认上限、最大值与游标。项目默认配色由 `shared/agent-identity.ts` 按名字推导。
+- 总控、分管与工具共读 `service/router-binding.ts` 与 `resolveRouterTarget`。跟随订阅逐轮核实身份、线路、成员授权与机器能力。显式机器登录限原机；继承替换记双方及原因。额度接续须有零副作用证据，每条原输入最多一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色由 `shared/agent-identity.ts` 按名字推导。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - 控制台用 React、TypeScript、Vite、shadcn/ui 与 TanStack Query，离线分发构建产物。分离列表扫描和详情阅读，按生命周期决定可见集合。宽屏正文靠左，表格与代码块可使用整栏。石板灰表面、靛蓝交互色与状态色统一归 tokens.css，共用纯函数归 shared。[控制台设计](docs/design/console.md) · [交付约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -37,7 +37,7 @@
 - **主线只有一条：合 PR。** tycho 不把代码并进主机上的检出（`service/merge.ts`、`/api/tasks/:id/merge`、`/api/tasks/:id/integrate` 都已删）：仓库来源的活由执行器推分支、开 PR，进主线就是把那个 PR 合进去；工作目录来源的改动本来就在原地。PR 网址的形状和“恰好一项”只在 `shared/pull-request.ts` 判定，结算也读它；合入入口、任务页和服务都不再扫 `releases/` 下的 bundle，登记过的历史 bundle 只作为文件保留、可读，不产生新的。
 
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
-- **派发只用两个算力档。** `light`（轻量档）与 `standard`（标准档）在 `shared/tiers.ts` 中定义，任务默认使用标准档。各档模型和推理强度在「设置 → 执行器默认档位」集中配置。账本读登录时按单档覆盖、Host 默认、适配器默认的顺序解析三类登录。轻量档仍缺时，`resolveTier` 取同一登录的标准档内容。旧覆盖原样保留，可按档恢复继承。派发将有效值写入 Run 快照。
+- 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。模型与强度在「设置 → 执行器默认档位」配置。三类登录逐档按登录覆盖、Host 默认、适配器默认解析；缺轻量档由 `resolveTier` 取该登录标准档。保留旧覆盖，可逐档恢复继承。Run 冻结有效值。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
 - **一个放置模型，不分双模式。** 项目总控与分管共用账本 v70 的对称四列（`placement_mode`/`placement_machines_json`/`offline_policy`/`local_access`），词表、默认值、校验与取值只在一处：`service/agent-placement.ts`。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；候选机器全离线按 `offline_policy` 排队或切回主机。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
@@ -77,7 +77,7 @@
 
 - 产物名由 `service/releases.ts` 的跨平台规则校验，允许合法 Unicode，拒绝控制字符及不可见的格式字符，单个文件名最多 255 个 UTF-8 字节。任务页从轮次当前登记下载文件并核对摘要，取回失败在交付产物区展示。任务上线结果以安装器写回的轮次和尝试编号为依据，宿主机升级记录在设置页查看。
 
-- 额度页只合并已确认属于同一订阅和线路的登录。组内优先由可读的主机托管账号刷新并报告状态，机器读取错误带节点名。机器汇报的官网钱包与网关读数按当前线路取用，无法归属的读数不参与派发。登录凭据和派发状态仍按各自的登录记账。额度读取的 401 绑定发出请求的凭据引用，429 按响应是否带有效窗口呈现。Gemini 后台使用只读模型与额度查询；只有明确鉴权错误才触发登录提示与额度退避。详见 [usage.md](docs/design/usage.md)。
+- 额度页按核实的订阅与线路合并，优先由可读的主机托管账号刷新并报告状态，机器读取错误带节点名。钱包和网关读数按线路取用，归属不明不参与派发。凭据与派发状态按登录记账。401 绑定请求凭据引用，429 区分有无有效窗口。Gemini 后台只读模型与额度，明确鉴权错误才提示登录并退避。[额度设计](docs/design/usage.md)
 
 - 测试写在实现之前，每个测试文件开头先写它防的失败方式。修 bug 先写复现它的失败测试。
 - 测试默认目录只有 `service/home-paths.ts` 一个出口，依据首次捕获的当前进程测试身份防护，不信任调用者可裁剪的 env。所有根测试入口先导入 `tests/guard.ts`，它在测试运行时的子进程创建出口保留身份，`env: {}` 也不能丢失；生产不替换进程 API。安装脚本是尚无 Node 时的 bootstrap，不能调用 TS 出口，必须在计算默认程序目录之前识别相同测试身份并拒绝。

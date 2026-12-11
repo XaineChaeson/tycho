@@ -1,3 +1,4 @@
+import { codexRouterCommand, geminiRouterCommand } from './router-commands.ts';
 import type {OutputCapacity} from '../shared/node-output.ts';
 import type { SseChangedPayload } from '../shared/contracts/sse.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -28,7 +29,8 @@ import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment, parseClockMinute } from './pushes.ts';
 import { artifactsDroppedText } from '../shared/labels.ts';
 import { routerTierProblem } from './router-quota-target.ts';
-import { routerTargetReader } from './router-target-reader.ts';
+import { routerSubscriptions, isSubscription } from './router-subscriptions.ts';
+import { usableMember, routerTargetReader, routerScopeChoice } from './router-target-reader.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
@@ -104,7 +106,6 @@ import { accountMachineCatalog, localRouteCatalog, machineReporter } from './tas
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
-import { resolveRouterBinding } from './router-binding.ts';
 import { turnFirsts } from './messages.ts';
 import { PROJECT_MESSAGE_CHANNEL } from '../shared/triggers.ts';
 import { isTierId, resolveTier, tierOnlyText } from '../shared/tiers.ts';
@@ -1087,28 +1088,30 @@ export async function startService(options: ServiceOptions) {
     // an internal id never reaches a page, a reason or a check.
     const shownAccount = (id: string): string => logins.get(id)?.name ?? ledger.deletedAccountName(id) ?? '（已删除的账号）';
     const readTarget = routerTargetReader(ledger, logins, nodes);
-    const scopeChoice = (projectId?: string, leadId?: string | null) => resolveRouterBinding({
-      project: projectId ? ledger.getProject(projectId) : undefined, lead: leadId ? ledger.findLead(leadId) : undefined,
-      globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
-    });
-    const scopeQuota = (id: string, leadId: string | null) => {
-      const target = readTarget(id, leadId, scopeChoice(id, leadId));
-      return 'quotaBlocked' in target ? target : undefined;
+    const scopeChoice = (projectId?: string, leadId?: string | null) => routerScopeChoice(ledger, projectId, leadId);
+    const scopeQuota = (id: string, leadId: string | null, choice = scopeChoice(id, leadId)) => {
+      const target = readTarget(id, leadId, choice);
+      return 'quotaBlocked' in target || isSubscription(choice.account) ? target : undefined;
     };
     function binding(projectId?: string, leadId?: string | null): Binding {
       const none: Binding = { account: '', executor: 'claude', tier: null, token: '', credentialRef: null, problem: null };
       // The one place the lead/project/global chain is written: service/router-binding.ts. The
       // tier comes from the same level as the account, never from another one.
       const choice = scopeChoice(projectId, leadId);
-      const quota = projectId && scopeQuota(projectId, leadId ?? null);
-      const account = quota && quota.mode === 'host' && !quota.problem ? quota.account_id ?? choice.account : choice.account;
+      const quota = projectId && scopeQuota(projectId, leadId ?? null, choice);
+      if (quota && isSubscription(choice.account) && quota.problem) return { ...none, account: choice.account, problem: quota.problem };
+      const defaultGroup = !projectId && isSubscription(choice.account) ? routerSubscriptions(ledger, undefined, choice.tier).get(choice.account) : undefined;
+      const globalMember = defaultGroup && usableMember(ledger, logins, nodes, null, defaultGroup, choice.tier, ledger.hostMachine(), false);
+      const account = quota && !quota.problem && (quota.mode === 'host' || isSubscription(choice.account)) ? quota.account_id ?? choice.account : globalMember?.id ?? choice.account;
       const tier = choice.tier;
       if (account === '') return none;
       const held = logins.get(account);
+      if (!held && isSubscription(account)) return { ...none, account, problem: '主机上没有这个订阅的可用登录' };
       if (!held) return { ...none, account, problem: ledger.accountFolded(account) ? foldedRouterText(account) : `负责人绑定的账号 ${shownAccount(account)} 已经删了` };
       if (!adapters[held.executor]?.canRoute) {
         return { ...none, account, problem: `账号 ${held.name} 的执行器 ${held.executor} 不支持负责人` };
       }
+      if (quota && isSubscription(choice.account) && quota.mode === 'machine') return { ...none, account, executor: held.executor, tier: resolveTier(tier, held)?.value ?? null, problem: '负责人在所选机器上运行' };
       if (held.machine && held.machine !== ledger.hostMachine()) return { ...none, account, problem: `账号 ${held.name} 是其他机器上的登录，负责人只能使用主机上的登录` };
       // A light router can use the account’s standard content.
       const named = (tier === '' ? undefined : resolveTier(tier, held)?.value) ?? null;
@@ -1213,20 +1216,6 @@ export async function startService(options: ServiceOptions) {
     // What a Router process is started with, from the settings and the account as they are
     // now; or why it cannot be started, which stops the Router and leaves the service
     // running.
-    function codexRouterCommand() {
-      if (!existsSync(join(import.meta.dirname, 'router-codex.ts'))) throw new RouterUnavailable('Codex 负责人传输尚未安装');
-      const found = launchOf(['codex'], process.env);
-      if (found.verbatim) throw new RouterUnavailable('Codex 命令包装器不能直接启动；请安装标准 npm 包或可执行文件');
-      return found;
-    }
-
-    function geminiRouterCommand() {
-      if (!existsSync(join(import.meta.dirname, 'router-gemini.ts'))) throw new RouterUnavailable('Gemini 负责人传输尚未安装');
-      const found = launchOf(['agy'], process.env, process.platform, { places: geminiAdapter.installs });
-      if (found.verbatim) throw new RouterUnavailable('Gemini 命令包装器不能直接启动；请安装标准 agy 可执行文件');
-      return found;
-    }
-
     async function routerLaunch(projectId?: string, leadId?: string | null): Promise<RouterLaunch> {
       const selected = binding(projectId, leadId);
       const { account, executor, tier, token, credentialRef, problem } = selected;
@@ -1353,7 +1342,7 @@ export async function startService(options: ServiceOptions) {
     }
 
     const remoteLeadTurns = createRemoteLeadTurns({
-      ledger,
+      ledger, logins,
       nodes,
       leadTurnAuth,
       toolNamesFor: (projectId, leadId) => tools.namesFor({ projectId, leadId }),

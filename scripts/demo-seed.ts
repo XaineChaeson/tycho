@@ -694,7 +694,8 @@ status: draft
             ];
       await service.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'demo',
         node_id: machine.nodeId!, tycho_version: RELEASE_VERSION, auto_update: true },
-        executors: { at: new Date().toISOString(), executors: execs },
+        executors: { at: new Date().toISOString(), executors: execs.map(status => status.executor === 'codex' && status.logged_in
+          ? { ...status, identity: { quotaOwner: 'v1:' + 'a'.repeat(64), accountLabel: 'demo@e***.test' } } : status) },
         skills: {
           digest: 'demo-skills', synced: [demoSkills[0]!.slug],
           native: {

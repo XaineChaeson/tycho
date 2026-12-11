@@ -73,7 +73,7 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
   const routers = projectRouterAccounts(agent, shown).map(c => {
     const machine = machines.find(m => c.machine_refs.includes(m.id));
     const label = humanizeDisplayPath(c.name);
-    const name = machine ? machineDisplayLabel(machine) + ' · ' + label : label;
+    const name = c.subscription ? t('v1.agentSettings.followSubscription', {name:label}) : machine ? machineDisplayLabel(machine) + ' · ' + label : label;
     return { id: c.id, name: c.reason ? name + ' · ' + t(c.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : name,
       disabled: !!c.reason };
   });

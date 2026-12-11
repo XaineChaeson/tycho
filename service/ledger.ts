@@ -101,8 +101,7 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
-import { routerCandidate } from './router-placement.ts';
-import { projectRouterWriter } from './router-accounts.ts';
+import { validateRouterSelection, projectRouterWriter } from './router-accounts.ts';
 import { queuedTaskDecisions } from './queued-task-decisions.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
 export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput };
@@ -1479,12 +1478,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     policy,
   });
   const leads = createLeads(db, write, {
-    validateRouter(id, mode, refs) {
-      const login = currentLogin(id);
-      if (!login) throw new InputError('负责人账号已不存在');
-      const { reason } = routerCandidate(login, mode, refs, api.hostMachine(), login.machine ? api.getMachine(login.machine)?.uid : null);
-      if (reason) throw new InputError(reason);
-    },
+    validateRouter: (projectId, id, mode, refs) => validateRouterSelection(api, currentLogin, projectId, id, mode, refs),
     tuned,
     closeScopeContext: (projectId, leadId, reason, ctx) => messages.closeScopeContext(projectId, leadId, reason, ctx),
   });

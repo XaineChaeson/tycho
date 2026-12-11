@@ -44,7 +44,9 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
   const advancedSettings = sortSettingsByPriority(settings.filter(isAdvancedSetting));
   const forceOpenAdvanced = term !== '' || changedOnly || Boolean(marked && advancedSettings.some((s) => s.key === marked));
   const showAdvanced = forceOpenAdvanced || advancedOpen;
+  const subscriptions = (accounts?.router_subscriptions ?? []).map(row => ({ ...row, name:t('v1.agentSettings.followSubscription', { name:row.name }) }));
   const routeLogins = new Set([
+    ...subscriptions.map(row => row.id),
     ...(accounts?.accounts ?? []).filter(account => account.can_route).map(account => account.id),
     ...(accounts?.machines ?? []).filter(machine => machine.id === accounts?.host_machine).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
   ].filter(id => id !== null));
@@ -62,7 +64,7 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
     {standardSettings.length > 0 && (
       <div data-slot="v1-system-standard-settings">
         <SettingList settings={standardSettings} groupOf={groupOf} showKey={showKey}
-          logins={allLogins} routeLogins={routeLogins} tierForms={accounts?.tier_forms} />
+          logins={allLogins} routeLogins={routeLogins} subscriptions={subscriptions} tierForms={accounts?.tier_forms} />
       </div>
     )}
     {advancedSettings.length > 0 && (
@@ -83,7 +85,7 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
         </summary>
         <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
           <SettingList settings={advancedSettings} groupOf={groupOf} showKey={showKey}
-            logins={allLogins} routeLogins={routeLogins} tierForms={accounts?.tier_forms} />
+            logins={allLogins} routeLogins={routeLogins} subscriptions={subscriptions} tierForms={accounts?.tier_forms} />
         </div>
       </details>
     )}

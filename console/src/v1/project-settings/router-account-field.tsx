@@ -19,7 +19,7 @@ export function RouterAccountField({id, label, inherited, value, savedName, opti
       className="min-h-[var(--hit)] w-full min-w-0 rounded-[var(--radius-v1-sm)] border border-[var(--border-input)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)]">
       <option value="">{inherited}</option>
       {stale && value && <option value={value} disabled>{t('v1.agentSettings.staleAccount', {
-        name:humanizeDisplayPath(savedName || selected?.name || value),
+        name:humanizeDisplayPath(savedName || selected?.name || (value.startsWith('subscription:') ? t('v1.agentSettings.savedSubscription') : value)),
       })}</option>}
       {options.filter(option => !stale || option.id !== value).map(option =>
         <option key={option.id} value={option.id} disabled={option.disabled}>{option.name}</option>)}

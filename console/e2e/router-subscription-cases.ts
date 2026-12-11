@@ -1,0 +1,71 @@
+// The subscription must survive a normal UI save and reload, including the next two chat turns.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { test, expect } from '@playwright/test';
+
+test('a saved subscription reaches the authorized node on a new and a resumed conversation', async ({page}) => {
+  const child = spawn(process.execPath, ['console/e2e/subscription-stage.mjs'], {
+    cwd:fileURLToPath(new URL('../..', import.meta.url)), stdio:['pipe','pipe','inherit'],
+  });
+  const closed = once(child, 'close');
+  const shot = async (name:string) => {
+    if (process.env.TYCHO_SUBSCRIPTION_SHOTS) await page.screenshot({
+      path:join(process.env.TYCHO_SUBSCRIPTION_SHOTS, name + '.png'), animations:'disabled',
+    });
+  };
+  try {
+    let stage: {url:string; login:string; project:string} | undefined;
+    for await (const line of createInterface({input:child.stdout})) {
+      if (line.startsWith('{')) { stage = JSON.parse(line); break; }
+    }
+    if (!stage) throw new Error('订阅验收服务未就绪');
+    const {url, login, project} = stage;
+    await page.goto(url + login);
+    await page.getByRole('button',{name:'进入',exact:true}).click();
+    const settings = url + '/#/agents/' + project + '/settings?section=runtime';
+    const field = page.locator('#v1-agent-router-account');
+    for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await page.goto(settings);
+      await expect(field.locator('option:checked')).toContainText('host-a/gemini');
+      await field.focus();
+      await expect(field.locator('option').filter({hasText:'跟随订阅'})).toHaveCount(1);
+      await shot('settings-' + width);
+      await page.goto(url + '/#/compute?tab=accounts');
+      const members = page.getByRole('button',{name:/7 个成员与机器/}).first();
+      await expect(members).toBeVisible();
+      await shot('accounts-' + width);
+      await members.click();
+      await page.getByText('workstation-b',{exact:true}).last().scrollIntoViewIfNeeded();
+      await shot('members-' + width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(settings);
+    const ref = await field.locator('option').filter({hasText:'跟随订阅'}).getAttribute('value');
+    await field.selectOption(ref!);
+    await page.locator('[data-slot="agent-settings-save-bar"] button').last().click();
+    await expect(page.locator('[data-slot="agent-settings-save-bar"]')).toHaveCount(0);
+    await page.reload();
+    await expect(field).toHaveValue(ref!);
+    await expect(page.locator('[data-slot="v1-agent-effective-runtime"]')).toContainText('workstation-b/gemini');
+    await shot('saved-runtime');
+    for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
+      await page.setViewportSize({width,height});
+      await field.scrollIntoViewIfNeeded();
+      await field.focus();
+      await shot('selected-' + width);
+    }
+    await page.goto(url + '/#/agents/' + project + '/chat');
+    for (const state of ['新会话','续接']) {
+      const input = page.locator('[data-slot="v1-chat-composer"] textarea');
+      await input.fill('请核对本次登录 ' + state);
+      await input.press('Enter');
+      await expect(page.getByText('workstation-b · gemini · fixture-model · high · ' + state,{exact:true}).first()).toBeVisible();
+      await page.reload();
+    }
+  } finally { child.stdin.end(); await closed; }
+});

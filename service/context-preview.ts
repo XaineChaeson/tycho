@@ -9,6 +9,8 @@ import { HttpError } from './http-response.ts';
 import { skillNativeSync } from './project-knowledge.ts';
 import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { routerKnowledgeMaterial, routerMaterial } from './router-material.ts';
+import { routerTargetReader } from './router-target-reader.ts';
+import { isSubscription } from './router-subscriptions.ts';
 import { resolveRouterBinding } from './router-binding.ts';
 import { routerPromptForLocale } from './router-prompt.ts';
 import { wikiLimits } from './service-settings.ts';
@@ -25,7 +27,7 @@ const labels = {
 type Kind = keyof typeof labels;
 type Item = Record<string, unknown>;
 type Piece = { kind: Kind; text: string };
-type PreviewOptions = Pick<HttpOptions, 'ledger' | 'settings' | 'remoteLeadTurns' | 'nodes' | 'tools' | 'session' | 'loginToken' | 'shutdownToken'>;
+type PreviewOptions = Pick<HttpOptions, 'ledger' | 'logins' | 'settings' | 'remoteLeadTurns' | 'nodes' | 'tools' | 'session' | 'loginToken' | 'shutdownToken'>;
 const chars = (text: string) => Array.from(text).length;
 
 export function vaultTreePreview(wiki: HttpOptions['ledger']['wiki'], id: string) {
@@ -70,8 +72,10 @@ export async function contextPreview(options: PreviewOptions, projectId: string,
   if (requestedMachine !== null && !machine) throw new HttpError(404, '项目未授权这台机器');
   const statuses = machine ? nodes.reportedExecutors(machine.id)?.executors : undefined;
   // Which login a Router of this scope would run as, through the one chain (service/router-binding.ts).
-  const { account: login } = resolveRouterBinding({ lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier') });
-  const routerExecutor = role === 'worker' ? null : login ? ledger.getAccount(login)?.executor ?? ledger.getMachineLoginById(login)?.executor : 'claude';
+  const choice = resolveRouterBinding({ lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier') });
+  const login = choice.account;
+  const subscription = role !== 'worker' && isSubscription(login) ? routerTargetReader(ledger, options.logins, nodes)(projectId, leadId, choice) : undefined;
+  const routerExecutor = role === 'worker' ? null : subscription ? subscription.problem ? null : subscription.executor : login ? ledger.getAccount(login)?.executor ?? ledger.getMachineLoginById(login)?.executor : 'claude';
   if (role !== 'worker' && requestedExecutor && !ADAPTERS[requestedExecutor]!.canRoute) throw new HttpError(400, '这个执行器不能担任负责人');
   if (requestedExecutor && machine?.scope?.executors && !machine.scope.executors.includes(requestedExecutor)) throw new HttpError(400, '机器授权不含这个执行器');
   // Selecting a remote lead login at launch can resolve credentials. The inspector only reports

@@ -1,4 +1,4 @@
-import { projectRouterCandidates, validateProjectRouter } from './router-accounts.ts';
+import { projectRouterCandidates, validateProjectRouter, parseRouterForm, subscriptionChoices, routerAccountName } from './router-accounts.ts';
 import { formatApprovalCard } from './inbox-review.ts';
 import type { Stream } from './http-stream.ts';
 export { createStream } from './http-stream.ts';
@@ -2412,6 +2412,7 @@ export function createHttp(options: HttpOptions) {
     accounts,
     pool_logins: poolViews,
     logical_accounts: logicalAccounts,
+    router_subscriptions: subscriptionChoices(ledger),
     login_aliases: loginAliases,
     login_telemetry: loginTelemetry,
     login_groups: loginGroups.filter(group => group.length > 1),
@@ -2524,7 +2525,7 @@ export function createHttp(options: HttpOptions) {
       grants: grantsOf(grants_json),
       router: {
         account: router_account,
-        account_name: router_account ? (options.logins.get(router_account)?.name ?? null) : null,
+        account_name: routerAccountName(ledger, options.logins, router_account, id),
         tier: router_tier,
       },
       // Where this project's Router runs and what it may do there (v70), read through the one
@@ -3320,16 +3321,7 @@ export function createHttp(options: HttpOptions) {
     // The project Router's own placement (v70): the same four fields a lead carries, converted by
     // the form adapter (service/placement-form.ts) and validated by the ledger's one normalizer.
     const placement = projectPlacementPatch(body);
-    let router: { account: string | null; tier: string | null } | undefined;
-    if (body.router !== undefined) {
-      const raw = body.router;
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new InputError('负责人设置无效');
-      const { account, tier } = raw as Record<string, unknown>;
-      if (account !== null && (typeof account !== 'string' || account === '')) throw new InputError('请选择负责人账号');
-      if (tier !== null && (typeof tier !== 'string' || !isTierId(tier))) throw new InputError('请选择有效的负责人档位');
-      if (account && tier && !resolveTier(tier, options.logins.get(account) ?? { tiers: {} })) throw new InputError('这个登录没有所选档位');
-      router = { account, tier };
-    }
+    const router = parseRouterForm(body.router, options.logins);
     let dispatchOrder: ProjectDispatchOrder | null | undefined;
     if (Object.hasOwn(body, 'dispatch_order') && body.dispatch_order !== undefined) {
       const raw = body.dispatch_order;

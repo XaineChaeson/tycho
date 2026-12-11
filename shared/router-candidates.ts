@@ -5,6 +5,7 @@ export interface RouterCandidate {
   id: string;
   name: string;
   executor: string;
+  subscription?: boolean;
   can_route: boolean;
   machine_refs: string[];
   host_allowed: boolean;

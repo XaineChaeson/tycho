@@ -8,12 +8,13 @@ import { cn } from '@/lib/utils';
 import { humanizeDisplayPath, V1Badge } from '../primitives';
 import { resolveSettingDraft, SettingEditor, type SettingDraft } from './setting-editor';
 
-export function SettingList({ settings, groupOf, showKey, logins = [], routeLogins, tierForms }: {
+export function SettingList({ settings, groupOf, showKey, logins = [], routeLogins, subscriptions = [], tierForms }: {
   settings: Setting[];
   groupOf: (setting: Setting) => string;
   showKey?: boolean;
   logins?: LoginChoice[];
   routeLogins?: Set<string>;
+  subscriptions?: LoginChoice[];
   tierForms?: AccountsAndMachines['tier_forms'];
 }) {
   const { t } = useI18n();
@@ -50,9 +51,10 @@ export function SettingList({ settings, groupOf, showKey, logins = [], routeLogi
         const draft = drafts[s.key] ?? null;
         const resolved = resolveSettingDraft(s, draft);
         const dirty = resolved.dirty;
+        const choices = s.key === 'router.account' ? [...subscriptions, ...logins] : logins;
         const shownValue = dirty
-          ? (resolved.numberMissing ? String(resolved.field) : settingShown(s, resolved.value, logins))
-          : settingShown(s, s.value, logins);
+          ? (resolved.numberMissing ? String(resolved.field) : settingShown(s, resolved.value, choices))
+          : settingShown(s, s.value, choices);
         const Icon = open ? ChevronDown : ChevronRight;
         return <div
           key={s.key}
@@ -84,7 +86,7 @@ export function SettingList({ settings, groupOf, showKey, logins = [], routeLogi
             )}>{humanizeDisplayPath(shownValue)}</span>
             <Icon aria-hidden="true" className="col-start-2 row-span-2 row-start-1 size-4 text-muted-foreground sm:col-start-3 sm:row-span-1" />
           </button>
-          {open && <SettingEditor setting={s} inline logins={s.key === 'router.account' && routeLogins ? logins.filter(l => routeLogins.has(l.id)) : logins}
+          {open && <SettingEditor setting={s} inline logins={s.key === 'router.account' && routeLogins ? choices.filter(l => routeLogins.has(l.id)) : choices}
             tierForms={tierForms} draft={draft} onDraftChange={change => setDrafts(previous => {
               const current = previous[s.key] ?? null;
               const next = typeof change === 'function' ? change(current) : change;
