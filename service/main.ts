@@ -55,7 +55,7 @@ import { createActionCards } from './action-cards.ts';
 import { combineQuotaReaders, createDshQuotaReader } from './dsh-quota.ts';
 import { isEntry } from './entry.ts';
 import type { DoctorCheck, RouterSetup } from './doctor.ts';
-import { deploymentFacts, doctor } from './doctor.ts';
+import { deploymentFacts, doctor, doctorResources } from './doctor.ts';
 import { InputError } from './errors.ts';
 import { createGateway, gatewayMarker } from './gateway.ts';
 import { loginLinkPath, createHttp, createStream, hydrateMessageEvent } from './http.ts';
@@ -1802,7 +1802,7 @@ export async function startService(options: ServiceOptions) {
         projectsWithoutLogins: ledger.projectsWithoutLogins(),
         listening: { host, port, reverseProxyPort },
         logins: logins.list(),
-        machines: runner.machines(),
+        ...doctorResources(runner.machines(), machines.list(), nodes.connected, dispatcher.waitingLogins()),
         missingLogins: [...new Set(ledger.listActiveRuns().filter(loginMissing).map((run) => run.login_name ?? '已删除的登录'))],
         hostMachine: ledger.hostMachine(),
         wecomSecretSet: wecomSecret.isSet(),

@@ -264,10 +264,10 @@ test('a account is fine with one machine that answers, in doubt when none was tr
   assert.equal(account([fact('h1', false), fact('h2', true)]).level, 'ok');
   const untried = account([fact('h1', null), fact('h2', null)]);
   assert.deepEqual([untried.level, untried.fix?.href], ['warn', '#/accounts']);
-  assert.match(untried.text, /还没有连过/);
+  assert.match(untried.text, /尚无.*探测结果/);
   const down = account([fact('h1', false), fact('h2', false)]);
   assert.deepEqual([down.level, down.fix?.href], ['fail', '#/accounts']);
-  assert.match(down.text, /2 台机器都连不上/);
+  assert.match(down.text, /2 台机器.*探测失败/);
   assert.equal(account([fact('h1', false), fact('h2', null)]).level, 'fail', '试过的都不通，没试过的不算通');
   assert.equal(account([fact('h1', true, 'other')]).level, 'warn', '别的账号的机器不算它的');
   // An account and a machine's own login, each with what is known of the machines it may use,
@@ -275,8 +275,63 @@ test('a account is fine with one machine that answers, in doubt when none was tr
   // own login on the machine's row of the machines page.
   const several = run({ logins: [{ id: 't1', name: 't1' }, { id: 'h9/codex', name: 'h9/codex', machine: 'h9', executor: 'codex' }], machines: [fact('h1', true), fact('h9', false, 'h9/codex')] });
   assert.deepEqual([several['login:t1']!.level, several['login:h9/codex']!.level, several.logins!.text], ['ok', 'fail', '2 个']);
-  assert.equal(several['login:h9/codex']!.title, '机器 h9 上的 codex 账号 的机器');
+  assert.equal(several['login:h9/codex']!.title, '机器 h9 上的 codex 账号');
   assert.deepEqual([several['login:h9/codex']!.fix?.href, several['login:h9/codex']!.fix?.label], ['#/machines', '去机器页']);
+});
+
+test('an enrolled offline node and six idle pool logins produce eight informational checks after a restart', (t) => {
+  const { run } = setup(t);
+  const host = 'lab-node';
+  const own = ['dsh', 'gemini'].map(executor => ({ id: host + executor, name: executor, machine: host, executor }));
+  const pools = ['research', 'work'].flatMap(poolId => ['codex', 'dsh', 'gemini'].map(executor => ({
+    id: poolId + executor, name: poolId + ' (' + executor + ')', poolId, executor,
+  })));
+  const runtime = {
+    logins: [...own, ...pools],
+    machines: own.map(login => fact(host, null, login.id)),
+    nodes: new Map([[host, { connected: false, seen: true }]]),
+  };
+  const checks = run(runtime);
+  for (const login of runtime.logins) {
+    const check = checks['login:' + login.id]!;
+    assert.deepEqual([check.level, check.fix], ['ok', null]);
+    assert.match(check.text, 'poolId' in login ? /没有成员/ : /曾接入.*离线/);
+  }
+  const waiting = run({ ...runtime, waitingLogins: new Set([pools[0]!.id, own[0]!.id]) });
+  assert.equal(waiting['login:researchcodex']!.level, 'warn');
+  assert.match(waiting['login:researchcodex']!.text, /任务.*等待/);
+  assert.equal(waiting['login:researchcodex']!.fix?.href, '#/compute?tab=pools&pool=research');
+  assert.equal(waiting['login:researchdsh']!.level, 'ok');
+  assert.equal(waiting['login:' + own[0]!.id]!.level, 'warn');
+});
+
+test('a live transport, an old success, and a failed probe are distinct facts', (t) => {
+  const { run } = setup(t);
+  const login = { id: 'm', name: 'local', machine: 'lab', executor: 'codex' };
+  const check = (connected: boolean, seen: boolean, up: boolean | null) => run({
+    logins: [login], machines: [fact('lab', up, login.id)], nodes: new Map([['lab', { connected, seen }]]),
+  })['login:m']!;
+  assert.match(check(false, true, true).text, /曾接入.*离线/);
+  assert.match(check(true, true, null).text, /在线.*尚无.*探测结果/);
+  assert.equal(check(false, false, null).level, 'warn');
+  assert.equal(check(true, true, false).level, 'fail');
+  const mixed = run({ machines: [fact('a', false), fact('b', null)] })['login:t1']!;
+  assert.match(mixed.text, /1 台机器.*探测失败.*1 台.*尚未验证/);
+});
+
+test('an offline node with unfinished runs needs attention even before dispatch tries a continuation', (t) => {
+  const { run } = setup(t);
+  for (const login of [{ id: 'local', name: 'local', machine: 'lab' }, { id: 'pool', name: 'sample (codex)', poolId: 'sample' }]) {
+    const checks = run({
+      logins: [login],
+      machines: [{ ...fact('lab', true, login.id), active_runs: 2 }],
+      nodes: new Map([['lab', { connected: false, seen: true }]]),
+    });
+    const check = checks['login:' + login.id]!;
+    assert.equal(check.level, 'warn');
+    assert.match(check.text, /离线.*2 个未结束的轮次/);
+    assert.ok(check.fix);
+  }
 });
 
 // A login the ledger never held is put right where that kind of login is made.
@@ -407,6 +462,6 @@ test('two logins on the same machine use their own observations', (t) => {
   const checks = run({ logins: [{ id: 't1', name: 't1' }, { id: 'h1/claude', name: 'h1/claude' }], machines: [fact('h1', true, 't1'), fact('h1', false, 'h1/claude')] });
   assert.deepEqual([checks['login:t1']!.level, checks['login:t1']!.text], ['ok', '1/1 台连得上']);
   assert.equal(checks['login:h1/claude']!.level, 'fail');
-  assert.match(checks['login:h1/claude']!.text, /1 台机器都连不上/);
+  assert.match(checks['login:h1/claude']!.text, /1 台机器.*探测失败/);
 });
 
