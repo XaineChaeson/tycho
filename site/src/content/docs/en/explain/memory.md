@@ -11,6 +11,8 @@ A Wiki page records what the project learned. A skill describes a repeatable pro
 
 The host stores Markdown in a Git Wiki. A citation names the vault, page and commit. The lead can read a cited version later even after edits. Project prefixes determine resident context and writing ownership. External inbound turns receive a narrower read scope.
 
+In the Wiki reader and private room, follow a link by its page title. A section link reads “Page title · Section” and opens that heading. An explicit alias keeps the author’s wording. A dashed outline marks a missing page and shows its project name when available.
+
 <span id="step-inspect"></span>
 
 ## Inspect context for one recipient

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import type { ProjectKnowledgeAccess } from '../../shared/collaboration.ts';
 import './wiki-context-cases';
+import './wiki-link-title-cases';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 

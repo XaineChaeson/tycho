@@ -20,11 +20,11 @@ import {
   wikiPathRoom,
 } from '@shared/wiki.ts';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/dialog';
-import { Markdown, type WikiLinkResolver } from '@/components/markdown';
+import { Markdown, WikiLinkPill } from '@/components/markdown';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
-import type { WikiPageDetail, WikiSearchHit, WikiVaultSummary } from '@/lib/types';
+import type { WikiSearchHit, WikiVaultSummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
   humanizeDisplayPath,
@@ -37,6 +37,8 @@ import {
 import { WikiReadingOutline } from './reading-outline';
 import { groupWikiPages, type WikiTreePage } from './wiki-helpers.ts';
 import { PrivatePageEditor } from './private-page-editor';
+import { makeWikiLinkResolver, wikiPageIndex } from './wiki-link-resolver';
+import { useFrozenLinkIndex, wikiPageQuery } from './frozen-link-index';
 import './wiki-layout.css';
 
 const TREE_WIDTH_KEY = 'tycho.v1.wikiTreeWidth';
@@ -73,7 +75,7 @@ export function WikiDocsPane({
   agentNames,
   onSelectPage,
 }: {
-  vault: Pick<WikiVaultSummary, 'id' | 'name'> & {effective_commit?: string | null};
+  vault: Pick<WikiVaultSummary, 'id' | 'name'> & {effective_commit?: string | null; published_commit?: string | null};
   pages: readonly WikiTreePage[];
   selectedPageId: string | null;
   commit: string | null;
@@ -120,14 +122,7 @@ export function WikiDocsPane({
   const activePages = useMemo(() => pages.filter((p) => p.status !== 'deprecated'), [pages]);
   const deprecatedPages = useMemo(() => pages.filter((p) => p.status === 'deprecated'), [pages]);
 
-  const pageById = useMemo(() => {
-    const map = new Map<string, WikiTreePage>();
-    for (const p of pages) {
-      map.set(p.page_id, p);
-      map.set(p.path, p);
-    }
-    return map;
-  }, [pages]);
+  const pageById = useMemo(() => wikiPageIndex(pages), [pages]);
 
   const groups = useMemo(
     () => groupWikiPages(activePages, agentNames, t, agentId),
@@ -152,12 +147,7 @@ export function WikiDocsPane({
   }, [selectedIsDeprecated]);
 
   const pageDetailQuery = useQuery({
-    queryKey: [PAGE, 'v1-wiki-page', vault.id, agentId ?? '', effectivePageId ?? '', commit ?? ''],
-    queryFn: ({ signal }) =>
-      api<WikiPageDetail>(
-        `/api/wiki/vaults/${encodeURIComponent(vault.id)}/page?page_id=${encodeURIComponent(effectivePageId!)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}${agentId ? '&project_id=' + encodeURIComponent(agentId) : ''}`,
-        { signal },
-      ),
+    ...wikiPageQuery(vault.id, effectivePageId ?? '', commit, agentId),
     enabled: Boolean(effectivePageId),
     retry: false,
   });
@@ -171,36 +161,17 @@ export function WikiDocsPane({
   const isOverdue = Boolean(
     detail && detail.status !== 'deprecated' && detail.review_after && detail.review_after < todayIso,
   );
-  const historical = Boolean(commit && !vault.effective_commit?.startsWith(commit));
-  const visibleLinks = detail?.links.filter(id => historical || !agentId || pageById.has(id)) ?? [];
+  const historical = Boolean(commit && !(vault.effective_commit ?? vault.published_commit)?.startsWith(commit));
   const replacementPage = !historical && detail?.superseded_by ? pageById.get(detail.superseded_by) : undefined;
   const replacementId = historical ? detail?.superseded_by : replacementPage?.page_id;
   const citation = detail ? wikiCitation(vault.id, detail.page_id, detail.commit_sha) : '';
 
-  const resolveWikiLink: WikiLinkResolver = useMemo(() => {
-    return ({ target, label }) => {
-      // The index describes HEAD. At a pinned revision the page endpoint resolves its own IDs and paths.
-      const found = historical ? undefined : pageById.get(target) ?? pages.find((p) => p.title === target);
-      if (!found && !historical) {
-        return { label: label || humanizeDisplayPath(target), tone: 'missing' };
-      }
-      const base = agentId
-        ? `/agents/${encodeURIComponent(agentId)}/wiki`
-        : '/wiki';
-      const to = `${base}?vault=${encodeURIComponent(vault.id)}&page=${encodeURIComponent(found?.page_id ?? target)}${commit ? '&commit=' + encodeURIComponent(commit) : ''}`;
-      const rep = found?.superseded_by ? pageById.get(found.superseded_by) : null;
-      return {
-        label: label || found?.title || target,
-        to,
-        tone: found?.status === 'deprecated' ? 'deprecated' : undefined,
-        hint: found?.status === 'deprecated'
-          ? (rep
-            ? t('v1b3.wiki.deprecatedBanner', { target: rep.title })
-            : t('v1b3.wiki.deprecatedNoReplacement'))
-          : undefined,
-      };
-    };
-  }, [pageById, pages, agentId, vault.id, t, commit, historical]);
+  const frozen = useFrozenLinkIndex(detail, vault.id, historical ? commit : null, agentId);
+  const resolveWikiLink = makeWikiLinkResolver({
+    index:historical ? frozen.index : pageById, unverified:frozen.unverified,
+    vault:vault.id, agentId, commit, names:agentNames,
+  });
+  const visibleLinks = detail?.links.filter(target => historical || !agentId || resolveWikiLink({target}).to) ?? [];
 
   const copiedCite = Boolean(copyResult?.copied && copyResult.citation === citation);
   async function handleCopyCite(): Promise<void> {
@@ -495,7 +466,7 @@ export function WikiDocsPane({
                 </div>
 
                 <div className="flex flex-wrap justify-end gap-2">
-                  {agentId && roomId === agentId && <PrivatePageEditor page={detail} agentId={agentId}/>}
+                  {agentId && roomId === agentId && <PrivatePageEditor wikiLink={resolveWikiLink} page={detail} agentId={agentId}/>}
                   <V1Button size="xs" variant="secondary" onClick={() => void handleCopyCite()}>
                   {copiedCite ? <Check className="size-3 text-[var(--state-success)]" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
                   <span>{copiedCite ? t('v1b3.wiki.copiedCite') : t('v1b3.wiki.copyCite')}</span>
@@ -539,19 +510,7 @@ export function WikiDocsPane({
                   <div className="flex flex-col gap-1.5">
                     <V1SectionLabel>{t('v1b3.wiki.backlinks', { count: detail.backlinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
-                      {detail.backlinks.map((refId) => {
-                        const target = historical ? undefined : pageById.get(refId);
-                        return (
-                          <button
-                            key={refId}
-                            type="button"
-                            onClick={() => onSelectPage(target?.page_id ?? refId)}
-                            className="cursor-pointer rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                          >
-                            {target?.title ?? humanizeDisplayPath(refId)}
-                          </button>
-                        );
-                      })}
+                      {detail.backlinks.map(target => <WikiLinkPill key={target} link={{target}} resolve={resolveWikiLink}/>)}
                     </div>
                   </div>
                 ) : null}
@@ -560,26 +519,7 @@ export function WikiDocsPane({
                   <div className="flex flex-col gap-1.5">
                     <V1SectionLabel>{t('v1b3.wiki.outlinks', { count: visibleLinks.length })}</V1SectionLabel>
                     <div className="flex flex-wrap gap-1.5">
-                      {visibleLinks.map((refId) => {
-                        const target = historical ? undefined : pageById.get(refId);
-                        return historical || target ? (
-                          <button
-                            key={refId}
-                            type="button"
-                            onClick={() => onSelectPage(target?.page_id ?? refId)}
-                            className="cursor-pointer rounded-[var(--radius-v1-xs)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-1 text-xs text-[var(--fg-secondary)] transition-[background-color,color] duration-[75ms] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                          >
-                            {target?.title ?? humanizeDisplayPath(refId)}
-                          </button>
-                        ) : (
-                          <span
-                            key={refId}
-                            className="rounded-[var(--radius-v1-xs)] bg-[var(--surface-muted)] px-2 py-1 text-xs text-[var(--fg-tertiary)]"
-                          >
-                            {humanizeDisplayPath(refId)}
-                          </span>
-                        );
-                      })}
+                      {visibleLinks.map(target => <WikiLinkPill key={target} link={{target}} resolve={resolveWikiLink}/>)}
                     </div>
                   </div>
                 ) : null}

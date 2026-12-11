@@ -1,3 +1,4 @@
+import type { ContextWikiPage } from '@shared/collaboration';
 import type { QueryClient } from '@tanstack/react-query';
 import { t } from '@shared/i18n.ts';
 import { withWikiFrontmatter } from '@shared/wiki.ts';
@@ -13,6 +14,7 @@ export type PreferencePage = {
   commit: string;
   pinned: boolean;
   writable: boolean;
+  pages: ContextWikiPage[];
   page: WikiPageDetail | null;
 };
 type PreferenceAccess = { target: PreferencePage; problem?: never; choices?: never }
@@ -21,9 +23,10 @@ type PreferenceAccess = { target: PreferencePage; problem?: never; choices?: nev
 export async function readPreferences(client: QueryClient, projectId: string, vaultId?: string): Promise<PreferenceAccess> {
   const access = await client.fetchQuery({...projectCollaborationQuery(projectId), staleTime: 0});
   const path = 'projects/' + projectId + '/assistant.md';
-  const candidates = (access.wiki_vaults ?? []).map(vault => ({
-    vault, page: [...vault.resident, ...vault.on_demand_pages, ...vault.deprecated_pages].find(page => page.path === path),
-  }));
+  const candidates = (access.wiki_vaults ?? []).map(vault => {
+    const pages = [...vault.resident, ...vault.on_demand_pages, ...vault.deprecated_pages];
+    return {vault, pages, page:pages.find(page => page.path === path)};
+  });
   const existing = candidates.filter(({page}) => page);
   const rooms = candidates.filter(({vault}) => vault.own_room_writable);
   const writable = rooms.filter(({vault}) => !vault.grant.pinned_commit);
@@ -37,7 +40,7 @@ export async function readPreferences(client: QueryClient, projectId: string, va
   const commit = vault.effective_commit;
   if (!commit || vault.page_count === null) return {problem: t('proj.pref.noVersion')};
   const params = new URLSearchParams({page_id: page?.page_id ?? '', project_id: projectId, commit});
-  return {target: { projectId, path, vaultId: vault.id, vaultName: vault.name, commit,
+  return {target: { projectId, path, pages:chosen.pages, vaultId: vault.id, vaultName: vault.name, commit,
     pinned: Boolean(vault.grant.pinned_commit), writable:vault.own_room_writable,
     page: page ? await api<WikiPageDetail>('/api/wiki/vaults/' + encodeURIComponent(vault.id) + '/page?' + params) : null }};
 }
