@@ -1,4 +1,4 @@
-import { ConversationConfigCards } from './conversation-config-cards';
+import { ConversationTranscript } from './conversation-transcript';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
@@ -10,7 +10,7 @@ import { PageScroll } from '@/components/page-scroll';
 import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/selection-quote-popover';
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
 import { messageOf, post } from '@/lib/api';
-import { conversationItems, isConfirmedTurnState } from '@/lib/conversation';
+import { isConfirmedTurnState } from '@/lib/conversation';
 import { useI18n } from '@/lib/i18n';
 import { useLive, useLiveState } from '@/lib/live-context';
 import { isTerminalTaskState } from '@shared/task-semantics.ts';
@@ -221,8 +221,8 @@ function AgentConversation() {
     [messages, agentId, shownSegment, writable, activeLeadId],
   );
 
-  const items = useMemo(
-    () => conversationItems({
+  const conversation = useMemo(
+    () => ({
       messages: rows,
       changes,
       approvals: scopedApprovals,
@@ -233,16 +233,6 @@ function AgentConversation() {
     [rows, changes, scopedApprovals, sending, sendingAttachments, sendingReferences, writable],
   );
 
-  const visibleRows = useMemo(() => {
-    const groups: (typeof items)[] = [];
-    for (const item of items) {
-      const previous = groups.at(-1);
-      if (item.kind === 'note' && item.messageId && messages.get(item.messageId)?.channel === 'internal'
-        && previous?.[0]?.kind === 'note' && previous[0].messageId && messages.get(previous[0].messageId)?.channel === 'internal') previous.push(item);
-      else groups.push([item]);
-    }
-    return groups;
-  }, [items, messages]);
   const processing = ready ? rows.find(row => row.direction === 'in' && row.state === 'processing') : undefined;
   const busy = processing !== undefined;
   const turnId = processing?.turn_message_id || processing?.id;
@@ -263,7 +253,7 @@ function AgentConversation() {
     since: (activeLeadId ? activeLead : rootRuntime)?.busy_since ?? changes.get(turnId)?.steps?.started_at ?? null,
   } : null;
   const canStartNewTopic = Boolean(meta.data) && writable && !archived && !busy && rows.length > 0;
-  const scrollOutput = useMemo(() => ({ items, steps: routerSteps.get(turnId ?? '') }), [items, routerSteps, turnId]);
+  const scrollOutput = useMemo(() => ({ conversation, steps: routerSteps.get(turnId ?? '') }), [conversation, routerSteps, turnId]);
 
   const projectRouter = serviceState?.router.projects?.find(
     (each) => each.project_id === agentId && (each.lead_id ?? null) === activeLeadId,
@@ -581,7 +571,9 @@ function AgentConversation() {
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>
               ) : null}
 
-              {ready ? visibleRows.map(group => {
+              {ready ? <ConversationTranscript key={JSON.stringify([agentId, activeLeadId, shownSegment])}
+                project={agentId} lead={activeLeadId} segment={meta.data?.segments.find(s => s.id === shownSegment)}
+                writable={writable && !archived} conversation={conversation} messages={messages}>{group => {
                 const item = group[0]!;
                 if (group.length > 1) return (
                   <details key={item.key} className="text-xs text-[var(--fg-secondary)]">
@@ -618,14 +610,13 @@ function AgentConversation() {
                       ? <div ref={setInlineActivityNode}><RouterActivity {...activity} /></div> : null}
                   </Fragment>
                 );
-              }) : meta.error ? null : (
+              }}</ConversationTranscript> : meta.error ? null : (
                 <div className="flex flex-col gap-5 py-8" aria-hidden="true">
                   <div className="ml-auto h-10 w-2/5 rounded-xl bg-[var(--surface-muted)]" />
                   <div className="h-20 w-4/5 rounded-xl bg-[var(--surface-subtle)]" />
                 </div>
               )}
-              {ready && <ConversationConfigCards project={agentId} lead={activeLeadId} segment={shownSegment}
-                writable={writable && !archived} firstSegment={meta.data?.segments.find(s => s.id === shownSegment)?.seq === 1}/>}
+
             </div>
           </div>
         </PageScroll>

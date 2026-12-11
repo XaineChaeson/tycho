@@ -21,7 +21,10 @@ import type { ComposerReference } from '@shared/composer-references.ts';
 import type { ProjectMessageMeta, ProjectMessageReplyMeta } from '@shared/triggers.ts';
 import type { Approval, Change, Message, ProjectFileSummary, TaskCapsule, TurnChanges } from './types.ts';
 
+import type { ConversationCard } from './conversation-card-rows';
+
 export type Item =
+  | ConversationCard
   | { key: string; kind: 'date'; text: string }
   | { key: string; kind: 'mine'; text: string; attachments?: readonly ProjectFileSummary[]; expiredAttachmentIds?: readonly string[]; references?: readonly ComposerReference[]; messageId?: string; at?: string }
   | { key: string; kind: 'note'; text: string; messageId?: string; at?: string }
@@ -266,7 +269,8 @@ function withDays(items: Item[], paired: ReadonlySet<string>): Item[] {
   return out;
 }
 
-export function conversationItems({ messages, changes, approvals, sending, sendingAttachments, sendingReferences }: {
+export function conversationItems({ messages, changes, approvals, sending, sendingAttachments, sendingReferences, cards = [] }: {
+  cards?: readonly ConversationCard[];
   messages: Iterable<Message>;
   changes: ReadonlyMap<string, TurnChanges>;
   approvals: readonly Approval[];
@@ -356,9 +360,23 @@ export function conversationItems({ messages, changes, approvals, sending, sendi
     }
     return drawn;
   });
-  if (sending !== null) items.push({ key: 'sending', kind: 'mine', text: sending, ...attachmentsOf(sendingAttachments), ...referencesOf(sendingReferences) });
-  if (items.length === 0) items.push({ key: 'empty', kind: 'empty' });
-  return withDays(items, paired);
+  // Preserve reply/capsule anchoring while inserting receipts before the next later message.
+  const receipts = cards.filter(card => card.at).sort((a, b) =>
+    Date.parse(a.at!) - Date.parse(b.at!) || compareId(a.key, b.key));
+  const transcript: Item[] = [];
+  let next = 0;
+  for (const item of items) {
+    if ('at' in item && item.at) {
+      const time = Date.parse(item.at);
+      while (next < receipts.length && Date.parse(receipts[next]!.at!) < time) transcript.push(receipts[next++]!);
+    }
+    transcript.push(item);
+  }
+  transcript.push(...receipts.slice(next));
+  if (sending !== null) transcript.push({ key: 'sending', kind: 'mine', text: sending, ...attachmentsOf(sendingAttachments), ...referencesOf(sendingReferences) });
+  transcript.push(...cards.filter(card => !card.at));
+  if (transcript.length === 0) transcript.push({ key: 'empty', kind: 'empty' });
+  return withDays(transcript, paired);
 }
 
 export function summaryLine({ delivered, running, waiting }: { delivered: number; running: number; waiting: number }): string {

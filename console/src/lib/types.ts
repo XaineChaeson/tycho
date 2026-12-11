@@ -810,7 +810,7 @@ export interface Setting {
 type WireProposal = import('@shared/config-parity.ts').ConfigProposalRecord;
 export type ConfigProposalRecord = Pick<WireProposal, 'id' | 'created_at' | 'scope' | 'project_id' | 'project_name' |
   'proposer' | 'reason' | 'status' | 'summary' | 'before_text' | 'after_text' | 'decided_at' | 'decided_by' | 'decision_note'> &
-  Partial<Pick<WireProposal, 'risk_level' | 'diff' | 'rollback_mode' | 'segment_id' | 'lead_id' | 'message_id'>>;
+  Partial<Pick<WireProposal, 'risk_level' | 'diff' | 'rollback_mode' | 'reverted_at' | 'segment_id' | 'lead_id' | 'message_id'>>;
 
 export interface ConfigProposalsPage {
   proposals: ConfigProposalRecord[];

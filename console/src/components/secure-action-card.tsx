@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ACTION_CARD_TICKET_HEADER, type ActionCardRecord } from '@shared/config-parity.ts';
+import { useI18n } from '@/lib/i18n';
 import { api } from '@/lib/api';
 import { PAGE } from '@/lib/queries';
 import { humanizeDisplayPath, V1Button } from '@/v1/primitives';
@@ -20,16 +21,19 @@ export function useOneTimeSecret() {
   return [secret, setSecret] as const;
 }
 
-export function OneTimeSecretReveal({secret}: {secret: string}) {
+export function OneTimeSecretReveal({secret, onClose}: {secret: string; onClose?: () => void}) {
+  const {t} = useI18n();
   const copy = useActionCardCopy();
   const [result, setResult] = useState<'copied'|'copyFailed'|null>(null);
   return <section className="mt-2 grid min-w-0 gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
     <strong>{copy('secretTitle')}</strong><p>{copy('secretWarning')}</p>
     <code className="select-all wrap-anywhere">{secret}</code>
-    <V1Button onClick={async () => {
+    <div className="flex flex-wrap gap-2"><V1Button onClick={async () => {
       try { await navigator.clipboard.writeText(secret); setResult('copied'); }
       catch { setResult('copyFailed'); }
     }}>{copy('copySecret')}</V1Button>
+    {onClose && <V1Button onClick={onClose}>{t('common.close')}</V1Button>}
+    </div>
     {result && <p role="status">{copy(result)}</p>}
   </section>;
 }
@@ -37,8 +41,8 @@ export function OneTimeSecretReveal({secret}: {secret: string}) {
 type Verb = 'begin' | 'submit' | 'complete' | 'cancel';
 type CardResponse = {card: ActionCardRecord; ticket?: string; ticket_expires_at?: string; one_time_secret?: string};
 
-export function SecureActionCard({card, readOnly = false, variant = 'card', onReveal}: {
-  card: ActionCardRecord; variant?: 'card' | 'inspector'; readOnly?: boolean; onReveal?: (secret: string) => void;
+export function SecureActionCard({card, readOnly = false, variant = 'card', onReveal, reveal}: {
+  card: ActionCardRecord; variant?: 'card' | 'inspector'; readOnly?: boolean; onReveal?: (secret: string, card: ActionCardRecord) => void; reveal?: ReactNode;
 }) {
   const copy = useActionCardCopy();
   const client = useQueryClient();
@@ -70,7 +74,10 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
         body:JSON.stringify(payload),
       });
       setTicket(response.ticket && response.ticket_expires_at ? {value:response.ticket, expires:response.ticket_expires_at} : null);
-      if (response.one_time_secret) (onReveal ?? setSecret)(response.one_time_secret);
+      if (response.one_time_secret) {
+        if (onReveal) onReveal(response.one_time_secret, response.card);
+        else setSecret(response.one_time_secret);
+      }
       client.setQueriesData<{cards: ActionCardRecord[]}>({queryKey:[PAGE,'action-cards']}, data =>
         data && {...data, cards:data.cards.map(row => row.id === card.id ? response.card : row)});
     } catch { setError(copy(verb === 'complete' ? 'verifyFailed' : 'actionFailed')); }
@@ -83,10 +90,10 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
   const statusPill = <ActionStatusPill tone={active ? 'waiting' : card.status === 'completed' ? 'success' : 'neutral'}>{copy(card.status)}</ActionStatusPill>;
   const receipt = <Markdown text={humanizeDisplayPath(card.receipt_summary ?? card.reason)}/>;
   if (!active && variant === 'card') return <div data-slot="secure-action-card" data-state={card.status}>
-    <SettledSummaryCard dataSlot="secure-card-receipt" dataState={card.status} title={title} statusPill={statusPill}>
+    <SettledSummaryCard className="chat-receipt" dataSlot="secure-card-receipt" dataState={card.status} title={title} statusPill={statusPill}>
       {receipt}
     </SettledSummaryCard>
-    {secret && <OneTimeSecretReveal secret={secret}/>}
+    {reveal ?? (secret && <OneTimeSecretReveal secret={secret} onClose={() => setSecret('')}/>)}
   </div>;
 
   function actions(primary?: ReactNode) {
@@ -108,6 +115,6 @@ export function SecureActionCard({card, readOnly = false, variant = 'card', onRe
     </fieldset>}
     {active && !readOnly && card.status === 'in_progress' && !ticket && <p>{copy('otherWindow')}</p>}
     {error && <p role="alert" className="action-card-error">{error}</p>}
-    {secret && <OneTimeSecretReveal secret={secret}/>}
+    {reveal ?? (secret && <OneTimeSecretReveal secret={secret} onClose={() => setSecret('')}/>)}
   </ActionCardShell>;
 }
