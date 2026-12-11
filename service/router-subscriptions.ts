@@ -4,23 +4,20 @@ import { createHash } from 'node:crypto';
 import { isRouterExecutor, ADAPTERS } from '../adapters/all.ts';
 import type { Login } from '../runner/snapshot.ts';
 import type { ExecutorIdentity } from '../shared/logins.ts';
-import { normalizeRouteKey } from '../shared/dispatch-slots.ts';
 import { routerCandidateReason, type RouterCandidate } from '../shared/router-candidates.ts';
 import { isTierId, resolveTier } from '../shared/tiers.ts';
 import type { NodeExecutorStatus } from '../shared/node-protocol.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 import type { Ledger } from './ledger.ts';
-import { quotaRouteOf } from './quota-group.ts';
+import { ownerKeysOf, quotaRouteOf } from './quota-group.ts';
 import { routerTierProblem } from './router-quota-target.ts';
 
 export const isSubscription = (id: string) => /^subscription:[a-f0-9]{64}$/.test(id);
 
 function subscriptionId(executor: string, identity: ExecutorIdentity | undefined, route: string | null) {
-  const owner = identity?.quotaOwner?.trim() || null;
-  const org = identity?.organizationId?.trim() || null;
-  if (!owner && !org) return null;
-  const key = JSON.stringify([executor, owner, org, normalizeRouteKey(route)]);
-  return 'subscription:' + createHash('sha256').update(key).digest('hex');
+  const keys = ownerKeysOf(executor, identity, route);
+  if (!keys.length) return null;
+  return 'subscription:' + createHash('sha256').update(JSON.stringify(keys)).digest('hex');
 }
 
 export interface RouterSubscription { id: string; name: string; executor: string; members: Login[] }

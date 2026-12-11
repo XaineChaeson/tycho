@@ -87,3 +87,13 @@ test('a missing managed credential cannot mask a usable peer and disjoint routes
   assert.ok(target().problem);
   assert.equal(target().account_id, null);
 });
+
+test('a gateway fingerprint already binds the endpoint and credential, independent of its local alias', t => {
+  const {ledger, projectId} = fixture(t, {}, false);
+  for (const [id, routeLabel] of [['one','alias-one'], ['two','alias-two']] as const) {
+    ledger.putAccount({id, name:id, executor:'gemini', tiers:{}}, USER, 'fixture-' + id);
+    ledger.noteIdentity(id, {quotaOwner:'gateway-v2:' + 'f'.repeat(64), routeLabel});
+  }
+  const store = {list:() => ledger.listAccounts(), get:(id:string) => ledger.getAccount(id)};
+  assert.equal(projectRouterCandidates(ledger, store, projectId).filter(row => row.subscription).length, 1);
+});
