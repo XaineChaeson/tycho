@@ -32,7 +32,8 @@ export function routerTargetReader(ledger: Ledger, logins: LoginStore, nodes?: N
   return (projectId: string, leadId: string | null, choice: RouterBindingChoice) => {
     const location = readRouterMachine(ledger, nodes, projectId, leadId);
     const login = choice.account ? logins.get(choice.account) : undefined;
-    const facts = { location, leadId, choice, login, hostId: ledger.hostMachine(), hostUid: ledger.hostMachineUid(),
+    const facts = { location, leadId, choice, login,
+      deletedAccountName: choice.account && !login ? ledger.deletedAccountName(choice.account) : null, hostId: ledger.hostMachine(), hostUid: ledger.hostMachineUid(),
       sources: ledger.projectSources(projectId), defaultId: leadId ? ledger.findLead(leadId)?.default_source_id : null };
     if (location.mode !== 'machine') return resolveRouterTarget({ ...facts, exhausted: false });
     const machineId = location.machineId;

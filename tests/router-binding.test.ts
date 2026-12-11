@@ -259,6 +259,9 @@ test('machine placement uses its own directory and only inherited accounts may b
   assert.equal(inherited.account_id, 'local');
   assert.equal(inherited.substituted?.configured, 'Other');
   assert.equal(inherited.substituted?.used, 'Build');
+  const removed = resolveRouterTarget({ ...facts, leadId: 'lead', login: undefined });
+  assert.equal(removed.substituted?.configured, '已删除的账号');
+  assert.equal(resolveRouterTarget({ ...facts, leadId: 'lead', login: undefined, deletedAccountName: 'Old team login' }).substituted?.configured, 'Old team login');
 });
 
 test('project and lead saves enforce the same own-machine scope and reject Worker-only logins', async t => {

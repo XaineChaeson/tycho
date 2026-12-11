@@ -124,6 +124,7 @@ export interface RouterTargetFacts {
   sources: readonly Source[];
   defaultId?: string | null;
   login?: TargetLogin;
+  deletedAccountName?: string | null;
   fallback?: Omit<TargetLogin, 'id'> & { id: string | null };
   exhausted: boolean;
   installationProblem?: string;
@@ -150,7 +151,7 @@ export function resolveRouterTarget(facts: RouterTargetFacts) {
   }
   if (remote && (!choice.account || (problem && !explicit))) {
     if (fallback) {
-      if (choice.account) substituted = { configured: login?.name ?? choice.account, used: fallback.name, why: problem! };
+      if (choice.account && problem) substituted = { configured: login?.name ?? facts.deletedAccountName ?? '已删除的账号', used: fallback.name, why: problem };
       used = fallback;
       problem = null;
     } else problem ??= '托管机器没有可用的负责人执行器';
