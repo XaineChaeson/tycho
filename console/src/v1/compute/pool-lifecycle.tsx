@@ -348,15 +348,17 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                               data-pool-node-history-kind={destroyed ? 'destroyed' : retained ? 'retained' : 'superseded'}
                               className="grid items-center gap-x-3 gap-y-1 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem] text-xs text-[var(--fg-secondary)]"
                             >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-ended-mark)]" />
-                                <span
-                                  className="truncate font-medium text-[var(--fg-secondary)]"
-                                  title={cleanExtId ? `${t('v1b3.compute.poolNodeExternalId')}: ${cleanExtId}` : undefined}
-                                >
-                                  {machineLabel(member)}
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className="inline-flex min-w-0 items-center gap-2">
+                                  <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-ended-mark)]" />
+                                  <span
+                                    className="min-w-0 font-medium wrap-anywhere"
+                                    title={cleanExtId ? `${t('v1b3.compute.poolNodeExternalId')}: ${cleanExtId}` : undefined}
+                                  >
+                                    {machineLabel(member)}
+                                  </span>
                                 </span>
-                                <V1Badge tone="ended">{t(badgeKey)}</V1Badge>
+                                <V1Badge wrap tone="ended">{t(badgeKey)}</V1Badge>
                               </div>
                               <div className="min-w-0"><RemoteObservation machine={member}/></div>
                               {endedAt ? (

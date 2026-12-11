@@ -207,6 +207,11 @@ test('mobile runtime fields fit at native minimum font size 20', async ({playwri
     });
     expect(lines.length).toBeGreaterThan(1);
     for (let i = 1; i < lines.length; i++) expect(lines[i]!.top).toBeGreaterThanOrEqual(lines[i - 1]!.bottom);
+    await page.setViewportSize({width:1024,height:768});
+    const pool = page.locator('[data-pool-id="nightly-build"]');
+    await pool.locator('summary').filter({hasText:'历史实例'}).click();
+    const name = pool.locator('[data-pool-node-history-kind="retained"]').getByText('node-nightly-27',{exact:true});
+    expect(await name.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   } finally { await browser.close(); }
 });
 
