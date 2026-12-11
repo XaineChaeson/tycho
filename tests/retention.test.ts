@@ -38,6 +38,7 @@ import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { openLedger } from '../service/ledger.ts';
 import { createRetention } from '../service/retention.ts';
 import { INCOMING, registeredFile, registrationDir, releasesDir, releasesOf, sweepReleases } from '../service/releases.ts';
+import { captureController } from "../node/capture.ts";
 import { boxOf, dropTaskCode } from '../node/runbox.ts';
 import { selectProcesses } from '../node/hostprocess.ts';
 import { prepareRunSource, WORKSPACE_SPEC_FILE } from '../node/source.ts';
@@ -439,6 +440,7 @@ function retentionBench(
 ) {
   const f = fixture(t);
   const sent: { machineId: string; taskDir: string }[] = [];
+  const caches: string[] = [];
   const logs: string[] = [];
   const state = {
     connected: options.connected ?? true,
@@ -451,6 +453,9 @@ function retentionBench(
     ledger: {
       dropDueReleases: (now) => f.ledger.dropDueReleases(now),
       retentionDue: (now) => f.ledger.retentionDue(now),
+      getTunables: f.ledger.getTunables,
+      getTask: f.ledger.getTask,
+      isTaskResumable: f.ledger.isTaskResumable,
       getMachine: (machineId) => f.ledger.getMachine(machineId),
       dropPoolMachineHistory: (now) => f.ledger.dropPoolMachineHistory(now),
       dropComputeHistory: (now) => f.ledger.dropComputeHistory(now),
@@ -464,9 +469,10 @@ function retentionBench(
         return f.ledger.noteTaskCodeDropped(taskId, machineId, nodeId);
       },
     },
-    nodes: { connected: () => state.connected, reportedDropTaskCode: () => state.declared },
+    nodes: { connected: () => state.connected, reportedDropTaskCode: () => state.declared, reportedCapabilities: () => ({ task_cache_prune: true }) },
     channel: {
-      async dropTaskCode(machineId, taskDir) {
+      async dropTaskCode(machineId, taskDir, cacheOnly) {
+        if (cacheOnly) { caches.push(taskDir); return; }
         sent.push({ machineId, taskDir });
         if (state.failing) throw new Error('机器说这一轮还有进程');
         options.onSend?.();
@@ -477,7 +483,7 @@ function retentionBench(
     now: () => NOW,
     log: (line) => logs.push(line),
   });
-  return { f, sent, logs, state, retention };
+  return { f, sent, caches, logs, state, retention };
 }
 
 test('机器副本：连着且说了能收的，才为（任务，机器）发一次；成功后同一任务的每一轮都记上，不再发', async (t) => {
@@ -735,4 +741,60 @@ test('显式重取只读所选任务已经结束的轮次，不回落到最后�
   await assert.rejects(() => accept.refetch(work.task.id, other.run.id), /轮次/);
   await accept.refetch(work.task.id, work.run.id);
   assert.deepEqual(seen, [work.run.id]);
+});
+
+test('已置顶或仍可续接的线程保留机器现场，显式归档后按保留期清理', async t => {
+  const { f, sent, caches, retention } = retentionBench(t);
+  const { task, runs } = workOnMachine(f, ago(8));
+  f.ledger.setTaskThreadState(task.id, { pinned: true }, USER);
+  await retention.runOnce();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(caches, []);
+  f.ledger.setTaskThreadState(task.id, { pinned: false }, USER);
+  f.force('UPDATE run SET session_ref = ? WHERE id = ?', 'native-session', runs.at(-1)!.id);
+  assert.equal(f.ledger.isTaskResumable(task.id), true);
+  tune(f.ledger, 'thread.warmTtlHours', 240);
+  await retention.runOnce();
+  assert.deepEqual(caches, []);
+  assert.deepEqual(sent, []);
+  tune(f.ledger, 'thread.warmTtlHours', 36);
+  await retention.runOnce();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(caches, [`tasks/${task.id}`]);
+  f.ledger.concludeThread(task.id, '归档', USER);
+  await retention.runOnce();
+  assert.equal(sent.length, 1);
+});
+
+test('有待传输出就保留任务 Codex 目录，释放后清理并保留轮次产物', async t => {
+  const data = mkdtempSync(join(tmpdir(), 'tycho-home-retention-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const task = 'tasks/example', box = boxOf(data, task + '/runs/r');
+  const home = join(box.taskDir, 'codex-home');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'state.sqlite'), 'keep until closed');
+  mkdirSync(join(box.runDir, 'artifacts'), { recursive: true });
+  writeFileSync(join(box.runDir, 'artifacts', 'report'), 'delivery');
+  const raw = join(box.runDir, 'stdout.ndjson');
+  writeFileSync(raw, 'pending');
+  const drop = () => dropTaskCode(data, task, selectProcesses());
+  await assert.rejects(drop, /待传输出/);
+  assert.ok(existsSync(home));
+  rmSync(raw);
+  const controller = captureController(data, 'node', selectProcesses(), () => {});
+  await controller.refresh();
+  const source = 'a'.repeat(64);
+  assert.equal((await controller.prepare(box.relative, { version: 1, source, raw_bytes: 8192, result_bytes: 8192 })).state, 'ready');
+  await assert.rejects(drop, /待传输出/);
+  assert.ok(existsSync(home));
+  await controller.release({ kind: 'capture', source });
+  mkdirSync(join(home, 'plugins', 'cache'), { recursive: true });
+  writeFileSync(join(home, 'plugins', 'cache', 'plugin'), 'regenerable');
+  await dropTaskCode(data, task, selectProcesses(), true);
+  assert.equal(existsSync(join(home, 'plugins', 'cache')), false);
+  assert.equal(readFileSync(join(home, 'state.sqlite'), 'utf8'), 'keep until closed');
+  await drop();
+  await drop();
+  assert.equal(existsSync(home), false);
+  assert.equal(readFileSync(join(box.runDir, 'artifacts', 'report'), 'utf8'), 'delivery');
 });

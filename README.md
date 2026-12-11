@@ -49,6 +49,8 @@ The host records incoming work, its instructions and results in SQLite. A projec
 
 In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Select a security card in Inbox history to read its receipt immediately. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
 
+If a node has no output capacity, the Machines page and `node.log` show which inventory check failed. Desktop metadata such as `.DS_Store` is skipped. After retention expires, a cold, resumable Codex thread keeps its session while the node reclaims disposable caches.
+
 ## Documentation
 
 [Follow a dispatch](https://xainechaeson.github.io/tycho/en/how/trace-run/) · [Connect accounts and nodes](https://xainechaeson.github.io/tycho/en/how/connect-machine/) · [Back up and restore](https://xainechaeson.github.io/tycho/en/how/operate-host/) · [Command and settings reference](https://xainechaeson.github.io/tycho/en/reference/)

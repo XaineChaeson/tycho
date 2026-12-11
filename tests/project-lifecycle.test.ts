@@ -324,6 +324,9 @@ test('deleting an archived project clears what it owns, keeps what it shares, an
     ledger: {
       dropDueReleases: (now) => f.ledger.dropDueReleases(now),
       retentionDue: (now) => f.ledger.retentionDue(now),
+      getTunables: f.ledger.getTunables,
+      getTask: f.ledger.getTask,
+      isTaskResumable: f.ledger.isTaskResumable,
       getMachine: (id) => f.ledger.getMachine(id),
       dropPoolMachineHistory: (now) => f.ledger.dropPoolMachineHistory(now),
       dropComputeHistory: (now) => f.ledger.dropComputeHistory(now),

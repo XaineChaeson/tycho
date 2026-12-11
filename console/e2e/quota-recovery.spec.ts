@@ -56,6 +56,7 @@ for (const width of [1920, 390]) {
       const [line] = await once(createInterface({ input: child.stdout }), 'line');
       const stage = JSON.parse(line);
       const page = await browser.newPage({ baseURL: stage.url, viewport: { width, height: width === 390 ? 844 : 1080 } });
+      const issue = '输出存储无法核实（output 预留回收 · JSON 格式损坏 · output/aaaaaaaaaa…/lease.json）';
       const task = { task_id: stage.running, title: '核对训练结果', state: 'running' };
       await page.route('**/api/machines', async route => {
         const response = await route.fetch();
@@ -64,7 +65,7 @@ for (const width of [1920, 390]) {
         const machines = ['studio-linux', 'studio-mac', 'render-node', 'office-linux'].map((id, i) => ({
           ...base, id, uid: id, pool_id: null, managed_routes: {}, active_runs: i === 1 ? 1 : 0, unfinished_tasks: i === 1 ? [task] : [],
           node: { ...base.node, connected: i !== 3, reported_runs: i === 1 ? 1 : 0, reported_unknown: 0, bounded_output: 1,
-            output: { capacity: { limit_bytes: 1024, reserved_bytes: 128, used_bytes: 64, external_bytes: 0, free_bytes: 832, available_runs: 6 }, unknown_sources: i === 2 ? 2 : 0 },
+            output: { capacity: { limit_bytes: 1024, reserved_bytes: 128, used_bytes: 64, external_bytes: 0, free_bytes: 832, available_runs: i === 2 ? 0 : 6, ...(i === 2 ? { issue } : {}) }, unknown_sources: i === 2 ? 2 : 0 },
             executors: { executors: [
               { executor: 'codex', installed: true, version: 'codex-cli 0.172.0', logged_in: i !== 1 },
               { executor: 'claude', installed: true, version: '2.1.332 (Claude Code)', logged_in: true },
@@ -86,6 +87,9 @@ for (const width of [1920, 390]) {
       const busy = page.locator('[data-machine-id="studio-mac"]');
       const unknown = page.locator('[data-machine-id="render-node"]');
       await expect(unknown).toBeVisible();
+      const warning = unknown.getByRole('status').filter({ hasText: 'JSON 格式损坏' });
+      await expect(warning).toContainText('lease.json');
+      expect(await warning.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
       const capture = async (name: string) => {
         if (!process.env.TYCHO_MACHINE_SHOTS) return;
         await page.evaluate(() => document.fonts.ready);

@@ -819,12 +819,13 @@ export async function startService(options: ServiceOptions) {
     // What a service that stopped in the middle of a taking left behind is nobody's: no
     // registration names it. Nothing is being taken over yet.
     accept.sweep();
+    const nowMs = (): number => (options.now ? options.now() : Date.now());
     // A finished work's copies on disk, cleared once its retention period has passed
     // (docs/design/phase1-design.md "已结束的工作"): the host's registered directories through
     // the acceptor's sweep, and each machine's code copy through that machine's own client.
     const retention = createRetention({
-      ledger,
-      nodes,
+      ledger, nodes,
+      now: () => new Date(nowMs()),
       channel: nodeChannel,
       sweep: () => {
         accept.sweep();
@@ -839,7 +840,6 @@ export async function startService(options: ServiceOptions) {
     // Every configured pool, on the same slow clock as the retention pass: the instances the
     // provider should still be holding, and the operations this host issued and never heard back
     // about (service/pool-reconcile.ts). One pass at a time; the start-up inventory shares it.
-    const nowMs = (): number => (options.now ? options.now() : Date.now());
     const poolReconciler = createPoolReconciler({
       ledger,
       blocked: () => stopping() || ledger.dispatchConditions().degraded,

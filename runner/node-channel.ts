@@ -44,7 +44,7 @@ interface NodeChannel {
   // Drop a Task's code copy on a machine whose client said it can (service/retention.ts):
   // tasks/<task>/repo/ and nothing else. The client refuses while a round of it still has
   // processes; a refusal is an error here and nothing is recorded for it.
-  dropTaskCode(machineId: string, taskDir: string): Promise<void>;
+  dropTaskCode(machineId: string, taskDir: string, cacheOnly?: boolean): Promise<void>;
 }
 
 export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
@@ -109,10 +109,10 @@ export function createNodeChannel(options: NodeChannelOptions): NodeChannel {
       return { connected: true, report, fresh: true };
     },
 
-    async dropTaskCode(machineId: string, taskDir: string): Promise<void> {
+    async dropTaskCode(machineId: string, taskDir: string, cacheOnly?: boolean): Promise<void> {
       // The path is the protocol's spelling of one Task's directory, never a caller's path.
       if (!/^tasks\/[0-9A-Za-z][0-9A-Za-z._-]*$/.test(taskDir)) throw new Error(`这个任务的路径不对：${taskDir}`);
-      await ask<{ dropped: boolean }>(machineId, { kind: 'drop_task_code', task_dir: taskDir });
+      await ask<{ dropped: boolean }>(machineId, { kind: cacheOnly ? 'prune_task_cache' : 'drop_task_code', task_dir: taskDir });
     },
 
     for(machineId: string): RemoteHost {

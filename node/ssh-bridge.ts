@@ -1097,7 +1097,7 @@ export function createSshBridgeBackend(options: SshBridgeOptions): NodeBridgeBac
         'for ENTRY in "$T"/*; do',
         '  [ -d "$ENTRY" ] || continue',
         '  B=$(basename "$ENTRY")',
-        '  [ "$B" = "runs" ] || [ "$B" = "rounds" ] && continue',
+        '  case "$B" in runs|rounds|codex-home) continue ;; esac',
         '  rm -rf "$ENTRY"',
         'done',
         '',

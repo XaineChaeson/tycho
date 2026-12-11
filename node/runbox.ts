@@ -16,13 +16,16 @@
 // sit beside the round's shared material, and a machine never reads another's. The gate and
 // the round markers stay shared, which is what keeps them from being started twice.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { opendir } from 'node:fs/promises';
+import { opendir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { NodeState, NotStartedPhase } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import { subtree, type HostProcesses } from './hostprocess.ts';
 import { listTaskWorkspaceRecordFiles, parseTaskWorkspaceRecord, TASK_WORKSPACES_DIR, type TaskWorkspaceRecord } from './source.ts';
+import { InventoryFault } from './output-inventory.ts';
+import { isDesktopMetadata } from './desktop-metadata.ts';
+import { taskCachePaths, verifyTaskHomeOutputs } from './task-home-retention.ts';
 import { readSourceHead } from './source-head.ts';
 import { acquireWorkspace, inspectWorkspace, pruneStaleLeases, releaseWorkspace } from './thread-worktree.ts';
 
@@ -266,8 +269,8 @@ export async function* scanRuns(dataDir: string, rejectLinks = false): AsyncGene
       throw error;
     }
     for await (const entry of opened) {
-      if (entry.name.startsWith('.')) continue;
-      if (entry.isSymbolicLink() && rejectLinks) throw new Error('旧输出轮次目录含链接，需核对归属');
+      if (entry.name.startsWith('.') || isDesktopMetadata(entry)) continue;
+      if (entry.isSymbolicLink() && rejectLinks) throw new InventoryFault('旧输出轮次目录含链接，需核对归属');
       if (entry.isDirectory()) yield entry.name;
     }
   }
@@ -281,7 +284,7 @@ export async function* scanRuns(dataDir: string, rejectLinks = false): AsyncGene
 
 function safeReaddir(dir: string): string[] {
   try {
-    return readdirSync(dir).filter((name) => !name.startsWith('.'));
+    return readdirSync(dir, { withFileTypes: true }).filter(entry => !entry.name.startsWith('.') && !isDesktopMetadata(entry)).map(entry => entry.name);
   } catch {
     return [];
   }
@@ -415,7 +418,7 @@ export function stoppedExit(box: RunBox): boolean {
   if (!gateTaken(box) || readExit(box) === null || !stopRequested(box)) return false;
   if (!lstatSync(box.procDir).isDirectory()) return false;
   const files = readdirSync(box.procDir, { withFileTypes: true });
-  return files.every(entry => entry.isFile() && (entry.name === 'stop' || entry.name === 'host-ended'));
+  return files.every(entry => isDesktopMetadata(entry) || entry.isFile() && (entry.name === 'stop' || entry.name === 'host-ended'));
 }
 
 export async function quietStoppedExit(box: RunBox, procs: HostProcesses): Promise<boolean> {
@@ -480,7 +483,7 @@ async function stateOf(box: RunBox, procs: HostProcesses): Promise<NodeState> {
   if (watch.pid === undefined && !workerStarted(box)) {
     let local: string[] | null;
     try {
-      local = readdirSync(box.procDir);
+      local = readdirSync(box.procDir, { withFileTypes: true }).filter(entry => !isDesktopMetadata(entry)).map(entry => entry.name);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Unreadable('无法读取本机进程证据目录');
       local = null;
@@ -548,7 +551,7 @@ export async function dropRun(box: RunBox, procs: HostProcesses): Promise<void> 
 // outside.
 export function taskDirRelative(relative: string): string {
   const clean = relative.replace(/^\.tycho\//, '').replace(/\\/g, '/');
-  if (clean.includes('..') || !/^tasks\/[^/]+$/.test(clean)) throw new Error(`这个任务的路径不对：${relative}`);
+  if (clean.includes('..') || clean === 'tasks/.' || !/^tasks\/[^/]+$/.test(clean)) throw new Error(`这个任务的路径不对：${relative}`);
   return clean;
 }
 
@@ -576,16 +579,33 @@ function sameCanonicalPath(a: string, b: string): boolean {
 // not a copy of the code. A Task that never cloned any code has nothing to remove, which is a
 // success. A folder source is not a copy of tycho's and is never under this directory: nothing
 // here reaches it.
-export async function dropTaskCode(dataDir: string, relative: string, procs: HostProcesses): Promise<void> {
+export async function dropTaskCode(dataDir: string, relative: string, procs: HostProcesses, cacheOnly = false): Promise<void> {
   const dir = taskDirRelative(relative);
   const taskId = dir.split('/')[1]!;
   const taskDir = join(dataDir, ...dir.split('/'));
-  for (const runId of safeReaddir(join(taskDir, 'runs'))) {
+  const home = join(taskDir, 'codex-home');
+  const runs = join(taskDir, 'runs');
+  for (const path of [join(dataDir, 'tasks'), taskDir, runs, home]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) throw new Error('任务清理目录归属无法核实');
+  }
+  const hasHome = lstatSync(home, { throwIfNoEntry: false }) !== undefined;
+  const caches = cacheOnly && hasHome ? taskCachePaths(home) : [];
+  if (cacheOnly && !caches.length) return;
+  for (const entry of existsSync(runs) ? readdirSync(runs, { withFileTypes: true }) : []) {
+    if (isDesktopMetadata(entry) || (entry.isFile() && entry.name.startsWith('.'))) continue;
+    if (!entry.isDirectory()) throw new Error('任务轮次目录归属无法核实');
+    const runId = entry.name;
     const box = boxOf(dataDir, `${dir}/runs/${runId}`);
+    if (hasHome && ['stdout.ndjson', 'stderr.log'].some(name => lstatSync(join(box.runDir, name), { throwIfNoEntry: false }))) {
+      throw new Error('任务仍有旧的待传输出，下次再清理');
+    }
     const { alive, unknown } = aliveOf(await runState(box, procs));
     if (alive === true) throw new Error(`这个任务还有一轮有进程，不能清理：${runId}`);
     if (alive === null) throw new Error(`说不清这个任务还有没有进程，不能清理：${runId}（${unknown}）`);
   }
+
+  if (hasHome) await verifyTaskHomeOutputs(dataDir, dir);
 
   // Phase 1: parse and verify EVERY managed worktree record (active lease occupancy & identity)
   // before removing anything, so a refusal never leaves a Task half-cleaned.
@@ -641,6 +661,10 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
     verified.push({ file, record, needsRemove: inspected.exists });
   }
 
+  if (cacheOnly) {
+    for (const cache of taskCachePaths(home)) await rm(cache, { recursive: true, force: true });
+    return;
+  }
   // Phase 2: remove verified managed worktrees through `acquireWorkspace` + `releaseWorkspace(remove)`
   // so concurrent lease claims and identity/generation checks are enforced atomically.
   for (const { file, record, needsRemove } of verified) {
@@ -671,8 +695,9 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
     }
   }
 
+  if (hasHome) await rm(home, { recursive: true, force: true });
   for (const name of safeReaddir(taskDir)) {
-    if (name === 'runs' || name === 'rounds') continue;
+    if (name === 'runs' || name === 'rounds' || name === 'codex-home') continue;
     const at = join(taskDir, name);
     if (statSync(at, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
     rmSync(at, { recursive: true, force: true });

@@ -4,6 +4,7 @@ export { NodeHttpError, joinHost } from './client-transport.ts';
 import { surveyLocalRuns, surveyRuns as readRunSurvey } from './run-survey.ts';
 export { busyRuns } from './run-survey.ts';
 
+import { serializeTaskStorage } from './task-storage-commands.ts';
 import {captureController,openCapture,outputMetadata} from './capture.ts';
 import {normalizeCaptureSpec} from '../shared/node-output.ts';
 import { managedWorktreesBases, WORKDIR_ROOT_ENV } from './source.ts';
@@ -26,7 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { artifactSubpathIsUsable } from '../service/releases.ts';
 import type { ServiceManagerReport } from '../shared/service-manager.ts';
 import type {
-  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult, OutputRelease,
+  NodeArtifact, NodeCommand, NodeCredentialAnswer, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeFileHash, NodeHandoverServiceResult, NodeJoinAnswer, NodeLeadTurnCredentialAnswer, NodePollAnswer, NodePollRequest, NodeQuotaStatus, NodeRange, NodeReportRequest, NodeSkillsManifest, NodeSkillsReport, NodeSnapshot, NodeStart, NodeStartResult, NodeState, NodeStopResult, NodeUpdateExecutorResult,
 } from '../shared/node-protocol.ts';
 import { HOST_URL_ENV, JOIN_MATERIALS_ENV, NODE_ARTIFACT_MAX_DEPTH, NODE_ARTIFACT_MAX_ENTRIES, NODE_CHUNK_BYTES, NODE_SKILLS_PACKAGE_PREFIX, signInEnded, wayProblem } from '../shared/node-protocol.ts';
 import { createLeadTurnManager, type CustomLeadTurnRunner } from './lead-turn.ts';
@@ -325,17 +326,6 @@ export function createClient(options: ClientOptions) {
   const log = options.log ?? ((line: string) => console.error(line));
   const procs = options.procs ?? selectProcesses();
   const output = captureController(dataDir, options.facts.node_id, procs, log);
-  const releasing = new Map<string, Promise<void>>();
-  function releaseOutputs(releases: readonly OutputRelease[]): void {
-    for (const release of releases) {
-      const key = release.kind === 'capture' ? release.source : release.run_dir;
-      if (releasing.has(key)) continue;
-      const job = Promise.resolve().then(() => output.release(release))
-        .catch(() => log(`${new Date().toISOString()} node_output phase=release_failed kind=${release.kind}`))
-        .finally(() => releasing.delete(key));
-      releasing.set(key, job);
-    }
-  }
   const { base, post, get, getBinary } = createClientTransport(options);
 
   // What this machine last read from its own executors (nodes.md §1.2). Asked when the
@@ -940,7 +930,8 @@ export function createClient(options: ClientOptions) {
 
   // The closed set of §4.1, and nothing else. Everything a command can be is in the
   // protocol; an unknown kind is a machine and a host that disagree about the version.
-  async function execute(command: NodeCommand): Promise<unknown> {
+  const execute = serializeTaskStorage(dataDir, executeCommand);
+  async function executeCommand(command: NodeCommand): Promise<unknown> {
     switch (command.kind) {
       case 'prepare':
         return prepare(command);
@@ -983,9 +974,11 @@ export function createClient(options: ClientOptions) {
       }
       // A finished work's code copy on this machine (service/retention.ts). Only that Task's
       // repo/: its rounds' records stay, and the command is safe to repeat.
+      case 'prune_task_cache':
       case 'drop_task_code':
-        if (options.backend) await options.backend.dropTaskCode(command.task_dir);
-        else await dropTaskCode(dataDir, command.task_dir, procs);
+        if (options.backend && command.kind === 'drop_task_code') await options.backend.dropTaskCode(command.task_dir);
+        else if (!options.backend) await dropTaskCode(dataDir, command.task_dir, procs, command.kind === 'prune_task_cache');
+        else throw new Error('这个节点没有声明任务缓存清理能力');
         return { dropped: true };
       // The one command that asks nothing about a round: what the executors on this machine
       // are, asked again now (nodes.md §1.2). It carries no arguments, so what runs is this
@@ -1399,6 +1392,7 @@ export function createClient(options: ClientOptions) {
               // the helper away before starting it.
               independent_review: true,
               github_https_fetch: true,
+              task_cache_prune: !options.backend,
             },
             bounded_output: 1,
             output: { capacity: outputPage.capacity, references: outputPage.references, legacy: outputPage.legacy },
@@ -1451,7 +1445,7 @@ export function createClient(options: ClientOptions) {
       void refresh();
       if (answer.skills !== undefined) takeSkills(answer.skills);
       output.confirmClosed(answer.closed_legacy_runs ?? []);
-      releaseOutputs(answer.output_releases ?? []);
+      output.releaseOutputs(answer.output_releases ?? []);
       // Before the command it carries: a sign-in this answer starts is not in its list yet.
       if (Array.isArray(answer.sign_ins)) signIns.keep(answer.sign_ins.filter((id): id is string => typeof id === 'string'));
       const command: NodeCommand | null = answer.command;
@@ -1606,7 +1600,6 @@ export function createClient(options: ClientOptions) {
         // the host reading a round it never heard the end of. The watch process and the
         // Worker are not this client's to end (nodes.md §4.2) and are not waited on.
         await Promise.allSettled([...inFlight]);
-        await Promise.allSettled([...releasing.values()]);
         await output.drain();
         await options.backend?.close?.();
       }

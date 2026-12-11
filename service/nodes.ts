@@ -166,7 +166,7 @@ interface Waiting {
   poll: symbol;
 }
 
-interface Online {
+interface Online extends Pick<NodeCapabilities, 'task_cache_prune'> {
   boundedOutput: boolean;
   output?: NodeOutputReport;
   // When this poll arrived, and when its answer went out: the same moment until it is held.
@@ -1154,7 +1154,7 @@ export function createNodes(options: NodeOptions) {
     const version = releases.get(machineId)?.report.version;
     return {
       lead_turns: client?.leadTurns === true, controller_turns: client?.controllerTurns === true,
-      independent_review: client?.independentReview === true,
+      independent_review: client?.independentReview === true, task_cache_prune: client?.task_cache_prune === true,
       github_https_fetch: client?.githubHttpsFetch ?? (version !== undefined && versionOf(version) === version && compareVersions(version, GITHUB_FETCH_MIN_VERSION) >= 0),
     };
   }
@@ -1557,7 +1557,7 @@ export function createNodes(options: NodeOptions) {
         joinIsolation.delete(registration.uid);
         lastIsolationBoot.delete(registration.uid);
       }
-      online.set(machineId, { githubHttpsFetch, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
+      online.set(machineId, { githubHttpsFetch, task_cache_prune: capabilities.task_cache_prune === true, boundedOutput:asked.bounded_output===1, ...(output?{output}:{}), at, endedAt: at, facts: asked.facts, runs: asked.runs, poll, dropsTaskCode: asked.drops_task_code === true, leadTurns, controllerTurns, independentReview, ...(executors === undefined ? {} : { executors }), ...(skills === undefined ? {} : { skills }), ...(isolation === undefined ? {} : { isolation }) });
       noteSeen(machineId, at);
       if (fresh !== undefined) remember(machineId, fresh);
       // What it says about the sign-ins it runs: an entry out of shape is dropped and said, and

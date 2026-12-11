@@ -49,6 +49,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 在「执行与模型」中可为总控选择运行机器、调整候选顺序与离线策略，并授权本机操作。在收件箱历史中选中安全卡，即可阅读办理回执。聊天和收件箱可办理安全设置、主人口令与 API Key 账号卡。算力池顶栏的「核对远端状态」会更新成员的远端读数。
 
+节点输出容量无法核实时，可在「机器节点」和 `node.log` 查看出错环节。清点会跳过 `.DS_Store` 等桌面元数据。超过保留期后，仍可续接的冷线程保留 Codex 会话，仅回收可重建的缓存。
+
 ## 使用文档
 
 [沿派发图查交付](https://xainechaeson.github.io/tycho/zh/how/trace-run/) · [账号与机器](https://xainechaeson.github.io/tycho/zh/how/connect-machine/) · [备份与恢复](https://xainechaeson.github.io/tycho/zh/how/operate-host/) · [命令和配置参考](https://xainechaeson.github.io/tycho/zh/reference/)
