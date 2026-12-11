@@ -1,8 +1,5 @@
-// What a failed Router turn is put back for, and how many times: the policy both a local turn and
-// a machine-hosted one decide by (`service/session-host.ts`). A provider failure is read there into
-// one of two kinds, and each ends differently — a link that broke is worth a backoff and a few
-// tries, a request the provider refused itself is worth exactly one try in a fresh session, because
-// the session it was asked in is what must not be resumed.
+// Host and machine turns share the same evidence and retry budgets. Quota transfers
+// additionally record each input's spent attempt across Host restarts and rebatching.
 import type { Ledger } from './ledger.ts';
 import type { MessageRow } from './messages.ts';
 
@@ -23,10 +20,9 @@ export const REQUEST_REJECTED_REASON = '上游拒绝了这次请求，已作废�
 export const REQUEST_REJECTED_ADMITTED = '上游拒绝了这次请求，会话已作废；这一轮已提交过操作，不再自动重放，请主人处理';
 export const REQUEST_REJECTED_EXHAUSTED = '上游拒绝了这次请求，会话已作废；已自动重放过一次仍未成功，不再重放';
 
-// What the failure was: a lost link, or a request the provider refused itself.
-export type RouterRetryKind = 'transient' | 'rejected';
+export type RouterRetryKind = 'transient' | 'rejected' | 'quota';
 
-type RetryLedger = Pick<Ledger, 'listChanges' | 'transaction' | 'clearUnfinalizedReply' | 'requeueMessage' | 'getMessage'>;
+type RetryLedger = Pick<Ledger, 'quotaRetryUsed' | 'listChanges' | 'transaction' | 'clearUnfinalizedReply' | 'requeueMessage' | 'getMessage'>;
 
 export function createRouterRetries(args: {
   ledger: RetryLedger;
@@ -39,7 +35,7 @@ export function createRouterRetries(args: {
   // How many automatic tries a message has already had, by the turn's first message id. In memory
   // and per message: a Host that restarts also starts the evidence over, and a message the owner
   // deals with in the console must not be tried again on the strength of a count nobody can see any
-  // more. The count is the message's, across both kinds — a message that has already spent tries on
+  // more. The count is the message's, across failure kinds — a message that has already spent tries on
   // a lost link has fewer left, never more. Cleared when the turn settles either way.
   const attempts = new Map<string, number>();
 
@@ -73,6 +69,7 @@ export function createRouterRetries(args: {
       retry(delayMs: number): void;
     }): boolean {
       if (request.admitted > 0 || !committedNothing(request.messageIds)) return false;
+      if (request.kind === 'quota' && request.messageIds.some(id => args.ledger.quotaRetryUsed(id))) return false;
       const delays = request.kind === 'transient' ? args.delays() : [0];
       const tried = attempts.get(request.headId) ?? 0;
       if (tried >= delays.length) return false;
@@ -81,18 +78,22 @@ export function createRouterRetries(args: {
       request.closeContext();
       const reason = request.kind === 'transient'
         ? `${TRANSIENT_RETRY_REASON} ${tried + 1} 次`
-        : REQUEST_REJECTED_REASON;
+        : request.kind === 'quota' ? '负责人额度用完，保留原消息等待接续一次' : REQUEST_REJECTED_REASON;
       args.ledger.transaction(() => {
         for (const id of request.messageIds) {
           args.ledger.clearUnfinalizedReply(id);
-          args.ledger.requeueMessage(id, reason);
+          args.ledger.requeueMessage(id, reason, request.kind === 'quota' ? 'quota' : undefined);
         }
       });
       for (const id of request.messageIds) args.publish('message', args.ledger.getMessage(id));
       args.publish('changed', {});
-      args.log(request.kind === 'transient'
-        ? `消息 ${request.headId} 因瞬态网络中断没有任何已提交的操作，第 ${tried + 1} 次自动重试将在 ${delay} 毫秒后开始`
-        : `消息 ${request.headId} 被上游拒绝且没有任何已提交的操作：已作废旧会话并放回队列，换新会话重试一次`);
+      if (request.kind === 'transient') {
+        args.log(`消息 ${request.headId} 因瞬态网络中断没有任何已提交的操作，第 ${tried + 1} 次自动重试将在 ${delay} 毫秒后开始`);
+      } else if (request.kind === 'rejected') {
+        args.log(`消息 ${request.headId} 被上游拒绝且没有任何已提交的操作：已作废旧会话并放回队列，换新会话重试一次`);
+      } else {
+        args.log(`消息 ${request.headId}：${reason}`);
+      }
       request.retry(delay);
       return true;
     },

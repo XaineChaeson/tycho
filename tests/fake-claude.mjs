@@ -29,7 +29,7 @@
 //                      回显令牌 (a login the API refuses, with the token the process was
 //                      given written back on stderr and in the result line: not recorded,
 //                      and not something the real CLI is known to do),
-//                      额度用完 (a used-up quota, status 429),
+//                      额度用完 (the recorded 2.1.309 hard quota result),
 //                      报额度 (a rate-limit line as 2.1.309 writes it, then a plain answer)
 //
 // FAKE_CLAUDE_LOGIN_LOST  a file: while it exists every turn, the overview included, ends
@@ -256,9 +256,15 @@ function turn(text) {
     }
     return refuse();
   }
-  // A used-up quota, as the CLI reports one: the account has to rest.
-  if (text.includes('额度用完') && !text.includes('从账本重建')) {
-    return emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm" });
+  if (process.env.FAKE_CLAUDE_ACTION_LOG && text.includes('写一次标记')) {
+    appendFileSync(process.env.FAKE_CLAUDE_ACTION_LOG, 'action\n');
+    emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'native-write', name: 'Write' }] } });
+  }
+  const quotaToken = process.env.FAKE_CLAUDE_QUOTA_TOKEN;
+  if (text.includes('额度用完') && (!quotaToken || quotaToken === process.env.CLAUDE_CODE_OAUTH_TOKEN)) {
+    const recording = new URL('./fixtures/claude/2.1.309-win/limit.ndjson', import.meta.url);
+    const lastFrame = readFileSync(recording, 'utf8').trimEnd().split('\n').at(-1);
+    return emit(JSON.parse(lastFrame));
   }
   // How much of the login's quota is used, in the shape of tests/fixtures/claude/2.1.309-win.
   if (text.includes('报额度') && !text.includes('从账本重建')) {

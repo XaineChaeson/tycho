@@ -226,6 +226,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
           && (candidate.exit_code == null || Number.isInteger(candidate.exit_code))
           && (candidate.init_seen === undefined || typeof candidate.init_seen === 'boolean')
           && (candidate.resumed === undefined || typeof candidate.resumed === 'boolean')
+          && (candidate.quota_tool_activity === undefined || typeof candidate.quota_tool_activity === 'boolean')
           && (candidate.error_kind === undefined
             || candidate.error_kind === 'transient_network' || candidate.error_kind === 'request_rejected')
           && (candidate.confirmed_receipts === undefined || Array.isArray(candidate.confirmed_receipts)
@@ -571,7 +572,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
               toolsAdmitted: leadTurnAuth.admittedCount(turnId),
               ...(status.exit_code !== undefined ? { exitCode: status.exit_code } : {}),
               ...(reportedUsage ? { usage: reportedUsage } : {}),
-              ...(status.error_kind ? { errorKind: status.error_kind } : {}),
+              ...(status.quota_tool_activity !== undefined ? { errorKind: 'quota' as const, toolActivity: status.quota_tool_activity }
+                : status.error_kind ? { errorKind: status.error_kind } : {}),
               error: status.error ?? '托管回合执行失败',
             };
           }

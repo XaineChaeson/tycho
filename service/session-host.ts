@@ -1,3 +1,5 @@
+import { hardQuotaResult } from '../shared/provider-quota.ts';
+import { quotaClosed, quotaUnavailable, quotaUnsafe } from './router-quota.ts';
 import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
 import { hider } from '../runner/redact.ts';
 import { spawn } from 'node:child_process';
@@ -240,7 +242,8 @@ export interface RemoteLeadTurnRunner {
     executionSuspended?: boolean;
     // The machine's own reading of its executor's result line, passed home as it stands. Absent
     // for a machine that does not report one, and absent for a turn that did not fail.
-    errorKind?: NodeLeadTurnErrorKind;
+    errorKind?: NodeLeadTurnErrorKind | 'quota';
+    toolActivity?: boolean;
   }>;
   stopTurn?(projectId: string, leadId: string | null): Promise<void>;
   steerTurn?(
@@ -255,6 +258,7 @@ export interface SessionHostOptions {
   ledger: Ledger;
   dataDir: string;
   // No project ID asks about the service default. Projects and domain leads may supply their own binding.
+  quotaTarget?: (projectId: string, leadId: string | null) => { account_id: string | null; problem: string | null } | undefined;
   launchWith: (projectId?: string, leadId?: string | null) => Promise<RouterLaunch>;
   // Null inherits the default. A changed key replaces the scope process between turns.
   projectBinding?: (projectId: string, leadId?: string | null) => string | null;
@@ -529,6 +533,7 @@ interface Turn {
   calls: Set<Promise<void>>;
   // How many tool calls were admitted under it, ever.
   admitted: number;
+  toolActivity?: boolean;
   // By tool_use id: a result names no tool.
   tools: Map<string, string>;
 }
@@ -701,7 +706,7 @@ const replyChannel = (message: MessageRow): string => (fromOwner(message.channel
 // stayed silent is a failure like any other, whatever it did with the message.
 function resumeRefused(outcome: Outcome | undefined, turn: Turn, running: Proc | undefined): boolean {
   if (!outcome || !running?.resumed || running.initSeen || turn.interrupted || turn.admitted > 0) return false;
-  return outcome.kind === 'exit' || (outcome.kind === 'result' && outcome.isError);
+  return outcome.kind === 'exit' || (outcome.kind === 'result' && outcome.isError && !outcome.quota);
 }
 
 // Whether a new process ran and ended by itself, with an exit code, before its init: the CLI
@@ -1328,6 +1333,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (event.type === 'system' && event.subtype === 'init') {
       onInit(current, event);
     } else if (event.type === 'stream_event') {
+      if (mine && d.turn && event.event?.content_block?.type === 'tool_use') d.turn.toolActivity = true;
       const delta = event.event?.type === 'content_block_delta' ? event.event.delta : undefined;
       if (delta?.type === 'text_delta') mine?.onDelta?.(delta.text);
     } else if (event.type === 'assistant' || event.type === 'user') {
@@ -1343,6 +1349,7 @@ export function createSessionHost(options: SessionHostOptions) {
     } else if (event.type === 'control_response') {
       onControlResponse(current, event.response);
     } else if (event.type === 'result') {
+      if (mine && d.turn && event.tool_activity === true) d.turn.toolActivity = true;
       if (event.is_error !== true) current.confirmed = true;
       if (!mine?.assistantUsageSeen) {
         const size = contextSize(event.usage);
@@ -1355,7 +1362,7 @@ export function createSessionHost(options: SessionHostOptions) {
       if (mine) {
         const said = String(event.result ?? '');
         const auth = causeOf(line, 'auth');
-        const quota = event.is_error === true && causeOf(line, 'quota');
+        const quota = !auth && hardQuotaResult(event);
         // The executor's bridge says in its own field whether the provider refused the request
         // itself; that reading is tycho's own vocabulary and is taken as it stands, without
         // reading it back out of the sentence (service/router-gemini.ts).
@@ -1625,12 +1632,12 @@ export function createSessionHost(options: SessionHostOptions) {
     }
   }
   const remoteResumeRetried = new Set<string>();
-  const remoteQuotaRetried = new Set<string>();
+
   // The machine turns whose use this Host has already written, newest last, bounded: what can
   // report one turn twice is a replay or a reconnect, both close in time to the first write.
   const RECORDED_TURN_MEMORY = 256;
   const recordedTurnUsage = new Map<string, true>();
-  const REMOTE_QUOTA_RE = /\b429\b|quota|rate[\s_-]?limit|usage[\s_-]?limit|hit your limit|out of usage|limit reached|too many requests|额度/i;
+
   // A machine-hosted turn's own words for a login that is gone. The priority the local turn keeps
   // holds here too: a refused credential is never retried, whatever else the sentence happens to
   // contain. The wordings are the ones the executors print when they are not signed in.
@@ -1794,6 +1801,7 @@ export function createSessionHost(options: SessionHostOptions) {
         cwd: effectiveWorkDir.dir,
         code_dir: effectiveWorkDir.codeDir,
         login_generation: spec.loginGeneration,
+        ...(spec.target?.substituted ? { substituted: spec.target.substituted } : {}),
         privilege_domain: privilegeDomain,
         local_access: localAccessForTurn(ledger.agentPlacement(d.projectId, d.leadId).local_access, executionOrigin),
         execution_decision: executionDecision,
@@ -1876,6 +1884,7 @@ export function createSessionHost(options: SessionHostOptions) {
 
   function onBlock(current: Turn, block: Record<string, any>): void {
     const messageId = current.message.id;
+    if (block.type === 'tool_use' || block.type === 'tool_result') current.toolActivity = true;
     if (block.type === 'tool_use' && !current.tools.has(block.id)) {
       const name = String(block.name).replace(`mcp__${MCP_SERVER}__`, '');
       current.tools.set(block.id, name);
@@ -2104,7 +2113,7 @@ export function createSessionHost(options: SessionHostOptions) {
         log(`准备负责人的恢复材料失败：${String(err)}`);
         return { kind: 'not_sent' };
       }
-      const outcome = await recordedExchange(d, current, 'material', material.text);
+      const outcome = await recordedExchange(d, current, 'material', material.text, { onBlock: block => onBlock(current, block) });
       if (outcome.kind !== 'result' || outcome.isError) return outcome;
       d.materialDue = false;
     }
@@ -2178,6 +2187,7 @@ export function createSessionHost(options: SessionHostOptions) {
       admitted: 0,
       tools: new Map(),
     };
+    let quotaReason: string | undefined;
     let outcomeSeen: Outcome | undefined;
     const running = d.proc;
     if (running) current.proc = running;
@@ -2225,8 +2235,7 @@ export function createSessionHost(options: SessionHostOptions) {
           log(`负责人用的账号 ${running?.launch.accountName ?? account} 租约令牌已到期，主机已核对凭据，下一回合将换新租约续接`);
         }
       } else if (outcome.kind === 'result' && outcome.quota) {
-        // Every project on this login waits for it to come back; the turn that ran into it is
-        // not sent again (§3).
+        // Attribute the rest to the login that actually ran, before resolving a replacement.
         const said = redact(outcome.text.trim(), running?.secret).slice(0, REASON_CHARS);
         const login = running?.loginId;
         if (login !== undefined && login !== null) {
@@ -2236,7 +2245,7 @@ export function createSessionHost(options: SessionHostOptions) {
         }
         const account = running?.launch.account;
         const exec = running?.launch.executor;
-        log(`负责人用的${account ? `账号 ${account}` : ` ${routerExecutorLabel(exec)} 登录`}额度用完了，用它的项目负责人等它恢复：${said}`);
+        log(`负责人用的${account ? `账号 ${account}` : ` ${routerExecutorLabel(exec)} 登录`}额度用完了：${said}`);
       }
       if (running) await afterExchange(outcome, current, running);
       await settleCalls(current);
@@ -2250,14 +2259,19 @@ export function createSessionHost(options: SessionHostOptions) {
       } else if (current.unknownSteerIds.size === 0) {
         // An uncertain steer is excluded: the turn's own input is then not wholly known, and it is
         // settled for the owner instead of being sent again (settleUnknownSteers).
-        const kind = transientOutcome(outcome, current) ? 'transient' as const
+        const quota = outcome.kind === 'result' && outcome.quota && !current.interrupted;
+        const target = quota ? options.quotaTarget?.(d.projectId, d.leadId) : undefined;
+        const backup = target?.account_id && !target.problem && target.account_id !== running?.loginId;
+        const wait = quota && message.channel === 'internal' && restUntil(running?.loginId ?? null) > Date.now();
+        if (quota) quotaReason = backup || current.admitted || current.toolActivity ? quotaUnsafe : target?.problem ?? quotaUnavailable;
+        const kind = quota && (backup || wait) ? 'quota' as const : transientOutcome(outcome, current) ? 'transient' as const
           : requestRejectedOutcome(outcome, current) ? 'rejected' as const : null;
         const retried = kind !== null && retries.plan({
           headId: message.id,
           messageIds: [message.id, ...current.attached.map((each) => each.id)],
-          admitted: current.admitted,
+          admitted: current.admitted + (quota && current.toolActivity ? 1 : 0),
           kind,
-          closeContext: () => { if (running) closeContext(running.context, kind === 'transient' ? '瞬态网络中断，重建干净上下文重试' : REQUEST_REJECTED_CLOSED); },
+          closeContext: () => { if (running) closeContext(running.context, kind === 'quota' ? quotaClosed : kind === 'transient' ? '瞬态网络中断，重建干净上下文重试' : REQUEST_REJECTED_CLOSED); },
           retry: retryLater(d),
         });
         // The turn's ending is this retry's to decide now: it must not be settled as unfinished,
@@ -2300,7 +2314,7 @@ export function createSessionHost(options: SessionHostOptions) {
     // A resume the CLI refused by itself (§3 "续接失败"): no init was seen and no tool was
     // admitted, so nothing of the turn was carried out. The message goes back to the queue, in its
     // place, for the new context the next start opens; nothing else is ever put back.
-    if (!finished && resumeRefused(outcomeSeen, current, running)) {
+    if (!finished && !unknownSteers && !current.toolActivity && resumeRefused(outcomeSeen, current, running)) {
       requeueTurn(message, attached, '续接被拒：进程没有初始化就自己结束了，也没有接纳任何工具');
       publishTurn(message, attached);
       armIdle(d);
@@ -2311,17 +2325,6 @@ export function createSessionHost(options: SessionHostOptions) {
       publishTurn(message, attached);
       bindingUnavailable(`负责人起不来：执行器没有初始化就退出了（${running!.stderr.trim().slice(-REASON_CHARS) || '没有输出'}）。常见的原因是它太老、不认负责人的启动参数，或者登录失效；按它的原话处理后，到“设置 › 负责人”点“重启负责人”`, d);
       return;
-    }
-    if (!finished && outcomeSeen?.kind === 'result' && outcomeSeen.quota && current.admitted === 0 && message.channel === 'internal') {
-      const until = restUntil(running?.loginId ?? null);
-      if (until > Date.now()) {
-        requeueTurn(message, attached, '负责人登录额度用完且未提交任何操作，放回队列等额度恢复');
-        publishTurn(message, attached);
-        scheduleRestWake(d, until);
-        publish('changed', {});
-        armIdle(d);
-        return;
-      }
     }
     // §5.1: not redelivered, not continued. The owner sees it and decides.
     let askReply: MessageRow | null = null;
@@ -2338,7 +2341,8 @@ export function createSessionHost(options: SessionHostOptions) {
       const rejectedReason = requestRejectedOutcome(outcomeSeen, current)
         ? (current.admitted > 0 || unknownSteers ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
         : undefined;
-      const reason = transientReason ?? rejectedReason;
+      const reason = outcomeSeen?.kind === 'result' && outcomeSeen.quota ? quotaReason ?? quotaUnsafe : transientReason ?? rejectedReason;
+      if (reason && outcomeSeen?.kind === 'result' && outcomeSeen.quota) d.remoteNotice = { kind: 'failed', message: reason };
       ledger.transaction(() => {
         ledger.finishMessage(message.id, 'unverified');
         for (const each of attached) ledger.finishMessage(each.id, 'unverified');
@@ -2415,6 +2419,11 @@ export function createSessionHost(options: SessionHostOptions) {
           await reap(d.proc);
           continue;
         }
+      }
+      const quota = options.quotaTarget?.(d.projectId, d.leadId);
+      if (quota?.problem) {
+        d.remoteNotice = { kind: 'failed', message: quota.problem };
+        return;
       }
       // Phase 2 remote node placement branch: since v1.4.0 Wave B4 the Project Router
       // (`lead_id = null`) takes the very same reverse channel when its project's placement names
@@ -2605,7 +2614,7 @@ export function createSessionHost(options: SessionHostOptions) {
           let draftText = '';
           let replied = false;
           let shouldRetryResume = false;
-          let shouldYieldRest = false;
+
           let shouldYieldRetry = false;
           let undelivered: string | undefined;
           try {
@@ -2680,7 +2689,6 @@ export function createSessionHost(options: SessionHostOptions) {
               d.sentCatalog = catalog;
               d.remoteNotice = undefined;
               remoteResumeRetried.delete(taken.message.id);
-              remoteQuotaRetried.delete(taken.message.id);
               retries.forget({ message: taken.message, attached: remoteTurn.attached });
               remoteTurn.settledAs = 'processed';
               let outRow: MessageRow | undefined;
@@ -2705,23 +2713,24 @@ export function createSessionHost(options: SessionHostOptions) {
               publish('changed', {});
             } else {
               const safeErr = hide(res.error ?? '分管托管回合执行失败');
-              const isQuotaFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown && REMOTE_QUOTA_RE.test(safeErr);
+              const isQuotaFailure = !res.notDelivered && !res.interrupted && !res.outcomeUnknown && res.errorKind === 'quota';
               if (isQuotaFailure && spec.account) {
                 quietly('记录远程负责人登录额度用完', () => ledger.restRouterLogin(
                   spec.account!, { message: safeErr.slice(0, REASON_CHARS) }, spec.credentialRef ?? null, spec.loginGeneration ?? null,
                 ));
               }
-              const canRetryResume = !res.interrupted
+              const canRetryResume = !isQuotaFailure && !res.interrupted
                 && res.notDelivered !== true
                 && !res.outcomeUnknown
                 && wasResumed
                 && res.initSeen === false
                 && (res.toolsAdmitted ?? 0) === 0
                 && !remoteResumeRetried.has(taken.message.id);
-              const canRequeueQuota = isQuotaFailure
-                && (res.toolsAdmitted ?? 0) === 0
-                && taken.message.channel === 'internal'
-                && !remoteQuotaRetried.has(taken.message.id);
+              const target = isQuotaFailure ? options.quotaTarget?.(d.projectId, d.leadId) : undefined;
+              const backup = target && !target.problem && target.account_id && target.account_id !== spec.account;
+              const wait = isQuotaFailure && taken.message.channel === 'internal' && restUntil(spec.account ?? null) > Date.now();
+              const canRequeueQuota = isQuotaFailure && res.toolActivity === false && res.toolsAdmitted === 0
+                && remoteTurn.unknownSteers.size === 0 && (backup || wait);
               const allMsgs = [taken.message, ...remoteTurn.attached];
               // The provider refused the request itself, as the machine's own executor reported it:
               // the session that was asked in goes, and whether this one message is asked again in
@@ -2769,25 +2778,11 @@ export function createSessionHost(options: SessionHostOptions) {
                 retry: retryLater(d),
               })) {
                 shouldRetryResume = true;
-              } else if (canRequeueQuota) {
-                remoteQuotaRetried.add(taken.message.id);
-                closeContext(context, '额度用完，等待恢复或切换执行器');
-                d.remoteNotice = { kind: 'failed', message: safeErr };
-                quietly('把远程负责人额度受限的内部消息放回队列', () => ledger.transaction(() => {
-                  for (const msg of allMsgs) ledger.requeueMessage(msg.id, `远程负责人额度受限且未提交任何操作，放回队列等切换或恢复：${safeErr.slice(0, 160)}`);
-                }));
-                for (const msg of allMsgs) publish('message', ledger.getMessage(msg.id));
-                publish('changed', {});
-                const nextSpec = options.remoteLeadTurn.resolveLaunch
-                  ? await options.remoteLeadTurn.resolveLaunch(d.projectId, d.leadId, placement.machineId).catch(() => undefined)
-                  : undefined;
-                if (nextSpec && (routerExecutorOf(nextSpec.executor) !== executor || nextSpec.account !== spec.account)) {
-                  shouldRetryResume = true;
-                } else {
-                  const until = restUntil(spec.account ?? null);
-                  if (until > Date.now()) scheduleRestWake(d, until);
-                  shouldYieldRest = true;
-                }
+              } else if (canRequeueQuota && retries.plan({
+                headId: taken.message.id, messageIds: allMsgs.map(msg => msg.id), admitted: 0, kind: 'quota',
+                closeContext: () => closeContext(context, quotaClosed), retry: retryLater(d),
+              })) {
+                shouldYieldRetry = true;
               } else {
                 remoteTurn.settledAs = 'unverified';
                 const attempts = retries.tried(taken.message.id);
@@ -2800,14 +2795,15 @@ export function createSessionHost(options: SessionHostOptions) {
                 const rejectedReason = requestRejected
                   ? ((res.toolsAdmitted ?? 0) > 0 || remoteTurn.unknownSteers.size > 0 ? REQUEST_REJECTED_ADMITTED : REQUEST_REJECTED_EXHAUSTED)
                   : undefined;
-                const reason = transientReason ?? rejectedReason;
+                const reason = isQuotaFailure ? (backup || res.toolActivity !== false || res.toolsAdmitted || remoteTurn.unknownSteers.size
+                  ? quotaUnsafe : target?.problem ?? quotaUnavailable) : transientReason ?? rejectedReason;
                 ledger.transaction(() => {
                   for (const msg of allMsgs) ledger.finishMessage(msg.id, 'unverified');
                 });
                 if (!res.interrupted) {
                   // Close broken context so subsequent messages rebuild cleanly instead of looping on a dead session_ref.
                   closeContext(context, requestRejected ? REQUEST_REJECTED_CLOSED : `托管回合失败：${safeErr.slice(0, 120)}`);
-                  d.remoteNotice = { kind: 'failed', message: safeErr };
+                  d.remoteNotice = { kind: 'failed', message: reason ?? safeErr };
                 }
                 for (const msg of allMsgs) {
                   publish('message', ledger.getMessage(msg.id));
@@ -2856,7 +2852,7 @@ export function createSessionHost(options: SessionHostOptions) {
             return;
           }
           if (shouldYieldRetry) return;
-          if (shouldYieldRest) return;
+
           if (shouldRetryResume) continue;
           continue;
         }

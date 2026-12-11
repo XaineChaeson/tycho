@@ -14,6 +14,7 @@
 - 节点因输出容量为零停止接活时，查看「机器节点」的原因和节点 `node.log` 中的 `node_output phase=inventory`。普通 Finder 和 Windows 桌面元数据会自动跳过。
 - Windows 计划任务由节点直接写 UTF-8 日志。新建的 `node.log` 带编码标记；读取既有日志可用 `Get-Content -Encoding UTF8`。
 - **升级后核对运行状态**：用 `tycho status --json` 检查本机主机与节点的系统服务，在「机器」页查看节点仍在等哪些工作结束后才能切换版本。[生产运维手册](guide/operations.md)
+- **负责人聊天额度切流**。先升级 Host，再让托管节点跟版。为继承登录配置同档候补；遇到待核实的回合时，在原聊天查看已执行操作和本轮输入。[账号切流说明](guide/accounts-and-nodes.md#聊天途中用完额度)
 - **多端桌面客户端与手机全屏 PWA** → [客户端分发与使用指南](clients.md)
 - **企微、个人微信、飞书、Cron、内部事件与 Webhook 触发器** → [IM 通道与事件触发器](guide/channels-and-triggers.md)
 - **自定义 IM 桥接、HMAC Webhook、本机额度插件与热插拔主题包** → [扩展与插件开发指南](guide/extensibility.md)
