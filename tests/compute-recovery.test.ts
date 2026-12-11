@@ -599,6 +599,8 @@ test('queued intent commits before provider await (zero SQLite lock held) and co
 
 test('service restart reconciles open pending/unknown operations via provider status only without resending side effects', async (t) => {
   const { dir: dataDir } = makeTempDir(t, 'tycho-restart-reconcile-');
+  const restartAt = T0 + 5_000;
+  const historyCutoff = restartAt - 3 * 86_400_000;
   const registry = createComputeProviderRegistry();
   const strictProvider = makeProvider({
     kind: 'strict-cloud',
@@ -636,6 +638,13 @@ test('service restart reconciles open pending/unknown operations via provider st
         poolId: 'weak-pool', resourceUid: 'weak-res-1', state: 'parked', revision: 1, observedAt: iso(T0),
       });
 
+      ledger.computePool.registerInstance({
+        poolId: 'strict-pool', resourceUid: 'at-cutoff', state: 'destroyed', observedAt: iso(historyCutoff),
+      });
+      ledger.computePool.registerInstance({
+        poolId: 'strict-pool', resourceUid: 'inside-window', state: 'destroyed', observedAt: iso(historyCutoff + 1),
+      });
+
       strictProvider.opOutcomes.sleep = { outcome: 'pending', providerOpRef: 'remote-sleep-1' };
       strictProvider.opOutcomes.wake = new Error('network dropped after send');
       weakProvider.opOutcomes.wake = { outcome: 'unknown' };
@@ -670,19 +679,21 @@ test('service restart reconciles open pending/unknown operations via provider st
   // Authoritative status on restart: strict-res-1 is parked (confirms sleep), strict-res-2 is still parked (contradicts wake -> refused).
   strictProvider.statusOutcome = (uid) => ({
     state: 'parked',
-    observedAt: iso(T0 + 5_000),
+    observedAt: iso(restartAt),
     evidence: `observed-on-restart:${uid}`,
   });
-  weakProvider.statusOutcome = { state: 'active', observedAt: iso(T0 + 5_000), evidence: 'non-authoritative-hint' };
+  weakProvider.statusOutcome = { state: 'active', observedAt: iso(restartAt), evidence: 'non-authoritative-hint' };
 
   // Phase 2: Start full service — `inventory()` reconciles open compute operations automatically.
   const service = await startService({
     dataDir,
     port: 0,
     computeProviders: registry,
-    now: () => T0 + 5_000,
+    now: () => restartAt,
   });
   try {
+    assert.equal(service.computePool.getInstance('at-cutoff'), null, 'three days old on the host clock');
+    assert.equal(service.computePool.getInstance('inside-window')?.instance.state, 'destroyed', 'one millisecond inside the window');
     assert.deepEqual(strictProvider.calls, [], 'restart recovery must NEVER resend sleep/wake/destroy');
     assert.deepEqual(weakProvider.calls, [], 'restart recovery must NEVER resend for weak provider');
     assert.deepEqual(strictProvider.statusCalls.toSorted(), ['strict-res-1', 'strict-res-2']);
