@@ -19,6 +19,7 @@ import { tierEditorOf, tierRefusal, withField, type AccountForm, type TierProble
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountModels, AccountsAndMachines } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 interface LineRead {
   models: { id: string; efforts?: string[] }[];
@@ -73,7 +74,7 @@ function ModelRows({ id, field, rows, disabled, required, onChange }: {
   const { t } = useI18n();
   const at = (index: number, change: Partial<ProviderModelRow>): void => onChange(rows.map((row, where) => (where === index ? { ...row, ...change } : row)));
   return (
-    <fieldset className="grid gap-2">
+    <fieldset className="col-span-full grid min-w-0 gap-2">
       <legend className="mb-1 text-sm font-medium">{field.label}</legend>
       {field.hint ? <Note className="text-xs">{field.hint}</Note> : null}
       {rows.map((row, index) => (
@@ -108,11 +109,12 @@ function ModelRows({ id, field, rows, disabled, required, onChange }: {
 }
 
 // The line's own fields, the kind of line first.
-export function LineFields({ form, draft, disabled, required = false, onChange }: {
+export function LineFields({ form, draft, disabled, required = false, className, onChange }: {
   form: ProviderForm;
   draft: ProviderDraft;
   disabled: boolean;
   required?: boolean;
+  className?: string;
   onChange: (draft: ProviderDraft) => void;
 }) {
   const { t } = useI18n();
@@ -120,9 +122,9 @@ export function LineFields({ form, draft, disabled, required = false, onChange }
   const line = form.lines.find((each) => each.id === draft.line) ?? firstOf(form);
   const set = (name: string, value: unknown): void => onChange({ ...draft, [name]: value });
   return (
-    <div className="grid min-w-0 gap-4">
+    <div className={cn('grid min-w-0 gap-4', className)}>
       {form.lines.length > 1 ? (
-        <fieldset className="grid gap-1">
+        <fieldset className="col-span-full grid min-w-0 gap-1">
           <legend className="mb-1 text-sm font-medium">{t('acct.detail.factRoute')}</legend>
           {form.lines.map((each) => (
             <Choice key={each.id} className="items-start">
@@ -141,7 +143,8 @@ export function LineFields({ form, draft, disabled, required = false, onChange }
           return <ModelRows key={field.name} id={fieldId} field={field} rows={(draft[field.name] as ProviderModelRow[] | undefined) ?? [{ id: '' }]} disabled={disabled} required={required} onChange={(rows) => set(field.name, rows)} />;
         }
         return (
-          <Field key={field.name} htmlFor={fieldId} label={field.label} hint={field.hint}>
+          <Field key={field.name} htmlFor={fieldId} label={field.label} hint={field.hint}
+            className={field.kind === 'more' ? 'col-span-full' : undefined}>
             {field.kind === 'choice' ? (
               <Select id={fieldId} name={field.name} wrapperClassName="flex" value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)}>
                 {field.options.map((option) => <Option key={option.value} value={option.value}>{option.label}</Option>)}

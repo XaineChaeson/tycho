@@ -46,13 +46,16 @@ export function AccountForm({ card, submit }: FormProps) {
         {choices.filter(([id]) => !fixed || id === fixed).map(([id]) => <option key={id}>{id}</option>)}
       </select></label>
     </div>
-    {lines && activeLine && <LineFields form={lines} draft={activeLine} disabled={false} required onChange={setDraft} />}
+    {lines && activeLine && <LineFields form={lines} draft={activeLine} disabled={false} required
+      className="items-start @min-[26rem]/action-card:grid-cols-2" onChange={setDraft} />}
     {activeLine?.line === 'custom' && <p className="text-xs text-muted-foreground">{copy('dshStarterTiers')}</p>}
-    <label key={`${executor}:${activeLine?.line ?? ''}`} className={label}>
-      API Key
-      <input className={control} type="password" name="credential" autoComplete="new-password"
-        spellCheck={false} aria-describedby={hintId} required />
-    </label>
-    <p id={hintId} className="text-xs text-muted-foreground">{copy('accountKeyHint')}</p>
+    <div className="grid gap-1.5">
+      <label key={`${executor}:${activeLine?.line ?? ''}`} className={label}>
+        API Key
+        <input className={control} type="password" name="credential" autoComplete="new-password"
+          spellCheck={false} aria-describedby={hintId} required />
+      </label>
+      <p id={hintId} className="text-xs text-muted-foreground">{copy('accountKeyHint')}</p>
+    </div>
   </CardForm>;
 }
