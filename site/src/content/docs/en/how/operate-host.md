@@ -46,3 +46,19 @@ If a tool ran, an operation committed or delivery of a steer is uncertain, inspe
 [Handle exceptions](/tycho/en/how/inbox/) · [Troubleshoot](/tycho/en/how/diagnose/) · [Check release artifacts](/tycho/en/notes/releases/)
 
 ![System navigation and notification preferences.](/tycho/screens/v1.3/en/system.webp)
+
+## Authorize a release and Host upgrade
+
+From a trusted Tycho checkout, run one command as the operating-system user managing the target Host. Supply the authorized stable version, full main commit, scope and target. A fixed release workstation can handle publication alone.
+
+```sh
+node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope publish --target github
+# Publish and upgrade this Host
+node scripts/promote-release.ts --version "$VERSION" --commit "$SHA" --scope publish-deploy --target "$ABSOLUTE_HOST_DATA"
+```
+
+Use the canonical absolute data directory of a service-managed Host. Include `--allow-ledger-migration` in the authorization if the schema advances. The local GitHub CLI login needs Actions read/dispatch and release write access. The private deployment address, Host credentials and data path stay on the deployment machine.
+
+The command waits for CI and Docs Pages on that main commit. Server Release packs a candidate, exercises a fresh install and an upgrade from the previous stable release, and verifies the desktop assets. The command publishes those bytes and compares the official downloads against the frozen SHA-256 digests. Deployment verifies the backup, uses the installer's drain, health and rollback checks, and checks historical projects, tasks, messages and run receipts. The terminal prints JSON. The Host keeps its deployment record under `host-updates/promotion/`. Managed nodes awaiting a switch finish existing work and report results. Dispatch resumes when they report the target version. Offline, manual-update and failed nodes appear separately.
+
+After an interruption, repeat the same command as the same user on the same workstation. Keep `~/.tycho-release/` with its frozen assets and journal, and the Host attempt record. For a failed candidate job, resolve the cause and rerun failed jobs on that workflow run. After rollback, an asset conflict or an ambiguous launch, inspect the Host's `release.json` and install lock. A release initially authorized for publication alone can later receive a separate deployment authorization on the same workstation.

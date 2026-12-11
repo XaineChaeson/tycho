@@ -10,6 +10,8 @@
 //   - a package whose layout only the test's own unpacker understands, not the installer's,
 //   - old version packages left beside the current one.
 import './guard.ts';
+import { writeManifest } from '../cli/manifest.ts';
+import { writeReleaseIntent } from '../service/releases.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -153,4 +155,24 @@ test('打出来的包能被 tycho update --from 装进临时 prefix（真 tar、
   assert.equal(existsSync(join(prefix, 'versions', B, 'cli', 'main.ts')), true);
   assert.equal(JSON.parse(readFileSync(join(prefix, 'versions', B, 'package.json'), 'utf8')).version, B);
   assert.equal(appVersion(released), B);
+});
+
+test('approved installed archive keeps its published bytes for followers', async t => {
+  const dir = tempDir(t, 'tycho-release-');
+  const root = realApp(join(dir, 'prefix', 'versions', B), B, { source: releaseRoot(t) });
+  const dataDir = join(dir, 'data');
+  const cache = join(dataDir, 'host-updates', B);
+  mkdirSync(cache, { recursive: true });
+  const file = join(cache, 'tycho-' + B + '.tar.gz');
+  writeManifest(root);
+  assert.equal(spawnSync('tar', ['-czf', file, '-C', root, 'release.json', 'package.json']).status, 0);
+  const bytes = readFileSync(file);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  writeReleaseIntent(dataDir, { at: new Date().toISOString(), version: B, run_id: 'host-update', attempt_id: 'promotion', name: 'tycho-' + B + '.tar.gz', file, bytes: bytes.length, sha256 });
+  const source = () => createNodeReleases({ appRoot: root, dataDir, system: realSystem(), checkEveryMs: () => 1234 });
+  const found = await source().package();
+  assert('file' in found);
+  assert.equal(found.sha256, sha256);
+  writeFileSync(file, 'changed after approval');
+  assert('why' in await source().package(), 'corrupt approved bytes cannot be served');
 });

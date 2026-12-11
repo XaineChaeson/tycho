@@ -20,7 +20,7 @@
   "service/ledger.ts": 8603,
   "service/main.ts": 1911,
   "service/messages.ts": 1194,
-  "service/nodes.ts": 1332,
+  "service/nodes.ts": 1327,
   "service/pushes.ts": 987,
   "service/router-gemini.ts": 866,
   "service/session-host.ts": 2989,

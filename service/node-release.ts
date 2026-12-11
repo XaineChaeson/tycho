@@ -7,9 +7,11 @@
 // `update --from` already accepts: cli/main.ts and package.json at the archive's root. It is
 // packed once per version, into <data dir>/node-release/<version>.tar.gz, and the bytes and
 // digest answered from that file.
+import { readReleaseIntent } from './releases.ts';
+import { MANIFEST } from '../cli/manifest.ts';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { appVersion, layoutOf, prefixOf } from '../cli/paths.ts';
 import type { System } from '../cli/system.ts';
 import { tool } from '../cli/system.ts';
@@ -116,6 +118,22 @@ export function createNodeReleases(options: NodeReleaseOptions): NodeReleases {
   async function ensure(): Promise<ReleasePackage | null> {
     if (built !== null) return built;
     if (prefix === null) return null;
+    const intent = readReleaseIntent(options.dataDir);
+    const archive = join(options.dataDir, 'host-updates', version, `tycho-${version}.tar.gz`);
+    if (intent?.run_id === 'host-update' && intent.attempt_id && intent.version === version && intent.file === archive) {
+      if (!existsSync(archive) || statSync(archive).size !== intent.bytes || sha256Of(archive) !== intent.sha256) {
+        why = '主机已授权的发布包 SHA-256 或大小不符';
+        return null;
+      }
+      const manifest = system.exec(tool(system, 'tar'), ['-xOf', basename(archive), MANIFEST], { cwd: dirname(archive), maxBufferBytes: 8 * 1024 * 1024 });
+      if (manifest.code === 0 && existsSync(join(options.appRoot, MANIFEST)) &&
+          manifest.stdout === readFileSync(join(options.appRoot, MANIFEST), 'utf8')) {
+        built = { version, file: archive, bytes: intent.bytes, sha256: intent.sha256 };
+        return built;
+      }
+      why = '主机安装清单与已授权的发布包不一致';
+      return null;
+    }
     const held = existing();
     if (held !== null) {
       built = held;

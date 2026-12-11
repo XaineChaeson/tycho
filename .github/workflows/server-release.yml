@@ -1,22 +1,58 @@
 name: Server Release
+run-name: ${{ inputs.version && format('Candidate v{0} {1}', inputs.version, inputs.commit) || format('Server Release {0}', github.ref_name) }}
 
 on:
   push:
     tags:
-      - 'v*'
+      - 'v1.5.0'
   workflow_dispatch:
     inputs:
+      version:
+        description: 'Candidate server version (x.y.z). Blank for a build-only dry run.'
+        type: string
+      commit:
+        description: 'Full authorized main SHA for a versioned candidate'
+        type: string
       rebuild_desktop:
         description: 'Force rebuild desktop thin-shell installers even if desktop/ is unchanged'
         required: false
         type: boolean
         default: false
 
+concurrency:
+  group: server-release-${{ inputs.version || github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 jobs:
+  authorize:
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check candidate identity and mainline gates
+        if: inputs.version != '' || inputs.commit != ''
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [[ "$GITHUB_REPOSITORY" == XaineChaeson/tycho && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$VERSION" != 1.5.0 ]]
+          [[ "$COMMIT" == "$GITHUB_SHA" ]]
+          # Only the first dispatch for these bytes may build them. A retry uses its existing run.
+          first=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/server-release.yml/runs?event=workflow_dispatch&branch=main&head_sha=$COMMIT&per_page=100" |
+            jq -sr --arg title "Candidate v$VERSION $COMMIT" '[.[].workflow_runs[] | select(.display_title == $title)] | min_by(.id).id')
+          [[ "$first" == "$GITHUB_RUN_ID" ]]
+          for workflow in ci.yml docs-pages.yml; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$COMMIT&per_page=1" \
+              --jq '.workflow_runs[0].conclusion' | grep -Fx success
+          done
   plan:
+    needs: authorize
     name: Plan Unified Release
     runs-on: ubuntu-latest
     outputs:
@@ -59,7 +95,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE_REBUILD: ${{ inputs.rebuild_desktop }}
-          REF_NAME: ${{ github.ref_name }}
+          REF_NAME: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
         run: |
           node - <<'EOF'
           const { execFileSync } = require("node:child_process");
@@ -142,6 +178,7 @@ jobs:
           EOF
 
   server:
+    needs: authorize
     name: Test & Pack Server
     runs-on: ubuntu-latest
     steps:
@@ -162,18 +199,23 @@ jobs:
         run: npm --prefix console ci
 
       - name: Typecheck (server, CLI & console)
+        if: inputs.version == ''
         run: npm run typecheck:all
 
       - name: Build web console
+        if: inputs.version == ''
         run: npm run build:console
 
       - name: Run web console tests
+        if: inputs.version == ''
         run: npm run test:console
 
       - name: Run server & CLI tests
+        if: inputs.version == ''
         run: npm test
 
       - name: Verify architecture, i18n, OSS hygiene, docs & third-party notices
+        if: inputs.version == ''
         run: |
           npm run check:arch
           npm run check:i18n
@@ -183,16 +225,18 @@ jobs:
 
       - name: Pack release archive
         id: pack
+        env:
+          RELEASE_REF: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
         shell: bash
         run: |
           build_args=()
-          if [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
+          if [[ "${RELEASE_REF:-}" =~ ^v[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
             build_args=(--build "${BASH_REMATCH[1]}")
           fi
           archive=$(node scripts/pack.ts --strict-licenses "${build_args[@]}")
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            expected_ver="${GITHUB_REF_NAME#v}"
+          if [[ "${RELEASE_REF:-}" == v* ]]; then
+            expected_ver="${RELEASE_REF#v}"
             actual_ver=$(tar -xOf "$archive" package.json | node -e "console.log(JSON.parse(require('node:fs').readFileSync(0,'utf8')).version)")
             if [ "$actual_ver" != "$expected_ver" ]; then
               echo "Version mismatch: tag=${expected_ver}, archive=${actual_ver}" >&2
@@ -204,6 +248,19 @@ jobs:
           cp install/install.sh release-artifacts/install.sh
           cp install/install.ps1 release-artifacts/install.ps1
           ls -lh release-artifacts
+
+      - name: Exercise fresh and previous stable installations with the frozen archive
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er '.tag_name' <<<"$previous")
+          digest=$(jq -er '.assets[] | select(.name == "tycho.tar.gz") | .digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$previous")
+          gh release download "$tag" -p tycho.tar.gz -O "$RUNNER_TEMP/previous.tar.gz"
+          echo "${digest#sha256:}  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
+          node scripts/check-release-install.ts "$RUNNER_TEMP/previous.tar.gz" release-artifacts/tycho.tar.gz "$VERSION"
 
       - name: Upload staged server artifacts
         uses: actions/upload-artifact@v4
@@ -324,18 +381,16 @@ jobs:
           path: release-desktop-artifacts/*
           if-no-files-found: error
 
-  publish:
-    name: Publish Unified GitHub Release
+  assemble:
+    name: Assemble verified unified release
     needs: [plan, server, desktop]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
       needs.server.result == 'success' &&
       (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') &&
-      startsWith(github.ref, 'refs/tags/v')
+      (github.ref == 'refs/tags/v1.5.0' || (github.ref == 'refs/heads/main' && inputs.version != ''))
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -407,6 +462,7 @@ jobs:
         env:
           SHELL_VER: ${{ needs.plan.outputs.shell_version }}
           DESKTOP_SHA: ${{ needs.plan.outputs.desktop_tree_sha }}
+          RELEASE_REF: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
           BUILT_AT_TAG: ${{ needs.plan.outputs.built_at_tag }}
           CARRY_TAG: ${{ needs.plan.outputs.carry_from_tag }}
         run: |
@@ -420,7 +476,7 @@ jobs:
           const manifest = {
             shell_version: ver,
             desktop_tree_sha: process.env.DESKTOP_SHA,
-            built_at_tag: process.env.BUILT_AT_TAG || process.env.GITHUB_REF_NAME,
+            built_at_tag: process.env.BUILT_AT_TAG || process.env.RELEASE_REF,
             carried_from_tag: process.env.CARRY_TAG || null,
             assets: desktopAssets,
           };
@@ -434,7 +490,7 @@ jobs:
           cd ..
           node - <<'EOF'
           const fs = require("node:fs");
-          const ref = process.env.GITHUB_REF_NAME;
+          const ref = process.env.RELEASE_REF;
           const ver = process.env.SHELL_VER;
           const carry = process.env.CARRY_TAG;
           const shellNote = carry
@@ -465,6 +521,24 @@ jobs:
           fs.writeFileSync("RELEASE_BODY.md", body);
           EOF
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unified-release
+          path: |
+            dist-release/
+            RELEASE_BODY.md
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/tags/v1.5.0'
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-release
       - name: Publish Unified GitHub Release
         uses: softprops/action-gh-release@v2
         with:

@@ -1,3 +1,4 @@
+import { asReleaseReport, awaitingRelease, startsWork } from './node-release-admission.ts';
 import { asModels } from './node-model-report.ts';
 import { LAG_THRESHOLD_MS } from './host-timing.ts';
 import { quotaPressureOf } from '../shared/dispatch-slots.ts';
@@ -26,7 +27,7 @@ import type { QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';
-import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeReleaseReport, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
+import type { NodeCommand, NodeExecutorReport, NodeExecutorStatus, NodeFacts, NodeJoinAnswer, NodeLocalSkillSummary, NodeReleaseHeld, NodeRunSummary, NodeSignIn, NodeSkillsReport } from '../shared/node-protocol.ts';
 export type { NodeFacts } from '../shared/node-protocol.ts';
 import { CONFIG_KINDS, isConfigKind } from '../shared/machine-inputs.ts';
 import { NODE_CONFIG_NAMES_MAX, NODE_LOCAL_SKILL_DESC_MAX, NODE_LOCAL_SKILLS_MAX, NODE_PROTOCOL, NODE_QUOTA_WINDOWS_MAX, SIGN_IN_REASONS, SIGN_IN_STATES } from '../shared/node-protocol.ts';
@@ -234,6 +235,7 @@ interface NodeLedger {
 }
 
 export interface NodeOptions {
+  hostRelease?: string;
   ledger: NodeLedger;
   // An adapter default identifies executors whose reported local login can be adopted
   // (docs/design/accounts-machines-decoupled.md). Undefined: this executor's login is the
@@ -498,27 +500,6 @@ function asConfig(value: unknown, executor: string, line: (text: unknown, what: 
   }
   if (dropped > 0) log(`${executor} 的配置报告里有 ${dropped} 条读不出来，已丢掉`);
   return kept;
-}
-
-// What a client reports about the version it runs (docs/design/nodes.md §1.4). Frozen shape
-// (shared/node-protocol.ts): a report out of it is a machine and a host that disagree about
-// the shape, which is said as a refusal rather than kept as a page's fact.
-function asReleaseReport(value: unknown): NodeReleaseReport {
-  const held = value as Partial<NodeReleaseReport> | undefined;
-  const line = (text: unknown, what: string): string => {
-    if (typeof text !== 'string' || text.trim() === '' || text.length > MAX_EXECUTOR_CHARS || /[\u0000-\u001f\u007f]/.test(text)) {
-      throw new InputError(`机器报的${what}读不出来`);
-    }
-    return text;
-  };
-  const version = line(held?.version, '版本');
-  const up = held?.upgrade;
-  if (up === null || up === undefined) return { version, upgrade: null };
-  if (typeof up !== 'object') throw new InputError('机器报的换版状态读不出来');
-  const state = (up as { state?: unknown }).state;
-  if (state !== 'waiting' && state !== 'failed') throw new InputError('机器报的换版状态不是 waiting 或 failed');
-  const { target, detail } = up as { target?: unknown; detail?: unknown };
-  return { version, upgrade: { state, target: line(target, '目标版本'), detail: line(detail, '换版说明') } };
 }
 
 // Parse an optional v7 node execution isolation declaration through the single authoritative
@@ -978,12 +959,16 @@ export function createNodes(options: NodeOptions) {
 
   // A timeout records the furthest observed delivery stage. Once the last caller gives up,
   // the command is removed from the queue and any later report is diagnostic only.
+  const draining = (machineId: string) => connected(machineId) &&
+    awaitingRelease(options.hostRelease, online.get(machineId)?.facts, releases.get(machineId)?.report);
+
   function sendTo(machineId: string, command: NodeCommandInput, timeoutMs?: number): Promise<unknown> {
     if (!steady()) {
       dropEverything();
       return Promise.reject(new NodeAway('服务处于降级模式，现在不能向机器发命令'));
     }
     if (!connected(machineId)) return Promise.reject(new NodeAway(`机器 ${machineId} 没有连回来`));
+    if (startsWork(command.kind) && draining(machineId)) return Promise.reject(new NodeAway('机器正在换版，等待新版本报到'));
     const queue = queued.get(machineId) ?? [];
     const match = command.kind === 'lead_turn_status' && queue.find((each) =>
       each.kind === 'lead_turn_status' && each.turn_id === command.turn_id && pending.get(each.id)?.everHandedOut === false);
@@ -1158,6 +1143,12 @@ export function createNodes(options: NodeOptions) {
 
   function takeQueued(machineId: string): NodeCommand | undefined {
     const queue = queued.get(machineId);
+    if (queue && draining(machineId)) {
+      for (const command of queue.filter(item => startsWork(item.kind))) {
+        const delivery = pending.get(command.id);
+        if (delivery && !delivery.everHandedOut) settle(delivery, waiter => waiter.reject(new NodeAway('机器正在换版，等待新版本报到')));
+      }
+    }
     while (queue && queue.length > 0) {
       const head = queue[0]!;
       const delivery = pending.get(head.id);
@@ -1495,7 +1486,7 @@ export function createNodes(options: NodeOptions) {
       const version = asked.facts?.tycho_version;
       const previousRelease = releases.get(machineId);
       if (version !== undefined) {
-        const report = asReleaseReport({ version });
+        const report = asReleaseReport({ version }, MAX_EXECUTOR_CHARS);
         const previous = previousRelease?.report;
         // Keep the follower's explanation and the time it actually reported the issue.
         const keepUpgrade = previous?.version === report.version && previous.upgrade && asked.facts.auto_update !== false;
@@ -1690,7 +1681,7 @@ export function createNodes(options: NodeOptions) {
     },
     reportedOutput: (machineId:string) => online.get(machineId)?.output ?? null,
     boundedOutput: (machineId:string) => online.get(machineId)?.boundedOutput === true,
-    outputReady: (machineId:string) => { const held=online.get(machineId);return held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
+    outputReady: (machineId:string) => { const held=online.get(machineId);return !draining(machineId) && held?.boundedOutput===true && !!held.output && !held.output.capacity.issue && held.output.capacity.available_runs>0; },
     reportedSkills: (machineId: string): NodeSkillsReport | null => online.get(machineId)?.skills ?? null,
     // Validated v7 execution isolation self-report for this machine, or null if absent/offline.
     // Never treated as Host trust; always paired with `machine.externalIsolationTrust` via `authorizeExecution`.
@@ -1708,7 +1699,7 @@ export function createNodes(options: NodeOptions) {
     // machine, and read by the machines page and list_machines. Null: a client too old to
     // report it, or one that has not asked since this host started.
     noteRelease(machineId: string, value: unknown): NodeReleaseHeld {
-      const report = asReleaseReport(value);
+      const report = asReleaseReport(value, MAX_EXECUTOR_CHARS);
       const held: NodeReleaseHeld = { ...report, at: iso(now()) };
       const facts = connected(machineId) ? online.get(machineId)?.facts : undefined;
       const legacy = facts?.tycho_version === report.version ? null : facts && !facts.tycho_version ? 'connected' : 'pending';
@@ -1716,6 +1707,7 @@ export function createNodes(options: NodeOptions) {
       return held;
     },
 
+    releaseDraining: draining,
     reportedRelease: (machineId: string): NodeReleaseHeld | null => releases.get(machineId)?.report ?? null,
 
     // Whether the client that is here now said it can drop a Task's code copy. False for a

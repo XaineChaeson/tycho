@@ -63,7 +63,7 @@ test('rehost admission remains independent of executor capability and does not e
 });
 
 
-function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pinned?:boolean;installed?:boolean;connected?:boolean;ready?:(id:string)=>boolean}={}){
+function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pinned?:boolean;installed?:boolean;connected?:boolean;draining?:(id:string)=>boolean;ready?:(id:string)=>boolean}={}){
  const f=fixture(t),machines=memoryMachines({h1:testMachine('h1'),h2:testMachine('h2')},f.ledger),launched:string[]=[];
  const records:Record<string,Login>=options.own?{a:{...account,id:'a',name:'a',machine:'h1'},b:{...account,id:'b',name:'b',machine:'h2',maxRuns:1}}:{t1:{...account}};
  const logins=memoryLogins(records,f.ledger),project=f.ledger.createProject({name:'候选路径',logins:logins.list().map(login=>login.id)},USER);
@@ -74,7 +74,7 @@ function alternatives(t:TestContext,options:{own?:boolean;fullSecond?:boolean;pi
  }
  const report=signedInEverywhere()(),status=report.executors.find(each=>each.executor==='claude')!;
  const dispatcher=createDispatcher({...DISPATCH_TUNED,runTimeoutMs:tuned('run.timeoutMs'),ledger:f.ledger,logins,machines,executors:{claude:claudeAdapter},
-  connected:()=>options.connected!==false,outputReady:options.ready??(id=>id==='h1'),reported:()=>({...status,installed:options.installed!==false,asked_at:report.at}),
+  releaseDraining:options.draining,connected:()=>options.connected!==false,outputReady:options.ready??(id=>id==='h1'),reported:()=>({...status,installed:options.installed!==false,asked_at:report.at}),
   runner:{findMachine:async(_login,candidates)=>options.connected===false?undefined:candidates[0],lostCandidates:()=>[],presume:async()=> 'unknown',sweep:async()=>{},launch:async run=>{launched.push(run.id);},watch:async()=>{}},log:()=>{}});
  t.after(()=>dispatcher.stop());const task=f.ledger.createTask({projectId:project,title:'候选任务',goal:'目标',acceptance:'验收'},USER);f.ledger.queueTask(task.id,USER);return {f,dispatcher,task,launched};
 }
@@ -91,4 +91,17 @@ test('unknown executor availability is not mislabeled as output capacity',async 
 
 test('no connected machine preserves the machine wait instead of adding output blame',async t=>{
  const w=alternatives(t,{connected:false,ready:()=>false});await w.dispatcher.tick();const wait=w.dispatcher.waitOf(w.f.task(w.task.id));t.diagnostic(JSON.stringify({offline_wait:wait}));assert.equal(wait?.output_waiting,undefined);assert.ok(wait?.no_machine.length);assert.equal(w.launched.length,0);
+});
+
+test('a pinned queued thread keeps its identity across managed version drain', async t => {
+  let draining = true;
+  const w = alternatives(t, { pinned: true, ready: () => !draining, draining: () => draining });
+  await w.dispatcher.tick();
+  assert.equal(w.f.task(w.task.id).state, 'queued');
+  assert.equal(w.f.ledger.listRuns(w.task.id).length, 0);
+  assert.deepEqual(w.dispatcher.waitOf(w.f.task(w.task.id))?.outdated, ['h1']);
+  assert.equal(w.dispatcher.waitOf(w.f.task(w.task.id))?.output_waiting, undefined);
+  draining = false;
+  await w.dispatcher.tick();
+  assert.equal(w.f.run(w.launched[0]!).task_id, w.task.id);
 });
