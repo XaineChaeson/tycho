@@ -1,3 +1,4 @@
+import { routerExecutorOf, routerExecutorLabel, routerLoginFix } from '../adapters/router-executor.ts';
 import { hider } from '../runner/redact.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -104,23 +105,6 @@ const OWN_ENV = new Set(['CLAUDE_CONFIG_DIR', MARKER_ENV]);
 // The variable the Router's account token goes in, from the Claude adapter's one declaration:
 // a name written here too would be a second place it has to be changed.
 const ROUTER_TOKEN_ENV = claudeAdapter.credential!({}).variable;
-type RouterExecutor = 'claude' | 'codex' | 'gemini';
-const routerExecutorOf = (executor?: string): RouterExecutor =>
-  executor === 'codex' || executor === 'gemini' ? executor : 'claude';
-const routerExecutorLabel = (executor?: string): string => {
-  const exec = routerExecutorOf(executor);
-  return exec === 'codex' ? 'Codex' : exec === 'gemini' ? 'Gemini' : 'Claude';
-};
-const routerLoginFix = (executor?: string): string => {
-  const exec = routerExecutorOf(executor);
-  if (exec === 'codex') {
-    return '在这台电脑上以运行服务的用户重新登录 Codex（运行 codex login），然后到“设置 › 负责人”点“重启负责人”';
-  }
-  if (exec === 'gemini') {
-    return '在这台电脑上以运行服务的用户重新登录 Gemini（运行 agy 或检查 GEMINI_API_KEY），然后到“设置 › 负责人”点“重启负责人”';
-  }
-  return '在这台电脑上以运行服务的用户重新登录 Claude（运行 claude），然后到“设置 › 负责人”点“重启负责人”';
-};
 // A Router bound to an account is refused for that account's login, and the way out is
 // signing that account in again rather than this computer's own login.
 const accountLoginFix = (account: string): string =>
@@ -147,6 +131,7 @@ export interface TurnObserver {
 
 // What one Router process is started with.
 export interface RouterLaunch {
+  target?: import('./router-placement.ts').RouterTarget;
   // The CLI, plus any leading arguments.
   claude: string[];
   executor?: 'claude' | 'codex' | 'gemini';
@@ -2476,8 +2461,8 @@ export function createSessionHost(options: SessionHostOptions) {
           const executor = routerExecutorOf(spec.executor);
           if (context) {
             const held = heldDir(context);
-            const remoteLoginChanged = spec.account !== undefined && (
-              context.login_id !== spec.account
+            const remoteLoginChanged = (
+              context.login_id !== (spec.account ?? null)
               || (spec.loginGeneration !== undefined && (
                 context.credential_ref !== (spec.credentialRef ?? null)
                 || (held.login_generation ?? null) !== spec.loginGeneration
@@ -2486,6 +2471,8 @@ export function createSessionHost(options: SessionHostOptions) {
             let closeReason: string | undefined;
             if (context.segment_id !== segment.id) closeReason = '这一段已经结束';
             else if (context.host_machine_uid !== placement.machineUid) closeReason = '托管机器变更，重建上下文';
+            else if (spec.target && (JSON.stringify(held.substituted ?? null) !== JSON.stringify(spec.target.substituted)
+              || JSON.stringify(held.router_cwd) !== JSON.stringify(spec.target.cwd))) closeReason = '负责人账号或工作目录变更';
             else if (!context.session_ref) closeReason = '上一次没有起来';
             else if ((held.executor ?? 'claude') !== executor) closeReason = '换了执行器';
             else if (remoteLoginChanged) closeReason = '换了登录';
@@ -2545,7 +2532,7 @@ export function createSessionHost(options: SessionHostOptions) {
               ...(spec.credentialRef ? { credentialRef: spec.credentialRef } : {}),
               launch: {
                 executor,
-                placement_mode: 'machine',
+                placement_mode: 'machine', ...(spec.target ? { substituted: spec.target.substituted, router_cwd: spec.target.cwd } : {}),
                 machine_id: placement.machineId,
                 local_access: remoteLocalAccess,
                 login_generation: spec.loginGeneration ?? null,

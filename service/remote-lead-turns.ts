@@ -1,3 +1,6 @@
+import { readRouterMachine } from './router-target-reader.ts';
+import { machineRouterCwd } from './router-placement.ts';
+export { pickRemoteFallbackExecutor } from './router-placement.ts';
 // Host-side orchestration runner for node-hosted Domain Leads (`placement_mode = 'machine'`).
 // - Ledger remains 100% on Host; only the executor turn runs on an online candidate node.
 // - Pool scheduling honors Prompt Cache affinity (`context.host_machine_uid`) and fails over
@@ -5,7 +8,7 @@
 // - Secrets (ephemeral turn MCP bearer token + optional account token) are delivered strictly
 //   over `POST /api/node/lead-turns/:turnId/credential`, never inside `NodeCommand`.
 import timers from 'node:timers/promises';
-import { ADAPTERS, supportsRouterSteer } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor, supportsRouterSteer } from '../adapters/all.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
 import type { ExecutorIsolationCapability, Usage } from '../adapters/types.ts';
 import { authorizeNodeExecution } from '../runner/snapshot.ts';
@@ -27,7 +30,7 @@ import type { LeadPollOutcome } from './db.ts';
 import { ulid } from './ids.ts';
 import { scopeKey } from './leads.ts';
 import { localAccessForTurn } from './agent-placement.ts';
-import type { Ledger, MachineRecord } from './ledger.ts';
+import type { Ledger } from './ledger.ts';
 import type { LeadTurnAuth } from './lead-turn-auth.ts';
 import { NodeAway, NodeCommandTimeout, NodeRefused, type Nodes } from './nodes.ts';
 import type { RemoteLeadPlacement, RemoteLeadTurnRunner, RouterLaunch } from './session-host.ts';
@@ -69,52 +72,6 @@ const CLAUDE_CRED_ENV = claudeAdapter.credential!({}).variable;
 const MAX_STATUS_BACKOFF_MS = 8_000;
 const DEFAULT_DISCONNECT_GRACE_MS = 10 * 60_000;
 
-export type RemoteRouterExecutor = 'claude' | 'codex' | 'gemini';
-
-export interface RemoteFallbackCandidate {
-  executor: RemoteRouterExecutor;
-  installed: boolean;
-  usable: boolean;
-  loggedIn: boolean | null;
-  configured: boolean;
-  exhausted: boolean;
-  /** 0 = P1, 1 = P2/default, 2 = off */
-  slotRank: 0 | 1 | 2;
-}
-
-const DEFAULT_REMOTE_EXECUTOR_ORDER: Record<RemoteRouterExecutor, number> = {
-  claude: 0,
-  codex: 1,
-  gemini: 2,
-};
-
-// Choose the best router-capable local executor on a target node when a Domain Lead does not
-// have an explicit same-machine or usable centralized account binding.
-// Ranking (lexicographic, lowest wins):
-//   1. Healthy (not resting/refused/quota-exhausted) ALWAYS beats exhausted
-//   2. Matches the inherited project/global router executor (e.g. kr/gemini -> node/gemini)
-//   3. Has a configured machine_login on the target node (carries tiers & quota tracking)
-//   4. Effective dispatch slot (P1 < P2 < off)
-//   5. Stable tie-break: claude < codex < gemini
-export function pickRemoteFallbackExecutor(
-  candidates: readonly RemoteFallbackCandidate[],
-  inheritedExecutor: RemoteRouterExecutor | null,
-): RemoteRouterExecutor {
-  const eligible = candidates.filter((c) => c.installed && c.usable && c.loggedIn !== false);
-  if (eligible.length === 0) return inheritedExecutor ?? 'claude';
-  const sorted = [...eligible].sort((a, b) => {
-    const healthDiff = (a.exhausted ? 1 : 0) - (b.exhausted ? 1 : 0);
-    if (healthDiff !== 0) return healthDiff;
-    const inheritDiff = (a.executor === inheritedExecutor ? 0 : 1) - (b.executor === inheritedExecutor ? 0 : 1);
-    if (inheritDiff !== 0) return inheritDiff;
-    const cfgDiff = (a.configured ? 0 : 1) - (b.configured ? 0 : 1);
-    if (cfgDiff !== 0) return cfgDiff;
-    if (a.slotRank !== b.slotRank) return a.slotRank - b.slotRank;
-    return DEFAULT_REMOTE_EXECUTOR_ORDER[a.executor] - DEFAULT_REMOTE_EXECUTOR_ORDER[b.executor];
-  });
-  return sorted[0]!.executor;
-}
-
 export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const { ledger, nodes, leadTurnAuth } = options;
   const log = options.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
@@ -124,87 +81,8 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
   const pendingCredentials = new Map<string, PendingTurnCredential>();
   const activeTurns = new Map<string, ActiveRemoteTurn>();
 
-  function resolvePoolMachines(poolRefs: readonly string[]): MachineRecord[] {
-    if (poolRefs.length === 0) return [];
-    const all = ledger.listMachines();
-    const resolved: MachineRecord[] = [];
-    const seen = new Set<string>();
-    for (const ref of poolRefs) {
-      const found = all.find((m) => m.id === ref || m.uid === ref);
-      if (!found || seen.has(found.id)) continue;
-      seen.add(found.id);
-      resolved.push(found);
-    }
-    return resolved;
-  }
-
-  function resolveCwdForMachine(projectId: string, leadId: string | null, machineUid: string): string | undefined {
-    const sources = ledger.projectSources(projectId);
-    // A Domain Lead may name its own default source; the Project Router's default is the
-    // project's first source, exactly as its host working directory is chosen.
-    const lead = leadId === null ? undefined : ledger.findLead(leadId);
-    const preferred = lead?.default_source_id
-      ? sources.find((s) => s.id === lead.default_source_id)
-      : sources[0];
-    if (preferred?.kind === 'folder' && preferred.machine_uid === machineUid) {
-      return preferred.path;
-    }
-    const fallback = sources.find((s) => s.kind === 'folder' && s.machine_uid === machineUid);
-    return fallback?.kind === 'folder' ? fallback.path : undefined;
-  }
-
   function shouldHandle(projectId: string, leadId: string | null): RemoteLeadPlacement {
-    // One model for both orchestrators: a Router with `lead_id = null` reads the project's own
-    // placement row, a Domain Lead reads its own.
-    const placement = ledger.agentPlacement(projectId, leadId);
-    if (placement.placement_mode !== 'machine') return { mode: 'host' };
-
-    const poolRefs = placement.placement_machines;
-    const pool = resolvePoolMachines(poolRefs);
-    if (pool.length === 0) {
-      const reason = '未配置有效的候选托管机器';
-      return placement.offline_policy === 'fallback_host'
-        ? { mode: 'host', fallbackReason: reason }
-        : { mode: 'queue', reason };
-    }
-
-    const connectedPool = pool.filter((m) => nodes.connected(m.id) && nodes.supportsLeadTurns(m.id));
-    // A `controller` turn may only run where the client itself declared it hosts one. When the
-    // owner granted it and the candidate machines are online without that declaration, the turn
-    // waits here with the reason said out loud: running it read-only would be a silent downgrade,
-    // and running it on the Host would be a different machine than the owner named.
-    const eligible = placement.local_access === 'controller'
-      ? connectedPool.filter((m) => nodes.reportedCapabilities(m.id).controller_turns)
-      : connectedPool;
-    if (placement.local_access === 'controller' && eligible.length === 0 && connectedPool.length > 0) {
-      return {
-        mode: 'queue',
-        reason: `托管机器（${connectedPool.map((m) => m.id).join('、')}）在线的节点客户端尚未声明支持本机执行权（controller），升级后自动续接；已按主人授权等待，不降级执行`,
-      };
-    }
-    if (eligible.length > 0) {
-      // Prompt Cache affinity: prefer the machine already holding this lead's open context.
-      const openCtx = ledger.currentContext(projectId, leadId);
-      const sticky = openCtx?.host_machine_uid
-        ? eligible.find((m) => m.uid === openCtx.host_machine_uid)
-        : undefined;
-      const chosen = sticky ?? eligible[0]!;
-      return {
-        mode: 'machine',
-        machineId: chosen.id,
-        machineUid: chosen.uid,
-        localAccess: placement.local_access,
-      };
-    }
-
-    const onlineWithoutCap = pool.filter((m) => nodes.connected(m.id));
-    const names = pool.map((m) => m.id).join('、');
-    const reason = onlineWithoutCap.length > 0
-      ? `托管机器（${onlineWithoutCap.map((m) => m.id).join('、')}）已在线，但节点客户端尚未升级到支持负责人托管的版本`
-      : `托管机器（${names}）当前离线，上线后将自动续接`;
-    return placement.offline_policy === 'fallback_host'
-      ? { mode: 'host', fallbackReason: reason }
-      : { mode: 'queue', reason };
+    return readRouterMachine(ledger, nodes, projectId, leadId);
   }
 
   function credentialForTurn(turnId: string, machineId: string): NodeLeadTurnCredentialAnswer | null {
@@ -385,8 +263,11 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
       if (activeTurns.has(key)) {
         return { ok: false, replied: false, outcomeUnknown: true, error: '原托管回合仍在运行或核实中' };
       }
-      const executor: 'claude' | 'codex' | 'gemini' =
-        args.spec.executor === 'codex' || args.spec.executor === 'gemini' ? args.spec.executor : 'claude';
+      if (args.spec.target && args.spec.target.machineUid !== args.machineUid) {
+        return { ok: false, replied: false, notDelivered: true, error: '托管机器的登记已变化' };
+      }
+      const executor = args.spec.executor;
+      if (!isRouterExecutor(executor)) return { ok: false, replied: false, notDelivered: true, error: '不支持的负责人执行器：' + executor };
       // Wave 2E-6: authorize execution isolation before issuing any turn token, credential, or node command.
       const resolvedOrigin: RequestOrigin = ledger.policy.resolveMessagePolicy(args.message).origin;
       // The owner's grant, downgraded here for a turn that came in from the internet: an untrusted
@@ -528,7 +409,7 @@ export function createRemoteLeadTurns(options: CreateRemoteLeadTurnsOptions) {
         // their explicit readonly mounts inside `isolated_launch` and never resume native sessions.
         const cwd = isTypedQueryOnly || isIsolated
           ? undefined
-          : resolveCwdForMachine(args.projectId, args.leadId, args.machineUid);
+          : args.spec.target ? args.spec.target.cwd.path : machineRouterCwd(ledger.projectSources(args.projectId), args.machineUid, args.leadId ? ledger.findLead(args.leadId)?.default_source_id : null).path;
         const startAskedAt = performance.now();
         let undelivered: string | undefined;
         const startResult = await nodes.send(

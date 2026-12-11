@@ -1,10 +1,7 @@
-import type { AccountsAndMachines } from './types';
+import { routerCandidateReason } from '@shared/router-candidates.ts';
+import type { Placement, Project } from './types';
 
-export function projectRouterAccounts(data?: AccountsAndMachines) {
-  if (!data) return [];
-  return [
-    ...data.accounts.filter(a=>a.can_route).map(a=>({id:a.id,name:a.name,executor:a.executor,signedIn:a.signed_in === true})),
-    ...data.machines.flatMap(m=>(m.logins ?? []).filter(l=>l.can_route && l.configured && l.id)
-      .map(l=>({id:l.id!,name:l.name,executor:l.executor,signedIn:l.signed_in === true}))),
-  ];
+export function projectRouterAccounts(project: Project, placement: Pick<Placement, 'placement_mode' | 'placement_machines'>) {
+  return (project.router_candidates ?? []).map(candidate => ({ ...candidate,
+    reason: routerCandidateReason(candidate, placement.placement_mode, placement.placement_machines) }));
 }

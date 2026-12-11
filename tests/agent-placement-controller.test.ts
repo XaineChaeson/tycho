@@ -341,7 +341,7 @@ test('a Router turn goes down the reverse channel with its own scope, its grante
   const result = await h.remote.runner.runTurn({
     projectId: h.projectId, leadId: null, machineId: h.machine.id, machineUid: h.machine.uid, localAccess: 'controller',
     context, message: h.ledger.getMessage(message.id), attached: [], prompt: 'sys', material: null,
-    knowledgeCatalog: '', inputText: '把本机代码改一下', spec: { claude: ['claude'] }, turnTimeoutMs: 8_000, onDraft: () => {},
+    knowledgeCatalog: '', inputText: '把本机代码改一下', spec: { executor: 'claude', claude: ['claude'] }, turnTimeoutMs: 8_000, onDraft: () => {},
   });
   const start = h.seen.find((command) => command.kind === 'lead_turn_start')!;
   assert.equal(start.lead_id, null, "the Router's own scope travels as no lead");
@@ -370,7 +370,7 @@ test('an external inbound turn on a controller scope reaches the machine as read
   await h.remote.runner.runTurn({
     projectId: h.projectId, leadId: null, machineId: h.machine.id, machineUid: h.machine.uid, localAccess: 'controller',
     context, message: h.ledger.getMessage(message.id), attached: [], prompt: 'sys', material: null,
-    knowledgeCatalog: '', inputText: '外部查一下状态', spec: { claude: ['claude'] }, turnTimeoutMs: 8_000, onDraft: () => {},
+    knowledgeCatalog: '', inputText: '外部查一下状态', spec: { executor: 'claude', claude: ['claude'] }, turnTimeoutMs: 8_000, onDraft: () => {},
   });
   const start = h.seen.find((command) => command.kind === 'lead_turn_start')!;
   assert.equal(start.local_access, 'readonly', 'an untrusted sender never gets the owner’s grant');
@@ -392,7 +392,7 @@ test('a controller turn on a node that never declared the capability is refused,
   const result = await h.remote.runner.runTurn({
     projectId: h.projectId, leadId: null, machineId: h.machine.id, machineUid: h.machine.uid, localAccess: 'controller',
     context, message: h.ledger.getMessage(message.id), attached: [], prompt: 'sys', material: null,
-    knowledgeCatalog: '', inputText: '改本机', spec: { claude: ['claude'] }, turnTimeoutMs: 3_000, onDraft: () => {},
+    knowledgeCatalog: '', inputText: '改本机', spec: { executor: 'claude', claude: ['claude'] }, turnTimeoutMs: 3_000, onDraft: () => {},
   });
   assert.equal(result.ok, false);
   assert.equal(result.notDelivered, true, 'the turn is put back rather than run as something else');

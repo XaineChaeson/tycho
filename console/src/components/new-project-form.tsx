@@ -11,7 +11,6 @@ import { readPreferences, rememberPreferenceDraft, writePreferences, preferenceO
 import { useI18n } from '@/lib/i18n';
 import { newProjectBody, type NewProjectDraft } from '@/lib/projects';
 import { accountsQuery, projectsQuery } from '@/lib/queries';
-import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import type { Project, ProjectLead } from '@/lib/types';
 
 const BLANK: NewProjectDraft = {name:'', category:'', sources:[], machines:[], spawnMachines:false};
@@ -28,7 +27,7 @@ export function NewProjectForm({onMade, saving, setSaving}: {
   const [made, setMade] = useState<Project | null>(null);
   const [error, setError] = useState<string | null>(null);
   const operation = useRef('');
-  const noRouter = accounts && !projectRouterAccounts(accounts).some(login => login.signedIn);
+  const noRouter = accounts && !accounts.accounts.some(login => login.can_route && login.signed_in) && !accounts.machines.find(m => m.id === accounts.host_machine)?.logins?.some(l => l.configured && l.can_route && l.signed_in);
   async function create() {
     if (saving) return;
     setSaving(true);

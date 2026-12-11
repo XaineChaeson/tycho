@@ -119,8 +119,10 @@ test('a pinned Task waits where the pages can see why, under what is moving, and
   const until2h = service.ledger.loginState('t1').rest_until;
   const waiting = { rest: { login: 't1', until: until2h }, full: [], no_machine: [] };
 
+  await until(() => Boolean(service.ledger.getTask(task.id).reason), '调度已记录冷却原因');
   const listed = (await json(await browser.get('/api/tasks'))).tasks.find((each: { id: string }) => each.id === task.id);
-  assert.deepEqual([listed.state, listed.reason, listed.waiting], ['queued', null, waiting]);
+  assert.deepEqual([listed.state, listed.waiting], ['queued', waiting]);
+  assert.match(listed.reason, /冷却/);
   const overview = await json(await browser.get('/api/overview'));
   assert.deepEqual(overview.moving.map((work: { id: string; waiting: unknown }) => [work.id, work.waiting]), [[task.id, waiting]]);
   assert.deepEqual([overview.held, overview.approvals, overview.counts.waiting], [[], [], 0]);

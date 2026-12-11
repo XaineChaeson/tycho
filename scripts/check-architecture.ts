@@ -559,6 +559,9 @@ function sourceChecks(files: string[], baseline: Record<string, number>): Hit[] 
 }
 
 export function checkOrchestrationExecutorBranches(relPath: string, lines: readonly string[]): Hit[] {
+  if (relPath === 'node/watch.ts' || relPath === 'runner/snapshot.ts') {
+    return scanPattern('no-new-orchestration-executor-branch', relPath, lines, /(?:argv\[0\]|snapshot\.executor)\s*[!=]==\s*['"](?:codex|gemini|claude|dsh)['"]/);
+  }
   if (!CORE_ORCHESTRATION_FILES.has(relPath) && !splitFiles.has(relPath)) return [];
   return scanPattern('no-new-orchestration-executor-branch', relPath, lines, EXECUTOR_BRANCH_RE);
 }
@@ -907,7 +910,7 @@ const RULES: readonly RuleSpec[] = [
   {
     id: 'no-new-orchestration-executor-branch',
     description: 'Forbid introducing new hardcoded executor-name comparisons, switch cases, sets/arrays, or boolean lookup maps in core orchestration files (`service/session-host.ts`, `node/lead-turn.ts`, `service/remote-lead-turns.ts`, `service/tools.ts`); declare new generic capabilities on `Adapter` in `adapters/`.',
-    maxAllowed: 15,
+    maxAllowed: 7,
     check(rel, lines) {
       return splitFiles.has(rel) ? [] : checkOrchestrationExecutorBranches(rel, lines);
     },
@@ -917,6 +920,7 @@ const RULES: readonly RuleSpec[] = [
 if (import.meta.main) {
   const files = [
     ...walkSources(join(ROOT, 'adapters')),
+    ...walkSources(join(ROOT, 'runner')),
     ...walkSources(join(ROOT, 'shared')),
     ...walkSources(join(ROOT, 'service')),
     ...walkSources(join(ROOT, 'node')),

@@ -14,9 +14,9 @@ const members = Array.from({length: 7}, (_, i) => ({
     account_label: '研究订阅', tiers: {}, signed_in: true, status: { usage: [], active_runs: 0 } }],
 }));
 const slots = { standard: { p1: ['billing'], off: ['other'], p2: [] }, light: { off: ['billing'], p1: ['other'], p2: [] } };
-function openAgent(options: {offline?: number; allowed?: string[]} = {}) {
+function openAgent(options: {offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
   return open('#/agents/a/settings', call => {
-    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
+    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
       sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
       category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
     if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
@@ -131,6 +131,8 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
         projects: [{
           id: 'a',
           name: '研究员',
+          router_candidates: [{ id: ulidLogin, name: '主机 Codex', executor: 'codex', can_route: true,
+            machine_refs: [ulidMachine, 'uid-ulid'], host_allowed: true, reason: null }],
           logins: [],
           login_mode: 'all',
           sources: [{ id: 's', kind: 'repo', url: 'https://github.com/example/quant' }],
@@ -206,4 +208,16 @@ test('lead editor runs inside Inspector sheet and replaces bare 26-char ULID mac
   fireEvent.change(within(sheet).getByLabelText('分管名称'), { target: { value: '改名草稿' } });
   expect(sheet).toHaveAttribute('data-dirty', 'true');
   expect(within(sheet).getByRole('button', { name: '保存' })).toBeEnabled();
+});
+
+test.each([
+  ['machine', 'machine_folder', '/srv/code', '/srv/code'],
+  ['machine', 'router_empty', null, '该托管机器没有项目目录，本轮使用空目录。'],
+  ['queue', 'router_empty', null, '托管机器已离线'],
+  ['host', 'router_empty', null, '已回退到主机空会话目录。'],
+])('execution settings show the actual %s / %s directory', async (mode, cwd_mode, cwd_path, expected) => {
+  const { user } = openAgent({ runtime: { mode, cwd_mode, cwd_path, placement_mode: 'machine', source: 'project',
+    executor: 'codex', account_name: 'Build', tool_count: 3, problem: mode === 'queue' ? expected : null } });
+  await openSection(user, '执行与模型');
+  expect(await screen.findByText(expected!)).toBeVisible();
 });

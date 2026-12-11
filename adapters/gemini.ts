@@ -1,3 +1,4 @@
+import { geminiTierFileText } from './gemini-tier-file.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -661,6 +662,7 @@ export const geminiAdapter: Adapter = {
   installs: INSTALL_PLACES,
   resumable: true,
   manualResumePrefix: 'agy --conversation',
+  tierFileText: geminiTierFileText,
   canRoute: true,
   // Measured on `agy 1.5.22` (`agy acp --stdio`, available since 1.5.0): a concurrent
   // `session/prompt` acquires the active turn lease (`Lease.Steer`), immediately settling the

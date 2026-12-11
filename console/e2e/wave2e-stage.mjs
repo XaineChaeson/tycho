@@ -83,6 +83,20 @@ try {
       pinned: true,
     }, actor);
 
+    if (process.env.TYCHO_ROUTER_TARGET_STAGE === '1') {
+      const id = 'build-linux-01.lan';
+      ledger.noteJobWatermark('wiki.patrol_last_attempt_at', new Date(Date.now() - 3600000).toISOString());
+      ledger.noteJobWatermark('consolidation.last_nightly_at', new Date(Date.now() - 8 * 3600000).toISOString());
+      const offline = 'continuous-integration-west.release.example.test';
+      ledger.joinMachine({ id: offline, host: offline, nodeId: 'offline-demo', tokenHash: 'offline-demo',
+        platform: 'linux', source: null, ephemeral: false }, actor);
+      ledger.putMachineLogin({ machine: offline, executor: 'dsh', tiers: {} }, actor);
+      ledger.putMachineLogin({ machine: id, executor: 'codex', tiers: {} }, actor);
+      const uid = ledger.getMachine(id).uid;
+      ledger.setProjectSources(primaryAgentId, [{ kind: 'folder', machine_uid: uid, path: '/srv/projects/release' }], actor);
+      ledger.setProjectPlacement(primaryAgentId, { placement_mode: 'machine', placement_machines: [uid] }, actor);
+      ledger.setProjectRouter(primaryAgentId, ledger.getMachineLogin(id, 'codex').id, null, actor);
+    }
     // 3. Seed realistic conversation messages in the current segment so approval cards sit
     //    inside an authentic editorial chat stream.
     ledger.ensureSegment(primaryAgentId);
@@ -328,6 +342,12 @@ try {
     port: 0,
     claude: process.env.TYCHO_C1_STAGE === '1' ? [process.execPath, join(import.meta.dirname,'../../tests/fake-claude.mjs')] : [process.execPath, '-e', 'process.exit(0)'],
   });
+  const abort = new AbortController();
+  if (process.env.TYCHO_ROUTER_TARGET_STAGE === '1') {
+    const id = 'build-linux-01.lan';
+    void host.nodes.poll(id, { runs: [], facts: { name: id, hostname: id, platform: 'linux', node_id: 'node-wave2e-linux' },
+      capabilities: { lead_turns: true } }, abort.signal).catch(() => {});
+  }
   try {
     console.log(JSON.stringify({
       url: 'http://127.0.0.1:' + host.port,
@@ -349,6 +369,7 @@ try {
       // Hold process open until the E2E test closes stdin.
     }
   } finally {
+    abort.abort();
     await host.stop();
   }
 } finally {

@@ -26,3 +26,5 @@ description: "先选一页和一个智能体。保存共享目录授权前，预
 [核对启动上下文](/tycho/zh/explain/memory/) · [查询 Wiki 工具](/tycho/zh/reference/wiki/)
 
 ![共享目录的权限与覆盖范围。](/tycho/screens/v1.3/zh/wiki-access.webp)
+
+在记忆库的「巡检与远端」查看主机的全局巡检周期、沉淀周期、每批上限和各自上次运行时间。

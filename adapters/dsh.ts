@@ -8,11 +8,14 @@ import { PATCH_LIST } from '../shared/tier-form.ts';
 import { accountLabelOf } from '../shared/logins.ts';
 import { dshCredential, dshProvider } from './dsh-provider.ts';
 import { readDshLocalIdentity, readDshMachineQuota } from './dsh-machine-quota.ts';
-import { discoverLocalDshRoutesAndModels } from './dsh-routes.ts';
+import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { dshTierOverlayText, extractDesktopProvidersPatch, discoverLocalDshRoutesAndModels } from './dsh-routes.ts';
 import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 type Json = Record<string, unknown>;
 
+const macBundleCli = 'Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 const STDERR_TAIL = 2000;
 
 // As the other two executors: the machine is the isolation boundary, so the Worker runs
@@ -510,7 +513,20 @@ export const dshAdapter: Adapter = {
   // dsh is a desktop app: its installer does not put the command on PATH, and records where it
   // put the app in its uninstall entry. The command line is a cmd wrapper inside it (measured
   // on the controller workstation: <InstallLocation>\resources\runtime\cli\bin\dsh.cmd).
-  installs: [{ kind: 'uninstall', displayName: 'DeepSeek Harness', path: ['resources', 'runtime', 'cli', 'bin', 'dsh.cmd'] }],
+  tierFileText: dshTierOverlayText,
+  prepareLocalArgs(argv, env, snapshotDir) {
+    const patch = extractDesktopProvidersPatch({ env });
+    if (!patch) return;
+    const path = join(snapshotDir, 'desktop-providers.patch.yml');
+    writeFileSync(path, patch, 'utf8');
+    const profile = argv.indexOf('--profile');
+    argv.splice(profile >= 0 && profile + 2 <= argv.length ? profile + 2 : 1, 0, '--patch', path);
+  },
+  installs: [
+    { kind: 'absolute', platforms: ['darwin'], path: '/' + macBundleCli },
+    { kind: 'under', platforms: ['darwin'], variable: 'HOME', path: macBundleCli.split('/') },
+    { kind: 'uninstall', displayName: 'DeepSeek Harness', path: ['resources', 'runtime', 'cli', 'bin', 'dsh.cmd'] },
+  ],
   // No `loginStatus`: dsh has no command that answers "signed in?" — the credential is the
   // launching environment's, and its absence shows up as a failure of the turn instead.
   // Recorded (resume.ndjson): `--session-id` adopts the session the previous round left,

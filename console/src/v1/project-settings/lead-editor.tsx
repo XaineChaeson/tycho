@@ -1,3 +1,4 @@
+import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { post, put, messageOf } from '@/lib/api';
@@ -68,10 +69,13 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
   const machines = (data?.machines ?? []).filter(isPermanentActiveMachine);
   const inherited = {id:'', name:t('w3b.agent.inherit')};
   const machineChoices = machines.map(m=>({id:m.id, name:machineDisplayLabel(m)}));
-  const routers = [...(data?.accounts ?? []).filter(a=>a.can_route).map(a=>({id:a.id, name:humanizeDisplayPath(a.name)})),
-    ...machines.flatMap(m=>(m.logins ?? []).filter(l=>l.configured && l.can_route && l.id).map(l=>({
-      id:l.id!, name:`${machineDisplayLabel(m)} · ${humanizeDisplayPath(l.name)}`,
-    })))];
+  const routers = projectRouterAccounts(agent, shown).map(c => {
+    const machine = machines.find(m => c.machine_refs.includes(m.id));
+    const label = humanizeDisplayPath(c.name);
+    const name = machine ? machineDisplayLabel(machine) + ' · ' + label : label;
+    return { id: c.id, name: c.reason ? name + ' · ' + t(c.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : name,
+      disabled: !!c.reason };
+  });
   return <Inspector
     open
     title={lead ? t('proj.leads.sheetEditTitle') : t('v1b3.agentSettings.leadsAddBtn')}

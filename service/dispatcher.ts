@@ -3,7 +3,8 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createDispatchLoop } from './dispatch-loop.ts';
 import { posix, win32 } from 'node:path';
 import type { Executors } from '../adapters/types.ts';
-import { noReviewerText, otherOutText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
+import { queuedReason, reviewerReasons } from './dispatch-reasons.ts';
+import { noReviewerText, sameExecutorText, type SameExecutor } from '../shared/review.ts';
 import { bindingKey, snapshotSourceOf, sourceLabel, type SnapshotSource, type TaskSource } from '../shared/sources.ts';
 import { parseReviewOf } from './review.ts';
 import type { Runner } from '../runner/runner.ts';
@@ -34,7 +35,7 @@ import { agentIdFor, budgetKeyForScope } from './ledger-policy.ts';
 import type { Ctx, Ledger, RunMetaRow, RunResumeFields, RunRow, TaskRow } from './ledger.ts';
 import { loginRefused, neverStarted, workerNeverRan } from './ledger.ts';
 import type { Wait } from './pick.ts';
-import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, outReason, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
+import { blockedBy, loginStandings, nearQuotaLimit, taskCandidates, excludedExecutors, pickLogin, placementGroups, sameExecutorReviewers, usable } from './pick.ts';
 import type { PlacementGroup } from './pick.ts';
 import { fitsHere, ownLoginHere, type Reported } from './executor-status.ts';
 import { workerMaterial } from './worker-material.ts';
@@ -1006,23 +1007,9 @@ export function createDispatcher(options: DispatcherOptions) {
     }
   }
 
-  // Every non-writer reviewer must be genuinely unavailable (offline/resting/missing_credential/rejected)
-  // before falling back to sameExecutorReviewers. If any non-writer reviewer is merely busy
-  // (outReason === undefined), return undefined so the review waits for an independent reviewer.
-  function othersOut(task: TaskRow, candidates: readonly Login[], without: ReadonlySet<string>, except?: string): string[] | undefined {
+  function othersOut(task: TaskRow, candidates: readonly Login[], without: ReadonlySet<string>, except?: string) {
     const at = now();
-    const statuses = standing(task, candidates, without, except);
-    const reasons: string[] = [];
-    for (const candidate of statuses) {
-      const reason = outReason(candidate, at);
-      if (reason === undefined) return undefined;
-      const name = logins.get(candidate.id)?.name ?? candidate.id;
-      reasons.push(otherOutText(
-        name, reason,
-        candidate.restUntil === undefined ? undefined : new Date(candidate.restUntil).toISOString(), new Date(at),
-      ));
-    }
-    return reasons;
+    return reviewerReasons(standing(task, candidates, without, except, at), at);
   }
 
   // The logins a Task's next Run is picked from: its own, and for a review whose other
@@ -1139,7 +1126,8 @@ export function createDispatcher(options: DispatcherOptions) {
   }
 
   async function dispatchOne(task: TaskRow): Promise<DispatchStep> {
-    if (task.wake_at && Date.parse(task.wake_at) > now()) return 'blocked';
+    const wait = (reason: string): DispatchStep => { ledger.noteQueuedReason(task, reason); return 'blocked'; };
+    if (task.wake_at && Date.parse(task.wake_at) > now()) return wait('等待预约唤醒：' + task.wake_at);
     const failover = ledger.earlyFailoverPlacement(task);
     const without = new Set<string>();
     const candidates = candidatesOf(task);
@@ -1240,7 +1228,7 @@ export function createDispatcher(options: DispatcherOptions) {
             reasons: reasonList,
           });
         }
-        return 'blocked';
+        return wait('等待具备执行隔离能力的节点：' + reasonList.join('、'));
       }
     }
     if (needsManagedFetch(task)) {
@@ -1262,9 +1250,10 @@ export function createDispatcher(options: DispatcherOptions) {
       fittingMachines(login, task).some(machine => options.connected?.(machine.id) === true && !options.refusedProtocol?.(machine.id)))) {
       return hold(`${failover.failureReason}。同池其他合格机器已不可用`);
     }
-    if (!place) return 'blocked';
+    if (!place) return wait(queuedReason(standing(task, readers, without), now(),
+      login => offeredMachines(login, task, false), options.connected, reportOf));
     const { login, machine, sameExecutor, placedBy } = place;
-    if (options.connected?.(machine.id) === false) return 'blocked';
+    if (options.connected?.(machine.id) === false) return wait('机器 ' + machine.id + ' 已离线');
     if (!options.outputReady?.(machine.id) || logins.get(login.id)?.credential === 'missing') return 'raced';
     // Re-authorize right before freezing snapshot and creating the Run: trust, bootId or probe
     // freshness may have changed while probing machines.
@@ -1300,7 +1289,7 @@ export function createDispatcher(options: DispatcherOptions) {
           reasons: [...finalAuth.reasons],
         });
       }
-      return 'blocked';
+      return wait('等待执行隔离：' + finalAuth.reasons.join('、'));
     }
     suspendedReasons.delete(task.id);
     const runs = ledger.listRuns(task.id);

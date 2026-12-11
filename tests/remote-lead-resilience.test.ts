@@ -42,7 +42,7 @@ function hostedLead(t: TestContext, graceMs = 4000, degraded = () => false) {
   const defaults: Parameters<typeof remote.runner.runTurn>[0] = {
     projectId: f.projectId, leadId: lead.id, machineId: machine.id, machineUid: machine.uid, localAccess: 'readonly',
     context: { ...context, session_ref: 'previous-session' }, message: f.ledger.getMessage(message.id), attached: [],
-    material: null, knowledgeCatalog: '', inputText: 'private prompt', prompt: 'private prompt', spec: { claude: ['claude'] },
+    material: null, knowledgeCatalog: '', inputText: 'private prompt', prompt: 'private prompt', spec: { claude: ['claude'], executor: 'claude' as const },
     turnTimeoutMs: 4000, onDraft: () => {},
     onStatusUnknown: (value) => { changed.push(value); if (value) unknown.resolve(); },
   };

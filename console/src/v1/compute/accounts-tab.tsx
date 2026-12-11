@@ -306,7 +306,7 @@ export function ComputeAccountsTab({
                   buttons[Math.max(0, Math.min(buttons.length - 1, next))]?.focus();
                 }}
               >
-                <colgroup>{[22, 12, 13, 13, 12, 13, 11, 4].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
+                <colgroup>{[22, 12, 12, 12, 12, 12, 14, 4].map((width, i) => <col key={i} style={{ width: width + '%' }} />)}</colgroup>
                 <thead className="sticky top-0 bg-[var(--surface-subtle)]">
                   <tr className="border-b border-[var(--border-section)]">
                     <th scope="col" className="text-left">{t('v1b3.compute.colAccount')}</th>

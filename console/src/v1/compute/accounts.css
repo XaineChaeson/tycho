@@ -1,3 +1,13 @@
+.compute-account-table td[data-cell="status"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compute-account-table td[data-cell="status"] > div,
+.compute-account-table td[data-cell="status"] span {
+  max-inline-size: 100%;
+  line-height: normal;
+}
+
 .compute-summary {
   display: flex;
   min-height: 52px;

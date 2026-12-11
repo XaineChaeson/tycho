@@ -528,12 +528,14 @@ test('a account at its ceiling takes no more: the Task waits, goes when a Run en
   const third = w.queued({ loginId: T1 });
   const run = (await w.tick(first))!;
   assert.equal(await w.tick(second), undefined);
-  assert.deepEqual([w.f.task(second.id).state, w.f.task(second.id).reason], ['queued', null], '等着，不进“等你”');
+  assert.equal(w.f.task(second.id).state, 'queued');
+  assert.match(w.f.task(second.id).reason ?? '', /并发上限/);
   assert.deepEqual(w.wait(second), { rest: null, full: ['h1/claude'], no_machine: [] });
   // A Task that names no account does not wait for it.
   assert.equal((await w.tick(w.queued({ title: '不指定' })))?.login_id, T2);
   await w.done(run);
   assert.equal((await w.tick(second))?.login_id, T1, '空出来就派');
+  assert.equal(w.f.task(second.id).reason, null);
   assert.equal(await w.tick(third), undefined);
   delete w.accounts.t1!.maxRuns;
   assert.equal((await w.tick(third))?.login_id, T1, '清掉上限恢复不限');

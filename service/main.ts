@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ADAPTERS } from '../adapters/all.ts';
+import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
 import { compareVersions, versionOf } from '../adapters/version.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { codexSettings, ownLoginTiersOf } from '../adapters/tier.ts';
@@ -22,13 +22,13 @@ import { createWeixin, type Weixin } from './weixin.ts';
 import { createGitHubService, type GitHubService } from './github.ts';
 import { createRunKnowledgeAuth } from './run-knowledge-auth.ts';
 import { createLeadTurnAuth } from './lead-turn-auth.ts';
-import { createRemoteLeadTurns, pickRemoteFallbackExecutor, type RemoteFallbackCandidate, type RemoteRouterExecutor } from './remote-lead-turns.ts';
+import { createRemoteLeadTurns } from './remote-lead-turns.ts';
 import { createReplayConsole } from './replay-console.ts';
 import { runSideAsk } from './side-ask.ts';
 import { joinCard } from '../channels/wecom-cards.ts';
 import { latestMoment, parseClockMinute } from './pushes.ts';
-import { artifactsDroppedText, quotaUsedUp } from '../shared/labels.ts';
-import { slotForLogin } from '../shared/dispatch-slots.ts';
+import { artifactsDroppedText } from '../shared/labels.ts';
+import { routerTargetReader } from './router-target-reader.ts';
 import type { StreamTiming } from '../channels/wecom-stream.ts';
 import type { OrphanReport, Runner, RunnerOptions } from '../runner/runner.ts';
 import { CHECK_TIMEOUT_MS, createRunner } from '../runner/runner.ts';
@@ -66,8 +66,7 @@ import type { UpgradeStarter } from '../cli/upgrade.ts';
 import { upgradeStarter } from '../cli/upgrade.ts';
 import { realSystem } from '../cli/system.ts';
 import type { Ctx, Ledger, LedgerOptions, RunRow } from './ledger.ts';
-import { openLedger, loginMissing, loginRefused, restingUntil, usageNow } from './ledger.ts';
-import { ownerKeysOf } from './quota-group.ts';
+import { openLedger, loginMissing } from './ledger.ts';
 import { ulid } from './ids.ts';
 import { isPreviewableArtifactMime, isRasterImageMime, MAX_PROJECT_FILE_BYTES, normalizeProjectFileMime, removeProjectFileBytes, toProjectFileSummary, writeProjectFileBytes, type ProjectFileSummary } from './project-files.ts';
 import { openProjectHome, projectHomeEnabled } from './project-home.ts';
@@ -1372,6 +1371,7 @@ export async function startService(options: ServiceOptions) {
     };
     // Resolve the launch spec for a scope hosted by a machine. `leadId === null` is the Project
     // Router's own turn, which since v1.4.0 Wave B4 goes through this same reverse channel.
+    const readTarget = routerTargetReader(ledger, logins, nodes);
     async function remoteLeadLaunch(projectId: string, leadId: string | null, machineId: string): Promise<RouterLaunch> {
       const lead = leadId === null ? undefined : ledger.findLead(leadId);
       const project = ledger.getProject(projectId);
@@ -1380,140 +1380,22 @@ export async function startService(options: ServiceOptions) {
       const bindingChoice = resolveRouterBinding({
         lead, project, globalAccount: settings.get('router.account'), globalTier: settings.get('router.tier'),
       });
-      const account = bindingChoice.account;
-      const explicitLeadAccount = bindingChoice.source === 'lead' ? bindingChoice.account : null;
-      const now = Date.now();
-      const allStates = ledger.loginStates();
-      const allLogins = logins.list();
-      const exhaustedOwnerKeys = new Set<string>();
-      const executorTotals = new Map<string, { total: number; exhausted: number }>();
-      for (const each of allLogins) {
-        const st = allStates.get(each.id);
-        const refused = loginRefused(st, ledger.accountCredentialRef(each.id));
-        const resting = restingUntil(st, now) !== undefined;
-        const usedUp = quotaUsedUp(usageNow(st, now));
-        const bad = refused || resting || usedUp;
-        const counter = executorTotals.get(each.executor) ?? { total: 0, exhausted: 0 };
-        counter.total += 1;
-        if (bad) counter.exhausted += 1;
-        executorTotals.set(each.executor, counter);
-        if (resting || usedUp) {
-          for (const key of ownerKeysOf(each.executor, st?.identity)) exhaustedOwnerKeys.add(key);
-        }
+      const target = readTarget(projectId, leadId, bindingChoice);
+      if (target.problem || target.mode !== 'machine' || target.machineId !== machineId || !isRouterExecutor(target.executor)) {
+        throw new RouterUnavailable(target.problem ?? '负责人运行位置或执行器已变化，请重新核实');
       }
-      const isLoginExhausted = (loginId: string, exec: string): boolean => {
-        const st = allStates.get(loginId);
-        if (loginRefused(st, ledger.accountCredentialRef(loginId))) return true;
-        if (restingUntil(st, now) !== undefined) return true;
-        if (quotaUsedUp(usageNow(st, now))) return true;
-        return ownerKeysOf(exec, st?.identity).some((key) => exhaustedOwnerKeys.has(key));
-      };
-
-      let inheritedExecutor: RemoteRouterExecutor | null = null;
-      const inheritedTierName = bindingChoice.tier;
-
-      if (account !== '') {
-        const held = logins.get(account);
-        if (!held) {
-          if (explicitLeadAccount) {
-            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的负责人账号已不存在，请重新选择或清空以沿用机器本地登录`);
-          }
-        } else if (!adapters[held.executor]?.canRoute) {
-          if (explicitLeadAccount) {
-            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号（${held.executor}）不支持作为负责人运行`);
-          }
-        } else {
-          const namedTier = (inheritedTierName === '' ? undefined : resolveTier(inheritedTierName, held)?.value) ?? undefined;
-          const exec: RemoteRouterExecutor = held.executor === 'codex' || held.executor === 'gemini' ? held.executor : 'claude';
-          inheritedExecutor = exec;
-          const loginGen = ledger.quotaGeneration(held.id);
-          const nodeExecVersion = reported(machineId, exec)?.version ?? null;
-          // Machine-own login on the target node: no token transferred, node runs as its local login.
-          if (held.machine === machineId) {
-            return {
-              claude: [exec],
-              executor: exec,
-              ...(nodeExecVersion ? { executorVersion: nodeExecVersion } : {}),
-              account: held.id,
-              accountName: held.name,
-              ...(loginGen ? { loginGeneration: loginGen } : {}),
-              ...(namedTier ? { tier: namedTier } : {}),
-            };
-          }
-          // Explicitly bound to a different machine's local login: fail loudly rather than silently switching identity.
-          if (held.machine && explicitLeadAccount) {
-            throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定了机器 ${held.machine} 的本机登录，无法在托管机器 ${machineId} 上运行`);
-          }
-          // Centralized account: mint/lease credential without requiring Host-local CLI binary.
-          // When inherited (not explicitly pinned on this lead) and currently exhausted/resting,
-          // allow falling through to a healthy local router-capable executor on `machineId`.
-          if (!held.machine && (explicitLeadAccount !== null || !isLoginExhausted(held.id, exec))) {
-            const cred = exec === 'codex'
-              ? await codexAuth.lease(account)
-              : accounts.credentialOf(account);
-            const baseUrl = exec === 'gemini' ? geminiBaseUrl(accounts.get(account)?.provider) : undefined;
-            if (cred?.value) {
-              return {
-                claude: [exec],
-                executor: exec,
-                ...(nodeExecVersion ? { executorVersion: nodeExecVersion } : {}),
-                account: held.id,
-                accountName: held.name,
-                token: cred.value,
-                credentialRef: cred.ref,
-                ...(loginGen ? { loginGeneration: loginGen } : {}),
-                ...(baseUrl ? { baseUrl } : {}),
-                ...(namedTier ? { tier: namedTier } : {}),
-              };
-            }
-            if (explicitLeadAccount) {
-              throw new RouterUnavailable(`分管负责人「${lead?.name ?? leadId}」绑定的账号「${held.name}」凭据不可用或已失效，请重新登录该账号`);
-            }
-          }
-        }
-      }
-
-      // Fall back to the target machine's best healthy router-capable executor:
-      // prefer healthy > inherited executor > configured machine_login > P1/P2 slot > claude/codex/gemini.
-      const report = nodes.reportedExecutors(machineId);
-      const tierKey = isTierId(inheritedTierName) ? inheritedTierName : 'standard';
-      const tierSlots = ledger.taskDispatchPolicy(tierKey, projectId).slots;
-      const candidates: RemoteFallbackCandidate[] = (['claude', 'codex', 'gemini'] as const).map((exec) => {
-        const st = report?.executors.find((each) => each.executor === exec);
-        const local = ledger.getMachineLogin(machineId, exec);
-        const reportQuotaUsedUp = Boolean(st?.quota?.windows && quotaUsedUp(st.quota.windows));
-        const execTotals = executorTotals.get(exec);
-        const allKnownExecExhausted = !local && execTotals !== undefined && execTotals.total > 0 && execTotals.exhausted === execTotals.total;
-        const exhausted = reportQuotaUsedUp
-          || (local ? isLoginExhausted(local.id, exec) : allKnownExecExhausted);
-        const slot = local && tierSlots
-          ? slotForLogin({ id: local.id, executor: exec, machine: machineId, tiers: { [tierKey]: resolveTier(tierKey, local)?.value } }, tierSlots, [], tierKey)
-          : tierSlots
-            ? slotForLogin({ id: `executor:${exec}`, executor: exec, machine: machineId }, tierSlots, [], tierKey)
-            : undefined;
-        const slotRank: 0 | 1 | 2 = slot === 1 ? 0 : slot === 'off' ? 2 : 1;
-        return {
-          executor: exec,
-          installed: Boolean(st?.installed),
-          usable: !st?.unusable,
-          loggedIn: st?.logged_in ?? null,
-          configured: local !== undefined,
-          exhausted,
-          slotRank,
-        };
-      });
-      const preferred = pickRemoteFallbackExecutor(candidates, inheritedExecutor);
-      const preferredVersion = reported(machineId, preferred)?.version ?? null;
-      const localLogin = ledger.getMachineLogin(machineId, preferred);
-      const localGen = localLogin ? ledger.quotaGeneration(localLogin.id) : null;
-      const localTier = (localLogin && inheritedTierName !== '' ? resolveTier(inheritedTierName, localLogin)?.value : undefined) ?? undefined;
+      const executor = target.executor;
+      const held = target.account_id ? logins.get(target.account_id) : undefined;
+      const managed = held && !held.machine;
+      const credential = managed ? (executor === 'codex' ? await codexAuth.lease(held.id) : accounts.credentialOf(held.id)) : undefined;
+      if (managed && !credential?.value) throw new RouterUnavailable('账号「' + held.name + '」的凭据不可用，请重新登录');
+      const tier = target.tier && held ? resolveTier(target.tier, held)?.value : undefined;
+      const baseUrl = managed && executor === 'gemini' ? geminiBaseUrl(accounts.get(held.id)?.provider) : undefined;
       return {
-        claude: [preferred],
-        executor: preferred,
-        ...(preferredVersion ? { executorVersion: preferredVersion } : {}),
-        ...(localLogin ? { account: localLogin.id, accountName: localLogin.name } : { accountName: `${machineId}/${preferred}` }),
-        ...(localGen ? { loginGeneration: localGen } : {}),
-        ...(localTier ? { tier: localTier } : {}),
+        claude: [executor], executor, executorVersion: reported(machineId, executor)?.version ?? null,
+        accountName: target.account_name ?? undefined, target,
+        ...(held ? { account: held.id, loginGeneration: ledger.quotaGeneration(held.id) } : {}),
+        ...(credential ? { token: credential.value, credentialRef: credential.ref } : {}), ...(tier ? { tier } : {}), ...(baseUrl ? { baseUrl } : {}),
       };
     }
 

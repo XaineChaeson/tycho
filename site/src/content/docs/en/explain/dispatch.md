@@ -21,7 +21,7 @@ Tasks default to standard. Use light for routine work. Each tier has P1, P2 and 
 
 ## What the Router runs on
 
-A project or domain lead that names no Router inherits the global setting; without one, the executor's own default applies. Which login, tier, directory and tool count the Router would run with is one derivation from the settings, the machine and the project's code source. The console and `get_project`, `get_dispatch_policy` and `list_leads` read that same derivation instead of each deciding for itself. A default source that is a folder on this host runs there; a repository source, a folder on another machine, or no source at all runs in an empty directory, and the answer says which of the three it was. Reading these fields starts nothing.
+In **Execution & Models**, check the login, tier and directory for the next turn. A domain lead inherits from its project, then the global setting. An explicitly selected machine login runs only on its own machine. When an inherited login is replaced, the page shows both identities and the reason. A hosted turn uses a project folder on that machine and displays its path. With no matching folder it uses an empty directory. Offline candidates follow the configured queue or host fallback policy.
 
 <span id="step-place"></span>
 

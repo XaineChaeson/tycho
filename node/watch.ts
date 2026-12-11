@@ -24,7 +24,6 @@ import { executorDirOf } from '../service/home-paths.ts';
 import { processStart } from '../service/lock.ts';
 import { parseUnifiedDiff, type TaskDiffFile } from '../service/diff.ts';
 import { removeCodexAuthFile } from '../adapters/codex-auth.ts';
-import { extractDesktopProvidersPatch } from '../adapters/dsh-routes.ts';
 import { HANDOVER_FILE_ENV } from './client.ts';
 import { WIKI_MCP } from '../shared/wiki.ts';
 import { GITHUB_ASKPASS_SCRIPT } from '../shared/github-askpass.ts';
@@ -501,20 +500,9 @@ export async function runWatch(options: WatchOptions): Promise<number> {
   }
   const env = workerEnv(process.env, options, box.runId, preparedCredential, githubEnv?.env, review, adapter?.ambient);
   const lookup = options.lookupEnv ?? inherited;
-  // For machine-local dsh rounds, unify Desktop and Headless custom `llm-pi-ai` providers:
-  // layer Desktop's `llm-pi-ai` block right before any `--patch` tier overlay so custom gateways
-  // and models added in DeepSeek Harness Desktop are immediately runnable in headless mode.
-  if (argv[0] === 'dsh' && options.credential === undefined) {
-    const desktopPatch = extractDesktopProvidersPatch({ env: lookup });
-    if (desktopPatch) {
-      try {
-        const patchFile = join(box.runDir, 'snapshot', 'desktop-providers.patch.yml');
-        writeFileSync(patchFile, desktopPatch, 'utf8');
-        const profileIdx = argv.indexOf('--profile');
-        const insertAt = profileIdx >= 0 && profileIdx + 2 <= argv.length ? profileIdx + 2 : 1;
-        argv.splice(insertAt, 0, '--patch', patchFile);
-      } catch { /* non-fatal: proceed with headless profile as-is */ }
-    }
+  if (options.credential === undefined) {
+    try { adapter?.prepareLocalArgs?.(argv, lookup, join(box.runDir, 'snapshot')); }
+    catch { /* An optional machine-local overlay may be unavailable. */ }
   }
   // Zero-config per-run Wiki MCP auto-injection (Claude Code `--mcp-config`, Codex `-c mcp_servers...`):
   // mounts `tycho-wiki` scoped to this Run without mutating any machine dotfiles or global config.

@@ -46,7 +46,7 @@ export function SystemSettingsTab({ query = '' }: { query?: string }) {
   const showAdvanced = forceOpenAdvanced || advancedOpen;
   const routeLogins = new Set([
     ...(accounts?.accounts ?? []).filter(account => account.can_route).map(account => account.id),
-    ...(accounts?.machines ?? []).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
+    ...(accounts?.machines ?? []).filter(machine => machine.id === accounts?.host_machine).flatMap(machine => (machine.logins ?? []).filter(login => login.can_route).map(login => login.id)),
   ].filter(id => id !== null));
   const allLogins = loginChoices(accounts);
   const groupOf = (s: Setting) => s.group || t('v1b3.system.paramsTitle');

@@ -6,7 +6,7 @@ import { ArrowUpRight } from 'lucide-react';
 import { Link } from 'react-router';
 import { useI18n } from '@/lib/i18n';
 import { settingDestination } from '@/lib/setting-destination';
-import type { EffectiveRuntime, Project, Machine, Placement } from '@/lib/types';
+import type { RouterCandidate, EffectiveRuntime, Project, Machine, Placement } from '@/lib/types';
 import { humanizeDisplayPath, V1Badge } from '../primitives.tsx';
 import { PlacementFields, machineDisplayLabel } from './placement-fields';
 import { agentSettingsSectionTarget } from './settings-nav.tsx';
@@ -40,7 +40,7 @@ export function AgentRuntimeSection({
   machines: Machine[];
   onPlacementChange: <K extends keyof Placement>(key: K, value: Placement[K]) => void;
   shownRouter: { account: string | null; tier: string | null } | undefined;
-  routerAccounts: readonly { id: string; name: string; executor: string }[];
+  routerAccounts: readonly RouterCandidate[];
   hasSlotOverride: boolean;
   disabled: boolean;
   search: string;
@@ -49,6 +49,9 @@ export function AgentRuntimeSection({
   const { t } = useI18n();
   const runtime = agent.effective_runtime;
 
+  const cwdBadge = runtime?.mode === 'queue' ? 'v1.agentSettings.runtimeQueued'
+    : runtime?.cwd_mode === 'machine_folder' ? 'v1.agentSettings.runtimeMachineFolder'
+    : runtime?.cwd_mode === 'host_folder' ? 'v1.agentSettings.runtimeCwdHostBadge' : 'v1.agentSettings.runtimeCwdEmptyBadge';
   const tierText = runtime?.tier === 'standard'
     ? t('v1.dispatch.tierStandard')
     : runtime?.tier === 'light'
@@ -98,22 +101,26 @@ export function AgentRuntimeSection({
                 <span aria-hidden="true">·</span>
                 <span>{tierText}</span>
               </dd>
+              {runtime.substituted && <dd className="wrap-anywhere">{t('v1.agentSettings.runtimeSubstituted', runtime.substituted)} {runtime.substituted.why}</dd>}
+              {runtime.mode !== 'queue' && runtime.problem && <dd className="wrap-anywhere">{runtime.problem}</dd>}
             </div>
 
             <div className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-v1-sm)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2.5">
               <dt className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-[var(--fg-tertiary)]">
                 <span>{t('v1.agentSettings.runtimeCwdLabel')}</span>
                 <V1Badge tone={runtime.cwd_mode === 'host_folder' ? 'success' : 'neutral'}>
-                  {t(runtime.cwd_mode === 'host_folder' ? 'v1.agentSettings.runtimeCwdHostBadge' : 'v1.agentSettings.runtimeCwdEmptyBadge')}
+                  {t(cwdBadge)}
                 </V1Badge>
               </dt>
-              {runtime.cwd_mode === 'host_folder' && runtime.cwd_path ? (
+              {runtime.cwd_mode !== 'router_empty' && runtime.cwd_path ? (
                 <dd className="min-w-0 font-mono text-[11.5px] leading-relaxed text-[var(--fg-primary)] wrap-anywhere">
-                  {humanizeDisplayPath(runtime.cwd_path)}
+                  {runtime.cwd_path}
                 </dd>
               ) : (
                 <dd className="text-[11.5px] leading-relaxed text-[var(--fg-secondary)]">
-                  {t(cwdFallbackKey(runtime.cwd_fallback_reason))}
+                  {runtime.mode === 'queue' ? runtime.problem : runtime.mode === 'machine' ? t('v1.agentSettings.runtimeMachineEmpty')
+                    : runtime.mode === 'host' && runtime.placement_mode === 'machine' ? t('v1.agentSettings.runtimeFallbackHost')
+                    : t(cwdFallbackKey(runtime.cwd_fallback_reason))}
                 </dd>
               )}
             </div>
@@ -171,8 +178,8 @@ export function AgentRuntimeSection({
             >
               <option value="">{t('v1b3.agentSettings.routerAccountDefault')}</option>
               {routerAccounts.map((ra) => (
-                <option key={ra.id} value={ra.id}>
-                  {humanizeDisplayPath(ra.name)} ({ra.executor})
+                <option key={ra.id} value={ra.id} disabled={!!ra.reason}>
+                  {humanizeDisplayPath(ra.name)} ({ra.executor}){ra.reason && " · " + t(ra.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly')}
                 </option>
               ))}
             </select>

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { resolveRouterTarget } from '../service/router-placement.ts';
 import { effectiveRuntime, resolveRouterBinding, resolveRouterCwd } from '../service/router-binding.ts';
 import type { AgentPlacement } from '../service/agent-placement.ts';
 import { createConfigProposals } from '../service/config-proposals.ts';
@@ -19,6 +20,7 @@ import { createSettings } from '../service/settings.ts';
 import { createTools } from '../service/tools.ts';
 import { tierLabel } from '../shared/tiers.ts';
 import type { Source } from '../shared/sources.ts';
+import { consoleApp } from './console-helpers.ts';
 import { accepting, claudeTier, memoryLogins } from './helpers.ts';
 
 // A test file gets its own data and program directories: nothing here may reach the owner's.
@@ -118,48 +120,19 @@ test('the effective runtime collapses the empty sentinels and carries the direct
   const hostReadonly: AgentPlacement = {
     placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
   };
+  const project = resolveRouterBinding({ project: { router_account: 'acc-p', router_tier: null }, globalAccount: '', globalTier: '' });
   const global = resolveRouterBinding({ globalAccount: 'acc-global', globalTier: 'light' });
-  assert.deepEqual(
-    effectiveRuntime({
-      choice: global,
-      accountName: 'codex 账号',
-      executor: 'codex',
-      toolCount: 42,
-      defaultSource: undefined,
-      hostMachineUid: null,
-      placement: hostReadonly,
-    }),
-    {
-      account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'global',
-      cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source', tool_count: 42,
-      ...hostReadonly,
-    },
-  );
-  // An empty global account is "nothing configured", which is its own source, not a global one.
   const unset = resolveRouterBinding({ globalAccount: '', globalTier: '' });
-  assert.deepEqual(
-    effectiveRuntime({ choice: unset, accountName: null, executor: null, toolCount: 0, defaultSource: undefined, hostMachineUid: null, placement: hostReadonly }),
-    {
-      account_id: null, account_name: null, executor: null, tier: null, source: 'default',
-      cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source', tool_count: 0,
-      ...hostReadonly,
-    },
-  );
-  // A project-level binding is a project source whatever the account is, and its missing tier is
-  // null rather than an empty string. Its own placement rides along, resolved.
-  const project = resolveRouterBinding({ project: { router_account: 'acc-p', router_tier: null }, globalAccount: 'acc-global', globalTier: 'light' });
-  const held: Source = { id: 's1', kind: 'folder', machine_uid: 'uid-1', path: '/srv/code' };
-  const remote: AgentPlacement = {
-    placement_mode: 'machine', placement_machines: ['uid-1'], offline_policy: 'fallback_host', local_access: 'controller',
-  };
-  assert.deepEqual(
-    effectiveRuntime({ choice: project, accountName: '账号', executor: 'claude', toolCount: 7, defaultSource: held, hostMachineUid: 'uid-1', placement: remote }),
-    {
-      account_id: 'acc-p', account_name: '账号', executor: 'claude', tier: null, source: 'project',
-      cwd_mode: 'host_folder', cwd_path: '/srv/code', cwd_fallback_reason: null, tool_count: 7,
-      ...remote,
-    },
-  );
+  for (const [choice, source] of [[global, 'global'], [project, 'project'], [unset, 'default']] as const) {
+    const target = resolveRouterTarget({ location: { mode: 'host' }, choice, leadId: null, hostId: 'h', hostUid: 'uid-1',
+      sources: [{ id: 's1', kind: 'folder', machine_uid: 'uid-1', path: '/srv/code' }], exhausted: false,
+      login: choice.account ? { id: choice.account, name: '账号', executor: 'codex' } : undefined });
+    const runtime = effectiveRuntime({ choice, target, placement: hostReadonly, toolCount: 42 });
+    assert.deepEqual(runtime, { account_id: choice.account || null, account_name: choice.account ? '账号' : null,
+      executor: choice.account ? 'codex' : null, tier: choice.tier || null, source, mode: 'host', problem: null, substituted: null,
+      cwd: { mode: 'host_folder', path: '/srv/code', reason: null }, cwd_mode: 'host_folder', cwd_path: '/srv/code',
+      cwd_fallback_reason: null, tool_count: 42, ...hostReadonly });
+  }
 });
 
 function withLedger(t: TestContext) {
@@ -241,6 +214,7 @@ test('the read projection answers with the effective Router, once, for the scope
   });
   const answer = JSON.parse((await tools.call('get_project', {}, { actor: 'router' }, { projectId })).content[0]!.text) as { effective_router: Record<string, unknown> };
   assert.deepEqual(answer.effective_router, {
+    mode: 'host', substituted: null, problem: null, cwd: { mode: 'router_empty', path: null, reason: 'no_source' },
     account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'global',
     cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source',
     tool_count: tools.namesFor({ projectId }).length,
@@ -259,9 +233,53 @@ test('the read projection answers with the effective Router, once, for the scope
   // A lead-level binding is the project's own scope rather than a global one (EffectiveRuntime
   // reports only project/global/default), and its tool count is the lead's.
   assert.deepEqual(row!.effective_router, {
+    mode: 'host', substituted: null, problem: null, cwd: { mode: 'router_empty', path: null, reason: 'no_source' },
     account_id: 'acc-global', account_name: 'codex 账号', executor: 'codex', tier: 'light', source: 'project',
     cwd_mode: 'router_empty', cwd_path: null, cwd_fallback_reason: 'no_source',
     tool_count: tools.namesFor({ projectId, leadId: lead.id }).length,
     placement_mode: 'host', placement_machines: [], offline_policy: 'queue', local_access: 'readonly',
   });
+});
+
+test('machine placement uses its own directory and only inherited accounts may be replaced', async () => {
+  const { resolveRouterTarget } = await import('../service/router-placement.ts');
+  const facts = {
+    location: { mode: 'machine', machineId: 'build', machineUid: 'm', localAccess: 'readonly' },
+    choice: { account: 'other', tier: 'light', source: 'project' },
+    login: { id: 'other', name: 'Other', machine: 'desktop', executor: 'codex' },
+    leadId: null, hostId: 'host', hostUid: 'h', sources: [
+      { id: 'repo', kind: 'folder', machine_uid: 'm', path: '/srv/project' },
+    ], fallback: { id: 'local', name: 'Build', executor: 'codex' }, exhausted: false,
+  } as const;
+  const explicit = resolveRouterTarget(facts);
+  assert.match(explicit.problem ?? '', /desktop/);
+  assert.equal(explicit.substituted, null);
+  const inherited = resolveRouterTarget({ ...facts, leadId: 'lead' });
+  assert.deepEqual(inherited.cwd, { mode: 'machine_folder', path: '/srv/project', reason: null });
+  assert.equal(inherited.account_id, 'local');
+  assert.equal(inherited.substituted?.configured, 'Other');
+  assert.equal(inherited.substituted?.used, 'Build');
+});
+
+test('project and lead saves enforce the same own-machine scope and reject Worker-only logins', async t => {
+  const { f, send, get } = await consoleApp(t);
+  const owner = { actor: 'test' };
+  const machine = f.ledger.joinMachine({ id: 'build', host: 'build', nodeId: 'node-build', tokenHash: 'hash',
+    platform: 'linux', ephemeral: false, source: null }, owner);
+  for (const executor of ['codex', 'dsh']) f.ledger.putMachineLogin({ machine: machine.id, executor, tiers: {} }, owner);
+  const login = f.ledger.getMachineLogin(machine.id, 'codex')!;
+  const worker = f.ledger.getMachineLogin(machine.id, 'dsh')!;
+  const endpoint = '/api/projects/' + f.projectId;
+  const router = { account: login.id, tier: null };
+  assert.equal((await send('PUT', endpoint, { router })).status, 400);
+  const placement = { placement_mode: 'machine' as const, placement_machines: [machine.uid] };
+  const saved = await send('PUT', endpoint, { ...placement, router });
+  assert.equal(saved.status, 200, await saved.text());
+  const { project } = await (await get(endpoint)).json() as { project: { router_candidates: { id: string; reason: string }[] } };
+  assert.equal(project.router_candidates.find((c: {id: string}) => c.id === login.id)!.reason, null);
+  assert.match(project.router_candidates.find((c: {id: string}) => c.id === worker.id)!.reason, /Worker/);
+  assert.equal((await send('PUT', endpoint, { placement_mode: 'host' })).status, 400);
+  const lead = f.ledger.createLead(f.projectId, { ...placement, name: 'Build', charter: 'test', router_account: login.id }, owner);
+  assert.throws(() => f.ledger.updateLead(lead.id, { placement_mode: 'host' }, owner), /候选机器/);
+  assert.throws(() => f.ledger.updateLead(lead.id, { router_account: worker.id }, owner), /Worker/);
 });

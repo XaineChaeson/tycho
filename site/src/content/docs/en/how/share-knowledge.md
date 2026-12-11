@@ -26,3 +26,5 @@ In Skills open the directory entry or registered Git source. Enable it, select p
 [Trace startup context](/tycho/en/explain/memory/) · [Look up read_wiki and write_wiki](/tycho/en/reference/wiki/)
 
 ![Shared directory grants and their coverage.](/tycho/screens/v1.3/en/wiki-access.webp)
+
+Open **Patrol & Remote** in the Wiki to see the host patrol and consolidation intervals, the consolidation batch limit and the last run of each job.

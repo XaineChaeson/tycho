@@ -386,6 +386,7 @@ export default function V1WikiPage() {
         />
       ) : (
         <WikiPatrolPane
+          patrol={wikiPage?.patrol} consolidation={wikiPage?.consolidation}
           key={selectedVault.id}
           onRemoved={async () => {
             updateParams({ vault: null, page: null, commit: null, tab: null });

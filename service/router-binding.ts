@@ -3,8 +3,8 @@
 // folder on this machine. service/main.ts, service/session-host.ts, service/http.ts and the
 // Router's read projection all read these; a chain written twice had already drifted once (a lead
 // whose account fell back to the project while its tier did not), so it is written here only.
+import type { RouterTarget } from './router-placement.ts';
 import type { Source } from '../shared/sources.ts';
-import type { AgentLocalAccess, AgentOfflinePolicy, AgentPlacementMode } from '../shared/project-lead.ts';
 import type { AgentPlacement } from './agent-placement.ts';
 
 // Which level supplied the account. It is also the level the tier comes from, so the two can
@@ -70,22 +70,12 @@ export function resolveRouterCwd(input: {
 // as the project's: the caller knows which lead it asked about.
 export type EffectiveRuntimeSource = 'project' | 'global' | 'default';
 
-export interface EffectiveRuntime {
-  account_id: string | null;
-  account_name: string | null;
-  executor: string | null;
-  tier: string | null;
+export interface EffectiveRuntime extends RouterTarget, AgentPlacement {
   source: EffectiveRuntimeSource;
-  cwd_mode: CwdPlanMode;
+  cwd_mode: RouterTarget['cwd']['mode'];
   cwd_path: string | null;
   cwd_fallback_reason: CwdFallbackReason | null;
   tool_count: number;
-  // Where this scope's Router runs and what it may do there (v1.4.0 Wave B4, v70): the same four
-  // fields the console's lead shape carries, so both orchestrators project one shape.
-  placement_mode: AgentPlacementMode;
-  placement_machines: string[];
-  offline_policy: AgentOfflinePolicy;
-  local_access: AgentLocalAccess;
 }
 
 // The one projection of a binding for a reader that holds no store: the empty-account and
@@ -94,34 +84,14 @@ export interface EffectiveRuntime {
 // account is null — a name for nothing would be worse than no name.
 export function effectiveRuntime(input: {
   choice: RouterBindingChoice;
-  accountName: string | null;
-  executor: string | null;
+  target: RouterTarget;
   toolCount: number;
-  defaultSource: Source | undefined;
-  hostMachineUid: string | null;
-  // Already resolved through the one placement model (service/agent-placement.ts), so this file
-  // adds no second reading of the same four columns.
   placement: AgentPlacement;
 }): EffectiveRuntime {
-  const cwd = resolveRouterCwd({ defaultSource: input.defaultSource, hostMachineUid: input.hostMachineUid });
-  const source: EffectiveRuntimeSource = input.choice.source === 'global'
-    ? (input.choice.account === '' ? 'default' : 'global')
-    : 'project';
-  return {
-    account_id: input.choice.account === '' ? null : input.choice.account,
-    account_name: input.accountName,
-    executor: input.executor,
-    tier: input.choice.tier === '' ? null : input.choice.tier,
-    source,
-    cwd_mode: cwd.mode,
-    cwd_path: cwd.path,
-    cwd_fallback_reason: cwd.reason,
-    tool_count: input.toolCount,
-    placement_mode: input.placement.placement_mode,
-    placement_machines: input.placement.placement_machines,
-    offline_policy: input.placement.offline_policy,
-    local_access: input.placement.local_access,
-  };
+  const { target, choice, placement } = input;
+  const source = choice.source === 'global' ? (choice.account ? 'global' : 'default') : 'project';
+  return { ...target, ...placement, source, cwd_mode: target.cwd.mode, cwd_path: target.cwd.path,
+    cwd_fallback_reason: target.cwd.reason, tool_count: input.toolCount };
 }
 
 // What a reader needs to answer "which Router would this scope run as": the project and its lead,
@@ -139,12 +109,10 @@ export function scopeOwnAccount(input: {
 }
 
 export interface EffectiveRouterPorts {
+  target(projectId: string, leadId: string | null, choice: RouterBindingChoice): RouterTarget;
   project(projectId: string): { router_account: string | null; router_tier: string | null };
   lead(leadId: string): { router_account: string | null; router_tier: string | null } | undefined;
-  login(id: string): { name: string; executor: string } | undefined;
   globalRouter(projectId: string): { account: string; tier: string };
-  hostMachineUid(): string | null;
-  defaultSource(projectId: string): Source | undefined;
   toolCount(projectId: string, leadId: string | null): number;
   // The scope's own placement, already resolved through the one model in `service/agent-placement.ts`.
   placement(projectId: string, leadId: string | null): AgentPlacement;
@@ -164,15 +132,7 @@ export function createEffectiveRouterReader(
       globalAccount: global.account,
       globalTier: global.tier,
     });
-    const held = choice.account === '' ? undefined : ports.login(choice.account);
-    return effectiveRuntime({
-      choice,
-      accountName: held?.name ?? null,
-      executor: held?.executor ?? null,
-      toolCount: ports.toolCount(projectId, leadId),
-      defaultSource: ports.defaultSource(projectId),
-      hostMachineUid: ports.hostMachineUid(),
-      placement: ports.placement(projectId, leadId),
-    });
+    return effectiveRuntime({ choice, target: ports.target(projectId, leadId, choice),
+      toolCount: ports.toolCount(projectId, leadId), placement: ports.placement(projectId, leadId) });
   };
 }

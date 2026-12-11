@@ -150,7 +150,7 @@ test('Linux/macOS：PATH 之后按 HOME 下的原生安装位置；Windows 的�
   assert.equal(onPath.path, '/usr/bin/claude', 'PATH 优先，相对的 PATH 项不认');
   const none = locate('claude', { env: { PATH: '/usr/bin' }, platform: 'darwin', ...fake });
   assert.deepEqual(none, { path: undefined, searched: ['PATH', '$HOME/.local/bin/claude（没有设置 HOME）'] });
-  // dsh's place is an uninstall entry, which only Windows has.
+  // Neither the macOS application nor the Windows uninstall entry applies to Linux.
   assert.deepEqual(locate('dsh', { env: { PATH: '/usr/bin' }, platform: 'linux', ...fake, registry: () => { throw new Error('不该问注册表'); } }), { path: undefined, searched: ['PATH'] });
 });
 
@@ -507,4 +507,13 @@ test('只有桌面版能找到时，LOCALAPPDATA 也按机器自己的那份找�
   const hostEnv = { [PATH_KEY]: join(root, 'empty'), USERPROFILE: nowhere, LOCALAPPDATA: hostLocal };
   assert.equal(await watchRound(t, machine, { env: hostEnv, lookup: machine }, ['claude', print]), own);
   assert.equal(await watchRound(t, machine, { env: hostEnv }, ['claude', print]), own);
+});
+
+test('macOS dsh: a minimal PATH finds either Applications bundle', () => {
+  const file = 'Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
+  for (const prefix of ['/', '/Users/test/']) {
+    const path = prefix + file;
+    assert.equal(locate('dsh', { env: { HOME: '/Users/test', PATH: '/usr/bin' },
+      platform: 'darwin', ...disk([path], posix) }).path, path);
+  }
 });

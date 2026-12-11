@@ -101,6 +101,9 @@ import { isTransientNetworkError } from '../shared/transient-error.ts';
 
 import { createMessages, type MessageRow } from './messages.ts';
 import { createAgentPlacement } from './agent-placement.ts';
+import { routerCandidate } from './router-placement.ts';
+import { projectRouterWriter } from './router-accounts.ts';
+import { queuedTaskDecisions } from './queued-task-decisions.ts';
 import { createLeads, parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput } from './leads.ts';
 export { parseScopeKey, scopeKey, type CreateLeadInput, type LeadLocalAccess, type LeadOfflinePolicy, type LeadPlacementMode, type LeadState, type ProjectLeadView, type RetireLeadInput, type RouterScope, type UpdateLeadInput };
 import { createRouterCalls } from './router-calls.ts';
@@ -1473,6 +1476,12 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     policy,
   });
   const leads = createLeads(db, write, {
+    validateRouter(id, mode, refs) {
+      const login = currentLogin(id);
+      if (!login) throw new InputError('负责人账号已不存在');
+      const { reason } = routerCandidate(login, mode, refs, api.hostMachine(), login.machine ? api.getMachine(login.machine)?.uid : null);
+      if (reason) throw new InputError(reason);
+    },
     tuned,
     closeScopeContext: (projectId, leadId, reason, ctx) => messages.closeScopeContext(projectId, leadId, reason, ctx),
   });
@@ -5559,15 +5568,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
       });
     },
 
-    holdQueuedTask(task: TaskRow, reason: string, ctx: Ctx): boolean {
-      return write(() => {
-        const current = db.get<TaskRow>(`${TASK_SELECT} WHERE task.id = ?`, task.id);
-        if (!current || current.state !== 'queued' || !sameConfig(current, task)
-          || !dispatchConditions().canDispatch || !db.mayWriteProject(current.project_id) || messages.projectStopped(current.project_id)) return false;
-        api.holdTask(task.id, reason, ctx);
-        return true;
-      });
-    },
+    ...queuedTaskDecisions(db, write, () => dispatchConditions().canDispatch, id => messages.projectStopped(id), (id, reason, ctx) => api.holdTask(id, reason, ctx)),
 
     holdTask(taskId: string, reason: string, ctx: Ctx): void {
       write(() => {
@@ -10203,17 +10204,7 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // What a project is called. A name is only shown: nothing refers to a project by it, so
     // changing it is one row and one audit line (project-sessions, "项目的生命周期"). The same
     // rules as creating one, and setting it to what it already is changes nothing.
-    setProjectRouter(projectId: string, account: string | null, tier: string | null, ctx: Ctx): void {
-      write(() => {
-        const project = db.get<ProjectRow>('SELECT * FROM project WHERE id = ?', projectId);
-        if (!project) throw new InputError('没有这个项目');
-        if (account === null && tier !== null) throw new InputError('沿用服务默认负责人时也沿用它的档位');
-        if (tier !== null && !isTierId(tier)) throw new InputError('负责人档位无效');
-        if (project.router_account === account && project.router_tier === tier) return;
-        db.run('UPDATE project SET router_account = ?, router_tier = ? WHERE id = ?', account, tier, projectId);
-        writeChange(db, 'project.update', ctx, {}, { project_id: projectId, router: { account, tier } });
-      });
-    },
+    setProjectRouter: projectRouterWriter(db, write),
 
     setProjectName(projectId: string, name: string, ctx: Ctx): ProjectRow {
       return write(() => {
