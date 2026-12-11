@@ -15,8 +15,9 @@ import { Choice, Radio } from '@/components/ui/checkbox';
 import { DialogActions } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { formOf, loginSettingsBody, newAccountForm, tierEditorOf, tierRefusal, type AccountForm, type TierProblem } from '@/lib/accounts';
-import { api, messageOf, post, put } from '@/lib/api';
+import { privateApi as api, messageOf, privatePost as post, put } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { humanizeDisplayPath } from '@/v1/primitives';
 import { isPermanentActiveMachine } from '@/lib/machines';
 import { accountsQuery, PAGE } from '@/lib/queries';
 import { isTychoDesktop, openExternalUrl } from '@/lib/utils';
@@ -43,12 +44,13 @@ export const signInMachines = (page: Pick<AccountsAndMachines, 'machines'>, exec
   page.machines.filter((machine) => isPermanentActiveMachine(machine) && machine.node.connected
     && (machine.node.executors?.executors ?? []).some((each) => each.executor === executor && each.installed && each.unusable === undefined));
 
-export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixedMachine, poolMember = false }: {
+export function MachineSignInSteps({ executor, page, busy, onBack, onDone, onSession, fixedMachine, poolMember = false }: {
   executor: string;
   page: AccountsAndMachines;
   busy: boolean;
   onBack: () => void;
   onDone: () => void;
+  onSession?: (id: string | null) => void;
   fixedMachine?: Machine;
   poolMember?: boolean;
 }) {
@@ -61,8 +63,10 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
     : signInMachines(page, executor).filter((machine) => !fixedMachine || machine.uid === fixedMachine.uid);
   const [machineId, setMachineId] = useState<string | null>(fixedMachine?.id ?? machines[0]?.id ?? null);
   const [signIn, setSignIn] = useState<string | null>(null);
+  useEffect(() => { onSession?.(signIn); }, [signIn, onSession]);
   const [starting, setStarting] = useState(false);
-  const [codeInput, setCodeInput] = useState('');
+  const codeField = useRef<HTMLInputElement>(null);
+  const [hasCode, setHasCode] = useState(false);
   const [submittingCode, setSubmittingCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -72,6 +76,7 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
     queryKey: [PAGE, 'sign-in', signIn],
     queryFn: () => api<{ sign_in: SignInView }>(`${SIGN_INS}/${encodeURIComponent(signIn!)}`),
     enabled: signIn !== null,
+    gcTime: 0,
     refetchInterval: (query) => (query.state.data && !signInLive(query.state.data.sign_in.state) ? false : SIGN_IN_POLL_MS),
   });
   const view = signIn === null ? undefined : data?.sign_in;
@@ -132,7 +137,8 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
     if (machineId === null) return;
     reportAtBefore.current = page.machines.find((each) => each.id === machineId)?.node.executors?.at;
     setStarting(true);
-    setCodeInput('');
+    if (codeField.current) codeField.current.value = '';
+    setHasCode(false);
     setGaveUp(false);
     setError(null);
     try {
@@ -153,8 +159,9 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
 
   async function submitCode(): Promise<void> {
     if (!view) return;
-    const value = codeInput;
-    setCodeInput('');
+    const value = codeField.current?.value ?? '';
+    if (codeField.current) codeField.current.value = '';
+    setHasCode(false);
     setSubmittingCode(true);
     setError(null);
     try {
@@ -201,13 +208,13 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
   if (view === undefined) {
     return (
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void start(); }}>
-        {fixedMachine ? <Note>{t('mach.signIn.fixedNote', { machine: fixedMachine.id, executor })}</Note> : machines.length ? (
+        {fixedMachine ? <Note>{t('mach.signIn.fixedNote', { machine: humanizeDisplayPath(fixedMachine.host), executor })}</Note> : machines.length ? (
           <fieldset className="grid gap-1">
             <legend className="mb-1 text-sm font-medium">{t('mach.signIn.whichMachine')}</legend>
             {machines.map((each) => (
               <Choice key={each.id}>
                 <Radio name={`${id}-machine`} checked={machineId === each.id} disabled={starting} onChange={() => setMachineId(each.id)} />
-                <Mono>{each.id}</Mono>
+                <Mono>{humanizeDisplayPath(each.host)}</Mono>
                 {each.logins?.some((login) => login.executor === executor && (login.signed_in ?? login.configured)) ? <span className="text-xs text-muted-foreground">{t('mach.signIn.alreadySignedIn')}</span> : null}
               </Choice>
             ))}
@@ -230,8 +237,8 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
     <div className="grid gap-4">
       <p role="status" className={view.state === 'failed' ? 'text-failed-foreground' : undefined}>
         {view.state === 'failed' && view.reason
-          ? t('mach.signIn.statusFailed', { machine: machine?.id ?? view.machine, executor, state: SIGN_IN_STATE_TEXT[view.state], reason: view.reason })
-          : t('mach.signIn.statusLine', { machine: machine?.id ?? view.machine, executor, state: SIGN_IN_STATE_TEXT[view.state] })}
+          ? t('mach.signIn.statusFailed', { machine: humanizeDisplayPath(machine?.host ?? view.machine), executor, state: SIGN_IN_STATE_TEXT[view.state], reason: view.reason })
+          : t('mach.signIn.statusLine', { machine: humanizeDisplayPath(machine?.host ?? view.machine), executor, state: SIGN_IN_STATE_TEXT[view.state] })}
       </p>
       {view.state === 'starting' ? <Note>{t('mach.signIn.waitingUrl')}</Note> : null}
       {view.state === 'waiting' && view.url && view.code ? (
@@ -266,15 +273,15 @@ export function MachineSignInSteps({ executor, page, busy, onBack, onDone, fixed
                 autoComplete="off"
                 spellCheck={false}
                 className="font-mono text-xs"
-                value={codeInput}
+                ref={codeField} type="password"
                 disabled={submittingCode}
-                onChange={(event) => setCodeInput(event.target.value)}
+                onChange={(event) => setHasCode(event.target.value.trim() !== '')}
               />
             </Field>
           </Callout>
           <DialogActions>
             <Button variant="ghost" disabled={submittingCode} onClick={() => void cancel()}>{t('mach.signIn.cancelAttempt')}</Button>
-            <Button type="submit" variant="primary" disabled={submittingCode || codeInput.trim() === ''}>{submittingCode ? t('mach.signIn.submittingCode') : t('mach.signIn.submitCode')}</Button>
+            <Button type="submit" variant="primary" disabled={submittingCode || !hasCode}>{submittingCode ? t('mach.signIn.submittingCode') : t('mach.signIn.submitCode')}</Button>
           </DialogActions>
         </form>
       ) : null}

@@ -1,0 +1,198 @@
+// A missing card, a lost ticket after a rejected completion, a name mismatch or replayed
+// plaintext must fail through the same browser entry points used by the owner.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { expect, test as base, type Page } from '@playwright/test';
+import { ACTION_CARD_KINDS } from '../../shared/config-parity';
+
+const shots = process.env.TYCHO_C2_SHOTS;
+type Stage = {url:string;projectId:string;code:string;command:(command:Record<string,unknown>)=>Promise<{title:string;id:string}>};
+const test = base.extend<{stage:Stage}>({
+  stage:async ({page},use)=>{
+    const host = spawn(process.execPath,['console/e2e/config-parity-stage.mjs'],{
+      cwd:fileURLToPath(new URL('../..',import.meta.url)),stdio:['pipe','pipe','inherit'],
+    });
+    const lines = createInterface({input:host.stdout})[Symbol.asyncIterator]();
+    async function next() {
+      const result = await lines.next();
+      if (result.done) throw Error('Isolated console stage closed');
+      return JSON.parse(result.value);
+    }
+    try {
+      const stage = await next();
+      await page.goto(stage.url+stage.login);
+      await page.getByRole('button',{name:'进入',exact:true}).click();
+      await use({...stage,command:async command=>{
+        host.stdin.write(JSON.stringify(command)+'\n');return next();
+      }});
+    } finally {
+      await page.close();
+      if (host.exitCode === null && !host.signalCode) {
+        const closed = once(host,'close');host.stdin.end();await closed;
+      }
+    }
+  },
+});
+test.use({launchOptions:{args:['--blink-settings=minimumFontSize=20']}});
+
+async function capture(page: Page,name:string) {
+  if (shots) await page.screenshot({path:join(shots,name+'.png'),animations:'disabled'});
+}
+
+for (const kind of ACTION_CARD_KINDS) {
+  test(kind,async ({page,stage,context})=>{
+    const {title,id} = await stage.command({seed:kind});
+    const inbox = stage.url+'/#/inbox?filter=';
+    const chat = stage.url+'/#/agents/'+stage.projectId+'/chat';
+    const card = page.locator('[data-slot="secure-action-card"]').filter({hasText:title});
+    await page.goto(inbox+'pending');
+    await page.getByRole('button',{name:new RegExp(title)}).first().click();
+    await expect(card).toHaveAttribute('data-state','open');
+    await page.goto(chat);
+    await card.getByRole('button',{name:'开始办理'}).click();
+    await expect(card).toHaveAttribute('data-state','in_progress');
+    let secret = '';
+    const primary = card.locator('button[type=submit]');
+    if (kind==='security_setting_change') await card.getByLabel('新的值').selectOption('false');
+    if (kind==='passphrase_manage') await card.getByLabel('新口令').fill('fixture-owner-passphrase');
+    if (kind==='account_create_api_key') {
+      await card.getByLabel('账号名称').fill('轮值账号');
+      await card.getByLabel('执行器').selectOption('codex');
+      await card.getByLabel('API Key').fill('fixture-credential-for-account');
+    }
+    if (kind==='account_credential_rotate' || kind==='wecom_secret_set') await card.getByLabel('新密钥').fill('fixture-replacement-secret');
+    if (kind==='admit_device_or_machine') {
+      await card.getByLabel('接入类型').selectOption('device');
+      await card.getByLabel('六位认领码').fill('123');
+      await primary.click();
+      await expect(card.locator('input:invalid')).toHaveCount(1);
+      await card.getByLabel('六位认领码').fill(stage.code);
+    }
+    if (kind==='manage_console_sessions') await card.getByLabel('登录会话').selectOption('revoke_others');
+    if (kind==='pool_create_with_token') {
+      await card.getByLabel('算力池名称').fill('发布值班');
+      await card.getByLabel('算力池标识').fill('release-watch');
+    }
+    if (kind==='machine_isolation_trust') await card.getByLabel('允许承接外部请求').selectOption('trust');
+    if (kind==='destructive_delete') {
+      const input=card.getByRole('textbox');
+      await input.fill('夜班构建');
+      await expect(primary).toBeDisabled();
+      await expect(card.getByRole('alert')).toBeVisible();
+      if (shots) {
+        await card.evaluate(el=>el.scrollIntoView({block:'center'}));
+        await card.screenshot({path:join(shots,'delete-confirmation.png')});
+      }
+      await input.fill('夜间构建');
+    }
+
+    const flow = ['oauth_login_claude','oauth_login_codex','machine_executor_sign_in','weixin_auth','github_auth'].includes(kind);
+    if (flow) {
+      if (kind==='github_auth' || kind==='weixin_auth') {
+        await expect(card.getByRole('link')).toHaveAttribute('href',/#\/system\/channels\?connection=/);
+      } else {
+        await card.getByRole('button',{name:'开始登录'}).click();
+        if (kind==='machine_executor_sign_in') await primary.click();
+      }
+      const verify = card.getByRole('button',{name:'核验并完成'});
+      const rejected=page.waitForResponse(r=>r.url().endsWith('/'+id+'/complete'));
+      await verify.click();
+      const first=await rejected;
+      expect(first.ok()).toBe(false);
+      const ticket=(await first.request().allHeaders())['x-tycho-card-ticket'];
+      expect(ticket).toBeTruthy();
+      const payload=first.request().postDataJSON();
+      if (!['github_auth','weixin_auth'].includes(kind)) expect(payload.flow_session_id).toBeTruthy();
+      else expect(payload).toEqual({});
+      await expect(card.getByRole('alert').last()).toContainText('服务端未确认完成');
+      if (shots && kind==='weixin_auth') await card.screenshot({path:join(shots,'weixin-progress.png')});
+      await stage.command({finish:kind});
+      const accepted=page.waitForResponse(r=>r.url().endsWith('/'+id+'/complete') && r.ok());
+      await verify.click();
+      expect((await (await accepted).request().allHeaders())['x-tycho-card-ticket']===ticket).toBe(true);
+    } else {
+      const submitted=page.waitForResponse(r=>r.url().endsWith('/'+id+'/submit'));
+      await primary.click();
+      const response=await submitted;
+      expect(response.ok(),(await response.json()).error).toBe(true);
+      expect(response.headers()['cache-control']).toBe('no-store');
+      if (['pool_create_with_token','pool_token_manage','inbound_key_rotate'].includes(kind)) {
+        secret=(await response.json()).one_time_secret;
+        expect(typeof secret==='string' && secret.length>20).toBe(true);
+        await expect(card.locator('code')).toHaveText(secret);
+        await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:stage.url});
+        await card.getByRole('button',{name:'复制密钥'}).click();
+        expect(await page.evaluate(async s=>(await navigator.clipboard.readText())===s,secret)).toBe(true);
+        expect(await page.evaluate(s=>JSON.stringify([localStorage,sessionStorage,location.href]).includes(s) ||
+          [...document.querySelectorAll('*')].some(el=>[...el.attributes].some(a=>a.value.includes(s))),secret)).toBe(false);
+        if (shots && kind==='pool_create_with_token') await card.screenshot({path:join(shots,'pool-token-once.png')});
+        await page.reload();
+      }
+    }
+    await expect(card.locator('details')).toHaveJSProperty('open',false);
+    await expect(card).toHaveAttribute('data-state','completed');
+    if (secret) expect((await page.content()).includes(secret)).toBe(false);
+    await page.goto(inbox+'history');
+    await page.getByRole('button',{name:new RegExp(title)}).first().click();
+    await expect(card.locator('details')).toHaveJSProperty('open',false);
+    await card.locator('summary').click();
+    await expect(card).toContainText(/主人已完成|主人已创建/);
+  });
+}
+
+for (const [theme,width,height] of [['light',1440,900],['dark',1920,1080],['light',390,844]] as const) {
+  test.describe(theme+' '+width,()=>{
+    test.use({colorScheme:theme,viewport:{width,height},isMobile:width===390,hasTouch:width===390});
+    test('dense history and active confirmation fit the viewport',async({page,stage})=>{
+      await stage.command({history:true});
+      await page.goto(stage.url+'/#/inbox?filter=history');
+      const queue=page.locator('[data-slot="v1-inbox-queue"]');
+      await expect(queue.getByRole('button').first()).toBeVisible();
+      if (width>390) await page.locator('[data-slot="v1-inbox-detail"] summary').click();
+      await capture(page,'inbox-'+theme+'-'+width);
+      const {title}=await stage.command({seed:'destructive_delete'});
+      await page.goto(stage.url+'/#/inbox?filter=pending');
+      await page.getByRole('button',{name:new RegExp(title)}).first().click();
+      const card=page.locator('[data-slot="secure-action-card"]').filter({hasText:title});
+      await card.getByRole('button',{name:'开始办理'}).click();
+      await card.getByRole('textbox').fill('夜间');
+      await card.getByRole('textbox').focus();
+      await expect(card.getByRole('alert')).toBeVisible();
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      for (const el of await card.locator('input,select,button').all()) {
+        const box=await el.boundingBox();
+        expect(box!.width).toBeGreaterThanOrEqual(40);expect(box!.height).toBeGreaterThanOrEqual(40);
+      }
+      expect(await card.innerText()).not.toMatch(/\b[0-9A-HJKMNP-TV-Z]{26}\b/);
+      const geometry=await card.evaluate(el=>{
+        const controls=Array.from(el.querySelectorAll('input,button,select'));
+        const boxes=controls.map(c=>c.getBoundingClientRect());
+        return boxes.every((a,i)=>boxes.every((b,j)=>i===j || a.right<=b.left || a.left>=b.right || a.bottom<=b.top || a.top>=b.bottom));
+      });
+      expect(geometry).toBe(true);
+      await card.scrollIntoViewIfNeeded();
+      await capture(page,'confirmation-'+theme+'-'+width);
+    });
+  });
+}
+
+test('inbox keeps a newly minted key available when its pending row is removed',async({page,stage})=>{
+  const {title}=await stage.command({seed:'inbound_key_rotate'});
+  await page.goto(stage.url+'/#/inbox?filter=pending');
+  const row=page.getByRole('button',{name:new RegExp(title)}).first();
+  await row.click();
+  const card=page.locator('[data-slot="secure-action-card"]');
+  await card.getByRole('button',{name:'开始办理'}).click();
+  await card.getByRole('button',{name:'轮换并查看新密钥'}).click();
+  const reveal=page.getByRole('dialog');
+  await expect(reveal.locator('code')).toHaveCount(1);
+  const key=await reveal.locator('code').innerText();
+  expect(key.startsWith('whsec_')).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(reveal).toHaveCount(0);
+  expect((await page.content()).includes(key)).toBe(false);
+  await expect(row).toHaveCount(0);
+});

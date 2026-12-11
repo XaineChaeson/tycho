@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { accountBody, newAccountForm, tierEditorOf, tierRefusal, type AccountForm, type TierProblem } from '@/lib/accounts';
-import { api, messageOf, post } from '@/lib/api';
+import { privateApi as api, messageOf, privatePost as post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, PAGE } from '@/lib/queries';
 import { isTychoDesktop, openExternalUrl } from '@/lib/utils';
@@ -51,12 +51,13 @@ function Waiting({ children }: { children: string }) {
   return <p role="status" className="text-muted-foreground">{children}</p>;
 }
 
-export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
+export function ClaudeLoginSteps({ target, page, seen, onDone, onBack, onSession }: {
   target: LoginTarget;
   page: AccountsAndMachines;
   // The login as last read, for the window to cancel when it closes.
   seen: RefObject<LoginView | undefined>;
   onDone: () => void;
+  onSession?: (id: string | null) => void;
   // Back to where the way was picked, when a login could not even be started.
   onBack?: (() => void) | undefined;
 }) {
@@ -74,7 +75,9 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
     };
   }, [client, seen]);
   const [id, setId] = useState<string | null>(null);
-  const [code, setCode] = useState('');
+  useEffect(() => { onSession?.(id); }, [id, onSession]);
+  const codeField = useRef<HTMLInputElement>(null);
+  const [hasCode, setHasCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<AccountForm | null>(null);
@@ -83,6 +86,7 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
     queryKey: [PAGE, 'claude-login', id],
     queryFn: () => api<{ login: LoginView }>(`${LOGINS}/${encodeURIComponent(id!)}`),
     enabled: id !== null,
+    gcTime: 0,
     refetchInterval: (query) => (moving(query.state.data?.login) ? LOGIN_POLL_MS : false),
   });
   const login = id === null ? undefined : data?.login;
@@ -111,7 +115,8 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
   async function start(): Promise<void> {
     setBusy(true);
     setError(null);
-    setCode('');
+    if (codeField.current) codeField.current.value = '';
+    setHasCode(false);
     setForm(null);
     try {
       const answer = await post<{ login: LoginView }>(LOGINS, target.mode === 'relogin' ? { account: target.account, mode: target.mode } : { mode: target.mode });
@@ -133,9 +138,10 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
 
   async function submit(): Promise<void> {
     if (!login) return;
-    const value = code;
+    const value = codeField.current?.value ?? '';
     // Forgotten before the answer, refused or not: the code is one use only.
-    setCode('');
+    if (codeField.current) codeField.current.value = '';
+    setHasCode(false);
     setBusy(true);
     setError(null);
     try {
@@ -214,10 +220,10 @@ export function ClaudeLoginSteps({ target, page, seen, onDone, onBack }: {
           <p>{t('acct.claude.pasteCodePrompt')}</p>
           {authorize}
           <Field htmlFor={`${prefix}-code`} label={t('acct.claude.codeLabel')} hint={t('acct.claude.codeHint')}>
-            <Input id={`${prefix}-code`} autoComplete="off" spellCheck={false} className="font-mono text-xs" value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
+            <Input id={`${prefix}-code`} autoComplete="off" spellCheck={false} className="font-mono text-xs" ref={codeField} type="password" disabled={busy} onChange={(event) => setHasCode(event.target.value.trim() !== '')} />
           </Field>
           <DialogActions>
-            <Button type="submit" variant="primary" disabled={busy || code.trim() === ''}>{t('acct.claude.submitCode')}</Button>
+            <Button type="submit" variant="primary" disabled={busy || !hasCode}>{t('acct.claude.submitCode')}</Button>
           </DialogActions>
         </form>
       ) : null}

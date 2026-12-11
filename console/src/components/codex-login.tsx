@@ -14,7 +14,7 @@ import { AuthorizedLogin } from '@/components/authorized-login';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogActions, DialogContent } from '@/components/ui/dialog';
 import { accountBody, newAccountForm, tierEditorOf, tierRefusal, type AccountForm, type TierProblem } from '@/lib/accounts';
-import { api, messageOf, post } from '@/lib/api';
+import { privateApi as api, messageOf, privatePost as post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { accountsQuery, PAGE } from '@/lib/queries';
 import { isTychoDesktop, openExternalUrl } from '@/lib/utils';
@@ -37,11 +37,12 @@ function Waiting({ children }: { children: string }) {
   return <p role="status" className="text-muted-foreground">{children}</p>;
 }
 
-export function CodexLoginSteps({ target, page, seen, onDone, onBack }: {
+export function CodexLoginSteps({ target, page, seen, onDone, onBack, onSession }: {
   target: LoginTarget;
   page: AccountsAndMachines;
   seen: RefObject<CodexLoginView | undefined>;
   onDone: () => void;
+  onSession?: (id: string | null) => void;
   onBack?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
@@ -58,6 +59,7 @@ export function CodexLoginSteps({ target, page, seen, onDone, onBack }: {
   }, [client, seen]);
 
   const [id, setId] = useState<string | null>(null);
+  useEffect(() => { onSession?.(id); }, [id, onSession]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<AccountForm | null>(null);
@@ -67,6 +69,7 @@ export function CodexLoginSteps({ target, page, seen, onDone, onBack }: {
     queryKey: [PAGE, 'codex-login', id],
     queryFn: () => api<{ login: CodexLoginView }>(`${LOGINS}/${encodeURIComponent(id!)}`),
     enabled: id !== null,
+    gcTime: 0,
     refetchInterval: (query) => (moving(query.state.data?.login) ? LOGIN_POLL_MS : false),
   });
   const login = id === null ? undefined : data?.login;

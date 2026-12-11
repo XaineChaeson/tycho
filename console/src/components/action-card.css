@@ -584,3 +584,30 @@
   cursor: pointer;
 }
 .secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }
+
+.secure-card-risk {
+  border-inline-start: 3px solid var(--state-waiting);
+  background: var(--state-waiting-soft);
+  padding: .625rem .75rem;
+  color: var(--fg-primary);
+}
+
+.secure-flow-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  color: var(--fg-primary);
+  text-decoration: underline;
+}
+
+[data-slot="secure-action-card"] :is(button, summary, .secure-flow-link) {
+  min-block-size: 40px;
+  min-inline-size: 40px;
+  block-size: auto;
+  white-space: normal;
+}
+
+[data-slot="secure-action-card"] :is(fieldset, .secure-card-form) > button,
+[data-slot="secure-action-card"] [data-v1-btn] {
+  justify-self: start;
+}
