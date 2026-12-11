@@ -257,7 +257,11 @@ function turn(text) {
     return refuse();
   }
   // A used-up quota, as the CLI reports one: the account has to rest.
-  if (text.includes('额度用完') && !text.includes('从账本重建')) {
+  if (process.env.FAKE_CLAUDE_ACTION_LOG && text.includes('写一次标记')) {
+    appendFileSync(process.env.FAKE_CLAUDE_ACTION_LOG, 'action\n');
+    emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'native-write', name: 'Write' }] } });
+  }
+  if ((!process.env.FAKE_CLAUDE_QUOTA_TOKEN || process.env.FAKE_CLAUDE_QUOTA_TOKEN === process.env.CLAUDE_CODE_OAUTH_TOKEN) && text.includes('额度用完') && !text.includes('从账本重建')) {
     return emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm" });
   }
   // How much of the login's quota is used, in the shape of tests/fixtures/claude/2.1.309-win.

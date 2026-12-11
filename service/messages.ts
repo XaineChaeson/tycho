@@ -1,3 +1,4 @@
+import { messageRecovery } from './message-recovery.ts';
 import { reportAuditView } from './run-report.ts';
 import type { Ctx, Db } from './db.ts';
 import { nowIso, TASK_SELECT, writeChange } from './db.ts';
@@ -281,12 +282,6 @@ export function createMessages(
     const message = db.get<MessageRow>('SELECT * FROM message WHERE id = ?', id);
     if (!message) throw new InputError(`消息不存在：${id}`);
     return message;
-  }
-
-  // Inside a write. One row per reply: only the draft of the reply to `id`, never a final reply.
-  function dropDraft(id: string): number {
-    db.run(`DELETE FROM message WHERE direction = 'out' AND final = 0 AND external_id = 'reply:' || ?`, id);
-    return db.get<{ n: number }>('SELECT changes() AS n')?.n ?? 0;
   }
 
   function contextProject(id: string): string {
@@ -985,39 +980,7 @@ export function createMessages(
       });
     },
 
-    // The unfinished draft of a reply, dropped before its message is taken up again. A retried
-    // turn streams a fresh draft under the same `reply:<message>` key, so a leftover half-sentence
-    // would be shown once and then overwritten anyway — and, while the retry waits its backoff, it
-    // would read as an answer that never came. Drafts are display data and write no change; the
-    // final reply of a finished turn is `final = 1` and is never touched here.
-    clearUnfinalizedReply(id: string): number {
-      return write(() => dropDraft(id));
-    },
-
-    // The owner's "try this message again" (docs/design/project-sessions.md §5.1): an unfinished
-    // request goes back to its place in the queue, as it was before it was taken, and its
-    // half-written draft goes with it. Only from `unverified` — a message still being handled
-    // belongs to the turn holding it, and a finished one must not be sent a second time.
-    reopenUnverified(id: string): void {
-      write(() => {
-        const message = loadMessage(id);
-        if (message.state !== 'unverified') throw new InputError(`消息 ${id} 状态为 ${message.state}，不能重新排队`);
-        dropDraft(id);
-        db.run(`UPDATE message SET state = 'received', segment_id = NULL WHERE id = ?`, id);
-        lifecycle('message.requeue', HOST, id, { reason: '主人从控制台重试这一条未完成的消息' });
-      });
-    },
-
-    // A taken message that provably never reached a model goes back to its project's queue, in
-    // its place: only the Session Host says so, of a resume that failed by itself (§3).
-    requeueMessage(id: string, reason: string): void {
-      write(() => {
-        const message = loadMessage(id);
-        if (message.state !== 'processing') throw new InputError(`消息 ${id} 状态为 ${message.state}，不能放回队列`);
-        db.run(`UPDATE message SET state = 'received', segment_id = NULL WHERE id = ?`, id);
-        lifecycle('message.requeue', HOST, id, { reason });
-      });
-    },
+    ...messageRecovery(db, write, loadMessage, (id, detail) => lifecycle('message.requeue', HOST, id, detail)),
 
     // One row per reply: drafts overwrite it and the final text ends it, so a
     // streamed answer does not leave a trail of fragments in the conversation.

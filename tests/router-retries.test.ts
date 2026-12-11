@@ -119,3 +119,17 @@ test('the retry reasons are the ones the owner is shown', () => {
   assert.match(TRANSIENT_RETRY_REASON, /临时中断/);
   assert.match(REQUEST_REJECTED_REASON, /上游拒绝了这次请求/);
 });
+
+test('a quota transfer cannot replay a committed action or lose its budget on restart', t => {
+  const { f, plan, row, retake, retries } = harness(t);
+  assert.equal(plan('quota', 1), false);
+  assert.equal(plan('quota'), true);
+  retries.forget({ message: row, attached: [] });
+  retake();
+  assert.equal(plan('quota'), false);
+  assert.ok(f.open().quotaRetryUsed(row.id));
+  const other = harness(t);
+  other.f.ledger.createTask({ projectId: other.f.projectId, title: '已经建好', goal: 'test' },
+    { actor: 'router', messageId: other.row.id });
+  assert.equal(other.plan('quota'), false);
+});

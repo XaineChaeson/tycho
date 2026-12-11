@@ -155,7 +155,7 @@ test('bridge keeps a failed turn quota or auth reading ahead of a transient one'
   for (const [mode, expected] of [['turn_quota', 'Codex usage limit reached'], ['turn_auth', 'Codex not logged in']] as const) {
     const { result } = await codexTransientRun(mode);
     assert.equal(result.is_error, true, mode);
-    assert.equal(result.error_kind, undefined, mode);
+    assert.equal(result.error_kind, mode === 'turn_quota' ? 'quota' : undefined, mode);
     assert.equal(result.result, expected, mode);
   }
 });
@@ -169,7 +169,7 @@ test('bridge marks a transient turn/start rejection and keeps quota ahead of it'
 
   const quotaRejection = await codexTransientRun('turn_start_reject_429');
   assert.equal(quotaRejection.result.is_error, true);
-  assert.equal(quotaRejection.result.error_kind, undefined);
-  assert.equal(quotaRejection.result.result, 'Codex turn could not start');
+  assert.equal(quotaRejection.result.error_kind, 'rate_limited');
+  assert.equal(quotaRejection.result.result, 'Codex temporarily rate limited');
 });
 

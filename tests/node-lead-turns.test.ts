@@ -69,7 +69,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (m.method === 'session/prompt') {
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.' } } } });
+    const text = JSON.stringify(m.params.prompt);
+    if (text.includes('native action')) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId,
+      update: { sessionUpdate: 'tool_call', toolCallId: 'write-1', title: 'write' } } });
+    const banner = text.includes('quota') ? '⚠ RESOURCE_EXHAUSTED (code 429): usage limit reached'
+      : '⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: banner } } } });
     send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
   }
 });
@@ -138,6 +143,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   assert.equal(status.state, 'failed', status.error ?? '回合应当以失败收尾');
   assert.equal(status.error_kind, 'request_rejected', '桥接器自己的字段要原样随状态回主机');
   assert.equal(status.session_ref, 'fake-agy-sess-1');
+  for (const acted of [false, true]) {
+    const id = 'quota-' + acted;
+    await mgr.start({ ...command, turn_id: id, input_text: acted ? 'native action then quota' : 'quota' }, { tools_token: 'ephemeral' });
+    await waitUntil(() => mgr.status(id).state !== 'running');
+    assert.equal(mgr.status(id).state, 'failed');
+    assert.equal(mgr.status(id).quota_tool_activity, acted);
+  }
 });
 
 test('createLeadTurnAuth enforces scope binding, writability, node connectivity, TTL, and instant revocation', () => {
