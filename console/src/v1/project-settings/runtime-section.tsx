@@ -1,3 +1,4 @@
+import { RouterAccountField } from './router-account-field';
 // First-class "Execution & Models" (`runtime`) section in Agent Settings:
 // surfaces the backend-computed `effective_runtime` snapshot (driver, tier, source, cwd_mode,
 // tool_count), hosts the agent-level Router account & tier overrides, and bridges cleanly to
@@ -161,29 +162,13 @@ export function AgentRuntimeSection({
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="v1-agent-router-account" className="font-medium text-[var(--fg-primary)]">
-              {t('v1b3.agentSettings.routerAccountLabel')}
-            </label>
-            <select
-              id="v1-agent-router-account"
-              name="router_account"
-              value={shownRouter?.account ?? ''}
-              disabled={disabled}
-              onChange={(e) => onChangeRouter({
-                account: e.target.value || null,
-                tier: shownRouter?.tier ?? null,
-              })}
-              className={fieldSelectClass}
-            >
-              <option value="">{t('v1b3.agentSettings.routerAccountDefault')}</option>
-              {routerAccounts.map((ra) => (
-                <option key={ra.id} value={ra.id} disabled={!!ra.reason}>
-                  {humanizeDisplayPath(ra.name)} ({ra.executor}){ra.reason && " · " + t(ra.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly')}
-                </option>
-              ))}
-            </select>
-          </div>
+          <RouterAccountField id="v1-agent-router-account" label={t('v1b3.agentSettings.routerAccountLabel')}
+            inherited={t('v1b3.agentSettings.routerAccountDefault')} disabled={disabled}
+            value={shownRouter?.account ?? null} savedName={agent.router?.account === shownRouter?.account ? agent.router?.account_name : null}
+            onChange={account => onChangeRouter({account, tier:shownRouter?.tier ?? null})}
+            options={routerAccounts.map(ra => ({id:ra.id, disabled:!!ra.reason,
+              name:humanizeDisplayPath(ra.name) + ' (' + ra.executor + ')' +
+                (ra.reason ? ' · ' + t(ra.can_route ? 'v1.agentSettings.runtimeOutsideScope' : 'v1.agentSettings.runtimeWorkerOnly') : '')}))}/>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="v1-agent-router-tier" className="font-medium text-[var(--fg-primary)]">

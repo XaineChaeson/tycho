@@ -14,14 +14,14 @@ const members = Array.from({length: 7}, (_, i) => ({
     account_label: '研究订阅', tiers: {}, signed_in: true, status: { usage: [], active_runs: 0 } }],
 }));
 const slots = { standard: { p1: ['billing'], off: ['other'], p2: [] }, light: { off: ['billing'], p1: ['other'], p2: [] } };
-function openAgent(options: {offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
+function openAgent(options: {stale?: string; offline?: number; allowed?: string[]; runtime?: Record<string, unknown>} = {}) {
   return open('#/agents/a/settings', call => {
-    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
+    if (call.path === '/api/projects') return {projects: [{id:'a', name:'研究员', router: {account: options.stale, account_name: options.stale}, effective_runtime: options.runtime, logins:options.allowed ?? ['login-1','login-4'], login_mode:'selected',
       sources:[{id:'s',kind:'repo',url:'https://github.com/example/quant'}], machines:[{uid:'uid-1',name:'node-1'}],
       category:'研究组',deletable:{allowed:false,can_force:true,active_runs:2,counts:[{label:'轮次',count:9,unit:'轮'}],scope_removed:[]},grants:[], spawn_machines:false, dispatch_config_version:'r', moving:0, waiting:0 }]};
     if (call.path === '/api/accounts') return {accounts:['billing','other'].map(id => ({id, name:id, executor:'claude', tiers:{}, status:{active_runs:0,usage:[]}})), dispatch_slots:slots};
     if (call.path === '/api/machines') return {machines:members.map((m,i)=>({...m,node:{...m.node, connected:i !== options.offline}})),pools:[],invites:[]};
-    if (call.path.includes('/leads')) return {leads:[{id:'lead-a',name:'研究分管',charter:'研究',state:'active',wiki_prefixes:['alpha/'],placement_mode:'host',placement_machines:[],offline_policy:'queue',grants_override:null,active_tasks:0}]};
+    if (call.path.includes('/leads')) return {leads:[{id:'lead-a',name:'研究分管',charter:'研究',router_account:options.stale,state:'active',wiki_prefixes:['alpha/'],placement_mode:'host',placement_machines:[],offline_policy:'queue',grants_override:null,active_tasks:0}]};
     if (call.path.endsWith('/groups')) return {bindings:[],discovered:[],projects:[]};
     if (call.path.endsWith('/triggers')) return {triggers:[],recent:[]};
     return undefined;
@@ -220,4 +220,20 @@ test.each([
     executor: 'codex', account_name: 'Build', tool_count: 3, problem: mode === 'queue' ? expected : null } });
   await openSection(user, '执行与模型');
   expect(await screen.findByText(expected!)).toBeVisible();
+});
+
+test('both account fields expose a saved login missing from the current placement', async () => {
+  const stale = 'build-station/gemini';
+  const {user} = openAgent({stale});
+  await openSection(user, /运行|执行与模型/);
+  const check = async (area: HTMLElement) => {
+    const field = within(area).getByRole('option', {name: /build-station.*已失效/}).closest('select')!;
+    expect(field).toHaveValue(stale);
+    await user.click(within(area).getByRole('button', {name: '恢复继承'}));
+    expect(field).toHaveValue('');
+  };
+  await check(document.body);
+  await openSection(user, /分管与协作/);
+  await user.click(await screen.findByRole('button',{name:'编辑研究分管'}));
+  await check(await screen.findByRole('dialog'));
 });

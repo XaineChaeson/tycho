@@ -978,3 +978,53 @@ test('reconnect shares the state read with the active query while recovering mes
   await vi.waitFor(() => expect(f.client.getQueryData(stateQuery.queryKey)).toEqual({ recovery: true }));
   expect(f.live.getState().connected).toBe(true);
 });
+
+test('older pages retain turn facts across stream refresh and reset with the conversation', async () => {
+  const newest = Array.from({length: 50}, (_, i) => inbound(String(100 + i), String(i)));
+  const f = fixture(({path}) => {
+    if (path === '/api/messages?segment=s1&limit=50&before=100') return {
+      messages: [inbound('099', 'older'), newest[0]], has_more: false,
+      changes: {'099': {changes: [{action: 'task.create', at: 'now'}], tasks: []}},
+    };
+    if (path === '/api/messages?segment=s1&limit=50') return {messages: newest, has_more: true};
+  });
+  await f.started();
+  await f.connected();
+  expect(f.live.getState().hasEarlier).toBe(true);
+  await f.live.loadEarlier();
+  expect(f.live.getState().messages.size).toBe(51);
+  f.stream().fail();
+  await f.fire();
+  await f.connected();
+  expect(f.live.getState().messages.get('099')?.text).toBe('older');
+  expect(f.live.getState().changes.get('099')?.changes).toHaveLength(1);
+  expect(f.live.getState().hasEarlier).toBe(false);
+  f.live.focusOn({project: 'p1', segment: 's2'});
+  expect(f.live.getState().messages.has('099')).toBe(false);
+});
+
+test('a failed earlier read retries its cursor and a late page cannot enter a reopened topic', async () => {
+  const late = deferred<{messages: Message[]}>();
+  let attempts = 0;
+  const f = fixture(({path}) => {
+    if (path.includes('&before=')) {
+      if (++attempts === 1) throw refusal('暂时读不到', 503);
+      return late.promise;
+    }
+    if (path.startsWith('/api/messages?segment=')) return {messages: [inbound('50', 'newest')], has_more: true};
+  });
+  await f.started();
+  await f.connected();
+  await f.live.loadEarlier();
+  expect(f.live.getState().earlierError).toContain('暂时读不到');
+  const pending = f.live.loadEarlier();
+  expect(f.live.getState().loadingEarlier).toBe(true);
+  await f.live.loadEarlier();
+  f.live.focusOn({project:'p1', segment:'s2'});
+  f.live.focusOn({project:'p1', segment:'s1'});
+  late.resolve({messages:[inbound('01','late')]});
+  await pending;
+  expect(attempts).toBe(2);
+  expect(f.live.getState().messages.has('01')).toBe(false);
+  expect(f.live.getState().loadingEarlier).toBe(false);
+});

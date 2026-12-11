@@ -1,6 +1,7 @@
 import { ArrowDown } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
+import { flushSync } from 'react-dom';
 import { cn } from '@/lib/utils';
 
 type Mode = 'following' | 'touching' | 'reading' | 'explicit-jump';
@@ -159,7 +160,7 @@ function watchScroll(box: HTMLElement, content: HTMLElement, opensAtEnd: boolean
   else if (box.scrollTop !== 0) box.scrollTop = 0;
   prompt(null);
   return {
-    jump,
+    jump, read,
     output() {
       towardEnd = null;
       if (mode === 'following' || mode === 'explicit-jump') schedule();
@@ -178,6 +179,9 @@ function watchScroll(box: HTMLElement, content: HTMLElement, opensAtEnd: boolean
   };
 }
 
+const PreserveReading = createContext<(commit: () => void) => void>(commit => commit());
+export const usePreserveReading = () => useContext(PreserveReading);
+
 export function PageScroll({ follow = false, opens = 'head', resetKey, output, className, contentClassName, children }: {
   follow?: boolean;
   opens?: 'head' | 'latest';
@@ -191,6 +195,7 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, output, c
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof watchScroll> | null>(null);
+  const prepending = useRef(false);
   const lastOutput = useRef(output);
   const [prompt, setPrompt] = useState<Prompt>(null);
 
@@ -208,9 +213,26 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, output, c
     // The opening position belongs to the new scope. A live run settling is the same scope.
   }, [follow, resetKey]);
   useLayoutEffect(() => {
-    if (!Object.is(lastOutput.current, output)) controller.current?.output();
+    if (!prepending.current && !Object.is(lastOutput.current, output)) controller.current?.output();
     lastOutput.current = output;
   }, [output]);
+
+  function preserveReading(commit: () => void) {
+    const viewport = box.current;
+    if (!viewport) return commit();
+    controller.current?.read();
+    const top = viewport.getBoundingClientRect().top;
+    const items = viewport.querySelectorAll<HTMLElement>('[role="log"] > *');
+    const visible = (item: HTMLElement) => item.getBoundingClientRect().bottom > top;
+    const anchor = Array.from(viewport.querySelectorAll<HTMLElement>('[data-message-id]')).find(visible)
+      ?? Array.from(items).find(visible);
+    const before = anchor?.getBoundingClientRect().top;
+    const height = viewport.scrollHeight;
+    prepending.current = true;
+    try { flushSync(commit); } finally { prepending.current = false; }
+    viewport.scrollTop += anchor?.isConnected && before !== undefined
+      ? anchor.getBoundingClientRect().top - before : viewport.scrollHeight - height;
+  }
 
   function jump() {
     controller.current?.jump();
@@ -221,7 +243,7 @@ export function PageScroll({ follow = false, opens = 'head', resetKey, output, c
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div ref={box} data-scroll="" tabIndex={0}
         className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]', className)}>
-        <div ref={content} className={cn('min-w-0', contentClassName)}>{children}</div>
+        <div ref={content} className={cn('min-w-0', contentClassName)}><PreserveReading.Provider value={preserveReading}>{children}</PreserveReading.Provider></div>
       </div>
       {prompt && <button type="button"
         className="absolute right-3 bottom-2 z-10 inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-raised px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"

@@ -1,3 +1,4 @@
+import { messagePages, initialPaging, MAX_LIVE_MESSAGES, withBoundedMessage, type ApplyPage, type MessagePage } from './message-pages';
 import type { ConsoleTaskCreationIntent } from '@shared/review.ts';
 // What the console keeps in step with the service while it is open: the conversation,
 // from a snapshot plus what the stream pushes, and the word that everything else has to
@@ -9,7 +10,7 @@ import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { t as translate } from '@shared/i18n.ts';
 import type { SseChangedPayload, SseDeltaPayload, SseEventMap, SseEventName, SseTaskPayload } from '@shared/contracts/sse.ts';
 import { api, messageOf, postMessage } from './api.ts';
-import { buildTurnChangesMap, hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
+import { hasTurn, isConfirmedTurnState, processing, summaryLine } from './conversation.ts';
 import { PAGE, POLL_MS, stateQuery } from './queries.ts';
 import { collectDomainQueryKeys, type QueryDomain } from './query-bus.ts';
 import { composeWithQuotes, MAX_COMPOSER_QUOTES, trimQuoteExcerpt, type ComposerQuote, type QuoteSourceKey } from './quotes.ts';
@@ -26,7 +27,7 @@ const STREAM_IDLE_MS = 35_000;
 const GATHER_MS = 250;
 const MAX_KEPT_CONVERSATIONS = 16;
 const MAX_BACKLOG_EVENTS = 250;
-const MAX_LIVE_MESSAGES = 200;
+
 const TASK_DRAFTS_STORAGE_KEY = 'tycho.taskDrafts';
 
 const SSE_DOMAIN_MAP: Readonly<Record<string, readonly QueryDomain[]>> = {
@@ -118,6 +119,9 @@ interface Focus {
 }
 
 export interface LiveState {
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  earlierError: string | null;
   focus: Focus | null;
   subscriptionReady: boolean;
   routerSteps: ReadonlyMap<string, { events: readonly NormalizedEvent[]; count: number }>;
@@ -208,7 +212,8 @@ export function createLive({
 }: LiveOptions) {
   const defaults = client.getDefaultOptions();
   client.setDefaultOptions({ ...defaults, queries: { staleTime: POLL_MS, ...defaults.queries } });
-  let state: LiveState = { focus: null, subscriptionReady: false, routerSteps: new Map(), loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
+  let pages = messagePages();
+  let state: LiveState = { ...initialPaging, focus: null, subscriptionReady: false, routerSteps: new Map(), loaded: false, messages: new Map(), changes: new Map(), connected: false, lastUpdate: null, sending: null, sendingAttachments: [], sendingReferences: [], draft: '', attachments: [], references: [], quotes: [], refused: null, summary: '', error: null, taskDraftVersion: 0 };
   const listeners = new Set<() => void>();
   // The round under way, if the console is connected or connecting. A read that comes
   // back to find another round, or none, belongs to a connection that is over: all of
@@ -394,14 +399,15 @@ export function createLive({
   // view reads only its own messages.
   async function snapshot(mine: Round, connecting: boolean, priorReads?: Set<Query>): Promise<boolean> {
     mine.reading = true;
+    const scopePages = pages;
     const url = snapshotUrl(state.focus);
     try {
-      const { messages, changes: committed = {} } = await api<{ messages: Message[]; changes?: Record<string, TurnChanges> }>(url);
+      const page = await api<MessagePage>(url);
+      const { messages } = page;
       if (mine !== round) return false;
-      const rows = new Map(messages.map((row) => [row.id, row]));
       const sending = reconcileSending(messages);
       // Another conversation came into view meanwhile: this read is not about it.
-      if (snapshotUrl(state.focus) !== url) {
+      if (scopePages !== pages) {
         if (sending) set(sending);
         mine.reading = false;
         return await snapshot(mine, connecting, priorReads);
@@ -410,11 +416,12 @@ export function createLive({
       // the picture ("since you last opened"); its rows are nobody's to show.
       if (state.focus === null) set({ ...sending, lastUpdate: now() });
       else {
-        for (const id of rows.keys()) acknowledged.delete(id);
+        for (const row of messages) acknowledged.delete(row.id);
+        const merged = pages.snapshot(page, state);
         set({
           ...sending,
-          messages: withAcknowledged(state.focus, rows),
-          changes: buildTurnChangesMap(messages, committed),
+          ...merged,
+          messages: withAcknowledged(state.focus, merged.messages),
           routerSteps: new Map([...state.routerSteps].filter(([id]) => messages.some((row) => row.state === 'processing' && (row.turn_message_id ?? row.id) === id))),
           loaded: true,
           lastUpdate: now(),
@@ -433,7 +440,7 @@ export function createLive({
       if (mine !== round) return false;
       // If the user already switched to another conversation while this read failed, never
       // leave the new conversation stranded on a skeleton — read the new conversation instead.
-      if (snapshotUrl(state.focus) !== url) {
+      if (scopePages !== pages) {
         mine.reading = false;
         return await snapshot(mine, connecting, priorReads);
       }
@@ -484,27 +491,6 @@ export function createLive({
     if (pendingForFocus(state.focus) !== visible) return sendingState();
   }
 
-  const withBoundedMessage = (map: ReadonlyMap<string, Message>, row: Message): Map<string, Message> => {
-    const next = new Map(map);
-    next.set(row.id, row);
-    if (next.size > MAX_LIVE_MESSAGES) {
-      const activeProject = state.focus?.project ?? null;
-      // Prefer evicting messages belonging to non-focused projects first so unrelated traffic
-      // never grows unboundedly or pushes the active conversation out of memory.
-      for (const [id, msg] of next) {
-        if (next.size <= MAX_LIVE_MESSAGES) break;
-        if (activeProject !== null && msg.project_id != null && msg.project_id !== activeProject) {
-          next.delete(id);
-        }
-      }
-      for (const id of next.keys()) {
-        if (next.size <= MAX_LIVE_MESSAGES) break;
-        next.delete(id);
-      }
-    }
-    return next;
-  };
-
   function onMessage(row: Message): void {
     const existing = state.messages.get(row.id) ?? acknowledged.get(row.id);
     if (existing?.direction === 'out' && existing.final === 1 && row.final === 0) return;
@@ -520,7 +506,7 @@ export function createLive({
       ...(row.references === undefined && existing.references !== undefined ? { references: existing.references } : {}),
     };
     if (acknowledged.has(row.id)) acknowledged.set(row.id, merged);
-    const messages = withBoundedMessage(state.messages, merged);
+    const messages = withBoundedMessage(state.messages, merged, state.focus?.project ?? null, pages.protectedIds());
     let routerSteps = state.routerSteps;
     const turnId = merged.turn_message_id ?? merged.id;
     if (merged.direction === 'in' && merged.state !== 'processing' && routerSteps.has(turnId)
@@ -551,7 +537,7 @@ export function createLive({
     // The first draft of a reply arrives before any row for it has been pushed.
     const row: Message = known ? { ...known, text }
       : { id, direction: 'out', external_id: replyTo ? `reply:${replyTo}` : `out:${id}`, text, final: 0, state: null, project_id: project ?? null, segment_id: segment ?? null, lead_id: lead ?? null };
-    set({ messages: withBoundedMessage(state.messages, row) });
+    set({ messages: withBoundedMessage(state.messages, row, state.focus?.project ?? null, pages.protectedIds()) });
   }
 
   function onTask({ id, state: taskState }: SseTaskPayload): void {
@@ -702,6 +688,7 @@ export function createLive({
 
     stop(): void {
       run += 1;
+      if (state.loadingEarlier) set({ loadingEarlier: false });
       document.removeEventListener('visibilitychange', checkStream);
       clearWatchdog();
       if (timer !== undefined) cancel(timer);
@@ -858,6 +845,16 @@ export function createLive({
       return true;
     },
 
+    async loadEarlier(apply: ApplyPage = commit => commit()) {
+      if (!state.focus || state.loadingEarlier || !state.hasEarlier) return;
+      const mine = pages;
+      const token = run;
+      await mine.earlier(
+        snapshotUrl(state.focus), () => state, set,
+        () => mine === pages && token === run, apply,
+      );
+    },
+
     // Brings a conversation into view: its own messages are read again, and the box holds what
     // was typed to that project's Router or Domain Lead before. Null: none is in view.
     focusOn(focus: Focus | null, firstSegment?: string): void {
@@ -877,16 +874,18 @@ export function createLive({
       const nextKey = focus ? focusDraftKey(focus) : null;
       const { draft, attachments, references, quotes } = nextKey ? readDraft(nextKey) : emptyDraft;
       const refused = nextKey ? refusals.get(nextKey) ?? null : null;
-      if (state.focus && state.loaded) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
+      if (state.focus && state.loaded && !pages.protectedIds()) rememberConversation(focusKey(state.focus), { messages: state.messages, changes: state.changes });
       // A scope's queue that has just been given its first segment is the same conversation.
       const grown = focus !== null && state.loaded
         && state.focus?.project === focus.project
         && (state.focus.lead ?? null) === (focus.lead ?? null)
         && state.focus.segment === null;
       const back = focus === null ? undefined : grown ? { messages: state.messages, changes: state.changes } : kept.get(focusKey(focus));
+      pages = messagePages();
       const pending = pendingForFocus(focus);
       set({
         focus,
+        ...initialPaging,
         draft,
         attachments,
         references,

@@ -46,6 +46,7 @@ export function AgentQuickMenu({
     <Menu>
       <MenuTrigger asChild>
         <button
+          draggable={false}
           type="button"
           data-agent-actions={agent.id}
           aria-label={t('nav.projectActions', { name: agent.name })}
@@ -131,6 +132,7 @@ export function GroupHeaderMenu({
     <Menu>
       <MenuTrigger asChild>
         <button
+          draggable={false}
           type="button"
           data-group-actions={category}
           aria-label={t('v1.sidebar.groupActions', { name: category })}

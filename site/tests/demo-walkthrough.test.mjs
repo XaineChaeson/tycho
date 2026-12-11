@@ -20,6 +20,9 @@ test('The browser opens the independent review, original run report and schedule
         if (target.origin !== new URL(url).origin || target.pathname.startsWith('/api/')) escaped.push(target.pathname);
       });
       await page.goto(demo + '/dispatch');
+      const createGroup = page.getByRole('button', {name: en ? 'New group' : '新建分组', exact:true});
+      await createGroup.waitFor();
+      assert.equal(await createGroup.evaluate(el => getComputedStyle(el).opacity), '1');
       const graph = page.locator('[data-slot="dispatch-graph"]');
       const review = en ? 'Review retry compatibility' : '跨模型独立审阅 retry.ts 与向后兼容性';
       await graph.getByRole('button').filter({hasText:review}).click();
