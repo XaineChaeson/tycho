@@ -13,6 +13,8 @@ Open Needs you and inspect the request. Blocking questions, configuration propos
 
 L0 changes take effect immediately. Expand a summary to compare values and revert a reversible change. Review L1 and L2 diffs before approval. The card marks L2 changes as high risk. For a secure action, choose **Start action** and enter the details on that page. A completed card shows its receipt. Copy the new secret immediately after creating a pool, rotating its token, or rotating an inbound signing key. After you leave or refresh, the receipt shows only the result.
 
+Every action a card can offer is declared once in the configuration registry, so a Console route and an agent’s tool call reach the same implementation, the same schema and the same current value. A domain lead may propose only what its project allows. A raw credential or cloud key inside a proposal is refused rather than stored, and is sent to the card that takes it — a minted pool token or inbound signing key is shown once in a no-store answer and kept nowhere.
+
 To delete an object, enter its displayed name exactly, including case and spaces. Start Claude, Codex, and machine sign-in from the card. WeChat and GitHub authorization opens in a new tab. Keep the card open and return to verify completion. If the server is still waiting, continue authorization and verify again before the ticket expires.
 
 <span id="step-batch"></span>
