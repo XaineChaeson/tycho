@@ -115,15 +115,15 @@ test('renders compact provider remaining summary, opens upward popover with 5h/7
   expect(within(dialog).getByText('Claude 备用')).toBeInTheDocument();
   // Healthy rows signal standing via green status dots rather than repetitive "可用" badges.
   expect(within(dialog).getAllByRole('img', { name: '可用' })).toHaveLength(2);
-  expect(within(dialog).getByText('剩 72%')).toBeInTheDocument();
-  expect(within(dialog).getByText('剩 85%')).toBeInTheDocument();
-  expect(within(dialog).getByRole('link', { name: '管理全部账号 →' })).toHaveAttribute('href', '/compute?tab=accounts');
+  expect(dialog).toHaveTextContent('剩 72%');
+  expect(dialog).toHaveTextContent('剩 85%');
+  expect(within(dialog).getByRole('link', { name: '管理账号 →' })).toHaveAttribute('href', '/compute?tab=accounts');
 
   await user.click(within(dialog).getByRole('button', { name: '刷新 Codex 主力 额度' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'acc-codex' } }]));
-  await waitFor(() => expect(within(dialog).getByText('剩 60%')).toBeInTheDocument());
+  await waitFor(() => expect(dialog).toHaveTextContent('剩 60%'));
 
-  await user.click(within(dialog).getByRole('button', { name: '刷新全部额度' }));
+  await user.click(within(dialog).getByRole('button', { name: '刷新全部' }));
   await waitFor(() => expect(calls.at(-1)).toEqual({ path: '/api/quota/refresh', method: 'POST', body: { all: true } }));
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '账号与额度' })).toBeNull());
@@ -177,8 +177,8 @@ test('applies coral red tint when remaining < 20% and amber tint for 20-40% with
   await user.click(lowTrigger);
   const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(dialog.className).not.toContain('grayscale');
-  expect(within(dialog).getByText('剩 15%')).toBeInTheDocument();
-  expect(within(dialog).getByText('剩 30%')).toBeInTheDocument();
+  expect(dialog).toHaveTextContent('剩 15%');
+  expect(dialog).toHaveTextContent('剩 30%');
 });
 
 test('applies amber tint when remaining is in the 20-40% warning band', async () => {
@@ -300,7 +300,7 @@ test('shows red dot and 限流冷却 / 需重登 badges when accounts are restin
 
   await user.click(trigger);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
-  expect(within(popover).getByText('限流冷却')).toBeInTheDocument();
+  expect(within(popover).getByText('冷却中')).toBeInTheDocument();
   expect(within(popover).getByText('需重登')).toBeInTheDocument();
 });
 
@@ -368,11 +368,11 @@ test('aggregates multi-machine local authorizations into one logical entry and r
   await user.click(trigger);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
   expect(within(popover).getByText('网关额度')).toBeInTheDocument();
-  expect(within(popover).getByText('$75.00/$100')).toBeInTheDocument();
+  expect(popover).toHaveTextContent('$75.00/$100');
   expect(within(popover).getByText('team@gmail.com')).toBeInTheDocument();
   expect(within(popover).getByText('Gemini')).toBeInTheDocument();
   expect(within(popover).getByText('2 机')).toBeInTheDocument();
-  expect(within(popover).getByText(/24h 150\.0k · 7 轮/)).toBeInTheDocument();
+  expect(popover).toHaveTextContent('24h 150.0k · 7 轮');
 });
 
 test('keeps multiple unverified or distinct agy (gemini) accounts separate in popover with independent balances', async () => {
@@ -404,8 +404,8 @@ test('keeps multiple unverified or distinct agy (gemini) accounts separate in po
   const trigger = await screen.findByRole('button', { name: /Gemini\(2\) 5h 30%/ });
   await user.click(trigger);
   const popover = await screen.findByRole('dialog', { name: '账号与额度' });
-  expect(within(popover).getByText('剩 90%')).toBeInTheDocument();
-  expect(within(popover).getByText('剩 30%')).toBeInTheDocument();
+  expect(popover).toHaveTextContent('剩 90%');
+  expect(popover).toHaveTextContent('剩 30%');
 });
 
 test('closed popover stays active for SSE invalidateQueries so sidebar quota updates without reopening', async () => {
@@ -457,6 +457,10 @@ test('closed popover stays active for SSE invalidateQueries so sidebar quota upd
 test('uses backend SSOT logical_accounts from /api/accounts without polling /api/machines', async () => {
   let machineGets = 0;
   const { user, calls } = renderPopover((call) => {
+    if (call.path === '/api/quota') return { logins: [{
+      login_id: 'ml-gemini-kr', aliases: [{ login_id: 'ml-gemini-dev' }, { login_id: 'pool:cluster:gemini' }],
+      status: { active_runs: 4 },
+    }] };
     if (call.method === 'GET' && call.path === '/api/machines') {
       machineGets += 1;
       return { machines: [], invites: [] };
@@ -538,8 +542,9 @@ test('uses backend SSOT logical_accounts from /api/accounts without polling /api
 
   await user.click(trigger);
   const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
+  await waitFor(() => expect(dialog).toHaveTextContent('在跑 4 轮'));
   expect(within(dialog).getByText('xaine@example.com')).toBeInTheDocument();
-  expect(within(dialog).getByText('剩 75%')).toBeInTheDocument();
+  expect(dialog).toHaveTextContent('剩 75%');
 
   await user.click(within(dialog).getByRole('button', { name: '刷新 xaine@example.com 额度' }));
   await waitFor(() => expect(calls).toEqual([{ path: '/api/quota/refresh', method: 'POST', body: { login_id: 'ml-gemini-kr' } }]));
@@ -547,7 +552,7 @@ test('uses backend SSOT logical_accounts from /api/accounts without polling /api
 });
 
 test.each([
-  { used: null, label: 'Codex 限流冷却', detail: '限流冷却' },
+  { used: null, label: 'Codex 限流冷却', detail: '冷却中' },
   { used: 1, label: 'Codex 5h 0%', detail: '剩 0%' },
   { used: 0.4, label: 'Codex 5h 60%', detail: '剩 60%' },
 ])('the quota trigger and detail agree for $label', async ({ used, label, detail }) => {
@@ -560,6 +565,33 @@ test.each([
   }]));
   await user.click(await screen.findByRole('button', { name: `账号额度：${label}` }));
   const dialog = await screen.findByRole('dialog', { name: '账号与额度' });
-  expect(within(dialog).getByText(detail)).toBeVisible();
+  expect(dialog).toHaveTextContent(detail);
   if (used === null) expect(dialog).not.toHaveTextContent('0%');
+});
+
+test('keeps executor tags beside names and uses effective tier slots and live runs', async () => {
+  const accounts = ['Codex', 'Gemini', 'DSH', 'Claude'].map((name, i) => ({
+    id: name, name: name + ' 账号', executor: name.toLowerCase(), tiers: {}, credential: 'set',
+    status: { active_runs: i === 0 ? 3 : 0, usage: [], rest: null },
+  }));
+  const { user } = renderPopover(call => {
+    if (call.path === '/api/accounts') return { accounts, dispatch_slots: {
+      standard: { p1: ['Codex', 'Claude'], p2: ['Gemini', 'DSH'], off: [] },
+      light: { p1: ['Codex'], p2: ['Gemini', 'DSH'], off: ['Claude'] },
+    } };
+    if (call.path === '/api/machines') return { machines: [] };
+  });
+  await user.click(await screen.findByRole('button', { name: /账号额度/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  for (const account of accounts) {
+    expect(dialog.getByText(account.id, { exact: true })).toBeVisible();
+    expect(dialog.getByRole('link', { name: account.name })).not.toHaveAttribute('title');
+  }
+  expect(screen.getByRole('dialog')).toHaveTextContent('在跑 3 轮');
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('在跑 0 轮');
+  expect(dialog.getByText('P1', { exact: true })).toBeVisible();
+  expect(dialog.getAllByText('P2', { exact: true })).toHaveLength(2);
+  expect(dialog.getByText('标准 P1')).toBeVisible();
+  expect(dialog.getByText('轻量 停用')).toBeVisible();
+  expect(dialog.getByRole('link', { name: '调槽位' })).toHaveAttribute('href', '/compute?tab=slots');
 });

@@ -1,0 +1,48 @@
+.quota-popover {
+  max-height: min(580px, 75dvh, var(--radix-popover-content-available-height));
+}
+.quota-popover .quota-name, .quota-actions a {
+  text-decoration: none;
+  border-bottom: 0;
+}
+.quota-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 4.5em auto auto;
+  align-items: center;
+  gap: .4rem;
+}
+.quota-name {
+  overflow-wrap: anywhere;
+}
+.quota-account:has(.quota-name:is(:hover, :focus-visible)) {
+  background: var(--bg-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quota-account { transition: background-color 150ms; }
+}
+.quota-window {
+  display: grid;
+  grid-template-columns: auto minmax(1.5rem, 1fr) auto auto;
+  align-items: center;
+  gap: .5rem;
+}
+.quota-actions :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .quota-popover {
+    max-height: min(calc(100dvh - 16px), var(--radix-popover-content-available-height));
+    line-height: 1.35;
+  }
+  .quota-heading { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
+  .quota-account > *, .quota-account .quota-name, .quota-actions :is(button, a) { line-height: 1.35; }
+  .quota-name, .quota-refresh, .quota-actions :is(button, a), [data-slot="account-quota-trigger"] {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .quota-name { align-content: center; }
+  .quota-window { grid-template-columns: 1fr auto auto; }
+  .quota-window > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}

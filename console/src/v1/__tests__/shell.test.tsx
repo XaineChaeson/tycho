@@ -447,7 +447,7 @@ test('quota opens in place, restores focus, and links to a specific account whil
   const quota = await within(document.querySelector<HTMLElement>('[data-slot="v1-sidebar"]')!).findByRole('button', { name: /账号额度/ });
   await user.click(quota);
   expect(await screen.findByRole('link', { name: 'Primary Claude' })).toHaveAttribute('href', '#/compute?tab=accounts&account=acc-1');
-  expect(screen.getByRole('button', { name: '刷新全部额度' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '刷新全部' })).toBeEnabled();
   await user.keyboard('{Escape}');
   await waitFor(() => expect(quota).toHaveFocus());
   expect(window.location.hash).toBe('#/dispatch');
