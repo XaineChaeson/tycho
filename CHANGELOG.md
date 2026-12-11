@@ -7,6 +7,14 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-11
+
+v1.4.2 is the first public maintenance release after v1.4.0. Upgrade directly on ledger schema 71 and node protocol 7. It includes all changes prepared for the unpublished v1.4.1 (PRs #153–#159, detailed below), plus these fixes:
+
+- **Chat and agent settings.** Scroll up in the main chat or a past conversation to load older messages and keep your place. Drag agents to reorder them in the sidebar. The create-group control stays visible. Project and lead settings flag a saved login that is no longer available. [#160](https://github.com/XaineChaeson/tycho/pull/160)
+- **Node storage.** Output inventory skips ordinary hidden files at the output root and desktop metadata such as `.DS_Store` at any depth. When inventory fails, the node log and machine page show a redacted reason. For eligible cold threads that can resume, cleanup removes only disposable `codex-home` caches. For archived, abandoned or non-resumable tasks, it can reclaim the entire task-specific home after verifying that execution and output have been released. [#161](https://github.com/XaineChaeson/tycho/pull/161)
+- **Retention.** Cleanup now uses the host's clock. The recovery test exercises the default three-day retention boundary with that same clock. [#162](https://github.com/XaineChaeson/tycho/pull/162)
+
 ## [1.4.1] - 2026-12-11
 
 Upgrades from v1.4.0 reuse ledger schema 71 and node protocol 7 without a migration.

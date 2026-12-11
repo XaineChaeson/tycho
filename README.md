@@ -6,7 +6,7 @@ Tycho is a self-hosted, always-on agent. Ask it to write a file, remember a pref
 
 ![A selected build task and its independent review in the v1.3 dispatch graph](site/public/screens/v1.3/en/dispatch.webp)
 
-[v1.4.1 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/) cover the upgrade from v1.4.0 on the existing ledger.
+[v1.4.2 release notes](https://xainechaeson.github.io/tycho/en/notes/releases/#v142) cover the upgrade from v1.4.0 on the existing ledger.
 
 ## Quickstart
 
