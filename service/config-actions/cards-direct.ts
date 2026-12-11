@@ -4,7 +4,11 @@
 // a one-time plaintext return it in `one_time_secret` for the single `no-store` answer.
 import { SETTINGS } from '../settings.ts';
 import { SETTING_RISK_POLICIES } from './settings.ts';
+import { isCodexOAuthLease, isCodexOAuthSecret } from '../../adapters/codex-auth.ts';
+import { dshCustomStarterTier, dshProvider } from '../../adapters/dsh-provider.ts';
 import { takesTypedLogin, typedLoginRefusal } from '../../shared/logins.ts';
+import type { AccountInput } from '../accounts.ts';
+import { assertNoSecretMaterial } from '../config-registry.ts';
 import { InputError } from '../errors.ts';
 import type { ActionCardKind, ActionCardRecord } from '../../shared/config-parity.ts';
 import type { AccountsOps } from './util.ts';
@@ -19,6 +23,62 @@ function checkHandedByPage(accounts: AccountsOps, executor: string): void {
   const offered = accounts.accountLogins();
   const declared = Object.hasOwn(offered, executor) ? offered[executor]! : [];
   if (!takesTypedLogin(declared)) throw new InputError(typedLoginRefusal(executor));
+}
+
+const ACCOUNT_CARD_FIELDS = {
+  provider: 'provider', tiers: 'tiers', reset_tiers: 'resetTiers', permission_mode: 'permissionMode',
+  timeout_ms: 'timeoutMs', max_runs: 'maxRuns',
+} as const satisfies Record<string, keyof AccountInput>;
+
+function onlyFields(value: unknown, allowed: readonly string[], what: string): asserts value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new InputError(`${what}要填成对象`);
+  if (Object.keys(value).some((key) => !allowed.includes(key))) throw new InputError(`${what}含有这张安全卡不支持的字段`);
+}
+
+function hasCredential(value: unknown, credential: string, depth = 0): boolean {
+  if (depth > 16) return true;
+  if (typeof value === 'string') return value === credential || (credential.length >= 8 && value.includes(credential));
+  return value !== null && typeof value === 'object'
+    && Object.values(value).some((child: unknown) => hasCredential(child, credential, depth + 1));
+}
+
+function accountCardInput(card: ActionCardRecord, raw: Record<string, unknown>, accounts: AccountsOps): AccountInput {
+  const { name, executor, credential, ...fields } = raw;
+  onlyFields(fields, Object.keys(ACCOUNT_CARD_FIELDS), '账号配置');
+  const key = textParam({ credential }, 'credential', '账号密钥');
+  if (isCodexOAuthSecret(key) || isCodexOAuthLease(key)) throw new InputError('授权令牌由登录流程自动保存，不能直接粘贴到密钥框里');
+  try {
+    assertNoSecretMaterial({ name, executor, ...fields });
+    if (hasCredential({ name, executor, ...fields }, key)) throw new InputError('密钥重复');
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    throw new InputError('请只在密钥一栏填写密钥，检查账号名称、地址和其他配置');
+  }
+  const selected = textParam({ executor }, 'executor', '执行器');
+  if (typeof card.params.executor === 'string' && card.params.executor.trim() && selected !== card.params.executor.trim()) {
+    throw new InputError('请使用这张安全卡指定的执行器');
+  }
+  checkHandedByPage(accounts, selected);
+  const input: AccountInput = { name: textParam({ name }, 'name', '账号名称'), executor: selected, credential: key };
+  for (const [from, to] of Object.entries(ACCOUNT_CARD_FIELDS)) if (fields[from] !== undefined) input[to] = fields[from];
+  if (selected === 'dsh') {
+    const draft = input.provider;
+    const line = dshProvider.form.lines.find((each) => each.id === (draft as { line?: unknown } | undefined)?.line);
+    if (!line) throw new InputError('请选择 dsh 账号的线路');
+    onlyFields(draft, ['line', ...line.fields.filter((field) => field.kind !== 'more').map((field) => field.name)], 'dsh 线路');
+    if (typeof draft.baseURL === 'string' && /[?#]/.test(draft.baseURL)) throw new InputError('线路地址请去掉查询参数和片段');
+    if (Array.isArray(draft.models)) {
+      for (const model of draft.models) onlyFields(model, ['id', 'image', 'efforts'], '线路模型');
+    }
+    const checked = accounts.checkLine(selected, draft);
+    const tier = dshCustomStarterTier(checked);
+    if (tier) {
+      if (input.tiers !== undefined || input.resetTiers !== undefined) throw new InputError('自定义线路会用首个模型配置档位，建好账号后可再调整');
+      input.tiers = { standard: tier, light: tier };
+    }
+    input.provider = checked;
+  }
+  return input;
 }
 
 function destructiveDelete(card: ActionCardRecord, payload: Record<string, unknown>, actor: string, services: CardServices): CardSubmitOutcome {
@@ -76,18 +136,9 @@ function destructiveDelete(card: ActionCardRecord, payload: Record<string, unkno
 export function directCardHandlers(services: CardServices): Partial<Record<ActionCardKind, CardSubmitHandler>> {
   const ledger = services.ledger;
   return {
-    account_create_api_key(_card, payload, actor): CardSubmitOutcome {
+    account_create_api_key(card, payload, actor): CardSubmitOutcome {
       const accounts = serviceOf(services.accounts, '账号管理');
-      const executor = textParam(payload, 'executor', '执行器');
-      const credential = textParam(payload, 'credential', '账号密钥');
-      checkHandedByPage(accounts, executor);
-      const input: Record<string, unknown> = { name: textParam(payload, 'name', '账号名称'), executor, credential };
-      const mapping: Readonly<Record<string, string>> = {
-        provider: 'provider', tiers: 'tiers', reset_tiers: 'resetTiers', permission_mode: 'permissionMode',
-        timeout_ms: 'timeoutMs', max_runs: 'maxRuns',
-      };
-      for (const [from, to] of Object.entries(mapping)) if (payload[from] !== undefined) input[to] = payload[from];
-      accounts.put(input as never, actorCtx(actor));
+      accounts.put(accountCardInput(card, payload, accounts), actorCtx(actor));
       return {};
     },
 

@@ -78,7 +78,7 @@ const FORM: ProviderForm = {
       label: '自定义线路',
       hint: '你自己的网关或别家的模型服务：填它的地址、协议和提供的模型。',
       fields: [
-        { name: 'baseURL', kind: 'text', label: '地址', placeholder: 'https://gateway.example.com/v1', hint: '内网地址只有够得着它的机器能用' },
+        { name: 'baseURL', kind: 'text', inputType: 'url', label: '地址', placeholder: 'https://gateway.example.com/v1', hint: '内网地址只有够得着它的机器能用' },
         { name: 'api', kind: 'choice', label: '协议', options: APIS.map((value) => ({ value, label: API_LABELS[value] })) },
         { name: 'models', kind: 'models', label: '模型', efforts: EFFORTS, image: '能看图', hint: '这条线路提供的模型。强度是这个模型接受的推理强度，按名字原样发给线路；一个都不选就是不带推理。' },
         { name: 'more', kind: 'more', label: '线路的其他设置', hint: '按 dsh 自己的写法（YAML）原样进线路，tycho 不解析，例如 retryPolicy、compat、defaultContextWindow。密钥不要写在这里；这里写的请求头在读取模型时不带。' },
@@ -102,7 +102,7 @@ function checkUrl(value: unknown): { url: string } | { problem: string } {
   try {
     url = new URL(text);
   } catch {
-    return { problem: `地址 ${text} 不是一个完整的网址` };
+    return { problem: '地址不是一个完整的网址' };
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return { problem: '地址要以 http:// 或 https:// 开头' };
   // The definition is kept in the ledger and written into every round's snapshot.
@@ -226,6 +226,13 @@ function config(provider: Provider): { file: string; text: string } {
 }
 
 const route = (provider: Provider): string => (lineOf(provider).line === 'custom' ? CUSTOM_ROUTE : OFFICIAL_ROUTE);
+
+export function dshCustomStarterTier(provider: Provider): Tier | undefined {
+  const line = lineOf(provider);
+  if (line.line !== 'custom') return undefined;
+  const model = line.models[0]!.id;
+  return { kind: 'content', text: `- id: agent-default-model\n  config:\n    provider: ${route(provider)}\n    model: ${quoted(model)}\n` };
+}
 
 // `line.patch.yml` is applied after the tier patch at boot and overrides credential services
 // and route definitions structurally, so no regex policing of tier YAML is needed here.

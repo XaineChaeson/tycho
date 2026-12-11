@@ -62,7 +62,7 @@ export interface ActionCardSubmitResult {
 
 export type ActionCardSubmitHandler = (
   card: ActionCardRecord, payload: Record<string, unknown>, actor: string,
-) => ActionCardSubmitResult | void | Promise<ActionCardSubmitResult | void>;
+) => ActionCardSubmitResult | void;
 export type ActionCardFlowVerifier = (card: ActionCardRecord, flowSessionId: string | null, actor: string) => void | Promise<void>;
 
 export type ActionCardsLedger = Pick<
@@ -208,6 +208,11 @@ export function createActionCards(options: ActionCardsOptions) {
     if (!existing) throw new HttpError(404, `找不到这个安全卡：${id}`);
     verifyTicket(existing, input.ticket, input.sessionId, atMs);
     const meta = CARD_META[existing.card_kind];
+    const createsAccount = existing.card_kind === 'account_create_api_key';
+    const submit = (): string | undefined => {
+      if (!options.onSubmit) throw new HttpError(503, '这个服务没有启用安全卡执行器，不能提交这张卡片');
+      return options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor)?.one_time_secret || undefined;
+    };
 
     // Only the card's own shape may close it: a single-step card is submitted, an interactive one
     // is completed after the server verified the flow. Both are checked before anything is burnt.
@@ -218,10 +223,7 @@ export function createActionCards(options: ActionCardsOptions) {
       await options.onVerifyComplete(sanitizeCard(existing), input.flowSessionId ?? null, input.actor);
     } else {
       if (!input.isSubmit) throw new HttpError(409, '这张安全卡要用 submit 提交，不能直接 complete');
-      if (!options.onSubmit) throw new HttpError(503, '这个服务没有启用安全卡执行器，不能提交这张卡片');
-      const outcome = await options.onSubmit(sanitizeCard(existing), input.payload ?? {}, input.actor);
-      const secret = outcome && typeof outcome === 'object' ? outcome.one_time_secret : undefined;
-      if (typeof secret === 'string' && secret !== '') oneTimeSecret = secret;
+      if (!createsAccount) oneTimeSecret = submit();
     }
 
     // Closed server-side sanitized template: never echoes submitted secrets or free-form user input.
@@ -239,6 +241,8 @@ export function createActionCards(options: ActionCardsOptions) {
       if (!consumed) {
         throw new HttpError(409, '安全卡已被消费或已过期，不能重复提交');
       }
+      // Account creation joins this transaction. Its staged credential file is managed by Accounts.
+      if (createsAccount) oneTimeSecret = submit();
       let receiptMessageId: string | null = null;
       let finalRow = consumed;
       if (consumed.project_id) {

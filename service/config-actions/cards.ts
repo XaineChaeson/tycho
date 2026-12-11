@@ -53,7 +53,7 @@ export interface CardSubmitOutcome {
   readonly one_time_secret?: string;
 }
 
-export type CardSubmitHandler = (card: ActionCardRecord, payload: Record<string, unknown>, actor: string) => CardSubmitOutcome | Promise<CardSubmitOutcome>;
+export type CardSubmitHandler = (card: ActionCardRecord, payload: Record<string, unknown>, actor: string) => CardSubmitOutcome;
 export type CardFlowVerifier = (card: ActionCardRecord, flowSessionId: string | null) => void;
 
 export function serviceOf<T>(value: LazyService<T>, what: string): T {

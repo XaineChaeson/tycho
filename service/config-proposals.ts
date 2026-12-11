@@ -244,7 +244,7 @@ export function buildConfigParityTools(deps: {
         card_kind: { type: 'string', enum: [...ACTION_CARD_KINDS], description: '安全卡类型（17 类高敏/密钥/授权动作之一）' },
         reason: described('说明为什么需要主人在安全卡完成该操作（严禁包含任何密钥原文）'),
         title: described('可选：卡片展示标题'),
-        target: openObject('可选：非密文目标定位参数对象（如 { account_id, machine_id, pool_id, executor }，严禁包含密钥）'),
+        target: openObject('可选：非密文目标定位参数对象（如 { account_id, machine_id, pool_id, executor }）。新建 dsh 线路可传 { executor: "dsh" }，线路和密钥由主人在卡里填'),
       }, ['card_kind', 'reason']),
       run(args, ctx, here) {
         if (!actionCards) throw new InputError('安全卡服务未启用');

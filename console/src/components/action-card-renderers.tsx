@@ -2,10 +2,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { ActionCardKind } from '@shared/config-parity.ts';
-import { accountsQuery, settingsQuery } from '@/lib/queries';
+import { settingsQuery } from '@/lib/queries';
 import { useActionCardCopy } from './action-card-copy';
 
 import { form, control, label, type FormProps, type ActionCardRenderer } from './action-card-fields';
+import { AccountForm } from './action-card-account';
 import { AdmitForm, PoolCreateForm, RotateForm, SecretForm, SessionForm } from './action-card-direct';
 import { DeleteForm, IsolationForm } from './action-card-risk';
 import { ConnectionFlow, NativeFlow } from './action-card-flow';
@@ -24,27 +25,6 @@ function PassphraseForm({submit}: FormProps) {
     {op === 'set' && <label className={label}>{copy('newPassphrase')}
       <input className={control} type="password" name="passphrase" autoComplete="new-password" required/></label>}
     <button type="submit">{copy(op === 'set' ? 'setPassphrase' : 'clearPassphrase')}</button>
-  </form>;
-}
-
-function AccountForm({submit}: FormProps) {
-  const copy = useActionCardCopy();
-  const accounts = useQuery(accountsQuery);
-  const choices = Object.entries(accounts.data?.account_logins ?? {}).filter(([, offers]) =>
-    offers.some(o => o.available && (o.way === 'key' || o.way === 'provider')));
-  return <form className={form} autoComplete="off" onSubmit={event => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const executor = String(data.get('executor'));
-    const providerOnly = choices.find(([id]) => id === executor)?.[1].every(o => o.way !== 'key' || !o.available);
-    submit({...Object.fromEntries(data), ...(providerOnly ? {provider:{line:'official'}} : {})});
-  }}>
-    <label className={label}>{copy('accountName')}<input className={control} name="name" required/></label>
-    <label className={label}>{copy('executor')}<select className={control} name="executor" required>
-      {choices.map(([id]) => <option key={id}>{id}</option>)}</select></label>
-    <label className={label}>API Key<input className={control} type="password" name="credential" autoComplete="off" required/></label>
-    {accounts.error && <p role="alert">{copy('loadFailed')}</p>}
-    <button type="submit" disabled={!choices.length}>{copy('createAccount')}</button>
   </form>;
 }
 

@@ -583,7 +583,15 @@
   color: var(--cta-fg);
   cursor: pointer;
 }
+.secure-card-form button[type="submit"]:hover:not(:disabled) { background: var(--cta-hover); }
 .secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }
+
+@media (pointer: coarse) {
+  .secure-card-form label:has(input:is([type="checkbox"], [type="radio"])) {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+}
 
 .action-card-error {
   padding: .5rem .75rem;

@@ -19,6 +19,7 @@ import { tierEditorOf, tierRefusal, withField, type AccountForm, type TierProble
 import { messageOf, post } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import type { AccountModels, AccountsAndMachines } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 interface LineRead {
   models: { id: string; efforts?: string[] }[];
@@ -62,23 +63,24 @@ function sendable(draft: ProviderDraft, line: ProviderLine): ProviderDraft {
   return out;
 }
 
-function ModelRows({ id, field, rows, disabled, onChange }: {
+function ModelRows({ id, field, rows, disabled, required, onChange }: {
   id: string;
   field: Extract<ProviderField, { kind: 'models' }>;
   rows: ProviderModelRow[];
   disabled: boolean;
+  required: boolean;
   onChange: (rows: ProviderModelRow[]) => void;
 }) {
   const { t } = useI18n();
   const at = (index: number, change: Partial<ProviderModelRow>): void => onChange(rows.map((row, where) => (where === index ? { ...row, ...change } : row)));
   return (
-    <fieldset className="grid gap-2">
+    <fieldset className="col-span-full grid min-w-0 gap-2">
       <legend className="mb-1 text-sm font-medium">{field.label}</legend>
       {field.hint ? <Note className="text-xs">{field.hint}</Note> : null}
       {rows.map((row, index) => (
         <div key={index} role="group" aria-label={t('acct.provider.modelGroupAria', { place: index + 1 })} className="grid gap-2 rounded-lg border border-border p-2.5">
           <div className="flex items-center gap-2">
-            <Input aria-label={t('acct.provider.modelNameAria', { place: index + 1 })} id={index === 0 ? id : undefined} className="font-mono text-xs" value={row.id} disabled={disabled} onChange={(event) => at(index, { id: event.target.value })} />
+            <Input aria-label={t('acct.provider.modelNameAria', { place: index + 1 })} id={index === 0 ? id : undefined} name={`${field.name}-${index + 1}`} autoComplete="off" spellCheck={false} required={required && index === 0} className="font-mono text-xs" value={row.id} disabled={disabled} onChange={(event) => at(index, { id: event.target.value })} />
             {rows.length > 1 ? <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onChange(rows.filter((_, where) => where !== index))}>{t('common.delete')}</Button> : null}
           </div>
           <div className="flex flex-wrap gap-x-3">
@@ -107,10 +109,12 @@ function ModelRows({ id, field, rows, disabled, onChange }: {
 }
 
 // The line's own fields, the kind of line first.
-export function LineFields({ form, draft, disabled, onChange }: {
+export function LineFields({ form, draft, disabled, required = false, className, onChange }: {
   form: ProviderForm;
   draft: ProviderDraft;
   disabled: boolean;
+  required?: boolean;
+  className?: string;
   onChange: (draft: ProviderDraft) => void;
 }) {
   const { t } = useI18n();
@@ -118,9 +122,9 @@ export function LineFields({ form, draft, disabled, onChange }: {
   const line = form.lines.find((each) => each.id === draft.line) ?? firstOf(form);
   const set = (name: string, value: unknown): void => onChange({ ...draft, [name]: value });
   return (
-    <div className="grid gap-4">
+    <div className={cn('grid min-w-0 gap-4', className)}>
       {form.lines.length > 1 ? (
-        <fieldset className="grid gap-1">
+        <fieldset className="col-span-full grid min-w-0 gap-1">
           <legend className="mb-1 text-sm font-medium">{t('acct.detail.factRoute')}</legend>
           {form.lines.map((each) => (
             <Choice key={each.id} className="items-start">
@@ -136,18 +140,19 @@ export function LineFields({ form, draft, disabled, onChange }: {
       {line.fields.map((field) => {
         const fieldId = `${id}-${field.name}`;
         if (field.kind === 'models') {
-          return <ModelRows key={field.name} id={fieldId} field={field} rows={(draft[field.name] as ProviderModelRow[] | undefined) ?? [{ id: '' }]} disabled={disabled} onChange={(rows) => set(field.name, rows)} />;
+          return <ModelRows key={field.name} id={fieldId} field={field} rows={(draft[field.name] as ProviderModelRow[] | undefined) ?? [{ id: '' }]} disabled={disabled} required={required} onChange={(rows) => set(field.name, rows)} />;
         }
         return (
-          <Field key={field.name} htmlFor={fieldId} label={field.label} hint={field.hint}>
+          <Field key={field.name} htmlFor={fieldId} label={field.label} hint={field.hint}
+            className={field.kind === 'more' ? 'col-span-full' : undefined}>
             {field.kind === 'choice' ? (
-              <Select id={fieldId} wrapperClassName="flex" value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)}>
+              <Select id={fieldId} name={field.name} wrapperClassName="flex" value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)}>
                 {field.options.map((option) => <Option key={option.value} value={option.value}>{option.label}</Option>)}
               </Select>
             ) : field.kind === 'more' ? (
               <Textarea id={fieldId} rows={4} spellCheck={false} className="font-mono text-xs" value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)} />
             ) : (
-              <Input id={fieldId} className="font-mono text-xs" placeholder={field.placeholder} value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)} />
+              <Input id={fieldId} name={field.name} type={field.inputType} required={required} autoComplete="off" spellCheck={false} className="font-mono text-xs" placeholder={field.placeholder} value={String(draft[field.name] ?? '')} disabled={disabled} onChange={(event) => set(field.name, event.target.value)} />
             )}
           </Field>
         );

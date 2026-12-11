@@ -56,6 +56,8 @@
   "accountName": "账号名称",
   "executor": "执行器",
   "createAccount": "创建账号",
+  "dshStarterTiers": "轻量档和标准档先用列表里的第一个模型，建好后可到账号设置调整。",
+  "accountKeyHint": "密钥由 Tycho 保管，只在执行时交给对应的执行器。",
   "setting": "安全设置项",
   "chooseSetting": "选择设置项",
   "newValue": "新的值",
