@@ -12,7 +12,7 @@ import { claudeTier, fixture, USER } from './helpers.ts';
 test('recorded hard quota result is distinct from temporary throttling and unrelated failures', () => {
   const last = readFileSync(new URL('./fixtures/claude/2.1.309-win/limit.ndjson', import.meta.url), 'utf8').trim().split('\n').at(-1)!;
   assert.ok(hardQuotaResult(JSON.parse(last)));
-  for (const result of ['429 Too Many Requests', 'quota service unavailable', 'network failure']) {
+  for (const result of ['429 Too Many Requests', 'quota service unavailable', 'usage limit reached for requests per minute', 'quota exhausted for RPM', 'network failure']) {
     assert.equal(hardQuotaResult({ is_error: true, api_error_status: 429, result }), false);
   }
   assert.equal(hardQuotaResult({ is_error: false, result: 'usage limit reached' }), false);
