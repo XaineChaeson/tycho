@@ -7,6 +7,16 @@ All notable changes to Tycho are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+- **Task dispatch.** A lead can use `list_logins` with `include_models` and give a task an ordered `route` of project logins with optional model and effort overrides. Dispatch rechecks eligibility. If every entry is unavailable, the task queues. Tasks without a route retain their slot order and executor preferences. [#166](https://github.com/XaineChaeson/tycho/pull/166)
+- **Quota in a conversation.** When a lead inherits its login, a confirmed quota exhaustion can continue the original input once in the same chat on an eligible backup with independent quota. The backup starts a new native session. This includes an existing Host Gemini chat when the model reports exhaustion and a reset time. A pinned login waits, and a turn with tool activity or uncertain delivery needs inspection. Short request-rate limits alone do not transfer a chat. [#165](https://github.com/XaineChaeson/tycho/pull/165)
+- **Machines and queues.** Account diagnostics use node reports and dispatch evidence. A queued task card in the chat sidebar shows the recorded blocker. The protocol-upgrade hint requires an old-protocol rejection from every candidate node. [#164](https://github.com/XaineChaeson/tycho/pull/164) · [#166](https://github.com/XaineChaeson/tycho/pull/166)
+- **Tool discovery.** Each turn exposes tools for the project's configured capabilities and the lead's permissions. Calls recheck authorization. Account model catalogs and machine-local skills expand on request. [#166](https://github.com/XaineChaeson/tycho/pull/166)
+- **Wiki.** Host consolidation now requires an explicit opt-in for periodic scans, context rebuilds and thread archival. Structural patrol runs independently. A project can keep its evidence policy in its Wiki room and apply it from chat or a scheduled prompt. [#166](https://github.com/XaineChaeson/tycho/pull/166)
+
+Upgrade the Host first, then let managed nodes follow. v1.4.2 and v1.5.0 use ledger schema 71 and node protocol 7. The existing ledger opens directly. Review the new automatic Wiki writes setting after upgrading if you relied on Host consolidation. The desktop shell stays at 0.2.5.
+
 ## [1.4.2] - 2026-12-11
 
 v1.4.2 is the first public maintenance release after v1.4.0. Upgrade directly on ledger schema 71 and node protocol 7. It includes all changes prepared for the unpublished v1.4.1 (PRs #153–#159, detailed below), plus these fixes:

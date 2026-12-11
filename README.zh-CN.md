@@ -6,7 +6,7 @@ Tycho 是自己托管的常驻智能体。在对话里请它写文件、记住�
 
 ![v1.3 派发图中选中的构建任务及其独立复核](site/public/screens/v1.3/zh/dispatch.webp)
 
-从 v1.4.0 升级可沿用现有账本，具体变化见 [v1.4.2 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v142)。
+从 v1.4.2 升级时，账号路由、聊天接续和 Wiki 默认设置的变化见 [v1.5.0 发布说明](https://xainechaeson.github.io/tycho/zh/notes/releases/#v150)。
 
 ## 快速上手
 
