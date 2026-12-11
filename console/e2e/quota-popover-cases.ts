@@ -17,19 +17,19 @@ function fixture() {
   });
   const readings = [
     [window('seven_day', .94, 101)],
-    [window('gateway_unlimited:tylocal:$526.38', 0, 0)],
+    [window('gateway_unlimited:studio:$526.38', 0, 0)],
     [window('five_hour', .04, 2.25), window('seven_day', .97, 54)],
     [window('five_hour', .62, 1.5)],
-    [window('gateway_unlimited:tylocal:$90.52', 0, 0)],
+    [window('gateway_unlimited:studio:$90.52', 0, 0)],
   ];
   const summaries = names.map((name, i) => {
-    const machine = ['','DP-DM-XUEWZ','','','build-linux'][i];
+    const machine = ['','render-win','','','build-linux'][i];
     const executor = providers[i].toLowerCase(), key = 'login-' + i;
     const telemetry = { day_tokens: [244_550_000, 1239_500_000, 547_800_000, 8_320_000, 445_000][i],
       day_runs: [27, 69, 346, 6, 12][i], five_hour_tokens: 0, five_hour_runs: 0 };
     return { key, name, executor, slot_key: key, fallback_slot_keys: [], member_login_ids: [key],
       has_central_account: !machine && i !== 2, covered_machines: machine ? [machine] : i === 2 ? ['a','b','c','d','e'] : [],
-      covered_pools: i === 2 ? ['gpu','research'] : i === 0 ? ['gpu'] : [], standing: 'usable', route: machine ? 'tylocal' : null,
+      covered_pools: i === 2 ? ['gpu','research'] : i === 0 ? ['gpu'] : [], standing: 'usable', route: machine ? 'studio' : null,
       needs_relogin: false, resting: false, rest_until: null, refresh_login_id: key, usage: readings[i], telemetry, can_route: true };
   });
   const accounts = summaries.filter(s => s.has_central_account).map(s => ({ id: s.key, name: s.name, executor: s.executor,
@@ -74,7 +74,7 @@ for (const [width, height, theme, filename] of [
       const dialog = page.getByRole('dialog', { name: '账号与额度' });
       await expect(dialog.locator('[data-slot="quota-provider"]')).toHaveText(providers);
       await expect(dialog.getByText('在跑 2 轮')).toBeVisible();
-      await expect(dialog.getByText('网关 tylocal · DP-DM-XUEWZ')).toBeVisible();
+      await expect(dialog.getByText('网关 studio · render-win')).toBeVisible();
       await expect(dialog.getByText('30天 $526.38 · 不限额')).toBeVisible();
       await expect(dialog.getByText('P1', { exact: true })).toHaveCount(2);
       await expect(dialog.getByText('P2', { exact: true })).toHaveCount(3);
