@@ -11,6 +11,7 @@
 - **算力池节点版本**：在「机器 → 算力池」点「需处理」。换版失败时查看节点上报的原因；短命弹性节点可在 `tycho node join` 中开启 `--sync-release-before-join`，启动前凭池令牌只读校验 SHA-256 并一次性对齐主机发布包（不改变运行期零热更新语义），或更新启动镜像后在节点空闲时重启。
 - **常驻 Linux 节点交回 systemd 托管**：首次或重新安装自启时若已有空闲手工客户端占锁，可运行 `tycho node service install --takeover` 立即优雅接管；已在线且装好本机 `systemd --user` 节点服务的机器，也可在控制台「机器」详情页点击「交回 systemd 托管」。
 - **常驻算力池接入、短命节点更新与版本告警** → [账号池、档位与执行机器](guide/accounts-and-nodes.md)
+- **执行器更新**：在「机器节点」查看各机支持的更新。dsh 内置更新只适用于已核实的官方 npm 全局安装，桌面版从应用内更新。[执行器更新方式](executor-updaters.md)
 - 节点因输出容量为零停止接活时，查看「机器节点」的原因和节点 `node.log` 中的 `node_output phase=inventory`。普通 Finder 和 Windows 桌面元数据会自动跳过。
 - Windows 计划任务由节点直接写 UTF-8 日志。新建的 `node.log` 带编码标记；读取既有日志可用 `Get-Content -Encoding UTF8`。
 - **升级后核对运行状态**：用 `tycho status --json` 检查本机主机与节点的系统服务，在「机器」页查看节点仍在等哪些工作结束后才能切换版本。[生产运维手册](guide/operations.md)

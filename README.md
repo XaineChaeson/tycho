@@ -59,6 +59,8 @@ In **Execution & Models**, choose the agent’s machines in priority order, set 
 
 If a node has no output capacity, the Machines page and `node.log` show which inventory check failed. Desktop metadata such as `.DS_Store` is skipped. After retention expires, a cold, resumable Codex thread keeps its session while the node reclaims disposable caches.
 
+Built-in dsh updates follow `@deepseek-ai/dsh@latest` for verified npm global installations. Update the bundled CLI from DeepSeek Harness Desktop. [Node guide](https://xainechaeson.github.io/tycho/en/how/connect-machine/#update-dsh)
+
 ## Documentation
 
 [Follow a dispatch](https://xainechaeson.github.io/tycho/en/how/trace-run/) · [Connect accounts and nodes](https://xainechaeson.github.io/tycho/en/how/connect-machine/) · [Back up and restore](https://xainechaeson.github.io/tycho/en/how/operate-host/) · [Command and settings reference](https://xainechaeson.github.io/tycho/en/reference/)

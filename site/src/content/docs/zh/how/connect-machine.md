@@ -43,4 +43,8 @@ description: "在实际要接活的电脑上操作。它需要能够访问主机
 
 在算力池顶栏点「核对远端状态」。运行中、已休眠、已销毁和未知均来自提供方，成员行标出最近确认时间。曾经核对过的历史成员也可展开查看。系统设置的「历史算力池节点保留天数」控制历史清理，默认 3 天；同一期限也清理算力池里已结束的操作与确认销毁的实例台账，轮次、任务、变更与用量记录始终保留。设为 0 表示长期保留。
 
-macOS 节点会从系统或用户的 Applications 文件夹发现 DeepSeek Harness.app 内置的 dsh。
+## 更新 dsh
+
+在「机器节点」查看已安装的 dsh 是否支持更新。Tycho 核实它是官方 npm 全局安装后，会在原目录使用 `@deepseek-ai/dsh@latest` 更新，再读取实际使用的 CLI 版本。上游也可以将候选版设为 `latest`。想跟随其他预览标签，可在节点上配置本机更新器。
+
+macOS 节点也会从系统或用户的 Applications 文件夹发现 DeepSeek Harness.app 内置的 dsh。这份 CLI 请在桌面应用里更新。Tycho 无法核实安装来源时，请用原安装方式更新，或配置本机更新器。[更新器配置](/tycho/zh/reference/extensions/#step-updater)

@@ -43,4 +43,8 @@ In **Accounts**, inspect quota and expand an account to see its machines. Use **
 
 Choose **Check remote state** in the pool header. Each observed member shows the provider’s state and latest confirmation time, including members under **Historical instances**. In System Settings, **Retired pool node history (days)** controls cleanup and defaults to 3 days; the same window clears the pool’s ended compute operations and confirmed-destroyed instances, while runs, tasks, changes and usage are never removed. Set it to zero to retain history indefinitely.
 
-On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and user Applications folders.
+## Update dsh
+
+Open **Machine Nodes** to see whether Tycho can update the installed dsh. The built-in updater verifies the official npm global installation, updates it in place from `@deepseek-ai/dsh@latest`, and reads back the active CLI version. The publisher may point `latest` to a release candidate. To opt into a separate preview tag, configure a machine-local updater.
+
+On macOS, nodes also look for dsh inside DeepSeek Harness.app in the system and user Applications folders. Update that bundled CLI from the desktop app. If Tycho cannot verify the installation source, use its original installer or configure a local updater. [Executor updater settings](/tycho/en/reference/extensions/#step-updater)

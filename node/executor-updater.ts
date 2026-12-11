@@ -18,13 +18,17 @@ import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, posix, win32 } from 'node:path';
 import { EXECUTOR_UPDATE_OUTPUT_MAX_CHARS } from '../shared/executor-updates.ts';
+import { versionOf } from '../shared/version.ts';
 import type { CommandAnswer, CommandRun } from './executors.ts';
 import { shellRun } from './executors.ts';
+import { npmCmdScript } from './launch.ts';
 import { managedCliPrefix } from './locate.ts';
 
 export const EXECUTOR_UPDATERS_FILENAME = 'executor-updaters.json';
 export const DEFAULT_EXECUTOR_UPDATE_TIMEOUT_MS = 300_000;
 const PROXIED_NPM_FIRST_TRY_TIMEOUT_MS = 90_000;
+const DSH_NPM_PACKAGE = '@deepseek-ai/dsh';
+const DSH_NPM_REGISTRY = 'https://registry.npmjs.org';
 
 export interface CustomUpdaterEntry {
   disabled?: boolean;
@@ -34,7 +38,7 @@ export interface CustomUpdaterEntry {
 }
 
 export type UpdaterPlan =
-  | { kind: 'run'; method: string; argv: string[]; extraEnv?: Record<string, string>; ephemeralNpmCache?: boolean; timeoutMs?: number }
+  | { kind: 'run'; method: string; argv: string[]; extraEnv?: Record<string, string>; ephemeralNpmCache?: boolean; timeoutMs?: number; verifiedNpmPrefix?: string }
   | { kind: 'disabled'; reason: string }
   | { kind: 'unsupported'; reason: string };
 
@@ -137,6 +141,7 @@ export function resolveExecutorUpdaterPlan(
   installedPath: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  fsDeps: NpmPrefixFs = {},
 ): UpdaterPlan {
   const custom = loadCustomUpdater(executor, env);
   if (custom.error) return { kind: 'unsupported', reason: custom.error };
@@ -224,17 +229,20 @@ export function resolveExecutorUpdaterPlan(
       return { kind: 'run', method: 'agy-builtin', argv: ['agy', 'update'] };
     }
     case 'dsh': {
-      if (isNpmPath(p) && p.includes('dsh')) {
+      const install = dshNpmInstall(installedPath, platform, fsDeps);
+      if (install !== undefined) {
         return {
           kind: 'run',
           method: 'npm-global',
-          argv: ['npm', 'install', '-g', 'dsh@latest', '--no-audit', '--no-fund', '--prefer-online'],
+          argv: ['npm', 'install', '-g', `${DSH_NPM_PACKAGE}@latest`, '--no-audit', '--no-fund', '--prefer-online',
+            `--registry=${DSH_NPM_REGISTRY}`, `--@deepseek-ai:registry=${DSH_NPM_REGISTRY}`],
           ephemeralNpmCache: true,
+          verifiedNpmPrefix: install.prefix,
         };
       }
       return {
         kind: 'unsupported',
-        reason: `dsh 在本机未检测到标准包管理器更新方式（桌面端或内网分发包）。${configHint}`,
+        reason: `无法确认本机 dsh 来自官方 npm 全局安装。桌面版请在应用内更新。其他安装来源，${configHint}。`,
       };
     }
     default:
@@ -248,10 +256,47 @@ export function resolveExecutorUpdaterPlan(
 export interface NpmPrefixFs {
   existsSync?: typeof existsSync;
   statSync?: typeof statSync;
-  readFileSync?: typeof readFileSync;
+  readFileSync?: (path: string, encoding: 'utf8') => string;
   realpathSync?: (path: string) => string;
   isWritable?: (dir: string) => boolean;
   mkdirSync?: (dir: string) => void;
+}
+
+function dshNpmInstall(
+  installedPath: string | undefined, platform: NodeJS.Platform, fsDeps: NpmPrefixFs = {},
+): { prefix: string; version: string } | undefined {
+  if (installedPath === undefined) return undefined;
+  const windows = platform === 'win32';
+  const paths = windows ? win32 : posix;
+  const real = fsDeps.realpathSync ?? realpathSync.native;
+  const read = fsDeps.readFileSync ?? readFileSync;
+  const equal = (a: string, b: string): boolean => windows ? normPath(a) === normPath(b) : a === b;
+  if (!paths.isAbsolute(installedPath) || !equal(paths.basename(installedPath), windows ? 'dsh.cmd' : 'dsh')) return undefined;
+  try {
+    const binDir = real(paths.dirname(installedPath));
+    if (/\.app\/contents\/|\/resources\/runtime\//.test(normPath(binDir) + '/')) return undefined;
+    if (!windows && paths.basename(binDir) !== 'bin') return undefined;
+    const prefix = windows ? binDir : paths.dirname(binDir);
+    const modules = windows ? paths.join(prefix, 'node_modules') : paths.join(prefix, 'lib', 'node_modules');
+    const root = paths.join(modules, DSH_NPM_PACKAGE);
+    const manifest = JSON.parse(read(paths.join(root, 'package.json'), 'utf8')) as {
+      name?: unknown; version?: unknown; repository?: { url?: unknown }; bin?: { dsh?: unknown };
+    } | null;
+    const entry = manifest?.bin?.dsh;
+    if (manifest?.name !== DSH_NPM_PACKAGE || manifest.repository?.url !== 'git+https://github.com/deepseek-ai/deepseek-harness.git'
+      || typeof manifest.version !== 'string' || versionOf(manifest.version) !== manifest.version
+      || typeof entry !== 'string' || paths.isAbsolute(entry)) return undefined;
+    const script = paths.resolve(root, entry);
+    // Require the npm bin to lead into this installation, including after resolving links.
+    if (!script.startsWith(root + paths.sep) || !equal(real(script), script)) return undefined;
+    if (windows) {
+      const target = npmCmdScript(installedPath, file => read(file, 'utf8'));
+      if (target === undefined || !equal(real(target), script) || !equal(real(installedPath), paths.join(binDir, 'dsh.cmd'))) return undefined;
+    } else if (!equal(real(installedPath), script)) return undefined;
+    return { prefix, version: manifest.version };
+  } catch {
+    return undefined;
+  }
 }
 
 const MAX_WRAPPER_BYTES = 8_192;
@@ -423,6 +468,7 @@ export interface RunExecutorUpdateOutcome {
   method: string;
   error?: string;
   output?: string;
+  verifiedNpmPrefix?: string;
 }
 
 // Run the resolved updater command. For npm global installs, an ephemeral `--cache` and logs dir
@@ -437,7 +483,7 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const fsDeps = options.fs ?? {};
-  const plan = resolveExecutorUpdaterPlan(options.executor, options.installedPath, env, platform);
+  const plan = resolveExecutorUpdaterPlan(options.executor, options.installedPath, env, platform, fsDeps);
   if (plan.kind === 'disabled') return { ok: false, method: 'disabled', error: plan.reason };
   if (plan.kind === 'unsupported') return { ok: false, method: 'unsupported', error: plan.reason };
 
@@ -470,11 +516,12 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
   }));
 
   const ensureDir = fsDeps.mkdirSync ?? ((dir: string) => mkdirSync(dir, { recursive: true }));
-  const managedPrefix = plan.ephemeralNpmCache ? managedCliPrefix(env, platform) : undefined;
-  const inferredPrefix = plan.ephemeralNpmCache ? inferNpmPrefix(options.installedPath, platform, fsDeps) : undefined;
+  const canRelocate = plan.ephemeralNpmCache && plan.verifiedNpmPrefix === undefined;
+  const managedPrefix = canRelocate ? managedCliPrefix(env, platform) : undefined;
+  const inferredPrefix = canRelocate ? inferNpmPrefix(options.installedPath, platform, fsDeps) : undefined;
 
   let activeMethod = plan.method;
-  let argv = baseArgv;
+  let argv = plan.verifiedNpmPrefix === undefined ? baseArgv : [...baseArgv, '--prefix', plan.verifiedNpmPrefix];
   let usedManagedPrefix = false;
 
   if (plan.ephemeralNpmCache && inferredPrefix !== undefined) {
@@ -569,6 +616,7 @@ export async function runExecutorUpdate(options: RunExecutorUpdateOptions): Prom
       ok: true,
       method: activeMethod,
       ...(output ? { output } : {}),
+      ...(plan.verifiedNpmPrefix === undefined ? {} : { verifiedNpmPrefix: plan.verifiedNpmPrefix }),
     };
   } finally {
     if (ephemeralCacheDir) {
@@ -599,6 +647,17 @@ export async function verifyExecutorUpdate(
   const freshReport = await look();
   const afterStatus = freshReport.executors.find((each) => each.executor === executor) ?? null;
   const afterVersion = afterStatus?.version ?? null;
+  if (outcome.verifiedNpmPrefix !== undefined) {
+    const install = dshNpmInstall(afterStatus?.path, process.platform);
+    if (!afterStatus?.installed || install?.prefix !== outcome.verifiedNpmPrefix
+      || afterVersion === null || versionOf(afterVersion) !== install.version) {
+      return {
+        ok: false, executor, method: outcome.method, before_version: beforeVersion, after_version: afterVersion,
+        updated: false, error: 'npm 更新结束后，未能从原安装位置核实官方 dsh 的版本',
+        ...(outcome.output ? { output: outcome.output } : {}), report: freshReport,
+      };
+    }
+  }
   if (!beforeStatus?.installed && !afterStatus?.installed) {
     return {
       ok: false,

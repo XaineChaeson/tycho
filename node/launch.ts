@@ -167,7 +167,7 @@ const SHIM_LOCAL = /^\s*SET "_prog=%dp0%\\node\.exe"\s*$/im;
 const SHIM_PATH = /^\s*SET "_prog=node"\s*$/im;
 const SHIM_RUN = /^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & (?:set PATHEXT=%PATHEXT:;\.JS;=;% & )?"%_prog%"\s+"%dp0%\\([^"%]+)" %\*\s*$/im;
 
-function npmShim(path: string, finder: WindowsFinder, readFile: (path: string) => string): { node: string; script: string } | undefined {
+export function npmCmdScript(path: string, readFile: (path: string) => string): string | undefined {
   let text: string;
   try {
     text = readFile(path).replace(/\r\n/g, '\n');
@@ -176,11 +176,15 @@ function npmShim(path: string, finder: WindowsFinder, readFile: (path: string) =
   }
   const run = SHIM_RUN.exec(text);
   if (run === null || !SHIM_LOCAL.test(text) || !SHIM_PATH.test(text)) return undefined;
-  const dir = win32.dirname(path);
-  const script = win32.resolve(dir, run[1]!);
+  return win32.resolve(win32.dirname(path), run[1]!);
+}
+
+function npmShim(path: string, finder: WindowsFinder, readFile: (path: string) => string): { node: string; script: string } | undefined {
+  const script = npmCmdScript(path, readFile);
+  if (script === undefined) return undefined;
   if (!finder.isFile(script) || !finder.outside(script)) return undefined;
   // The shim's own choice: the node beside it, else the one on PATH.
-  const local = win32.join(dir, 'node.exe');
+  const local = win32.join(win32.dirname(path), 'node.exe');
   const node = finder.isFile(local) && finder.outside(local) ? local : finder.find('node');
   if (node === undefined || !DIRECT.has(win32.extname(node).toLowerCase())) return undefined;
   return { node, script };
