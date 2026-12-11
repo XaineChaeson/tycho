@@ -10,6 +10,23 @@ export function hardQuotaError(code: unknown, message: unknown): boolean {
   return typeof message === 'string' && !SHORT_RATE.test(message) && HARD_LIMIT_TEXT.test(message);
 }
 
+// Antigravity names both the exhausted model allowance and its reset window. A
+// capacity problem alone can mean temporary provider overload.
+const GEMINI_MODEL_RESET = /\bYou have exhausted your capacity on this model\.\s+Your quota will reset after\s+(?:\d+(?:\.\d+)?(?:ms|[dhms]))+\b/i;
+
+const GEMINI_RESET_BANNER = new RegExp(
+  '^\\s*⚠\\s*' + GEMINI_MODEL_RESET.source + '\\.?'
+  + '(?:\\s*\\(RESOURCE_EXHAUSTED \\(code 429\\):[^\\n]*\\))?\\s*$', 'i',
+);
+
+export function geminiModelQuotaBanner(text: string): boolean {
+  return GEMINI_RESET_BANNER.test(text);
+}
+
+export function geminiHardQuota(code: unknown, message: unknown): boolean {
+  return hardQuotaError(code, message) || (typeof message === 'string' && !SHORT_RATE.test(message) && GEMINI_MODEL_RESET.test(message));
+}
+
 export function hardQuotaResult(event: Record<string, unknown>): boolean {
   return event.is_error === true && event.api_error_status !== 401 && event.api_error_status !== 403 && (event.error_kind === 'quota'
     || hardQuotaError(event.api_error, event.result));

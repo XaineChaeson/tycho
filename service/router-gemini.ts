@@ -1,4 +1,4 @@
-import { hardQuotaError } from '../shared/provider-quota.ts';
+import { geminiHardQuota } from '../shared/provider-quota.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -38,7 +38,7 @@ function errorKind(error: unknown): 'rate_limited' | 'quota' | 'auth' | 'transie
   const code = typeof obj.code === 'number' ? obj.code : undefined;
   const message = typeof obj.message === 'string' ? obj.message : error instanceof Error ? error.message : '';
   if (code === 401 || code === 403 || AUTH_ERROR_MESSAGE.test(message)) return 'auth';
-  if (hardQuotaError(code, message)) return 'quota';
+  if (geminiHardQuota(code, message)) return 'quota';
   if (code === 429 || /\b429\b|RESOURCE_EXHAUSTED|rate[ _-]?limit/i.test(message)) return 'rate_limited';
   if (isTransientNetworkError(message)) return 'transient_network';
   if (/INVALID_ARGUMENT|InvalidArgument|BAD_REQUEST|BadRequest|(?:code|status|http)[\s:=-]*400\b|\b400\b[^0-9]{0,12}Bad Request/i.test(message)) return 'request_rejected';
@@ -529,7 +529,7 @@ async function main(): Promise<void> {
       emit({
         type: 'result',
         is_error: true,
-        ...(kind === 'quota' || kind === 'transient_network' || kind === 'request_rejected' ? { error_kind: kind } : {}),
+        ...(kind === 'quota' || kind === 'rate_limited' || kind === 'transient_network' || kind === 'request_rejected' ? { error_kind: kind } : {}),
         result: errorText(kind),
         ...(usage ? { usage, ...(model ? { modelUsage: { [model]: {} } } : {}) } : {}),
       });

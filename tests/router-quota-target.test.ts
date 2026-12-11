@@ -18,6 +18,11 @@ test('recorded hard quota result is distinct from temporary throttling and unrel
   assert.equal(hardQuotaResult({ is_error: false, result: 'usage limit reached' }), false);
   assert.equal(geminiInlineErrorKind('⚠ RESOURCE_EXHAUSTED (code 429): Too many requests'), 'rate_limited');
   assert.equal(geminiInlineErrorKind('⚠ RESOURCE_EXHAUSTED (code 429): usage limit reached'), 'quota');
+  const reset = 'You have exhausted your capacity on this model. Your quota will reset after 2h15m.';
+  assert.equal(geminiInlineErrorKind('⚠ ' + reset + ' (RESOURCE_EXHAUSTED (code 429): quota)'), 'quota');
+  assert.equal(geminiInlineErrorKind('An example: ⚠ ' + reset), null);
+  assert.equal(geminiInlineErrorKind('⚠ ' + reset + ' This is a quotation.'), null);
+  assert.equal(geminiInlineErrorKind('⚠ RESOURCE_EXHAUSTED (code 429): model capacity unavailable'), 'rate_limited');
 });
 
 for (const mode of ['host', 'machine'] as const) test(mode + ' selects only an authorized independent login and honors a pin', t => {

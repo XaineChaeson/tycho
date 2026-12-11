@@ -41,7 +41,7 @@ A project router or domain lead can continue on the Host or its assigned machine
 
 When the executor confirms exhaustion, Tycho records a cooldown against the login that ran. An eligible message can be attempted once on another login in the same chat. The history, attachment references and original input stay in the ledger. The new login opens a fresh native session from the recovery material. Its native session ID, private model context and temporary process state cannot transfer between accounts.
 
-If a tool ran, an operation committed or delivery of a steer is uncertain, inspect the turn before manually retrying. If no backup qualifies, check project authorization, tier slots and machine compatibility. Temporary HTTP 429 responses and network outages follow their own error handling. Upgrade the Host first, then its nodes. A node that cannot report native tool activity leaves an interrupted quota turn available for inspection.
+If a tool ran, an operation committed or delivery of a steer is uncertain, inspect the turn before manually retrying. If no backup qualifies, check project authorization, tier slots and machine compatibility. Gemini can trigger failover when it reports an exhausted model allowance with a reset interval. A bare HTTP 429, a per-minute limit or temporary server capacity pressure keeps the current login. Upgrade the Host first, then its nodes. A node that cannot report native tool activity leaves an interrupted quota turn available for inspection.
 
 [Handle exceptions](/tycho/en/how/inbox/) · [Troubleshoot](/tycho/en/how/diagnose/) · [Check release artifacts](/tycho/en/notes/releases/)
 

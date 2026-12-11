@@ -1,4 +1,4 @@
-import { hardQuotaError } from './provider-quota.ts';
+import { geminiHardQuota, geminiModelQuotaBanner } from './provider-quota.ts';
 
 // One place that says whether an executor's own words mean "the network between us and the
 // provider broke, try again", as opposed to "your credentials are gone" or "your quota is
@@ -75,12 +75,13 @@ export type GeminiInlineErrorKind = 'quota' | 'rate_limited' | 'transient_networ
 // Host destroys that context instead of resuming it (service/session-host.ts).
 export function geminiInlineErrorKind(text: string): GeminiInlineErrorKind | null {
   if (typeof text !== 'string' || text.trim() === '') return null;
+  if (geminiModelQuotaBanner(text)) return 'quota';
   const match = GEMINI_INLINE_ERROR_BANNER.exec(text);
   if (!match) return null;
   if (match.groups?.network !== undefined) return 'transient_network';
   const status = (match.groups?.status ?? '').toUpperCase();
   const code = Number(match.groups?.code ?? '');
-  if (code === 429 || status === 'RESOURCE_EXHAUSTED') return hardQuotaError(status, text) ? 'quota' : 'rate_limited';
+  if (code === 429 || status === 'RESOURCE_EXHAUSTED') return geminiHardQuota(status, text) ? 'quota' : 'rate_limited';
   if (code >= 500 && code <= 599) return 'transient_network';
   if (GEMINI_NETWORK_STATUS.test(status)) return 'transient_network';
   return 'request_rejected';
