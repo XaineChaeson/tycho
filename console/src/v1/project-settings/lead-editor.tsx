@@ -1,3 +1,4 @@
+import { RouterAccountField } from './router-account-field';
 import { projectRouterAccounts } from '@/lib/project-router-accounts';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -97,7 +98,8 @@ export function LeadEditor({ agent, lead, onClose, onSaved }: {
         <textarea className={textareaClass} name="lead-charter" rows={4} value={shown.charter} onChange={e=>edit('charter',e.target.value)}/>
       </label>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <SelectField label={t('w3b.agent.targetAccount')} value={shown.router_account} options={[inherited,...routers]} onChange={v=>edit('router_account',v || null)}/>
+        <RouterAccountField label={t('w3b.agent.targetAccount')} inherited={inherited.name} value={shown.router_account}
+          options={routers} onChange={v=>edit('router_account',v)}/>
         <SelectField label={t('w3b.agent.targetTier')} value={shown.router_tier} options={[inherited,{id:'standard',name:t('v1.dispatch.tierStandard')},{id:'light',name:t('v1.dispatch.tierLight')}]} onChange={v=>edit('router_tier',v || null)}/>
       </div>
       <details className="border-t border-[var(--border-subtle)] pt-3">

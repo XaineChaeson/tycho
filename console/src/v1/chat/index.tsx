@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router';
 import { formatAutoProceedRemaining } from '@/components/approval-card';
-import { PageScroll } from '@/components/page-scroll';
+import { PageScroll, usePreserveReading } from '@/components/page-scroll';
 import { SelectionQuotePopover, type SelectedExcerpt } from '@/components/selection-quote-popover';
 import { SideAskDrawer, type SideAskQuote } from '@/components/side-ask-drawer';
 import { messageOf, post } from '@/lib/api';
@@ -38,6 +38,20 @@ const COMPANION_MIN = 320;
 const COMPANION_STORAGE = 'tycho.chat.companion.width';
 const INSPECTOR_WIDTH = 520;
 const INSPECTOR_MAX_WIDTH = 840;
+
+function EarlierMessages() {
+  const { t } = useI18n();
+  const live = useLive();
+  const { hasEarlier, loadingEarlier, earlierError } = useLiveState();
+  const preserve = usePreserveReading();
+  if (!hasEarlier) return null;
+  return <div className="mb-4 grid justify-items-center gap-1">
+    {earlierError && <p role="alert" className="text-xs text-[var(--state-failed)]">{earlierError}</p>}
+    <V1Button size="xs" variant="secondary" disabled={loadingEarlier} onClick={() => void live.loadEarlier(preserve)}>
+      {t(loadingEarlier ? 'common.loading' : earlierError ? 'common.retry' : 'v1.chat.loadEarlier')}
+    </V1Button>
+  </div>;
+}
 
 function inView(
   rows: Iterable<Message>,
@@ -566,6 +580,7 @@ function AgentConversation() {
               </div>
             ) : null}
 
+            {focused && ready && <EarlierMessages />}
             <div role="log" aria-label={t('v1.project.tabChat')} className="flex min-w-0 flex-col gap-6 wrap-anywhere [&>*]:min-w-0 [&>*]:max-w-full">
               {writable && summary ? (
                 <p className="text-center text-[11px] text-[var(--fg-faint)]">{summary}</p>

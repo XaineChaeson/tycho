@@ -31,6 +31,13 @@ type DropHint =
   | { kind: 'group-inside'; category: string }
   | { kind: 'uncategorized-inside' };
 
+function insertionSide(event: DragEvent, from: number, target: number): 'before' | 'after' {
+  // Either half of an adjacent sibling should offer the one position that actually moves it.
+  if (from >= 0 && Math.abs(from - target) === 1) return from < target ? 'after' : 'before';
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+}
+
 const ROW_CLASS = [
   'group/v1nav flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-v1-sm)] px-2 text-[13px] leading-5',
   'text-[var(--fg-secondary)] no-underline transition-[background-color,color] duration-[75ms]',
@@ -143,7 +150,7 @@ export function SidebarAgentTree({
     const dragged = dragState.agent;
     const targetBucketKey = bucketKeyOf(targetBucket);
     const targetRow = targetList[targetIndex]!;
-    const position = dropHint?.kind === 'agent' && dropHint.agentId === targetRow.id ? dropHint.position : 'before';
+    const position = insertionSide(event, targetList.findIndex(each => each.id === dragged.id), targetIndex);
     clearDrag();
 
     if (dragged.id === targetRow.id) return;
@@ -192,14 +199,12 @@ export function SidebarAgentTree({
     void onMoveAgentAcrossBuckets(dragged, targetBucket, nextIds);
   }
 
-  function handleGroupReorderDrop(event: DragEvent, targetCategory: string, targetIndex: number): void {
+  function handleGroupReorderDrop(event: DragEvent, targetIndex: number): void {
     if (dragState?.kind !== 'group') return;
     event.preventDefault();
     event.stopPropagation();
     const fromIndex = grouped.allCategories.indexOf(dragState.category);
-    const position = dropHint?.kind === 'group-reorder' && dropHint.category === targetCategory
-      ? dropHint.position
-      : 'before';
+    const position = insertionSide(event, fromIndex, targetIndex);
     clearDrag();
     if (fromIndex < 0 || fromIndex === targetIndex) return;
     const rawTo = position === 'after' ? targetIndex + 1 : targetIndex;
@@ -244,8 +249,7 @@ export function SidebarAgentTree({
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = 'move';
-        const rect = event.currentTarget.getBoundingClientRect();
-        const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        const position = insertionSide(event, bucketList.findIndex(each => each.id === dragState.agent.id), index);
         setDropHint((prev) => (
           prev?.kind === 'agent' && prev.agentId === agent.id && prev.position === position
             ? prev
@@ -293,6 +297,7 @@ export function SidebarAgentTree({
           )}
         >
           <Link
+            draggable={false}
             to={target}
             data-v1-nav-row="agent"
             data-agent-tree="flat"
@@ -355,6 +360,7 @@ export function SidebarAgentTree({
       return (
         <li key={lead.id}>
           <Link
+            draggable={false}
             to={smartLeadHref(pathname, agent.id, lead.id)}
             data-v1-nav-row="lead"
             data-lead-id={lead.id}
@@ -414,7 +420,6 @@ export function SidebarAgentTree({
         data-agent-tree="nested"
         data-expanded={expanded ? 'true' : 'false'}
         data-drop-position={isDropBefore ? 'before' : isDropAfter ? 'after' : undefined}
-        {...dragProps}
         className={cn(
           'relative flex flex-col',
           isDragging && 'opacity-40 select-none',
@@ -423,6 +428,7 @@ export function SidebarAgentTree({
         )}
       >
         <div
+          {...dragProps}
           className={cn(
             'group/agentrow flex h-7 min-w-0 items-center rounded-[var(--radius-v1-sm)] transition-[background-color,color] duration-[75ms]',
             canDragAnyAgent && 'cursor-grab active:cursor-grabbing',
@@ -434,6 +440,7 @@ export function SidebarAgentTree({
           )}
         >
           <button
+            draggable={false}
             type="button"
             data-v1-tree-toggle={agent.id}
             aria-expanded={expanded}
@@ -445,6 +452,7 @@ export function SidebarAgentTree({
             {expanded ? <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight className="size-3" strokeWidth={1.75} aria-hidden="true" />}
           </button>
           <Link
+            draggable={false}
             to={target}
             data-v1-nav-row="agent"
             data-agent-tree="nested"
@@ -485,6 +493,7 @@ export function SidebarAgentTree({
             {dormantLeads.length > 0 ? (
               <li className="flex flex-col gap-0.5">
                 <button
+                  draggable={false}
                   type="button"
                   data-v1-dormant-toggle={agent.id}
                   aria-expanded={showDormant}
@@ -527,7 +536,7 @@ export function SidebarAgentTree({
             onClick={(event) => onOpenNewGroup(event.currentTarget)}
             aria-label={t('v1.sidebar.newGroup')}
             title={t('v1.sidebar.newGroup')}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] opacity-0 transition-[opacity,background-color,color] duration-[75ms] group-hover/agentsec:opacity-100 group-focus-within/agentsec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-v1-xs)] text-[var(--fg-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
           >
             <FolderPlus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -577,11 +586,14 @@ export function SidebarAgentTree({
                 data-collapsed={group.collapsed ? 'true' : 'false'}
                 data-drop-position={isGroupDropBefore ? 'before' : isGroupDropAfter ? 'after' : isAgentDropInside ? 'inside' : undefined}
                 onDragOver={(event) => {
-                  if (dragState?.kind === 'group' && dragState.category !== group.category) {
+                  if (dragState?.kind === 'agent' && dragState.sourceBucketKey !== bucketKeyOf({kind:'category',category:group.category})) {
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const position: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    setDropHint({kind:'group-inside', category:group.category});
+                  } else if (dragState?.kind === 'group' && dragState.category !== group.category) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    const position = insertionSide(event, grouped.allCategories.indexOf(dragState.category), groupIndex);
                     setDropHint((prev) => (
                       prev?.kind === 'group-reorder' && prev.category === group.category && prev.position === position
                         ? prev
@@ -600,11 +612,12 @@ export function SidebarAgentTree({
                 }}
                 onDrop={(event) => {
                   if (dragState?.kind === 'group') {
-                    handleGroupReorderDrop(event, group.category, groupIndex);
-                  }
+                    handleGroupReorderDrop(event, groupIndex);
+                  } else handleAgentDropIntoGroup(event, group.category, group.projects);
                 }}
                 className={cn(
                   'relative flex flex-col gap-0.5 rounded-[var(--radius-v1-sm)]',
+                  isAgentDropInside && 'v1-drop-inside',
                   isDraggingGroup && 'opacity-45 select-none',
                   isGroupDropBefore && 'v1-drop-before',
                   isGroupDropAfter && 'v1-drop-after',
@@ -619,28 +632,11 @@ export function SidebarAgentTree({
                     event.dataTransfer.effectAllowed = 'move';
                     event.dataTransfer.setData('text/plain', `group:${group.category}`);
                   }}
-                  onDragOver={(event) => {
-                    if (dragState?.kind === 'agent') {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      event.dataTransfer.dropEffect = 'move';
-                      setDropHint((prev) => (
-                        prev?.kind === 'group-inside' && prev.category === group.category
-                          ? prev
-                          : { kind: 'group-inside', category: group.category }
-                      ));
-                    }
-                  }}
-                  onDrop={(event) => {
-                    if (dragState?.kind === 'agent') {
-                      handleAgentDropIntoGroup(event, group.category, group.projects);
-                    }
-                  }}
                   onDragEnd={clearDrag}
                   className={cn(
                     'group/grouphead flex h-6.5 min-w-0 items-center gap-1 rounded-[var(--radius-v1-sm)] px-1.5 transition-[background-color,box-shadow] duration-100',
                     canDragGroups && 'cursor-grab active:cursor-grabbing',
-                    isAgentDropInside ? 'v1-drop-inside' : 'hover:bg-[var(--bg-hover)]',
+                    'hover:bg-[var(--bg-hover)]',
                   )}
                 >
                   <button
@@ -690,19 +686,6 @@ export function SidebarAgentTree({
                 {!group.collapsed ? (
                   <div
                     id={listId}
-                    onDragOver={(event) => {
-                      if (dragState?.kind === 'agent' && group.projects.length === 0) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        event.dataTransfer.dropEffect = 'move';
-                        setDropHint({ kind: 'group-inside', category: group.category });
-                      }
-                    }}
-                    onDrop={(event) => {
-                      if (dragState?.kind === 'agent' && group.projects.length === 0) {
-                        handleAgentDropIntoGroup(event, group.category, group.projects);
-                      }
-                    }}
                     className="flex flex-col gap-0.5 pl-2"
                   >
                     {group.projects.length > 0 ? (
@@ -742,7 +725,7 @@ export function SidebarAgentTree({
               onDrop={handleAgentDropIntoUncategorized}
               className={cn(
                 'flex flex-col gap-0.5 rounded-[var(--radius-v1-sm)] transition-[background-color,box-shadow] duration-100',
-                dropHint?.kind === 'uncategorized-inside' && 'v1-drop-inside p-1',
+                dropHint?.kind === 'uncategorized-inside' && 'v1-drop-inside',
               )}
             >
               <div className="px-2 pt-1 pb-0.5">

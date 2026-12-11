@@ -19,11 +19,19 @@ Open the HTTPS console and approve this browser. On iOS use Safari’s Share →
 
 Scroll up while the reply streams. On a phone, touch and hold a passage to select it. On desktop, drag to select it. The toolbar appears beside the selection on both devices. Choose **Quote** to add the passage to your draft, or **Side Ask** to ask about it separately. On a phone, Enter adds a line and Send submits the message.
 
+In the current conversation or a past topic, scroll to the top and choose **Load earlier messages**. The message you were reading stays in place when earlier messages arrive.
+
 ## Organize sidebar groups and agent icons
 
 Create collapsible groups from the **Agents** header in the sidebar, or open any agent’s `...` menu to pin, move up/down, or move into a group. On desktop you can also drag agents within a group, across groups, or reorder groups directly. Deleting a group always asks for confirmation and safely returns its agents to Ungrouped without deleting any agent or data.
 
 Click an agent’s avatar card under **General & Appearance** in Settings—or choose **Icon & color** from the sidebar `...` menu—to pick a curated minimal icon, a single emoji, or a 1–2 character monogram paired with 8 WCAG-verified OKLCH badge colors. Agent Settings shares the same left-navigation + single-column layout as **System** (adapting to a horizontally scrollable pill bar on phones), keeping unsaved drafts and dirty indicators intact as you move between sections. Groups, collapse state, custom order, and badge appearance persist on the host and stay in sync across desktop and phone.
+
+Drop an agent on the insertion line to reorder it, or inside a highlighted group to move it there. Use the folder button beside **Agents** to create your first group.
+
+## Repair a conversation login
+
+If a saved login is unavailable at the current location, its name stays selected with a warning. In the agent’s **Execution & Models** section or the lead editor, choose an available login or **Restore inheritance**, then save.
 
 ## Read a long skill
 

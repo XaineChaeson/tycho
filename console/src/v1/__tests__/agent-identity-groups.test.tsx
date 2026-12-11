@@ -183,6 +183,10 @@ test('sidebar stays zero-noise when ungrouped, then supports creating, collapsin
   // Zero visual noise: no "未分组" header when no groups or pins exist.
   expect(within(agentNav).queryByText('未分组')).toBeNull();
 
+  for (const link of await within(agentNav).findAllByRole('link')) {
+    expect(link).toHaveAttribute('draggable', 'false');
+  }
+
   // Create empty group via sidebar header button.
   await user.click(within(agentNav).getByRole('button', { name: '新建分组' }));
   const groupDialog = await screen.findByRole('dialog');
