@@ -352,6 +352,7 @@ export function parseDshYamlRoutes(yamlText: string): {
 }
 
 export interface DshLocalDiscovery {
+  byRoute: Record<string, ModelInfo[]>;
   defaultRoute: string | null;
   routes: ExecutorRouteOption[];
   models: ModelInfo[];
@@ -396,6 +397,7 @@ export function discoverLocalDshRoutesAndModels(
   }
 
   const routes: ExecutorRouteOption[] = [];
+  const byRoute: Record<string, ModelInfo[]> = Object.create(null);
   const seenRoute = new Set<string>();
   const addRoute = (opt: ExecutorRouteOption) => {
     const id = opt.id.trim();
@@ -423,6 +425,7 @@ export function discoverLocalDshRoutesAndModels(
   const accountEnabledInHeadless = headless.entries['llm-deepseek-account']?.present && !headless.entries['llm-deepseek-account']?.disabled;
   if (hasAccountGrant || accountEnabledInHeadless) {
     addRoute({ id: DSH_ACCOUNT_ROUTE, label: 'DeepSeek 账号', source: 'account' });
+    byRoute[DSH_ACCOUNT_ROUTE] = schema.accountModels;
     for (const m of schema.accountModels) addModel(m);
   }
 
@@ -430,6 +433,7 @@ export function discoverLocalDshRoutesAndModels(
   const officialEnabledInHeadless = headless.entries['llm-deepseek']?.present && !headless.entries['llm-deepseek']?.disabled;
   if (hasApiKey || officialEnabledInHeadless) {
     addRoute({ id: DSH_OFFICIAL_ROUTE, label: 'DeepSeek (API Key)', source: 'api-key' });
+    byRoute[DSH_OFFICIAL_ROUTE] = schema.officialModels;
     for (const m of schema.officialModels) addModel(m);
   }
 
@@ -450,6 +454,7 @@ export function discoverLocalDshRoutesAndModels(
   }
   for (const custom of customMap.values()) {
     addRoute({ id: custom.id, ...(custom.displayName ? { label: custom.displayName } : {}), source: 'custom' });
+    byRoute[custom.id] = custom.models;
     for (const m of custom.models) addModel(m);
   }
 
@@ -458,7 +463,7 @@ export function discoverLocalDshRoutesAndModels(
     addRoute({ id: defaultRoute, source: 'custom' });
   }
 
-  return { defaultRoute, routes, models };
+  return { defaultRoute, routes, models, byRoute };
 }
 
 // Extract ONLY the `- id: llm-pi-ai` patch entry from `$DSH_HOME/profiles/desktop/cordis.patch.yml`

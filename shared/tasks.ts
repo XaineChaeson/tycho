@@ -43,3 +43,5 @@ function readIds(value: unknown): string[] | null {
 // Which of the three groups placed a Run (roles-and-tiers.md). `same_executor` is a
 // review's degraded fallback; it is not one of the ordinary groups.
 export type PlacedBy = 'prefer' | 'spread' | 'order' | 'pinned' | 'same_executor';
+
+export const preferredExecutorOf = (task: { prefer_json?: string | null }): string | undefined => parseTaskPrefer(task.prefer_json)?.executor;

@@ -2213,6 +2213,10 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
 
   return {
     names: tools.map(({ name }) => name),
+    // Offline reference generation, deliberately independent of a project's mounted capabilities.
+    catalog: (here: Scope): ToolDefinition[] => tools.map(tool => ({
+      name: tool.name, description: tool.description, inputSchema: schemaOf(tool, here),
+    })),
     namesFor: (here: Scope) => visibleTools(here).map(({ name }) => name),
     // As a project's Router or Domain Lead sees them: structurally enforces the 2-level ceiling.
     list: (here: Scope): ToolDefinition[] => here.mountedTools?.filter(({ name }) => allowedInScope(name, here)) ?? visibleTools(here)
@@ -2276,10 +2280,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
         }
       }
 
-      if ((here.mountedTools && !here.mountedTools.some(tool => tool.name === name))
-        || (decl.capability && !capabilitiesOf(here)(decl.capability))) {
-        return refused(decl.capability ? capabilityUnavailable(decl.capability) : `本次会话未挂载工具：${name}`);
-      }
+      if (here.mountedTools && !here.mountedTools.some(tool => tool.name === name)) return refused(`本次会话未挂载工具：${name}`);
+      if (decl.capability && !capabilitiesOf(here)(decl.capability)) return refused(capabilityUnavailable(decl.capability));
 
       const effectiveHere: Scope = {
         ...here,

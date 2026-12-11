@@ -300,9 +300,9 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     normalize(raw, callerProjectId, ctx) {
       const executor = String(raw.executor ?? '').trim();
       if (!executor) throw new InputError('请指定要更新的执行器');
-      const machineIds = Array.isArray(raw.machine_ids)
-        ? (raw.machine_ids as unknown[]).map((id) => String(id).trim()).filter((id) => id !== '')
-        : undefined;
+      if (raw.machine_ids !== undefined && (!Array.isArray(raw.machine_ids) ||
+        !raw.machine_ids.every(id => typeof id === 'string' && id.trim()))) throw new InputError('机器清单无效');
+      const machineIds = raw.machine_ids as string[] | undefined;
       const scope = globalScope(callerProjectId, ctx);
       const where = machineIds
         ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、') || '无'

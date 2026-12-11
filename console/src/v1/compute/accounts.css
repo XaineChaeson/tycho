@@ -540,3 +540,16 @@
 .fleet-matrix thead { background: var(--surface-subtle); }
 .fleet-matrix th:first-child { max-inline-size: 15rem; }
 .fleet-matrix tr:last-child td, .fleet-matrix tbody tr:last-child th { border-block-end: 0; }
+
+@media (pointer: coarse) {
+  [data-slot="v1-compute-page"] :is(button, a[href], select, summary),
+  [data-slot="v1-compute-page"] .compute-position label {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+  [data-slot="v1-compute-page"] a[href]:not(.compute-slot-capsule) {
+    display: inline-flex;
+    align-items: center;
+  }
+  .fleet-matrix th:first-child { position: sticky; inset-inline-start: 0; background: var(--surface-primary); }
+}

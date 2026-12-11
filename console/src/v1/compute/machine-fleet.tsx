@@ -65,7 +65,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
         await invalidateDomains(client, ['machines']);
       })}><RefreshCw className="size-3" aria-hidden="true" />{t('v1b3.compute.fleetCheckBtn')}</V1Button>
     </div>
-    {machines.length && columns.length ? <div className="min-w-0 overflow-x-auto rounded-md border border-[var(--border-subtle)]">
+    {machines.length && columns.length ? <div tabIndex={0} role="region" aria-label={t('v1b3.compute.versionMatrix')} className="min-w-0 overflow-x-auto rounded-md border border-[var(--border-subtle)]">
       <table className="fleet-matrix w-full text-left text-xs">
         <caption className="sr-only">{t('v1b3.compute.versionMatrix')}</caption>
         <thead><tr>
@@ -96,7 +96,7 @@ export function MachineFleet({ accountsPage, fleet, actions, unverified }: {
               {active && <small className="block">{t('w3b.compute.' + active.state)}</small>}
               {eligible.includes(machine) && <V1Button size="xs" variant="ghost" disabled={locked || active?.state === 'updating' || active?.state === 'waiting_idle'}
                 aria-label={t('v1b3.compute.upgradeMachine', { name: machineLabel(machine) + ' · ' + providerLabelOf(executor) })}
-                onClick={() => setTarget({ executor, machines: [machine] })}>{t('v1b3.compute.fleetUpgradeConfirm')}</V1Button>}
+                onClick={() => setTarget({ executor, machines: [machine] })}>{t('v1b3.compute.fleetUpgradeBtn')}</V1Button>}
             </td>;
           })}
         </tr>)}</tbody>

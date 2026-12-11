@@ -176,7 +176,7 @@ import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
-import { orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
+import { type CatalogFor, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
 import {
@@ -1039,7 +1039,7 @@ export interface LedgerOptions {
   // What each executor declares — here, whether it has a read-only way at all. The program's
   // own adapters unless a test stands in others.
   executors?: Executors;
-  localRouteModels?: (login: Login) => ModelInfo[];
+  localRouteModels?: CatalogFor;
   // The byte budgets one round's Wiki input is fitted to (docs/design/knowledge-and-skills.md
   // §4.1), read at each use. Absent means the defaults.
   // The logins a knowledge Task may run as; empty is every login (knowledge §3). Only which
@@ -1826,9 +1826,9 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   }
 
   const executors = options.executors ?? ADAPTERS;
-  const routeCatalog = (login: Login): ModelInfo[] => {
+  const routeCatalog: CatalogFor = (login, tier = 'standard') => {
     const state = api.loginState(login.id);
-    return projectLoginCatalog(login, executors, state.models_at === null ? [] : state.models, options.localRouteModels?.(login) ?? []);
+    return projectLoginCatalog(login, executors, state.models_at === null ? [] : state.models, options.localRouteModels?.(login, tier) ?? []);
   };
   const routeLogins = (task: TaskRow, candidates: Login[]): Login[] =>
     orderedRouteLogins(parseTaskPrefer(task.prefer_json)?.route, candidates, task.tier, executors, routeCatalog);

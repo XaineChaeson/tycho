@@ -555,6 +555,7 @@ export const dshAdapter: Adapter = {
     kind: 'command',
     argv: ['dsh', '--profile', PROFILE, '--dump-config'],
     extraArgv: ['dsh', '--profile', PROFILE, '--dump-config-schema'],
+    byRoute: (stdout, schemaJson) => discoverLocalDshRoutesAndModels(stdout, { schemaJson }).byRoute,
     parse: (stdout, schemaStdout) => {
       const fromDump = modelsInDump(stdout);
       const local = discoverLocalDshRoutesAndModels(stdout, { schemaJson: schemaStdout });

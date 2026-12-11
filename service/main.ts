@@ -100,7 +100,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere } from './executor-status.ts';
-import { localRouteCatalog } from './task-route.ts';
+import { localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
@@ -402,7 +402,7 @@ export async function startService(options: ServiceOptions) {
     let wakeDispatch: (reason: string) => void = () => {};
     let onOAuthLeaseAuthFailure: LedgerOptions['onOAuthLeaseAuthFailure'];
     const ledger = openLedger(join(dataDir, 'ledger.db'), {
-      localRouteModels: login => localRouteModels?.(login) ?? [],
+      localRouteModels: (login, tier) => localRouteModels?.(login, tier) ?? [],
       healthyHistoryFallback: (...args) => healthyHistoryFallback?.(...args) ?? false,
       sourceFailoverAvailable: (...args) => sourceFailoverAvailable?.(...args) ?? false,
       computeLiveMachineFacts: (machineId) => computeLiveMachineFacts?.(machineId) ?? null,
@@ -647,14 +647,10 @@ export async function startService(options: ServiceOptions) {
     };
     // What a machine last said of one of its executors (nodes.md §1.2): where new work may go,
     // is judged against the executor’s installation and credential status.
-    const reported = (machineId: string, executor: string): ReportedStatus | null => {
-      const report = (options.reportedExecutors ?? nodes.reportedExecutors)(machineId);
-      const status = report?.executors.find((each) => each.executor === executor);
-      return report && status ? { ...status, asked_at: report.at } : null;
-    };
+    const reported = machineReporter(options.reportedExecutors ?? nodes.reportedExecutors);
     // One wait for a machine to answer a question: a connection test, and what an
     // executor reports about itself.
-    localRouteModels = login => localRouteCatalog(login, machines.list(), nodes.connected, reported);
+    localRouteModels = (login, tier) => localRouteCatalog(login, tier ?? 'standard', machines.list(), nodes.connected, reported, adapters);
     const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
     const reviewFiles = (run: RunRow) => {
       if (run.state !== 'launching') return [];

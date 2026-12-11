@@ -974,6 +974,7 @@
   "v1b3.wiki.budgetNoShared": "Private room only",
   "v1b3.wiki.budgetPrivateRoom": "Private room writable",
   "v1b3.compute.tabAccounts": "Accounts",
+  "v1b3.compute.slotOverview": "View accounts by slot",
   "v1b3.compute.editSlots": "Edit dispatch slots",
   "v1b3.compute.finishEditing": "Finish editing",
   "v1b3.compute.upstreamVersion": "Upstream version",

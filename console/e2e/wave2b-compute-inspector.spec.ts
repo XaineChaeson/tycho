@@ -693,7 +693,10 @@ for (const [width, height] of widths) {
         // 4. Dispatch Slots tab: full-width orchestration, 3-lane strip, pending proposal, dirty-draft leave guard.
         await page.getByRole('link', { name: '编辑调度槽位' }).click();
         await expect(page).toHaveURL(/edit=slots/);
+        await expect(page.locator('.compute-slot-strip')).toBeHidden();
+        await page.getByText('按槽位查看账号', { exact: true }).click();
         await expect(page.locator('.compute-slot-strip')).toBeVisible();
+        await page.getByText('按槽位查看账号', { exact: true }).click();
         await expect(page.locator('[data-slot="v1-compute-proposals"]')).toContainText('标准档将主力 Codex 设为首选');
         await expect(page.locator('[data-slot="v1-compute-presets"]')).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

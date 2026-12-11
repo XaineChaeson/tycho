@@ -43,7 +43,7 @@ import type { WikiLimits } from './wiki-limits.ts';
 import { effectiveRouteOfLogin, matchDispatchSlot, type TierDispatchSlots } from '../shared/dispatch-slots.ts';
 import { resolveTier } from '../shared/tiers.ts';
 import type { PlacedBy } from '../shared/tasks.ts';
-import { parseTaskPrefer } from '../shared/tasks.ts';
+import { parseTaskPrefer, preferredExecutorOf } from '../shared/tasks.ts';
 import type { NodeSkillsReport } from '../shared/node-protocol.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
@@ -844,11 +844,6 @@ export function createDispatcher(options: DispatcherOptions) {
     warnAt: options.usageWarnAt(),
     ...(preferExecutor === undefined ? {} : { preferExecutor }),
   });
-
-  // The executor a Task asks to try first, as it stored it (docs/design/roles-and-tiers.md):
-  // a soft preference the pick drops in silence when no eligible login matches.
-  const preferredExecutorOf = (task: Pick<TaskRow, 'prefer_json'>): string | undefined =>
-    parseTaskPrefer(task.prefer_json)?.executor;
 
   // Logical-account priority slots for this task's tier: project-level slot override first,
   // legacy linear project dispatch_order falls back to linear mode, otherwise global slots.

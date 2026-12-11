@@ -11,7 +11,7 @@ const unavailable: Record<ToolCapability, string> = {
   spawn: '请先在项目中开启“允许派生机器”',
   pool: '当前项目没有可用算力池',
   retirement: '机器不在本项目可退役或确认的范围内',
-  github: '尚未连接 GitHub 或当前项目未绑定 GitHub 仓库',
+  github: '当前项目未绑定 GitHub 仓库或连接未就绪。请在“设置 › GitHub”连接账号，并在项目设置中添加 GitHub 仓库来源。',
   group: '当前项目没有启用的绑定群聊',
   broadcast: '当前项目没有已启用且开启播报的绑定群聊',
   inbound: '当前回合没有获准回读答复的入站来源',

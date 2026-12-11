@@ -18,7 +18,7 @@ import { codexSettings } from '../adapters/tier.ts';
 import { codexRouterEnv } from './codex-router-safety.ts';
 import type { ExecutorIsolationCapability, Tier, Usage } from '../adapters/types.ts';
 import type { SseEventMap, SseEventName } from '../shared/contracts/sse.ts';
-import type { LeadTurnSteerOutcome, NodeLeadTurnErrorKind, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
+import type { LeadTurnSteerOutcome, NodeLeadTurnSteerSettlement } from '../shared/node-protocol.ts';
 import type { RemoteLeadNotice } from '../shared/labels.ts';
 import { formatRouterToolsMismatch, hasTychoTools } from '../shared/router-tools.ts';
 import type { RouterMaterial } from './router-material.ts';
@@ -29,7 +29,6 @@ import {
   type ExecutionAuthorization,
   type ExecutionDecision,
   type ExecutionRequestSnapshot,
-  type IsolatedLaunchSpec,
   type NodeIsolationCapabilities,
   type RequestOrigin,
 } from './execution-isolation.ts';
@@ -705,7 +704,9 @@ export function createSessionHost(options: SessionHostOptions) {
     d && options.toolNamesFor ? options.toolNamesFor(d.projectId, d.leadId) : options.toolNames;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   const toolMount = (d: Driver) => {
-    const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId);
+    const message = ledger.peekNextMessage(d.projectId, d.leadId);
+    const policy = message ? ledger.policy.resolveMessagePolicy(message) : undefined;
+    const mountedTools = options.toolDefinitions?.(d.projectId, d.leadId, policy);
     const mountedNames = mountedTools?.map(tool => tool.name) ?? toolNamesOf(d);
     return { mountedTools, mountedNames, toolset_hash: digest(JSON.stringify(mountedTools ?? mountedNames)) };
   };
@@ -3031,6 +3032,7 @@ export function createSessionHost(options: SessionHostOptions) {
       limit: 4,
     });
     if (rawCandidates.length === 0) return Promise.resolve();
+    if (d.proc && toolMount(d).toolset_hash !== d.proc.toolset_hash) return Promise.resolve();
     // Never steer across privilege domains (e.g., external into trusted or trusted into external):
     // leave cross-domain arrivals queued so `staleContext` opens a fresh isolated context next.
     const activeBatch = turnBatchPolicyOf(activeRemote ?? localTurn!);

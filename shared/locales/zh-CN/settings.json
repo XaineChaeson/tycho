@@ -974,6 +974,7 @@
   "v1b3.wiki.budgetNoShared": "仅私有房间",
   "v1b3.wiki.budgetPrivateRoom": "私有房间可写",
   "v1b3.compute.tabAccounts": "账号",
+  "v1b3.compute.slotOverview": "按槽位查看账号",
   "v1b3.compute.editSlots": "编辑调度槽位",
   "v1b3.compute.finishEditing": "结束编辑",
   "v1b3.compute.upstreamVersion": "上游版本",

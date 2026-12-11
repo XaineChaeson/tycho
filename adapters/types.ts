@@ -205,7 +205,7 @@ export interface MachineQuotaProbeContext {
 type RequiresLogin = (stdout: string, stderr: string) => boolean;
 
 export type MachineQuota =
-  | { kind: 'command'; argv: readonly string[]; requiresLogin?: RequiresLogin; parse(stdout: string): QuotaReading }
+  | { kind: 'command'; argv: readonly string[]; requiresLogin?: RequiresLogin; byRoute?(stdout: string, schema?: string): Record<string, ModelInfo[]>; parse(stdout: string): QuotaReading }
   | { kind: 'talk'; argv: readonly string[]; steps(version: string): readonly QuotaStep[]; parse(answer: string): QuotaReading }
   | { kind: 'probe'; read(ctx: MachineQuotaProbeContext): Promise<QuotaReading> };
 
@@ -236,7 +236,7 @@ export type ModelQuery =
   // A command run on a machine, as that machine's own login would run it. Optional `extraArgv`
   // supplies a second read-only local probe (e.g. `--dump-config-schema` or `--help`) whose
   // stdout is passed into `parse` so supported models and reasoning efforts come straight from the CLI.
-  | { kind: 'command'; argv: string[]; extraArgv?: string[]; requiresLogin?: RequiresLogin; parse(stdout: string, extraStdout?: string): ModelInfo[]; identity?: (stdout: string) => ExecutorIdentity };
+  | { kind: 'command'; argv: string[]; extraArgv?: string[]; requiresLogin?: RequiresLogin; byRoute?(stdout: string, schema?: string): Record<string, ModelInfo[]>; parse(stdout: string, extraStdout?: string): ModelInfo[]; identity?: (stdout: string) => ExecutorIdentity };
 
 // How a login tycho keeps reaches the process of a round (docs/design/native-login.md): as the
 // value of the variable named here, which is where every executor here reads its key. What the

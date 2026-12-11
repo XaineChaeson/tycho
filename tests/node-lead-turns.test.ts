@@ -389,6 +389,8 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
 
   const app = await consoleApp(t, { f, nodes, leadTurnAuth, remoteLeadTurns });
   baseOrigin = app.url;
+  const scope = { projectId: f.projectId, leadId: lead.id };
+  f.ledger.setProjectSpawnMachines(f.projectId, true, USER);
 
   // Before node connects, placement queues cleanly.
   const offlinePlacement = remoteLeadTurns.shouldHandle(f.projectId, lead.id);
@@ -421,6 +423,22 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
         capturedLocalAccess = command.local_access ?? 'readonly';
         hooks.onDraft('正在检查公司集群队列…');
         await sleep(80);
+        const headers = { Authorization: `Bearer ${secrets.tools_token}`, 'Content-Type': 'application/json' };
+        if (callTool) f.ledger.setProjectSpawnMachines(f.projectId, false, USER);
+        const listed = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/list`, { method: 'POST', headers });
+        const listedNames = ((await listed.json()) as { tools: { name: string }[] }).tools.map(tool => tool.name);
+        assert.deepEqual(listedNames, command.tools_names);
+        assert.equal(listedNames.includes('invite_machine'), callTool);
+        if (callTool) {
+          const denied = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/call`, {
+            method: 'POST', headers, body: JSON.stringify({ name: 'invite_machine', arguments: { task_id: 'absent' } }),
+          });
+          const refusal = await denied.json() as { isError?: boolean; content: { text: string }[] };
+          assert.equal(refusal.isError, true);
+          assert.match(refusal.content[0]!.text, /允许派生机器/);
+        } else {
+          assert.equal(command.session_ref, 'sess-win-node-01');
+        }
         // Simulate node MCP proxy calling back to Host over ephemeral bearer token!
         if (callTool) {
           const toolCall = await fetch(`${baseOrigin}${NODE_LEAD_TOOLS_PREFIX}/call`, {
@@ -499,6 +517,7 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
     machineUid: winMachine.uid,
     localAccess: 'controller',
     context: ctxRow,
+    mountedTools: app.tools.list(scope),
     spec: {
       claude: ['claude'],
       executor: 'claude',
@@ -544,7 +563,8 @@ test('end-to-end node-hosted lead turn: capability negotiation, credential fetch
     machineId: winMachine.id,
     machineUid: winMachine.uid,
     localAccess: 'controller',
-    context: ctxRow,
+    context: { ...ctxRow, session_ref: result.sessionRef! },
+    mountedTools: app.tools.list(scope),
     spec: {
       claude: ['claude'],
       executor: 'claude',

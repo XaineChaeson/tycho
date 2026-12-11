@@ -332,7 +332,10 @@ export function ComputeSlotsTab({
             </div>
           </div>
 
+          <details className="min-w-0">
+            <summary className="w-fit cursor-pointer py-2 text-xs font-medium">{t('v1b3.compute.slotOverview')}</summary>
           <SlotLaneStrip accounts={logicalAccounts} page={accountsPage} tier={activeTier} changes={changes} resets={resets} />
+          </details>
 
           <ComputeAccountsTab accountsPage={accountsPage}
             slotControl={acc => {
@@ -366,7 +369,7 @@ export function ComputeSlotsTab({
           </div>
         </section>
 
-        <div className="sticky bottom-0 z-10 flex justify-end border-y border-[var(--border-section)] bg-[var(--surface-primary)] py-3">
+        <div className="flex justify-end border-y border-[var(--border-section)] bg-[var(--surface-primary)] py-3">
           <V1Button variant="primary" disabled={Boolean(busy) || changeCount === 0} onClick={() => void applyChanges()}>{t('w3b.compute.apply', { n: changeCount })}</V1Button>
         </div>
 
