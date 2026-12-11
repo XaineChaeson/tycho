@@ -137,6 +137,8 @@ test('discoverLocalDshRoutesAndModels unifies headless dump, desktop providers/m
         { id: 'customgw', label: 'custom_gw', source: 'custom' },
       ],
     );
+    assert.ok(discovered.byRoute['customgw']?.some(m => m.id === 'deepseek-v4.1-flash'));
+    assert.ok(!discovered.byRoute['customgw']?.some(m => m.id === 'deepseek-flash'));
     const modelIds = discovered.models.map((m) => m.id);
     assert.ok(modelIds.includes('deepseek-flash'));
     assert.ok(modelIds.includes('deepseek-v4-pro'));

@@ -43,3 +43,5 @@ A measured zero, a missing reading and a cooling login mean different things. In
 [Connect a node](/tycho/en/how/connect-machine/) · [Diagnose waiting work](/tycho/en/how/diagnose/)
 
 A project lead can call `list_logins({include_models:true})` and supply an ordered `route` to `create_task`. Each entry names an account from that project, with an optional model and effort. The dispatcher checks readiness when assigning the run. A task without a route retains its existing slot policy.
+
+Pass `tier` to query a particular tier (the default is `standard`). `can_route` identifies a login that can host a lead conversation. A dsh Worker can still execute an eligible task. The optional model flag `multimodal` is unknown when the provider has supplied no image-input evidence.

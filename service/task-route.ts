@@ -1,8 +1,10 @@
 // A task route carries physical grant IDs. Logical-account grouping never confers a grant.
 import type { Executors, ModelInfo } from '../adapters/types.ts';
 import type { Login } from '../runner/snapshot.ts';
-import type { NodeExecutorReport } from '../shared/node-protocol.ts';
-import type { Reported } from './executor-status.ts';
+import { compareVersions, versionOf } from '../adapters/version.ts';
+import type { ExecutorIdentity } from '../shared/logins.ts';
+import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
+import { ownLoginHere, type Reported } from './executor-status.ts';
 import type { Machine } from '../runner/snapshot.ts';
 import { resolveTier } from '../shared/tiers.ts';
 import type { TaskPrefer, TaskRouteEntry } from '../shared/tasks.ts';
@@ -45,7 +47,7 @@ export function localRouteCatalog(login: Login, tier: string | null, machines: M
   if (login.machine) return machineCatalog(reported(login.machine, login.executor));
   if (!login.poolId) return [];
   const members = machines.filter(m => m.poolId === login.poolId && !m.leftAt && connected(m.id));
-  return commonCatalog(members.map(m => reported(m.id, login.executor)).filter(r => r?.installed && r.logged_in)
+  return commonCatalog(members.map(m => reported(m.id, login.executor)).filter(ownLoginHere)
     .map(machineCatalog));
 }
 
@@ -55,7 +57,9 @@ function commonCatalog(lists: RouteModel[][]): RouteModel[] {
   return lists[0]!.flatMap(model => {
     const peers = lists.slice(1).map(items => items.find(item => item.id === model.id && item.provider === model.provider));
     if (peers.some(peer => !peer)) return [];
-    return [{ ...model, efforts: (model.efforts ?? []).filter(effort => peers.every(peer => peer?.efforts?.includes(effort))) }];
+    const { multimodal, ...common } = model;
+    const image = [multimodal, ...peers.map(peer => peer?.multimodal)];
+    return [{ ...common, ...(image.every(v => v === true) ? { multimodal: true } : image.includes(false) ? { multimodal: false } : {}), efforts: (model.efforts ?? []).filter(effort => peers.every(peer => peer?.efforts?.includes(effort))) }];
   });
 }
 
@@ -94,6 +98,10 @@ export function withTaskRoute(prefer: TaskPrefer | null, route: TaskRouteEntry[]
   if (route === undefined) return prefer;
   if (!Array.isArray(route) || !route.length || pin) throw new InputError('route 需要至少一个账号，并与固定登录分开指定');
   for (const entry of route) {
+    if (!entry || typeof entry.account !== 'string' || !entry.account.trim()
+      || [entry.model, entry.effort].some(value => value !== undefined && (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)))) {
+      throw new InputError('路由项需要有效的账号、模型及强度');
+    }
     authorize(entry.account);
     const login = lookup(entry.account);
     if (!login || !routedLogin(login, entry, tier, executors, catalog)) throw new InputError('路由账号、模型或强度在本档不可用');
@@ -126,4 +134,58 @@ export function taskPreference(
     return null;
   }
   return { ...(held?.route ? { route: held.route } : {}), login_ids: ids, reason, ...(executor === undefined ? {} : { executor }) };
+}
+
+function sameReportedIdentity(account: ExecutorIdentity | undefined, reported: ExecutorIdentity | undefined): boolean {
+  const fields = ['quotaOwner', 'organizationId'] as const;
+  const comparable = fields.filter(key => account?.[key] && reported?.[key]);
+  return comparable.length > 0 && comparable.every(key => account![key] === reported![key]);
+}
+
+export function accountMachineCatalog(executor: string, identity: ExecutorIdentity | undefined, machines: Machine[],
+  read: (id: string) => NodeExecutorReport | null, connected: (id: string) => boolean) {
+  let best: {
+    connected: boolean; verified: boolean;
+    semver: string | undefined;
+    atMs: number;
+    at: string;
+    models: NonNullable<ReportedStatus['models']>['list'];
+  } | null = null;
+  for (const machine of machines) {
+    const report = read(machine.id);
+    const status = report?.executors.find((each) => each.executor === executor);
+    if (!report || !status?.installed || !status.models || status.models.list.length === 0) continue;
+    const candidate = {
+      connected: connected(machine.id),
+      verified: sameReportedIdentity(identity, status.identity),
+      semver: status.version ? versionOf(status.version) : undefined,
+      atMs: Number.isFinite(Date.parse(report.at)) ? Date.parse(report.at) : 0,
+      at: report.at,
+      models: status.models.list,
+    };
+    if (best === null) {
+      best = candidate;
+      continue;
+    }
+    if (candidate.verified !== best.verified) {
+      if (candidate.verified) best = candidate;
+      continue;
+    }
+    if (candidate.connected !== best.connected) {
+      if (candidate.connected) best = candidate;
+      continue;
+    }
+    if (candidate.semver && best.semver) {
+      const cmp = compareVersions(candidate.semver, best.semver);
+      if (cmp !== 0) {
+        if (cmp > 0) best = candidate;
+        continue;
+      }
+    } else if (candidate.semver && !best.semver) {
+      best = candidate;
+      continue;
+    }
+    if (candidate.atMs > best.atMs) best = candidate;
+  }
+  return best === null ? null : { models: best.models, at: best.at, verified: best.verified };
 }

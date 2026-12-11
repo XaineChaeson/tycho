@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ADAPTERS, isRouterExecutor } from '../adapters/all.ts';
-import { compareVersions, versionOf } from '../adapters/version.ts';
 import { codexAccessExpiryMs, codexIdentityFromTokens, decodeCodexOAuthLease } from '../adapters/codex-auth.ts';
 import { codexSettings, ownLoginTiersOf } from '../adapters/tier.ts';
 import { claudeAdapter } from '../adapters/claude.ts';
@@ -100,7 +99,7 @@ import { createNodes } from './nodes.ts';
 import { createNodeReleases } from './node-release.ts';
 import { createSignIns } from './sign-ins.ts';
 import { fitsHere } from './executor-status.ts';
-import { localRouteCatalog, machineReporter } from './task-route.ts';
+import { accountMachineCatalog, localRouteCatalog, machineReporter } from './task-route.ts';
 import type { NodeExecutorReport, ReportedStatus } from '../shared/node-protocol.ts';
 import { readRunReport } from './reports.ts';
 import { createTools } from './tools.ts';
@@ -993,47 +992,8 @@ export async function startService(options: ServiceOptions) {
     // taught the service. Never dispatch: a query that cannot be made holds nothing up. For
     // executors whose model catalog is queried locally by CLI (e.g. Codex), centralized accounts
     // sync from the freshest catalog reported by an online machine (preferring newer CLI versions).
-    const machineModels = (executor: string) => {
-      let best: {
-        connected: boolean;
-        semver: string | undefined;
-        atMs: number;
-        at: string;
-        models: NonNullable<ReportedStatus['models']>['list'];
-      } | null = null;
-      for (const machine of machines.list()) {
-        const report = (options.reportedExecutors ?? nodes.reportedExecutors)(machine.id);
-        const status = report?.executors.find((each) => each.executor === executor);
-        if (!report || !status?.installed || !status.models || status.models.list.length === 0) continue;
-        const candidate = {
-          connected: nodes.connected(machine.id),
-          semver: status.version ? versionOf(status.version) : undefined,
-          atMs: Number.isFinite(Date.parse(report.at)) ? Date.parse(report.at) : 0,
-          at: report.at,
-          models: status.models.list,
-        };
-        if (best === null) {
-          best = candidate;
-          continue;
-        }
-        if (candidate.connected !== best.connected) {
-          if (candidate.connected) best = candidate;
-          continue;
-        }
-        if (candidate.semver && best.semver) {
-          const cmp = compareVersions(candidate.semver, best.semver);
-          if (cmp !== 0) {
-            if (cmp > 0) best = candidate;
-            continue;
-          }
-        } else if (candidate.semver && !best.semver) {
-          best = candidate;
-          continue;
-        }
-        if (candidate.atMs > best.atMs) best = candidate;
-      }
-      return best === null ? null : { models: best.models, at: best.at };
-    };
+    const machineModels = (executor: string, loginId?: string) => accountMachineCatalog(executor, loginId ? ledger.loginState(loginId).identity : undefined,
+      machines.list(), options.reportedExecutors ?? nodes.reportedExecutors, nodes.connected);
     const models = createModels({
       ledger,
       logins: () => logins.accounts(),

@@ -146,6 +146,8 @@ export type ExecutorIsolationCapability =
 // what to do with it is the console's. Absent `efforts` means the executor says nothing
 // about that model's strengths, not that it takes none.
 export interface ModelInfo {
+  // Image input reported by the provider for this particular model. Absent means unknown.
+  multimodal?: boolean;
   id: string;
   name?: string;
   efforts?: string[];

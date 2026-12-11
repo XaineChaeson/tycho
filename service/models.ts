@@ -9,6 +9,8 @@
 // Nothing here knows an executor by name: the adapter declares how to ask, this decides
 // when. A query never touches a Run: it is not dispatch, and one login that cannot be
 // reached says nothing about another.
+import { createHash } from 'node:crypto';
+import type { Db } from './db.ts';
 import type { Executors, ModelInfo, Provider } from '../adapters/types.ts';
 import type { Login } from '../runner/snapshot.ts';
 import { loginName } from '../shared/logins.ts';
@@ -28,11 +30,11 @@ export interface ModelReadOptions {
   now?: () => number;
   // For executors whose model catalog is queried via a local CLI command (e.g. Codex) rather
   // than an HTTP endpoint, read the freshest catalog already reported by an online machine.
-  machineModels?: (executor: string) => { models: ModelInfo[]; at: string } | null;
+  machineModels?: (executor: string, loginId?: string) => { models: ModelInfo[]; at: string; verified?: boolean } | null;
 }
 
 export type ModelRead = { identity: ExecutorIdentity } & (
-  | { ok: true; models: ModelInfo[]; at: string }
+  | { ok: true; models: ModelInfo[]; at: string; verified?: boolean }
   | { ok: false; reason: string; status?: number });
 
 // One request with a token, whether or not an account has been saved yet. The adapter
@@ -73,7 +75,7 @@ export async function readModels({ executor, token, provider, executors, timeout
     if (query.kind === 'command') {
       const reported = machineModels?.(executor);
       if (reported && reported.models.length > 0) {
-        return { ok: true, models: reported.models, at: reported.at, identity };
+        return { ok: true, models: reported.models, at: reported.at, ...(reported.verified === false ? { verified: false } : {}), identity };
       }
       throw new Error('这个执行器的模型要在机器上问，由机器自己报告');
     }
@@ -119,7 +121,7 @@ export interface ModelsOptions {
   // True while the service is taking stock: nothing is asked then.
   recovering?: () => boolean;
   // Optional machine-reported catalog resolver for CLI-queried executors (e.g. Codex).
-  machineModels?: (executor: string) => { models: ModelInfo[]; at: string } | null;
+  machineModels?: (executor: string, loginId?: string) => { models: ModelInfo[]; at: string; verified?: boolean } | null;
   log?: (line: string) => void;
 }
 
@@ -159,7 +161,7 @@ export function createModels({
   async function run(account: Login, ref: string | null): Promise<RefreshResult> {
     const secret = token?.(account.id);
     const refused = (text: string): RefreshResult => ({ ok: false, reason: scrubbed(text, secret) });
-    const answer = await readModels({ executor: account.executor, token: secret, provider: account.provider, executors, timeoutMs, fetch: doFetch, now, ...(machineModels ? { machineModels } : {}) });
+    const answer = await readModels({ executor: account.executor, token: secret, provider: account.provider, executors, timeoutMs, fetch: doFetch, now, ...(machineModels ? { machineModels: executor => machineModels(executor, account.id) } : {}) });
     if (ledger.accountCredentialRef(account.id) !== ref) return refused('读取模型期间账号凭据已更换');
     if (!answer.ok) {
       try { ledger.noteIdentity(account.id, answer.identity); }
@@ -183,7 +185,7 @@ export function createModels({
     // ledger itself.
     try {
       ledger.transaction(() => {
-        ledger.noteModels(account.id, models, at);
+        ledger.noteModels(account.id, models, at, answer.verified !== false);
         ledger.noteIdentity(account.id, answer.identity);
         for (const model of added) notify?.modelsAdded(account.id, model);
         for (const model of gone) notify?.modelsGone(account.id, model);
@@ -308,3 +310,28 @@ export function createModels({
 }
 
 export type Models = ReturnType<typeof createModels>;
+
+// Older ledgers store the same model list for UI discovery regardless of which machine
+// supplied it. A digest binds the route proof to exactly the account-scoped catalog that
+// was read. Old binaries can still read the array and an old writer cannot bless new bytes.
+const catalogDigest = (json: string): string => createHash('sha256').update(json).digest('hex');
+
+export function catalogVerifiedForRoute(db: Db, login: Login, executors: Executors, models: ModelInfo[]): boolean {
+  if (login.provider || login.machine || login.poolId || executors[login.executor]?.listModels?.({ token: 'present' }).kind !== 'command') return true;
+  return !!db.get("SELECT 1 FROM login_state WHERE id = ? AND json_extract(identity_json, '$.verifiedCatalog') = ?", login.id, catalogDigest(JSON.stringify(models)));
+}
+
+export function storeModelCatalog(db: Db, loginId: string, models: readonly ModelInfo[], at: string, verified: boolean): void {
+  const json = JSON.stringify(models);
+  const proof = verified ? catalogDigest(json) : null;
+  const row = db.get<{ models_json: string; models_at: string | null; proof: string | null }>(
+    "SELECT models_json, models_at, json_extract(identity_json, '$.verifiedCatalog') AS proof FROM login_state WHERE id = ?", loginId);
+  if (row && row.models_json === json && row.models_at === at && row.proof === proof) return;
+  if (row?.models_json !== json || row.proof !== proof) db.noteNews();
+  db.run(
+    `INSERT INTO login_state (id, created_at, models_json, models_at, identity_json) VALUES (?, ?, ?, ?, json_object('verifiedCatalog', ?))
+     ON CONFLICT (id) DO UPDATE SET models_json = excluded.models_json, models_at = excluded.models_at,
+       identity_json = json_set(login_state.identity_json, '$.verifiedCatalog', json_extract(excluded.identity_json, '$.verifiedCatalog'))`,
+    loginId, at, json, at, proof,
+  );
+}

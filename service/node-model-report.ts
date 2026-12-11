@@ -41,6 +41,7 @@ function modelList(rows: unknown[], executor: string, line: (text: unknown, what
       ...(model.efforts == null ? {} : { efforts: model.efforts.map((effort) => line(effort, '模型的推理强度')) }),
       ...(model.defaultEffort == null ? {} : { defaultEffort: line(model.defaultEffort, '模型的默认推理强度') }),
       ...(model.hidden == null ? {} : { hidden: model.hidden }),
+      ...(typeof model.multimodal === 'boolean' ? { multimodal: model.multimodal } : {}),
     };
   });
 }

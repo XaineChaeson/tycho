@@ -2847,11 +2847,6 @@ export function createSessionHost(options: SessionHostOptions) {
           await reap(live);
           continue;
         }
-        if (ledger.hasReceivedMessage(d.projectId, d.leadId) && toolMount(d).toolset_hash !== d.proc.toolset_hash) {
-          d.acceptingTools = false;
-          await reap(d.proc);
-          continue;
-        }
         const stale = staleContext(d.proc);
         if (stale !== undefined) {
           if (!ledger.hasReceivedMessage(d.projectId, d.leadId)) return;
@@ -2882,6 +2877,11 @@ export function createSessionHost(options: SessionHostOptions) {
         bindingUnavailable(gone, d);
         await reap(live);
         return;
+      }
+      if (ledger.hasReceivedMessage(d.projectId, d.leadId) && toolMount(d).toolset_hash !== d.proc.toolset_hash) {
+        d.acceptingTools = false;
+        await reap(d.proc);
+        continue;
       }
       const rest = restUntil(loginOf(d.proc.launch));
       if (rest > Date.now()) {

@@ -383,7 +383,7 @@ test('list_logins expands the verified model and strength catalog on request, an
   f.ledger.noteModels(B.id, models, new Date().toISOString());
   const listed = await call('list_logins', { include_models: true });
   assert.equal(listed.isError, false, listed.text);
-  assert.deepEqual(JSON.parse(listed.text).find((x: {id: string}) => x.id === B.name).models, models);
+  assert.deepEqual(JSON.parse(listed.text).find((x: {id: string}) => x.id === B.name).models, [{ ...models[0], multimodal: null }]);
   assert.doesNotMatch((await call('list_logins', {})).text, /"models":/);
   for (const route of [[], [{ account: B.name, model: 'unknown' }], [{ account: B.name, model: 'probe', effort: 'unknown' }], [{ account: 'not allowed' }]]) {
     const made = await call('create_task', { title: 'route', goal: 'route', route });
@@ -407,4 +407,21 @@ test('the service refuses a real login outside the grant, and rechecks a revoked
   const run = f.ledger.listRuns(repeated.id)[0]!;
   assert.equal(run.login_id, B.id);
   assert.equal(ADAPTERS.codex!.tierForm!.parse(JSON.parse(run.snapshot_json).tier_value.text)?.model, 'second');
+});
+
+test('each Worker adapter applies a per-run model and effort in its native tier while preserving declared advanced settings', async () => {
+  const { routedLogin } = await import('../service/task-route.ts');
+  for (const [executor, adapter] of Object.entries(ADAPTERS)) {
+    const form = adapter.tierForm!;
+    const base = form.render({ provider: 'local', model: 'original', effort: 'low' }, '');
+    const login = { id: executor, name: executor, executor, tiers: { standard: { kind: 'content' as const, text: base } } };
+    const picked = routedLogin(login, { account: executor, model: 'selected', effort: 'high' }, 'light', ADAPTERS,
+      () => [{ id: 'selected', efforts: ['high'] }]);
+    assert.ok(picked, executor);
+    const effective = form.parse(picked.tiers.standard!.text)!;
+    assert.equal(effective.model, 'selected', executor);
+    assert.equal(effective.effort, 'high', executor);
+    if (form.fields.includes('provider')) assert.equal(effective.provider, 'local');
+    assert.equal(form.parse(login.tiers.standard.text)!.model, 'original');
+  }
 });

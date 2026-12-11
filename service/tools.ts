@@ -792,7 +792,7 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
       name: 'list_logins',
       description:
         '列出本项目可用的登录（托管账号 account 和机器自有登录 machine），含名称 id、执行器、支持档位与顺序、当前并发和额度状态。',
-      inputSchema: object({ include_models: { type: 'boolean', description: '展开本登录的模型及其支持的强度' } }),
+      inputSchema: object({ include_models: { type: 'boolean', description: '展开本登录的模型、推理强度与图片输入能力；null 表示未报告' }, tier: TIER }),
       run: (args, _ctx, here) => {
         const at = Date.now();
         const standings = projectStandings(here.projectId, at);
@@ -816,8 +816,8 @@ export function createTools({ ledger, dataDir, github, runner, readReport, login
             return {
               id: login.name,
               can_route: !login.poolId && isRouterExecutor(login.executor),
-              default_model: ADAPTERS[login.executor]?.tierForm?.parse(resolveTier('standard', login)?.value.text ?? '')?.model || null,
-              ...(args.include_models ? { models: ledger.routeCatalog(login) } : {}),
+              default_model: ADAPTERS[login.executor]?.tierForm?.parse(resolveTier(args.tier ?? 'standard', login)?.value.text ?? '')?.model || null,
+              ...(args.include_models ? { models: ledger.routeCatalog(login, args.tier).map(model => ({ ...model, multimodal: model.multimodal ?? null })) } : {}),
               kind: login.poolId !== undefined ? 'pool' : own ? 'machine' : 'account',
               executor: login.executor,
               ...(login.poolId !== undefined ? { pool_id: login.poolId } : {}),

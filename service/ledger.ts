@@ -176,6 +176,7 @@ import { redactWorkerDiagnosticText } from './router-call-text.ts';
 import { GRANT_IDS, GRANTS, grantsOf, isGrantId, notGrantedText, type GrantId } from '../shared/grants.ts';
 import { internalEvents, type InternalEvent } from '../shared/internal-events.ts';
 import { expectedExpiry } from '../shared/credential.ts';
+import { catalogVerifiedForRoute, storeModelCatalog } from './models.ts';
 import { type CatalogFor, orderedRouteLogins, projectLoginCatalog, taskPreference, withTaskRoute } from './task-route.ts';
 import { parseTaskPrefer, type PlacedBy, type TaskPrefer, type TaskRouteEntry } from '../shared/tasks.ts';
 import { workSummaries } from './work-summary.ts';
@@ -1828,7 +1829,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
   const executors = options.executors ?? ADAPTERS;
   const routeCatalog: CatalogFor = (login, tier = 'standard') => {
     const state = api.loginState(login.id);
-    return projectLoginCatalog(login, executors, state.models_at === null ? [] : state.models, options.localRouteModels?.(login, tier) ?? []);
+    const verified = catalogVerifiedForRoute(db, login, executors, state.models);
+    return projectLoginCatalog(login, executors, state.models_at && verified ? state.models : [], options.localRouteModels?.(login, tier) ?? []);
   };
   const routeLogins = (task: TaskRow, candidates: Login[]): Login[] =>
     orderedRouteLogins(parseTaskPrefer(task.prefer_json)?.route, candidates, task.tier, executors, routeCatalog);
@@ -9893,19 +9895,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
     // What the login's executor reported about the models it may use, and when that was
     // read. Learned state like the usage figures: no change row, and the caller writes it
     // in the transaction that queues whatever it has to tell the owner about the change.
-    noteModels(loginId: string, models: readonly ModelInfo[], at: string): void {
-      write(() => {
-        if (!loginExists(loginId)) return;
-        const held = JSON.stringify(models);
-        const row = db.get<LoginStateRow>('SELECT * FROM login_state WHERE id = ?', loginId);
-        if (row && row.models_json === held && row.models_at === at) return;
-        if (row?.models_json !== held) db.noteNews();
-        db.run(
-          `INSERT INTO login_state (id, created_at, models_json, models_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET models_json = excluded.models_json, models_at = excluded.models_at`,
-          loginId, at, held, at,
-        );
-      });
+    noteModels(loginId: string, models: readonly ModelInfo[], at: string, verified = true): void {
+      write(() => { if (loginExists(loginId)) storeModelCatalog(db, loginId, models, at, verified); });
     },
 
     // An account API answer that names no identity leaves the last known one standing.
@@ -9927,6 +9918,8 @@ export function openLedger(path: string, options: LedgerOptions = {}) {
           if (value === null) delete next[key];
           else next[key] = value;
         }
+        const changed = (['quotaOwner', 'organizationId'] as const).some(k => old[k] && old[k] !== next[k]);
+        if (!changed && typeof old.verifiedCatalog === 'string') next.verifiedCatalog = old.verifiedCatalog;
         const held = JSON.stringify(next);
         if (held === row?.identity_json) return;
         db.noteNews();

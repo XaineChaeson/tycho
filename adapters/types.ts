@@ -205,7 +205,7 @@ export interface MachineQuotaProbeContext {
 type RequiresLogin = (stdout: string, stderr: string) => boolean;
 
 export type MachineQuota =
-  | { kind: 'command'; argv: readonly string[]; requiresLogin?: RequiresLogin; byRoute?(stdout: string, schema?: string): Record<string, ModelInfo[]>; parse(stdout: string): QuotaReading }
+  | { kind: 'command'; argv: readonly string[]; requiresLogin?: RequiresLogin; parse(stdout: string): QuotaReading }
   | { kind: 'talk'; argv: readonly string[]; steps(version: string): readonly QuotaStep[]; parse(answer: string): QuotaReading }
   | { kind: 'probe'; read(ctx: MachineQuotaProbeContext): Promise<QuotaReading> };
 
@@ -300,6 +300,8 @@ export interface ProviderDeclaration {
 }
 
 export interface Adapter {
+  // Public version authority for the CLI installed by this adapter, when available.
+  upstreamNpmPackage?: string;
   // Roughly how many days a token this executor's account holds lasts, where the vendor says
   // so and gives no exact date (docs/design/native-login.md §2, ruling L). Absent: no expiry
   // is expected, and nothing is shown or reminded about. Shared/credential.ts does the adding.

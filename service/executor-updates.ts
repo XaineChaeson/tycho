@@ -5,6 +5,7 @@
 //            immediate post-update executor re-probe ingestion.
 //   Layer 3: Optional scheduled auto-update policy (off by default, per-executor opt-in,
 //            maintenance hour window, concise upgrade notifications).
+import { ADAPTERS } from '../adapters/all.ts';
 import type { NodeExecutorReport, NodeRunSummary, NodeUpdateExecutorResult } from '../shared/node-protocol.ts';
 import {
   EXECUTOR_UPDATE_HISTORY_MAX,
@@ -49,10 +50,10 @@ const npmLatest = (pkg: string): UpstreamSource => ({
   },
 });
 
-const UPSTREAM_SOURCES: Record<string, UpstreamSource> = {
-  codex: npmLatest('@openai/codex'),
-  claude: npmLatest('@anthropic-ai/claude-code'),
-};
+const UPSTREAM_SOURCES: Record<string, UpstreamSource> = Object.fromEntries(
+  Object.entries(ADAPTERS).flatMap(([executor, adapter]) => adapter.upstreamNpmPackage
+    ? [[executor, npmLatest(adapter.upstreamNpmPackage)]] : []),
+);
 
 export interface ExecutorUpdatesOptions {
   ledger: Pick<Ledger, 'executorAutoUpdatePolicy' | 'setExecutorAutoUpdatePolicy' | 'listActiveRuns'>;
@@ -221,6 +222,13 @@ export function createExecutorUpdates({
       return;
     }
 
+    if (job.target_version) {
+      const current = nodes.reportedExecutors(job.machine_id)?.executors.find(item => item.executor === job.executor);
+      if (!current?.installed || current.update_supported !== true || !isVersionBehind(current.version, job.target_version)) {
+        recordJob({ ...job, state: 'succeeded', updated: false, after_version: current?.version ?? null, finished_at: isoNow() });
+        return;
+      }
+    }
     inFlightKeys.add(key);
     const running: ExecutorUpdateJobView = { ...job, state: 'updating', error: null };
     recordJob(running);
@@ -335,13 +343,14 @@ export function createExecutorUpdates({
     const trigger: ExecutorUpdateTrigger = input.trigger ?? 'manual';
     const allMachines = machines.list().filter((m) => m.poolId === undefined && !m.ephemeral && m.leftAt === undefined);
     const selected = input.machineIds === undefined ? null : new Set(input.machineIds);
+    const outdatedOnly = input.outdatedOnly === true || (!selected && trigger === 'manual');
     const reference = cliReference(upstream.get(executor)?.latest, allMachines.map(machine =>
       nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor && item.installed)?.version,
     )).ref;
     const targetIds = allMachines.filter(machine => {
       if (selected && !selected.has(machine.id)) return false;
       const status = nodes.reportedExecutors(machine.id)?.executors.find(item => item.executor === executor);
-      if (input.outdatedOnly) {
+      if (outdatedOnly) {
         return nodes.connected(machine.id) && status?.installed && status.update_supported === true
           && isVersionBehind(status.version, reference);
       }
@@ -365,6 +374,7 @@ export function createExecutorUpdates({
         machine_id: machineId,
         executor,
         trigger,
+        ...(outdatedOnly && reference ? { target_version: reference } : {}),
         state: 'waiting_idle',
         method: null,
         before_version: status?.version ?? null,

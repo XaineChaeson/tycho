@@ -292,7 +292,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
     ulidFallback: '已删除执行器',
     inputSchema: object({
       executor: described('要更新的执行器编号'),
-      machine_ids: { type: 'array', items: STRING, description: '只更新这些常驻机器；空清单不会派发，省略时按在线且已安装的机器' },
+      machine_ids: { type: 'array', items: STRING, description: '只更新这些常驻机器；空清单不会派发，省略时只更新已报告更新能力且版本落后的在线常驻机器' },
       outdated_only: { type: 'boolean', description: '只派发到版本落后且已报告更新能力的在线节点' },
     }, ['executor']),
     targetKey: (p) => `executor_updates_run:${p.executor}`,
@@ -306,7 +306,7 @@ function createExecutorUpdatesRun(): ConfigActionSpec<any> {
       const scope = globalScope(callerProjectId, ctx);
       const where = machineIds
         ? machineIds.map((id) => machinesOf(ctx).get(id)?.host ?? id).join('、') || '无'
-        : '在线且已安装的常驻机器';
+        : '在线、可更新且版本落后的常驻机器';
       return {
         ...scope, params: { executor, ...(machineIds ? { machine_ids: machineIds } : {}), ...(raw.outdated_only === true ? { outdated_only: true } : {}) }, before: {},
         diff: [changeItem('更新范围', null, executor, '未下发', `${executor} · ${where}`)],

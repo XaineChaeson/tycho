@@ -236,7 +236,7 @@ function tierProblem(_provider: Provider, _tier: Tier): string | undefined {
 function models(provider: Provider): ModelInfo[] | undefined {
   const line = lineOf(provider);
   if (line.line !== 'custom') return undefined;
-  return line.models.map(({ id, efforts }) => ({ id, efforts: efforts ?? [] }));
+  return line.models.map(({ id, efforts, image }) => ({ id, efforts: efforts ?? [], ...(image ? { multimodal: true } : {}) }));
 }
 
 // The ids a model listing names: OpenAI's `data` list, which DeepSeek's and Anthropic's own

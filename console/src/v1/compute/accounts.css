@@ -553,3 +553,32 @@
   }
   .fleet-matrix th:first-child { position: sticky; inset-inline-start: 0; background: var(--surface-primary); }
 }
+
+@media (max-width: 40rem) {
+  [data-slot="sheet"]:has([data-account-inspector]) {
+    inline-size: 100%;
+    max-inline-size: 100dvi;
+    animation: none;
+  }
+}
+@media (pointer: coarse) {
+  [data-slot="sheet"]:has([data-account-inspector]) :is(button, select, summary, .compute-position label) {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+  }
+  [data-slot="sheet"]:has([data-account-inspector]) .compute-position span,
+  [data-slot="v1-compute-page"] .compute-position span {
+    display: grid;
+    min-block-size: 40px;
+    place-items: center;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-slot="v1-compute-page"] label:has(input[type="checkbox"]) {
+    min-block-size: 40px;
+    min-inline-size: 40px;
+    cursor: pointer;
+    padding-inline: .25rem;
+  }
+}

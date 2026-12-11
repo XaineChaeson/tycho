@@ -152,6 +152,8 @@ export function parseCodexModels(stdout: string): ModelInfo[] {
       ...(hasEffortArray ? { efforts } : {}),
       ...(typeof fallback === 'string' && fallback !== '' ? { defaultEffort: fallback } : {}),
       ...(model.visibility === 'hide' ? { hidden: true } : {}),
+      ...(Array.isArray(model.input_modalities) && model.input_modalities.every(v => typeof v === 'string')
+        ? { multimodal: model.input_modalities.includes('image') } : {}),
     }];
   });
 }
@@ -439,6 +441,7 @@ const INSTALL_PLACES: readonly InstallPlace[] = [
 ];
 
 export const codexAdapter: Adapter = {
+  upstreamNpmPackage: '@openai/codex',
   canRoute: true,
   // Measured on codex app-server: `turn/steer` accepts mid-turn text pinned to `expectedTurnId`
   // and replies with an explicit JSON-RPC ack/error without issuing a second `turn/completed`.

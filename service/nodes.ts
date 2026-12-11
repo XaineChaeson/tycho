@@ -22,7 +22,7 @@ import { compareVersions, versionOf } from '../shared/version.ts';
 import { GITHUB_FETCH_MIN_VERSION } from '../shared/github-remote.ts';
 import type { NodeCapabilities } from '../shared/node-protocol.ts';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import type { ModelInfo, QuotaWindow, Tier } from '../adapters/types.ts';
+import type { QuotaWindow, Tier } from '../adapters/types.ts';
 import { accountLabelOf, organizationIdOf, planLabelOf, type ExecutorIdentity } from '../shared/logins.ts';
 import type { Ctx, Ledger, MachineRecord } from './ledger.ts';
 import type { MachineSource } from '../runner/snapshot.ts';

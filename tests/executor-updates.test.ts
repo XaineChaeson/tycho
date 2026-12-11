@@ -429,20 +429,22 @@ test('uninstalled gemini and claude resolve to official remote install commands 
 });
 
 test('outdated-only fleet updates select connected, capable, outdated permanent nodes and never widen an empty scope', async (t) => {
-  const f = fixture(t, {}, false);
+  let busy = true;
+  let behind = '1.0.0';
+  const sent: string[] = [];
   const ids = ['behind', 'current', 'offline', 'manual', 'pool', 'unknown'];
   const manager = createExecutorUpdates({
-    ledger: f.ledger,
+    ledger: { listActiveRuns: () => [], executorAutoUpdatePolicy: () => normalizeExecutorAutoUpdatePolicy(null), setExecutorAutoUpdatePolicy: policy => policy },
     machines: { list: () => ids.map(id => ({ id, ...(id === 'pool' ? { poolId: 'elastic' } : {}) }) as never) },
     nodes: {
       connected: id => id !== 'offline',
       reportedExecutors: id => ({
         at: new Date().toISOString(),
-        executors: [{ executor: 'codex', version: id === 'current' ? '2.0.0' : '1.0.0',
+        executors: [{ executor: 'codex', version: id === 'current' ? '2.0.0' : behind,
           installed: true, logged_in: null, ...(id === 'unknown' ? {} : { update_supported: id !== 'manual' }) }],
       }),
-      reportedRuns: () => [{ task_id: 'task', run_id: 'run', alive: true }],
-      send: async () => { throw new Error('busy nodes must wait'); },
+      reportedRuns: () => busy ? [{ task_id: 'task', run_id: 'run', alive: true }] : [],
+      send: async id => { sent.push(id); },
       noteExecutors: (_id, raw) => raw as NodeExecutorReport,
     },
   });
@@ -450,4 +452,10 @@ test('outdated-only fleet updates select connected, capable, outdated permanent 
   assert.deepEqual(manager.triggerUpdate({executor: 'codex', machineIds: [], outdatedOnly: true}), []);
   const jobs = manager.triggerUpdate({executor: 'codex', machineIds: ids, outdatedOnly: true});
   assert.deepEqual(jobs.map(job => job.machine_id), ['behind']);
+  behind = '2.0.0';
+  busy = false;
+  await manager.pumpWaitingJobs();
+  assert.deepEqual(sent, []);
+  assert.equal(manager.status().active_by_key['behind/codex']?.updated, false);
+  assert.equal(manager.status().active_by_key['behind/codex']?.state, 'succeeded');
 });

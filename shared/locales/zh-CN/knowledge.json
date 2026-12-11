@@ -52,7 +52,7 @@
   "know.wiki.configurePatrol": "设置巡检周期",
   "know.wiki.configureConsolidation": "设置自动整理",
   "know.wiki.consolidationDisabled": "自动整理写入已关闭",
-  "know.wiki.consolidationOff": "知识沉淀：已关闭",
+  "know.wiki.consolidationOff": "已暂停定时整理 · 重建与归档时仍可写入",
   "know.wiki.consolidationLimit": "每批最多 {count} 条",
   "know.wiki.consolidationLast": "上次沉淀：{time}",
   "know.wiki.consolidationNever": "尚无运行记录",

@@ -194,3 +194,26 @@ test('pool and sidebar count the same two intervention rows across a mixed fleet
   assert.deepEqual([page.pools[0].outdated_nodes, overview.counts.pool_outdated_nodes], [2, 2]);
   assert.deepEqual([page.pools[0].unreported_nodes, overview.counts.pool_unreported_nodes], [1, 1]);
 });
+
+test('a managed gateway shares its logical account and usage with the same physical identity while another key stays separate', async t => {
+  const { f, accounts, get } = await consoleApp(t);
+  const provider = { line: 'custom', baseURL: 'https://gateway.test/team/v1', api: 'openai-completions', models: [{ id: 'custom' }] };
+  const put = (name: string, credential: string) => accounts.put({ name, executor: 'dsh', provider, credential }, USER).account;
+  const first = put('Gateway one', 'fake-gateway-one');
+  const second = put('Gateway two', 'fake-gateway-two');
+  holdMachine(f.ledger, testMachine('worker-a'));
+  f.ledger.putMachineLogin({ machine: 'worker-a', executor: 'dsh', tiers: {} }, USER);
+  const machine = f.ledger.getMachineLogin('worker-a', 'dsh')!;
+  const { gatewayIdentityKey } = await import('../adapters/gateway-identity.ts');
+  const owner = gatewayIdentityKey('dsh', 'https://GATEWAY.test/team/v1/', 'fake-gateway-one')!;
+  assert.equal(f.ledger.loginState(first.id).identity.quotaOwner, owner);
+  f.ledger.noteMachineIdentity(machine.id, { quotaOwner: owner, routeLabel: 'local-alias' });
+  f.ledger.noteQuota(machine.id, [{ window: 'five_hour', used: 0.25, resetsAt: null }], new Date().toISOString());
+  const result = await json(await get('/api/accounts'));
+  const logical = result.logical_accounts.find((x: {key: string}) => x.key === first.id);
+  assert.deepEqual(new Set(logical.member_login_ids), new Set([first.id, machine.id]));
+  assert.equal(logical.can_route, false);
+  assert.equal(logical.usage.find((u: {window: string}) => u.window === 'five_hour').used, 0.25);
+  assert.deepEqual(result.logical_accounts.find((x: {key: string}) => x.key === second.id).member_login_ids, [second.id]);
+  assert.ok(!JSON.stringify(result).includes('fake-gateway-one'));
+});

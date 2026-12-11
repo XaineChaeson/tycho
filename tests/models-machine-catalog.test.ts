@@ -71,3 +71,26 @@ test('readModels and createModels sync centralized codex account from machine-re
   assert.equal(stored.models_at, AT2);
   assert.deepEqual(stored.models.map((m) => m.id), ['gpt-5.6-sol', 'gpt-6.2-sol', 'gpt-6.2-astra']);
 });
+
+test('a fleet catalog is display-only for a managed command login until the source proves the same identity', async t => {
+  const { accountMachineCatalog } = await import('../service/task-route.ts');
+  const { testMachine } = await import('./helpers.ts');
+  const machines = ['elsewhere', 'mine'].map(id => testMachine(id));
+  const read = (id: string) => ({ at: AT2, executors: [{ executor: 'codex', installed: true, version: '1.0.0', logged_in: true,
+    identity: { quotaOwner: id }, models: { list: [{ id: id + '-model' }] } }] });
+  const fallback = accountMachineCatalog('codex', {}, machines, read, () => true)!;
+  assert.equal(fallback.verified, false);
+  const mine = accountMachineCatalog('codex', { quotaOwner: 'mine' }, machines, read, () => true)!;
+  assert.equal(mine.verified, true);
+  assert.deepEqual(mine.models, [{ id: 'mine-model' }]);
+  const f = fixture(t, {}, false);
+  const account: Account = { id: 'codex', name: 'codex', executor: 'codex', tiers: { standard: { kind: 'content', text: '' } } };
+  f.ledger.putAccount(account, USER, 'ref');
+  f.ledger.noteModels(account.id, fallback.models, AT1, false);
+  assert.deepEqual(f.ledger.loginState(account.id).models, fallback.models);
+  assert.deepEqual(f.ledger.routeCatalog(account), []);
+  f.ledger.noteModels(account.id, mine.models, AT2, true);
+  assert.deepEqual(f.ledger.routeCatalog(account), mine.models);
+  f.force("UPDATE login_state SET identity_json = '{}' WHERE id = ?", account.id);
+  assert.deepEqual(f.ledger.routeCatalog(account), [], 'legacy catalogs have no account proof');
+});

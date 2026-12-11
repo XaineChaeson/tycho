@@ -52,7 +52,7 @@
   "know.wiki.configurePatrol": "Configure patrol",
   "know.wiki.configureConsolidation": "Configure consolidation",
   "know.wiki.consolidationDisabled": "Automatic Wiki writes are off",
-  "know.wiki.consolidationOff": "Consolidation: off",
+  "know.wiki.consolidationOff": "Scheduled scan off · consolidation on rebuild and archive",
   "know.wiki.consolidationLimit": "Up to {count} items per batch",
   "know.wiki.consolidationLast": "Last consolidation: {time}",
   "know.wiki.consolidationNever": "No runs yet",

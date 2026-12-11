@@ -574,7 +574,7 @@ test('主机发来的 probe：只问这台机器自己声明的那几条命令�
   assert.deepEqual(asked, [['stub-cli', '--version'], ['stub-cli', 'login', 'status']], '命令里带的东西一个也没用上');
   assert.deepEqual(answer, {
     at: '2026-11-06T10:00:00.000Z',
-    executors: [{ executor: 'stub', installed: true, version: 'stub-cli 1.0', logged_in: false }],
+    executors: [{ executor: 'stub', installed: true, version: 'stub-cli 1.0', logged_in: false, update_supported: false }],
   });
 
   // One look at a time: a second probe landing while the first is running is the same answer,

@@ -2414,7 +2414,7 @@ export function createHttp(options: HttpOptions) {
     logical_accounts: logicalAccounts,
     login_aliases: loginAliases,
     login_telemetry: loginTelemetry,
-    login_groups: loginGroups,
+    login_groups: loginGroups.filter(group => group.length > 1),
     // Each tier's dispatch order as it stands now (roles-and-tiers.md): the logins the
     // owner listed for it first, then the rest. The accounts page's 派发顺序 section moves
     // names in this list and saves the result.
