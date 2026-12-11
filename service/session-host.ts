@@ -370,6 +370,7 @@ interface Proc {
   driver: Driver;
   mountedTools?: ToolDefinition[];
   mountedNames: string[];
+  expectedTurnNames?: string[];
   toolset_hash: string;
   child: ChildProcessWithoutNullStreams;
   context: ContextRow;
@@ -1136,11 +1137,7 @@ export function createSessionHost(options: SessionHostOptions) {
     if (typeof event.executor_version === 'string' && event.executor_version.trim() !== '') {
       current.executorVersion = event.executor_version.trim();
     }
-    const batch = d.turn ? turnBatchPolicyOf(d.turn) : undefined;
-    const discovered = current.mountedTools && options.toolDefinitions
-      ? options.toolDefinitions(d.projectId, d.leadId, { mountedTools: current.mountedTools, ...batch }).map(tool => tool.name)
-      : current.mountedNames;
-    const expectedTools = discovered.map(name => `mcp__${MCP_SERVER}__${name}`);
+    const expectedTools = (current.expectedTurnNames ?? current.mountedNames).map(name => `mcp__${MCP_SERVER}__${name}`);
     if (!hasTychoTools(event.tools, expectedTools)) {
       bindingUnavailable(formatRouterToolsMismatch(event.tools, expectedTools), d, `actual=${JSON.stringify(event.tools)}`);
       // Now, not after the turn unwinds: this one is already on its way to the model.
@@ -1954,10 +1951,13 @@ export function createSessionHost(options: SessionHostOptions) {
     if (!proc) return { kind: 'exit' };
     const id = ulid();
     const hide = hider([proc.secret, proc.token], REDACTED);
+    // Capture the same catalog the audit records before sending. A late CLI init can outlive the ledger.
+    const turnTools = proc.mountedTools && options.toolDefinitions?.(d.projectId, d.leadId, { ...turnBatchPolicyOf(turn), mountedTools: proc.mountedTools });
+    proc.expectedTurnNames = turnTools?.map(tool => tool.name);
     quietly('记录负责人输入', () => ledger.startRouterExchange({
       id, messageId: turn.message.id, contextId: proc.context.id, phase,
       input: routerTurnText(exchangeAuditText(input), hide), template: basePromptForScope(d.leadId),
-      tools: proc.mountedTools === undefined ? undefined : JSON.parse(JSON.stringify(options.toolDefinitions?.(d.projectId, d.leadId, { ...turnBatchPolicyOf(turn), mountedTools: proc.mountedTools })),
+      tools: turnTools === undefined ? undefined : JSON.parse(JSON.stringify(turnTools),
         (_key, value: unknown) => typeof value === 'string' ? hide(value) : value),
     }));
     const result = await exchange(d, input, handlers);
