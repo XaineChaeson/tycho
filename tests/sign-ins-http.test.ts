@@ -145,8 +145,10 @@ test('poll 两头都带着登录：上报推进状态、回答列出主机还记
   };
   const executors = { at: '2026-11-11T00:00:00.000Z', executors: [{ executor: 'codex', installed: true, version: 'codex-cli 0.162.0', logged_in: false }] };
   // The machine is here and has said codex is installed.
+  const observed = Promise.withResolvers<void>();
+  hub.onExecutors(() => observed.resolve());
   const first = poll({ executors });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await Promise.race([observed.promise, first.then(() => assert.fail('首轮 poll 未报告执行器'))]);
   const started = signIns.start(machine.id, 'codex');
   const handed = await first;
   assert.equal(handed.body.command?.kind, 'sign_in');
