@@ -30,7 +30,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
       await page.setViewportSize({width,height});
       await page.goto(settings);
-      await expect(field.locator('option:checked')).toContainText('kr/gemini');
+      await expect(field.locator('option:checked')).toContainText('host-a/gemini');
       await field.focus();
       await expect(field.locator('option').filter({hasText:'跟随订阅'})).toHaveCount(1);
       await shot('settings-' + width);
@@ -39,7 +39,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await expect(members).toBeVisible();
       await shot('accounts-' + width);
       await members.click();
-      await page.getByText('xaineubuntu',{exact:true}).last().scrollIntoViewIfNeeded();
+      await page.getByText('workstation-b',{exact:true}).last().scrollIntoViewIfNeeded();
       await shot('members-' + width);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     }
@@ -51,10 +51,11 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
     await expect(page.locator('[data-slot="agent-settings-save-bar"]')).toHaveCount(0);
     await page.reload();
     await expect(field).toHaveValue(ref!);
-    await expect(page.locator('[data-slot="v1-agent-effective-runtime"]')).toContainText('xaineubuntu/gemini');
+    await expect(page.locator('[data-slot="v1-agent-effective-runtime"]')).toContainText('workstation-b/gemini');
     await shot('saved-runtime');
     for (const [width,height] of [[1440,900],[1920,1080],[390,844]]) {
       await page.setViewportSize({width,height});
+      await field.scrollIntoViewIfNeeded();
       await field.focus();
       await shot('selected-' + width);
     }
@@ -63,7 +64,7 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       const input = page.locator('[data-slot="v1-chat-composer"] textarea');
       await input.fill('请核对本次登录 ' + state);
       await input.press('Enter');
-      await expect(page.getByText('xaineubuntu · gemini · fixture-model · high · ' + state,{exact:true}).first()).toBeVisible();
+      await expect(page.getByText('workstation-b · gemini · fixture-model · high · ' + state,{exact:true}).first()).toBeVisible();
       await page.reload();
     }
   } finally { child.stdin.end(); await closed; }

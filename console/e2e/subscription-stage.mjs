@@ -8,7 +8,7 @@ import { startService } from '../../service/main.ts';
 const dataDir = mkdtempSync(join(tmpdir(), 'tycho-subscription-'));
 const owner = { actor:'console' };
 const identity = { quotaOwner:'v1:' + 'b'.repeat(64), accountLabel:'reader@example.test' };
-const machine = 'xaineubuntu';
+const machine = 'workstation-b';
 const model = 'fixture-model';
 const tier = {kind:'content', text:JSON.stringify({model, effort:'high'})};
 const facts = id => ({name:id, hostname:id, platform:'linux', node_id:'fixture-' + id});
@@ -18,13 +18,13 @@ async function run() {
   try {
     db.transaction(() => {
       project = db.createProject({name:'订阅换机验收', loginMode:'all'}, owner);
-      for (const id of ['kr', machine, 'east', 'west', 'desk', 'north', 'south']) {
-        db.joinMachine({id, host:id, nodeId:facts(id).node_id, local:id === 'kr', tokenHash:'fixture-' + id,
+      for (const id of ['host-a', machine, 'east', 'west', 'desk', 'north', 'south']) {
+        db.joinMachine({id, host:id, nodeId:facts(id).node_id, local:id === 'host-a', tokenHash:'fixture-' + id,
           platform:'linux', ephemeral:false, source:null}, owner);
         db.putMachineLogin({machine:id, executor:'gemini', tiers:{standard:tier}}, owner);
         db.noteMachineIdentity(db.getMachineLogin(id,'gemini').id, identity);
       }
-      db.setProjectRouter(project, db.getMachineLogin('kr','gemini').id, 'standard', owner);
+      db.setProjectRouter(project, db.getMachineLogin('host-a','gemini').id, 'standard', owner);
       db.setProjectPlacement(project, {placement_mode:'machine', placement_machines:[machine]}, owner);
       db.setWhitelist({console:['console']}, owner);
       db.putAccount({id:'worker',name:'托管 dsh',executor:'dsh',tiers:{}}, owner, 'fixture-ref');

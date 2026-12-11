@@ -12,9 +12,9 @@ test('seven endpoints, one subscription choice, one authorized login on the chos
   const f = fixture(t, {}, false);
   const { ledger, projectId } = f;
   const identity = { quotaOwner: 'fixture-subscription', accountLabel: 'reader@e***.test' };
-  const names = ['kr', 'xaineubuntu', 'east', 'west', 'north', 'south', 'desk'];
+  const names = ['host-a', 'workstation-b', 'east', 'west', 'north', 'south', 'desk'];
   const ids = names.map(id => {
-    ledger.joinMachine({ id, nodeId: id, host: id, platform: 'linux', local: id === 'kr',
+    ledger.joinMachine({ id, nodeId: id, host: id, platform: 'linux', local: id === 'host-a',
       tokenHash: 'fixture-' + id, ephemeral: false, source: null }, USER);
     ledger.putMachineLogin({ machine: id, executor: 'gemini', tiers: { standard: {kind:'content', text:'{"model":"fixture-model"}'} } }, USER);
     const login = ledger.getMachineLogin(id, 'gemini')!;
@@ -27,7 +27,7 @@ test('seven endpoints, one subscription choice, one authorized login on the chos
   const nodes = { connected: () => true, supportsLeadTurns: () => true, reportedExecutors: () => report };
   const ref = projectRouterCandidates(ledger, store, projectId).find(row => row.id.startsWith('subscription:'))?.id;
   assert.ok(ref, 'a verified subscription can be selected independently of its endpoints');
-  const place = { placement_mode: 'machine' as const, placement_machines: ['xaineubuntu'] };
+  const place = { placement_mode: 'machine' as const, placement_machines: ['workstation-b'] };
   ledger.setProjectPlacement(projectId, place, USER);
   validateProjectRouter(ledger, store, projectId, ref);
   ledger.setProjectRouter(projectId, ref, 'standard', USER);
@@ -43,7 +43,7 @@ test('seven endpoints, one subscription choice, one authorized login on the chos
   }
   const choice = {account:ref, tier:'standard', source:'project'} as const;
   const next = () => read(projectId, null, choice);
-  ledger.setProjectPlacement(projectId, { placement_mode:'machine', placement_machines:['east', 'xaineubuntu'] }, USER);
+  ledger.setProjectPlacement(projectId, { placement_mode:'machine', placement_machines:['east', 'workstation-b'] }, USER);
   ledger.setProjectLogins(projectId, [ids[0]!, ids[1]!], USER);
   assert.equal(next().account_id, ids[1]);
   report.executors[0]!.identity = {...identity, quotaOwner:'different-live-owner'};
