@@ -26,6 +26,7 @@ const dbPath = join(dataDir, 'ledger.db');
 try {
   const ledger = openLedger(dbPath);
   let primaryAgentId = '';
+  let queueProject;
   let singleApprovalId = '';
   let multiApprovalId = '';
   let terminalOwnerApprovalId = '';
@@ -84,6 +85,19 @@ try {
     }, actor);
 
     if (process.env.TYCHO_ROUTER_TARGET_STAGE === '1') {
+      const login = { id: 'managed-dsh', name: 'dsh 账号', executor: 'dsh', tiers: { standard: { kind: 'content', text: '' } } };
+      ledger.putAccount(login, actor, 'fixture-credential-ref');
+      queueProject = ledger.createProject({ name: 'Mac 调度验收', logins: [login.id] }, actor);
+      for (const [title, reason] of [
+        ['普通排队任务', null],
+        ['[v1.4.2 实测验活] 用全网托管 dsh 账号在 Mac（XaineMBPM5.local）', '机器 XaineMBPM5.local 未检测到 dsh'],
+      ]) {
+        const task = ledger.createTask({ projectId: queueProject, title, goal: title, loginId: login.id }, actor);
+        ledger.queueTask(task.id, actor);
+        if (reason) ledger.noteQueuedReason(ledger.getTask(task.id), reason);
+      }
+      // Keep the two recorded queue decisions stable while the browser reads the real listing and detail.
+      ledger.setProjectPaused(queueProject, true, actor);
       const id = 'build-linux-01.lan';
       ledger.noteJobWatermark('wiki.patrol_last_attempt_at', new Date(Date.now() - 3600000).toISOString());
       ledger.noteJobWatermark('consolidation.last_nightly_at', new Date(Date.now() - 8 * 3600000).toISOString());
@@ -353,6 +367,7 @@ try {
       url: 'http://127.0.0.1:' + host.port,
       login: '/login#' + host.auth.createLink().credential,
       agentId: primaryAgentId,
+      queueProject,
       singleApprovalId,
       multiApprovalId,
       terminalOwnerApprovalId,

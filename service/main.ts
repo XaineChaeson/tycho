@@ -1466,7 +1466,7 @@ export async function startService(options: ServiceOptions) {
         const machine = machines.get(machineId);
         return machine !== undefined && connect(machine).connected();
       },
-      refusedProtocol: (machineId) => nodes.refusesProtocol(machineId),
+      protocolRefusal: (machineId) => nodes.protocolRefusal(machineId),
       lostGraceMs,
       frontLead: () => settings.get('dispatch.frontLead'),
       usageWarnAt: () => settings.get('quota.warnPercent') / 100,

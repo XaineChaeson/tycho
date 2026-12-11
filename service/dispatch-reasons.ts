@@ -1,6 +1,6 @@
 import type { Login, Machine } from '../runner/snapshot.ts';
 import { otherOutText } from '../shared/review.ts';
-import type { ReportedStatus } from '../shared/node-protocol.ts';
+import { NODE_PROTOCOL, type ReportedStatus } from '../shared/node-protocol.ts';
 import { blockedBy, outReason, type Candidate } from './pick.ts';
 
 type Standing = Candidate & { login: Login };
@@ -36,4 +36,13 @@ export function queuedReason(rows: Standing[], at: number, machines: (login: Log
     }).join('、');
   });
   return [...new Set(reasons)].join('；');
+}
+
+// An unrelated old client cannot explain a queued task when another offered node may take it.
+export function upgradeWait(machines: Machine[], refusal?: (id: string) => { version: number | null } | null): string[] {
+  const ids = [...new Set(machines.map(machine => machine.id))];
+  return ids.every(id => {
+    const version = refusal?.(id)?.version;
+    return typeof version === 'number' && version > 0 && version < NODE_PROTOCOL;
+  }) ? ids : [];
 }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-test('router placement, global Wiki schedule and offline account status', async ({ page }) => {
+test('queued task cards, router placement, global Wiki schedule and offline account status', async ({ page }) => {
   const host = spawn(process.execPath, ['console/e2e/wave2e-stage.mjs'], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, TYCHO_ROUTER_TARGET_STAGE: '1' },
@@ -20,7 +20,7 @@ test('router placement, global Wiki schedule and offline account status', async 
     });
   };
   try {
-    let stage: { url: string; login: string; agentId: string } | undefined;
+    let stage: { url: string; login: string; agentId: string; queueProject: string } | undefined;
     for await (const line of createInterface({ input: host.stdout })) {
       if (line.startsWith('{')) { stage = JSON.parse(line); break; }
     }
@@ -29,6 +29,21 @@ test('router placement, global Wiki schedule and offline account status', async 
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
     await page.goto(stage.url + stage.login);
     await page.getByRole('button', { name: '进入', exact: true }).click();
+    await page.goto(stage.url + '/#/agents/' + stage.queueProject + '/chat');
+    const rail = page.locator('[data-slot="v1-chat-companion"]');
+    const blocked = rail.getByRole('button', { name: /用全网托管 dsh/ });
+    const ordinary = rail.getByRole('button', { name: /普通排队任务/ });
+    const reason = '机器 XaineMBPM5.local 未检测到 dsh';
+    await expect(blocked).toContainText(reason);
+    await expect(blocked).not.toContainText(/等派发|升级/);
+    await expect(ordinary).toContainText('排队 · 等派发');
+    await expect(ordinary).not.toContainText(/未检测到|升级/);
+    await shot('queued-task-chat-1440');
+    if (process.env.TYCHO_ROUTER_TARGET_SHOTS) await blocked.screenshot({
+      path: join(process.env.TYCHO_ROUTER_TARGET_SHOTS, 'queued-task-card.png'), animations: 'disabled',
+    });
+    await blocked.click();
+    await expect(page.locator('[data-branch-kind="queued_blocked"]')).toContainText(reason);
     await page.goto(stage.url + '/#/agents/' + stage.agentId + '/settings?section=runtime');
     const runtime = page.locator('[data-slot="v1-agent-effective-runtime"]');
     await expect(runtime).toContainText('托管机器工作目录');

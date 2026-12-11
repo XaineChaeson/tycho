@@ -24,7 +24,7 @@ import type { RunRow, TaskRow } from '../service/ledger.ts';
 import { roundTurn } from '../runner/snapshot.ts';
 import type { Snapshot } from '../runner/snapshot.ts';
 import { waitLine } from '../shared/labels.ts';
-import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER } from '../shared/node-protocol.ts';
+import { ARTIFACTS_PLACEHOLDER, MATERIALS_PLACEHOLDER, NODE_PROTOCOL } from '../shared/node-protocol.ts';
 import { bindingKey, snapshotSourceOf, type Source } from '../shared/sources.ts';
 import { claudeTier, DISPATCH_TUNED, fixture, memoryLogins, memoryMachines, testMachine, tuned, USER } from './helpers.ts';
 
@@ -230,7 +230,8 @@ test('a Task whose folder source machine is gone stops and says so, and one mere
 });
 
 test('a machine whose client speaks another protocol takes no work, and the Task says it waits for the upgrade', async (t) => {
-  const { f, dispatcher, launched, queued, sources } = setup(t, ['h1'], { refusedProtocol: (id) => id === 'h1' }, () => undefined);
+  let version: number | null = NODE_PROTOCOL - 1;
+  const { f, dispatcher, launched, queued, sources } = setup(t, ['h1'], { protocolRefusal: () => ({ version }) }, () => undefined);
   const source = repoSource();
   sources([source]);
   const task = queued(source);
@@ -239,6 +240,18 @@ test('a machine whose client speaks another protocol takes no work, and the Task
   const wait = dispatcher.waitOf(f.task(task.id))!;
   assert.deepEqual(wait.outdated, ['h1']);
   assert.match(waitLine(wait)!, /升级到与主机同一版/);
+  for (version of [null, 0, NODE_PROTOCOL + 1]) {
+    assert.equal(dispatcher.waitOf(f.task(task.id))?.outdated, undefined);
+  }
+});
+
+test('a queued task with a compatible alternative does not recommend upgrading a different node', t => {
+  const { f, dispatcher, queued, sources } = setup(t, ['h1', 'h2'], {
+    protocolRefusal: id => id === 'h1' ? { version: NODE_PROTOCOL - 1 } : null,
+  });
+  const source = repoSource();
+  sources([source]);
+  assert.equal(dispatcher.waitOf(f.task(queued(source).id))?.outdated, undefined);
 });
 
 test('a repository source round whose first machine is gone falls back to another eligible machine', async (t) => {
