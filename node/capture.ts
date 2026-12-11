@@ -213,7 +213,7 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
   },
   async drain() {
    await Promise.allSettled(releasing.values());
-   await Promise.all([survey, policyWrite]);
+   await Promise.allSettled([survey, policyWrite]);
   },
   takePolicy(given: unknown): Promise<void> {
    const next = normalizeOutputPolicy(given);
@@ -223,16 +223,16 @@ export function captureController(dataDir: string, nodeId: string, procs: HostPr
     revision += 1;
     changed();
    }
-   const write = policyWrite.then(async () => {
+   const persist = async () => {
     if (encoded !== JSON.stringify(policy) || encoded === savedPolicy) return;
     await mkdir(machine, { recursive: true });
     const tmp = policyFile + '.' + process.pid + '.tmp';
     await writeFile(tmp, encoded);
     await rename(tmp, policyFile);
     savedPolicy = encoded;
-   });
-   policyWrite = write.catch(() => {});
-   return write;
+   };
+   policyWrite = policyWrite.then(persist, persist);
+   return policyWrite;
   },
   async duringLegacyStart(runDir: string, start: () => Promise<NodeStartResult>): Promise<NodeStartResult> {
    const { relative } = boxOf(dataDir, runDir, machine);

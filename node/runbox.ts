@@ -16,7 +16,7 @@
 // sit beside the round's shared material, and a machine never reads another's. The gate and
 // the round markers stay shared, which is what keeps them from being started twice.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { opendir } from 'node:fs/promises';
+import { opendir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { NodeState, NotStartedPhase } from '../shared/node-protocol.ts';
 import { machineId } from '../service/lock.ts';
@@ -662,7 +662,7 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
   }
 
   if (cacheOnly) {
-    for (const cache of taskCachePaths(home)) rmSync(cache, { recursive: true, force: true });
+    for (const cache of taskCachePaths(home)) await rm(cache, { recursive: true, force: true });
     return;
   }
   // Phase 2: remove verified managed worktrees through `acquireWorkspace` + `releaseWorkspace(remove)`
@@ -695,7 +695,7 @@ export async function dropTaskCode(dataDir: string, relative: string, procs: Hos
     }
   }
 
-  if (hasHome) rmSync(home, { recursive: true, force: true });
+  if (hasHome) await rm(home, { recursive: true, force: true });
   for (const name of safeReaddir(taskDir)) {
     if (name === 'runs' || name === 'rounds' || name === 'codex-home') continue;
     const at = join(taskDir, name);

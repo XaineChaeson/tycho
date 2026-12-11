@@ -299,6 +299,14 @@ test('SSH 的真实脚本列出嵌套产物，取回时重新拒绝目录链接'
   symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(backend.artifacts(box), /链接/);
   await assert.rejects(read(), /链接/);
+  // A bridge owns the checkout, but cannot verify a native Codex home in shared storage.
+  const nativeHome = join(box.taskDir, 'codex-home');
+  mkdirSync(nativeHome);
+  mkdirSync(join(box.taskDir, 'repo'));
+  writeFileSync(join(nativeHome, 'state.sqlite'), 'native session');
+  await backend.dropTaskCode('tasks/t1');
+  assert.equal(existsSync(join(box.taskDir, 'repo')), false);
+  assert.equal(readFileSync(join(nativeHome, 'state.sqlite'), 'utf8'), 'native session');
 });
 
 test('createSshBridgeBackend runs deterministic SSH scripts for probe, prepare, start, state, artifacts, output, stop, and cleanup', async () => {
