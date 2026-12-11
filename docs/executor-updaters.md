@@ -12,8 +12,10 @@ When a machine receives an `update_executor` command, the node client:
    - **`codex`**: `brew upgrade codex`, `pnpm add -g @openai/codex@latest`, `bun add -g @openai/codex@latest`, or `npm install -g @openai/codex@latest`
    - **`claude`**: `brew`, `pnpm`, `bun`, `npm` (`@anthropic-ai/claude-code@latest`), or built-in `claude update` for standalone binaries
    - **`gemini`**: `npm`/`pnpm`/`bun` (`@google/gemini-cli@latest`), `brew`, or `agy update`
-   - **`dsh`**: `npm` global if installed via npm; desktop/internal bundles should configure `~/.tycho/executor-updaters.json`
+   - **`dsh`**: updates a verified npm global installation in its existing prefix from npmjs.org using `@deepseek-ai/dsh@latest`. This includes a release candidate when the publisher assigns it to `latest`. Use a local override to opt into a preview tag or manage another distribution. Update the bundled CLI from DeepSeek Harness Desktop.
 4. Re-probes executors immediately after upgrading so the Host receives the new CLI version and updated model catalog within seconds.
+
+For a built-in dsh update, the node checks that the selected CLI still belongs to the original npm prefix and that `dsh --version` agrees with the installed package. If the prefix is unwritable, update the existing installation with its owner account.
 
 ## Zero-Cache-Leakage Hygiene
 

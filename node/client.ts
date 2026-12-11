@@ -1101,16 +1101,17 @@ export function createClient(options: ClientOptions) {
         }
         updatingExecutors.add(executor);
         try {
-          const read = await refreshLookup();
           const outcome = await runExecutorUpdate({
             executor,
             installedPath: beforeStatus?.path,
             ...(typeof command.timeout_ms === 'number' && Number.isFinite(command.timeout_ms) ? { timeoutMs: command.timeout_ms } : {}),
-            env: read.env,
+            env: (await refreshLookup()).env,
             exclude: roundDirs(dataDir),
             signal: leaving.signal,
             ...(options.executors?.run === undefined ? {} : { run: options.executors.run }),
           });
+          // A probe started while npm was running may still carry the previous version.
+          if (outcome.verifiedNpmPrefix !== undefined) await looking;
           return await verifyExecutorUpdate(executor, beforeStatus, outcome, look);
         } finally {
           updatingExecutors.delete(executor);
