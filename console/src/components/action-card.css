@@ -573,3 +573,14 @@
     min-block-size: 2.5rem;
   }
 }
+
+.secure-card-form button[type="submit"] {
+  justify-self: start;
+  min-height: 40px;
+  padding: .4rem .85rem;
+  border-radius: var(--radius-v1-sm);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  cursor: pointer;
+}
+.secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }

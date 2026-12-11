@@ -554,3 +554,29 @@
     }
   }
 }
+
+/* Native minimum font settings can enlarge glyphs independently of fixed utility line heights. */
+[data-slot="v1-settings-runtime"] :is(dt, dd, p, label, span, h3),
+[data-slot="placement-fields"] :is(legend, select, p, span, label),
+:is(.action-card, .action-inspector) :is(p, label, button, span, strong, code, h3),
+[data-pool-id] :is(span, p, button) {
+  line-height: normal;
+}
+[data-slot="v1-agent-effective-runtime"] dt > span { height: auto; white-space: normal; }
+
+@media (pointer: coarse), (max-width: 640px) {
+  :is([data-slot="secure-action-card"], [data-slot="config-proposal-card"], [data-pool-id]) :is(button, summary),
+  [data-slot="v1-compute-pools"] button,
+  [data-slot="placement-fields"] :is(select, label:has(input)) {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+@media (max-width: 640px) {
+  [data-slot="v1-main"]:has([data-slot="v1-chat-page"], [data-slot="v1-settings-runtime"], [data-slot="v1-compute-pools"])
+    :is(button, summary, select, a.inline-flex, a.truncate) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}

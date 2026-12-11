@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { archivedProjectIds } from '@/lib/projects';
-import { approvalsQuery, configProposalsQuery, nodeJoinsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
+import { actionCardsQuery, approvalsQuery, configProposalsQuery, nodeJoinsQuery, overviewQuery, PAGE, projectsQuery, tasksQuery } from '@/lib/queries';
 import type { InboxIncident, Message, OutboxFailure } from '@/lib/types';
 import { projectInbox } from './inbox-projection';
 import type { InboxSelection } from './inbox-model';
@@ -27,6 +27,7 @@ export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarA
   const listing = useQuery(tasksQuery);
   const projects = useQuery({ ...projectsQuery, enabled: page });
   const joins = useQuery(nodeJoinsQuery);
+  const actions = useQuery(actionCardsQuery());
   const proposals = useQuery(configProposalsQuery);
   const messages = useQuery({ ...unassignedQuery, enabled: page, retry: false });
   const history = useInfiniteQuery({
@@ -68,6 +69,7 @@ export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarA
       approvals: [...decisions.values()],
       tasks: [...(ov?.held ?? []), ...(listing.data?.tasks ?? []), ...(listing.data?.children ?? [])],
       joins: joins.data ?? [],
+      actionCards: actions.data?.cards ?? [],
       proposals: proposals.data?.proposals ?? [],
       devices: ov?.pending_devices ?? [],
       incidents: [...activeIncidents.values()],
@@ -75,7 +77,7 @@ export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarA
       failures: ov?.outbox?.failures ?? ov?.state?.outbox?.failures ?? [],
       resolved: historyOutbox,
     };
-  }, [cards.data, overview.data, listing.data, projects.data, joins.data, proposals.data, historyIncidents, historyOutbox, sidebarArchived]);
+  }, [cards.data, overview.data, listing.data, projects.data, joins.data, proposals.data, actions.data, historyIncidents, historyOutbox, sidebarArchived]);
 
   const lanes = useMemo(() => projectInbox(sources, marks, Date.now()), [sources, marks, tick]);
   useEffect(() => {
@@ -86,7 +88,7 @@ export function useInbox({ sidebarArchived, includeHistory = false }: { sidebarA
 
   const unassigned = useMemo<InboxSelection[]>(() =>
     (messages.data ?? []).map(message => ({ kind: 'unassigned', id: message.id, message })), [messages.data]);
-  const queries = [cards, overview, listing, joins, proposals, ...(page ? [messages, projects] : []), ...(includeHistory ? [history] : [])];
+  const queries = [cards, overview, listing, joins, proposals, actions, ...(page ? [messages, projects] : []), ...(includeHistory ? [history] : [])];
   return {
     ...lanes,
     projects: projects.data ?? [],

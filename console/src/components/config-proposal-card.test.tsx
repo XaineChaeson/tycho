@@ -210,3 +210,18 @@ describe('ConfigProposalCard', () => {
     expect(panel.queryByRole('button')).toBeNull();
   });
 });
+
+test('a direct change exposes its authoritative diff and undo only when reversible', async () => {
+  const user = userEvent.setup();
+  const undo = vi.fn();
+  const proposal = makeProposal({ status: 'direct_applied', risk_level: 'L0', rollback_mode: 'snapshot',
+    diff: [{ field: 'limit', label: '并行上限', before: 4, after: 8 }] });
+  const view = render(<ConfigProposalCard proposal={proposal} onRevert={undo}/>);
+  expect(screen.getByText('L0')).toBeVisible();
+  await user.click(view.container.querySelector('summary')!);
+  expect(screen.getByText('并行上限')).toBeVisible();
+  await user.click(screen.getByRole('button'));
+  expect(undo).toHaveBeenCalledOnce();
+  view.rerender(<ConfigProposalCard proposal={{...proposal, rollback_mode:'none'}} onRevert={undo}/>);
+  expect(screen.queryByRole('button')).toBeNull();
+});

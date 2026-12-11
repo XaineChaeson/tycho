@@ -40,7 +40,7 @@ export function InboxOperationDetail({
   const recoveryReadError = join && (state.error || machines.error);
 
   const decision = useMutation({
-    mutationFn: (action: 'approve' | 'reject') => (join
+    mutationFn: (action: 'approve' | 'reject' | 'revert') => (join
       ? post('/api/admissions/' + action, { kind: 'machine', code: item.id })
       : post('/api/config-proposals/' + encodeURIComponent(item.id) + '/' + action, {})),
     onSuccess: () => {
@@ -60,6 +60,7 @@ export function InboxOperationDetail({
         historical={historical}
         busy={decision.isPending}
         error={decision.error?.message ?? null}
+        onRevert={() => decision.mutate('revert')}
         onApprove={() => decision.mutate('approve', { onSuccess: onDecided })}
         onReject={() => decision.mutate('reject', { onSuccess: onDecided })}
       />

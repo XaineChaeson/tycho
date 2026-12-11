@@ -13,6 +13,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createConfigProposals } from '../../service/config-proposals.ts';
 import { openLedger } from '../../service/ledger.ts';
 import { startService } from '../../service/main.ts';
+import { createTools } from '../../service/tools.ts';
+import { memoryLogins, noAccept } from '../../tests/helpers.ts';
 import { createSettings } from '../../service/settings.ts';
 
 const actor = { actor: 'owner' };
@@ -298,6 +300,10 @@ try {
     try {
       db.prepare("UPDATE task SET state = 'done' WHERE id = ?").run(doneTask.id);
       db.prepare("UPDATE task SET state = 'abandoned' WHERE id = ?").run(abandonedTask.id);
+      if (process.env.TYCHO_C1_STAGE === '1') {
+        const {seedConfigurationStage} = await import('./wave-c1-fixture.mjs');
+        seedConfigurationStage(ledger, db, primaryAgentId, proposals);
+      }
       // Mark all initial outbox notifications sent so Inbox badge stays clean.
       for (const row of db.prepare("SELECT id FROM outbox WHERE state = 'pending'").all()) {
         ledger.outbox.markSent(row.id);
@@ -309,10 +315,18 @@ try {
     ledger.close();
   }
 
+  if (process.env.TYCHO_C1_STAGE === '1') {
+    const tools = createTools({
+      ledger: undefined, machines: undefined, logins: memoryLogins({}), accept: noAccept,
+      runner: {interrupt: async () => 'ended', events: () => [], abandon: async () => {}},
+    });
+    process.env.FAKE_CLAUDE_LOG = join(dataDir, 'fixture-router.log');
+    process.env.FAKE_CLAUDE_TOOLS = JSON.stringify(tools.names.map(name => 'mcp__tycho__' + name));
+  }
   const host = await startService({
     dataDir,
     port: 0,
-    claude: [process.execPath, '-e', 'process.exit(0)'],
+    claude: process.env.TYCHO_C1_STAGE === '1' ? [process.execPath, join(import.meta.dirname,'../../tests/fake-claude.mjs')] : [process.execPath, '-e', 'process.exit(0)'],
   });
   try {
     console.log(JSON.stringify({

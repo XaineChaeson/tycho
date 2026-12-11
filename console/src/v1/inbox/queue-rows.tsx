@@ -45,6 +45,9 @@ export function rowSummary(item: InboxSelection, projects: ReadonlyMap<string, P
       date = item.failure.first_failed_at ?? item.failure.created_at;
       break;
     }
+    case 'action_card':
+      title = item.card.title; project = item.card.project_id ?? ''; lead = item.card.lead_id ?? 'root';
+      body = item.card.reason; date = item.card.completed_at ?? item.card.created_at; break;
     case 'proposal':
       title = operationTitle(item); project = item.proposal.project_id ?? ''; date = item.proposal.decided_at ?? item.proposal.created_at; body = item.proposal.reason; break;
     case 'join':

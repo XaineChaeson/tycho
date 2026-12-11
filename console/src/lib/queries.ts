@@ -268,8 +268,8 @@ export const projectContextPreviewQuery = (
 ) => {
   const search = new URLSearchParams({ role: params.role });
   if (params.role === 'lead' && params.leadId) search.set('lead_id', params.leadId);
+  if (params.machineId && params.role !== 'lead') search.set('machine_id', params.machineId);
   if (params.role === 'worker') {
-    if (params.machineId) search.set('machine_id', params.machineId);
     if (params.executor) search.set('executor', params.executor);
   }
   return {
@@ -300,6 +300,17 @@ export const hostUpdateQuery = {
   retry: false,
   meta: { lasting: true },
 };
+
+export function actionCardsQuery(project?: string, segment?: string | null) {
+  const params = new URLSearchParams();
+  if (project) params.set('project_id', project);
+  if (segment) params.set('segment_id', segment);
+  return {
+    queryKey: [PAGE, 'action-cards', project ?? '', segment ?? ''],
+    queryFn: ({signal}: {signal: AbortSignal}) => api<{cards: import('@shared/config-parity.ts').ActionCardRecord[]}>(
+      '/api/action-cards' + (params.size ? '?' + params.toString() : ''), {signal, cache:'no-store'}),
+  };
+}
 
 export const configProposalsQuery = {
   queryKey: [PAGE, 'config-proposals'],

@@ -1,3 +1,4 @@
+import { ConversationConfigCards } from './conversation-config-cards';
 import { composerReferenceKey, composerReferenceDisplayName } from '@shared/composer-references.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldAlert } from 'lucide-react';
@@ -623,6 +624,8 @@ function AgentConversation() {
                   <div className="h-20 w-4/5 rounded-xl bg-[var(--surface-subtle)]" />
                 </div>
               )}
+              {ready && <ConversationConfigCards project={agentId} lead={activeLeadId} segment={shownSegment}
+                writable={writable && !archived} firstSegment={meta.data?.segments.find(s => s.id === shownSegment)?.seq === 1}/>}
             </div>
           </div>
         </PageScroll>

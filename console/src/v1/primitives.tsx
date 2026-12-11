@@ -387,7 +387,8 @@ export function V1ConfirmDialog({
       onClose={(event) => {
         const el = event.currentTarget;
         el.returnValue = '';
-        if (open) onClose();
+        // close() queues an event that can arrive after the same dialog has reopened.
+        if (open && !el.open) onClose();
       }}
     >
       <div className="flex flex-col gap-3 p-5">

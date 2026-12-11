@@ -188,3 +188,11 @@ test('groupActiveProjects respects server-persisted group order, empty groups, a
   expect(grouped.uncategorized.map((p) => p.id)).toEqual(['p3']);
   expect(grouped.allCategories).toEqual(['生活', '空组', '工程']);
 });
+
+test('placement changes preserve machine preference and only send edited owner grants', () => {
+  const p = {...project(), placement_mode:'machine' as const, placement_machines:['desk','lab'], local_access:'readonly' as const};
+  const draft = draftOf(p);
+  expect(projectBody(p, draft)).toEqual({});
+  expect(projectBody(p, {...draft, local_access:'controller', placement_machines:['lab','desk']}))
+    .toEqual({local_access:'controller', placement_machines:['lab','desk']});
+});

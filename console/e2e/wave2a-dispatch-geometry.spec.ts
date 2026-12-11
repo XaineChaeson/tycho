@@ -1336,7 +1336,7 @@ test('G10–G12: 1920×1080 列表虚拟化零行相交、底部插槽分页与�
 
     // Scroll back to top to check row non-intersection (G10) & record exact prefix order (G12).
     await list.evaluate((el) => { el.scrollTop = 0; });
-    await page.waitForTimeout(100);
+    await expect(list.locator('[data-index="0"]')).toBeInViewport();
 
     const rowCheck = await list.evaluate((el) => {
       const rows = [...el.querySelectorAll<HTMLElement>('[data-slot="v1-dispatch-row"]')].map((row) => {
@@ -1369,11 +1369,11 @@ test('G10–G12: 1920×1080 列表虚拟化零行相交、底部插槽分页与�
     });
     await loadMore.click();
     await nextPage;
-    await page.waitForTimeout(150);
+    await expect(loadMore).toHaveCount(0);
 
     // Verify prefix order back at scrollTop=0 is strictly preserved!
     await list.evaluate((el) => { el.scrollTop = 0; });
-    await page.waitForTimeout(100);
+    await expect(list.locator('[data-index="0"]')).toBeInViewport();
     const afterTopIds = await list.evaluate((el) =>
       [...el.querySelectorAll<HTMLElement>('[data-slot="v1-dispatch-row"]')]
         .map((row) => ({ top: row.getBoundingClientRect().top, id: row.querySelector<HTMLElement>('[data-task-open]')?.dataset.taskOpen ?? '' }))

@@ -146,12 +146,13 @@ function AgentSettings({ agent }: { agent: Project }) {
   const activePatchKeys = Object.keys(patchBody).filter(
     (key) => !(key === 'login_mode' && shown.loginMode === agent.login_mode),
   );
+  const invalidPlacement = shown.placement_mode === 'machine' && !shown.placement_machines.length;
   const changeCount = activePatchKeys.length + Number(slotsDirty);
 
   const dirtySections = useMemo(() => {
     const next = new Set<AgentSettingsSectionId>();
     if (activePatchKeys.some((k) => ['name', 'category', 'pinned'].includes(k))) next.add('general');
-    if (activePatchKeys.includes('router')) next.add('runtime');
+    if (activePatchKeys.some(key => ['router','placement_mode','placement_machines','offline_policy','local_access'].includes(key))) next.add('runtime');
     if (prefDirty) next.add('preferences');
     if (activePatchKeys.some((k) => ['sources', 'machines', 'spawn_machines'].includes(k))) next.add('sources');
     if (activePatchKeys.some((k) => ['grants', 'logins', 'login_mode'].includes(k)) || slotsDirty) next.add('dispatch');
@@ -200,6 +201,7 @@ function AgentSettings({ agent }: { agent: Project }) {
 
   async function handleSave(): Promise<void> {
     if (!changeCount || busy) return;
+    if (invalidPlacement) { setError(t('know.catalog.selectMachineHint')); return; }
     setBusy('save');
     setError(null);
     setNotice(null);
@@ -442,6 +444,9 @@ function AgentSettings({ agent }: { agent: Project }) {
             {activeSection === 'runtime' ? (
               <AgentRuntimeSection
                 agent={agent}
+                placement={shown}
+                machines={(accountsPage?.machines ?? []).filter(isPermanentActiveMachine)}
+                onPlacementChange={(key, value) => edit({[key]: value})}
                 shownRouter={shown.router}
                 routerAccounts={routerAccounts}
                 hasSlotOverride={hasOverride}
@@ -763,7 +768,7 @@ function AgentSettings({ agent }: { agent: Project }) {
           <V1Button
             size="sm"
             variant="primary"
-            disabled={Boolean(busy) || !shown.name.trim()}
+            disabled={Boolean(busy) || invalidPlacement || !shown.name.trim()}
             onClick={() => void handleSave()}
           >
             {busy === 'save' ? t('common.saving') : t('w3b.agent.apply', { count: changeCount })}

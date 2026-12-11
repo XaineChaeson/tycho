@@ -6,7 +6,7 @@
 import { t } from '@shared/i18n.ts';
 import { EMPTY_SIDEBAR_GROUPS, type SidebarGroupsConfig } from '@shared/agent-identity.ts';
 import type { Source } from '@shared/sources.ts';
-import type { LoginMode, Project } from './types.ts';
+import type { LoginMode, Placement, Project } from './types.ts';
 
 // Where a project is, and one of its sides under it: every link to a project is this one
 // address, so a second copy of the shape cannot drift.
@@ -42,7 +42,7 @@ const draftSource = (source: Source): DraftSource => (source.kind === 'repo'
   ? { id: source.id, kind: 'repo', url: source.url }
   : { id: source.id, kind: 'folder', machine_uid: source.machine_uid, path: source.path });
 
-export interface ProjectDraft {
+export interface ProjectDraft extends Placement {
   // A name is only shown; saving a changed one is one field of the same save.
   name: string;
   // Optional single-group category; blank clears back to uncategorized.
@@ -66,7 +66,20 @@ export interface ProjectDraft {
   router?: Project["router"];
 }
 
+const placementOf = (project: Project): Placement => ({
+  placement_mode: project.placement_mode ?? 'host',
+  placement_machines: project.placement_machines ?? [],
+  offline_policy: project.offline_policy ?? 'queue',
+  local_access: project.local_access ?? 'readonly',
+});
+
+function placementPatch(project: Project, draft: ProjectDraft) {
+  return Object.fromEntries(Object.entries(placementOf(project)).filter(([key, saved]) =>
+    JSON.stringify(draft[key as keyof Placement]) !== JSON.stringify(saved)).map(([key]) => [key, draft[key as keyof Placement]]));
+}
+
 export const draftOf = (project: Project): ProjectDraft => ({
+  ...placementOf(project),
   name: project.name,
   category: project.category ?? '',
   pinned: Boolean(project.pinned),
@@ -116,6 +129,7 @@ export const changed = (project: Project, draft: ProjectDraft): boolean =>
   || normalizedCategory(draft.category) !== normalizedCategory(project.category)
   || draft.pinned !== Boolean(project.pinned)
   || sourcesMoved(project, draft) || draft.loginMode !== project.login_mode || !sameNames(project.logins, draft.logins)
+  || Object.keys(placementPatch(project, draft)).length > 0
   || machinesMoved(project, draft)
   || draft.spawnMachines !== project.spawn_machines
   || !sameSet(draft.grants, project.grants ?? []) || routerMoved(project, draft);
@@ -147,6 +161,7 @@ export const projectBody = (project: Project, draft: ProjectDraft): Record<strin
     ...(sourcesMoved(project, draft) ? { sources: draft.sources.map(sourceBody) } : {}),
     ...(draft.spawnMachines === project.spawn_machines ? {} : { spawn_machines: draft.spawnMachines }),
     ...(sameSet(draft.grants, project.grants ?? []) ? {} : { grants: draft.grants }),
+    ...placementPatch(project, draft),
     ...(routerMoved(project, draft) ? { router: draft.router } : {}),
   };
 };

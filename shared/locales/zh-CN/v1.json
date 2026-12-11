@@ -764,5 +764,19 @@
   "v1.sidebar.dropToUncategorized": "拖到此处移出分组",
   "v1.sidebar.announceMoved": "已将「{name}」移至新位置",
   "v1.sidebar.announceGroupMoved": "已调整分组「{name}」顺序",
-  "v1.sidebar.errGroupEmpty": "请输入分组名称。"
+  "v1.sidebar.errGroupEmpty": "请输入分组名称。",
+  "v1.placement.moveUp": "提高优先级",
+  "v1.placement.access": "本机操作权",
+  "v1.placement.readonly": "只读编排（默认）",
+  "v1.placement.controller": "允许本机直接操作",
+  "v1.placement.warning": "负责人可在运行机器上修改文件、执行命令。外部来件一律只读。节点未声明支持本机操作时，该轮会排队等待。",
+  "v1.remote.check": "核对远端状态",
+  "v1.remote.finished": "核对请求已结束。各实例显示最近取得的远端读数。",
+  "v1.remote.active": "远端运行中",
+  "v1.remote.parked": "远端已休眠",
+  "v1.remote.gone": "远端已销毁",
+  "v1.remote.unknown": "远端状态未知",
+  "v1.remote.noProvider": "此池尚未配置算力提供方，无法核对远端状态。",
+  "v1.remote.observed": "已核对 {count} 个实例 · 最近一次：{name}",
+  "inbox.triage.action_card": "安全操作"
 }

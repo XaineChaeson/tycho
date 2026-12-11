@@ -129,7 +129,7 @@ test('real workspaces keep every task, file, conversation and action reachable a
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/#/agents/${historyId}/work?view=list&task=${reportId}`);
     const history = page.locator('[data-slot="v1-work-history"]');
-    await expect(history.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('button', {name:'未关闭', exact:true})).toHaveAttribute('aria-pressed', 'true');
     await expect(history.locator('[data-slot="v1-work-row"]')).toHaveCount(0);
     const inspector = page.locator('[data-slot="v1-work-inspector"]');
     await expect(inspector).toContainText('交接窗口内 12 项探针全部通过');
@@ -137,9 +137,10 @@ test('real workspaces keep every task, file, conversation and action reachable a
     await expect(inspector.getByRole('heading', { name: '核验记录' })).toBeVisible();
     await capture(page, 'w2-work-1440-dark.png');
     await inspector.locator('[data-slot="v1-cockpit-rounds"] [data-round-index="1"]').click();
+    await inspector.getByText('仅看当前轮', {exact:true}).click();
     await expect(inspector).toContainText('部署记录、回退版本与交接时间已核对');
     await expect(inspector).not.toContainText('交接窗口内 12 项探针全部通过');
-    await history.getByRole('button').click();
+    await page.getByRole('button', {name:'全部', exact:true}).click();
     const nextEnded = page.getByRole('button', { name: '加载更多', exact: true });
     await expect(nextEnded).toBeVisible();
     const extra = page.waitForResponse(response => {

@@ -465,7 +465,7 @@ export function ComputeSlotsTab({
                         proposal={prop}
                         variant="card"
                         busy={Boolean(busy)}
-                        onRevert={prop.status === 'applied' || prop.status === 'auto_applied' ? () => setRevertProposal(prop) : undefined}
+                        onRevert={() => setRevertProposal(prop)}
                       />
                     ))}
                   </div>

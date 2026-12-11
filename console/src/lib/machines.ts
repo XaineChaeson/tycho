@@ -125,7 +125,7 @@ export const executorsEmptyText = (report: MachineExecutors | null): string =>
 // How long ago the machine asked its executors, in the owner's words. A moment that cannot
 // be measured — an unreadable time, or one ahead of this host's clock — is said as such
 // rather than counted as just now.
-function momentText(at: string, now: number): string {
+export function momentText(at: string, now: number): string {
   const ago = now - Date.parse(at);
   if (!Number.isFinite(ago) || ago < 0) return t('mach.moment.readUnknown');
   if (ago < MINUTE_MS) return t('mach.moment.readJustNow');
