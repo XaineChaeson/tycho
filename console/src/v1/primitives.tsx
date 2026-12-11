@@ -153,12 +153,14 @@ export function V1Button({
 
 export function V1Badge({
   tone = 'neutral',
+  wrap = false,
   className,
   children,
   title,
   ...props
 }: {
   tone?: Tone | 'neutral';
+  wrap?: boolean;
   className?: string;
   children: ReactNode;
   title?: string;
@@ -167,7 +169,8 @@ export function V1Badge({
     <span
       title={title}
       className={cn(
-        'inline-flex h-5 flex-none items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-2xs font-medium whitespace-nowrap',
+        'inline-flex items-center gap-1 rounded-[var(--radius-v1-xs)] px-1.5 text-2xs font-medium',
+        wrap ? 'min-h-5 max-w-full py-0.5 leading-normal whitespace-normal wrap-anywhere' : 'h-5 flex-none whitespace-nowrap',
         tone === 'neutral'
           ? 'bg-[var(--surface-muted)] text-[var(--fg-secondary)]'
           : TONE_PILL[tone],

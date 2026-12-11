@@ -585,6 +585,15 @@
 }
 .secure-card-form button:disabled { cursor: default; background: var(--surface-muted); color: var(--fg-secondary); }
 
+.action-card-error {
+  padding: .5rem .75rem;
+  border-radius: var(--radius-v1-sm);
+  background: var(--state-failed-soft);
+  color: var(--state-failed);
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+
 .secure-card-risk {
   border-inline-start: 3px solid var(--state-waiting);
   background: var(--state-waiting-soft);

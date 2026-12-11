@@ -42,7 +42,7 @@ The host records incoming work, its instructions and results in SQLite. A projec
 | Track a live thread | Open the thread drawer in Chat or Threads to read the explicit lifecycle rail, anchored exception callouts, current owner, running pulse, clickable round and review loop capsules, deliverable anchors, and Markdown-formatted approval replies under Brief & round inputs. Multi-round streams separate each turn (`Initial dispatch`, `Follow-up`, `Decision reply`, `Review rework`) with expandable prompt previews, on-demand historical steps, and a queued handoff block at the tail. |
 | Zoom screenshots & artifacts | Click any chat image, Markdown image, file preview, or task deliverable screenshot to open the shared dark-stage zoom lightbox with pinch zoom (`1×–5×`), double-tap `1× ↔ 2.5×`, bounded drag pan, scroll-wheel zoom, `+`/`-`/`0`/`Esc` shortcuts, and floating controls (`≥ 40px` touch targets). |
 
-In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
+In **Execution & Models**, choose the agent’s machines in priority order, set its offline behavior and grant local operations. Select a security card in Inbox history to read its receipt immediately. Chat and Inbox handle security settings, passphrase changes and API key accounts. Use **Check remote state** on a compute pool to refresh its member observations.
 
 ## Documentation
 

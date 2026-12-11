@@ -42,9 +42,9 @@ export function DeleteForm({card,submit}: FormProps) {
     {fixedType && <p>{copy('targetKind')} · {copy(fixedType)}</p>}
     {readable && <label className={label}>{copy('typeName',{name})}<input className={control} autoComplete="off" spellCheck={false}
       aria-invalid={!!typed && !matches} aria-describedby={typed && !matches ? errorId : undefined} value={typed} onChange={e=>setTyped(e.target.value)} required/></label>}
-    {typed && !matches && <p id={errorId} role="alert">{copy('nameMismatch')}</p>}
+    {typed && !matches && <p id={errorId} role="alert" className="action-card-error">{copy('nameMismatch')}</p>}
     {id && !readable && (data || projects.data) && <p>{copy('targetUnavailable')}</p>}
-    {(projects.isError || fleet.isError) && <p role="alert">{copy('loadFailed')}</p>}
+    {(projects.isError || fleet.isError) && <p role="alert" className="action-card-error">{copy('loadFailed')}</p>}
   </CardForm>;
 }
 
@@ -71,6 +71,6 @@ export function IsolationForm({card,submit}: FormProps) {
       <option value="">{copy('chooseTarget')}</option><option value="trust">{copy('trust')}</option><option value="deny">{copy('denyTrust')}</option>
     </select></label>
     {id && !probe?.startupProbe.bootId && <p>{copy('probeNeeded')}</p>}
-    {fleet.isError && <p role="alert">{copy('loadFailed')}</p>}
+    {fleet.isError && <p role="alert" className="action-card-error">{copy('loadFailed')}</p>}
   </CardForm>;
 }

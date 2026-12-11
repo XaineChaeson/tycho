@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { fullTime } from '@shared/time.ts';
 import { messageOf, post } from '@/lib/api';
@@ -18,7 +18,7 @@ export function RemoteObservation({machine}: {machine: Pick<Machine,'last_remote
   </span>;
 }
 
-export function ReconcilePool({pool, disabled, refresh}: {pool: NodePool; disabled: boolean; refresh: () => Promise<unknown>}) {
+export function ReconcilePool({pool, disabled, refresh, children}: {children?: ReactNode; pool: NodePool; disabled: boolean; refresh: () => Promise<unknown>}) {
   const {t} = useI18n();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -37,8 +37,11 @@ export function ReconcilePool({pool, disabled, refresh}: {pool: NodePool; disabl
       setNotice(humanizeDisplayPath(messageOf(error)));
     } finally { setBusy(false); }
   }
-  return <div className="flex flex-wrap items-center gap-2">
-    <V1Button disabled={busy || disabled} onClick={() => void reconcile()}><RefreshCw aria-hidden="true" size={14}/>{t('v1.remote.check')}</V1Button>
-    {notice && <span role="status" className="text-xs">{notice}</span>}
+  return <div className="grid min-w-0 gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <V1Button disabled={busy || disabled} onClick={() => void reconcile()}><RefreshCw aria-hidden="true" size={14}/>{t('v1.remote.check')}</V1Button>
+      {children}
+    </div>
+    {notice && <span role="status" className="w-0 min-w-full text-xs wrap-anywhere">{notice}</span>}
   </div>;
 }

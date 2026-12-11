@@ -39,6 +39,11 @@ test('The browser opens the independent review, original run report and schedule
       await page.getByRole('link').filter({hasText:wake}).click();
       await page.waitForURL(/#\/agents\/[^/]+\/schedule\?.*wake=/);
       await page.getByText(en ? 'Collect one hour of canary traffic.' : '等灰度部署积累一小时样本。', {exact:true}).first().waitFor();
+      await page.goto(demo + '/inbox');
+      const history = page.getByRole('tab', {name: en ? /History/i : /历史/});
+      await history.click();
+      await page.getByRole('tab', {name: en ? /History/i : /历史/, selected:true}).waitFor();
+      assert.equal(await page.locator('.triage-scroll').evaluate(el => el.scrollTop), 0);
       const rejected = await page.evaluate(async () => {
         const requests = [
           ['/api/state?uncaptured=1','GET'],

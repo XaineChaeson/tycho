@@ -141,7 +141,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                   className="overflow-hidden rounded-[var(--radius-v1-md)] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)]"
                 >
                   {/* Pool header strip */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
+                  <div className="grid gap-3 shell:grid-cols-[minmax(0,1fr)_auto] shell:items-start border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
                     <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                       <Cpu className="size-4 flex-none text-[var(--fg-tertiary)]" aria-hidden="true" />
                       <span className="text-[13px] font-semibold text-[var(--fg-primary)]">{humanizeDisplayPath(pool.name)}</span>
@@ -155,7 +155,6 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                         {t('v1.remote.observed', {count: observed.length, name: machineLabel(latest)})}
                         <RemoteObservation machine={latest}/>
                       </span>}
-                      <ReconcilePool pool={pool} disabled={steadyBlocked} refresh={refreshAll}/>
                       {pool.compute && pool.compute.instances > 0 ? (
                         <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
                           · {t('v1.compute.pool3b.summaryCount', {
@@ -177,9 +176,9 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                         </V1Badge>
                       ) : null}
                     </div>
-                    <div className="flex flex-none items-center gap-2">
+                    <ReconcilePool pool={pool} disabled={steadyBlocked} refresh={refreshAll}>
                       <PoolManagement pool={pool} refresh={refreshAll} />
-                    </div>
+                    </ReconcilePool>
                   </div>
 
                   {pool.description?.trim() ? (
@@ -347,7 +346,7 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                               data-pool-node={member.id}
                               data-pool-node-destroyed={destroyed ? 'true' : undefined}
                               data-pool-node-history-kind={destroyed ? 'destroyed' : retained ? 'retained' : 'superseded'}
-                              className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-[var(--fg-secondary)]"
+                              className="grid items-center gap-x-3 gap-y-1 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem] text-xs text-[var(--fg-secondary)]"
                             >
                               <div className="flex min-w-0 items-center gap-2">
                                 <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-[var(--state-ended-mark)]" />
@@ -359,9 +358,9 @@ export function PoolLifecycle({ pools, machines, actions, unverified, steadyBloc
                                 </span>
                                 <V1Badge tone="ended">{t(badgeKey)}</V1Badge>
                               </div>
-                              <RemoteObservation machine={member}/>
+                              <div className="min-w-0"><RemoteObservation machine={member}/></div>
                               {endedAt ? (
-                                <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums">
+                                <span className="font-mono text-[11px] text-[var(--fg-tertiary)] tabular-nums sm:text-end">
                                   {formatTime(endedAt)}
                                 </span>
                               ) : null}

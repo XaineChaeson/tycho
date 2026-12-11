@@ -41,6 +41,9 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
   try {
     await page.goto(agent + '/chat');
     const direct = page.locator('[data-state="direct_applied"]').first();
+    await direct.scrollIntoViewIfNeeded();
+    await shot(page,'proposal-collapsed');
+    await expect.soft(direct.locator('summary')).toContainText('将简报时间移到 09:15 早班交接后。');
     await direct.locator('summary').click();
     await expect(direct).toContainText('L0');
     await expect(page.getByText('L2 · 高风险').first()).toBeVisible();
@@ -129,10 +132,15 @@ test('owner handles live actions in chat, changes runtime and reads remote evide
     await expect(pool).toContainText('远端运行中');
     await pool.getByRole('button',{name:'核对远端状态'}).click();
     await expect(pool.getByRole('status').first()).toContainText(/提供|供应|绑定/);
+    const check = await pool.getByRole('button',{name:'核对远端状态'}).boundingBox();
+    const manage = await pool.getByRole('button',{name:'管理算力池'}).boundingBox();
+    expect.soft(Math.abs(check!.y - manage!.y)).toBeLessThan(Math.min(check!.height, manage!.height));
     await pool.locator('summary').filter({hasText:'历史实例'}).click();
     await expect(pool.getByText('远端已销毁').first()).toBeVisible();
     await pool.getByText('远端已销毁').last().scrollIntoViewIfNeeded();
     await shot(page,'pool-expanded-history');
+    const observedColumn = (kind: string) => pool.locator('[data-pool-node-history-kind="' + kind + '"] time').first().locator('..').boundingBox();
+    expect.soft(Math.abs((await observedColumn('retained'))!.x - (await observedColumn('destroyed'))!.x)).toBeLessThanOrEqual(1);
   } finally { await observer.close(); await page.close(); }
 });
 
@@ -163,6 +171,21 @@ test('mobile runtime fields fit at native minimum font size 20', async ({playwri
     await page.goto(stage.url + '/#/agents/' + stage.agentId + '/settings?section=runtime');
     const fields = page.locator('[data-slot="placement-fields"]');
     await fields.locator('select').first().selectOption('machine');
+    for (const zone of ['east','west','north']) await fields.getByLabel('continuous-integration-' + zone, {exact:false}).check();
+    await page.locator('[data-slot="agent-settings-save-bar"] button').last().click();
+    const runtime = page.locator('[data-slot="v1-agent-effective-runtime"]');
+    const chips = runtime.locator('h3 + div > span');
+    await expect(chips.first()).toContainText('continuous-integration-north');
+    await runtime.evaluate(node => node.scrollIntoView({block:'start'}));
+    await shot(page,'runtime-mobile-chips');
+    const card = (await runtime.boundingBox())!;
+    expect(await chips.count()).toBe(2);
+    for (const chip of await chips.all()) {
+      expect(parseFloat(await chip.evaluate(el => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(20);
+      const rect = (await chip.boundingBox())!;
+      expect.soft(rect.x + rect.width).toBeLessThanOrEqual(Math.min(card.x + card.width, 390));
+      expect.soft(await chip.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    }
     await fields.getByLabel('本机操作权').selectOption('controller');
     const warning = fields.getByRole('status').filter({hasText:'外部来件'});
     await warning.scrollIntoViewIfNeeded();
@@ -203,5 +226,38 @@ test('inbox cancels a fallback action and keeps expired cards read-only in histo
     await queue.getByRole('button',{name:/管理控制台已登录会话/}).click();
     await expect(detail).toHaveAttribute('data-state','expired');
     await expect(detail.getByRole('button')).toHaveCount(0);
+  } finally { await page.close(); }
+});
+
+for (const width of [1440, 390]) {
+  test('secure card inspector shows history immediately at ' + width, async ({browser}) => {
+    const page = await browser.newPage({storageState:session, viewport:{width,height:width === 390 ? 844 : 900}, hasTouch:width === 390});
+    try {
+      await page.goto(stage.url + '/#/inbox?filter=history');
+      await page.getByRole('button',{name:/管理控制台已登录会话/}).click();
+      const card = page.locator('[data-slot="secure-action-card"]:visible');
+      await expect(card).toHaveAttribute('data-state','expired');
+      await shot(page,'inbox-history-' + width);
+      expect.soft(await card.evaluate(el => parseFloat(getComputedStyle(el).paddingInlineStart))).toBeGreaterThan(0);
+      expect.soft(await card.evaluate(el => parseFloat(getComputedStyle(el).paddingInlineEnd))).toBeGreaterThan(0);
+      await expect(card.getByText('上周申请的会话检查已过期。')).toBeVisible();
+    } finally { await page.close(); }
+  });
+}
+
+test('switching between two scrollable inbox queues opens the first row', async ({browser}) => {
+  const page = await browser.newPage({storageState:session, viewport:{width:1024,height:420}});
+  try {
+    await page.goto(stage.url + '/#/inbox?filter=history');
+    const queue = page.locator('.triage-scroll');
+    for (const name of [/待你处理/, /历史/]) {
+      await expect(queue.locator('.triage-row').first()).toBeVisible();
+      expect(await queue.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
+      const tab = page.getByRole('tab',{name});
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(() => queue.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+      await expect(queue).toHaveJSProperty('scrollTop', 0);
+    }
   } finally { await page.close(); }
 });

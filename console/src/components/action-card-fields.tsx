@@ -4,6 +4,7 @@ import { humanizeDisplayPath } from '@/v1/primitives';
 import { useActionCardCopy } from './action-card-copy';
 
 export interface FormProps {
+  actions: (primary?: ReactNode) => ReactNode;
   card: ActionCardRecord;
   submit: (body: Record<string, unknown>) => void;
   complete: (body: Record<string, unknown>) => void;
