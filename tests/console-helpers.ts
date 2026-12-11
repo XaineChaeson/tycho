@@ -81,6 +81,7 @@ export async function consoleApp(
     claudeLogin?: HttpOptions['claudeLogin'];
     codexLogin?: HttpOptions['codexLogin'];
     weixin?: HttpOptions['weixin'];
+    github?: HttpOptions['github'];
     replay?: HttpOptions['replay'];
     // Signing a machine in to one of its executors; absent is a service that offers none.
     signIns?: HttpOptions['signIns'];
@@ -195,6 +196,7 @@ export async function consoleApp(
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.claudeLogin ? { claudeLogin: options.claudeLogin } : {}),
     ...(options.codexLogin ? { codexLogin: options.codexLogin } : {}),
+    ...(options.github ? { github: options.github } : {}),
     ...(options.weixin ? { weixin: options.weixin } : {}),
     ...(options.replay ? { replay: options.replay } : {}),
     ...(options.signIns ? { signIns: options.signIns } : {}),

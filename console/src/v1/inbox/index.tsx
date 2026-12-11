@@ -358,7 +358,7 @@ export default function V1InboxPage() {
       </>}
       {showSheet && <DetailSurface sheet title={t('v1b3.inbox.title')} taskId={selected?.kind === 'delivery' ? selected.id : undefined} onClose={() => update('item', null)}>
         <div className="flex h-full min-h-0 flex-col">
-          <div className="flex flex-none justify-end border-b border-[var(--border-subtle)] p-2"><V1Button onClick={() => update('item', null)}>{t('common.close')}</V1Button></div>
+          <div className="flex flex-none justify-end border-b border-[var(--border-subtle)] p-2"><V1Button className="min-h-10 min-w-10" onClick={() => update('item', null)}>{t('common.close')}</V1Button></div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{detail}</div>
         </div>
       </DetailSurface>}

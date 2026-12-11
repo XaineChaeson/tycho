@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Card, CopyButton, Dot, Note, Problem, Time } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,7 @@ import { Confirm } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Segmented } from '@/components/ui/segmented';
 import { Skeleton } from '@/components/ui/skeleton';
-import { api, del, messageOf, post } from '@/lib/api';
+import { privateApi as api, del, messageOf, privatePost as post } from '@/lib/api';
 import { translate, useI18n } from '@/lib/i18n';
 import { PAGE } from '@/lib/queries';
 
@@ -55,7 +55,8 @@ export function GitHubSetup() {
   const query = useQuery(githubStatusQuery);
 
   const [tab, setTab] = useState<AuthTab>('pat');
-  const [token, setToken] = useState('');
+  const tokenField = useRef<HTMLInputElement>(null);
+  const [hasToken, setHasToken] = useState(false);
   const [patSubmitting, setPatSubmitting] = useState(false);
   const [patError, setPatError] = useState<string | null>(null);
 
@@ -169,6 +170,7 @@ export function GitHubSetup() {
 
   function switchTab(next: AuthTab): void {
     setTab(next);
+    setHasToken(false);
     setPatError(null);
     setDeviceError(null);
     if (next !== 'device') setDeviceSession(null);
@@ -176,13 +178,14 @@ export function GitHubSetup() {
 
   async function submitPat(event: FormEvent): Promise<void> {
     event.preventDefault();
-    const trimmed = token.trim();
+    const trimmed = tokenField.current?.value.trim() ?? '';
     if (!trimmed || patSubmitting) return;
     setPatSubmitting(true);
     setPatError(null);
     try {
       const result = await post<{ connection: GitHubConnection }>('/api/github/pat', { token: trimmed });
-      setToken('');
+      if (tokenField.current) tokenField.current.value = '';
+      setHasToken(false);
       setCheckValid(false);
       setCheckError(null);
       queryClient.setQueryData<GitHubStatus>(GITHUB_QUERY_KEY, (prev) => ({
@@ -371,14 +374,14 @@ export function GitHubSetup() {
                 aria-label="GitHub Token"
                 placeholder={t('set.gh.patPlaceholder')}
                 className="flex-1 font-mono text-xs"
-                value={token}
+                ref={tokenField}
                 disabled={patSubmitting}
                 onChange={(event) => {
-                  setToken(event.target.value);
+                  setHasToken(event.target.value.trim() !== '');
                   if (patError) setPatError(null);
                 }}
               />
-              <Button type="submit" variant="primary" disabled={patSubmitting || !token.trim()}>
+              <Button type="submit" variant="primary" disabled={patSubmitting || !hasToken}>
                 {patSubmitting ? t('set.gh.verifying') : t('set.gh.verifyAndConnect')}
               </Button>
             </form>

@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { Note, Problem } from '@/components/bits';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { api, messageOf } from '@/lib/api';
+import { privateApi as api, messageOf } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 
 interface WeixinStatus {
@@ -14,7 +14,7 @@ interface WeixinStatus {
   user_id?: string;
   error?: string;
 }
-type Action = { type: 'login' | 'disconnect' } | { type: 'pin'; pin: string };
+type Action = { type: 'login' | 'disconnect' } | { type: 'pin' };
 const KEY = ['weixin-status'];
 const SCANNING = new Set<WeixinStatus['state']>(['waiting', 'scanned', 'pin_required']);
 const LABEL_KEYS: Record<WeixinStatus['state'], string> = {
@@ -53,7 +53,8 @@ function LoginQr({ content }: { content: string }) {
 export function WeixinSetup() {
   const { t } = useI18n();
   const client = useQueryClient();
-  const [pin, setPin] = useState('');
+  const pinField = useRef<HTMLInputElement>(null);
+  const [hasPin, setHasPin] = useState(false);
   const mounted = useRef(true);
   const sending = useRef(false);
   const controller = useRef<AbortController | null>(null);
@@ -75,7 +76,7 @@ export function WeixinSetup() {
         return await api<WeixinStatus>(action.type === 'disconnect' ? '/api/weixin' : '/api/weixin/' + action.type, {
           method: action.type === 'disconnect' ? 'DELETE' : 'POST',
           signal: pending.signal,
-          ...(action.type === 'pin' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: action.pin }) } : {}),
+          ...(action.type === 'pin' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: pinField.current?.value.trim() }) } : {}),
         });
       } finally {
         if (controller.current === pending) controller.current = null;
@@ -84,7 +85,8 @@ export function WeixinSetup() {
     onSuccess: (status) => {
       if (mounted.current) {
         client.setQueryData(KEY, visibleStatus(status));
-        setPin('');
+        if (pinField.current) pinField.current.value = '';
+        setHasPin(false);
       }
     },
     onSettled: () => { sending.current = false; },
@@ -104,7 +106,7 @@ export function WeixinSetup() {
   const status = query.data;
   const error = mutation.error ? messageOf(mutation.error) : query.error ? messageOf(query.error) : status?.error;
   const busy = mutation.isPending;
-  useEffect(() => { if (status?.state !== 'pin_required') setPin(''); }, [status?.state]);
+  useEffect(() => { if (status?.state !== 'pin_required') setHasPin(false); }, [status?.state]);
   function send(action: Action): void {
     if (sending.current) return;
     sending.current = true;
@@ -112,7 +114,7 @@ export function WeixinSetup() {
   }
   function submitPin(event: FormEvent): void {
     event.preventDefault();
-    if (pin.trim()) send({ type: 'pin', pin: pin.trim() });
+    if (hasPin) send({ type: 'pin' });
   }
 
   return (
@@ -130,8 +132,8 @@ export function WeixinSetup() {
       {status && SCANNING.has(status.state) && status.qr ? <LoginQr key={status.qr} content={status.qr} /> : null}
       {status?.state === 'pin_required' ? <form onSubmit={submitPin} className="grid max-w-sm gap-2">
         <label htmlFor="weixin-pin" className="text-sm">{t('set.wx.pinLabel')}</label>
-        <Input id="weixin-pin" value={pin} onChange={(event) => setPin(event.target.value)} inputMode="numeric" autoComplete="one-time-code" disabled={busy} />
-        <Button type="submit" variant="primary" disabled={busy || !pin.trim()}>{t('set.wx.pinConfirm')}</Button>
+        <Input id="weixin-pin" type="password" ref={pinField} onChange={(event) => setHasPin(!!event.target.value.trim())} inputMode="numeric" autoComplete="one-time-code" disabled={busy} />
+        <Button type="submit" variant="primary" disabled={busy || !hasPin}>{t('set.wx.pinConfirm')}</Button>
       </form> : null}
       {status?.state === 'connected' ? <dl className="grid gap-2 text-sm">
         {status.bot_id ? <div><dt className="text-muted-foreground">ClawBot</dt><dd className="break-all font-mono">{status.bot_id}</dd></div> : null}

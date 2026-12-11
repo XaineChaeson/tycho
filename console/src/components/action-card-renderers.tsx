@@ -1,14 +1,14 @@
 // Keep credentials in uncontrolled inputs until the owner's submit. They never enter query mutations.
 import { useQuery } from '@tanstack/react-query';
-import { useState, type ComponentType } from 'react';
-import type { ActionCardKind, ActionCardRecord } from '@shared/config-parity.ts';
+import { useState } from 'react';
+import type { ActionCardKind } from '@shared/config-parity.ts';
 import { accountsQuery, settingsQuery } from '@/lib/queries';
 import { useActionCardCopy } from './action-card-copy';
 
-type FormProps = { card: ActionCardRecord; submit: (body: Record<string, unknown>) => void };
-const control = 'min-h-10 min-w-0 w-full rounded-md border border-[var(--border-input)] bg-[var(--surface-elevated)] px-3 py-1.5';
-const label = 'grid min-w-0 gap-1.5';
-const form = 'secure-card-form grid min-w-0 max-w-xl gap-3 text-sm';
+import { form, control, label, type FormProps, type ActionCardRenderer } from './action-card-fields';
+import { AdmitForm, PoolCreateForm, RotateForm, SecretForm, SessionForm } from './action-card-direct';
+import { DeleteForm, IsolationForm } from './action-card-risk';
+import { ConnectionFlow, NativeFlow } from './action-card-flow';
 
 function PassphraseForm({submit}: FormProps) {
   const copy = useActionCardCopy();
@@ -76,7 +76,21 @@ function SecuritySettingForm({card, submit}: FormProps) {
   </form>;
 }
 
-export const ACTION_CARD_RENDERERS: Partial<Record<ActionCardKind, ComponentType<FormProps>>> = {
+export const ACTION_CARD_RENDERERS: Record<ActionCardKind, ActionCardRenderer> = {
+  account_credential_rotate: SecretForm,
+  wecom_secret_set: SecretForm,
+  admit_device_or_machine: AdmitForm,
+  manage_console_sessions: SessionForm,
+  pool_create_with_token: PoolCreateForm,
+  pool_token_manage: RotateForm,
+  inbound_key_rotate: RotateForm,
+  machine_isolation_trust: IsolationForm,
+  destructive_delete: DeleteForm,
+  oauth_login_claude: NativeFlow,
+  oauth_login_codex: NativeFlow,
+  machine_executor_sign_in: NativeFlow,
+  weixin_auth: ConnectionFlow,
+  github_auth: ConnectionFlow,
   security_setting_change: SecuritySettingForm,
   passphrase_manage: PassphraseForm,
   account_create_api_key: AccountForm,

@@ -11,7 +11,9 @@ Use the inbox badge to find work that needs a person. Review an AI decision sepa
 
 Open Needs you and inspect the request. Blocking questions, configuration proposals, and zero-secret action cards share the same card language across chat, Inbox, and Dispatch Slots: pick an option row or open **Other** on demand to enter a custom note, inspect a structured before → after diff before approving a configuration change, or complete a secret-bearing sign-in directly in your browser without exposing credentials to the agent. Detail actions stay pinned at the bottom of the inspector while you scroll long cards. Assign unclaimed messages to a named agent. A closed or settled card collapses into a compact read-only summary in chat and rejects a late answer.
 
-L0 changes take effect immediately. Expand a summary to compare values and revert a reversible change. Review L1 and L2 diffs before approval. The card marks L2 changes as high risk. For a secure action, choose **Start action** and enter the details on that page. A completed card shows its receipt. Copy any one-time secret before leaving the page.
+L0 changes take effect immediately. Expand a summary to compare values and revert a reversible change. Review L1 and L2 diffs before approval. The card marks L2 changes as high risk. For a secure action, choose **Start action** and enter the details on that page. A completed card shows its receipt. Copy the new secret immediately after creating a pool, rotating its token, or rotating an inbound signing key. After you leave or refresh, the receipt shows only the result.
+
+To delete an object, enter its displayed name exactly, including case and spaces. Start Claude, Codex, and machine sign-in from the card. WeChat and GitHub authorization opens in a new tab. Keep the card open and return to verify completion. If the server is still waiting, continue authorization and verify again before the ticket expires.
 
 <span id="step-batch"></span>
 

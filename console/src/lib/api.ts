@@ -55,6 +55,14 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
   return body as T;
 }
 
+export function privateApi<T>(path: string, init?: RequestInit): Promise<T> {
+  return api<T>(path, {...init, cache:'no-store'});
+}
+
+export function privatePost<T = unknown>(path: string, body: unknown = {}): Promise<T> {
+  return privateApi<T>(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+}
+
 const json = (method: string) => <T = unknown>(path: string, body: unknown = {}): Promise<T> =>
   api<T>(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
