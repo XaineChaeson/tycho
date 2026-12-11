@@ -253,6 +253,9 @@ function loginMachineCheck(login: DoctorInput['logins'][number], input: DoctorIn
     const remaining = untried ? `，另有 ${untried} 台尚未验证` : '';
     return report('fail', `${failed} 台机器最近一次探测失败${remaining}。到「${where}」查看连接状态`);
   }
+  const offlineRuns = facts.reduce((count, fact) =>
+    input.nodes?.get(fact.machine_id)?.connected === false ? count + fact.active_runs : count, 0);
+  if (offlineRuns > 0) return report('warn', `离线节点上仍有 ${offlineRuns} 个未结束的轮次。先查看任务状态，再到「${where}」核对节点连接`);
   if (input.waitingLogins?.has(login.id)) {
     return report('warn', `有任务正在等待可用机器。到「${where}」核对节点和执行器状态`);
   }

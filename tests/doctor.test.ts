@@ -319,6 +319,21 @@ test('a live transport, an old success, and a failed probe are distinct facts', 
   assert.match(mixed.text, /1 台机器.*探测失败.*1 台.*尚未验证/);
 });
 
+test('an offline node with unfinished runs needs attention even before dispatch tries a continuation', (t) => {
+  const { run } = setup(t);
+  for (const login of [{ id: 'local', name: 'local', machine: 'lab' }, { id: 'pool', name: 'sample (codex)', poolId: 'sample' }]) {
+    const checks = run({
+      logins: [login],
+      machines: [{ ...fact('lab', true, login.id), active_runs: 2 }],
+      nodes: new Map([['lab', { connected: false, seen: true }]]),
+    });
+    const check = checks['login:' + login.id]!;
+    assert.equal(check.level, 'warn');
+    assert.match(check.text, /离线.*2 个未结束的轮次/);
+    assert.ok(check.fix);
+  }
+});
+
 // A login the ledger never held is put right where that kind of login is made.
 test('a missing login is sent to the page that makes that kind of login', (t) => {
   const { run } = setup(t);

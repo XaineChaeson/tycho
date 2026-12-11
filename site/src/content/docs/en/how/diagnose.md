@@ -25,7 +25,7 @@ Check **Machine Nodes** or **Compute Pools** for connectivity, version, active r
 
 The full self-check in System Overview distinguishes enrollment history, live node connections and probes recorded since the service started. Reconnect a previously enrolled offline node when you need it. An online node can still have no probe result. An on-demand pool keeps a login for each trusted executor and can remain empty while idle.
 
-When dispatch reports a login waiting for a machine, read the task’s wait reason, then check the node or pool members and their executors. Failed probes appear under issues. Candidates with no probe result are counted separately.
+If a disconnected node holds unfinished runs, inspect their tasks and the node connection. When dispatch reports a login waiting for a machine, read the task’s wait reason, then check the node or pool members and their executors. Failed probes appear under issues. Candidates with no probe result are counted separately.
 
 [Quota and placement](/tycho/en/explain/dispatch/) · [Restore a backup](/tycho/en/how/operate-host/)
 
