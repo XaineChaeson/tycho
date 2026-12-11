@@ -30,6 +30,8 @@ irm https://github.com/XaineChaeson/tycho/releases/latest/download/install.ps1 |
 
 主机把来件、要求和结果记入 SQLite。项目负责人可以直接回答，也可以选可用的机器和登录派活，节点上的原生执行器负责执行。关闭浏览器后主机和节点继续工作。回来打开智能体的「线程」，可以核对某一轮的报告和独立复核结论。
 
+DeepSeek Harness（dsh）可接派发任务。项目总控和分管聊天请选择支持负责人会话的执行器。[派发与负责人登录](https://xainechaeson.github.io/tycho/zh/explain/dispatch/)
+
 | 决定 | 去哪里核对 |
 | --- | --- |
 | 核对运行位置 | 「执行与模型」显示负责人实际账号和工作目录；聊天伴随栏的任务卡直接显示已知的排队原因。记忆库的「巡检与远端」列出主机巡检与沉淀的周期和上次运行。 |

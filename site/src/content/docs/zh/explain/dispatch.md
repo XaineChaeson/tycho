@@ -44,4 +44,4 @@ description: "机器提供原生执行器，登录提供身份与额度。主机
 
 项目负责人可用 `list_logins({include_models:true})` 展开合法模型与强度，并向 `create_task` 传有序的 `route`。每项填写本项目可用账号名，按需指定模型和强度。派发时再次核对可用性。旧任务和省略路由的任务沿用槽位策略。
 
-可传 `tier` 查询指定档，默认 `standard`。`can_route` 表示该登录能否主持负责人会话。dsh 可作为符合条件的 Worker 执行任务。模型缺少图片输入能力证据时，`multimodal` 返回未知。
+可传 `tier` 查询指定档，默认 `standard`。`can_route` 表示该登录能否主持负责人会话。DeepSeek Harness（dsh）目前只接派发任务。它的 ACP 对话接口能续接会话，但登录失败、额度用完和临时限流可能返回同一条错误。总控和分管在主机或托管机器上聊天，都请选择支持负责人会话的执行器。模型缺少图片输入能力证据时，`multimodal` 返回未知。

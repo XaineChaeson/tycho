@@ -1,0 +1,104 @@
+{
+  "version": "0.2.2-rc.5",
+  "acp": {
+    "errors": {
+      "401": {
+        "error": {
+          "code": -32603,
+          "message": "Internal error: turn failed: Request denied by the provider"
+        }
+      },
+      "402": {
+        "error": {
+          "code": -32603,
+          "message": "Internal error: turn failed: Request denied by the provider"
+        }
+      },
+      "429": {
+        "error": {
+          "code": -32603,
+          "message": "Internal error: turn failed: Request denied by the provider"
+        }
+      }
+    },
+    "cancel": {
+      "stopReason": "cancelled"
+    },
+    "afterCancel": {
+      "stopReason": "end_turn"
+    }
+  },
+  "headless": {
+    "errors": {
+      "401": {
+        "exit": 1,
+        "final": {
+          "type": "final",
+          "sessionId": "<probe-session>",
+          "reason": {
+            "kind": "error",
+            "error": {
+              "message": "Request denied by the provider",
+              "code": "AUTH",
+              "status": 401
+            }
+          },
+          "text": ""
+        },
+        "error": "auth"
+      },
+      "402": {
+        "exit": 1,
+        "final": {
+          "type": "final",
+          "sessionId": "<probe-session>",
+          "reason": {
+            "kind": "error",
+            "error": {
+              "message": "Request denied by the provider",
+              "code": "QUOTA",
+              "status": 402
+            }
+          },
+          "text": ""
+        },
+        "error": "quota"
+      },
+      "429": {
+        "exit": 1,
+        "final": {
+          "type": "final",
+          "sessionId": "<probe-session>",
+          "reason": {
+            "kind": "error",
+            "error": {
+              "message": "Request denied by the provider",
+              "code": "RATE_LIMIT",
+              "status": 429
+            }
+          },
+          "text": ""
+        },
+        "error": "other"
+      }
+    }
+  },
+  "sdk": {
+    "cancel": {
+      "error": {
+        "code": -32603,
+        "message": "unknown DeepSeek Harness SDK runtime method: session/cancel"
+      }
+    },
+    "stillOpen": true
+  },
+  "sdk-minimal": {
+    "cancel": {
+      "error": {
+        "code": -32603,
+        "message": "unknown DeepSeek Harness SDK runtime method: session/cancel"
+      }
+    },
+    "stillOpen": true
+  }
+}

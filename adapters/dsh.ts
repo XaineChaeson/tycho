@@ -476,13 +476,13 @@ export const DSH_AMBIENT: AmbientPolicy = {
 };
 
 export const dshAdapter: Adapter = {
-  // Worker-only today (`canRoute` not enabled): `dsh --profile headless` runs a single task and
-  // exits. Inspected on `0.2.2-rc.5`: even `dsh --profile acp` (`deepseek-harness-acp 0.0.1`) has
-  // no steering RPC and explicitly rejects concurrent `session/prompt` with invalidParams
-  // ("a prompt is already in flight for this session").
+  // Recorded on rc.5: ACP discards the provider's AUTH / QUOTA / RATE_LIMIT codes,
+  // SDK has no per-turn cancellation, and headless exits after each task.
+  // See tests/fixtures/dsh/0.2.2-rc.5-macos/lead-protocol.json.
+  canRoute: false,
   routerSteer: {
     supported: false,
-    reason: 'dsh 尚未启用负责人模式（canRoute 未开启，--profile headless 为单次执行后退出）；实测 0.2.2-rc.5 的 --profile acp 亦无 steer 方法且显式拒绝并发 session/prompt（"a prompt is already in flight for this session"）',
+    reason: 'dsh 只接派发任务。ACP 无法区分登录失败、额度用完和临时限流，也不接受同一会话的并发提示；SDK 无法取消单轮。',
   },
   ambient: DSH_AMBIENT,
   // Honest declaration: dsh reads host ~/.dsh profiles/credentials and has no measured OS sandbox

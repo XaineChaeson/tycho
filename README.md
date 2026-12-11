@@ -30,6 +30,8 @@ Open a fresh terminal and run `tycho version`, then `tycho run --open`. The [fir
 
 The host records incoming work, its instructions and results in SQLite. A project lead can answer directly or dispatch work across eligible machines and logins. Native executors run on the nodes. Closing the browser leaves the host and nodes working. Return to the agent’s Threads view to inspect a run, its report and any independent review.
 
+DeepSeek Harness (dsh) is available for Worker tasks. Project and delegated lead conversations require a supported lead executor. [Dispatch and lead eligibility](https://xainechaeson.github.io/tycho/en/explain/dispatch/)
+
 | Decision | Where to look |
 | --- | --- |
 | Check runtime and waits | Execution & Models shows the effective login and working directory. Task cards in the chat sidebar show the known dispatch blocker. In the Wiki, Patrol & Remote shows each background job’s interval and last run. |
