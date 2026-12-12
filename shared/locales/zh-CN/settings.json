@@ -423,7 +423,7 @@
   "set.item.router.account.help": "账号决定负责人用哪个执行器和登录。机器上的账号须在主机上。留空沿用主机的 Claude 登录和默认档位。下次启动负责人时生效：改完点下面的“重启负责人”。",
   "set.item.router.account.empty": "不绑定：使用主机本机账号与默认档位",
   "set.item.router.tier.title": "负责人档位",
-  "set.item.router.tier.help": "负责人用账号里的哪一档。只在绑定了账号时有意义；留空用执行器自己的默认档位。下次启动负责人时生效：改完点下面的“重启负责人”。",
+  "set.item.router.tier.help": "选择负责人的账号档位，留空使用执行器默认值。同一账号改档位从下一轮对话生效。若同时换账号，下次启动负责人时生效。",
   "set.item.router.tier.empty": "不指定，用执行器自己的默认档位",
   "set.item.router.directReadyNotice.title": "验证报告直接通知",
   "set.item.router.directReadyNotice.help": "你明确要求验证做完只通知、由你验收时，Tycho 在确认没有后续工作后直接推送待验收通知。关闭后，此类结算恢复交给负责人。",

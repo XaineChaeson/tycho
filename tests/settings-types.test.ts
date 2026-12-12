@@ -184,6 +184,7 @@ test('the listing says which items take a restart, what a choice offers and what
   assert.equal(byKey['router.cli']!.empty, '自动找执行器 CLI：先 PATH，再桌面/用户安装目录');
   assert.equal(byKey['router.account']!.empty, '不绑定：使用主机本机账号与默认档位');
   assert.equal(byKey['wecom.botId']!.empty, '不启用企业微信');
+  assert.match(byKey['router.tier']!.help, /同一账号.*下一轮对话/);
   for (const key of ['router.cli', 'router.account', 'router.tier'] as const) {
     assert.match(byKey[key]!.help, /下次启动负责人时生效/, key);
     assert.equal(byKey[key]!.default, '');

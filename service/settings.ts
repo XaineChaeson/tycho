@@ -185,7 +185,7 @@ export const SETTINGS = {
   },
   'router.tier': {
     group: ROUTER, title: '负责人档位', type: 'text', empty: '不指定，用执行器自己的默认档位',
-    help: '负责人用账号里的哪一档。只在绑定了账号时有意义；留空用执行器自己的默认档位。下次启动负责人时生效：改完点下面的“重启负责人”。',
+    help: '选择负责人的账号档位，留空使用执行器默认值。同一账号改档位从下一轮对话生效。若同时换账号，下次启动负责人时生效。',
     default: '',
   },
   'router.directReadyNotice': {

@@ -423,7 +423,7 @@
   "set.item.router.account.help": "Determines which executor and login the Router uses. Machine logins must reside on this host. Leave empty to use this host's Claude login and default tier. Takes effect on next Router start — click \"Restart Router\" below.",
   "set.item.router.account.empty": "Unbound: use this host's own login and default tier",
   "set.item.router.tier.title": "Router tier",
-  "set.item.router.tier.help": "Which tier of the bound account the Router runs on. Only applies when an account is bound; leave empty for the executor's default tier. Takes effect on next Router start — click \"Restart Router\" below.",
+  "set.item.router.tier.help": "Choose a tier for the bound account. Leave blank for the executor’s default. A tier change on the same account applies next turn. If you also change accounts, restart the Router.",
   "set.item.router.tier.empty": "Unspecified: use executor's default tier",
   "set.item.router.directReadyNotice.title": "Direct verification-ready notifications",
   "set.item.router.directReadyNotice.help": "When you explicitly ask for a verification run to notify you directly upon completion, Tycho pushes a ready-for-review notice immediately once no follow-up work remains. Turn off to route settlement through the Router.",
