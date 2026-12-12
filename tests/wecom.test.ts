@@ -13,6 +13,7 @@
 // A reply stream must start on recording and not before, carry the WeCom frame shapes
 // on the message's own req_id, survive a lost link, a late or refused frame, and leave
 // the table bounded; a rate-limited message must not stream at all.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -382,7 +383,7 @@ test('a final that is under way when the service stops is handed back at once', 
   const finishing = wecom.streamFor(delivered[0]!)!.finish('终稿');
   await gateway.until(() => gateway.streams().some(({ finish }) => finish), '定稿帧');
   wecom.stop();
-  assert.equal(await finishing, 'fallback');
+  assert.equal(await finishing, 'unknown');
 });
 
 test('an unsupported type gets its one-frame answer and no stream', async (t) => {
@@ -592,10 +593,16 @@ test('a rate-limited device approval does not decide the request before it can r
 test('a send pairs with the response bearing its req_id', async (t) => {
   const { gateway, wecom, connect } = await setup(t);
   await connect();
-  await wecom.send(CHAT, NOTE);
+  await wecom.send(CHAT, NOTE, 'test-attempt');
   const [frame] = gateway.sent('aibot_send_msg');
+  assert.equal(frame!.headers.req_id, 'test-attempt');
   assert.deepEqual(frame!.body, { chatid: OWNER, chat_type: 1, msgtype: 'markdown', markdown: { content: '通知' } });
 
+  gateway.answer = () => undefined;
+  const malformed = wecom.send(CHAT, NOTE, 'malformed');
+  await gateway.until(() => gateway.sent('aibot_send_msg').length === 2, '等待残缺回执');
+  gateway.inject({ headers: { req_id: 'malformed' } });
+  await assert.rejects(malformed, DeliveryUncertainError);
   gateway.answer = (sent) => (sent.cmd === 'aibot_send_msg' ? { errcode: 600039, errmsg: 'not allowed' } : undefined);
   await assert.rejects(
     wecom.send(CHAT, NOTE),

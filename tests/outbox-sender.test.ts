@@ -3,13 +3,14 @@
 // swallowing its rows, the same event queued twice, sends carrying on after the ledger
 // stopped taking writes, overlapping rounds, a stop that leaves a send behind, and a
 // send during the inventory that follows a failure.
+import './guard.ts';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { LedgerOptions } from '../service/ledger.ts';
 import type { OutboxRow } from '../service/outbox.ts';
-import { DeliveryUncertainError } from '../service/outbox.ts';
+import { DeliveryUncertainError, NotDeliveredError } from '../service/outbox.ts';
 import type { OutboxSenderOptions } from '../service/outbox-sender.ts';
 import { createOutboxSender } from '../service/outbox-sender.ts';
 import { DegradedError } from '../service/errors.ts';
@@ -61,7 +62,7 @@ test('uncertain delivery stops automatically and is visible for owner reconcilia
   const { f, sender, stateOf } = setup(t, { private: async () => { calls++; throw new DeliveryUncertainError('发送结果未确认，请在原聊天核对'); } });
   const row = f.ledger.outbox.enqueue('private', 'markdown', {});
   sender.start();
-  await until(() => stateOf(row.id).state === 'given_up', '停止自动重试');
+  await until(() => f.ledger.outbox.listGivenUp().some(item => item.id === row.id), '停止自动重试');
   assert.equal(calls, 1);
   assert.equal(f.ledger.outbox.listGivenUp()[0]!.id, row.id);
   f.ledger.outbox.confirmReceived(row.id, { actor: 'console' });
@@ -103,7 +104,7 @@ test('a failed send stays pending with its error and waits out the backoff', asy
   const { f, sender, stateOf } = setup(t, {
     wecom: async () => {
       calls += 1;
-      throw new Error('企微未连接');
+      throw new NotDeliveredError('企微未连接');
     },
   });
   const row = f.ledger.outbox.enqueue('wecom', 'markdown', {});
@@ -120,10 +121,10 @@ test('a failed send stays pending with its error and waits out the backoff', asy
 test('one failing row does not hold up the next', async (t) => {
   const { f, sender, stateOf } = setup(t, {
     wecom: async (row) => {
-      if (JSON.parse(row.payload_json).bad) throw new Error('不行');
+      if (JSON.parse(row.payload_json).bad) throw new NotDeliveredError('不行');
     },
   });
-  const bad = f.ledger.outbox.enqueue('wecom', 'markdown', { bad: true });
+  const bad = f.ledger.outbox.enqueue('wecom', 'markdown', { bad: true, target: { chatid: 'other' } });
   const good = f.ledger.outbox.enqueue('wecom', 'markdown', {});
   sender.start();
   await until(() => stateOf(good.id).state === 'sent', '发送');
@@ -177,7 +178,8 @@ test('when a real SQLite write fails, later rounds send nothing more', async (t)
   await until(() => logs.length > 0, '暂停');
   await sleep(30);
   assert.equal(f.ledger.dispatchConditions().degraded, true);
-  assert.equal(stateOf(first.id).state, 'pending');
+  assert.equal(stateOf(first.id).state, 'given_up');
+  assert.match(stateOf(first.id).error!, /未确认/);
   assert.equal(calls, 1);
 });
 
@@ -260,7 +262,7 @@ test('a skipped send is marked sent with its reason and never retried', async (t
 
 test('the limit for giving up is read at each failure, so a change reaches rows already failing', async (t) => {
   let limit = HOUR;
-  const { f, sender, stateOf } = setup(t, { wecom: async () => { throw new Error('断线'); } }, { giveUpAfterMs: () => limit });
+  const { f, sender, stateOf } = setup(t, { wecom: async () => { throw new NotDeliveredError('断线'); } }, { giveUpAfterMs: () => limit });
   const row = f.ledger.outbox.enqueue('wecom', 'markdown', {});
   sender.start();
   await until(() => stateOf(row.id).tries === 1, '第一次失败');
@@ -289,4 +291,173 @@ test('multi-channel delivery settles each channel independently when one is unce
   await sleep(30);
   assert.equal(wecomCalls, 1, 'uncertain wecom row must not retry');
   assert.equal(weixinCalls, 1, 'succeeded weixin row must not resend');
+});
+
+test('a failed intent transaction prevents even the first external call', async t => {
+  let calls = 0;
+  const { f, sender, logs } = setup(t, { wecom: async () => { calls++; } });
+  f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  f.force(`CREATE TRIGGER fail_attempt BEFORE INSERT ON change WHEN NEW.action = 'outbox.attempt'
+    BEGIN SELECT RAISE(ABORT, 'intent refused'); END`);
+  sender.start();
+  await sender.stop();
+  assert.match(logs.join(''), /intent refused/);
+  assert.equal(calls, 0);
+  assert.equal(f.ledger.outbox.takeDue().length, 1);
+});
+
+test('only the current attempt can settle, with no owner intervention while live', t => {
+  const { f } = setup(t, {});
+  const { outbox } = f.ledger;
+  const owner = { actor: 'console' };
+  const row = outbox.enqueue('wecom', 'markdown', {});
+  assert.throws(() => f.ledger.transaction(() => outbox.beginAttempt(row.id)), /事务/);
+  const first = outbox.beginAttempt(row.id)!;
+  assert.equal(outbox.beginAttempt(row.id), undefined);
+  assert.deepEqual(outbox.counts(), { pending: 1, given_up: 0 });
+  assert.deepEqual(outbox.listInboxFailures(false), []);
+  assert.throws(() => outbox.confirmReceived(row.id, owner));
+  assert.throws(() => outbox.forceResend(row.id, owner));
+  assert.equal(outbox.confirmReceivedBatch([row.id], owner), 0);
+  assert.ok(outbox.settleAttempt(first, { outcome: 'unknown', reason: '未确认' }));
+  outbox.forceResend(row.id, owner);
+  const second = outbox.beginAttempt(row.id)!;
+  assert.notEqual(first.attemptId, second.attemptId);
+  assert.equal(outbox.settleAttempt(first, { outcome: 'sent' }), false);
+  assert.ok(outbox.settleAttempt(second, { outcome: 'sent' }));
+  assert.equal(outbox.settleAttempt(second, { outcome: 'unknown', reason: '迟到' }), false);
+  assert.deepEqual(outbox.counts(), { pending: 0, given_up: 0 });
+});
+
+test('recovery uses a positive channel receipt without submitting again', async t => {
+  let calls = 0;
+  const { f, sender, stateOf } = setup(t, { weixin: async () => { calls++; } }, {
+    confirmed: (attempt) => attempt.attemptId === original.attemptId,
+  });
+  const row = f.ledger.outbox.enqueue('weixin', 'markdown', {});
+  const original = f.ledger.outbox.beginAttempt(row.id)!;
+  sender.start();
+  await sender.stop();
+  assert.equal(stateOf(row.id).state, 'sent');
+  assert.equal(calls, 0);
+});
+
+test('a missing A receipt does not stall B in this scan or the next, and A stays serial', async t => {
+  const gate = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const { f, sender, stateOf } = setup(t, {
+    wecom: async row => { seen.push(row.id); await gate.promise; },
+    weixin: async () => {},
+  });
+  const a = f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  const a2 = f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  const b = f.ledger.outbox.enqueue('weixin', 'markdown', {});
+  sender.start();
+  try {
+    await until(() => stateOf(b.id).state === 'sent', 'B1');
+    const b2 = f.ledger.outbox.enqueue('weixin', 'markdown', {});
+    await until(() => stateOf(b2.id).state === 'sent', 'B2');
+    assert.deepEqual(seen, [a.id]);
+    assert.equal(stateOf(a2.id).state, 'pending');
+    assert.deepEqual(f.ledger.outbox.listInboxFailures(false), []);
+  } finally { gate.resolve(); }
+  await until(() => stateOf(a2.id).state === 'sent', 'A2');
+  assert.deepEqual(seen, [a.id, a2.id]);
+});
+
+test('a rate-limited conversation keeps its place while other conversations advance', async t => {
+  const seen: string[] = [];
+  const { f, sender, stateOf } = setup(t, {
+    wecom: async row => {
+      seen.push(row.id);
+      if (seen.length === 1) throw new NotDeliveredError('超过每分钟限制');
+    },
+  }, { retryFirstMs: () => HOUR });
+  const enqueue = (chatid: string) => f.ledger.outbox.enqueue('wecom', 'markdown', { target: { chatid } });
+  const a = enqueue('A'), a2 = enqueue('A'), b = enqueue('B');
+  sender.start();
+  await until(() => stateOf(b.id).state === 'sent', 'B');
+  const b2 = enqueue('B');
+  await until(() => stateOf(b2.id).state === 'sent', 'B2');
+  assert.deepEqual(seen, [a.id, b.id, b2.id]);
+  f.force("UPDATE outbox SET next_at = '2000-01-01' WHERE id = ?", a.id);
+  await until(() => stateOf(a2.id).state === 'sent', 'A2');
+  assert.deepEqual(seen.slice(-2), [a.id, a2.id]);
+});
+
+test('stop drains both current sends without starting the next ones', async t => {
+  const a = Promise.withResolvers<void>(), b = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const { f, sender, stateOf } = setup(t, {
+    wecom: async row => { seen.push(row.id); await a.promise; },
+    weixin: async row => { seen.push(row.id); await b.promise; },
+  });
+  const first = f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  const second = f.ledger.outbox.enqueue('weixin', 'markdown', {});
+  f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  f.ledger.outbox.enqueue('weixin', 'markdown', {});
+  sender.start();
+  const stopped = sender.stop();
+  a.resolve();
+  b.resolve();
+  await stopped;
+  assert.equal(stateOf(first.id).state, 'sent');
+  assert.equal(stateOf(second.id).state, 'sent');
+  assert.deepEqual(seen, [first.id, second.id]);
+});
+
+test('a synchronous intent failure fences other channels in the same scan', async t => {
+  const seen: string[] = [];
+  const { f, sender, logs } = setup(t, {
+    wecom: async row => { seen.push(row.id); },
+    weixin: async row => { seen.push(row.id); },
+  });
+  f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  f.ledger.outbox.enqueue('weixin', 'markdown', {});
+  f.force(`CREATE TRIGGER refuse_attempt BEFORE UPDATE ON outbox WHEN OLD.channel = 'wecom'
+    BEGIN SELECT RAISE(ABORT, 'failed write'); END`);
+  sender.start();
+  await sender.stop();
+  assert.match(logs.join(''), /failed write/);
+  assert.deepEqual(seen, []);
+});
+
+test('settlement failure stops both queues and recovery leaves a live channel alone', async t => {
+  let fail = true;
+  const gate = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const { f, sender, stateOf } = setup(t, {
+    wecom: async row => { seen.push(row.id); },
+    weixin: async row => { seen.push(row.id); await gate.promise; },
+  }, {}, {
+    testHooks: { beforeOutboxMarkSent(db) {
+      if (fail) db.run('PRAGMA query_only = ON');
+    } },
+  });
+  const enqueue = (channel: string) => f.ledger.outbox.enqueue(channel, 'markdown', {});
+  const a = enqueue('wecom'), b = enqueue('weixin'), a2 = enqueue('wecom'), b2 = enqueue('weixin');
+  sender.start();
+  try {
+    await until(() => f.ledger.dispatchConditions().degraded, '降级');
+    assert.deepEqual(seen, [a.id, b.id]);
+    fail = false;
+    assert.ok(f.ledger.recover());
+    await until(() => stateOf(a2.id).state === 'sent', '恢复后发送');
+    assert.deepEqual(f.ledger.outbox.listGivenUp().map(row => row.id), [a.id]);
+    assert.equal(stateOf(b2.id).state, 'pending');
+  } finally { gate.resolve(); }
+  await until(() => stateOf(b2.id).state === 'sent', '旧回执到达后发下一条');
+  assert.equal(stateOf(b.id).state, 'sent');
+  assert.deepEqual(seen, [a.id, b.id, a2.id, b2.id]);
+});
+
+test('a suppressed intent update cannot authorize delivery or leave a phantom audit', async t => {
+  let calls = 0;
+  const { f, sender } = setup(t, { wecom: async () => { calls++; } });
+  f.ledger.outbox.enqueue('wecom', 'markdown', {});
+  f.force('CREATE TRIGGER skip_attempt BEFORE UPDATE ON outbox BEGIN SELECT RAISE(IGNORE); END');
+  sender.start();
+  await sender.stop();
+  assert.equal(calls, 0);
+  assert.equal(f.peek("SELECT 1 FROM change WHERE action = 'outbox.attempt'").length, 0);
 });
