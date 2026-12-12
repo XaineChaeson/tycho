@@ -109,7 +109,7 @@ v4 相对 v3 的取舍原则：前两轮把很多“必须如实报告的不确�
 - 发布包由 `node scripts/pack.ts` 打出（`dist/tycho-<版本>.tar.gz`）：命令入口先构建控制台，没有前端依赖就先安装。正式包包含 `adapters/`、`channels/`、`cli/`、`console/dist/`、`node/`、`runner/`、`service/`、`shared/`、`package.json`、发布清单和许可文件，没有控制台源码、它的 `package.json` 或 `node_modules`。打包机器需要 npm 和取得依赖的网络；安装后的 tycho 不需要前端工具链，也不在运行时从网上取资源。缺少 `console/dist/index.html` 时 `pack()` 拒绝打包。只收普通文件和目录，遇到符号链接或特殊文件就报错。
 - 仓库里的 `package.json` 只写主次版本。`pack.ts` 把完整版本写入包内的 `package.json`、包名和控制台构建。正式候选由 Server Release 用 `--build <n>` 传入授权版本的补丁号，打包后核对包内完整版本。未指定 `--build` 时以 `git rev-list --count HEAD` 为第三段，只接受仓库根目录。同一条主线上的默认版本随提交递增，分支之间可能撞号。
 - `pack()` 和 `packRelease()` 要求主次版本与源码一致、第三段为非负整数。每个包带一份逐文件的 SHA-256 清单 `release.json`（`cli/manifest.ts`）。`tycho update` 和控制台上线都经 `place()` 检查同名目录。只有清单相同才按同版本重装，清单缺失或不同就拒绝。程序从 `<程序目录>/versions/<它自己的版本>` 加载时显示完整版本，其他位置显示主次版本加“开发版”（`cli/paths.ts` 的 `shownVersion`）。控制台构建见 `console/src/build-version.ts`。
-- 维护者用 `scripts/promote-release.ts` 授权[发布与升级](../deploy.md#授权发布与生产升级)。候选包以 `tycho.tar.gz` 和两份安装脚本、桌面安装包、桌面清单及校验清单一起发布。安装脚本和 `tycho update` 共用默认下载地址，可用 `TYCHO_RELEASE_URL` 替换。
+- 维护者用 `scripts/promote-release.ts` 授权[发布与升级](../deploy.md#授权发布与生产升级)。候选包以 `tycho.tar.gz` 和两份安装脚本、桌面安装包、桌面清单及校验清单一起发布。安装脚本默认从 GitHub 最新发行页直接下载包。`tycho update` 默认先查询 GitHub 稳定发行版，再下载并校验包。两者都可用 `TYCHO_RELEASE_URL` 指定下载地址，离线安装或升级用 `--from` 指定本地包。
 - 安装脚本只做两件事：把发布包解到 `versions/` 下的暂存目录；找到或下载一个够新的 Node。其余交给发布包自己的内部命令 `install-self`。`tycho update` 解包之后也交给新版本的 `install-self`。所以版本目录、启动器、PATH、开机自启的定义只有 `cli/` 一份实现，写启动器和服务定义的版本就是之后读它们的版本。
 - 解包之前先检查包里的每个成员：必须是普通文件或目录，并且落在解包目录之内。不合格就什么都不解。
 - 找 Node 的顺序：PATH 里的，上次自带的，都不够新才下载。下载的包可以来自镜像（`TYCHO_NODE_DIST_URL`），校验值只取自 nodejs.org 的 `SHASUMS256.txt`；下载到的 Node 复核过版本才放进 `node/`。
