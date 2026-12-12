@@ -313,10 +313,9 @@ test('project view reuses the subscription candidates for the saved name without
   }).project;
   const choice = (await read()).router_candidates.find(c => c.subscription && c.name.startsWith('desk@'));
   assert.ok(choice);
-  const base = scans.mock.callCount();
+  assert.equal(scans.mock.callCount(), 1);
   ledger.setProjectRouter(projectId, choice.id, null, owner);
   scans.mock.resetCalls();
   assert.equal((await read()).router.account_name, choice.name);
-  // Effective runtime still checks tier-specific membership and login standings.
-  assert.ok(scans.mock.callCount() <= base + 2);
+  assert.equal(scans.mock.callCount(), 1);
 });

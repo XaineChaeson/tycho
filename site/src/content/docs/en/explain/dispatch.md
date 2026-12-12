@@ -11,6 +11,12 @@ A machine supplies a native executor. A login supplies an identity and quota. Th
 
 The project determines which machines and logins are eligible. A managed login may travel to a compatible node. A machine-local login stays on its original machine. The node must be online and report the required capability. Repository work binds its source when the task is created.
 
+### Why agents on the same machine can offer different subscriptions
+
+Switch agents in the sidebar. Check the binding in **Settings → Execution & Models**, then check the machine scope in **Sources & Machines**. Seeing a machine in the list does not grant access to its logins. A project can retain a login even if its current machine scope prevents using it.
+
+The Host reads the machine inventory once per full list request and checks each project separately. Refresh an open page to see revoked access on the next read. [Project list measurements](https://github.com/XaineChaeson/tycho/blob/main/docs/notes/2026-12-13-project-list.md)
+
 ## Why an online machine can still be busy
 
 Each run needs space for logs and results before it starts. Even with unlimited concurrency for the machine and login, work waits if the machine cannot confirm enough space for another run. Check pending output and inventory status on the machine page. A running task keeps its reservation while it waits for tests. The host considers queued work again when the machine reports room.

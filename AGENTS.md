@@ -26,7 +26,7 @@
 
 - 窄元数据由 run-meta 单点解析，小列在前、原快照最后且字节不变。v66→67→68→69 逐版增量（v69 新增 `config_proposal`、`action_card`，统一配置注册表、三原语 MCP 与 `config-route-manifest.ts` 路由漂移门禁），移交仅搬归属项目对象；池操作有持久意图、恢复和保留证据。 [完整约束](docs/design/maintenance-contracts.md#账本迁移与项目移交)
 
-- 总控、分管与工具共读 `service/router-binding.ts` 与 `resolveRouterTarget`。跟随订阅只合并已核实成员，逐轮核身份、线路、项目授权与机器能力。固定登录限原机。首次安装须主人点选，绑定项目、机器登记和本地计划，未知只核原尝试。授权后等新报告核身份。继承替换记双方及原因。额度接续须有零副作用证据，每条原输入最多一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色由 `shared/agent-identity.ts` 按名字推导。
+- 项目列表单次响应共用机器和登录事实，逐项目核派发池与限机订阅成员。侧栏不读机器。总控、分管与工具共读 `service/router-binding.ts` 与 `resolveRouterTarget`。跟随订阅逐轮核实身份、线路、成员授权与机器能力。固定登录限原机。首次安装须主人点选并绑定项目、登记和计划，未知只核原尝试。授权后核新报告身份。继承替换记双方及原因。额度接续须有零副作用证据，每条原输入最多一次。收件箱、问题、任务事实、消息变更和配置提案共用 `shared/history-page.ts` 的默认值、上限与游标。项目默认配色由 `shared/agent-identity.ts` 按名字推导。
 
 - **服务端零运行时依赖、无构建。** Node 24 内置模块够用；根目录 `package.json` 不写 `dependencies`。最低 Node 版本只在 `package.json` 的 `engines.node` 一处声明，安装脚本、命令、自检都从那里读，比到修订号。企微长连接用仓库自带的 `channels/ws-client.ts`：网关按大小写匹配握手头，Node 内置的 WebSocket 连不上。
 - 控制台用 React、TypeScript、Vite、shadcn/ui 与 TanStack Query，离线分发构建产物。分离列表扫描和详情阅读，按生命周期决定可见集合。宽屏正文靠左，表格与代码块可使用整栏。石板灰表面、靛蓝交互色与状态色统一归 tokens.css，共用纯函数归 shared。[控制台设计](docs/design/console.md) · [交付约束](docs/design/maintenance-contracts.md#现场与交付)
@@ -41,7 +41,7 @@
 - 规则、brief、代码只写执行器和档位，不写模型名，不传 `-m`/`--model`。
 - 算力档在 `shared/tiers.ts` 定义：`light`（轻量）、`standard`（标准，任务默认）。登录按覆盖、Host、适配器逐档继承，缺轻量取标准，可恢复继承。Run 冻结有效值。负责人和任务在[原聊天](docs/design/chat-continuity.md)选模，受理冻结、运行复验。回执分请求与确认，见[档位](docs/design/roles-and-tiers.md)。
 - **独立复核**以冻结产物、任务修订和异源执行器为依据。对复核任务，取源后销毁托管 GitHub Token，复核回执须含 verdict。原生 Harness 负责单机执行。
-- **统一放置。** 总控与分管共用 v70 四列，由 `service/agent-placement.ts` 定义、校验并读取。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；仅候选机器全部确认离线按 `offline_policy` 排队或切回主机。在线能力不足或撤权不能触发回落，启动与领取凭据前复核。`local_access = 'controller'` 是主人授权，只能由主人经控制台或配置注册表（`agent.placement.set`，凡 `controller` 一律 L2 `approve_diff`、绝不自动生效）写入；外部入站回合起回合前一律强降级只读；节点未声明 `capabilities.controller_turns` 时那一轮 Fail-Closed 排队，绝不静默降级或改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
+- **统一放置。** 总控与分管共用 `service/agent-placement.ts` 的 v70 四列。`machine` 走出站反向通道（`remote-lead-turns.ts` + `node/lead-turn.ts`，`leadId === null` 即总控作用域），账本仍独占 Host；仅候选机器全部确认离线按 `offline_policy` 排队或切回主机。能力不足或撤权不回落，启动和领凭据前复核。`local_access = 'controller'` 仅主人可经控制台或配置注册表写入（`agent.placement.set` 需 L2 `approve_diff`，绝不自动生效）。外部入站强制只读。节点未声明 `capabilities.controller_turns` 则排队，不降级、不改跑别处。提示词与节点 `--disallowedTools` 对称落实：`readonly` 零放松，`controller` 去掉自相矛盾的「只读编排」约束。见 [领域分管](docs/design/domain-leads.md#53-统一放置模型v70)。
 - **远程负责人停止。** 总控与分管共用 `lead_stop.<turn_id>`。先落账、撤权再发，重启后仅原登记在原期限内补停。送达和退出分开核实，补停不重放消息或改写结算。见 [领域分管](docs/design/domain-leads.md#52-内网机器托管placement--machine节点协议-node_protocol--7-能力协商扩展)。
 - **来源绑定。** 任务按 `bindingKey` 固定来源，复核按冻结产物。见 [维护约束](docs/design/maintenance-contracts.md#来源与知识)。
 
