@@ -1,9 +1,8 @@
 import { quotaUsedUp } from '../shared/labels.ts';
 import { ADAPTERS } from '../adapters/all.ts';
 import { parseTaskPrefer } from '../shared/tasks.ts';
-import type { ModelInfo } from '../adapters/types.ts';
 import type { LoginStore } from '../runner/snapshot.ts';
-import type { RouterModelView } from '../shared/router-model.ts';
+import type { ModelOption, RouterModelView } from '../shared/router-model.ts';
 import type { Reported } from './executor-status.ts';
 import type { Ledger, TaskRow } from './ledger.ts';
 import { workerEntry, workerMachineChecks, workerMachines } from './worker-model.ts';
@@ -31,7 +30,7 @@ export function workerView(
     );
   const groups: NonNullable<RouterModelView['groups']> = [];
   let valid = !selection;
-  const modelsByExecutor = new Map<string, Map<string, ModelInfo>>();
+  const modelsByExecutor = new Map<string, Map<string, ModelOption>>();
   const now = Date.now();
   if (!('conflict' in range) && task.tier) {
     const slots = ledger.taskDispatchPolicy(task.tier, task.project_id).slots;
@@ -52,12 +51,13 @@ export function workerView(
       if (!pins.length) continue;
       const possible = machines.filter(m => acceptsMachine(m, login)).map(m => check(login, m.id));
       if (!possible.length) continue;
+      const entry = workerEntry(login, task.tier, ADAPTERS);
       for (const item of ledger.routeCatalog(login, task.tier)) {
         if (item.hidden) continue;
         const accepts = (effort?: string) => {
           const pick = { executor: login.executor, model: item.id, ...(effort ? { effort } : {}) };
           for (const pin of pins) {
-            const choice = workerEntry(login, pin, task.tier, ADAPTERS, () => [item], pick)?.workerChoice;
+            const choice = entry(pin, () => [item], pick)?.workerChoice;
             if (choice && possible.some(fits => fits(choice))) return true;
           }
           return false;
@@ -65,14 +65,15 @@ export function workerView(
         const efforts = (item.efforts ?? []).filter(accepts);
         const selectable = accepts();
         const selected = selection?.executor === login.executor && selection.model === item.id;
-        const matches = selected && (selection.effort ? efforts.includes(selection.effort) : selectable);
-        if (matches) valid = true;
-        if (!selectable && !matches) continue;
+        if (selected && (selection.effort ? efforts.includes(selection.effort) : selectable)) valid = true;
+        if (!selectable && !efforts.length) continue;
         let models = modelsByExecutor.get(login.executor);
         if (!models) modelsByExecutor.set(login.executor, models = new Map());
         const existing = models.get(item.id);
-        if (existing) existing.efforts = [...new Set([...(existing.efforts ?? []), ...efforts])];
-        else models.set(item.id, { id: item.id, efforts });
+        if (existing) {
+          existing.efforts = [...new Set([...(existing.efforts ?? []), ...efforts])];
+          if (selectable) delete existing.requiresEffort;
+        } else models.set(item.id, { id: item.id, efforts, ...(!selectable && { requiresEffort: true }) });
       }
     }
   }

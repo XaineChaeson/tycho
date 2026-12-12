@@ -19,7 +19,7 @@ The Host reads the machine inventory once per full list request and checks each 
 
 ## When a login appears more than once
 
-Use the model button beside the task composer to pick a model, then select a reasoning effort if needed. You can do this inside task details on a phone. If the task specifies a machine, the picker only offers combinations available there. A login local to a different machine stays there.
+Open the model picker beside the task composer. **Pick effort** means the default effort is unavailable. Open that row and choose an available effort to save the model and effort together. Closing the picker without choosing keeps your previous selection. You can do this inside task details on a phone. If the task specifies a machine, the picker only offers combinations available there. A login local to a different machine stays there.
 
 Suppose the first entry for a login requires low effort and the second requires high effort. Choosing high skips the first entry. Your choice applies to new inputs and leaves the shared login’s defaults intact. The host checks the selected entry again before launch. Revoked access or a stale probe blocks the start. If the launch acknowledgment is missing, the host checks the original run first. In the run history, distinguish your request from what the executor confirmed.
 

@@ -158,6 +158,14 @@ test('a saved subscription reaches the authorized node on a new and a resumed co
       await picker.click();
       const model = sheet.getByRole('button', { name: 'fixture-next', exact: true });
       await expect(model).toBeVisible();
+      if (width === 390) {
+        const close = sheet.getByRole('dialog').getByRole('button', { name: '关闭', exact: true });
+        const box = await close.boundingBox();
+        expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+        await close.click();
+        await expect(picker).toBeFocused();
+        await picker.click();
+      }
       await model.click();
       await expect(picker).toContainText('fixture-next');
       await picker.click();

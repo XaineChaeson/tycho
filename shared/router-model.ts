@@ -1,12 +1,13 @@
 import type { ModelInfo } from './adapter-types.ts';
 
 export type RouterModel = { executor?: string; model?: string; effort?: string };
+export type ModelOption = ModelInfo & { requiresEffort?: true };
 export interface RouterModelView {
   selection: RouterModel | null;
   requested: RouterModel;
   inherited: RouterModel;
   executor?: string;
-  groups?: { executor: string; models: ModelInfo[] }[];
+  groups?: { executor: string; models: ModelOption[] }[];
   models: ModelInfo[];
   version?: string;
   problem: string | null;

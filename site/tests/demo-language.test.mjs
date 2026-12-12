@@ -11,6 +11,7 @@ for (const [lang, title, personal] of [['en', 'Cap webhook retry backoff', 'Dail
     const worker = Object.entries(seedMap).find(([path]) => /^\/api\/tasks\/[^/]+\/chat-model$/.test(path))?.[1];
     assert.ok(worker?.groups[0].models.length >= 2);
     assert.ok(worker.groups[0].models.every(model => model.efforts.length > 1));
+    assert.ok(worker.groups[0].models.some(model => model.requiresEffort));
     assert.deepEqual(worker.requested, {});
     assert.equal(worker.selection, null);
     assert.ok([...tasks.tasks, ...tasks.children].some(task => task.title === title));

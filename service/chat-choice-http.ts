@@ -5,7 +5,12 @@ import { workerView } from './worker-model-view.ts';
 import { machineReporter } from './task-route.ts';
 
 export function chatChoiceHttp(
-  { ledger, logins, nodes, session }: HttpOptions,
+  { ledger, logins, nodes, session }: {
+    ledger: HttpOptions['ledger'];
+    logins: Pick<HttpOptions['logins'], 'get' | 'list'>;
+    nodes: Pick<HttpOptions['nodes'], 'reportedExecutors' | 'connected' | 'supportsIndependentReview' | 'reportedCapabilities' | 'supportsLeadTurns'>;
+    session: Pick<HttpOptions['session'], 'kick'>;
+  },
   actor: string,
   steady: (what: string) => void,
 ) {

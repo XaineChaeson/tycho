@@ -10,7 +10,7 @@ import { InputError } from './errors.ts';
 import type { Reported } from './executor-status.ts';
 import type { Ctx, Ledger, TaskRow } from './ledger.ts';
 import { parseSelection } from './router-model-store.ts';
-import { routedLogin, type CatalogFor } from './task-route.ts';
+import { prepareRoute, type CatalogFor } from './task-route.ts';
 import { matchesLabels } from '../shared/node-pools.ts';
 import { poolAllowedForProject } from './node-pools.ts';
 import { inForce } from './settings.ts';
@@ -62,18 +62,20 @@ export type WorkerLogin = Login & { routeIndex?: number; workerChoice?: RouterMo
 
 // Keep each grant intact until both its constraints and the request have matched.
 // A later entry for the same physical login may be the first usable one.
-export function workerEntry(login: Login, pin: TaskRouteEntry, tier: string | null,
-  executors: Executors, catalog: CatalogFor, selection: RouterModel | null): WorkerLogin | undefined {
-  if (selection && (login.executor !== selection.executor || !selection.model ||
-    (pin.model !== undefined && pin.model !== selection.model) ||
-    (pin.effort !== undefined && selection.effort !== undefined && pin.effort !== selection.effort))) return;
-  const entry = selection ? { ...pin, ...selection } : pin;
-  const effective = routedLogin(login, entry, tier, executors, catalog);
-  if (!effective || (!entry.model && !entry.effort)) return effective;
-  const value = resolveTier(tier, effective)?.value;
-  const actual = value && executors[login.executor]?.tierForm?.parse(value.text);
-  if (!actual?.model || (entry.model && actual.model !== entry.model) || (entry.effort && actual.effort !== entry.effort)) return;
-  return { ...effective, workerChoice: { model: actual.model, effort: actual.effort } };
+export function workerEntry(login: Login, tier: string | null, executors: Executors) {
+  const resolve = prepareRoute(login, tier, executors);
+  return (pin: TaskRouteEntry, catalog: CatalogFor, selection: RouterModel | null): WorkerLogin | undefined => {
+    if (selection && (login.executor !== selection.executor || !selection.model ||
+      (pin.model !== undefined && pin.model !== selection.model) ||
+      (pin.effort !== undefined && selection.effort !== undefined && pin.effort !== selection.effort))) return;
+    const entry = selection ? { ...pin, ...selection } : pin;
+    const effective = resolve(entry, catalog);
+    if (!effective || (!entry.model && !entry.effort)) return effective;
+    const value = resolveTier(tier, effective)?.value;
+    const actual = value && executors[login.executor]?.tierForm?.parse(value.text);
+    if (!actual?.model || (entry.model && actual.model !== entry.model) || (entry.effort && actual.effort !== entry.effort)) return;
+    return { ...effective, workerChoice: { model: actual.model, effort: actual.effort } };
+  };
 }
 
 export function workerLogins(task: TaskRow, candidates: Login[], executors: Executors,
@@ -84,7 +86,7 @@ export function workerLogins(task: TaskRow, candidates: Login[], executors: Exec
   const entries = route ?? candidates.map(login => ({ account: login.id }));
   return entries.flatMap((entry, index) => {
     const login = byId.get(entry.account);
-    const effective = login && workerEntry(login, entry, task.tier, executors, catalog, selection);
+    const effective = login && workerEntry(login, task.tier, executors)(entry, catalog, selection);
     if (!effective) return [];
     const result = route ? { ...effective, routeIndex: index } : effective;
     if (accepts && !accepts(result)) return [];

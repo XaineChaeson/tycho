@@ -9,7 +9,7 @@
 - **常驻执行线程。** 一次性交付用 `create_task`；长期职责用 `create_task` 或 `update_task` 的 `pin_thread` 置顶，`continue_task` 续接并收简明回执。上下文过长时用原生 Harness 压缩，或取消置顶后用 `conclude_thread` 归档已完成的线程。
 - **退池保留外部实例。** `retire_pool_node(keep_external: true)` 通过安全闸门后登记意图，在节点注销时确认保留。已注销节点可用 `confirm_machine_retained` 补记。保留与销毁按本项目的池或临时节点归属授权，保留事实只写既有 `machine.external_retained` 审计。
 
-- 任务路由按条目核验模型、强度和目标机后再按登录去重。目录只在本次请求复用。Run 分存原登录配置和有效档位，启动前复验冻结条目、授权与代次。默认沿用两档 P1/P2/停用矩阵和执行器偏好。按整批 external > owner > internal 授权，核验 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
+- 任务路由按条目核验模型、强度和目标机后再按登录去重。目录只在本次请求复用。只支持显式强度的模型标记 requiresEffort，由用户选好强度后一次提交。Run 分存原登录配置和有效档位，启动前复验冻结条目、授权与代次。默认沿用两档 P1/P2/停用矩阵和执行器偏好。按整批 external > owner > internal 授权，核验 pause_epoch、双硬熔断与 Host 单次结算。 [完整约束](docs/design/maintenance-contracts.md#派发与受理)
 
 - 通用能力一律收口到 ADAPTERS。四个适配器显式声明 steer、ambient、isolation；编排层经统一入口查询。v7 先分流再起进程，外部执行须同时满足 Host 信任、新鲜探测、适配器和节点沙箱；新可写仓库线程按来源与代次持租约。 [完整约束](docs/design/maintenance-contracts.md#执行器契约与隔离)
 
