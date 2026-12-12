@@ -373,10 +373,9 @@ export const SETTINGS = {
   },
   ...DISPATCH_ORDER,
   [DISPATCH_PRESETS_KEY]: {
-    // Advanced, not internal: an ordinary settings row in the console, and the value the chat
-    // page's dispatch intent reads through the same `GET /api/settings`.
-    group: RUNS, title: '派发预设', type: 'presets', visibility: 'advanced',
-    help: '按名字登记的一组派发档位与偏好执行器：负责人调用 create_task 时只写 preset 名，就按这里的映射展开 tier 与 prefer_executor；同一次调用里显式传的 tier 或 prefer_executor 覆盖预设对应的字段。默认一条都没有，名字报错时会列出已配置的那些。',
+    // Preserve stored maps and tool expansion without offering a Console editor.
+    group: RUNS, title: '派发预设', type: 'presets', visibility: 'internal',
+    help: '仅兼容已有预设，控制台不提供编辑入口。负责人调用 create_task 时可用 preset 名展开档位与偏好执行器，同一次调用里显式传的 tier 或 prefer_executor 覆盖对应字段。默认没有预设。',
     default: {},
   },
   'router.turnTimeoutMs': {
